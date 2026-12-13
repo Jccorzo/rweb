@@ -715,4 +715,70 @@ mod tests {
         .unwrap_err();
         assert!(errors[0].message.contains("prelude"), "{errors:?}");
     }
+
+    #[test]
+    fn the_prelude_error_encodes_exactly_as_the_sdk_error() {
+        use hot_ui::{CompileConfig, EvalLimits, HotEngine, WireLimits, WireType};
+        use rweb::rpc::RpcError;
+        let mut engine = HotEngine::with_config(EvalLimits::DEFAULT, CompileConfig::sandboxed());
+        engine
+            .upsert_module(workaround::PRELUDE_MODULE, PRELUDE_SOURCE)
+            .unwrap();
+        engine.compile_all(workaround::PRELUDE_MODULE).unwrap();
+        let hint = TypeHint::Result(
+            Box::new(TypeHint::Unit),
+            Box::new(TypeHint::Named(vec![
+                workaround::PRELUDE_MODULE.to_owned(),
+                "RpcError".to_owned(),
+            ])),
+        );
+        let every = [
+            RpcError::NoTransport,
+            RpcError::InvalidName("a b".into()),
+            RpcError::UnknownSchema("m::f".into()),
+            RpcError::SchemaConflict { current: None },
+            RpcError::SchemaConflict {
+                current: Some(SchemaHash::from_u64(u64::MAX)),
+            },
+            RpcError::Codec("eof".into()),
+            RpcError::Transport("reset".into()),
+            RpcError::Server {
+                status: 503,
+                message: "busy".into(),
+            },
+            RpcError::InvalidSchema("0xZZ".into()),
+        ];
+        // A new SDK variant must be added to the prelude and here.
+        match &every[0] {
+            RpcError::NoTransport
+            | RpcError::InvalidName(_)
+            | RpcError::UnknownSchema(_)
+            | RpcError::SchemaConflict { .. }
+            | RpcError::Codec(_)
+            | RpcError::Transport(_)
+            | RpcError::Server { .. }
+            | RpcError::InvalidSchema(_) => {}
+        }
+        for error in every {
+            let bytes = postcard::to_allocvec(&Err::<(), _>(error.clone())).unwrap();
+            let again = engine
+                .with_types(|reg| {
+                    let wire = WireType::Hint {
+                        module: workaround::PRELUDE_MODULE,
+                        hint: &hint,
+                    };
+                    let value = hot_ui::decode_postcard(reg, wire, &bytes, &WireLimits::DEFAULT)?;
+                    hot_ui::encode_postcard(
+                        reg,
+                        WireType::Hint {
+                            module: workaround::PRELUDE_MODULE,
+                            hint: &hint,
+                        },
+                        &value,
+                    )
+                })
+                .unwrap_or_else(|e| panic!("{error:?}: {e:?}"));
+            assert_eq!(again, bytes, "{error:?}");
+        }
+    }
 }
