@@ -78,13 +78,19 @@ pub struct RuntimeLimits {
     pub max_kv_bytes: usize,
     /// Per-tab memory bounds.
     pub memory: MemoryLimits,
+    /// Bytes of GPU memory (textures, buffers, render targets) all tabs of one origin may
+    /// hold at once.
+    pub gpu_budget_bytes: u64,
+    /// Largest 3D model file a page may load.
+    pub max_model_bytes: usize,
 }
 
 impl RuntimeLimits {
     /// The defaults: hot-ui's [`EvalLimits::DEFAULT`], the protocol's [`FrameLimits::DEFAULT`],
     /// hot-ui's [`WireLimits::DEFAULT`], 256 symbol fetches of at most 1 MiB each, 16 MiB server
     /// function responses, 64 tasks of at most 10,000 steps, 50 history entries, a 32 MiB symbol
-    /// cache and a 1 MiB key-value store per origin, and [`MemoryLimits::DEFAULT`].
+    /// cache and a 1 MiB key-value store per origin, [`MemoryLimits::DEFAULT`], 64 MiB of GPU
+    /// memory per origin and 32 MiB model files.
     pub const DEFAULT: Self = Self {
         eval: EvalLimits::DEFAULT,
         frames: FrameLimits::DEFAULT,
@@ -98,6 +104,8 @@ impl RuntimeLimits {
         cache_budget_bytes: 32 * 1024 * 1024,
         max_kv_bytes: 1024 * 1024,
         memory: MemoryLimits::DEFAULT,
+        gpu_budget_bytes: rweb_3d::quota::DEFAULT_BUDGET_BYTES,
+        max_model_bytes: rweb_3d::loader::GltfLimits::DEFAULT.max_file_bytes,
     };
 
     /// With different interpreter bounds.
@@ -181,6 +189,20 @@ impl RuntimeLimits {
     #[must_use]
     pub const fn with_memory(mut self, memory: MemoryLimits) -> Self {
         self.memory = memory;
+        self
+    }
+
+    /// With a different GPU memory budget per origin.
+    #[must_use]
+    pub const fn with_gpu_budget_bytes(mut self, n: u64) -> Self {
+        self.gpu_budget_bytes = n;
+        self
+    }
+
+    /// With a different model file bound.
+    #[must_use]
+    pub const fn with_max_model_bytes(mut self, n: usize) -> Self {
+        self.max_model_bytes = n;
         self
     }
 }

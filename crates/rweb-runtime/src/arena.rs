@@ -3,7 +3,8 @@
 //! The interpreter bounds the heap of each run itself ([`hot_ui::EvalLimits::max_heap_bytes`]).
 //! What outlives a run is the runtime's: compiled module sources, decoded props, the pages
 //! kept for back and forward, and the origin's symbol cache. [`MemoryUse`] counts those bytes
-//! for one tab; [`pressure`] is the one place that compares them with the tab's
+//! for one tab, and the GPU memory its 3D view holds (read from the GPU quota's ledger, the
+//! one place that counts it); [`pressure`] is the one place that compares them with the tab's
 //! [`MemoryLimits`]. Every count is computed from what the tab holds, never kept on the side,
 //! so the accounting cannot drift from the contents.
 
@@ -22,10 +23,14 @@ pub struct MemoryUse {
     pub history: usize,
     /// The origin's symbol cache.
     pub cache: usize,
+    /// GPU memory: the 3D view's models, textures and frames. Bounded on its own by the
+    /// origin's GPU budget (the quota ledger refuses before anything is created), so it is not
+    /// part of [`MemoryUse::total`] or of [`pressure`].
+    pub gpu: usize,
 }
 
 impl MemoryUse {
-    /// All of it.
+    /// The CPU-side bytes: everything but [`MemoryUse::gpu`].
     pub fn total(&self) -> usize {
         self.code + self.props + self.history + self.cache
     }

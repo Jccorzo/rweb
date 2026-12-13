@@ -570,6 +570,7 @@ impl<B: TabBackend> TabInstance<B> {
         let shown = self.state.shown();
         let mut used = MemoryUse {
             cache: self.cache.borrow().bytes(),
+            gpu: usize::try_from(self.ctx.gpu.bytes()).unwrap_or(usize::MAX),
             ..Default::default()
         };
         if let TabState::AwaitingProps { staged, .. } = &self.state {
@@ -594,6 +595,8 @@ impl<B: TabBackend> TabInstance<B> {
         let (next, applied) = match (state, event) {
             (S::Closed, _) => (S::Closed, Applied::Dropped),
             (_, TabEvent::Close) => {
+                // No new GPU memory for this tab; what its view holds is released as it drops.
+                self.ctx.gpu.close();
                 self.pages.clear();
                 self.history.clear();
                 self.cursor = None;

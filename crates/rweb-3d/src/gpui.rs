@@ -157,9 +157,13 @@ impl Scene3dView {
 
     /// Shows `desc`: models it names for the first time are fetched, the others are kept.
     pub fn set_scene(&mut self, desc: &Scene3dDesc, cx: &mut Context<Self>) {
+        let before = self.viewport.version();
         let fetches = self.viewport.set_scene(desc);
+        let changed = self.viewport.version() != before || !fetches.is_empty();
         self.start_fetches(fetches, cx);
-        cx.notify();
+        if changed {
+            cx.notify();
+        }
     }
 
     fn start_fetches(&mut self, fetches: Vec<FetchRequest>, cx: &mut Context<Self>) {

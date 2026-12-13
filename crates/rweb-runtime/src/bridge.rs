@@ -19,7 +19,9 @@ use hot_ui::{Ctx, EnumFields, HostTable, HotVal, RtVal, UiBackend, host_future};
 use rweb::doc::{
     Alignment, CodeBlock, DocBlock, Document, ImageBlock, InlineSpan, ListBlock, TableBlock,
 };
-use rweb::scene::{Camera3d, Color, Light3d, Model3d, Scene3dDesc};
+use rweb::scene::{
+    Camera3d, Color, Light3d, Model3d, OrbitControls, Scene3dDesc, ShaderCanvas, shader_canvas_3d,
+};
 use rweb_protocol::Capability;
 
 use crate::caps::{CapError, CapabilityHandle, Embedder, GrantTable};
@@ -121,6 +123,8 @@ pub struct TabContext {
     pub rpc: RefCell<Option<Weak<dyn RpcHost>>>,
     /// Navigations page code asked for with its `Navigator`, oldest first.
     pub navigation_requests: RefCell<Vec<String>>,
+    /// The tab's share of its origin's GPU memory budget (closed when the tab closes).
+    pub gpu: rweb_3d::quota::GpuAccount,
 }
 
 impl std::fmt::Debug for TabContext {
@@ -177,6 +181,9 @@ const SCENE_FNS: &[&str] = &[
     "Model3d::new",
     "Color::rgb",
     "Color::rgba",
+    "OrbitControls::default",
+    "ShaderCanvas::new",
+    "rweb::scene::shader_canvas_3d",
 ];
 
 /// Registers every host function, constant and method page code may reach. The one table
@@ -431,12 +438,27 @@ fn install_scene<B: TabBackend>(t: &mut HostTable<B>) {
             float(arg(&a, 3)?, "alpha")?,
         )))
     });
+    t.register_fn("OrbitControls::default", |_, _| {
+        Ok(op(OrbitControls::default()))
+    });
+    t.register_fn("ShaderCanvas::new", |a, _| {
+        Ok(op(ShaderCanvas::new(string(
+            arg(&a, 0)?,
+            "the shader source",
+        )?)))
+    });
+    t.register_fn("rweb::scene::shader_canvas_3d", |a, _| {
+        Ok(op(shader_canvas_3d(string(
+            arg(&a, 0)?,
+            "the shader source",
+        )?)))
+    });
     t.register_const("Color::WHITE", HotVal::opaque(Color::WHITE));
     t.register_const("Color::BLACK", HotVal::opaque(Color::BLACK));
 
     t.register_methods(
         "Scene3dDesc",
-        &["light", "model", "background"],
+        &["light", "model", "background", "shader"],
         |recv, m, a, _| {
             let Some(s) = recv.downcast_opaque::<Scene3dDesc>() else {
                 return Ok(None);
@@ -446,21 +468,71 @@ fn install_scene<B: TabBackend>(t: &mut HostTable<B>) {
                 "light" => s.light(opaque::<Light3d>(arg(&a, 0)?, "a `Light3d`")?),
                 "model" => s.model(opaque::<Model3d>(arg(&a, 0)?, "a `Model3d`")?),
                 "background" => s.background(opaque::<Color>(arg(&a, 0)?, "a `Color`")?),
+                "shader" => s.shader(opaque::<ShaderCanvas>(arg(&a, 0)?, "a `ShaderCanvas`")?),
                 _ => return Ok(None),
             })))
         },
     );
-    t.register_methods("Camera3d", &["eye", "target", "up"], |recv, m, a, _| {
-        let Some(c) = recv.downcast_opaque::<Camera3d>() else {
+    t.register_methods(
+        "Camera3d",
+        &["eye", "target", "up", "orbit"],
+        |recv, m, a, _| {
+            let Some(c) = recv.downcast_opaque::<Camera3d>() else {
+                return Ok(None);
+            };
+            let c = *c;
+            Ok(Some(op(match m {
+                "eye" => c.eye(vec3(arg(&a, 0)?)?),
+                "target" => c.target(vec3(arg(&a, 0)?)?),
+                "up" => c.up(vec3(arg(&a, 0)?)?),
+                "orbit" => c.orbit(opaque::<OrbitControls>(arg(&a, 0)?, "`OrbitControls`")?),
+                _ => return Ok(None),
+            })))
+        },
+    );
+    t.register_methods(
+        "OrbitControls",
+        &["distance", "pan", "auto_rotate"],
+        |recv, m, a, _| {
+            let Some(o) = recv.downcast_opaque::<OrbitControls>() else {
+                return Ok(None);
+            };
+            let o = *o;
+            Ok(Some(op(match m {
+                "distance" => o.distance(
+                    float(arg(&a, 0)?, "the closest distance")?,
+                    float(arg(&a, 1)?, "the farthest distance")?,
+                ),
+                "pan" => o.pan(boolean(arg(&a, 0)?)?),
+                "auto_rotate" => o.auto_rotate(float(arg(&a, 0)?, "the rotation speed")?),
+                _ => return Ok(None),
+            })))
+        },
+    );
+    t.register_methods("ShaderCanvas", &["param"], |recv, m, a, _| {
+        let Some(c) = recv.downcast_opaque::<ShaderCanvas>() else {
             return Ok(None);
         };
-        let c = *c;
-        Ok(Some(op(match m {
-            "eye" => c.eye(vec3(arg(&a, 0)?)?),
-            "target" => c.target(vec3(arg(&a, 0)?)?),
-            "up" => c.up(vec3(arg(&a, 0)?)?),
-            _ => return Ok(None),
-        })))
+        if m != "param" {
+            return Ok(None);
+        }
+        let index = int(arg(&a, 0)?, "the parameter index")?;
+        let index = usize::try_from(index)
+            .ok()
+            .filter(|i| *i < 4)
+            .ok_or("a shader has parameters 0 to 3")?;
+        let v = list(arg(&a, 1)?, "the parameter")?;
+        let f: Vec<f32> = v
+            .iter()
+            .map(|x| {
+                x.as_float()
+                    .or_else(|| x.as_int().map(|i| i as f64))
+                    .map(|f| f as f32)
+                    .ok_or("a parameter holds numbers")
+            })
+            .collect::<Result<_, _>>()?;
+        let value: [f32; 4] = f.try_into().map_err(|_| "a parameter is 4 numbers")?;
+        Ok(Some(op(c.clone().param(index, value))))
     });
     t.register_methods(
         "Model3d",

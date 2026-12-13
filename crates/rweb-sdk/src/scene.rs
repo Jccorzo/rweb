@@ -209,6 +209,30 @@ impl Default for OrbitControls {
     }
 }
 
+impl OrbitControls {
+    /// With the camera kept between `min` and `max` from its target.
+    #[must_use]
+    pub fn distance(mut self, min: f32, max: f32) -> Self {
+        self.min_distance = min;
+        self.max_distance = max;
+        self
+    }
+
+    /// With panning on or off.
+    #[must_use]
+    pub fn pan(mut self, pan: bool) -> Self {
+        self.pan = pan;
+        self
+    }
+
+    /// Turning around the target when idle, `degrees_per_second` (0 for still).
+    #[must_use]
+    pub fn auto_rotate(mut self, degrees_per_second: f32) -> Self {
+        self.auto_rotate_degrees_per_second = degrees_per_second;
+        self
+    }
+}
+
 /// The camera.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Camera3d {

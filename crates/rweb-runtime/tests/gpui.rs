@@ -16,6 +16,8 @@ use gpui_kit::{
 };
 use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb::rpc::RpcError;
+use rweb_3d::glb::{GlbBuilder, cube};
+use rweb_3d::gpui::Scene3dOptions;
 use rweb_flow::gpui::init as init_document_keys;
 use rweb_flow::selection::{DocPos, SelectionRange};
 use rweb_protocol::{RpcName, http};
@@ -332,4 +334,132 @@ fn a_document_page_is_shown_by_the_document_view(cx: &mut TestAppContext) {
         }]
     );
     assert_eq!(server.requests_to("/orders/7"), 0);
+}
+
+const SCENE_PAGE: &str = "\
+use rweb::prelude::*;
+// item
+pub fn scene() -> Scene3dDesc {
+    let camera = Camera3d::perspective(45.0).eye([0.0, 0.0, 6.0]).orbit(OrbitControls::default());
+    Scene3dDesc::new(camera)
+        .light(Light3d::ambient(Color::WHITE, 1.0))
+        .model(Model3d::new(\"box\", \"/models/box.glb\").pickable(true))
+}
+// item
+pub fn text() -> Document {
+    Document::new().title(\"Text\")
+}";
+
+#[gpui_kit::test]
+fn a_scene_page_is_shown_by_the_scene_view_and_releases_its_gpu_memory(cx: &mut TestAppContext) {
+    let mut b = GlbBuilder::new();
+    let (p, n, uv, i) = cube(2.0);
+    let mesh = b.mesh(&p, Some(&n), Some(&uv), &i, None);
+    let node = b.node(Some(mesh), [0.0; 3], 1.0, &[]);
+    let glb = b.finish(&[node]);
+    let server = Server::default();
+    for (path, function) in [("/scene", "scene"), ("/text", "text")] {
+        server.answer(
+            path,
+            Answer::frames(
+                &PageSpec::page(path, ("pages", function), &[("pages", SCENE_PAGE)])
+                    .props(vec![])
+                    .encode()
+                    .all(),
+            ),
+        );
+    }
+    server.answer(
+        "/models/box.glb",
+        Answer::full(200, "model/gltf-binary", &glb),
+    );
+    cx.executor().allow_parking();
+    cx.update(init_document_keys);
+    let srv = server.clone();
+    let handle = cx.open_window(size(px(600.), px(400.)), move |window, cx| {
+        let rt = Runtime::new(
+            Rc::new(srv),
+            Rc::new(DefaultEmbedder),
+            RuntimeLimits::DEFAULT,
+        );
+        let tab = rt.open_gpui_tab(ORIGIN, window, cx).unwrap();
+        run(tab.navigate("/scene"));
+        let options = Scene3dOptions {
+            gpu: false,
+            ..Default::default()
+        };
+        let view = cx.new(|cx| TabView::new(tab, window, cx).with_scene_options(options));
+        cx.subscribe(&view, |h: &mut ViewHarness, _, ev, _| {
+            h.events.push(ev.clone())
+        })
+        .detach();
+        ViewHarness {
+            view,
+            events: Vec::new(),
+        }
+    });
+    let window: AnyWindowHandle = handle.into();
+    let frame = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
+    };
+    frame(cx);
+    frame(cx);
+    let view = cx.read(|cx| handle.read(cx).unwrap().view.clone());
+    let scene = view
+        .read_with(cx, |v, _| v.scene_view().cloned())
+        .expect("a scene view");
+    scene.read_with(cx, |s, _| {
+        assert_eq!(
+            s.viewport().store().phase("/models/box.glb"),
+            Some(rweb_3d::loading::Phase::Ready),
+            "{:?}",
+            s.status()
+        );
+    });
+    assert_eq!(server.requests_to("/models/box.glb"), 1);
+    let tab = view.read_with(cx, |v, _| v.tab().clone());
+    let gpu = tab.borrow().memory().gpu;
+    assert!(gpu > 0, "the model is charged to the tab");
+
+    // A click on the box reaches the embedder as a pick.
+    cx.update_window(window, |_, window, cx| {
+        let at = Point::new(px(300.), px(200.));
+        for ev in [
+            gpui_kit::MouseDownEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: at,
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            }
+            .to_platform_input(),
+            gpui_kit::MouseUpEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: at,
+                modifiers: Default::default(),
+                click_count: 1,
+            }
+            .to_platform_input(),
+        ] {
+            window.dispatch_event(ev, cx);
+        }
+    })
+    .unwrap();
+    let events = cx.read(|cx| handle.read(cx).unwrap().events.clone());
+    assert_eq!(
+        events,
+        [TabViewEvent::ScenePicked {
+            model: Some("box".into())
+        }]
+    );
+
+    // Navigating to a document drops the scene view and its GPU memory.
+    run(tab.navigate("/text"));
+    drop(scene);
+    frame(cx);
+    assert!(view.read_with(cx, |v, _| v.scene_view().is_none()));
+    assert_eq!(tab.borrow().memory().gpu, 0);
 }

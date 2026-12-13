@@ -413,6 +413,55 @@ pub async fn open_page(
     PageStream::new(response, limits.frames, stats.clone())
 }
 
+/// The URL of asset `src` (a 3D model, say) on `origin`: `src` must be an absolute path on
+/// the page's own origin (`/models/a.glb`). Anything else (another origin, a scheme, a
+/// relative path, control characters) is refused: a page reaches other origins only through
+/// capabilities.
+pub fn asset_url(origin: &str, src: &str) -> Result<String, String> {
+    let ok = src.starts_with('/')
+        && !src.starts_with("//")
+        && src.len() <= 2048
+        && !src
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '\\');
+    if ok {
+        Ok(format!("{origin}{src}"))
+    } else {
+        Err(format!(
+            "`{src}` is not a path on the page's origin (models load from `/...` paths only)"
+        ))
+    }
+}
+
+/// Fetches asset `src` from `origin` (see [`asset_url`]): a `GET`, `200` only, at most
+/// `limit` bytes.
+pub async fn fetch_asset(
+    fetcher: &dyn Fetcher,
+    origin: &str,
+    src: &str,
+    limit: usize,
+    stats: &TransferStats,
+) -> Result<Vec<u8>, LoadError> {
+    let url = asset_url(origin, src).map_err(LoadError::Fetch)?;
+    stats.add_request();
+    let mut response = fetcher
+        .fetch(Request {
+            method: Method::Get,
+            url: url.clone(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        })
+        .await
+        .map_err(|e| LoadError::Fetch(e.0))?;
+    if response.status != 200 {
+        return Err(LoadError::Status {
+            status: response.status,
+            url,
+        });
+    }
+    read_body(&mut response.body, limit, "a model", stats).await
+}
+
 /// Fetches the sources of `hashes` from the symbol endpoint of `origin`: deduplicated, at most
 /// `limits.max_symbol_fetches` of them, each at most `limits.max_symbol_bytes`, each verified.
 /// One failure fails the whole set (nothing is returned to be cached).

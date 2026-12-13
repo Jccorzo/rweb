@@ -50,11 +50,13 @@ pub use transport::Fetcher;
 use crate::bridge::Shared;
 use crate::caps::GrantTable;
 use crate::transport::TransferStats;
+use rweb_3d::quota::{OwnerId, VramLedger};
 
 /// What every tab shares. See the crate documentation.
 pub struct Runtime {
     shared: Rc<Shared>,
     caches: RefCell<HashMap<String, Rc<RefCell<SymbolCache>>>>,
+    gpu: RefCell<HashMap<String, Rc<RefCell<VramLedger>>>>,
     next_tab: Cell<u64>,
 }
 
@@ -94,6 +96,7 @@ impl Runtime {
                 kv: RefCell::new(HashMap::new()),
             }),
             caches: RefCell::new(HashMap::new()),
+            gpu: RefCell::new(HashMap::new()),
             next_tab: Cell::new(0),
         }
     }
@@ -121,6 +124,16 @@ impl Runtime {
             .clone()
     }
 
+    /// `origin`'s GPU memory ledger: what its tabs hold, against
+    /// [`RuntimeLimits::gpu_budget_bytes`].
+    pub fn gpu_ledger(&self, origin: &str) -> Rc<RefCell<VramLedger>> {
+        self.gpu
+            .borrow_mut()
+            .entry(origin.to_owned())
+            .or_insert_with(|| VramLedger::new(self.shared.limits.gpu_budget_bytes))
+            .clone()
+    }
+
     /// Uses `cache` (over a persistent store, say) for `origin` from now on.
     pub fn set_cache(&self, origin: &str, cache: SymbolCache) {
         self.caches
@@ -145,6 +158,7 @@ impl Runtime {
             page: Cell::new(None),
             rpc: RefCell::new(None),
             navigation_requests: RefCell::new(Vec::new()),
+            gpu: VramLedger::account(&self.gpu_ledger(&origin), OwnerId(id)),
         });
         Ok(TabHandle::new(ctx, backend, self.cache(&origin)))
     }
