@@ -468,11 +468,19 @@ fn a_scene_page_is_shown_by_the_scene_view_and_releases_its_gpu_memory(cx: &mut 
 /// renders again, and returns every failure the tab reported: the render's and those of
 /// handlers and tasks GPUI ran.
 fn failures_of(cx: &mut TestAppContext, source: &str) -> Vec<String> {
-    shown(cx, source).0
+    run_page(cx, source, false).0
 }
 
 /// [`failures_of`], and the label of the element `root` at the last render.
 fn shown(cx: &mut TestAppContext, source: &str) -> (Vec<String>, Option<String>) {
+    run_page(cx, source, true)
+}
+
+fn run_page(
+    cx: &mut TestAppContext,
+    source: &str,
+    read_root: bool,
+) -> (Vec<String>, Option<String>) {
     let server = Server::default();
     server.answer(
         "/t",
@@ -490,7 +498,11 @@ fn shown(cx: &mut TestAppContext, source: &str) -> (Vec<String>, Option<String>)
     let label = cx
         .update_window(window, |_, window, cx| {
             window.render_frame(cx);
-            window.find("root").label().map(str::to_owned)
+            if read_root {
+                window.find("root").label().map(str::to_owned)
+            } else {
+                None
+            }
         })
         .unwrap();
     let failures = harness.update(cx, |h, _| {
