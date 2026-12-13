@@ -55,6 +55,49 @@ pub struct SurfaceBounds {
     pub height: f64,
 }
 
+impl SurfaceBounds {
+    /// The same bounds with a negative or non-finite size read as zero, so a backend is never
+    /// asked for a size the platform refuses.
+    pub fn sanitized(self) -> Self {
+        let size = |v: f64| if v.is_finite() && v > 0.0 { v } else { 0.0 };
+        let pos = |v: f64| if v.is_finite() { v } else { 0.0 };
+        Self {
+            x: pos(self.x),
+            y: pos(self.y),
+            width: size(self.width),
+            height: size(self.height),
+        }
+    }
+}
+
+/// Where a window's page area was last placed, and the rule for when its web views move: only
+/// when the bounds or the window's scale factor changed since the last placement. A window
+/// reports the page area on every frame it draws; this keeps the platform calls (a native view
+/// moved, a window server round trip) to the frames where something moved.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Placement {
+    last: Option<(SurfaceBounds, f64)>,
+}
+
+impl Placement {
+    /// The page area is at `bounds` at `scale` (device pixels per logical pixel) this frame:
+    /// the bounds to apply when they or the scale changed, else `None`.
+    pub fn place(&mut self, bounds: SurfaceBounds, scale: f64) -> Option<SurfaceBounds> {
+        let bounds = bounds.sanitized();
+        let now = (bounds, scale);
+        if self.last == Some(now) {
+            return None;
+        }
+        self.last = Some(now);
+        Some(bounds)
+    }
+
+    /// The bounds last placed, if any.
+    pub fn bounds(&self) -> Option<SurfaceBounds> {
+        self.last.map(|(b, _)| b)
+    }
+}
+
 /// A page's scroll offset in CSS pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Scroll {
@@ -197,6 +240,15 @@ pub enum SurfaceEvent {
         /// The surface.
         generation: SurfaceGeneration,
     },
+    /// The web view could not be made or prepared after the surface was (a backend that
+    /// builds its web view later, when a window is at hand): it shows nothing and sends
+    /// nothing more.
+    Failed {
+        /// The surface.
+        generation: SurfaceGeneration,
+        /// Why.
+        error: SurfaceError,
+    },
 }
 
 impl SurfaceEvent {
@@ -208,7 +260,8 @@ impl SurfaceEvent {
             | Self::TitleChanged { generation, .. }
             | Self::NewWindowRequested { generation, .. }
             | Self::Scrolled { generation, .. }
-            | Self::ContentProcessEnded { generation } => *generation,
+            | Self::ContentProcessEnded { generation }
+            | Self::Failed { generation, .. } => *generation,
         }
     }
 }
@@ -387,6 +440,42 @@ mod tests {
     }
 
     #[test]
+    fn web_views_move_only_when_the_page_area_or_the_scale_changed() {
+        let at = |x, y, width, height| SurfaceBounds {
+            x,
+            y,
+            width,
+            height,
+        };
+        let mut placement = Placement::default();
+        assert_eq!(placement.bounds(), None);
+        let area = at(0.0, 80.0, 800.0, 600.0);
+        assert_eq!(placement.place(area, 2.0), Some(area), "the first frame");
+        assert_eq!(placement.place(area, 2.0), None, "an idle frame");
+        assert_eq!(placement.place(area, 2.0), None);
+        let resized = at(0.0, 80.0, 900.0, 600.0);
+        assert_eq!(placement.place(resized, 2.0), Some(resized), "a resize");
+        let moved = at(0.0, 120.0, 900.0, 560.0);
+        assert_eq!(
+            placement.place(moved, 2.0),
+            Some(moved),
+            "the find bar opened"
+        );
+        assert_eq!(
+            placement.place(moved, 1.0),
+            Some(moved),
+            "another display's scale"
+        );
+        assert_eq!(placement.place(moved, 1.0), None);
+        assert_eq!(placement.bounds(), Some(moved));
+        // A size the platform would refuse reads as zero.
+        assert_eq!(
+            placement.place(at(f64::NAN, 10.0, -5.0, f64::INFINITY), 1.0),
+            Some(at(0.0, 10.0, 0.0, 0.0))
+        );
+    }
+
+    #[test]
     fn titles_are_bounded_and_without_control_characters() {
         assert_eq!(PageTitle::new("Sign in\n\tnow").as_str(), "Sign in  now");
         let long = "\u{e9}".repeat(MAX_TITLE_BYTES);
@@ -426,6 +515,10 @@ mod tests {
                 scroll: Scroll::default(),
             },
             SurfaceEvent::ContentProcessEnded { generation: g },
+            SurfaceEvent::Failed {
+                generation: g,
+                error: SurfaceError::Closed,
+            },
         ] {
             assert_eq!(e.generation(), g);
         }

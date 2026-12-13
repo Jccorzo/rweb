@@ -7,11 +7,11 @@
 mod sites;
 
 use rweb_browser::history::Engine;
-use rweb_browser::tab::{BrowserTab, Finished, LoadState, Slot, WebPhase};
+use rweb_browser::tab::{BrowserTab, Finished, LoadState, NotShown, Slot, WebPhase};
 use rweb_browser::urlbar::Progress;
 use rweb_runtime::tab::PageOutput;
 use rweb_webview::scripted::{Call, Pending, ScriptedFactory, ScriptedSurface};
-use rweb_webview::surface::{Frame, NavigationResponse, Scroll};
+use rweb_webview::surface::{Frame, NavigationResponse, Scroll, SurfaceError};
 use rweb_webview::{SurfaceState, UnlistedHtml, WebFallbackMode};
 use sites::{Browser, Reply, Site, block_on, settle, visit};
 
@@ -282,6 +282,36 @@ fn a_content_process_that_ends_crashes_the_tab_and_reload_recovers() {
         ),
         "{state:?}"
     );
+    assert_eq!(factory.surfaces().len(), 2);
+    factory.last().unwrap().run_pending();
+    assert!(tab.serve_web().is_none());
+    assert!(matches!(tab.load_state(), LoadState::Ready { .. }));
+}
+
+#[test]
+fn a_web_view_that_could_not_be_made_later_blocks_the_page_and_reload_tries_again() {
+    let idp = html_site("localhost");
+    let factory = ScriptedFactory::new();
+    let b = Browser::scripted(&factory);
+    let mut tab = b.tab();
+    visit(&mut tab, |t| t.submit(&idp.url("/doc")));
+    // The backend made the surface, then could not build its web view.
+    let surface = factory.last().unwrap();
+    surface.fail(SurfaceError::Backend("no window".into()));
+    assert!(tab.serve_web().is_none());
+    let state = tab.load_state();
+    assert!(
+        matches!(
+            &state,
+            LoadState::Blocked { url, reason: NotShown::WebViewFailed(why), .. }
+                if url == &idp.url("/doc") && why.contains("no window")
+        ),
+        "{state:?}"
+    );
+    assert!(surface.is_closed());
+    assert_eq!(b.web.live(), 0);
+    // Reload decides again and makes a new surface.
+    visit(&mut tab, BrowserTab::reload);
     assert_eq!(factory.surfaces().len(), 2);
     factory.last().unwrap().run_pending();
     assert!(tab.serve_web().is_none());

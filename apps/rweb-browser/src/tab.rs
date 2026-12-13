@@ -69,6 +69,7 @@
 //!   Open ──finished(HTML, opened outside, nothing to keep)──▶ Blocked (opened_externally)
 //!   Open ──a panic──▶ Crashed                                     (crash)
 //!   Web ──content process ended──▶ Crashed                        (on_surface)
+//!   Web ──its web view could not be made──▶ Blocked               (on_surface)
 //!   Web ──hand back──▶ Open                                       (on_surface, then go)
 //!   any ──close──▶ Empty                                          (close)
 //! ```
@@ -1175,6 +1176,13 @@ impl BrowserTab {
                 self.slot = Slot::Crashed {
                     reason: "the web page's content process ended; reload to open it again".into(),
                 };
+                None
+            }
+            SurfaceEvent::Failed { error, .. } => {
+                // The web view was never made: the same outcome as a backend that refuses at
+                // once (see `show_on_web`).
+                let address = self.current_url().unwrap_or_default();
+                self.block(address, NotShown::WebViewFailed(error.to_string()));
                 None
             }
         }

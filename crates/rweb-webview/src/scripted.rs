@@ -316,6 +316,15 @@ impl ScriptedSurface {
         });
     }
 
+    /// The web view turns out not to be made (as a backend that builds it later reports): the
+    /// listener hears [`SurfaceEvent::Failed`] with `error`.
+    pub fn fail(&self, error: SurfaceError) {
+        self.send(|inner, generation| {
+            inner.current = None;
+            SurfaceEvent::Failed { generation, error }
+        });
+    }
+
     fn send(&self, make: impl FnOnce(&mut Inner, SurfaceGeneration) -> SurfaceEvent) {
         let (event, listener) = {
             let mut inner = self.inner.borrow_mut();

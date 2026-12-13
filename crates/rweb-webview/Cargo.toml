@@ -12,10 +12,20 @@ publish.workspace = true
 # `scripted::ScriptedSurface`: a web surface without a web view that records every call, keeps
 # its own cookies and lets a test deliver navigations, loads and titles.
 test-support = []
+# `os::MacWebViews`: the web view backend on macOS (WebKit through wry), a child view of the
+# browser window. On other platforms it turns on nothing: they have no backend yet.
+os-webview = ["dep:wry", "dep:objc2-app-kit"]
 
 [dependencies]
 # URLs, origins and cookies: the protocol crate's one definition of each (no `syntax`).
 rweb-protocol.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The web view and the window's AppKit view (feature `os-webview`, macOS only). `devtools`
+# makes wry's call to open the web inspector exist in every build; the browser allows it only
+# in debug builds.
+wry = { workspace = true, optional = true, features = ["devtools"] }
+objc2-app-kit = { workspace = true, optional = true }
 
 [lints]
 workspace = true

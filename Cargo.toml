@@ -115,6 +115,16 @@ pollster = "0.4.0"
 # - web-time: the `Instant` GPUI's clock returns (the 3D view's frame times), native and web.
 web-time = "1.1.0"
 
+# The HTML fallback's web view on macOS (feature `os-webview` of rweb-webview, macOS only):
+# - wry: WebKit's WKWebView as a child view of the browser window, with a synchronous
+#   navigation handler, page load, title, new-window and content-process callbacks and the
+#   web view's cookie store; 0.58 is the line whose navigation handler survives a request
+#   without a URL. Its default features are the Linux engine's, which this build never uses.
+wry = { version = "0.58.2", default-features = false }
+# - objc2-app-kit: the safe AppKit reads that wry does not offer (whether the web view is
+#   hidden or has the keyboard focus, its frame, the window's number); the version wry links.
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "NSResponder", "NSView", "NSWindow"] }
+
 # The web: the runtime's `web` feature and the wasm shell's entry point, wasm32 only. These are
 # the versions wgpu's WebGPU and WebGL back ends link, so a build with both has one copy:
 # - wasm-bindgen: calls between Rust and JavaScript (generated glue, no hand-written `unsafe`).
