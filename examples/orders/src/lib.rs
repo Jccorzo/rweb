@@ -1,8 +1,9 @@
-//! An example rweb app: a list of orders and a page per order.
+//! An example rweb app: a list of orders, a page per order, and a long handbook page.
 //!
 //! Its pages and the types they share reach clients as source; its server functions reach
 //! them as one-call stubs; its loader, its receipt signing and its database stay on the server.
 
+pub mod article;
 pub mod models;
 pub mod orders;
 
@@ -13,7 +14,12 @@ mod db;
 #[cfg(feature = "ssr")]
 pub fn manifest() -> rweb::meta::AppManifest {
     rweb::manifest! {
-        pages: [orders::order_list, orders::order_detail, orders::order_actions],
+        pages: [
+            orders::order_list,
+            orders::order_detail,
+            orders::order_actions,
+            article::handbook_page,
+        ],
         server_fns: [orders::load_order, orders::cancel_order],
     }
 }

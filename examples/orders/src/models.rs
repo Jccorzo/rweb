@@ -75,3 +75,25 @@ pub struct OrderList {
 pub fn money(cents: u64) -> String {
     format!("${}.{:02}", cents / 100, cents % 100)
 }
+
+/// A long generated text, for the document view.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Handbook {
+    /// Its title.
+    pub title: String,
+    /// Its sections.
+    pub sections: Vec<HandbookSection>,
+}
+
+/// One section of the handbook.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HandbookSection {
+    /// The section's heading.
+    pub heading: String,
+    /// Its paragraphs.
+    pub paragraphs: Vec<String>,
+    /// A checklist after the paragraphs (often empty).
+    pub checklist: Vec<String>,
+    /// An order the section links to.
+    pub link: String,
+}

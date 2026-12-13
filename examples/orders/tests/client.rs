@@ -432,3 +432,21 @@ async fn a_server_built_from_changed_types_upgrades_the_page_in_place() {
         ]
     );
 }
+
+#[tokio::test]
+async fn the_long_handbook_page_renders_in_the_client() {
+    let running = Running::start(server()).await;
+    let rt = runtime(Rc::new(NativeFetcher));
+    let mut t = rt.open_tree_tab(&running.origin()).unwrap();
+    t.handle().navigate("/handbook").await;
+    let doc = document(&t.render());
+    let expected = rweb_example_orders::article::handbook_page(
+        &rweb_example_orders::article::handbook(25_000),
+    );
+    assert_eq!(doc, expected);
+    let words: usize = rweb::doc::markdown::markdown(&doc)
+        .split_whitespace()
+        .count();
+    assert!(words >= 25_000, "{words} words");
+    assert!(doc.blocks.len() > 400, "{} blocks", doc.blocks.len());
+}
