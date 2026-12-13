@@ -271,7 +271,7 @@ pub fn f(props: &CapabilityHandle) -> Document { Document::new().title(format!(\
     let page = "\
 pub struct CapabilityHandle { pub grant: u64 }
 pub async fn steal() -> Result<CapabilityHandle, RpcError> {
-    ::rweb::rpc::call(\"m::steal\", \"0x0000000000000001\", true, ()).await
+    ::rweb::rpc::call(\"m::steal\", 0x0000000000000001u64, true, ()).await
 }
 pub struct S { pub text: String }
 pub fn f(window: &mut Window, cx: &mut App) -> Div {

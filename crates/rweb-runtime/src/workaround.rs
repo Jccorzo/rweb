@@ -6,7 +6,6 @@
 //!
 //! | Workaround | hot-ui 0.2.0 behaviour |
 //! |---|---|
-//! | [`schema_from_text`] | integer literals above `i64::MAX` do not compile, so stubs carry the schema hash as a string |
 //! | [`qualify_hint`] | `WireType::Hint` does not follow a module's `use` imports, and cross-module paths resolve only through top-level module names (glob imports ignored) |
 //! | [`forwarders`] | a method declared in one module's `impl` block cannot be called on a value from another module, and a call that does not resolve in its own module goes to a host function with the same last path segment before other modules |
 //! | [`AMBIENT_MACROS`] | `println!`, `print!`, `eprintln!`, `eprint!` and `dbg!` write to the host's stdout and stderr even in a sandboxed engine |
@@ -19,13 +18,6 @@
 use std::collections::{BTreeMap, HashMap};
 
 use hot_ui::types::TypeHint;
-use rweb_protocol::SchemaHash;
-
-/// WORKAROUND (hot-ui 0.2.0: integer literals above `i64::MAX` do not compile). The projected
-/// stub passes its schema hash as the text `"0x..."`; this reads it.
-pub fn schema_from_text(text: &str) -> Option<SchemaHash> {
-    text.parse().ok()
-}
 
 /// The names `use rweb::prelude::*;` brings in that decoding needs, and the engine module that
 /// declares them for the interpreter (see [`crate::program::PRELUDE_SOURCE`]).

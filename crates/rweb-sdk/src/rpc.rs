@@ -49,8 +49,6 @@ pub enum RpcError {
         /// The server's message.
         message: String,
     },
-    /// A projected call carried a schema hash that is not `0x` and 16 hex digits.
-    InvalidSchema(String),
 }
 
 impl fmt::Display for RpcError {
@@ -65,7 +63,6 @@ impl fmt::Display for RpcError {
             Self::Codec(e) => write!(f, "could not encode or decode the call: {e}"),
             Self::Transport(e) => write!(f, "the call did not complete: {e}"),
             Self::Server { status, message } => write!(f, "server error {status}: {message}"),
-            Self::InvalidSchema(text) => write!(f, "`{text}` is not a schema hash"),
         }
     }
 }
@@ -205,25 +202,26 @@ async fn send<A: Serialize, R: RpcReturn>(
     }
 }
 
-/// Calls server function `name` (`orders::load_order`) built against schema `schema` (its
-/// header form, `0x` and 16 hex digits), with the argument tuple `args`. This is the call the
-/// server's projector writes into the client source in place of a server function's body.
-///
-/// The schema is text rather than a `u64` literal so that the projected source stays within
-/// what the bytecode VM's integer literals hold (`i64`).
+/// Calls server function `name` (`orders::load_order`) built against schema `schema` (the raw
+/// value of its [`SchemaHash`]), with the argument tuple `args`. This is the call the server's
+/// projector writes into the client source in place of a server function's body.
 pub async fn call<A: Serialize, R: RpcReturn>(
     name: &str,
-    schema: &str,
+    schema: u64,
     idempotent: bool,
     args: A,
 ) -> R {
     let Ok(name) = RpcName::parse(name) else {
         return R::from_rpc_error(RpcError::InvalidName(name.to_owned()));
     };
-    let Ok(schema) = schema.parse::<SchemaHash>() else {
-        return R::from_rpc_error(RpcError::InvalidSchema(schema.to_owned()));
-    };
-    send(transport(), name, schema, idempotent, args).await
+    send(
+        transport(),
+        name,
+        SchemaHash::from_u64(schema),
+        idempotent,
+        args,
+    )
+    .await
 }
 
 /// The call a compiled client stub makes: like [`call`], with the schema hash looked up in the

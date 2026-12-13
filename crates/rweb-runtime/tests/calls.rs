@@ -27,11 +27,11 @@ use crate::models::Order;
 use rweb::prelude::*;
 // item
 pub async fn load_order(id: u64) -> Result<Order, RpcError> {{
-    ::rweb::rpc::call(\"orders::load_order\", \"{load_schema}\", true, (id,)).await
+    ::rweb::rpc::call(\"orders::load_order\", {load_schema}u64, true, (id,)).await
 }}
 // item
 pub async fn cancel_order(id: u64) -> Result<Order, RpcError> {{
-    ::rweb::rpc::call(\"orders::cancel_order\", \"{cancel_schema}\", false, (id,)).await
+    ::rweb::rpc::call(\"orders::cancel_order\", {cancel_schema}u64, false, (id,)).await
 }}
 // item
 pub struct Status {{ pub text: String, pub busy: bool, pub count: u32 }}
@@ -83,10 +83,19 @@ pub fn actions(id: u64, window: &mut Window, cx: &mut App) -> Div {{
     )
 }
 
-const S1: &str = "0x0000000000000011";
-const S2: &str = "0x0000000000000022";
-const S1B: &str = "0x00000000000000AA";
-const S2B: &str = "0x00000000000000BB";
+// Schema hashes in their header form, each above `i64::MAX` as half of all real ones are: page
+// code carries them as `u64` literals.
+const S1: &str = "0x8000000000000011";
+const S2: &str = "0x8000000000000022";
+const S1B: &str = "0xF0000000000000AA";
+const S2B: &str = "0xF0000000000000BB";
+
+fn raw(schema: &str) -> u64 {
+    schema
+        .parse::<rweb_protocol::SchemaHash>()
+        .unwrap()
+        .as_u64()
+}
 
 #[derive(Serialize, Clone)]
 struct OrderV1 {
@@ -552,8 +561,12 @@ fn compiled_client_code_calls_through_the_runtime_transport() {
         customer: String,
         open: bool,
     }
-    let got: Result<Order, RpcError> =
-        run(rweb::rpc::call("orders::load_order", S1, true, (1u64,)));
+    let got: Result<Order, RpcError> = run(rweb::rpc::call(
+        "orders::load_order",
+        raw(S1),
+        true,
+        (1u64,),
+    ));
     assert_eq!(
         got,
         Ok(Order {
@@ -570,8 +583,12 @@ fn compiled_client_code_calls_through_the_runtime_transport() {
         &rpc_path("orders::load_order"),
         conflict("orders::load_order", MODELS_V2, &actions(S1B, S2B), S1B),
     );
-    let got: Result<Order, RpcError> =
-        run(rweb::rpc::call("orders::load_order", S1, true, (1u64,)));
+    let got: Result<Order, RpcError> = run(rweb::rpc::call(
+        "orders::load_order",
+        raw(S1),
+        true,
+        (1u64,),
+    ));
     let current: rweb_protocol::SchemaHash = S1B.parse().unwrap();
     assert_eq!(
         got,

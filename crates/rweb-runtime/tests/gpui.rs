@@ -36,7 +36,7 @@ pub fn page() -> Document {
 
 const UI_PAGE: &str = "\
 pub async fn bump(n: u64) -> Result<u64, RpcError> {
-    ::rweb::rpc::call(\"m::bump\", \"0x0000000000000001\", true, (n,)).await
+    ::rweb::rpc::call(\"m::bump\", 0xF000000000000001u64, true, (n,)).await
 }
 pub struct Count { pub n: u64, pub text: String }
 pub fn page(window: &mut Window, cx: &mut App) -> Div {

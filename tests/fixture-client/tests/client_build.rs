@@ -118,7 +118,7 @@ fn projected_calls_carry_their_own_schema() {
     let mock = install(Ok(postcard::to_allocvec(&ok).unwrap()));
     let result: Result<Order, RpcError> = block_on(rweb::rpc::call(
         "orders::rename",
-        "0x8F2A19C04411B002",
+        0x8F2A_19C0_4411_B002,
         false,
         (7u64, "n".to_string()),
     ));
@@ -126,15 +126,8 @@ fn projected_calls_carry_their_own_schema() {
     let request = &mock.requests.borrow()[0];
     assert_eq!(request.schema, SchemaHash::from_u64(0x8F2A_19C0_4411_B002));
     assert!(!request.idempotent);
-    let bad: Result<Order, RpcError> = block_on(rweb::rpc::call(
-        "not a name",
-        "0x0000000000000001",
-        false,
-        (),
-    ));
+    let bad: Result<Order, RpcError> = block_on(rweb::rpc::call("not a name", 1, false, ()));
     assert_eq!(bad, Err(RpcError::InvalidName("not a name".into())));
-    let bad: Result<Order, RpcError> = block_on(rweb::rpc::call("a", "1234", false, ()));
-    assert_eq!(bad, Err(RpcError::InvalidSchema("1234".into())));
 }
 
 #[test]

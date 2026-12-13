@@ -84,9 +84,9 @@ The projector reads the app's modules and produces the client source. It fails c
 cannot tell whether something is meant for clients, the build stops.
 
 - **`#[server]` functions become stubs.** The signature is kept (minus `mut` on parameters);
-  the body becomes one call, `::rweb::rpc::call("orders::load_order", "0x8F2A19C04411B002",
-  true, (id,)).await`, carrying the name, the schema hash and whether the function is
-  idempotent. The body never leaves the server.
+  the body becomes one call, `::rweb::rpc::call("orders::load_order", 0x8F2A19C04411B002u64,
+  true, (id,)).await`, carrying the name, the schema hash (a `u64` literal) and whether the
+  function is idempotent. The body never leaves the server.
 - **Only what pages and stubs reach is kept** (section 3). Helpers that only server bodies use,
   their constants, loaders, statics and server-only imports are dropped.
 - **`#[cfg]` is evaluated for clients**: `feature = "ssr"` is false, `test` is false,

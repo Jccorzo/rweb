@@ -75,7 +75,7 @@ fn server_functions_become_one_call_stubs() {
         format!(
             "use rweb::prelude::*;\n\
              pub async fn save(note: String) -> Result<u64, RpcError> {{\n    \
-             ::rweb::rpc::call(\"app::save\", \"{schema}\", false, (note,)).await\n}}\n\
+             ::rweb::rpc::call(\"app::save\", {schema}u64, false, (note,)).await\n}}\n\
              pub fn view() -> Document {{\n    Document::new()\n}}\n"
         )
     );

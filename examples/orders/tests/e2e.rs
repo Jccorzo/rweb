@@ -1032,7 +1032,7 @@ async fn a_stale_schema_gets_409_and_the_new_code() {
     let source: String = taken.modules.iter().map(|(_, s)| s.as_str()).collect();
     assert!(source.contains("pub note: String"), "{source}");
     assert!(
-        source.contains(&format!("\"{v2_schema}\"")),
+        source.contains(&format!("{v2_schema}u64")),
         "the stub carries the new schema:\n{source}"
     );
     assert!(

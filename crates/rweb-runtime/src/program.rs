@@ -29,7 +29,6 @@ pub enum RpcError {
     Codec(String),
     Transport(String),
     Server { status: u16, message: String },
-    InvalidSchema(String),
 }
 ";
 
@@ -267,22 +266,18 @@ impl Program {
                 "a server function stub takes four arguments".into(),
             ));
         };
-        let (Some(name_text), Some(schema_text), Some(idempotent)) =
-            (lit_str(name), lit_str(schema), lit_bool(idempotent))
+        let (Some(name_text), Some(schema), Some(idempotent)) =
+            (lit_str(name), lit_u64(schema), lit_bool(idempotent))
         else {
             return Err(at(
                 call.span(),
-                "a server function stub's name, schema and idempotence must be literals".into(),
+                "a server function stub's name, schema (a `u64`) and idempotence must be literals"
+                    .into(),
             ));
         };
         let rpc_name = RpcName::parse(&name_text)
             .map_err(|e| at(name.span(), format!("`{name_text}`: {e}")))?;
-        let schema = workaround::schema_from_text(&schema_text).ok_or_else(|| {
-            at(
-                schema.span(),
-                format!("`{schema_text}` is not a schema hash"),
-            )
-        })?;
+        let schema = SchemaHash::from_u64(schema);
         let mut args = Vec::new();
         for input in &f.sig.inputs {
             match input {
@@ -343,6 +338,17 @@ fn lit_str(e: &syn::Expr) -> Option<String> {
             lit: syn::Lit::Str(s),
             ..
         }) => Some(s.value()),
+        _ => None,
+    }
+}
+
+/// A `u64` literal (`0x81F0CDE88898416Bu64`), unsuffixed or suffixed `u64`.
+fn lit_u64(e: &syn::Expr) -> Option<u64> {
+    match e {
+        syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Int(i),
+            ..
+        }) if matches!(i.suffix(), "" | "u64") => i.base10_parse().ok(),
         _ => None,
     }
 }
@@ -684,7 +690,7 @@ mod tests {
                 "orders",
                 "use crate::models::Order;\nuse rweb::prelude::*;\n\
                  pub async fn cancel_order(id: u64) -> Result<Order, RpcError> { \
-                 ::rweb::rpc::call(\"orders::cancel_order\", \"0x81F0CDE88898416B\", false, (id,)).await }",
+                 ::rweb::rpc::call(\"orders::cancel_order\", 0x81F0CDE88898416Bu64, false, (id,)).await }",
             ),
         ])
         .unwrap();
@@ -858,7 +864,6 @@ mod tests {
                 status: 503,
                 message: "busy".into(),
             },
-            RpcError::InvalidSchema("0xZZ".into()),
         ];
         // A new SDK variant must be added to the prelude and here.
         match &every[0] {
@@ -868,8 +873,7 @@ mod tests {
             | RpcError::SchemaConflict { .. }
             | RpcError::Codec(_)
             | RpcError::Transport(_)
-            | RpcError::Server { .. }
-            | RpcError::InvalidSchema(_) => {}
+            | RpcError::Server { .. } => {}
         }
         for error in every {
             let bytes = postcard::to_allocvec(&Err::<(), _>(error.clone())).unwrap();

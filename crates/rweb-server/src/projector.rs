@@ -1257,7 +1257,10 @@ fn stub(decl: &ServerDecl, syntax: &ServerSyntax, schema: Option<SchemaHash>) ->
         }
     }
     let name = decl.name.as_str();
-    let schema = schema.unwrap_or(SchemaHash::from_u64(0)).to_string();
+    let schema = syn::LitInt::new(
+        &format!("{}u64", schema.unwrap_or(SchemaHash::from_u64(0))),
+        proc_macro2::Span::call_site(),
+    );
     let idempotent = decl.idempotent;
     let vis = &syntax.vis;
     syn::parse_quote! {

@@ -292,7 +292,7 @@ impl AppManifest {
 pub const SDK_WIRE_TYPES: &[(&str, &str)] = &[
     (
         "rweb::rpc::RpcError",
-        "rweb-sdk RpcError 2: NoTransport | InvalidName(String) | UnknownSchema(String) | SchemaConflict { current: Option<u64> } | Codec(String) | Transport(String) | Server { status: u16, message: String } | InvalidSchema(String)",
+        "rweb-sdk RpcError 3: NoTransport | InvalidName(String) | UnknownSchema(String) | SchemaConflict { current: Option<u64> } | Codec(String) | Transport(String) | Server { status: u16, message: String }",
     ),
     (
         "rweb::doc::Document",
@@ -402,7 +402,6 @@ mod tests {
             }),
             [6, 0x94, 0x03, 1, b'x']
         );
-        assert_eq!(enc(&RpcError::InvalidSchema("y".into())), [7, 1, b'y']);
         assert_eq!(
             enc(&RpcError::SchemaConflict {
                 current: Some(crate::protocol::hash::SchemaHash::from_u64(1))
