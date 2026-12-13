@@ -1,0 +1,50 @@
+//! The rweb desktop browser.
+//!
+//! A window with tabs, a URL bar, back, forward, reload and stop, permission prompts, find in
+//! page and devtools, around the client runtime (`rweb_runtime`). Every tab runs its page in
+//! a headless runtime tab ([`rweb_runtime::tree`]) and the browser draws what the page built:
+//! element trees through its own translation ([`page`]), documents in `rweb_flow`'s
+//! document view, scenes in `rweb_3d`'s scene view. See `docs/BROWSER.md`.
+//!
+//! The model (addresses, the URL bar, history, tabs, prompts, devtools, find, the network
+//! thread) has no windowing dependency and is always compiled; the window is behind the
+//! `gpui` feature ([`gpui`], built on the stable toolchain).
+
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+
+pub mod address;
+pub mod cli;
+pub mod devtools;
+pub mod embedder;
+pub mod find;
+pub mod history;
+pub mod net;
+pub mod page;
+pub mod tab;
+pub mod tabs;
+pub mod urlbar;
+
+#[cfg(feature = "gpui")]
+pub mod gpui;
+
+use std::rc::Rc;
+use std::time::Instant;
+
+use rweb_runtime::{Embedder, Fetcher, Runtime, RuntimeLimits};
+
+/// The browser's runtime: over `fetcher` and `embedder` with `limits`, timing transfers from
+/// now, and keeping symbol caches under `cache_dir` when given (else in memory).
+pub fn runtime(
+    fetcher: Rc<dyn Fetcher>,
+    embedder: Rc<dyn Embedder>,
+    limits: RuntimeLimits,
+    cache_dir: Option<std::path::PathBuf>,
+) -> Runtime {
+    let start = Instant::now();
+    let rt = Runtime::new(fetcher, embedder, limits).with_clock(Rc::new(move || start.elapsed()));
+    match cache_dir {
+        Some(dir) => rt.with_cache_dir(dir),
+        None => rt,
+    }
+}

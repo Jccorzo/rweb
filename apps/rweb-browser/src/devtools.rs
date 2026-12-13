@@ -1,0 +1,339 @@
+//! Devtools: what a tab's page is made of and what it costs, read from the runtime, and a
+//! local editor for its code.
+//!
+//! Devtools have no authority of their own: they read what the runtime already holds for the
+//! tab (the page's projected client source, the transfer log, the symbol cache counts, memory
+//! and GPU use against the limits, the diagnostics), and the only thing they change is the
+//! page's code, here, through [`crate::tab::BrowserTab::edit_locally`]: never sent, marked
+//! "locally modified", gone on reload. An edit cannot ask for capabilities the page's route
+//! header did not grant.
+//!
+//! The drawer's state is one value ([`Devtools`]) moved by one function
+//! ([`Devtools::apply`]):
+//!
+//! ```text
+//!   Closed ── toggle ──▶ Open(Viewing) ── edit(module) ──▶ Open(Editing{module, text})
+//!     ▲                    ▲   ▲                              │ change text
+//!     └──── toggle ────────┘   ├──── applied ─────────────────┤
+//!                              ├──── cancel ──────────────────┤
+//!                              │                              ▼ rejected(error)
+//!                              └──── cancel ── Open(Rejected{module, text, error})
+//!                                                (change text → Editing)
+//! ```
+
+use rweb_runtime::bridge::TabId;
+use rweb_runtime::tab::TabError;
+use rweb_runtime::transport::{TransferEvent, TransferKind};
+use rweb_runtime::{CacheStats, Diagnostic};
+
+use crate::tab::BrowserTab;
+
+/// The drawer. See the module documentation.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Devtools {
+    /// Not shown.
+    #[default]
+    Closed,
+    /// Shown.
+    Open(EditState),
+}
+
+/// The code editor's state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditState {
+    /// The page's source, read-only.
+    Viewing,
+    /// Editing module `module`.
+    Editing {
+        /// The module.
+        module: String,
+        /// The text being edited.
+        text: String,
+    },
+    /// The last apply was refused (the code does not compile, or the page moved on); the text
+    /// is kept to fix.
+    Rejected {
+        /// The module.
+        module: String,
+        /// The text that was refused.
+        text: String,
+        /// Why.
+        error: String,
+    },
+}
+
+/// What moves the drawer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DevtoolsEvent {
+    /// Show or hide it.
+    Toggle,
+    /// Start editing `module`, from `text` (its current source).
+    Edit {
+        /// The module.
+        module: String,
+        /// Its source.
+        text: String,
+    },
+    /// The text changed.
+    Change(String),
+    /// The edit was applied to the page.
+    Applied,
+    /// The edit was refused.
+    Rejected(String),
+    /// Leave the editor.
+    Cancel,
+}
+
+impl Devtools {
+    /// The transition function: the only place the drawer's state changes.
+    pub fn apply(&mut self, event: DevtoolsEvent) {
+        use DevtoolsEvent as E;
+        use EditState as S;
+        let next = match (std::mem::take(self), event) {
+            (Self::Closed, E::Toggle) => Self::Open(S::Viewing),
+            (Self::Open(_), E::Toggle) => Self::Closed,
+            (Self::Open(_), E::Edit { module, text }) => Self::Open(S::Editing { module, text }),
+            (
+                Self::Open(S::Editing { module, .. } | S::Rejected { module, .. }),
+                E::Change(text),
+            ) => Self::Open(S::Editing { module, text }),
+            (Self::Open(S::Editing { .. }), E::Applied) => Self::Open(S::Viewing),
+            (Self::Open(S::Editing { module, text }), E::Rejected(error)) => {
+                Self::Open(S::Rejected {
+                    module,
+                    text,
+                    error,
+                })
+            }
+            (Self::Open(_), E::Cancel) => Self::Open(S::Viewing),
+            (s, _) => s,
+        };
+        *self = next;
+    }
+
+    /// Whether it is shown.
+    pub fn is_open(&self) -> bool {
+        matches!(self, Self::Open(_))
+    }
+
+    /// The module and text being edited, if any.
+    pub fn editing(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::Open(
+                EditState::Editing { module, text } | EditState::Rejected { module, text, .. },
+            ) => Some((module, text)),
+            _ => None,
+        }
+    }
+}
+
+/// One module of the page's code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleSource {
+    /// Its name.
+    pub name: String,
+    /// Its projected client source: what the browser received and runs.
+    pub source: String,
+}
+
+/// What devtools show for a tab, read at one moment.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Snapshot {
+    /// The runtime tab.
+    pub tab: Option<TabId>,
+    /// The page's origin and path.
+    pub page: Option<String>,
+    /// Its modules.
+    pub modules: Vec<ModuleSource>,
+    /// Whether it runs code edited here.
+    pub locally_modified: bool,
+    /// Requests and frames, oldest first.
+    pub transfers: Vec<TransferEvent>,
+    /// Bytes received in all.
+    pub bytes_received: u64,
+    /// Where the page's code items came from when it loaded.
+    pub cache: CacheStats,
+    /// CPU-side bytes the tab holds, and the soft and hard bounds.
+    pub memory: (usize, usize, usize),
+    /// GPU bytes the tab holds, the origin's whole use, and its budget.
+    pub gpu: (u64, u64, u64),
+    /// The page's error, if the tab is failed or showing a banner.
+    pub error: Option<String>,
+    /// Diagnostics from events and tasks.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl Snapshot {
+    /// What devtools show for `tab` now.
+    pub fn of(tab: &BrowserTab) -> Self {
+        let Some(t) = tab.runtime_tab() else {
+            return Self {
+                diagnostics: tab.diagnostics().to_vec(),
+                ..Self::default()
+            };
+        };
+        let h = t.handle();
+        let ctx = h.context();
+        let limits = tab.runtime().limits();
+        let instance = h.borrow();
+        let page = instance.current_page().and_then(|p| instance.page(p));
+        let memory = instance.memory();
+        let ledger = tab.runtime().gpu_ledger(&ctx.origin);
+        let ledger = ledger.borrow();
+        let error = match instance.state() {
+            rweb_runtime::TabState::Failed { error, .. } => Some(error.to_string()),
+            _ => None,
+        };
+        Self {
+            tab: Some(ctx.tab),
+            page: page.map(|p| format!("{}{}", ctx.origin, p.path)),
+            modules: page
+                .map(|p| {
+                    p.program
+                        .modules
+                        .iter()
+                        .map(|m| ModuleSource {
+                            name: m.name.clone(),
+                            source: m.source.clone(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            locally_modified: page.is_some_and(|p| p.locally_modified),
+            transfers: ctx.stats.log(),
+            bytes_received: ctx.stats.bytes_received(),
+            cache: page.map(|p| p.cache).unwrap_or_default(),
+            memory: (
+                memory.total(),
+                limits.memory.soft_bytes,
+                limits.memory.hard_bytes,
+            ),
+            gpu: (
+                ledger.owner_bytes(ctx.gpu.owner()),
+                ledger.used(),
+                ledger.budget(),
+            ),
+            error,
+            diagnostics: tab.diagnostics().to_vec(),
+        }
+    }
+
+    /// The transfer log as lines: `+12.3 ms  GET http://…` and `+12.9 ms  code  4.1 KB`, times
+    /// from the first entry.
+    pub fn transfer_lines(&self) -> Vec<String> {
+        let start = self.transfers.iter().find_map(|e| e.at);
+        self.transfers
+            .iter()
+            .map(|e| {
+                let at = match (e.at, start) {
+                    (Some(at), Some(s)) => {
+                        format!("+{:.1} ms", at.saturating_sub(s).as_secs_f64() * 1000.0)
+                    }
+                    _ => "-".to_owned(),
+                };
+                match &e.kind {
+                    TransferKind::Request { url } => format!("{at}  request  {url}"),
+                    TransferKind::Frame { kind, bytes } => {
+                        format!("{at}  {kind}  {}", bytes_text(*bytes as u64))
+                    }
+                }
+            })
+            .collect()
+    }
+}
+
+/// `512 B`, `4.1 KB`, `2.0 MB`.
+pub fn bytes_text(n: u64) -> String {
+    match n {
+        0..1024 => format!("{n} B"),
+        1024..1_048_576 => format!("{:.1} KB", n as f64 / 1024.0),
+        _ => format!("{:.1} MB", n as f64 / 1_048_576.0),
+    }
+}
+
+/// The text a refused edit shows.
+pub fn edit_error(e: &TabError) -> String {
+    e.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn the_drawer_moves_only_as_drawn() {
+        let mut d = Devtools::default();
+        d.apply(DevtoolsEvent::Change("x".into()));
+        assert_eq!(d, Devtools::Closed);
+        d.apply(DevtoolsEvent::Toggle);
+        assert_eq!(d, Devtools::Open(EditState::Viewing));
+        d.apply(DevtoolsEvent::Applied);
+        assert_eq!(d, Devtools::Open(EditState::Viewing), "nothing to apply");
+        d.apply(DevtoolsEvent::Edit {
+            module: "m".into(),
+            text: "a".into(),
+        });
+        d.apply(DevtoolsEvent::Change("b".into()));
+        assert_eq!(d.editing(), Some(("m", "b")));
+        d.apply(DevtoolsEvent::Rejected("does not compile".into()));
+        assert_eq!(
+            d,
+            Devtools::Open(EditState::Rejected {
+                module: "m".into(),
+                text: "b".into(),
+                error: "does not compile".into()
+            })
+        );
+        assert_eq!(d.editing(), Some(("m", "b")), "the text is kept to fix");
+        d.apply(DevtoolsEvent::Change("c".into()));
+        d.apply(DevtoolsEvent::Applied);
+        assert_eq!(d, Devtools::Open(EditState::Viewing));
+        d.apply(DevtoolsEvent::Edit {
+            module: "m".into(),
+            text: "a".into(),
+        });
+        d.apply(DevtoolsEvent::Cancel);
+        assert_eq!(d, Devtools::Open(EditState::Viewing));
+        d.apply(DevtoolsEvent::Toggle);
+        assert!(!d.is_open());
+    }
+
+    #[test]
+    fn transfer_lines_and_sizes() {
+        let s = Snapshot {
+            transfers: vec![
+                TransferEvent {
+                    at: Some(Duration::from_millis(100)),
+                    kind: TransferKind::Request {
+                        url: "http://127.0.0.1:1/orders".into(),
+                    },
+                },
+                TransferEvent {
+                    at: Some(Duration::from_micros(112_300)),
+                    kind: TransferKind::Frame {
+                        kind: "code",
+                        bytes: 4200,
+                    },
+                },
+                TransferEvent {
+                    at: None,
+                    kind: TransferKind::Frame {
+                        kind: "props",
+                        bytes: 12,
+                    },
+                },
+            ],
+            ..Snapshot::default()
+        };
+        assert_eq!(
+            s.transfer_lines(),
+            [
+                "+0.0 ms  request  http://127.0.0.1:1/orders",
+                "+12.3 ms  code  4.1 KB",
+                "-  props  12 B"
+            ]
+        );
+        assert_eq!(bytes_text(3 * 1_048_576), "3.0 MB");
+    }
+}

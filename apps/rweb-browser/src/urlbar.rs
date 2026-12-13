@@ -1,0 +1,230 @@
+//! The URL bar: what it shows ([`UrlBar`]), computed by one function ([`UrlBar::of`]) from the
+//! two things it depends on: what the user is doing with it ([`Typing`], the bar's only state
+//! of its own, moved by [`Typing::apply`]) and how the tab's page load stands
+//! ([`LoadState`]).
+//!
+//! ```text
+//!   Typing:  Off ── focus ──▶ Text{text} ── edit ──▶ Text{text}
+//!             ▲                 │  │
+//!             │◀─ escape/blur ──┘  └─ submit ─▶ Off (accepted) or Refused{error}
+//!             │◀──────── focus/navigation ─────────────────────────┘
+//!
+//!   UrlBar = Editing{text}  while typing (a load in the background does not replace it)
+//!          | Failed{error}  for a refused address, or a load that failed or crashed
+//!          | Loading{progress} while the page loads (fetching → code → props)
+//!          | Idle           otherwise: the page's address, origin first
+//! ```
+//!
+//! Because the bar is derived, it cannot disagree with the tab: there is no "loading" flag to
+//! forget to clear when a load is overtaken, stopped or crashes.
+
+use crate::tab::LoadState;
+
+/// How far a page load has come, from the runtime tab's states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Progress {
+    /// The request is out; nothing has come back yet.
+    Fetching,
+    /// The route header is in; the code is being assembled and compiled.
+    Code,
+    /// The code compiled; the page's data is on its way.
+    Props,
+}
+
+impl Progress {
+    /// The share of the bar to fill, out of 100.
+    pub fn percent(self) -> u8 {
+        match self {
+            Self::Fetching => 20,
+            Self::Code => 50,
+            Self::Props => 80,
+        }
+    }
+
+    /// What the bar says.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fetching => "connecting",
+            Self::Code => "loading code",
+            Self::Props => "loading data",
+        }
+    }
+}
+
+/// What the URL bar shows. See the module documentation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UrlBar {
+    /// The address of the page, with its origin and security state.
+    Idle,
+    /// The user is typing.
+    Editing {
+        /// What they typed so far.
+        text: String,
+    },
+    /// A page is loading.
+    Loading {
+        /// How far it has come.
+        progress: Progress,
+    },
+    /// The typed address was refused, or the load failed: why, with a retry.
+    Failed {
+        /// Why.
+        error: String,
+    },
+}
+
+impl UrlBar {
+    /// What the bar shows, given what the user is doing and how the load stands.
+    pub fn of(typing: &Typing, load: &LoadState) -> Self {
+        match typing {
+            Typing::Text { text } => Self::Editing { text: text.clone() },
+            Typing::Refused { error } => Self::Failed {
+                error: error.clone(),
+            },
+            Typing::Off => match load {
+                LoadState::Loading { progress, .. } => Self::Loading {
+                    progress: *progress,
+                },
+                LoadState::Failed { error, .. } => Self::Failed {
+                    error: error.to_string(),
+                },
+                LoadState::Crashed { reason, .. } => Self::Failed {
+                    error: reason.clone(),
+                },
+                LoadState::Blank | LoadState::Ready { .. } => Self::Idle,
+            },
+        }
+    }
+
+    /// Whether the bar offers a retry (a load failed or crashed; not a refused address).
+    pub fn offers_retry(&self, typing: &Typing) -> bool {
+        matches!(self, Self::Failed { .. }) && matches!(typing, Typing::Off)
+    }
+}
+
+/// What the user is doing with the bar: its only state of its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Typing {
+    /// Nothing: the bar shows the page.
+    #[default]
+    Off,
+    /// Typing.
+    Text {
+        /// What they typed so far.
+        text: String,
+    },
+    /// They submitted an address the browser refuses; shown until they type or navigate.
+    Refused {
+        /// Why.
+        error: String,
+    },
+}
+
+/// What moves [`Typing`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TypingEvent {
+    /// The user focused the bar; editing starts from `current` (the page's URL).
+    Focus {
+        /// The text to start from.
+        current: String,
+    },
+    /// The user changed the text.
+    Edit(String),
+    /// The user pressed escape, or left the bar without submitting.
+    Escape,
+    /// The user submitted and the address was accepted, or the tab navigated by other means
+    /// (a link, back, a page's `Navigator`).
+    Navigated,
+    /// The user submitted an address the browser refuses.
+    Refused(String),
+}
+
+impl Typing {
+    /// The transition function: the only place the bar's own state changes.
+    pub fn apply(&mut self, event: TypingEvent) {
+        use TypingEvent as E;
+        let next = match (std::mem::take(self), event) {
+            (Self::Text { text }, E::Focus { .. }) => Self::Text { text },
+            (_, E::Focus { current }) => Self::Text { text: current },
+            (Self::Text { .. }, E::Edit(text)) => Self::Text { text },
+            (Self::Text { .. } | Self::Refused { .. }, E::Escape) => Self::Off,
+            (_, E::Navigated) => Self::Off,
+            (_, E::Refused(error)) => Self::Refused { error },
+            (s, _) => s,
+        };
+        *self = next;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::address::Address;
+    use rweb_runtime::Diagnostic;
+    use rweb_runtime::tab::TabError;
+
+    fn addr() -> Address {
+        Address::parse("https://a.test/x").unwrap()
+    }
+
+    #[test]
+    fn the_bar_is_derived_from_typing_and_the_load() {
+        let loading = LoadState::Loading {
+            address: addr(),
+            progress: Progress::Code,
+        };
+        let failed = LoadState::Failed {
+            address: addr(),
+            error: TabError::Load(Diagnostic::general("x", "no route")),
+            last_good: false,
+        };
+        let mut t = Typing::default();
+        assert_eq!(UrlBar::of(&t, &LoadState::Blank), UrlBar::Idle);
+        assert_eq!(
+            UrlBar::of(&t, &loading),
+            UrlBar::Loading {
+                progress: Progress::Code
+            }
+        );
+        let bar = UrlBar::of(&t, &failed);
+        assert!(matches!(&bar, UrlBar::Failed { error } if error.contains("no route")));
+        assert!(bar.offers_retry(&t));
+
+        // Typing wins over the load; focusing again keeps what was typed.
+        t.apply(TypingEvent::Focus {
+            current: "https://a.test/x".into(),
+        });
+        t.apply(TypingEvent::Edit("b.test".into()));
+        t.apply(TypingEvent::Focus {
+            current: "https://a.test/x".into(),
+        });
+        assert_eq!(
+            UrlBar::of(&t, &loading),
+            UrlBar::Editing {
+                text: "b.test".into()
+            }
+        );
+        t.apply(TypingEvent::Refused("plain HTTP".into()));
+        let bar = UrlBar::of(&t, &LoadState::Blank);
+        assert_eq!(
+            bar,
+            UrlBar::Failed {
+                error: "plain HTTP".into()
+            }
+        );
+        assert!(!bar.offers_retry(&t), "a refused address is not retried");
+        t.apply(TypingEvent::Escape);
+        assert_eq!(t, Typing::Off);
+
+        t.apply(TypingEvent::Focus {
+            current: "u".into(),
+        });
+        t.apply(TypingEvent::Navigated);
+        assert_eq!(t, Typing::Off);
+        // Edits only count while typing.
+        t.apply(TypingEvent::Edit("x".into()));
+        assert_eq!(t, Typing::Off);
+        assert!(Progress::Fetching < Progress::Props);
+        assert!(Progress::Code.percent() > Progress::Fetching.percent());
+    }
+}

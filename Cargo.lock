@@ -6647,6 +6647,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "rweb-browser"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "futures-core",
+ "gpui-kit",
+ "hyper",
+ "hyper-util",
+ "postcard",
+ "rweb-3d",
+ "rweb-example-orders",
+ "rweb-flow",
+ "rweb-protocol",
+ "rweb-runtime",
+ "rweb-sdk",
+ "rweb-server",
+ "serde",
+ "tokio",
+ "tower",
+ "zstd",
+]
+
+[[package]]
 name = "rweb-example-orders"
 version = "0.1.0"
 dependencies = [

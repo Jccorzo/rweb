@@ -10,6 +10,7 @@ members = [
     "crates/rweb-3d",
     "examples/orders",
     "apps/rweb-wasm-shell",
+    "apps/rweb-browser",
     "tools/rweb-shell-build",
     "tests/fixture-server",
     "tests/fixture-client",

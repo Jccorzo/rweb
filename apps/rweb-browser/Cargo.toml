@@ -1,0 +1,55 @@
+[package]
+name = "rweb-browser"
+description = "The rweb desktop browser: tabs, a URL bar, permission prompts, find and devtools around the client runtime, on GPUI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "rweb_browser"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rweb-browser"
+path = "src/main.rs"
+required-features = ["gpui"]
+
+[features]
+default = []
+# The window: chrome, page area and devtools on GPUI, with documents in rweb-flow's
+# `DocumentFlow` and scenes in rweb-3d's `Scene3dView`. Builds on the stable toolchain only.
+gpui = ["dep:gpui-kit", "rweb-flow/gpui", "rweb-3d/gpui"]
+# GPUI's headless test harness, for the `gpui` tests.
+gpui-test = ["gpui", "gpui-kit/test-support", "rweb-flow/gpui-test", "rweb-3d/gpui-test"]
+
+[dependencies]
+rweb-runtime = { workspace = true, features = ["native"] }
+rweb-sdk.workspace = true
+rweb-flow.workspace = true
+rweb-3d.workspace = true
+futures-core.workspace = true
+tokio = { workspace = true, features = ["rt", "net", "time", "sync", "macros"] }
+gpui-kit = { workspace = true, optional = true }
+
+[dev-dependencies]
+rweb-protocol.workspace = true
+rweb-server = { workspace = true, features = ["http"] }
+rweb-example-orders = { path = "../../examples/orders" }
+axum.workspace = true
+hyper = { workspace = true, features = ["server", "client", "http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+tower = { workspace = true, features = ["util"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+serde.workspace = true
+postcard.workspace = true
+zstd.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "gpui"
+required-features = ["gpui-test"]
