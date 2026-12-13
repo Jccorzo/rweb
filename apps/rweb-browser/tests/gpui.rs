@@ -651,3 +651,59 @@ async fn shortcuts_drive_the_chrome(cx: &mut TestAppContext) {
         FindBar::Open { .. }
     ));
 }
+
+#[gpui_kit::test]
+async fn a_smoke_run_reports_once_after_drawing_the_settled_page(cx: &mut TestAppContext) {
+    use rweb_browser::cli::SmokeOutcome;
+    use std::cell::RefCell;
+
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    server.answer("/a", scripted::Answer::frames(&doc_bytes("/a", "A")));
+    let outcomes: Rc<RefCell<Vec<SmokeOutcome>>> = Rc::default();
+    let sink = outcomes.clone();
+    h.update(cx, |w, cx| {
+        // The scripted origin is plain http off loopback, which the URL bar refuses: that is
+        // reported at once.
+        w.smoke(
+            &address("/a"),
+            Duration::from_secs(30),
+            Box::new(move |o| sink.borrow_mut().push(o)),
+            cx,
+        )
+    });
+    let refused = outcomes.borrow().clone();
+    assert!(
+        matches!(&refused[..], [SmokeOutcome::Failed(reason)] if reason.contains("http")),
+        "{refused:?}"
+    );
+
+    // A served page: reported once, after the load settles, as drawn.
+    let h = open(cx, Rc::new(server.clone()));
+    server.answer_url(
+        "http://localhost:4000/a",
+        scripted::Answer::frames(&doc_bytes("/a", "A")),
+    );
+    let outcomes: Rc<RefCell<Vec<SmokeOutcome>>> = Rc::default();
+    let sink = outcomes.clone();
+    h.update(cx, |w, cx| {
+        w.smoke(
+            "localhost:4000/a",
+            Duration::from_secs(30),
+            Box::new(move |o| sink.borrow_mut().push(o)),
+            cx,
+        )
+    });
+    h.ready(cx).await;
+    cx.run_until_parked();
+    let drawn = outcomes.borrow().clone();
+    assert!(
+        matches!(&drawn[..], [SmokeOutcome::Drawn { state, .. }] if state == "ready"),
+        "{drawn:?}"
+    );
+    let line = drawn[0].line("http://localhost:4000/a");
+    assert!(
+        line.starts_with("ok http://localhost:4000/a ready "),
+        "{line}"
+    );
+}

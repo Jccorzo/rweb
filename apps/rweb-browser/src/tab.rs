@@ -102,6 +102,19 @@ pub enum LoadState {
     },
 }
 
+impl LoadState {
+    /// A short name for the state, for logs and the smoke line.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Blank => "blank".into(),
+            Self::Loading { progress, .. } => format!("loading: {}", progress.label()),
+            Self::Ready { .. } => "ready".into(),
+            Self::Failed { error, .. } => format!("failed: {error}"),
+            Self::Crashed { reason, .. } => format!("crashed: {reason}"),
+        }
+    }
+}
+
 /// What the page area shows, translated from the runtime's view.
 #[derive(Debug)]
 pub enum PageView {

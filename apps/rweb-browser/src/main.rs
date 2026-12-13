@@ -66,7 +66,14 @@ fn main() {
                 let mut w =
                     BrowserWindow::new(runtime, embedder, Rc::new(PlatformFilePicker), window, cx);
                 match (&first, smoke) {
-                    (Some(u), true) => w.smoke(u, SMOKE_GUARD, cx),
+                    (Some(u), true) => {
+                        let line_url = u.clone();
+                        let report: rweb_browser::gpui::SmokeReport = Box::new(move |outcome| {
+                            println!("{}", outcome.line(&line_url));
+                            std::process::exit(outcome.status());
+                        });
+                        w.smoke(u, SMOKE_GUARD, report, cx)
+                    }
                     (Some(u), false) => w.submit(u, cx),
                     (None, _) => {}
                 }

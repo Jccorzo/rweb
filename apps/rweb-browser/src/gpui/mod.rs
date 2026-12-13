@@ -33,8 +33,8 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, FontWeight, KeyBinding,
-    KeyBindingContextPredicate, PathPromptOptions, SharedString, Subscription, Task,
+    AnyElement, AnyWindowHandle, App, ClipboardItem, Context, Entity, FocusHandle, FontWeight,
+    KeyBinding, KeyBindingContextPredicate, PathPromptOptions, SharedString, Subscription, Task,
     TestSupportExt as _, Window, actions, div, px, rgba,
 };
 use rweb_3d::gpui::{FetchFuture, ModelSource, Scene3dOptions, Scene3dView};
@@ -196,11 +196,20 @@ struct TabUi {
     _subscription: Subscription,
 }
 
-/// A smoke run in progress: the window reports the first frame drawn once the load settles.
+/// Where a smoke run's outcome goes (the binary prints it and exits).
+pub type SmokeReport = Box<dyn FnOnce(SmokeOutcome)>;
+
+/// A smoke run in progress. `report` is taken once, by whichever comes first: the load
+/// settling (and a frame drawn) or the guard.
 struct Smoke {
-    url: String,
     started: Instant,
-    reported: bool,
+    report: Option<SmokeReport>,
+}
+
+impl Smoke {
+    fn take(&mut self) -> Option<SmokeReport> {
+        self.report.take()
+    }
 }
 
 /// The browser window's root view. See the module documentation.
@@ -218,6 +227,7 @@ pub struct BrowserWindow {
     focus: FocusHandle,
     scene_options: Scene3dOptions,
     smoke: Option<Smoke>,
+    handle: AnyWindowHandle,
     _service: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -263,6 +273,7 @@ impl BrowserWindow {
             focus: cx.focus_handle(),
             scene_options: Scene3dOptions::default(),
             smoke: None,
+            handle: window.window_handle(),
             _service: service,
             _subscriptions: subscriptions,
         };
@@ -507,6 +518,7 @@ impl BrowserWindow {
         {
             tab.finished(generation, result);
         }
+        self.check_smoke(cx);
         cx.notify();
     }
 
@@ -850,13 +862,20 @@ impl BrowserWindow {
 
     // --- Smoke ----------------------------------------------------------------------------
 
-    /// Loads `url` in the active tab and, once the load settles and a frame is drawn, prints
-    /// the smoke line and exits the process. A guard ends the run after `guard`.
-    pub fn smoke(&mut self, url: &str, guard: Duration, cx: &mut Context<Self>) {
+    /// Loads `url` in the active tab and, once the load settles, draws a frame and hands the
+    /// outcome to `report`. If nothing settles within `guard`, `report` gets a failure saying
+    /// how far the load came. The frame is drawn here rather than waiting for the display,
+    /// which does not draw a window that is hidden or covered.
+    pub fn smoke(
+        &mut self,
+        url: &str,
+        guard: Duration,
+        report: SmokeReport,
+        cx: &mut Context<Self>,
+    ) {
         self.smoke = Some(Smoke {
-            url: url.to_owned(),
             started: Instant::now(),
-            reported: false,
+            report: Some(report),
         });
         self.submit(url, cx);
         if self.tabs.active().address().is_none() {
@@ -864,47 +883,66 @@ impl BrowserWindow {
                 UrlBar::Failed { error } => error,
                 other => format!("{other:?}"),
             };
-            finish_smoke(url, &SmokeOutcome::Failed(error));
-        }
-        let url = url.to_owned();
-        cx.spawn(async move |_, cx| {
-            cx.background_executor().timer(guard).await;
-            finish_smoke(
-                &url,
-                &SmokeOutcome::Failed(format!("no frame after {}s", guard.as_secs())),
-            );
-        })
-        .detach();
-    }
-
-    fn check_smoke(&mut self, window: &mut Window) {
-        let Some(smoke) = &mut self.smoke else { return };
-        if smoke.reported {
+            if let Some(report) = self.smoke.as_mut().and_then(Smoke::take) {
+                report(SmokeOutcome::Failed(error));
+            }
             return;
         }
-        let state = self.tabs.active().load_state();
-        let outcome = match &state {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(guard).await;
+            let _ = this.update(cx, |w, _| {
+                let stage = w.tabs.active().load_state().label();
+                if let Some(report) = w.smoke.as_mut().and_then(Smoke::take) {
+                    report(SmokeOutcome::Failed(format!(
+                        "no frame after {}s: {stage}",
+                        guard.as_secs()
+                    )));
+                }
+            });
+        })
+        .detach();
+        self.check_smoke(cx);
+    }
+
+    /// Once the smoke run's load settles: draw a frame, then report.
+    fn check_smoke(&mut self, cx: &mut Context<Self>) {
+        let Some(smoke) = &mut self.smoke else { return };
+        if smoke.report.is_none() {
+            return;
+        }
+        let failure = match self.tabs.active().load_state() {
             LoadState::Loading { .. } | LoadState::Blank => return,
             LoadState::Ready { .. } => None,
-            LoadState::Failed { error, .. } => Some(SmokeOutcome::Failed(error.to_string())),
-            LoadState::Crashed { reason, .. } => Some(SmokeOutcome::Failed(reason.clone())),
+            LoadState::Failed { error, .. } => Some(error.to_string()),
+            LoadState::Crashed { reason, .. } => Some(reason),
         };
-        smoke.reported = true;
-        let url = smoke.url.clone();
+        let Some(report) = smoke.take() else { return };
         let started = smoke.started;
-        let runtime_state = self
-            .tabs
-            .active()
-            .runtime_tab()
-            .map_or("none", |t| t.handle().state_name())
-            .to_owned();
-        window.on_next_frame(move |_, _| {
-            let outcome = outcome.unwrap_or(SmokeOutcome::Drawn {
-                state: runtime_state,
-                elapsed: started.elapsed(),
+        let handle = self.handle;
+        cx.spawn(async move |this, cx| {
+            let drawn = cx.update_window(handle, |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
             });
-            finish_smoke(&url, &outcome);
-        });
+            let state = this
+                .read_with(cx, |w, _| {
+                    w.tabs
+                        .active()
+                        .runtime_tab()
+                        .map_or("none", |t| t.handle().state_name())
+                        .to_owned()
+                })
+                .unwrap_or_else(|_| "closed".to_owned());
+            report(match (failure, drawn) {
+                (Some(reason), _) => SmokeOutcome::Failed(reason),
+                (None, Err(e)) => SmokeOutcome::Failed(format!("the frame was not drawn: {e}")),
+                (None, Ok(())) => SmokeOutcome::Drawn {
+                    state,
+                    elapsed: started.elapsed(),
+                },
+            });
+        })
+        .detach();
     }
 
     // --- Rendering ------------------------------------------------------------------------
@@ -1506,11 +1544,6 @@ impl BrowserWindow {
     }
 }
 
-fn finish_smoke(url: &str, outcome: &SmokeOutcome) -> ! {
-    println!("{}", outcome.line(url));
-    std::process::exit(outcome.status())
-}
-
 fn chrome_button(
     id: &str,
     text: &str,
@@ -1645,7 +1678,6 @@ impl Render for BrowserWindow {
                         .child(page),
                 )
                 .children(self.render_devtools(cx));
-        self.check_smoke(window);
         root
     }
 }
