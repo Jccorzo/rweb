@@ -13,7 +13,7 @@
 //! # What surfaces send
 //!
 //! A surface calls its listener from inside platform callbacks, where the tab may be borrowed.
-//! So the listener ([`Relay`]) never touches a tab: it answers a navigation at once with the
+//! So the listener (`Relay`) never touches a tab: it answers a navigation at once with the
 //! navigation rule ([`rweb_webview::judge_navigation`]), queues any verdict other than "go"
 //! and every event in an inbox ([`Inbound`]), and wakes the window (the embedder's
 //! [`Signal`](crate::embedder::Signal)). The window hands the queue to the tabs on its next
