@@ -1,0 +1,318 @@
+# The rweb protocol
+
+This document describes every byte and header a browser and an rweb server exchange, precisely
+enough to write a second implementation. The reference implementation is the `rweb-protocol`
+crate; where this document and the crate disagree, that is a bug in one of them.
+
+Conventions: integers are unsigned and little-endian unless stated otherwise. `u32 len, UTF-8`
+means a 4-byte length followed by that many bytes of valid UTF-8. A reader treats all input as
+hostile: every length is checked against the bytes that remain and against its limits before
+anything is allocated, and every failure is an error, never a guess.
+
+## 1. One URL, three representations
+
+A page has one URL (`https://example.com/orders/42`). The server picks the representation from
+the `Accept` request header:
+
+| Representation | Media type of the response | For |
+|---|---|---|
+| Frame stream | `application/x-rweb-frame` | the rweb browser and the wasm shell |
+| Markdown | `text/markdown; charset=utf-8` | agents and command-line clients |
+| HTML | `text/html; charset=utf-8` | everything else |
+
+Negotiation follows RFC 9110. Each representation gets the quality (`q`, default 1) of the most
+specific media range that matches it (`type/subtype` over `type/*` over `*/*`); a range whose
+`q` is not a valid qvalue (`0`, `1`, `0.d`, `0.dd`, `0.ddd`, `1.0`, `1.00`, `1.000`) is ignored;
+type and subtype compare case-insensitively; parameters other than `q` are ignored. The highest
+non-zero quality wins. On equal quality, the representation matched by the more specific range
+wins, then the earlier of HTML, Markdown, frame stream. A request without `Accept` gets HTML; a
+request that accepts none of the three gets `406`.
+
+Examples: `text/html,application/xhtml+xml,*/*;q=0.8` is HTML; `*/*` is HTML;
+`text/markdown, */*` is Markdown; `application/x-rweb-frame` is the frame stream;
+`text/*, text/html;q=0` is Markdown; `application/json` is `406`.
+
+Every page response carries `Vary: Accept, X-Rweb-Mode, X-Rweb-Cache`: the body depends on all
+three (the last only for frame streams, whose code part depends on the client's cache).
+
+## 2. Request headers
+
+| Header | On | Value |
+|---|---|---|
+| `X-Rweb-Mode` | page `GET` with the frame media type | `full` (or absent): route header, missing code, props. `code`: route header and code only; the stream has the `CODE_ONLY` flag. Anything else is a `400`. |
+| `X-Rweb-Cache` | page `GET` with the frame media type | The cache digest (section 6) as exactly 342 characters of unpadded base64url (RFC 4648 section 5, alphabet `A-Z a-z 0-9 - _`). Padding, other alphabets, other lengths and non-zero trailing bits are refused. Leading and trailing whitespace is ignored. |
+| `X-Rweb-Schema` | RPC `POST` | The schema hash (section 8) the calling code was built with: `0x` then exactly 16 hex digits. Written in uppercase; read in either case. |
+
+Header names are case-insensitive; the crate's constants are lowercase (`x-rweb-mode`,
+`x-rweb-cache`, `x-rweb-schema`).
+
+## 3. Paths
+
+Every path the protocol serves starts with `/_rweb/`. Routes of an app may not start with
+`/_rweb/` or be `/_rweb`.
+
+- `GET /_rweb/sym/<hash>`: the source text of one item (section 5), `<hash>` as 64 lowercase hex
+  digits. The response is immutable and cacheable forever. Uppercase hex, a trailing slash or
+  anything after the hash is not this path, so every item has exactly one URL.
+- `POST /_rweb/rpc/<segment>/<segment>/...`: a server function (section 7), its name's `::`
+  written as `/`.
+
+## 4. Frame streams
+
+### 4.1 Stream header
+
+```text
+[u8; 4]  magic "RWEB" (0x52 0x57 0x45 0x42)
+u8       protocol major = 1
+u8       stream flags
+```
+
+A reader refuses another magic and another major. Stream flags:
+
+| Bit | Name | Meaning |
+|---|---|---|
+| 0 | `SYMBOL_SLICED` | The code bundle leaves out items the client's cache digest claims. Informational. |
+| 1 | `HAS_DEFERRED_CODE` | `DEFERRED_CODE_ZSTD` frames may follow the props. |
+| 2 | `LIVE_STREAM` | `STREAM_DELTA_POSTCARD` frames may follow the props. |
+| 3 | `CODE_ONLY` | The stream has no props frame. |
+| 4..7 | reserved | Must be 0; a reader refuses a stream that sets one. |
+
+### 4.2 Frames
+
+Each frame is a 9-byte header and a payload:
+
+```text
+u8       kind
+u32      uncompressed payload length
+u32      payload length on the wire
+[u8]     payload (wire length bytes)
+```
+
+Both lengths are at most 16 MiB (16,777,216). For a kind that is not compressed the two lengths
+must be equal. A reader may set lower limits; the reference reader's defaults are 16 MiB per
+frame (both lengths), 64 MiB per stream (headers included), 1,024 modules and 65,536 items in a
+route header or bundle, and 4 KiB per name. It checks the kind, both lengths, the stream limit
+and the frame order (section 4.3) on the header alone, before reading the payload, and it
+allocates for a payload only as its bytes arrive.
+
+| Kind | Name | Compressed | Payload |
+|---|---|---|---|
+| `0x01` | `ROUTE_HEADER` | no | route header (4.4) |
+| `0x02` | `CODE_BUNDLE_ZSTD` | zstd | code bundle (4.5) of the items the client lacks |
+| `0x03` | `INITIAL_PROPS_POSTCARD` | no | the page's props, postcard-encoded |
+| `0x04` | `DEFERRED_CODE_ZSTD` | zstd | code bundle (4.5) not needed for the first render |
+| `0x05` | `STREAM_DELTA_POSTCARD` | no | an update of a live stream, postcard-encoded |
+| `0x7F` | `SERVER_ERROR` | no | server error (4.6) |
+
+Unknown kinds in `0x40..=0x7E` are optional extensions: a reader that does not know one skips
+its payload (without buffering it; the limits still apply) and it does not count in the frame
+order. Any other unknown kind (`0x00`, `0x06..=0x3F`, `0x80..=0xFF`) is an error. A change that
+an older reader must not misread increments the protocol major.
+
+A compressed payload is a zstd frame. A decompressor must stop at the declared uncompressed
+length and treat more output, or less, as an error.
+
+### 4.3 Frame order
+
+A stream moves through these phases; a frame not allowed in the current phase is an error:
+
+| Phase | Allowed next | Then |
+|---|---|---|
+| awaiting route header | `ROUTE_HEADER` | awaiting code if the header marks any item as bundled; else (`CODE_ONLY`) tail; else awaiting props |
+| awaiting code | `CODE_BUNDLE_ZSTD` | tail if `CODE_ONLY`, else awaiting props |
+| awaiting props | `INITIAL_PROPS_POSTCARD` | tail |
+| tail | `DEFERRED_CODE_ZSTD` (only with `HAS_DEFERRED_CODE`), `STREAM_DELTA_POSTCARD` (only with `LIVE_STREAM`) | tail |
+| failed | nothing | |
+
+`SERVER_ERROR` is allowed in every phase except failed, and moves to failed. A stream may end
+only in tail or failed; ending anywhere else (or inside a frame) is a truncated stream. So:
+exactly one route header, first; exactly one code bundle when the route header announces bundled
+items and none otherwise; the code before the props; exactly one props frame unless
+`CODE_ONLY`, where there is none; nothing after an error.
+
+### 4.4 Route header
+
+```text
+u32 len, UTF-8    target: the route pattern the request matched (/orders/{id}), or in an RPC
+                  conflict response the server function's name
+u8                0 = no entry point, 1 = entry point follows (other values are an error)
+  u32 len, UTF-8  entry module
+  u32 len, UTF-8  entry function
+u32               capability mask (section 9); unknown bits are an error
+u32               module count
+  u32 len, UTF-8  module name
+  u32             item count
+    [u8; 32]      item hash (section 5)
+    u8            item flags: bit 0 = bundled; other bits must be 0
+```
+
+No bytes may follow. Each module's items are listed in source order, all of them, cached or
+not: the cache digest has false positives, so the client must always learn every item it needs.
+An item marked bundled is carried by this stream's code bundle; any other item the client takes
+from its cache, or fetches from `/_rweb/sym/<hash>` when it does not have it.
+
+The source of a module is every item's source in manifest order, each followed by one `\n`.
+
+### 4.5 Code bundle (after decompression)
+
+```text
+u32               item count
+  [u8; 32]        item hash
+  u32 len, UTF-8  item source
+```
+
+No bytes may follow. Each hash must equal the BLAKE3 hash of its source, and no hash may appear
+twice. The set of hashes in a `CODE_BUNDLE_ZSTD` must equal the set the route header marks as
+bundled.
+
+### 4.6 Server error
+
+```text
+u16               status, with HTTP meanings (500, 404, 503 ...)
+[u8]              the rest of the payload: a UTF-8 message for the developer console
+```
+
+## 5. Items and their hashes
+
+The server splits a page module's projected source into top-level items (structs, enums,
+consts, impls, functions), each printed in a normalized form. An item's hash is the plain,
+unkeyed BLAKE3 hash of its source's UTF-8 bytes (32 bytes; 64 lowercase hex digits in text). A
+client verifies every item it receives, from a bundle or from `/_rweb/sym/`, against its hash.
+
+## 6. The cache digest
+
+A cuckoo filter of item hashes in exactly 256 bytes: 32 buckets of 4 slots, each slot a `u16`
+fingerprint (0 = empty), stored bucket 0 slot 0, bucket 0 slot 1, ..., bucket 31 slot 3,
+little-endian. Every 256-byte string is a valid digest.
+
+For an item hash `h` (bytes `h[0..32]`):
+
+```text
+fp      = u16 from h[0], h[1] (little-endian); if it is 0, fp = 1
+i1      = h[2] & 31
+alt(fp) = ((fp as u32) * 0x9E3779B1 mod 2^32) >> 27
+i2      = i1 xor alt(fp)
+```
+
+`contains(h)`: `fp` is in bucket `i1` or bucket `i2`.
+
+`insert(h)` (the client's side; any algorithm that only ever stores `fp` in bucket `i1` or `i2`
+produces a digest the server reads correctly): the reference implementation does nothing if
+`contains(h)`; otherwise stores `fp` in the first empty slot of `i1`, else of `i2`; otherwise
+starts at bucket `i1` if `fp` is even, else `i2`, and up to 64 times writes the carried
+fingerprint into slot `(fp + kick) mod 4` of the current bucket (`fp` being the fingerprint
+carried at that step, `kick` counting from 0), carries the fingerprint it replaced to that one's
+other bucket (`bucket xor alt(evicted)`), and stops at the first empty slot there. If 64 moves
+find no empty slot, every move is undone and the insertion fails.
+
+There are no false negatives. The false-positive rate is about `2 * (n / 32) / 65535` for `n`
+stored items: measured 0.006% at 50 items and 0.0095% at 100 items over 200,000 probes. The
+reference insertion fills 124 of the 128 slots before its first failure on a typical sequence.
+The server sends an item whenever the digest does not contain it; a false positive costs the
+client one fetch of `/_rweb/sym/<hash>`.
+
+## 7. Server functions (RPC)
+
+A server function's name is its module path inside the crate, then its function name, joined
+by `::` (`orders::load_order`; `ping` at the crate root). Each segment is an ASCII identifier
+(`[A-Za-z_][A-Za-z0-9_]*`, not `_` alone; a raw identifier's `r#` is dropped); the name is at
+most 1,024 bytes.
+
+```text
+POST /_rweb/rpc/orders/load_order
+Content-Type: application/x-rweb-rpc
+X-Rweb-Schema: 0x8F2A19C04411B002
+
+<postcard encoding of the argument tuple>
+```
+
+The success response (`200`, `Content-Type: application/x-rweb-rpc`) is the postcard encoding
+of the function's return value, a `Result<T, E>`; a function's own error is an `Err` inside a
+`200`. When the request's schema hash is not the server's current one, the server answers `409
+Conflict` with `X-Rweb-Schema` set to its current hash and a code-only frame stream
+(`Content-Type: application/x-rweb-frame`) whose route header names the function and lists the
+modules to rebuild, with the changed items bundled. The client loads that code and retries the
+call by itself only if the function is declared idempotent; otherwise it tells the user the page
+was updated.
+
+## 8. The schema hash
+
+A 64-bit hash of a server function's name, argument types and return type, and of the
+definitions of every named type they reach, computed by the server's build step from the parsed
+source and written both into the client stub and into the server's check table. It is the first
+8 bytes (as a little-endian `u64`) of a BLAKE3 hash in key-derivation mode with context
+`rweb schema hash v1`, over this byte form:
+
+```text
+str(name)                         the RPC name
+list(argument types)              in order; argument names are not hashed
+type(return type)                 `()` when the function returns nothing
+u64 count                         number of reached definitions
+  str(path) def(definition)       sorted by path, byte-wise
+```
+
+with the leading numbers below (tags) one byte each, `u64` 8 bytes little-endian, `str(s)` = `u64` byte length then the bytes, `strs` = `u64`
+count then each `str`, `list` = `u64` count then each `type`, and:
+
+```text
+type   = 1 str(std name) list(args)                  primitive or standard library type
+       | 2 str(path) list(args)                       declared struct or enum
+       | 3 str(path) str(fingerprint) list(args)      registered external type
+       | 4 u64(index)                                  generic parameter of the definition
+       | 5 list(items)                                 tuple; () is the empty tuple
+       | 6 type(element) str(length)                   array
+       | 7 str(text)                                   const generic argument
+def    = 1 u64(generic count) strs(serde) fields       struct
+       | 2 u64(generic count) strs(serde) u64(count) { str(name) strs(serde) fields }   enum
+fields = 1 u64(count) { str(name) strs(serde) type }  named
+       | 2 u64(count) { strs(serde) type }             tuple
+       | 3                                             unit
+```
+
+Normalizations: references, `Box`, `Rc`, `Arc` and `Cow` are their content; `str` is `String`;
+`[T]` is `Vec<T>`; type aliases are replaced by what they name; standard types (primitives, the
+prelude's `String`, `Vec`, `Option`, `Result`, `Box`, and any path starting with `std`, `core` or
+`alloc`) are named by their last path segment; an integer array length is its decimal value; a
+declared type's path is its module path inside the crate and its name (`models::Order`, or
+`Order` at the root); lifetimes are dropped; identifiers lose `r#`.
+
+`serde` strings are the options of every `#[serde(..)]` attribute on the item, field or variant,
+except `bound`, `borrow`, `crate` and `expecting`, each written canonically and the whole list
+sorted byte-wise: a path as its segments joined by `::`; `name = "string"` as `name=` followed by
+the string's value in Rust's debug formatting (double quotes, `escape_debug`); any other value as
+its tokens (identifiers and literals each followed by a space, punctuation characters followed
+by a space unless joined to the next, groups as their delimiters around their content); a list
+`name(a, b)` as `name(` + its options canonical, sorted and joined by `,` + `)`. An attribute
+whose content does not parse as a list of options is written as its tokens.
+
+A type that cannot be resolved (not declared in the files given, not standard, not registered
+as external with a fingerprint) is an error, never skipped.
+
+## 9. Capabilities
+
+A page's capabilities are a `u32` bitset. Bits that no capability has are an error when read.
+
+| Bit | Capability | Elevated (the browser asks the user) |
+|---|---|---|
+| 0 | `OriginHttp`: HTTP to the page's own origin | no |
+| 1 | `OriginKvStore`: the origin's key-value store | no |
+| 2 | `Navigator`: navigate to `https://` URLs | no |
+| 3 | `ClipboardRead` | yes |
+| 4 | `ClipboardWrite` | yes |
+| 5 | `FilePickerRead`: files the user picks | yes |
+| 6 | `CrossOriginHttp`: HTTP to another named origin | yes |
+
+## 10. Route patterns
+
+```text
+pattern  = "/" | ("/" segment)+
+segment  = literal | "{" ident "}" | "{*" ident "}"      ; "{*name}" only as the last segment
+literal  = 1*( ALPHA | DIGIT | "-" | "." | "_" | "~" )
+ident    = (ALPHA | "_") *(ALPHA | DIGIT | "_")          ; ASCII, not "_" alone
+```
+
+No empty segments, no trailing `/` except the root pattern, no parameter mixed with literal text
+in a segment, no parameter name twice, nothing under `/_rweb/`. Matching is case-sensitive and
+exact: `{name}` matches one non-empty segment, `{*name}` one or more non-empty segments joined
+by `/`, and a path with a trailing slash or an empty segment matches nothing. Captured values
+are the raw path text, still percent-encoded.

@@ -63,7 +63,14 @@ struct Grant {
 }
 
 mod sealed {
-    pub trait Sealed {}
+    use super::GrantId;
+
+    /// Not nameable outside this crate, so neither is the constructor.
+    pub trait Sealed {
+        fn from_grant(id: GrantId, origin: String) -> Self
+        where
+            Self: Sized;
+    }
 }
 
 /// Common accessors of the capability types. Sealed: only this crate's types implement it.
@@ -77,11 +84,6 @@ pub trait CapabilityValue: sealed::Sealed {
     /// The origin the grant is for: the page's own origin, or for [`CrossOriginHttp`] the
     /// other origin it may reach (`https://api.example.com`).
     fn origin(&self) -> &str;
-
-    #[doc(hidden)]
-    fn __from_grant(id: GrantId, origin: String) -> Self
-    where
-        Self: Sized;
 }
 
 macro_rules! capability {
@@ -91,7 +93,13 @@ macro_rules! capability {
             grant: Grant,
         }
 
-        impl sealed::Sealed for $name {}
+        impl sealed::Sealed for $name {
+            fn from_grant(id: GrantId, origin: String) -> Self {
+                Self {
+                    grant: Grant { id, origin },
+                }
+            }
+        }
 
         impl CapabilityValue for $name {
             const KIND: Capability = Capability::$kind;
@@ -102,12 +110,6 @@ macro_rules! capability {
 
             fn origin(&self) -> &str {
                 &self.grant.origin
-            }
-
-            fn __from_grant(id: GrantId, origin: String) -> Self {
-                Self {
-                    grant: Grant { id, origin },
-                }
             }
         }
 
@@ -171,11 +173,11 @@ capability! {
 /// only call what the runtime registers for them, and this function is never registered.
 #[doc(hidden)]
 pub mod __runtime_only {
-    use super::{CapabilityValue, GrantId};
+    use super::{CapabilityValue, GrantId, sealed::Sealed};
 
     /// Wraps a grant the runtime has made and recorded under `id`.
     pub fn grant<C: CapabilityValue>(id: u64, origin: impl Into<String>) -> C {
-        C::__from_grant(GrantId(id), origin.into())
+        <C as Sealed>::from_grant(GrantId(id), origin.into())
     }
 }
 

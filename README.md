@@ -1,0 +1,94 @@
+# rweb
+
+A pure-Rust browser and full-stack framework whose pages are Rust source, run on the
+[`hot-ui`](https://crates.io/crates/hot-ui) bytecode VM.
+
+An rweb app is one Rust crate. Its server build runs loaders and server functions; the browser
+receives the page functions as source (with every server body stripped out by the server),
+compiles them to bytecode, and renders them with GPUI. One URL serves three audiences: the rweb
+browser gets a binary frame stream (code it does not have yet, then the page's data), agents get
+Markdown, and everything else gets semantic HTML.
+
+```rust
+use rweb::prelude::*;
+
+#[server(idempotent)]
+pub async fn load_order(id: u64) -> Result<Order, RpcError> {
+    // Runs on the server only. In the browser, this body is a network call.
+    db::orders().find(id).await
+}
+
+#[page("/orders/{id}", loader = load_order)]
+pub fn order_page(order: &Order, net: OriginHttp, window: &mut Window, cx: &mut App) -> AnyElement {
+    // Runs in the browser, with only the authority its parameters grant.
+    ...
+}
+```
+
+## Status
+
+**Early: the protocol, the SDK and the macros exist; the server, the browser and everything
+that renders do not yet.** Nothing is published; every crate has `publish = false`.
+
+| Crate | What it is | State |
+|---|---|---|
+| `crates/rweb-protocol` | The wire protocol: frame streams (incremental decoder for hostile input, encoder, frame order rules), route header with module manifests, code bundles, item and schema hashes, the 256-byte cuckoo cache digest, capability masks, header names and values, content negotiation, URL paths, route patterns, the schema hash over parsed declarations, the page signature rules. Builds for `wasm32-unknown-unknown`. | built |
+| `crates/rweb-sdk` (library `rweb`) | What apps import: `#[page]`, `#[server]`, `manifest!`, opaque capability values, the document model, declarative 3D scene descriptions, the RPC client side, the manifest types. Builds for `wasm32-unknown-unknown`. | built |
+| `crates/rweb-macros` | The proc macros behind `#[page]`, `#[server]` and `manifest!`. | built |
+| `crates/rweb-server` | The server: source projector, item slicer, build step with the schema table, negotiation, HTML and Markdown rendering, symbol and RPC endpoints. | planned |
+| `crates/rweb-runtime` | A browser tab: transport, symbol cache, sandboxed engine, capabilities, memory limits, live upgrade on schema changes. | planned |
+| `crates/rweb-flow` | The document view: virtualized long documents, shaping cache, selection, find. | planned |
+| `crates/rweb-3d` | The 3D view: glTF models, orbit camera, picking, WGSL checks and GPU memory quotas. | planned |
+| `apps/rweb-browser` | The desktop browser. | planned |
+| `apps/rweb-wasm-shell` | A small WebAssembly shell that runs rweb pages in ordinary browsers. | planned |
+
+`tests/fixture-server` and `tests/fixture-client` compile one small app (`tests/fixture-app`)
+as a server build and as a client build, and test the macros' output in both.
+
+## How it fits together
+
+- **Two builds of one crate.** An app declares an `ssr` feature. With it, `#[server]`
+  functions keep their bodies and get an RPC handler, and each `#[page]` and `#[server]`
+  function gets a hidden metadata constant. The app lists them in a manifest with
+  `rweb::manifest! { pages: [..], server_fns: [..] }`: nothing registers itself, and there is no
+  code that runs before `main`. Without `ssr`, `#[server]` bodies are calls through the RPC
+  transport.
+- **The macros are not the security boundary.** The server projects the source it sends to
+  browsers (removing server bodies, server-only items and imports, and failing closed if any
+  remain); the browser runs it on the VM, where the only reachable functions are the ones the
+  runtime registers and authority comes only from opaque capability values the runtime creates.
+- **Code before data.** A frame stream sends the route header (every module's item list), then
+  the items the client's cache digest says it lacks, then the props, so the browser compiles
+  while the server is still loading data. Items are content-addressed (BLAKE3) and also served
+  one by one from immutable URLs, so a false positive of the digest costs one fetch, never a
+  broken page.
+- **One schema hash.** `rweb_protocol::schema::schema_hash` is the only definition of when a
+  client stub and a server function still agree on their bytes; the server's build step computes
+  it from the parsed source and writes it into both. A stale client gets `409` and the updated
+  code.
+
+The bytes, headers and paths are specified in [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
+
+## Checks
+
+Rust 1.94 or later. The repository's checks:
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace --all-features
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --all-features
+cargo check -p rweb-protocol -p rweb-sdk --target wasm32-unknown-unknown
+```
+
+Tests use no network, no clock and no sleeps. Property tests (`proptest`) cover the frame codec
+under arbitrary chunking and arbitrary input, the cache digest, and the schema hash.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in
+this work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without
+any additional terms or conditions.
