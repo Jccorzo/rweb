@@ -163,49 +163,8 @@ pub trait TabBackend: UiBackend {
     fn tab_context(ctx: &mut Ctx<'_, Self>) -> Option<Rc<TabContext>>;
 }
 
-/// The paths of the host functions [`install`] registers (hot-ui also finds each by its last
-/// segment; see [`crate::workaround::forwarders`]).
-pub fn host_function_paths() -> Vec<&'static str> {
-    let mut v: Vec<&'static str> = DOC_FNS.iter().chain(SCENE_FNS).copied().collect();
-    v.push(RPC_CALL);
-    v
-}
-
 /// The path projected stubs call.
 pub const RPC_CALL: &str = "rweb::rpc::call";
-
-const DOC_FNS: &[&str] = &[
-    "Document::new",
-    "DocBlock::heading",
-    "DocBlock::paragraph",
-    "DocBlock::text",
-    "DocBlock::quote",
-    "InlineSpan::text",
-    "InlineSpan::strong",
-    "InlineSpan::emphasis",
-    "InlineSpan::code",
-    "InlineSpan::link",
-    "CodeBlock::new",
-    "TableBlock::new",
-    "ListBlock::bulleted",
-    "ListBlock::numbered",
-    "ImageBlock::new",
-];
-
-const SCENE_FNS: &[&str] = &[
-    "Scene3dDesc::new",
-    "Camera3d::perspective",
-    "Camera3d::orthographic",
-    "Light3d::ambient",
-    "Light3d::directional",
-    "Light3d::point",
-    "Model3d::new",
-    "Color::rgb",
-    "Color::rgba",
-    "OrbitControls::new",
-    "ShaderCanvas::new",
-    "rweb::scene::shader_canvas_3d",
-];
 
 /// Registers every host function, constant and method page code may reach. The one table
 /// builder; see the module documentation.

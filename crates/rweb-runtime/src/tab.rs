@@ -1748,10 +1748,10 @@ impl<B: TabBackend> TabHandle<B> {
         let mut errors = Vec::new();
         for m in &program.modules {
             let old = p.program.modules.iter().find(|o| o.name == m.name);
-            if old.is_some_and(|o| o.engine_source == m.engine_source) {
+            if old.is_some_and(|o| o.source == m.source) {
                 continue;
             }
-            if let Err(ds) = p.engine.upsert_module(&m.name, &m.engine_source) {
+            if let Err(ds) = p.engine.upsert_module(&m.name, &m.source) {
                 errors.extend(ds.iter().map(Diagnostic::from));
             }
         }
@@ -1846,10 +1846,10 @@ impl<B: TabBackend> TabHandle<B> {
             let mut errors = Vec::new();
             for m in &program.modules {
                 let old = p.program.modules.iter().find(|o| o.name == m.name);
-                if old.is_some_and(|o| o.engine_source == m.engine_source) {
+                if old.is_some_and(|o| o.source == m.source) {
                     continue;
                 }
-                if let Err(ds) = p.engine.upsert_module(&m.name, &m.engine_source) {
+                if let Err(ds) = p.engine.upsert_module(&m.name, &m.source) {
                     errors.extend(ds.iter().map(Diagnostic::from));
                 }
             }
@@ -2101,7 +2101,7 @@ fn compile_engine(program: &Program, ctx: &TabContext) -> Result<HotEngine, Vec<
         .map_err(|ds| ds.iter().map(Diagnostic::from).collect::<Vec<_>>())?;
     let mut errors = Vec::new();
     for m in &program.modules {
-        if let Err(ds) = engine.upsert_module(&m.name, &m.engine_source) {
+        if let Err(ds) = engine.upsert_module(&m.name, &m.source) {
             errors.extend(ds.iter().map(Diagnostic::from));
         }
     }

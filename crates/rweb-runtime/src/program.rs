@@ -41,10 +41,8 @@ pub const MAX_NESTING: usize = 128;
 pub struct ModuleCode {
     /// The engine module name (`orders`, `pages::orders`).
     pub name: String,
-    /// The source as assembled from its items.
+    /// The source as assembled from its items: what the engine compiles.
     pub source: String,
-    /// What the engine compiles: the source plus the forwarders some workarounds append.
-    pub engine_source: String,
     /// The module's items, in order.
     pub items: Vec<SymbolHash>,
 }
@@ -96,8 +94,6 @@ pub struct PageEntry {
 pub struct Program {
     /// The modules, in the order the route header lists them.
     pub modules: Vec<ModuleCode>,
-    /// Each module's imports: alias to engine path (`Order` to `models::Order`).
-    pub uses: HashMap<String, HashMap<String, Vec<String>>>,
     /// The server function stubs, by function name.
     pub stubs: HashMap<String, RpcStub>,
     signatures: HashMap<(String, String), syn::Signature>,
@@ -110,7 +106,6 @@ impl Program {
     ) -> Result<Self, Vec<Diagnostic>> {
         let mut program = Program::default();
         let mut errors = Vec::new();
-        let mut methods = HashMap::new();
         let mut files = Vec::new();
         for (name, source, items) in modules {
             if name == "rweb" || name.starts_with("rweb::") {
@@ -127,16 +122,11 @@ impl Program {
             match parse_module(&name, &source) {
                 Ok(file) => {
                     errors.extend(vet(&name, &file));
-                    program
-                        .uses
-                        .insert(name.clone(), collect_uses(&name, &file));
-                    methods.insert(name.clone(), workaround::forwardable_items(&file));
                     files.push((name.clone(), file));
                 }
                 Err(d) => errors.push(d),
             }
             program.modules.push(ModuleCode {
-                engine_source: source.clone(),
                 name,
                 source,
                 items,
@@ -163,17 +153,6 @@ impl Program {
         }
         if !errors.is_empty() {
             return Err(errors);
-        }
-        let names: Vec<String> = program.modules.iter().map(|m| m.name.clone()).collect();
-        let aliases: Vec<&str> = crate::bridge::host_function_paths()
-            .into_iter()
-            .filter_map(|p| p.rsplit("::").next())
-            .collect();
-        let extra = workaround::forwarders(&names, &methods, &program.uses, &aliases);
-        for m in &mut program.modules {
-            if let Some(text) = extra.get(&m.name) {
-                m.engine_source.push_str(text);
-            }
         }
         Ok(program)
     }
@@ -234,10 +213,7 @@ impl Program {
 
     /// Bytes of module source held.
     pub fn bytes(&self) -> usize {
-        self.modules
-            .iter()
-            .map(|m| m.source.len() + m.engine_source.len())
-            .sum()
+        self.modules.iter().map(|m| m.source.len()).sum()
     }
 
     fn stub_of(&self, module: &str, f: &syn::ItemFn) -> Result<Option<RpcStub>, Diagnostic> {
@@ -581,71 +557,6 @@ pub fn vet(module: &str, file: &syn::File) -> Vec<Diagnostic> {
     v.out
 }
 
-/// Each `use` of `file`, flattened: alias to engine path. Leading `crate::` and `self::` go;
-/// `super::` is resolved against `module`; glob imports and `rweb::` paths are left out (the
-/// engine ignores globs, and `rweb` names are the host's).
-pub fn collect_uses(module: &str, file: &syn::File) -> HashMap<String, Vec<String>> {
-    fn walk(tree: &syn::UseTree, prefix: &mut Vec<String>, out: &mut Vec<(String, Vec<String>)>) {
-        match tree {
-            syn::UseTree::Path(p) => {
-                prefix.push(p.ident.to_string());
-                walk(&p.tree, prefix, out);
-                prefix.pop();
-            }
-            syn::UseTree::Name(n) => {
-                let mut path = prefix.clone();
-                path.push(n.ident.to_string());
-                out.push((n.ident.to_string(), path));
-            }
-            syn::UseTree::Rename(r) => {
-                let mut path = prefix.clone();
-                path.push(r.ident.to_string());
-                out.push((r.rename.to_string(), path));
-            }
-            syn::UseTree::Glob(_) => {}
-            syn::UseTree::Group(g) => {
-                for t in &g.items {
-                    walk(t, prefix, out);
-                }
-            }
-        }
-    }
-    let mut flat = Vec::new();
-    for item in &file.items {
-        if let syn::Item::Use(u) = item {
-            walk(&u.tree, &mut Vec::new(), &mut flat);
-        }
-    }
-    let here: Vec<String> = module.split("::").map(str::to_owned).collect();
-    let mut out = HashMap::new();
-    for (alias, path) in flat {
-        let mut resolved: Vec<String> = Vec::new();
-        let mut segs = path.as_slice();
-        match segs.first().map(String::as_str) {
-            Some("crate") => segs = &segs[1..],
-            Some("self") => {
-                resolved.extend(here.iter().cloned());
-                segs = &segs[1..];
-            }
-            Some("super") => {
-                let mut base = here.clone();
-                while segs.first().map(String::as_str) == Some("super") {
-                    base.pop();
-                    segs = &segs[1..];
-                }
-                resolved.extend(base);
-            }
-            Some("rweb") | Some("std") | Some("core") | Some("alloc") => continue,
-            _ => {}
-        }
-        resolved.extend(segs.iter().cloned());
-        if resolved.len() >= 2 {
-            out.insert(alias, resolved);
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -705,24 +616,6 @@ mod tests {
         let src = format!("fn f() {{ {}1{} }}", "(".repeat(10_000), ")".repeat(10_000));
         let err = Program::analyze(vec![module("m", &src)]).unwrap_err();
         assert!(err[0].message.contains("nests deeper"));
-    }
-
-    #[test]
-    fn cross_module_methods_get_forwarders() {
-        let p = Program::analyze(vec![
-            module(
-                "models",
-                "pub struct Order { pub n: u64 }\nimpl Order { pub fn total(&self, k: u64) -> u64 { self.n * k } }",
-            ),
-            module("orders", "use crate::models::Order;\npub fn f(o: &Order) -> u64 { o.total(2) }"),
-        ])
-        .unwrap();
-        let models = &p.modules[0].engine_source;
-        let orders = &p.modules[1].engine_source;
-        assert!(models.contains("pub fn __rweb_fwd__Order__total(this: &Order, a0: u64) -> u64"));
-        assert!(orders.contains("use models::__rweb_fwd__Order__total;"));
-        assert!(orders.contains("impl Order {"));
-        assert!(orders.starts_with(&p.modules[1].source));
     }
 
     #[test]
