@@ -6,7 +6,6 @@
 //!
 //! | Workaround | hot-ui 0.2.0 behaviour |
 //! |---|---|
-//! | [`AMBIENT_MACROS`] | `println!`, `print!`, `eprintln!`, `eprint!` and `dbg!` write to the host's stdout and stderr even in a sandboxed engine |
 //! | [`AMBIENT_NAMES`] | the generated GPUI backend answers `cx.background_executor()` itself, whose `.timer(..)` is a host timer, with no hook to refuse it |
 //!
 //! Not worked around: the generated GPUI backend runs a spawned task on GPUI's executor with no
@@ -16,11 +15,6 @@
 /// The engine module of the interpreter's prelude declarations (see
 /// [`crate::program::PRELUDE_SOURCE`]): where `use rweb::prelude::*;` in page code finds them.
 pub const PRELUDE_MODULE: &str = "rweb::prelude";
-
-/// WORKAROUND (hot-ui 0.2.0: these macros print to the host process's stdout and stderr even
-/// in an engine made with `CompileConfig::sandboxed()`). A sandboxed module that uses one is
-/// refused before it reaches the engine.
-pub const AMBIENT_MACROS: &[&str] = &["println", "print", "eprintln", "eprint", "dbg"];
 
 /// WORKAROUND (hot-ui 0.2.0: the GPUI backend the bridge macros generate answers
 /// `cx.background_executor()` itself, and the executor's `.timer(..)` is a host timer that the

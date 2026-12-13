@@ -1537,7 +1537,8 @@ impl BrowserWindow {
                         .overflow_y_scroll()
                         .child(lines("devtools-network", "Network", s.transfer_lines()))
                         .child(lines("devtools-stats", "Resources", stats))
-                        .child(lines("devtools-diagnostics", "Diagnostics", diagnostics)),
+                        .child(lines("devtools-diagnostics", "Diagnostics", diagnostics))
+                        .child(lines("devtools-console", "Console", s.console_lines())),
                 )
                 .into_any_element(),
         )

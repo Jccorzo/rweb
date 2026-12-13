@@ -24,6 +24,7 @@ pub mod arena;
 pub mod bridge;
 pub mod cache;
 pub mod caps;
+pub mod console;
 pub mod diag;
 #[cfg(feature = "gpui")]
 pub mod gpui;
@@ -268,6 +269,9 @@ impl Runtime {
             rpc: RefCell::new(None),
             navigation_requests: RefCell::new(Vec::new()),
             gpu: VramLedger::account(&self.gpu_ledger(&origin), OwnerId(id)),
+            console: Rc::new(RefCell::new(console::Console::new(
+                self.shared.limits.max_console_bytes,
+            ))),
         });
         Ok(TabHandle::new(ctx, backend, self.cache(&origin)))
     }

@@ -3,7 +3,8 @@
 //!
 //! Devtools have no authority of their own: they read what the runtime already holds for the
 //! tab (the page's projected client source, the transfer log, the symbol cache counts, memory
-//! and GPU use against the limits, the diagnostics), and the only thing they change is the
+//! and GPU use against the limits, the diagnostics, what the page printed), and the only thing
+//! they change is the
 //! page's code, here, through [`crate::tab::BrowserTab::edit_locally`]: never sent, marked
 //! "locally modified", gone on reload. An edit cannot ask for capabilities the page's route
 //! header did not grant.
@@ -22,6 +23,7 @@
 //! ```
 
 use rweb_runtime::bridge::TabId;
+use rweb_runtime::console::{ConsoleLine, Stream};
 use rweb_runtime::tab::TabError;
 use rweb_runtime::transport::{TransferEvent, TransferKind};
 use rweb_runtime::{CacheStats, Diagnostic};
@@ -161,6 +163,10 @@ pub struct Snapshot {
     pub error: Option<String>,
     /// Diagnostics from events and tasks.
     pub diagnostics: Vec<Diagnostic>,
+    /// What page code printed, oldest first (the tab's console, bounded in bytes).
+    pub console: Vec<ConsoleLine>,
+    /// Lines the console dropped to stay within its bound.
+    pub console_dropped: u64,
 }
 
 impl Snapshot {
@@ -180,6 +186,7 @@ impl Snapshot {
         let memory = instance.memory();
         let ledger = tab.runtime().gpu_ledger(&ctx.origin);
         let ledger = ledger.borrow();
+        let console = ctx.console.borrow();
         let error = match instance.state() {
             rweb_runtime::TabState::Failed { error, .. } => Some(error.to_string()),
             _ => None,
@@ -215,7 +222,26 @@ impl Snapshot {
             ),
             error,
             diagnostics: tab.diagnostics().to_vec(),
+            console: console.lines().cloned().collect(),
+            console_dropped: console.dropped(),
         }
+    }
+
+    /// The console as lines: `out  text` and `err  text`, a print's trailing newline dropped,
+    /// after a line that counts the dropped ones when there are any.
+    pub fn console_lines(&self) -> Vec<String> {
+        let dropped = (self.console_dropped > 0)
+            .then(|| format!("({} earlier lines dropped)", self.console_dropped));
+        dropped
+            .into_iter()
+            .chain(self.console.iter().map(|l| {
+                let stream = match l.stream {
+                    Stream::Stdout => "out",
+                    Stream::Stderr => "err",
+                };
+                format!("{stream}  {}", l.text.strip_suffix('\n').unwrap_or(&l.text))
+            }))
+            .collect()
     }
 
     /// The transfer log as lines: `+12.3 ms  GET http://…` and `+12.9 ms  code  4.1 KB`, times

@@ -111,12 +111,12 @@ fn ambient_apis_are_unreachable_by_every_path() {
         doc("let _ = option_env!(\"HOME\")"),
         doc("let _ = include_str!(\"/etc/passwd\")"),
         doc("let _ = include_bytes!(\"/etc/passwd\")"),
-        // Output to the host's terminal.
-        doc("println!(\"hi\")"),
-        doc("print!(\"hi\")"),
-        doc("eprintln!(\"hi\")"),
-        doc("std::println!(\"hi\")"),
-        doc("let _ = dbg!(1)"),
+        // Standard input and output, the OS and threads, as paths (printing goes to the tab's
+        // console: see `printing_reaches_the_tab_console_only`).
+        doc("let _ = std::io::stdout()"),
+        format!("use std::io::Write;\n{}", doc("let _ = 1")),
+        doc("let _ = std::os::unix::process::parent_id()"),
+        doc("std::thread::sleep(std::time::Duration::from_secs(1))"),
         // Unsafe code and foreign functions.
         doc("unsafe { }"),
         "extern \"C\" { fn abort(); }\npub fn f() -> Document { Document::new() }".to_owned(),
@@ -144,6 +144,91 @@ fn ambient_apis_are_unreachable_by_every_path() {
         );
         still_usable(&server, &mut t);
     }
+}
+
+const PRINTS: &str = "\
+pub struct S { pub n: u64 }
+// item
+pub fn f(window: &mut Window, cx: &mut App) -> Div {
+    let st = window.use_keyed_state(\"s\", cx, |_, _| S { n: 0 });
+    let n = st.read(cx).n;
+    println!(\"render {}\", n);
+    let st2 = st.clone();
+    div().id(\"go\").on_click(move |_, _, cx| {
+        eprint!(\"click\");
+        let st3 = st2.clone();
+        cx.spawn(async move |cx| {
+            let k = dbg!(41 + 1);
+            std::print!(\"task {}\", k);
+            st3.update(cx, |v, cx| { v.n += 1; cx.notify(); });
+        }).detach();
+    })
+}";
+
+/// Printing is not ambient output: every print macro, by name or path, from a render, a click
+/// and a task, goes to the tab's console (never to the host's stdout or stderr), and a page
+/// that prints without end is held to the console's bound.
+#[test]
+fn printing_reaches_the_tab_console_only() {
+    use rweb_runtime::console::{LINE_OVERHEAD, Stream};
+    let server = Server::default();
+    let limit = 4 * 1024;
+    let rt = runtime(
+        &server,
+        Rc::new(DefaultEmbedder),
+        RuntimeLimits::DEFAULT.with_max_console_bytes(limit),
+    );
+    let mut t = rt.open_tree_tab(ORIGIN).unwrap();
+    let view = attempt(&server, &mut t, PRINTS, CapabilityMask::EMPTY);
+    let page = t.handle().borrow().state().shown();
+    t.click(&view, "go").unwrap();
+    assert!(run(t.run_tasks()).is_empty());
+    let _ = t.render();
+    let console = t.handle().context().console.clone();
+    let lines: Vec<(Stream, String)> = console
+        .borrow()
+        .lines()
+        .map(|l| (l.stream, l.text.clone()))
+        .collect();
+    // hot-ui's `dbg!` writes the place and the value (not the expression's text).
+    let dbg = &lines[2];
+    assert!(
+        dbg.0 == Stream::Stderr && dbg.1.starts_with("[m.rs:12:21]") && dbg.1.ends_with("42\n"),
+        "{dbg:?}"
+    );
+    assert_eq!(
+        [&lines[..2], &lines[3..]].concat(),
+        vec![
+            (Stream::Stdout, "render 0\n".to_owned()),
+            (Stream::Stderr, "click".to_owned()),
+            (Stream::Stdout, "task 42".to_owned()),
+            (Stream::Stdout, "render 1\n".to_owned()),
+        ]
+    );
+    assert!(console.borrow().lines().all(|l| l.page == page));
+
+    // A flood: far more than the bound, in lines and in one long line.
+    let flood = "pub fn f() -> Document { for i in 0..2000 { println!(\"line {:0>60}\", i); } eprintln!(\"{}\", \"x\".repeat(100000)); Document::new().title(\"flooded\") }";
+    server.answer(
+        "/flood",
+        Answer::frames(
+            &PageSpec::page("/flood", ("m", "f"), &[("m", flood)])
+                .props(vec![])
+                .encode()
+                .all(),
+        ),
+    );
+    run(t.handle().navigate("/flood"));
+    assert_eq!(doc_title(&t.render()).as_deref(), Some("flooded"));
+    let c = console.borrow();
+    assert!(c.bytes() <= limit, "{} bytes", c.bytes());
+    assert!(c.dropped() >= 2000, "{} dropped", c.dropped());
+    let last = c.lines().last().unwrap();
+    assert_eq!(last.stream, Stream::Stderr);
+    assert!(last.text.starts_with("xxx") && last.text.ends_with('…'));
+    assert!(last.text.len() <= limit - LINE_OVERHEAD);
+    drop(c);
+    still_usable(&server, &mut t);
 }
 
 struct AllowAll;

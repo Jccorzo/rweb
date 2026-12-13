@@ -25,6 +25,7 @@ use rweb::scene::{
 use rweb_protocol::Capability;
 
 use crate::caps::{CapError, CapabilityHandle, Embedder, GrantTable, Use};
+use crate::console::Console;
 use crate::limits::RuntimeLimits;
 use crate::nav::NavigationRequest;
 use crate::transport::{Fetcher, LocalFuture, Method, Request, TransferStats, read_body};
@@ -143,6 +144,8 @@ pub struct TabContext {
     pub navigation_requests: RefCell<Vec<NavigationRequest>>,
     /// The tab's share of its origin's GPU memory budget (closed when the tab closes).
     pub gpu: rweb_3d::quota::GpuAccount,
+    /// What page code printed (see [`crate::console`]).
+    pub console: Rc<RefCell<Console>>,
 }
 
 impl std::fmt::Debug for TabContext {

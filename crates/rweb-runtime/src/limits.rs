@@ -76,6 +76,9 @@ pub struct RuntimeLimits {
     pub cache_budget_bytes: usize,
     /// Bytes of keys and values an origin's key-value store keeps.
     pub max_kv_bytes: usize,
+    /// Bytes of printed text a tab's console keeps (see [`crate::console`]); the oldest lines
+    /// go first.
+    pub max_console_bytes: usize,
     /// Per-tab memory bounds.
     pub memory: MemoryLimits,
     /// Bytes of GPU memory (textures, buffers, render targets) all tabs of one origin may
@@ -89,7 +92,7 @@ impl RuntimeLimits {
     /// The defaults: hot-ui's [`EvalLimits::DEFAULT`], the protocol's [`FrameLimits::DEFAULT`],
     /// hot-ui's [`WireLimits::DEFAULT`], 256 symbol fetches of at most 1 MiB each, 16 MiB server
     /// function responses, 64 tasks of at most 10,000 steps, 50 history entries, a 32 MiB symbol
-    /// cache and a 1 MiB key-value store per origin, [`MemoryLimits::DEFAULT`], 64 MiB of GPU
+    /// cache and a 1 MiB key-value store per origin, a 64 KiB console per tab, [`MemoryLimits::DEFAULT`], 64 MiB of GPU
     /// memory per origin and 32 MiB model files.
     pub const DEFAULT: Self = Self {
         eval: EvalLimits::DEFAULT,
@@ -103,6 +106,7 @@ impl RuntimeLimits {
         max_history: 50,
         cache_budget_bytes: 32 * 1024 * 1024,
         max_kv_bytes: 1024 * 1024,
+        max_console_bytes: 64 * 1024,
         memory: MemoryLimits::DEFAULT,
         gpu_budget_bytes: rweb_3d::quota::DEFAULT_BUDGET_BYTES,
         max_model_bytes: rweb_3d::loader::GltfLimits::DEFAULT.max_file_bytes,
@@ -182,6 +186,13 @@ impl RuntimeLimits {
     #[must_use]
     pub const fn with_max_kv_bytes(mut self, n: usize) -> Self {
         self.max_kv_bytes = n;
+        self
+    }
+
+    /// With a different console bound per tab.
+    #[must_use]
+    pub const fn with_max_console_bytes(mut self, n: usize) -> Self {
+        self.max_console_bytes = n;
         self
     }
 

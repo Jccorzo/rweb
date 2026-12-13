@@ -2101,9 +2101,19 @@ async fn assemble<B: TabBackend>(
     Ok((out, stats))
 }
 
-/// A sandboxed engine with the prelude and `program`'s modules, every function compiled.
-fn compile_engine(program: &Program, ctx: &TabContext) -> Result<HotEngine, Vec<Diagnostic>> {
+/// A sandboxed engine with the prelude and `program`'s modules, every function compiled. What
+/// its code prints goes to the tab's console (set before any module is upserted: hot-ui
+/// refuses the print macros in a sandboxed engine without a sink).
+fn compile_engine(program: &Program, ctx: &Rc<TabContext>) -> Result<HotEngine, Vec<Diagnostic>> {
     let mut engine = HotEngine::with_config(ctx.shared.limits.eval, CompileConfig::sandboxed());
+    let tab = Rc::downgrade(ctx);
+    engine.set_output(move |stream, text| {
+        if let Some(tab) = tab.upgrade() {
+            tab.console
+                .borrow_mut()
+                .push(stream.into(), tab.page.get(), text);
+        }
+    });
     engine
         .upsert_module(PRELUDE_MODULE, PRELUDE_SOURCE)
         .map_err(|ds| ds.iter().map(Diagnostic::from).collect::<Vec<_>>())?;

@@ -506,8 +506,7 @@ pub fn parse_module(name: &str, source: &str) -> Result<syn::File, Diagnostic> {
     })
 }
 
-/// The sandbox checks the engine does not make (see [`workaround::AMBIENT_MACROS`] and
-/// [`workaround::AMBIENT_NAMES`]).
+/// The sandbox checks the engine does not make (see [`workaround::AMBIENT_NAMES`]).
 pub fn vet(module: &str, file: &syn::File) -> Vec<Diagnostic> {
     struct V<'a> {
         module: &'a str,
@@ -525,15 +524,6 @@ pub fn vet(module: &str, file: &syn::File) -> Vec<Diagnostic> {
         }
     }
     impl<'ast> Visit<'ast> for V<'_> {
-        fn visit_macro(&mut self, m: &'ast syn::Macro) {
-            if let Some(last) = m.path.segments.last() {
-                let name = last.ident.to_string();
-                if workaround::AMBIENT_MACROS.contains(&name.as_str()) {
-                    self.refuse(last.ident.span(), format!("`{name}!`"));
-                }
-            }
-            syn::visit::visit_macro(self, m);
-        }
         fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
             let name = m.method.to_string();
             if workaround::AMBIENT_NAMES.contains(&name.as_str()) {
@@ -600,15 +590,15 @@ mod tests {
     }
 
     #[test]
-    fn ambient_output_and_timers_are_refused_with_a_place() {
+    fn ambient_timers_are_refused_with_a_place() {
         let err = Program::analyze(vec![module(
             "m",
-            "pub fn f(cx: &mut App) {\n    println!(\"hi\");\n    let _ = cx.background_executor();\n    std::dbg!(1);\n}",
+            "pub fn f(cx: &mut App) {\n    println!(\"hi\");\n    let _ = cx.background_executor();\n}",
         )])
         .unwrap_err();
         let lines: Vec<u32> = err.iter().map(|d| d.line).collect();
-        assert_eq!(lines, vec![2, 3, 4], "{err:?}");
-        assert!(err[0].message.contains("`println!`"));
+        assert_eq!(lines, vec![3], "{err:?}");
+        assert!(err[0].message.contains("`.background_executor()`"));
     }
 
     #[test]

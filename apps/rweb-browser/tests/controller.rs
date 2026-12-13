@@ -584,6 +584,28 @@ fn a_local_edit_changes_the_page_until_reload() {
     assert!(!rweb_browser::devtools::Snapshot::of(&s.tab).locally_modified);
 }
 
+#[test]
+fn devtools_show_what_the_page_printed() {
+    let mut s = setup();
+    let source = "pub fn page() -> Document { println!(\"rendered\"); eprint!(\"careful\"); Document::new().title(\"Printed\") }";
+    s.server.answer(
+        "/p",
+        Answer::frames(
+            &PageSpec::page("/p", ("m", "page"), &[("m", source)])
+                .props(vec![])
+                .encode()
+                .all(),
+        ),
+    );
+    step(&mut s.tab, |t| t.open(at(ORIGIN, "/p")));
+    assert_eq!(title(&mut s.tab), "Printed");
+    let snapshot = rweb_browser::devtools::Snapshot::of(&s.tab);
+    assert_eq!(
+        snapshot.console_lines(),
+        vec!["out  rendered".to_owned(), "err  careful".to_owned()]
+    );
+}
+
 /// A fetcher that panics on one URL and asks `inner` otherwise.
 struct Panicky {
     inner: Server,
