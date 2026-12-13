@@ -24,6 +24,11 @@ use rweb_runtime::tree::{TreeElement, TreeTab};
 use rweb_server::http::{Server, ServerConfig};
 use support::{NOTE, Running, load_order_v2, runtime, server, v2_server};
 
+/// The example's order store is one per process, and these tests run at once: a test that
+/// changes an order holds this while it does, and a test that reads every order holds it
+/// while it compares, so the list never shows a cancel made between its load and its check.
+static STORE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn document(view: &View<TreeElement>) -> Document {
     match view {
         View::Page {
@@ -66,6 +71,7 @@ fn bytes(t: &TreeTab) -> (u64, u64) {
 
 #[tokio::test]
 async fn pages_render_the_server_data_and_a_warm_cache_shrinks_the_transfer() {
+    let _store = STORE.lock().await;
     let running = Running::start(server()).await;
     let rt = runtime(Rc::new(NativeFetcher::default()));
     let mut t = rt.open_tree_tab(&running.origin()).unwrap();
@@ -211,6 +217,7 @@ async fn the_code_compiles_while_the_loader_runs_and_a_late_response_is_dropped(
 
 #[tokio::test]
 async fn page_code_calls_both_server_functions_from_click_handlers() {
+    let _store = STORE.lock().await;
     let running = Running::start(server()).await;
     let rt = runtime(Rc::new(NativeFetcher::default()));
     let mut t = rt.open_tree_tab(&running.origin()).unwrap();
