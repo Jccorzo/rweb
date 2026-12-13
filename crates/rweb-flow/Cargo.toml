@@ -35,5 +35,9 @@ gpui-kit = { workspace = true, optional = true }
 rweb-flow = { path = ".", features = ["testing"] }
 proptest.workspace = true
 
+[[test]]
+name = "gpui"
+required-features = ["gpui-test"]
+
 [lints]
 workspace = true

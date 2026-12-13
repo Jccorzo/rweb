@@ -254,8 +254,8 @@ fn unit_at(index: &DocIndex, pos: DocPos, granularity: Granularity) -> Selection
 pub fn copy_text(index: &DocIndex, range: SelectionRange) -> String {
     let mut out = String::new();
     let (s, e) = (range.start(), range.end());
-    for b in s.block..=e.block.min(index.blocks.len().saturating_sub(1)) {
-        let block = &index.blocks[b];
+    let blocks = index.blocks.iter().enumerate();
+    for (b, block) in blocks.skip(s.block).take(e.block + 1 - s.block) {
         let Some(r) = range.block_range(b, block.text.len() as u32) else {
             continue;
         };

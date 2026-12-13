@@ -1,0 +1,394 @@
+//! The GPUI element in a headless window. Runs with `cargo +stable test --features gpui-test`.
+
+#![cfg(feature = "gpui-test")]
+
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Context, Entity, Focusable as _, InputEvent as _,
+    IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
+    Render, ScrollDelta, ScrollEvent, Styled as _, TestAppContext, TouchPhase, Window,
+    WindowHandle, div, point, px, size,
+};
+use rweb::doc::{DocBlock, Document, InlineSpan};
+use rweb_flow::find::FindOptions;
+use rweb_flow::flow::{BlockHeight, Painter};
+use rweb_flow::gpui::{DocumentFlow, DocumentFlowEvent};
+use rweb_flow::paragraph::Glyph;
+use rweb_flow::selection::{DocPos, SelectionRange};
+use rweb_flow::testing::article;
+use rweb_flow::theme::{Color, Theme};
+use rweb_flow::units::{Lu, Rect};
+
+struct Harness {
+    view: Entity<DocumentFlow>,
+    events: Vec<DocumentFlowEvent>,
+}
+
+impl Render for Harness {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.view.clone())
+    }
+}
+
+const W: f32 = 800.;
+const H: f32 = 600.;
+
+fn open(cx: &mut TestAppContext, doc: Document) -> (WindowHandle<Harness>, Entity<DocumentFlow>) {
+    cx.update(rweb_flow::gpui::init);
+    let handle = cx.open_window(size(px(W), px(H)), |window, cx| {
+        let view = cx.new(|cx| DocumentFlow::new(window, cx));
+        view.update(cx, |v, cx| {
+            v.set_document(doc, cx);
+        });
+        cx.subscribe(&view, |h: &mut Harness, _, ev: &DocumentFlowEvent, _| {
+            h.events.push(ev.clone());
+        })
+        .detach();
+        let focus = view.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        Harness {
+            view,
+            events: Vec::new(),
+        }
+    });
+    let view = cx.read(|cx| handle.read(cx).unwrap().view.clone());
+    frame(cx, handle);
+    (handle, view)
+}
+
+fn any(handle: WindowHandle<Harness>) -> AnyWindowHandle {
+    handle.into()
+}
+
+fn frame(cx: &mut TestAppContext, handle: WindowHandle<Harness>) {
+    cx.update_window(any(handle), |_, window, cx| window.render_frame(cx))
+        .unwrap();
+}
+
+/// The window point at the middle of `range`'s first rectangle.
+fn point_of(
+    cx: &mut TestAppContext,
+    view: &Entity<DocumentFlow>,
+    range: SelectionRange,
+) -> Point<Pixels> {
+    view.update(cx, |v, _| {
+        let f = v.flow_mut();
+        let r = f.range_rects(range)[0];
+        let x = r.x + f.column_x() + r.w / 2;
+        let y = r.y + r.h / 2 - f.scroll_offset();
+        point(px(x.to_px()), px(y.to_px()))
+    })
+}
+
+#[derive(Default)]
+struct Recorder(Vec<(Rect, Color)>);
+
+impl Painter for Recorder {
+    fn quad(&mut self, rect: Rect, color: Color) {
+        self.0.push((rect, color));
+    }
+    fn glyph(&mut self, _: Lu, _: Lu, _: &Glyph, _: Lu, _: Color) {}
+    fn image(&mut self, _: Rect, _: &str) {}
+}
+
+#[gpui_kit::test]
+fn a_long_document_lays_out_and_paints(cx: &mut TestAppContext) {
+    let (_, view) = open(cx, article(25_000));
+    view.read_with(cx, |v, _| {
+        let f = v.flow();
+        let s = f.stats();
+        assert!(f.block_count() > 400);
+        assert!(s.retained_layouts > 0 && s.retained_layouts < 40, "{s:?}");
+        for b in f.visible_blocks() {
+            assert_eq!(f.block_height_state(b), Some(BlockHeight::Exact));
+        }
+        assert!(s.cache.shaped_entries > 0);
+    });
+}
+
+#[gpui_kit::test]
+fn scrolling_far_keeps_the_laid_out_blocks_bounded(cx: &mut TestAppContext) {
+    let (handle, view) = open(cx, article(25_000));
+    let mut most = 0;
+    for _ in 0..150 {
+        cx.update_window(any(handle), |_, window, cx| {
+            window.dispatch_event(
+                ScrollEvent {
+                    position: point(px(W / 2.), px(H / 2.)),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(-800.))),
+                    modifiers: Default::default(),
+                    touch_phase: TouchPhase::Moved,
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+        })
+        .unwrap();
+        most = most.max(view.read_with(cx, |v, _| v.flow().stats().retained_layouts));
+    }
+    view.read_with(cx, |v, _| {
+        let f = v.flow();
+        assert!(
+            f.scroll_offset() > Lu::whole_px(50_000),
+            "{:?}",
+            f.scroll_offset()
+        );
+        assert_eq!(
+            f.scroll_offset(),
+            f.virtualizer().max_scroll(),
+            "at the end"
+        );
+        assert!(most < 40, "{most} layouts retained");
+    });
+}
+
+#[gpui_kit::test]
+fn a_resize_reuses_shaped_paragraphs(cx: &mut TestAppContext) {
+    let (handle, view) = open(cx, article(5_000));
+    let before = view.read_with(cx, |v, _| v.flow().stats().cache);
+    cx.simulate_window_resize(any(handle), size(px(520.), px(H)));
+    frame(cx, handle);
+    let after = view.read_with(cx, |v, _| v.flow().stats().cache);
+    assert!(view.read_with(cx, |v, _| v.flow().column_width()) < Lu::whole_px(500));
+    assert!(
+        after.shaped_hits > before.shaped_hits,
+        "{before:?} -> {after:?}"
+    );
+    assert_eq!(
+        after.shaped_misses, before.shaped_misses,
+        "{before:?} -> {after:?}"
+    );
+    assert!(after.lines_misses > before.lines_misses);
+}
+
+#[gpui_kit::test]
+fn drag_selecting_then_copying_puts_the_text_on_the_clipboard(cx: &mut TestAppContext) {
+    let doc = Document::new()
+        .block(DocBlock::heading(1, "Orders"))
+        .block(DocBlock::text("The first card ships today."))
+        .block(DocBlock::text("The theme ships tomorrow."));
+    let (handle, view) = open(cx, doc);
+    let from = point_of(
+        cx,
+        &view,
+        SelectionRange::new(DocPos::new(1, 4), DocPos::new(1, 5)),
+    );
+    let to = point_of(
+        cx,
+        &view,
+        SelectionRange::new(DocPos::new(2, 8), DocPos::new(2, 9)),
+    );
+    // From the left half of "f" to the left half of the last "e" of "theme".
+    let from = point(from.x - px(2.), from.y);
+    let to = point(to.x - px(2.), to.y);
+    cx.update_window(any(handle), |_, window, cx| {
+        window.drag(from, to, cx);
+        window.press("secondary-c", cx);
+    })
+    .unwrap();
+    let copied = cx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(
+        copied.as_deref(),
+        Some("first card ships today.\n\nThe them")
+    );
+}
+
+#[gpui_kit::test]
+fn dragging_past_the_bottom_scrolls_and_extends(cx: &mut TestAppContext) {
+    let (handle, view) = open(cx, article(5_000));
+    let from = point(px(200.), px(100.));
+    let to = point(px(200.), px(H + 40.));
+    cx.update_window(any(handle), |_, window, cx| {
+        window.dispatch_event(
+            MouseDownEvent {
+                button: MouseButton::Left,
+                position: from,
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.dispatch_event(
+            gpui_kit::MouseMoveEvent {
+                position: to,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Default::default(),
+            }
+            .to_platform_input(),
+            cx,
+        );
+        // Each frame is one autoscroll tick.
+        for _ in 0..20 {
+            window.render_frame(cx);
+        }
+    })
+    .unwrap();
+    view.read_with(cx, |v, _| {
+        let f = v.flow();
+        assert!(
+            f.scroll_offset() > Lu::whole_px(200),
+            "{:?}",
+            f.scroll_offset()
+        );
+        let r = f.selection().range().unwrap();
+        assert!(r.end().block > f.visible_blocks().start, "{r:?}");
+    });
+    let scrolled = view.read_with(cx, |v, _| v.flow().scroll_offset());
+    cx.update_window(any(handle), |_, window, cx| {
+        window.dispatch_event(
+            MouseUpEvent {
+                button: MouseButton::Left,
+                position: to,
+                modifiers: Default::default(),
+                click_count: 1,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        for _ in 0..5 {
+            window.render_frame(cx);
+        }
+    })
+    .unwrap();
+    // Released: no more scrolling.
+    assert_eq!(
+        view.read_with(cx, |v, _| v.flow().scroll_offset()),
+        scrolled
+    );
+}
+
+#[gpui_kit::test]
+fn find_jumps_to_a_far_match_and_highlights_it(cx: &mut TestAppContext) {
+    let mut doc = article(25_000);
+    doc.blocks.push(DocBlock::text("the last needle"));
+    let (handle, view) = open(cx, doc);
+    let s = view.update(cx, |v, cx| {
+        v.find("last needle", FindOptions::default(), cx)
+    });
+    assert_eq!(s.matches, 1);
+    frame(cx, handle);
+    view.read_with(cx, |v, _| {
+        let f = v.flow();
+        let m = f.current_match().unwrap().clone();
+        assert!(f.visible_blocks().contains(&m.block));
+        let mut r = Recorder::default();
+        f.paint(&mut r);
+        let current = Theme::default().colors.find_current;
+        let hl: Vec<Rect> =
+            r.0.iter()
+                .filter(|(_, c)| *c == current)
+                .map(|(r, _)| *r)
+                .collect();
+        assert!(!hl.is_empty());
+        // On screen.
+        assert!(
+            hl.iter()
+                .all(|r| r.y >= Lu::ZERO && r.bottom() <= f.viewport_height())
+        );
+    });
+    let events = cx.read(|cx| handle.read(cx).unwrap().events.clone());
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, DocumentFlowEvent::FindUpdated(s) if s.matches == 1))
+    );
+}
+
+#[gpui_kit::test]
+fn clicking_a_link_emits_it(cx: &mut TestAppContext) {
+    let doc = Document::new().block(DocBlock::paragraph([
+        InlineSpan::text("See "),
+        InlineSpan::link("https://example.com/card", "the card"),
+        InlineSpan::text(" now."),
+    ]));
+    let (handle, view) = open(cx, doc);
+    let at = point_of(
+        cx,
+        &view,
+        SelectionRange::new(DocPos::new(0, 5), DocPos::new(0, 8)),
+    );
+    cx.update_window(any(handle), |_, window, cx| window.click_at_point(at, cx))
+        .unwrap();
+    let events = cx.read(|cx| handle.read(cx).unwrap().events.clone());
+    assert!(
+        events.contains(&DocumentFlowEvent::LinkClicked {
+            href: "https://example.com/card".into()
+        }),
+        "{events:?}"
+    );
+    // A click on plain text emits no link.
+    let plain = point_of(
+        cx,
+        &view,
+        SelectionRange::new(DocPos::new(0, 0), DocPos::new(0, 2)),
+    );
+    cx.update_window(any(handle), |_, window, cx| {
+        window.click_at_point(plain, cx)
+    })
+    .unwrap();
+    let links = cx.read(|cx| {
+        handle
+            .read(cx)
+            .unwrap()
+            .events
+            .iter()
+            .filter(|e| matches!(e, DocumentFlowEvent::LinkClicked { .. }))
+            .count()
+    });
+    assert_eq!(links, 1);
+}
+
+#[gpui_kit::test]
+fn replacing_the_document_lays_out_only_the_changed_block(cx: &mut TestAppContext) {
+    let doc = article(2_000);
+    let (handle, view) = open(cx, doc.clone());
+    let (laid, n_visible) = view.read_with(cx, |v, _| {
+        (
+            v.flow().stats().blocks_laid_out,
+            v.flow().visible_blocks().len(),
+        )
+    });
+    assert!(n_visible > 2);
+    let mut changed = doc;
+    changed.blocks[2] = DocBlock::text("A replaced paragraph.");
+    let update = view.update(cx, |v, cx| v.set_document(changed, cx));
+    assert_eq!(update.replaced, 2..3);
+    frame(cx, handle);
+    assert_eq!(
+        view.read_with(cx, |v, _| v.flow().stats().blocks_laid_out),
+        laid + 1
+    );
+}
+
+trait ClickAtPoint {
+    fn click_at_point(&mut self, at: Point<Pixels>, cx: &mut gpui_kit::App);
+}
+
+impl ClickAtPoint for Window {
+    fn click_at_point(&mut self, at: Point<Pixels>, cx: &mut gpui_kit::App) {
+        for ev in [
+            MouseDownEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            }
+            .to_platform_input(),
+            MouseUpEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: Default::default(),
+                click_count: 1,
+            }
+            .to_platform_input(),
+        ] {
+            self.dispatch_event(ev, cx);
+            self.render_frame(cx);
+        }
+    }
+}

@@ -22,3 +22,6 @@ pub use theme::Theme;
 
 #[cfg(feature = "testing")]
 pub mod testing;
+
+#[cfg(feature = "gpui")]
+pub mod gpui;
