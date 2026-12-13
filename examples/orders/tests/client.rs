@@ -2,7 +2,8 @@
 //! render; the code compiles while the loader still runs; a warm cache shrinks the transfer;
 //! a digest false positive is repaired from the symbol endpoint; page code calls both server
 //! functions from click handlers; a server built from changed types upgrades the page in
-//! place; a late response of an older navigation is dropped.
+//! place; a late response of an older navigation is dropped; the 3D showroom's scene is the
+//! one the page builds natively, and its models load.
 
 use std::net::SocketAddr;
 use std::rc::Rc;
@@ -40,7 +41,7 @@ impl Running {
     async fn start(server: Server) -> Running {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let current = Arc::new(Mutex::new(server.router()));
+        let current = Arc::new(Mutex::new(rweb_example_orders::router(&server)));
         let shared = current.clone();
         tokio::spawn(async move {
             loop {
@@ -67,7 +68,7 @@ impl Running {
 
     /// Serves `server` from the next request on.
     fn swap(&self, server: Server) {
-        *self.current.lock().unwrap() = server.router();
+        *self.current.lock().unwrap() = rweb_example_orders::router(&server);
     }
 }
 
@@ -449,4 +450,53 @@ async fn the_long_handbook_page_renders_in_the_client() {
         .count();
     assert!(words >= 25_000, "{words} words");
     assert!(doc.blocks.len() > 400, "{} blocks", doc.blocks.len());
+}
+
+#[tokio::test]
+async fn the_showroom_scene_renders_in_the_client_and_its_models_load() {
+    use rweb_3d::loader::{GltfLimits, ImageState, load};
+    use rweb_3d::quota::GpuAccount;
+    use rweb_3d::wgsl_guard::{ShaderPolicy, guard};
+
+    let running = Running::start(server()).await;
+    let rt = runtime(Rc::new(NativeFetcher));
+    let mut t = rt.open_tree_tab(&running.origin()).unwrap();
+    t.handle().navigate("/showroom").await;
+    let scene = match t.render() {
+        View::Page {
+            output: PageOutput::Scene(s),
+            banner: None,
+            ..
+        } => s,
+        other => panic!("not a clean scene page: {other:?}"),
+    };
+    // The sandboxed page builds what the page builds natively.
+    assert_eq!(*scene, rweb_example_orders::showroom::showroom_page());
+    assert_eq!(scene.models.len(), 6);
+    let shader = scene.shader.as_ref().unwrap();
+    let guarded = guard(&shader.source, &ShaderPolicy::DEFAULT).unwrap();
+    assert!(guarded.reads_time());
+
+    let ctx = t.handle().context();
+    let account = GpuAccount::standalone(64 << 20);
+    for src in ["/models/floor.glb", "/models/parcel.glb"] {
+        let bytes = rweb_runtime::transport::fetch_asset(
+            &NativeFetcher,
+            &ctx.origin,
+            src,
+            RuntimeLimits::DEFAULT.max_model_bytes,
+            &ctx.stats,
+        )
+        .await
+        .unwrap();
+        let mut model = load(&bytes, &GltfLimits::DEFAULT, &account).unwrap();
+        while model.decode_next_image(&GltfLimits::DEFAULT, &account) {}
+        assert!(
+            model
+                .images
+                .iter()
+                .all(|i| matches!(i, ImageState::Decoded(_)))
+        );
+        assert_eq!(model.triangle_count(), 12);
+    }
 }

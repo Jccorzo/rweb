@@ -1,6 +1,6 @@
 [package]
 name = "rweb-example-orders"
-description = "An example rweb app: a list of orders and a page per order, two server functions, a server-only helper and secrets that never reach clients."
+description = "An example rweb app: a list of orders and a page per order, two server functions, a server-only helper, secrets that never reach clients, and a 3D showroom."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,13 +12,15 @@ autobins = false
 [features]
 default = ["ssr"]
 # The server build. Without it, the crate is what a native client build compiles.
-ssr = ["dep:rweb-server", "dep:tokio"]
+ssr = ["dep:rweb-server", "dep:tokio", "dep:axum", "dep:rweb-3d"]
 
 [dependencies]
 rweb-sdk.workspace = true
 serde.workspace = true
 rweb-server = { workspace = true, features = ["http"], optional = true }
 tokio = { workspace = true, optional = true, features = ["rt-multi-thread", "macros", "net", "signal"] }
+axum = { workspace = true, optional = true }
+rweb-3d = { workspace = true, optional = true }
 
 [build-dependencies]
 rweb-server.workspace = true

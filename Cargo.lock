@@ -6409,6 +6409,7 @@ dependencies = [
  "hyper-util",
  "postcard",
  "prettyplease",
+ "rweb-3d",
  "rweb-protocol",
  "rweb-runtime",
  "rweb-sdk",

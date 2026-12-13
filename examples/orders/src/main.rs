@@ -26,7 +26,11 @@ async fn main() {
     let shutdown = async {
         let _ = tokio::signal::ctrl_c().await;
     };
-    if let Err(e) = server.serve(listener, shutdown).await {
+    let router = rweb_example_orders::router(&server);
+    if let Err(e) = axum::serve(listener, router)
+        .with_graceful_shutdown(shutdown)
+        .await
+    {
         eprintln!("server error: {e}");
         std::process::exit(1);
     }
