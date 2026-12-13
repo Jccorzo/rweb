@@ -10,12 +10,15 @@
 //!   (held as opaque values, so a page's `Document` reaches the embedder as the SDK value);
 //! - server function calls (`::rweb::rpc::call`, which projected stubs make);
 //! - the methods of capability values, each re-checking its grant at the call.
+//!
+//! It also holds the allow-list of `window` and `cx` methods ([`context_method_allowed`]):
+//! every engine the runtime makes refuses any other, whatever the backend would answer.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
-use hot_ui::{Ctx, EnumFields, HostTable, HotVal, RtVal, UiBackend, host_future};
+use hot_ui::{ContextKind, Ctx, EnumFields, HostTable, HotVal, RtVal, UiBackend, host_future};
 use rweb::doc::{
     Alignment, CodeBlock, DocBlock, Document, ImageBlock, InlineSpan, ListBlock, TableBlock,
 };
@@ -164,6 +167,25 @@ pub const MAX_NAVIGATION_REQUESTS: usize = 16;
 pub trait TabBackend: UiBackend {
     /// The tab of the run `ctx` is part of, if any.
     fn tab_context(ctx: &mut Ctx<'_, Self>) -> Option<Rc<TabContext>>;
+}
+
+/// The methods of the app context (`cx`) page code may call: `cx.notify()`, `cx.spawn(..)` and,
+/// in a task, `cx.update(..)`. Everything else a backend's context offers (executors and
+/// timers, the clipboard, URL opening, file dialogs, windows, quitting) is refused at the call;
+/// what page code may do beyond these goes through capabilities.
+pub const APP_CONTEXT_METHODS: &[&str] = &["notify", "spawn", "update"];
+
+/// The methods of the window (`window`) page code may call: `window.use_keyed_state(..)`.
+pub const WINDOW_CONTEXT_METHODS: &[&str] = &["use_keyed_state"];
+
+/// Whether page code may call `method` on the context `kind`: an allow-list
+/// ([`APP_CONTEXT_METHODS`], [`WINDOW_CONTEXT_METHODS`]), the filter every engine of a tab has.
+pub fn context_method_allowed(kind: ContextKind, method: &str) -> bool {
+    match kind {
+        ContextKind::App => APP_CONTEXT_METHODS.contains(&method),
+        ContextKind::Window => WINDOW_CONTEXT_METHODS.contains(&method),
+        _ => false,
+    }
 }
 
 /// The path projected stubs call.

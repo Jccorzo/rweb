@@ -19,7 +19,6 @@
 //!
 //! Known gap: the generated backend runs spawned tasks on GPUI's executor without the
 //! runtime's task count and step bounds (each step still runs under the evaluation limits).
-//! See [`crate::workaround`].
 
 use std::collections::HashMap;
 use std::rc::Rc;

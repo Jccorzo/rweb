@@ -1,6 +1,5 @@
-//! What a set of modules from the server is, read before the engine sees it: the imports of
-//! each module, its server function stubs, its page functions' signatures, and the sandbox
-//! checks the engine does not make itself.
+//! What a set of modules from the server is, read before the engine sees it: its server
+//! function stubs and its page functions' signatures.
 //!
 //! Module sources come from the network, so they are hostile: nesting is bounded before any
 //! parser recurses into it, and every refusal is a [`Diagnostic`] with a place.
@@ -12,13 +11,16 @@ use proc_macro2::Span;
 use rweb_protocol::page::{self, PageParam};
 use rweb_protocol::{RoutePattern, RpcName, SchemaHash, SymbolHash};
 use syn::spanned::Spanned;
-use syn::visit::Visit;
 
 use crate::diag::Diagnostic;
-use crate::workaround;
+
+/// The engine module of the interpreter's prelude declarations ([`PRELUDE_SOURCE`]): where
+/// `use rweb::prelude::*;` in page code finds them. Page modules may not be named `rweb` or
+/// `rweb::..`.
+pub const PRELUDE_MODULE: &str = "rweb::prelude";
 
 /// The interpreter's declarations of the prelude types page code decodes into, as the engine
-/// module [`workaround::PRELUDE_MODULE`]. They must encode exactly as the SDK's types (a test
+/// module [`PRELUDE_MODULE`]. They must encode exactly as the SDK's types (a test
 /// checks each variant): `SchemaHash` is a `u64` in postcard.
 pub const PRELUDE_SOURCE: &str = "\
 pub enum RpcError {
@@ -121,7 +123,6 @@ impl Program {
             }
             match parse_module(&name, &source) {
                 Ok(file) => {
-                    errors.extend(vet(&name, &file));
                     files.push((name.clone(), file));
                 }
                 Err(d) => errors.push(d),
@@ -506,47 +507,6 @@ pub fn parse_module(name: &str, source: &str) -> Result<syn::File, Diagnostic> {
     })
 }
 
-/// The sandbox checks the engine does not make (see [`workaround::AMBIENT_NAMES`]).
-pub fn vet(module: &str, file: &syn::File) -> Vec<Diagnostic> {
-    struct V<'a> {
-        module: &'a str,
-        out: Vec<Diagnostic>,
-    }
-    impl V<'_> {
-        fn refuse(&mut self, span: Span, what: String) {
-            let s = span.start();
-            self.out.push(Diagnostic::at(
-                self.module,
-                s.line as u32,
-                s.column as u32 + 1,
-                format!("{what} is not available to page code"),
-            ));
-        }
-    }
-    impl<'ast> Visit<'ast> for V<'_> {
-        fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
-            let name = m.method.to_string();
-            if workaround::AMBIENT_NAMES.contains(&name.as_str()) {
-                self.refuse(m.method.span(), format!("`.{name}()`"));
-            }
-            syn::visit::visit_expr_method_call(self, m);
-        }
-        fn visit_path_segment(&mut self, s: &'ast syn::PathSegment) {
-            let name = s.ident.to_string();
-            if workaround::AMBIENT_NAMES.contains(&name.as_str()) {
-                self.refuse(s.ident.span(), format!("`{name}`"));
-            }
-            syn::visit::visit_path_segment(self, s);
-        }
-    }
-    let mut v = V {
-        module,
-        out: Vec::new(),
-    };
-    v.visit_file(file);
-    v.out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -587,18 +547,6 @@ mod tests {
                 Box::new(TypeHint::Named(vec!["RpcError".into()]))
             )
         );
-    }
-
-    #[test]
-    fn ambient_timers_are_refused_with_a_place() {
-        let err = Program::analyze(vec![module(
-            "m",
-            "pub fn f(cx: &mut App) {\n    println!(\"hi\");\n    let _ = cx.background_executor();\n}",
-        )])
-        .unwrap_err();
-        let lines: Vec<u32> = err.iter().map(|d| d.line).collect();
-        assert_eq!(lines, vec![3], "{err:?}");
-        assert!(err[0].message.contains("`.background_executor()`"));
     }
 
     #[test]
@@ -696,9 +644,9 @@ mod tests {
         use rweb::rpc::RpcError;
         let mut engine = HotEngine::with_config(EvalLimits::DEFAULT, CompileConfig::sandboxed());
         engine
-            .upsert_module(workaround::PRELUDE_MODULE, PRELUDE_SOURCE)
+            .upsert_module(PRELUDE_MODULE, PRELUDE_SOURCE)
             .unwrap();
-        engine.compile_all(workaround::PRELUDE_MODULE).unwrap();
+        engine.compile_all(PRELUDE_MODULE).unwrap();
         let hint = TypeHint::Result(
             Box::new(TypeHint::Unit),
             Box::new(TypeHint::Named(vec![
@@ -737,14 +685,14 @@ mod tests {
             let again = engine
                 .with_types(|reg| {
                     let wire = WireType::Hint {
-                        module: workaround::PRELUDE_MODULE,
+                        module: PRELUDE_MODULE,
                         hint: &hint,
                     };
                     let value = hot_ui::decode_postcard(reg, wire, &bytes, &WireLimits::DEFAULT)?;
                     hot_ui::encode_postcard(
                         reg,
                         WireType::Hint {
-                            module: workaround::PRELUDE_MODULE,
+                            module: PRELUDE_MODULE,
                             hint: &hint,
                         },
                         &value,

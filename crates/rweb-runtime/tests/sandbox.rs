@@ -129,6 +129,11 @@ fn ambient_apis_are_unreachable_by_every_path() {
         interactive("App::open_url(cx, \"https://example.com\")"),
         interactive("let _ = cx.background_executor()"),
         interactive("let _ = cx.background_executor().timer(std::time::Duration::from_secs(1))"),
+        interactive("let _ = cx.foreground_executor()"),
+        interactive("let c = cx; let _ = c.background_executor()"),
+        interactive("let _ = App::background_executor(cx)"),
+        interactive("cx.stop_propagation()"),
+        interactive("window.spawn(cx, async move |cx| { }).detach()"),
         interactive("window.open_url(\"https://example.com\")"),
         // Capability methods without a capability, and the runtime-only constructor.
         doc("let _ = ClipboardRead::read()"),
@@ -228,6 +233,60 @@ fn printing_reaches_the_tab_console_only() {
     assert!(last.text.starts_with("xxx") && last.text.ends_with('…'));
     assert!(last.text.len() <= limit - LINE_OVERHEAD);
     drop(c);
+    still_usable(&server, &mut t);
+}
+
+/// The context filter is the engine's, so it holds wherever the context comes from: the
+/// async context of a task and the context a state update hands its closure are filtered too.
+#[test]
+fn context_methods_in_tasks_and_updates_are_filtered_too() {
+    let server = Server::default();
+    let rt = runtime(&server, Rc::new(DefaultEmbedder), RuntimeLimits::DEFAULT);
+    let mut t = rt.open_tree_tab(ORIGIN).unwrap();
+    let page = "\
+pub struct S { pub n: u64 }
+pub fn f(window: &mut Window, cx: &mut App) -> Div {
+    let st = window.use_keyed_state(\"s\", cx, |_, _| S { n: 0 });
+    let a = st.clone();
+    let b = st.clone();
+    div()
+        .child(div().id(\"task\").on_click(move |_, _, cx| {
+            cx.spawn(async move |cx| { let _ = cx.background_executor(); }).detach();
+        }))
+        .child(div().id(\"update\").on_click(move |_, _, cx| {
+            a.update(cx, |v, cx| { v.n += 1; cx.write_to_clipboard(\"x\"); });
+        }))
+        .child(div().id(\"nested\").on_click(move |_, _, cx| {
+            let b = b.clone();
+            cx.spawn(async move |cx| { b.update(cx, |v, cx| { let _ = cx.foreground_executor(); }); }).detach();
+        }))
+}";
+    let view = attempt(&server, &mut t, page, CapabilityMask::EMPTY);
+    t.click(&view, "task").unwrap();
+    let failures = run(t.run_tasks());
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(
+        failures[0]
+            .message
+            .contains("`cx.background_executor()` is not allowed"),
+        "{failures:?}"
+    );
+    assert_eq!(failures[0].file, "m.rs");
+    let err = t.click(&view, "update").unwrap_err();
+    assert!(
+        err.message
+            .contains("`cx.write_to_clipboard()` is not allowed"),
+        "{err}"
+    );
+    t.click(&view, "nested").unwrap();
+    let failures = run(t.run_tasks());
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(
+        failures[0]
+            .message
+            .contains("`cx.foreground_executor()` is not allowed"),
+        "{failures:?}"
+    );
     still_usable(&server, &mut t);
 }
 

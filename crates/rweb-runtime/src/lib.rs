@@ -38,7 +38,6 @@ pub mod transport;
 pub mod tree;
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
 pub mod web;
-pub mod workaround;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;

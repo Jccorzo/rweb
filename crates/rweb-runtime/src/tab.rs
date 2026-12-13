@@ -47,9 +47,8 @@ use crate::bridge::{PageId, RpcHost, TabBackend, TabContext, TabId};
 use crate::cache::{CacheStats, SymbolCache};
 use crate::caps::{CapError, CapabilityHandle};
 use crate::diag::Diagnostic;
-use crate::program::{PRELUDE_SOURCE, PageEntry, Program};
+use crate::program::{PRELUDE_MODULE, PRELUDE_SOURCE, PageEntry, Program};
 use crate::transport::{LoadError, StreamItem, fetch_symbols, open_page};
-use crate::workaround::PRELUDE_MODULE;
 
 /// A navigation's id: the latest one is the only one whose events count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -429,6 +428,9 @@ pub enum View<E> {
     Error(TabError),
 }
 
+/// The most handler and task failures a tab keeps for [`TabInstance::take_page_errors`].
+pub const MAX_PAGE_ERRORS: usize = 64;
+
 /// One history entry: a path, and its page while the tab keeps it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryEntry {
@@ -505,6 +507,7 @@ pub struct TabInstance<B: TabBackend> {
     cursor: Option<usize>,
     pending_target: Option<HistoryTarget>,
     notices: Vec<Notice>,
+    page_errors: Vec<Diagnostic>,
     waiters: Vec<Waker>,
     trimmed: usize,
 }
@@ -1043,15 +1046,31 @@ impl<B: TabBackend> TabInstance<B> {
         }
     }
 
-    /// Diagnostics hot-ui recorded for keyed state it reset become notices.
+    /// Diagnostics hot-ui recorded since the last render: keyed state it reset becomes a
+    /// notice; the failures of event handlers and tasks are kept for
+    /// [`TabInstance::take_page_errors`].
     fn collect_state_resets(&mut self, page: PageId) {
         if let Some(p) = self.pages.get(&page) {
             for d in p.engine.take_callback_errors() {
                 if d.message.starts_with("keyed state") {
                     self.notices.push(Notice::StateReset(Diagnostic::from(&d)));
+                } else {
+                    self.page_errors.push(Diagnostic::from(&d));
                 }
             }
+            if self.page_errors.len() > MAX_PAGE_ERRORS {
+                let excess = self.page_errors.len() - MAX_PAGE_ERRORS;
+                self.page_errors.drain(..excess);
+            }
         }
+    }
+
+    /// The failures of the shown page's event handlers and tasks, oldest first, collected at
+    /// each render (at most [`MAX_PAGE_ERRORS`]; older ones go). A backend that runs handlers
+    /// and tasks itself (GPUI) reports them only here; on the [`crate::tree`] backend they are
+    /// also what `TreeTab::click` and `TreeTab::run_tasks` returned.
+    pub fn take_page_errors(&mut self) -> Vec<Diagnostic> {
+        std::mem::take(&mut self.page_errors)
     }
 
     /// Runs page `page`'s function into its output.
@@ -1235,6 +1254,7 @@ impl<B: TabBackend> TabHandle<B> {
                 cursor: None,
                 pending_target: None,
                 notices: Vec::new(),
+                page_errors: Vec::new(),
                 waiters: Vec::new(),
                 trimmed: 0,
             }),
@@ -2101,11 +2121,13 @@ async fn assemble<B: TabBackend>(
     Ok((out, stats))
 }
 
-/// A sandboxed engine with the prelude and `program`'s modules, every function compiled. What
-/// its code prints goes to the tab's console (set before any module is upserted: hot-ui
+/// A sandboxed engine with the prelude and `program`'s modules, every function compiled. Its
+/// code reaches only the allowed context methods ([`crate::bridge::context_method_allowed`]);
+/// what it prints goes to the tab's console (set before any module is upserted: hot-ui
 /// refuses the print macros in a sandboxed engine without a sink).
 fn compile_engine(program: &Program, ctx: &Rc<TabContext>) -> Result<HotEngine, Vec<Diagnostic>> {
     let mut engine = HotEngine::with_config(ctx.shared.limits.eval, CompileConfig::sandboxed());
+    engine.set_context_filter(crate::bridge::context_method_allowed);
     let tab = Rc::downgrade(ctx);
     engine.set_output(move |stream, text| {
         if let Some(tab) = tab.upgrade() {

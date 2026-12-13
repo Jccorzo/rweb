@@ -463,3 +463,94 @@ fn a_scene_page_is_shown_by_the_scene_view_and_releases_its_gpu_memory(cx: &mut 
     assert!(view.read_with(cx, |v, _| v.scene_view().is_none()));
     assert_eq!(tab.borrow().memory().gpu, 0);
 }
+
+/// Renders `source` (module `m`, function `page`) in a fresh window, runs what it spawned,
+/// renders again, and returns every failure the tab reported: the render's and those of
+/// handlers and tasks GPUI ran.
+fn failures_of(cx: &mut TestAppContext, source: &str) -> Vec<String> {
+    let server = Server::default();
+    server.answer(
+        "/t",
+        Answer::frames(
+            &PageSpec::page("/t", ("m", "page"), &[("m", source)])
+                .props(vec![])
+                .encode()
+                .all(),
+        ),
+    );
+    let (window, harness) = open(cx, &server, "/t");
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    harness.update(cx, |h, _| {
+        let mut out = std::mem::take(&mut h.errors);
+        out.extend(
+            h.tab
+                .borrow_mut()
+                .take_page_errors()
+                .iter()
+                .map(ToString::to_string),
+        );
+        out
+    })
+}
+
+/// The bridge GPUI's backend is generated from answers `cx.background_executor()` (and its
+/// host timers) and more; the tab's engines let page code reach only the allowed context
+/// methods, from a render, a task's async context and a state update alike.
+#[gpui_kit::test]
+fn ambient_context_methods_are_unreachable_on_the_gpui_bridge(cx: &mut TestAppContext) {
+    let page = |body: &str| {
+        format!("pub fn page(window: &mut Window, cx: &mut App) -> Div {{ {body}; div() }}")
+    };
+    let attempts = [
+        page("let _ = cx.background_executor()"),
+        page("let _ = cx.background_executor().timer(Duration::from_millis(1))"),
+        page("let _ = cx.foreground_executor()"),
+        page("let c = cx; let _ = c.background_executor()"),
+        page("let _ = App::background_executor(cx)"),
+        page("cx.stop_propagation()"),
+        page("cx.open_url(\"https://example.com\")"),
+        page("let _ = cx.read_from_clipboard()"),
+        page("cx.quit()"),
+        page("window.spawn(cx, async move |cx| { }).detach()"),
+        page("window.open_url(\"https://example.com\")"),
+        page(
+            "cx.spawn(async move |cx| { cx.background_executor().timer(Duration::from_millis(1)).await; }).detach()",
+        ),
+        "pub struct S { pub n: u64 }\n\
+         pub fn page(window: &mut Window, cx: &mut App) -> Div {\n\
+             let st = window.use_keyed_state(\"s\", cx, |_, _| S { n: 0 });\n\
+             cx.spawn(async move |cx| { st.update(cx, |v, cx| { let _ = cx.background_executor(); }); }).detach();\n\
+             div()\n\
+         }"
+        .to_owned(),
+    ];
+    for source in &attempts {
+        let failures = failures_of(cx, source);
+        // A path call is not a context method: nothing answers it (the bridge answers
+        // methods called on the context only).
+        let refusal = if source.contains("App::background_executor") {
+            "unknown function `App::background_executor`"
+        } else {
+            "is not allowed"
+        };
+        assert!(
+            failures
+                .iter()
+                .any(|f| f.contains("m.rs") && f.contains(refusal)),
+            "{source}: {failures:?}"
+        );
+    }
+    // The allowed ones still work: keyed state, a spawned task, an update and a notify.
+    let allowed = "pub struct S { pub n: u64 }\n\
+        pub fn page(window: &mut Window, cx: &mut App) -> Div {\n\
+            let st = window.use_keyed_state(\"s\", cx, |_, _| S { n: 0 });\n\
+            let n = st.read(cx).n;\n\
+            if n == 0 { cx.spawn(async move |cx| { st.update(cx, |v, cx| { v.n = 1; cx.notify(); }); }).detach(); }\n\
+            div().id(\"root\").test_support().aria_label(format!(\"{}\", n))\n\
+        }";
+    assert_eq!(failures_of(cx, allowed), Vec::<String>::new());
+}
