@@ -242,6 +242,7 @@ fn html_the_policy_sends_outside_leaves_the_tab_where_it_was() {
     assert!(matches!(state, LoadState::Ready { .. }), "{state:?}");
     assert_eq!(b.opened_outside(), [other.url("/form")]);
     assert_eq!(title(&mut tab), "Other home");
+    assert_eq!(other.seen_at("/").len(), 1, "the page it stayed on was kept, not asked again");
     assert_eq!(tab.history().entries().len(), 2);
     assert!(tab.notice().unwrap().contains("system browser"));
 
