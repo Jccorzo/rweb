@@ -130,6 +130,14 @@ fn an_html_answer_opens_a_web_surface_with_only_its_own_origins_cookies() {
         .map(|c| c.name.clone())
         .collect();
     assert_eq!(names, ["sid"]);
+
+    // Cookies are kept per host, not per port: another origin on the same host, not known to
+    // serve frames, gets none of them for its HTML page.
+    let neighbour = Site::start("127.0.0.1");
+    neighbour.answer("/doc", Reply::html("<p>next door</p>"));
+    visit(&mut tab, |t| t.submit(&neighbour.url("/doc")));
+    assert_eq!(factory.surfaces().len(), 3);
+    assert!(factory.last().unwrap().config().cookies.is_empty());
 }
 
 #[test]
