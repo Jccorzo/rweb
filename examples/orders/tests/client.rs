@@ -126,7 +126,7 @@ fn bytes(t: &TreeTab) -> (u64, u64) {
 #[tokio::test]
 async fn pages_render_the_server_data_and_a_warm_cache_shrinks_the_transfer() {
     let running = Running::start(server()).await;
-    let rt = runtime(Rc::new(NativeFetcher));
+    let rt = runtime(Rc::new(NativeFetcher::default()));
     let mut t = rt.open_tree_tab(&running.origin()).unwrap();
 
     t.handle().navigate("/orders").await;
@@ -175,14 +175,14 @@ impl Fetcher for ClaimingFetcher {
                 *value = self.claim.clone();
             }
         }
-        NativeFetcher.fetch(request)
+        NativeFetcher::default().fetch(request)
     }
 }
 
 #[tokio::test]
 async fn a_digest_false_positive_is_repaired_from_the_symbol_endpoint() {
     let running = Running::start(server()).await;
-    let primer = runtime(Rc::new(NativeFetcher));
+    let primer = runtime(Rc::new(NativeFetcher::default()));
     let tab = primer.open_tree_tab(&running.origin()).unwrap();
     tab.handle().navigate("/orders/1").await;
     let digest: CacheDigest = primer.cache(&running.origin()).borrow().digest();
@@ -229,7 +229,7 @@ async fn the_code_compiles_while_the_loader_runs_and_a_late_response_is_dropped(
     };
     let bundle = rweb_example_orders::bundle().unwrap().with_page(held);
     let running = Running::start(Server::new(bundle, ServerConfig::default())).await;
-    let rt = runtime(Rc::new(NativeFetcher));
+    let rt = runtime(Rc::new(NativeFetcher::default()));
     let mut t = rt.open_tree_tab(&running.origin()).unwrap();
 
     let handle = t.handle().clone();
@@ -271,7 +271,7 @@ async fn the_code_compiles_while_the_loader_runs_and_a_late_response_is_dropped(
 #[tokio::test]
 async fn page_code_calls_both_server_functions_from_click_handlers() {
     let running = Running::start(server()).await;
-    let rt = runtime(Rc::new(NativeFetcher));
+    let rt = runtime(Rc::new(NativeFetcher::default()));
     let mut t = rt.open_tree_tab(&running.origin()).unwrap();
     t.handle().navigate("/orders/3/actions").await;
     assert_eq!(status(&mut t), "Order #3");
@@ -370,7 +370,7 @@ fn v2_server() -> Server {
 #[tokio::test]
 async fn a_server_built_from_changed_types_upgrades_the_page_in_place() {
     let running = Running::start(server()).await;
-    let rt = runtime(Rc::new(NativeFetcher));
+    let rt = runtime(Rc::new(NativeFetcher::default()));
     let mut t = rt.open_tree_tab(&running.origin()).unwrap();
     // Order 2 has shipped: a cancel that reached the server would change nothing.
     t.handle().navigate("/orders/2/actions").await;
@@ -437,7 +437,7 @@ async fn a_server_built_from_changed_types_upgrades_the_page_in_place() {
 #[tokio::test]
 async fn the_long_handbook_page_renders_in_the_client() {
     let running = Running::start(server()).await;
-    let rt = runtime(Rc::new(NativeFetcher));
+    let rt = runtime(Rc::new(NativeFetcher::default()));
     let mut t = rt.open_tree_tab(&running.origin()).unwrap();
     t.handle().navigate("/handbook").await;
     let doc = document(&t.render());
@@ -459,7 +459,7 @@ async fn the_showroom_scene_renders_in_the_client_and_its_models_load() {
     use rweb_3d::wgsl_guard::{ShaderPolicy, guard};
 
     let running = Running::start(server()).await;
-    let rt = runtime(Rc::new(NativeFetcher));
+    let rt = runtime(Rc::new(NativeFetcher::default()));
     let mut t = rt.open_tree_tab(&running.origin()).unwrap();
     t.handle().navigate("/showroom").await;
     let scene = match t.render() {
@@ -481,7 +481,7 @@ async fn the_showroom_scene_renders_in_the_client_and_its_models_load() {
     let account = GpuAccount::standalone(64 << 20);
     for src in ["/models/floor.glb", "/models/parcel.glb"] {
         let bytes = rweb_runtime::transport::fetch_asset(
-            &NativeFetcher,
+            &NativeFetcher::default(),
             &ctx.origin,
             src,
             RuntimeLimits::DEFAULT.max_model_bytes,

@@ -1,0 +1,875 @@
+//! The native fetcher against local servers: TLS with a test CA made at run time, HTTP/2 when
+//! the server offers it and HTTP/1.1 when not, one HTTP/2 connection per origin and a broken one
+//! dropped, untrusted certificates refused, plain HTTP to loopback only, the body and head
+//! bounds, redirects, each timeout in virtual time, and hostile URLs.
+
+use std::convert::Infallible;
+use std::future::Future;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use bytes::Bytes;
+use http_body_util::Full;
+use hyper::body::Incoming;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rweb_runtime::native::{NativeConfig, NativeFetcher, NativeLimits, TrustRoots};
+use rweb_runtime::transport::{Body, FetchError, Fetcher, Method, Request, Response, next_chunk};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
+
+// --- Certificates ---------------------------------------------------------------------------
+
+/// A CA and a server certificate for `localhost` and `127.0.0.1` it signed, all DER.
+struct Pki {
+    ca: Vec<u8>,
+    cert: Vec<u8>,
+    key: Vec<u8>,
+}
+
+fn pki() -> Pki {
+    use rcgen::{
+        BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer,
+        KeyPair, KeyUsagePurpose,
+    };
+    let ca_key = KeyPair::generate().unwrap();
+    let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca.distinguished_name
+        .push(DnType::CommonName, "rweb test CA");
+    ca.key_usages = vec![
+        KeyUsagePurpose::KeyCertSign,
+        KeyUsagePurpose::CrlSign,
+        KeyUsagePurpose::DigitalSignature,
+    ];
+    let ca_cert = ca.self_signed(&ca_key).unwrap();
+    let issuer = Issuer::new(ca, ca_key);
+    let key = KeyPair::generate().unwrap();
+    let mut params =
+        CertificateParams::new(vec!["localhost".to_owned(), "127.0.0.1".to_owned()]).unwrap();
+    params
+        .distinguished_name
+        .push(DnType::CommonName, "localhost");
+    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    let cert = params.signed_by(&key, &issuer).unwrap();
+    Pki {
+        ca: ca_cert.der().to_vec(),
+        cert: cert.der().to_vec(),
+        key: key.serialize_der(),
+    }
+}
+
+fn server_tls(pki: &Pki, alpn: &[&[u8]]) -> Arc<rustls::ServerConfig> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![CertificateDer::from(pki.cert.clone())],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pki.key.clone())),
+        )
+        .unwrap();
+    config.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+    Arc::new(config)
+}
+
+/// A fetcher that trusts only `pki`'s CA.
+fn trusting(pki: &Pki, limits: NativeLimits) -> NativeFetcher {
+    NativeFetcher::new(
+        NativeConfig::default()
+            .with_limits(limits)
+            .with_roots(TrustRoots::Only(vec![pki.ca.clone()])),
+    )
+}
+
+// --- Servers --------------------------------------------------------------------------------
+
+type Handler = Arc<dyn Fn(&hyper::Request<Incoming>) -> hyper::Response<Full<Bytes>> + Send + Sync>;
+
+/// Echoes the HTTP version the server negotiated in `x-http-version` and the path in the body.
+fn echo() -> Handler {
+    Arc::new(|req| {
+        hyper::Response::builder()
+            .header("x-http-version", format!("{:?}", req.version()))
+            .body(Full::new(Bytes::from(req.uri().path().to_owned())))
+            .unwrap()
+    })
+}
+
+struct Served {
+    addr: SocketAddr,
+    accepts: Arc<AtomicUsize>,
+}
+
+impl Served {
+    fn port(&self) -> u16 {
+        self.addr.port()
+    }
+
+    fn accepts(&self) -> usize {
+        self.accepts.load(Ordering::SeqCst)
+    }
+}
+
+/// How an HTTPS test server treats its HTTP/2 connections.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Serves every request.
+    Normal,
+    /// Answers one request, then shuts the connection down gracefully (`GOAWAY`).
+    GoAwayAfterOne,
+    /// Answers the first request; at the second, drops the connection without answering.
+    DropAtSecond,
+}
+
+/// An HTTPS server on an ephemeral loopback port: HTTP/2 when the client and `tls` agree on
+/// `h2`, else HTTP/1.1.
+async fn https_server(tls: Arc<rustls::ServerConfig>, handler: Handler, mode: Mode) -> Served {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let counter = accepts.clone();
+    let acceptor = tokio_rustls::TlsAcceptor::from(tls);
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let acceptor = acceptor.clone();
+            let handler = handler.clone();
+            tokio::spawn(async move {
+                let Ok(tls) = acceptor.accept(tcp).await else {
+                    return;
+                };
+                // Fired at each request after the first answer is made.
+                let event = Arc::new(tokio::sync::Notify::new());
+                let signal = event.clone();
+                let requests = Arc::new(AtomicUsize::new(0));
+                let service = hyper::service::service_fn(move |req| {
+                    let n = requests.fetch_add(1, Ordering::SeqCst) + 1;
+                    let response = handler(&req);
+                    let hold = mode == Mode::DropAtSecond && n == 2;
+                    if mode == Mode::GoAwayAfterOne || hold {
+                        signal.notify_one();
+                    }
+                    async move {
+                        if hold {
+                            std::future::pending::<()>().await;
+                        }
+                        Ok::<_, Infallible>(response)
+                    }
+                });
+                if tls.get_ref().1.alpn_protocol() == Some(b"h2") {
+                    let conn = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+                        .serve_connection(TokioIo::new(tls), service);
+                    let mut conn = std::pin::pin!(conn);
+                    if mode != Mode::Normal {
+                        tokio::select! {
+                            _ = conn.as_mut() => return,
+                            _ = event.notified() => {}
+                        }
+                        if mode == Mode::DropAtSecond {
+                            // The connection (and its socket) is dropped mid-request.
+                            return;
+                        }
+                        conn.as_mut().graceful_shutdown();
+                    }
+                    let _ = conn.await;
+                } else {
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(tls), service)
+                        .await;
+                }
+            });
+        }
+    });
+    Served { addr, accepts }
+}
+
+/// A request as a raw HTTP/1.1 server sees it.
+struct Seen {
+    method: String,
+    path: String,
+}
+
+/// Reads a request head and its `content-length` body.
+async fn read_request(tcp: &mut TcpStream) -> Option<Seen> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let end = loop {
+        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i + 4;
+        }
+        let n = tcp.read(&mut chunk).await.ok()?;
+        if n == 0 || buf.len() > 65536 {
+            return None;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    };
+    let head = String::from_utf8_lossy(&buf[..end]).into_owned();
+    let mut words = head.split_whitespace();
+    let method = words.next()?.to_owned();
+    let path = words.next()?.to_owned();
+    let length: usize = head
+        .lines()
+        .find_map(|l| {
+            let (n, v) = l.split_once(':')?;
+            n.eq_ignore_ascii_case("content-length")
+                .then(|| v.trim().parse().ok())?
+        })
+        .unwrap_or(0);
+    let mut have = buf.len() - end;
+    while have < length {
+        let n = tcp.read(&mut chunk).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        have += n;
+    }
+    Some(Seen { method, path })
+}
+
+fn http_response(status: u16, headers: &[(&str, String)], body: &[u8]) -> Vec<u8> {
+    let mut out = format!(
+        "HTTP/1.1 {status} X\r\nconnection: close\r\ncontent-length: {}\r\n",
+        body.len()
+    );
+    for (name, value) in headers {
+        out.push_str(&format!("{name}: {value}\r\n"));
+    }
+    out.push_str("\r\n");
+    let mut out = out.into_bytes();
+    out.extend_from_slice(body);
+    out
+}
+
+/// A plain HTTP/1.1 server on an ephemeral loopback port: one request per connection, answered
+/// with the bytes `respond(method, path, port)` returns.
+async fn raw_server<F>(respond: F) -> Served
+where
+    F: Fn(&str, &str, u16) -> Vec<u8> + Send + Sync + 'static,
+{
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let counter = accepts.clone();
+    let respond = Arc::new(respond);
+    tokio::spawn(async move {
+        while let Ok((mut tcp, _)) = listener.accept().await {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let respond = respond.clone();
+            tokio::spawn(async move {
+                let Some(seen) = read_request(&mut tcp).await else {
+                    return;
+                };
+                let bytes = respond(&seen.method, &seen.path, addr.port());
+                let _ = tcp.write_all(&bytes).await;
+                let _ = tcp.shutdown().await;
+            });
+        }
+    });
+    Served { addr, accepts }
+}
+
+/// What a stalled server does before it stops answering.
+#[derive(Clone, Copy)]
+enum Stall {
+    /// Reads the first bytes (a TLS `ClientHello`), then nothing.
+    ClientHello,
+    /// Reads the request head, then nothing.
+    RequestHead,
+    /// Reads the request head, sends a head promising 100 bytes and 5 of them, then nothing.
+    PartialBody,
+}
+
+/// A server that stalls as `stall` says, holding the connection open; the receiver fires once
+/// it has reached the stall.
+async fn stalled_server(stall: Stall) -> (SocketAddr, oneshot::Receiver<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (reached, rx) = oneshot::channel();
+    tokio::spawn(async move {
+        let (mut tcp, _) = listener.accept().await.unwrap();
+        match stall {
+            Stall::ClientHello => {
+                let mut b = [0u8; 1];
+                tcp.read_exact(&mut b).await.unwrap();
+            }
+            Stall::RequestHead => {
+                read_request(&mut tcp).await.unwrap();
+            }
+            Stall::PartialBody => {
+                read_request(&mut tcp).await.unwrap();
+                tcp.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\nfirst")
+                    .await
+                    .unwrap();
+            }
+        }
+        let _ = reached.send(());
+        // Hold the connection without answering.
+        std::future::pending::<()>().await;
+        drop(tcp);
+    });
+    (addr, rx)
+}
+
+// --- Helpers --------------------------------------------------------------------------------
+
+fn get(url: impl Into<String>) -> Request {
+    Request {
+        method: Method::Get,
+        url: url.into(),
+        headers: vec![("accept".into(), "*/*".into())],
+        body: Vec::new(),
+    }
+}
+
+async fn read_all(body: &mut Body) -> Result<Vec<u8>, FetchError> {
+    let mut out = Vec::new();
+    while let Some(chunk) = next_chunk(body).await {
+        out.extend_from_slice(&chunk?);
+    }
+    Ok(out)
+}
+
+async fn text(response: &mut Response) -> String {
+    String::from_utf8(read_all(&mut response.body).await.unwrap()).unwrap()
+}
+
+/// Drives `fut` in real time until `reached` fires (a stalled server got where it stalls), then
+/// pauses the clock and lets the fetcher's own timer end it. Both waits are bounded: a
+/// regression fails with a message rather than hanging.
+async fn in_virtual_time<T>(
+    fut: impl Future<Output = Result<T, FetchError>>,
+    reached: oneshot::Receiver<()>,
+) -> FetchError {
+    let mut fut = std::pin::pin!(fut);
+    tokio::select! {
+        _ = &mut fut => panic!("the fetch ended before the server stalled"),
+        r = tokio::time::timeout(Duration::from_secs(60), reached) => {
+            r.expect("the fetch never reached the stalled server").unwrap();
+        }
+    }
+    tokio::time::pause();
+    match tokio::time::timeout(Duration::from_secs(3600), fut).await {
+        Ok(Err(e)) => e,
+        Ok(Ok(_)) => panic!("the fetch succeeded against a stalled server"),
+        Err(_) => panic!("no timeout fired within an hour of virtual time"),
+    }
+}
+
+// --- TLS and HTTP versions ------------------------------------------------------------------
+
+#[tokio::test]
+async fn https_speaks_http2_when_offered_and_keeps_one_connection_per_origin() {
+    let pki = pki();
+    let server = https_server(
+        server_tls(&pki, &[b"h2", b"http/1.1"]),
+        echo(),
+        Mode::Normal,
+    )
+    .await;
+    let fetcher = trusting(&pki, NativeLimits::DEFAULT);
+    for (host, path) in [
+        ("localhost", "/a"),
+        ("127.0.0.1", "/b"),
+        ("localhost", "/c"),
+        ("127.0.0.1", "/d"),
+    ] {
+        let mut r = fetcher
+            .fetch(get(format!("https://{host}:{}{path}", server.port())))
+            .await
+            .unwrap();
+        assert_eq!(r.status, 200);
+        assert_eq!(r.header("x-http-version"), Some("HTTP/2.0"));
+        assert_eq!(text(&mut r).await, path);
+    }
+    // `localhost` and `127.0.0.1` are two origins: one connection each, each reused.
+    assert_eq!(server.accepts(), 2);
+
+    // Requests in flight together share the connection too (it multiplexes).
+    let clone = fetcher.clone();
+    let url = format!("https://localhost:{}/e", server.port());
+    let (a, b) = tokio::join!(clone.fetch(get(&url)), fetcher.fetch(get(&url)));
+    assert_eq!(a.unwrap().status, 200);
+    assert_eq!(b.unwrap().status, 200);
+    assert_eq!(server.accepts(), 2);
+
+    // A request that cannot be sent leaves the pooled connection as it was.
+    let mut bad = get(&url);
+    bad.headers.push(("x-bad".into(), "a\r\nb".into()));
+    let err = fetcher.fetch(bad).await.unwrap_err();
+    assert!(err.0.contains("malformed"), "{err}");
+    assert_eq!(fetcher.fetch(get(&url)).await.unwrap().status, 200);
+    assert_eq!(server.accepts(), 2);
+
+    // A POST carries its body and headers.
+    let handler: Handler = Arc::new(|req| {
+        hyper::Response::builder()
+            .header(
+                "x-seen",
+                format!(
+                    "{} {} {}",
+                    req.method(),
+                    req.headers()["x-custom"].to_str().unwrap(),
+                    req.headers()["content-length"].to_str().unwrap()
+                ),
+            )
+            .body(Full::new(Bytes::new()))
+            .unwrap()
+    });
+    let server = https_server(server_tls(&pki, &[b"h2"]), handler, Mode::Normal).await;
+    let r = fetcher
+        .fetch(Request {
+            method: Method::Post,
+            url: format!("https://localhost:{}/rpc", server.port()),
+            headers: vec![
+                ("x-custom".into(), "yes".into()),
+                // Set by the fetcher, or forbidden in HTTP/2: dropped.
+                ("connection".into(), "keep-alive".into()),
+                ("content-length".into(), "999".into()),
+                ("host".into(), "elsewhere.example".into()),
+            ],
+            body: b"hello".to_vec(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(r.header("x-seen"), Some("POST yes 5"));
+}
+
+#[tokio::test]
+async fn https_speaks_http1_when_the_server_offers_only_http1() {
+    let pki = pki();
+    let fetcher = trusting(&pki, NativeLimits::DEFAULT);
+    for alpn in [&[b"http/1.1".as_slice()][..], &[]] {
+        let server = https_server(server_tls(&pki, alpn), echo(), Mode::Normal).await;
+        for path in ["/one", "/two"] {
+            let mut r = fetcher
+                .fetch(get(format!("https://localhost:{}{path}", server.port())))
+                .await
+                .unwrap();
+            assert_eq!(r.header("x-http-version"), Some("HTTP/1.1"));
+            assert_eq!(text(&mut r).await, path);
+        }
+        // HTTP/1.1 is one connection per request.
+        assert_eq!(server.accepts(), 2);
+    }
+}
+
+#[tokio::test]
+async fn a_closed_pooled_connection_is_dropped_and_never_reused() {
+    let pki = pki();
+    // Each connection answers one request, then sends GOAWAY and closes.
+    let server = https_server(server_tls(&pki, &[b"h2"]), echo(), Mode::GoAwayAfterOne).await;
+    let fetcher = trusting(&pki, NativeLimits::DEFAULT);
+    for path in ["/1", "/2", "/3"] {
+        let mut r = fetcher
+            .fetch(get(format!("https://localhost:{}{path}", server.port())))
+            .await
+            .unwrap();
+        assert_eq!(text(&mut r).await, path);
+    }
+    assert_eq!(server.accepts(), 3);
+}
+
+#[tokio::test]
+async fn a_get_that_breaks_a_pooled_connection_is_sent_again_and_a_post_is_not() {
+    let pki = pki();
+    // Each connection answers its first request and dies at its second.
+    let server = https_server(server_tls(&pki, &[b"h2"]), echo(), Mode::DropAtSecond).await;
+    let fetcher = trusting(&pki, NativeLimits::DEFAULT);
+    let url = |path: &str| format!("https://localhost:{}{path}", server.port());
+    let mut r = fetcher.fetch(get(url("/1"))).await.unwrap();
+    assert_eq!(text(&mut r).await, "/1");
+    // Sent on the pooled connection, which dies: sent again on a new one.
+    let mut r = fetcher.fetch(get(url("/2"))).await.unwrap();
+    assert_eq!(text(&mut r).await, "/2");
+    assert_eq!(server.accepts(), 2);
+    // The new connection is pooled; a POST that it dies on is not sent again.
+    let err = fetcher
+        .fetch(Request {
+            method: Method::Post,
+            url: url("/3"),
+            headers: Vec::new(),
+            body: b"once".to_vec(),
+        })
+        .await
+        .unwrap_err();
+    assert!(err.0.contains("the request failed"), "{err}");
+    assert_eq!(server.accepts(), 2);
+    // The dead connection left the pool: the next request opens a new one.
+    let mut r = fetcher.fetch(get(url("/4"))).await.unwrap();
+    assert_eq!(text(&mut r).await, "/4");
+    assert_eq!(server.accepts(), 3);
+}
+
+#[tokio::test]
+async fn an_untrusted_certificate_is_refused() {
+    let pki = pki();
+    let server = https_server(server_tls(&pki, &[b"h2"]), echo(), Mode::Normal).await;
+    let url = format!("https://localhost:{}/", server.port());
+    // The OS trust store does not have the test CA; another CA is not this one.
+    for fetcher in [
+        NativeFetcher::default(),
+        trusting(&self::pki(), NativeLimits::DEFAULT),
+    ] {
+        let err = fetcher.fetch(get(&url)).await.unwrap_err();
+        assert!(err.0.contains("the TLS handshake failed"), "{err}");
+        assert!(err.0.contains("certificate"), "{err}");
+        assert!(err.0.contains(&url), "{err}");
+    }
+    // A root that is not a certificate is an error on every https request, not a panic.
+    let fetcher = NativeFetcher::new(
+        NativeConfig::default().with_roots(TrustRoots::Only(vec![b"not DER".to_vec()])),
+    );
+    let err = fetcher.fetch(get(&url)).await.unwrap_err();
+    assert!(err.0.contains("TLS is not available"), "{err}");
+}
+
+#[tokio::test]
+async fn an_extra_root_is_trusted_alongside_the_os_store() {
+    let pki = pki();
+    let server = https_server(server_tls(&pki, &[b"h2"]), echo(), Mode::Normal).await;
+    let fetcher = NativeFetcher::new(
+        NativeConfig::default().with_roots(TrustRoots::PlatformAnd(vec![pki.ca.clone()])),
+    );
+    let r = fetcher
+        .fetch(get(format!("https://localhost:{}/", server.port())))
+        .await
+        .unwrap();
+    assert_eq!(r.header("x-http-version"), Some("HTTP/2.0"));
+}
+
+// --- Plain HTTP -----------------------------------------------------------------------------
+
+#[tokio::test]
+async fn plain_http_works_on_loopback_and_is_refused_elsewhere_before_connecting() {
+    let server = raw_server(|_, path, _| http_response(200, &[], path.as_bytes())).await;
+    let fetcher = NativeFetcher::default();
+    for host in ["127.0.0.1", "localhost", "LOCALHOST"] {
+        let mut r = fetcher
+            .fetch(get(format!("http://{host}:{}/x?y", server.port())))
+            .await
+            .unwrap();
+        assert_eq!(r.status, 200);
+        assert_eq!(text(&mut r).await, "/x?y");
+    }
+    assert_eq!(server.accepts(), 3);
+
+    // Nothing listens on these (TEST-NET and documentation names); a connect attempt would
+    // fail differently, after a while.
+    for url in [
+        "http://example.com/",
+        "http://192.0.2.1:9/",
+        "http://10.0.0.1/",
+        "http://[2001:db8::1]/",
+        "http://localhost.example/",
+    ] {
+        let err = fetcher.fetch(get(url)).await.unwrap_err();
+        assert!(err.0.contains("plain http is allowed only"), "{url}: {err}");
+    }
+}
+
+#[tokio::test]
+async fn hostile_urls_are_errors() {
+    let fetcher = NativeFetcher::default();
+    for url in [
+        "",
+        "/relative",
+        "https://",
+        "https://user:pass@localhost/",
+        "https://localhost:99999/",
+        "https://localhost:0/",
+        "https://localhost:/",
+        "http://::1/",
+        "http://[::1/",
+        "https://[fe80::1%25lo0]/",
+        "https://local host/",
+        "https://localhost/\r\nx-injected: 1",
+        "https://l\u{f6}calhost/",
+        "https://127.1/",
+        "https://0x7f000001/",
+        "file:///etc/passwd",
+        "data:text/plain,hi",
+        "javascript:alert(1)",
+        "gopher://localhost/",
+    ] {
+        let err = fetcher.fetch(get(url)).await.unwrap_err();
+        assert!(!err.0.is_empty(), "{url:?}");
+    }
+    let long = format!("https://localhost/{}", "a".repeat(100_000));
+    assert!(fetcher.fetch(get(long)).await.is_err());
+    // A header that cannot be sent is an error too.
+    let server = raw_server(|_, _, _| http_response(200, &[], b"")).await;
+    let mut request = get(format!("http://127.0.0.1:{}/", server.port()));
+    request.headers.push(("x-bad".into(), "a\r\nb".into()));
+    let err = fetcher.fetch(request).await.unwrap_err();
+    assert!(err.0.contains("malformed"), "{err}");
+}
+
+// --- Limits ---------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_body_bound_is_enforced_while_streaming() {
+    let server = raw_server(|_, _, _| http_response(200, &[], &[7u8; 10_000])).await;
+    let url = format!("http://127.0.0.1:{}/", server.port());
+    let small = NativeFetcher::new(
+        NativeConfig::default().with_limits(NativeLimits::DEFAULT.with_max_body_bytes(4096)),
+    );
+    let mut r = small.fetch(get(&url)).await.unwrap();
+    let err = read_all(&mut r.body).await.unwrap_err();
+    assert!(err.0.contains("larger than 4096 bytes"), "{err}");
+    assert!(err.0.contains(&url), "{err}");
+    // After the error the body ends.
+    assert!(next_chunk(&mut r.body).await.is_none());
+
+    let exact = NativeFetcher::new(
+        NativeConfig::default().with_limits(NativeLimits::DEFAULT.with_max_body_bytes(10_000)),
+    );
+    let mut r = exact.fetch(get(&url)).await.unwrap();
+    assert_eq!(read_all(&mut r.body).await.unwrap().len(), 10_000);
+}
+
+#[tokio::test]
+async fn the_head_bounds_are_enforced_on_http1_and_http2() {
+    let many: Vec<(&str, String)> = (0..30).map(|_| ("x-many", "v".to_owned())).collect();
+    let big = vec![("x-big", "b".repeat(4000))];
+    let few_headers = NativeLimits::DEFAULT.with_max_headers(10);
+    let small_head = NativeLimits::DEFAULT.with_max_header_bytes(1024);
+
+    let server = raw_server(move |_, path, _| match path {
+        "/many" => http_response(200, &many, b""),
+        _ => http_response(200, &big, b""),
+    })
+    .await;
+    let base = format!("http://127.0.0.1:{}", server.port());
+    for (path, limits) in [("/many", few_headers), ("/big", small_head)] {
+        let fetcher = NativeFetcher::new(NativeConfig::default().with_limits(limits));
+        let err = fetcher
+            .fetch(get(format!("{base}{path}")))
+            .await
+            .unwrap_err();
+        assert!(err.0.contains(&format!("{base}{path}")), "{err}");
+        // Within the defaults, both are fine.
+        let r = NativeFetcher::default()
+            .fetch(get(format!("{base}{path}")))
+            .await
+            .unwrap();
+        assert_eq!(r.status, 200);
+    }
+
+    let pki = pki();
+    let handler: Handler = Arc::new(|req| {
+        let mut r = hyper::Response::builder();
+        if req.uri().path() == "/many" {
+            for i in 0..30 {
+                r = r.header(format!("x-many-{i}"), "v");
+            }
+        } else {
+            r = r.header("x-big", "b".repeat(4000));
+        }
+        r.body(Full::new(Bytes::new())).unwrap()
+    });
+    let server = https_server(server_tls(&pki, &[b"h2"]), handler, Mode::Normal).await;
+    let base = format!("https://localhost:{}", server.port());
+    for (path, limits) in [("/many", few_headers), ("/big", small_head)] {
+        let err = trusting(&pki, limits)
+            .fetch(get(format!("{base}{path}")))
+            .await
+            .unwrap_err();
+        assert!(err.0.contains(&format!("{base}{path}")), "{err}");
+        let r = trusting(&pki, NativeLimits::DEFAULT)
+            .fetch(get(format!("{base}{path}")))
+            .await
+            .unwrap();
+        assert_eq!(r.status, 200);
+    }
+}
+
+// --- Redirects ------------------------------------------------------------------------------
+
+async fn redirect_server() -> Served {
+    raw_server(|method, path, port| {
+        let to = |status: u16, location: String| {
+            http_response(status, &[("location", location)], b"moved")
+        };
+        match path {
+            "/start" => to(302, "/middle".into()),
+            "/middle" => to(301, "deeper/../end?x=1".into()),
+            "/s303" => to(303, "/s307".into()),
+            "/s307" => to(307, "/s308".into()),
+            "/s308" => to(308, "/end".into()),
+            // `localhost` is another origin than `127.0.0.1`.
+            "/cross" => to(302, format!("http://localhost:{port}/end")),
+            "/loop-a" => to(302, "/loop-b".into()),
+            "/loop-b" => to(302, "/loop-a".into()),
+            "/self" => to(302, "#again".into()),
+            "/to-ftp" => to(302, "ftp://127.0.0.1/".into()),
+            "/to-plain" => to(302, "http://example.com/".into()),
+            "/to-bad" => to(302, "http://127.0.0.1:99999/".into()),
+            "/no-location" => http_response(302, &[], b""),
+            p if p.starts_with("/chain/") => {
+                let mut parts = p["/chain/".len()..].split('/');
+                let n: u32 = parts.next().unwrap().parse().unwrap();
+                let end: u32 = parts.next().unwrap().parse().unwrap();
+                if n == end {
+                    http_response(200, &[], p.as_bytes())
+                } else {
+                    to(302, format!("/chain/{}/{end}", n + 1))
+                }
+            }
+            p => http_response(200, &[("x-method", method.to_owned())], p.as_bytes()),
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn same_origin_redirects_are_followed_for_get() {
+    let server = redirect_server().await;
+    let base = format!("http://127.0.0.1:{}", server.port());
+    let fetcher = NativeFetcher::default();
+    for (path, end) in [
+        ("/start", "/end?x=1"),
+        ("/s303", "/end"),
+        ("/chain/0/5", "/chain/5/5"),
+    ] {
+        let mut r = fetcher.fetch(get(format!("{base}{path}"))).await.unwrap();
+        assert_eq!(r.status, 200, "{path}");
+        assert_eq!(text(&mut r).await, end, "{path}");
+    }
+    // A POST's redirect comes back as it is.
+    let r = fetcher
+        .fetch(Request {
+            method: Method::Post,
+            url: format!("{base}/start"),
+            headers: Vec::new(),
+            body: b"x".to_vec(),
+        })
+        .await
+        .unwrap();
+    assert_eq!((r.status, r.header("location")), (302, Some("/middle")));
+    // A 3xx without a location is an answer too.
+    let r = fetcher
+        .fetch(get(format!("{base}/no-location")))
+        .await
+        .unwrap();
+    assert_eq!(r.status, 302);
+}
+
+#[tokio::test]
+async fn a_cross_origin_redirect_is_returned_unchanged() {
+    let server = redirect_server().await;
+    let fetcher = NativeFetcher::default();
+    let mut r = fetcher
+        .fetch(get(format!("http://127.0.0.1:{}/cross", server.port())))
+        .await
+        .unwrap();
+    assert_eq!(r.status, 302);
+    let location = format!("http://localhost:{}/end", server.port());
+    assert_eq!(r.header("location"), Some(location.as_str()));
+    assert_eq!(text(&mut r).await, "moved");
+    assert_eq!(server.accepts(), 1);
+}
+
+#[tokio::test]
+async fn redirect_loops_the_cap_and_refused_targets_are_errors() {
+    let server = redirect_server().await;
+    let base = format!("http://127.0.0.1:{}", server.port());
+    let fetcher = NativeFetcher::default();
+    let err = |path: &str| {
+        let f = fetcher.clone();
+        let url = format!("{base}{path}");
+        async move { f.fetch(get(url)).await.unwrap_err().0 }
+    };
+    let e = err("/loop-a").await;
+    assert!(e.contains("redirect loop"), "{e}");
+    let e = err("/self").await;
+    assert!(e.contains("redirect loop"), "{e}");
+    let e = err("/chain/0/6").await;
+    assert!(e.contains("more than 5 redirects"), "{e}");
+    let e = err("/to-ftp").await;
+    assert!(e.contains("scheme `ftp`"), "{e}");
+    let e = err("/to-plain").await;
+    assert!(e.contains("plain http is allowed only"), "{e}");
+    let e = err("/to-bad").await;
+    assert!(e.contains("not a port"), "{e}");
+
+    let two = NativeFetcher::new(
+        NativeConfig::default().with_limits(NativeLimits::DEFAULT.with_max_redirects(2)),
+    );
+    let e = two
+        .fetch(get(format!("{base}/chain/0/3")))
+        .await
+        .unwrap_err();
+    assert!(e.0.contains("more than 2 redirects"), "{e}");
+    assert!(two.fetch(get(format!("{base}/chain/0/2"))).await.is_ok());
+}
+
+// --- Timeouts -------------------------------------------------------------------------------
+
+fn short_timeouts() -> NativeLimits {
+    NativeLimits::DEFAULT
+        .with_tls_timeout(Duration::from_secs(7))
+        .with_head_timeout(Duration::from_secs(8))
+        .with_body_idle_timeout(Duration::from_secs(9))
+}
+
+#[tokio::test]
+async fn a_stalled_tls_handshake_times_out() {
+    let pki = pki();
+    let (addr, reached) = stalled_server(Stall::ClientHello).await;
+    let fetcher = trusting(&pki, short_timeouts());
+    let url = format!("https://127.0.0.1:{}/page", addr.port());
+    let err = in_virtual_time(fetcher.fetch(get(&url)), reached).await;
+    assert!(
+        err.0.contains("timed out in the TLS handshake (after 7s)"),
+        "{err}"
+    );
+    assert!(err.0.contains(&url), "{err}");
+}
+
+#[tokio::test]
+async fn a_stalled_response_head_times_out() {
+    let (addr, reached) = stalled_server(Stall::RequestHead).await;
+    let fetcher = NativeFetcher::new(NativeConfig::default().with_limits(short_timeouts()));
+    let url = format!("http://127.0.0.1:{}/page", addr.port());
+    let err = in_virtual_time(fetcher.fetch(get(&url)), reached).await;
+    assert!(
+        err.0
+            .contains("timed out waiting for the response head (after 8s)"),
+        "{err}"
+    );
+    assert!(err.0.contains(&url), "{err}");
+}
+
+#[tokio::test]
+async fn a_stalled_body_times_out_between_chunks() {
+    let (addr, reached) = stalled_server(Stall::PartialBody).await;
+    let fetcher = NativeFetcher::new(NativeConfig::default().with_limits(short_timeouts()));
+    let url = format!("http://127.0.0.1:{}/page", addr.port());
+    let mut r = tokio::time::timeout(Duration::from_secs(60), fetcher.fetch(get(&url)))
+        .await
+        .expect("no response head")
+        .unwrap();
+    reached.await.unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(60), next_chunk(&mut r.body))
+        .await
+        .expect("no first chunk");
+    assert_eq!(first.unwrap().unwrap(), b"first");
+    tokio::time::pause();
+    let err = tokio::time::timeout(Duration::from_secs(3600), next_chunk(&mut r.body))
+        .await
+        .expect("no timeout fired within an hour of virtual time")
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        err.0
+            .contains("timed out waiting for the next body chunk (after 9s)"),
+        "{err}"
+    );
+    assert!(err.0.contains(&url), "{err}");
+}

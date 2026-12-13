@@ -8,7 +8,7 @@ and has no GPUI, tokio, threads or clocks in its core, so it builds for
 
 | Trait | What it provides | Implementations |
 |---|---|---|
-| `transport::Fetcher` | one HTTP exchange, the body as a stream of chunks | `native::NativeFetcher` (feature `native`: hyper over tokio, plain HTTP/1.1), test fetchers |
+| `transport::Fetcher` | one HTTP exchange, the body as a stream of chunks | `native::NativeFetcher` (feature `native`: hyper, tokio and rustls; HTTPS over HTTP/2 or HTTP/1.1, plain HTTP to loopback only; see below), test fetchers |
 | `cache::CacheStore` | persistence for verified items | `cache::MemoryStore` |
 | `caps::Embedder` | permission decisions, the clipboard, the file picker | `caps::DefaultEmbedder` (non-elevated allowed, elevated denied, services unavailable) |
 | `bridge::TabBackend` | which tab a running call belongs to | `tree::TreeBackend` (headless), `gpui::GpuiBackend` (feature `gpui`) |
@@ -159,6 +159,31 @@ charges every model, image, buffer and texture to it before creating them, and a
 shown in the view, not an error page. `MemoryUse::gpu` reports a tab's bytes; they are not
 part of the soft and hard bounds above. Closing a tab closes its account. See
 [`THREE_D.md`](THREE_D.md).
+
+The native fetcher (`native::NativeFetcher`, feature `native`) has its own bounds, in
+`native::NativeLimits` (`with_*` builders), set with `NativeFetcher::new(NativeConfig)`; each is
+an error value naming the URL:
+
+| Native fetcher limit | Default |
+|---|---|
+| response body (enforced while streaming) | 64 MiB |
+| response head: header bytes / header fields | 64 KiB / 100 |
+| same-origin redirects followed by a `GET` | 5 (a URL seen twice is a loop error) |
+| connect (name resolution and TCP) | 15 s |
+| TLS handshake | 10 s |
+| from sending the request to the response head | 60 s |
+| idle time between body chunks | 60 s |
+
+It speaks HTTPS (rustls on aws-lc-rs, TLS 1.2 and 1.3, post-quantum key exchange first; ALPN
+`h2` then `http/1.1`) and keeps one HTTP/2 connection per origin; HTTP/1.1 is one connection
+per request. Certificates are checked by the operating system's verifier and trust store
+(`TrustRoots::Platform`); `TrustRoots::PlatformAnd` adds roots and `TrustRoots::Only` replaces
+them. Plain `http://` is allowed only to `localhost`, `127.0.0.0/8` and `[::1]`; any other
+scheme or host is refused before connecting, and a malformed URL is an error. Redirects are
+followed only for `GET` and only within the origin; a redirect to another origin comes back as
+the `3xx` response, `location` included, for the embedder to decide (a top-level navigation may
+follow it by switching the tab to that origin). The runtime's own limits above still apply to
+what it reads from a body.
 
 ## Server function calls and skew upgrade
 
