@@ -16,6 +16,13 @@ pub const HEADER_CACHE: &str = "x-rweb-cache";
 /// Request header on a page `GET` that accepts frames: which frames to send ([`RequestMode`]).
 pub const HEADER_MODE: &str = "x-rweb-mode";
 
+/// Response header on every response from an RPC path that names a known function, `409`
+/// included: `true` when the server's *current* version of the function is declared
+/// `#[server(idempotent)]`, else `false`. After a `409` a client retries a call by itself only
+/// when this says `true`, so a function that stopped being idempotent is never retried on the
+/// strength of old code.
+pub const HEADER_IDEMPOTENT: &str = "x-rweb-idempotent";
+
 /// The `Vary` value of every page response. The body depends on the representation (`Accept`),
 /// on the mode (`X-Rweb-Mode`) and, for sliced frame streams, on the cache digest
 /// (`X-Rweb-Cache`), so shared caches must key on all three.
@@ -30,6 +37,12 @@ pub const MEDIA_HTML: &str = "text/html; charset=utf-8";
 /// Media type of an RPC request or response body: the postcard encoding of the argument tuple,
 /// or of the function's return value.
 pub const MEDIA_RPC: &str = "application/x-rweb-rpc";
+
+/// `Content-Type` of an item's source from [`symbol_path`].
+pub const MEDIA_SYMBOL: &str = "text/plain; charset=utf-8";
+/// `Cache-Control` of an item's source from [`symbol_path`]: the URL names the content, so it
+/// never changes.
+pub const CACHE_IMMUTABLE: &str = "public, max-age=31536000, immutable";
 
 /// Status of an RPC response whose request carried a schema hash the server no longer has. Its
 /// body is a code-only frame stream with the updated items.

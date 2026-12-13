@@ -14,13 +14,70 @@
 //! `self`, no type or const parameters. Without a loader, every route parameter must be a
 //! parameter of the page; with one, the loader receives the route parameters (in route order)
 //! and the page may still take any of them by name.
+//!
+//! The attribute's own grammar, `#[page("/route/{id}", loader = path)]`, is [`PageArgs`].
 
 use std::fmt;
 
 use syn::ext::IdentExt;
+use syn::parse::{Parse, ParseStream};
 
 use crate::caps::{Capability, CapabilityMask};
 use crate::route::RoutePattern;
+
+/// The arguments of `#[page(..)]`: a route literal and an optional `loader = path`. The macro
+/// and the server's projector read the attribute with this one parser.
+#[derive(Clone, Debug)]
+pub struct PageArgs {
+    /// The route, as written.
+    pub route: syn::LitStr,
+    /// The loader's path, if any.
+    pub loader: Option<syn::Path>,
+}
+
+impl Parse for PageArgs {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        if input.is_empty() {
+            return Err(input.error(
+                "expected a route: `#[page(\"/orders/{id}\")]` or `#[page(\"/orders/{id}\", loader = load_order)]`",
+            ));
+        }
+        let route: syn::LitStr = input.parse().map_err(|e| {
+            syn::Error::new(
+                e.span(),
+                "the first argument is the route, a string literal such as \"/orders/{id}\"",
+            )
+        })?;
+        let mut loader = None;
+        while !input.is_empty() {
+            input.parse::<syn::Token![,]>()?;
+            if input.is_empty() {
+                break;
+            }
+            let key: syn::Ident = input.call(syn::Ident::parse_any)?;
+            if key != "loader" {
+                return Err(syn::Error::new(
+                    key.span(),
+                    format!("unknown page option `{key}`; the only option is `loader = path`"),
+                ));
+            }
+            if loader.is_some() {
+                return Err(syn::Error::new(key.span(), "`loader` is given twice"));
+            }
+            input.parse::<syn::Token![=]>()?;
+            loader = Some(input.parse::<syn::Path>()?);
+        }
+        Ok(Self { route, loader })
+    }
+}
+
+impl PageArgs {
+    /// Parses and validates the route literal, with the error on the literal.
+    pub fn pattern(&self) -> syn::Result<RoutePattern> {
+        RoutePattern::parse(&self.route.value())
+            .map_err(|e| syn::Error::new(self.route.span(), format!("invalid route: {e}")))
+    }
+}
 
 /// How a page parameter is supplied.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +105,22 @@ pub struct PageSignature {
 }
 
 impl PageSignature {
+    /// Whether the server can render the page itself into its document for HTML and Markdown:
+    /// the function returns `Document` (the type's last path segment) and takes no window or
+    /// app context, which only exist in a browser. Every other page is described to those
+    /// readers from its props instead.
+    pub fn renders_document(&self, sig: &syn::Signature) -> bool {
+        let returns_document = match &sig.output {
+            syn::ReturnType::Type(_, ty) => last_segment(ty).as_deref() == Some("Document"),
+            syn::ReturnType::Default => false,
+        };
+        returns_document
+            && !self
+                .params
+                .iter()
+                .any(|(_, p)| matches!(p, PageParam::Context(_)))
+    }
+
     /// The props parameter's type, if the page has one.
     pub fn props_type(&self) -> Option<&syn::Type> {
         self.params.iter().find_map(|(_, p)| match p {
@@ -76,7 +149,8 @@ impl std::error::Error for PageSigError {}
 
 const CONTEXT_TYPES: &[&str] = &["Window", "App", "Context"];
 
-fn strip_refs(ty: &syn::Type) -> &syn::Type {
+/// The type without references, parentheses or invisible groups (`&mut T` is `T`).
+pub fn strip_refs(ty: &syn::Type) -> &syn::Type {
     match ty {
         syn::Type::Reference(r) => strip_refs(&r.elem),
         syn::Type::Paren(p) => strip_refs(&p.elem),
@@ -240,6 +314,44 @@ mod tests {
         assert_eq!(missing.param, None);
         assert!(missing.message.contains("`tab`"), "{}", missing.message);
         assert!(check("/u/{name}/{tab}", true, "fn p(props: P) {}").is_ok());
+    }
+
+    #[test]
+    fn document_pages() {
+        let f: syn::ItemFn =
+            syn::parse_str("fn p(id: u64, net: OriginHttp) -> rweb::doc::Document { todo!() }")
+                .unwrap();
+        let route = RoutePattern::parse("/{id}").unwrap();
+        let sig = analyze(&f.sig, &route, false).unwrap();
+        assert!(sig.renders_document(&f.sig));
+        for other in [
+            "fn p(id: u64, w: &mut Window) -> Document { todo!() }",
+            "fn p(id: u64) -> AnyElement { todo!() }",
+            "fn p(id: u64) {}",
+        ] {
+            let f: syn::ItemFn = syn::parse_str(other).unwrap();
+            let sig = analyze(&f.sig, &route, false).unwrap();
+            assert!(!sig.renders_document(&f.sig), "{other}");
+        }
+    }
+
+    #[test]
+    fn attribute_arguments() {
+        let args: PageArgs = syn::parse_str("\"/orders/{id}\", loader = crate::load").unwrap();
+        assert_eq!(args.pattern().unwrap().as_str(), "/orders/{id}");
+        assert!(args.loader.is_some());
+        let err = |s: &str| syn::parse_str::<PageArgs>(s).unwrap_err().to_string();
+        assert!(err("").contains("expected a route"));
+        assert!(err("42").contains("string literal"));
+        assert!(err("\"/\", title = \"x\"").contains("unknown page option `title`"));
+        assert!(err("\"/\", loader = a, loader = b").contains("twice"));
+        let bad: PageArgs = syn::parse_str("\"orders\"").unwrap();
+        assert!(
+            bad.pattern()
+                .unwrap_err()
+                .to_string()
+                .contains("starts with `/`")
+        );
     }
 
     #[test]

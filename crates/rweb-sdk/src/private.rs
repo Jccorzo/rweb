@@ -1,6 +1,7 @@
 //! Support for the code `#[page]` and `#[server]` generate. Not a public API: it changes with
 //! the macros.
 
+use core::any::Any;
 use core::fmt::Display;
 use core::str::FromStr;
 
@@ -8,7 +9,10 @@ use rweb_protocol::caps::CapabilityMask;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-pub use crate::meta::{BoxFuture, LoadError, RouteParams};
+use crate::caps::CapabilityValue;
+pub use crate::doc::Document;
+pub use crate::meta::{BoxFuture, LoadError, Loaded, RouteParams, Wants};
+pub use crate::rpc::DecodeLimits;
 use crate::rpc::{RpcError, RpcReturn};
 
 /// The mask the macro computed; a bit no capability has fails the build (const evaluation).
@@ -35,9 +39,31 @@ where
     })
 }
 
-/// A loader's `Result`, with its error as text.
-pub fn loader_output<T, E: Display>(result: Result<T, E>) -> Result<T, LoadError> {
-    result.map_err(|e| LoadError::Loader(e.to_string()))
+/// A loader's `Result`, with its error as text and an HTTP status: a loader that fails with an
+/// [`RpcError::Server`] in the `4xx` range means that status (not found, forbidden ...);
+/// anything else is a `500`.
+pub fn loader_output<T, E: Display + 'static>(result: Result<T, E>) -> Result<T, LoadError> {
+    result.map_err(|e| {
+        let status = match (&e as &dyn Any).downcast_ref::<RpcError>() {
+            Some(RpcError::Server { status, .. }) if (400..500).contains(status) => *status,
+            _ => 500,
+        };
+        LoadError::Loader {
+            status,
+            message: e.to_string(),
+        }
+    })
+}
+
+/// A capability value for running a page on the server to render its document. It carries
+/// grant `0`, which a browser never issues, so it authorizes nothing anywhere.
+pub fn server_capability<C: CapabilityValue>() -> C {
+    crate::caps::__runtime_only::grant(0, "")
+}
+
+/// The document of a page that does not render one itself: its props, described.
+pub fn describe_props<T: Serialize>(props: &T) -> Document {
+    Document::describe(props)
 }
 
 /// The props' postcard bytes.
@@ -45,9 +71,9 @@ pub fn encode_props<T: Serialize>(props: &T) -> Result<Vec<u8>, LoadError> {
     postcard::to_allocvec(props).map_err(|e| LoadError::Encode(e.to_string()))
 }
 
-/// A server function's arguments from the request body.
-pub fn decode_args<A: DeserializeOwned>(body: &[u8]) -> Result<A, RpcError> {
-    postcard::from_bytes(body).map_err(|e| RpcError::Codec(e.to_string()))
+/// A server function's arguments from the request body, decoded under `limits`.
+pub fn decode_args<A: DeserializeOwned>(body: &[u8], limits: DecodeLimits) -> Result<A, RpcError> {
+    crate::limited::from_postcard(body, limits).map_err(RpcError::Codec)
 }
 
 /// A server function's result as the response body.

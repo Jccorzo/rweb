@@ -46,6 +46,9 @@ pub use rweb_protocol::caps::{Capability, CapabilityMask};
 
 /// The runtime's identifier of one grant. Checked on every use, so revoking the grant makes
 /// every value carrying it inert.
+///
+/// Grant `0` is never issued by a browser: the server uses it for the values it passes when it
+/// runs a page itself to render the page's document, so they authorize nothing anywhere.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct GrantId(u64);
 

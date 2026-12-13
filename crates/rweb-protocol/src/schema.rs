@@ -37,14 +37,19 @@
 //! - Paths starting with `std`, `core` or `alloc` (directly or through a `use`) are standard
 //!   types, hashed by name.
 //! - Named types resolve through the modules added with [`TypeDecls::add_file`]: declarations
-//!   in the same module, `use` declarations (not globs), `crate::`, `self::` and `super::`
-//!   paths, and child modules (inline `mod` blocks are read as child modules).
+//!   in the same module, `use` declarations, `crate::`, `self::` and `super::` paths, and child
+//!   modules (inline `mod` blocks are read as child modules). A single name that is neither
+//!   declared nor imported by name is looked up through the module's glob imports: a glob of
+//!   one of the crate's own modules (`use super::*`, `use crate::models::*`) finds what that
+//!   module declares or imports; a glob of another crate finds only the names registered for
+//!   it with [`TypeDecls::add_glob_exports`]. A name two globs provide differently is not
+//!   resolved (Rust refuses it too).
 //! - Types from other crates must be registered with [`TypeDecls::add_external`] together with a
 //!   fingerprint the caller chooses (for example `"uuid 1: 16 bytes"`); the fingerprint is
 //!   hashed in place of a definition, so changing it changes every hash that reaches the type.
-//! - Anything else, and anything a glob import would be needed for, is
-//!   [`SchemaError::Unresolved`]. `impl Trait`, `dyn Trait`, function pointers, raw pointers,
-//!   macros in type position, `!` and `_` are [`SchemaError::Unsupported`].
+//! - Anything else is [`SchemaError::Unresolved`]. `impl Trait`, `dyn Trait`, function
+//!   pointers, raw pointers, macros in type position, `!` and `_` are
+//!   [`SchemaError::Unsupported`].
 //!
 //! Attributes inside `#[cfg_attr(..)]` are not seen.
 
@@ -144,6 +149,8 @@ struct ModuleScope {
     types: BTreeMap<String, Decl>,
     /// Local name → the path a `use` declaration gives it (as written, relative or absolute).
     uses: BTreeMap<String, Vec<String>>,
+    /// The prefixes of glob imports (`use a::b::*` is `[a, b]`), as written.
+    globs: Vec<Vec<String>>,
 }
 
 /// The declarations a schema hash can see: the modules of a crate, and the external types the
@@ -152,6 +159,8 @@ struct ModuleScope {
 pub struct TypeDecls {
     modules: BTreeMap<String, ModuleScope>,
     externals: BTreeMap<String, String>,
+    /// Glob prefix of another crate (`rweb::prelude`) → name → the full path it stands for.
+    glob_exports: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl fmt::Debug for TypeDecls {
@@ -159,6 +168,7 @@ impl fmt::Debug for TypeDecls {
         f.debug_struct("TypeDecls")
             .field("modules", &self.modules.keys().collect::<Vec<_>>())
             .field("externals", &self.externals)
+            .field("glob_exports", &self.glob_exports)
             .finish()
     }
 }
@@ -198,7 +208,7 @@ impl TypeDecls {
                 syn::Item::Type(t) => (t.ident.unraw().to_string(), Decl::Alias(t.clone())),
                 syn::Item::Use(u) => {
                     let scope = self.modules.entry(module.to_owned()).or_default();
-                    collect_use(&u.tree, &mut Vec::new(), &mut scope.uses);
+                    collect_use(&u.tree, &mut Vec::new(), &mut scope.uses, &mut scope.globs);
                     continue;
                 }
                 syn::Item::Mod(m) => {
@@ -232,17 +242,33 @@ impl TypeDecls {
         self.externals
             .insert(path.to_owned(), fingerprint.to_owned());
     }
+
+    /// Declares what a glob import of another crate's module brings into scope: after
+    /// `add_glob_exports("rweb::prelude", [("RpcError", "rweb::rpc::RpcError")])`, a module that
+    /// has `use rweb::prelude::*;` resolves `RpcError` to `rweb::rpc::RpcError`, which must
+    /// itself be a standard type or registered with [`TypeDecls::add_external`].
+    pub fn add_glob_exports<'a>(
+        &mut self,
+        prefix: &str,
+        names: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) {
+        let entry = self.glob_exports.entry(prefix.to_owned()).or_default();
+        for (name, path) in names {
+            entry.insert(name.to_owned(), path.to_owned());
+        }
+    }
 }
 
 fn collect_use(
     tree: &syn::UseTree,
     prefix: &mut Vec<String>,
     out: &mut BTreeMap<String, Vec<String>>,
+    globs: &mut Vec<Vec<String>>,
 ) {
     match tree {
         syn::UseTree::Path(p) => {
             prefix.push(p.ident.unraw().to_string());
-            collect_use(&p.tree, prefix, out);
+            collect_use(&p.tree, prefix, out, globs);
             prefix.pop();
         }
         syn::UseTree::Name(n) => {
@@ -265,10 +291,10 @@ fn collect_use(
             }
             out.insert(r.rename.unraw().to_string(), path);
         }
-        syn::UseTree::Glob(_) => {}
+        syn::UseTree::Glob(_) => globs.push(prefix.clone()),
         syn::UseTree::Group(g) => {
             for item in &g.items {
-                collect_use(item, prefix, out);
+                collect_use(item, prefix, out, globs);
             }
         }
     }
@@ -620,6 +646,7 @@ struct Ctx<'a> {
     params: Vec<String>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
 enum Target {
     /// A declared item at an absolute module path.
     Decl(String, String),
@@ -828,11 +855,8 @@ impl<'a> Ctx<'a> {
         let scope = self.decls.modules.get(module);
         let first = segments.first()?;
         if segments.len() == 1 {
-            if scope.is_some_and(|s| s.types.contains_key(first)) {
-                return Some(Target::Decl(module.to_owned(), first.clone()));
-            }
-            if let Some(path) = scope.and_then(|s| s.uses.get(first)) {
-                return self.resolve(module, path, hops + 1);
+            if let Some(found) = self.lookup_name(module, first, hops) {
+                return Some(found);
             }
             if PRELUDE.contains(&first.as_str()) {
                 return Some(Target::Std(first.clone()));
@@ -877,6 +901,67 @@ impl<'a> Ctx<'a> {
         // `use` re-exports: `crate::models::Order` where `models` has `pub use inner::Order`.
         let path = target_scope.uses.get(name)?;
         self.resolve(&target_module, path, hops + 1)
+    }
+
+    /// A single name as module `module` sees it: declared there, imported by name, or brought
+    /// in by exactly one of its glob imports.
+    fn lookup_name(&self, module: &str, name: &String, hops: usize) -> Option<Target> {
+        if hops > MAX_ALIAS_DEPTH {
+            return None;
+        }
+        let scope = self.decls.modules.get(module)?;
+        if scope.types.contains_key(name) {
+            return Some(Target::Decl(module.to_owned(), name.clone()));
+        }
+        if let Some(path) = scope.uses.get(name) {
+            return self.resolve(module, path, hops + 1);
+        }
+        let mut found: Option<Target> = None;
+        for prefix in &scope.globs {
+            let candidate = match self.local_module(module, prefix) {
+                Some(target_module) => self.lookup_name(&target_module, name, hops + 1),
+                None => self
+                    .decls
+                    .glob_exports
+                    .get(&join(prefix))
+                    .and_then(|names| names.get(name))
+                    .and_then(|path| {
+                        let segments: Vec<String> = path.split("::").map(str::to_owned).collect();
+                        self.resolve_external(&segments)
+                    }),
+            };
+            match (&found, candidate) {
+                (_, None) => {}
+                (None, Some(c)) => found = Some(c),
+                (Some(f), Some(c)) if *f == c => {}
+                (Some(_), Some(_)) => return None,
+            }
+        }
+        found
+    }
+
+    /// The crate module a glob prefix written in `module` names, if it is one of the crate's.
+    fn local_module(&self, module: &str, prefix: &[String]) -> Option<String> {
+        let mut base = module_segments(module);
+        let rest: &[String] = match prefix.first()?.as_str() {
+            "crate" => {
+                base.clear();
+                &prefix[1..]
+            }
+            "self" => &prefix[1..],
+            "super" => {
+                let mut rest = prefix;
+                while rest.first().is_some_and(|s| s == "super") {
+                    base.pop()?;
+                    rest = &rest[1..];
+                }
+                rest
+            }
+            _ => prefix,
+        };
+        base.extend_from_slice(rest);
+        let path = join(&base);
+        self.decls.modules.contains_key(&path).then_some(path)
     }
 
     fn fields(&self, fields: &syn::Fields) -> Result<CanonFields, SchemaError> {
@@ -1285,6 +1370,80 @@ mod tests {
             ),
             Err(SchemaError::AliasCycle { .. })
         ));
+    }
+
+    #[test]
+    fn globs_of_own_modules_and_registered_preludes() {
+        let models = ("models", "pub struct Order { pub id: u64 }");
+        let base = hash_in(
+            "orders",
+            &[models, ("orders", "use crate::models::Order;")],
+            "async fn load() -> Order {}",
+        )
+        .unwrap();
+        for orders_src in ["use crate::models::*;", "use super::models::*;"] {
+            assert_eq!(
+                hash_in(
+                    "orders",
+                    &[models, ("orders", orders_src)],
+                    "async fn load() -> Order {}"
+                )
+                .unwrap(),
+                base,
+                "{orders_src}"
+            );
+        }
+        // A glob of a module that re-exports.
+        assert_eq!(
+            hash_in(
+                "orders",
+                &[
+                    models,
+                    ("shared", "pub use crate::models::Order;"),
+                    ("orders", "use crate::shared::*;")
+                ],
+                "async fn load() -> Order {}"
+            )
+            .unwrap(),
+            base
+        );
+        // Two globs that disagree resolve nothing.
+        assert!(matches!(
+            hash_in(
+                "orders",
+                &[
+                    models,
+                    ("other", "pub struct Order { pub id: u32 }"),
+                    ("orders", "use crate::models::*; use crate::other::*;")
+                ],
+                "async fn load() -> Order {}"
+            ),
+            Err(SchemaError::Unresolved { .. })
+        ));
+        // A glob of another crate needs its exports registered.
+        let f: syn::ItemFn = syn::parse_str("async fn load() -> Result<u8, RpcError> {}").unwrap();
+        let name = RpcName::parse("load").unwrap();
+        let mut decls = TypeDecls::new();
+        decls
+            .add_file("", &syn::parse_file("use rweb::prelude::*;").unwrap())
+            .unwrap();
+        assert!(matches!(
+            schema_hash(&name, &f.sig, "", &decls),
+            Err(SchemaError::Unresolved { .. })
+        ));
+        decls.add_glob_exports("rweb::prelude", [("RpcError", "rweb::rpc::RpcError")]);
+        assert!(
+            matches!(
+                schema_hash(&name, &f.sig, "", &decls),
+                Err(SchemaError::Unresolved { .. })
+            ),
+            "the export must also be a registered external"
+        );
+        decls.add_external("rweb::rpc::RpcError", "v1");
+        let via_glob = schema_hash(&name, &f.sig, "", &decls).unwrap();
+        let g: syn::ItemFn =
+            syn::parse_str("async fn load() -> Result<u8, rweb::rpc::RpcError> {}").unwrap();
+        assert_eq!(schema_hash(&name, &g.sig, "", &decls).unwrap(), via_glob);
     }
 
     #[test]

@@ -70,6 +70,7 @@ extern crate self as rweb;
 
 pub mod caps;
 pub mod doc;
+mod limited;
 pub mod meta;
 pub mod rpc;
 pub mod scene;

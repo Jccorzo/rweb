@@ -2,59 +2,9 @@
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote, quote_spanned};
-use rweb_protocol::page;
-use rweb_protocol::route::RoutePattern;
+use rweb_protocol::page::{self, PageArgs, PageParam};
 use syn::ext::IdentExt;
-use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
-
-/// The attribute's arguments.
-pub(crate) struct PageArgs {
-    pub(crate) route: syn::LitStr,
-    pub(crate) loader: Option<syn::Path>,
-}
-
-impl Parse for PageArgs {
-    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-        if input.is_empty() {
-            return Err(input.error(
-                "expected a route: `#[page(\"/orders/{id}\")]` or `#[page(\"/orders/{id}\", loader = load_order)]`",
-            ));
-        }
-        let route: syn::LitStr = input.parse().map_err(|e| {
-            syn::Error::new(
-                e.span(),
-                "the first argument is the route, a string literal such as \"/orders/{id}\"",
-            )
-        })?;
-        let mut loader = None;
-        while !input.is_empty() {
-            input.parse::<syn::Token![,]>()?;
-            if input.is_empty() {
-                break;
-            }
-            let key: syn::Ident = input.call(syn::Ident::parse_any)?;
-            if key != "loader" {
-                return Err(syn::Error::new(
-                    key.span(),
-                    format!("unknown page option `{key}`; the only option is `loader = path`"),
-                ));
-            }
-            if loader.is_some() {
-                return Err(syn::Error::new(key.span(), "`loader` is given twice"));
-            }
-            input.parse::<syn::Token![=]>()?;
-            loader = Some(input.parse::<syn::Path>()?);
-        }
-        Ok(Self { route, loader })
-    }
-}
-
-/// Parses and validates the route literal, with the error on the literal.
-pub(crate) fn parse_route(lit: &syn::LitStr) -> syn::Result<RoutePattern> {
-    RoutePattern::parse(&lit.value())
-        .map_err(|e| syn::Error::new(lit.span(), format!("invalid route: {e}")))
-}
 
 /// The visibility of a generated metadata item: the function's own, or `pub(crate)` for a
 /// private function, so the crate's manifest can always name it.
@@ -68,7 +18,7 @@ pub(crate) fn meta_vis(vis: &syn::Visibility) -> TokenStream {
 pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
     let args: PageArgs = syn::parse2(attr)?;
     let func: syn::ItemFn = syn::parse2(item)?;
-    let route = parse_route(&args.route)?;
+    let route = args.pattern()?;
     let signature = page::analyze(&func.sig, &route, args.loader.is_some()).map_err(|e| {
         let span = match e.param {
             Some(i) => func
@@ -81,17 +31,20 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
         };
         syn::Error::new(span, e.message)
     })?;
+    let renders_document = signature.renders_document(&func.sig);
 
     let name = func.sig.ident.unraw();
+    let ident = &func.sig.ident;
     let name_str = name.to_string();
     let meta_ident = format_ident!("__rweb_page_{}", name);
-    let loader_ident = format_ident!("__rweb_loader_{}", name);
+    let load_ident = format_ident!("__rweb_load_{}", name);
     let vis = meta_vis(&func.vis);
     let route_str = route.as_str();
     let caps = signature.capabilities.bits();
+    let has_loader = args.loader.is_some();
 
-    let (loader_fn, loader_field) = match &args.loader {
-        None => (quote!(), quote!(::core::option::Option::None)),
+    let props = match &args.loader {
+        None => quote!(let __rweb_props = ();),
         Some(loader) => {
             let props_ty = signature
                 .props_type()
@@ -103,33 +56,87 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
             let names: Vec<&str> = route.param_names().collect();
             let span = loader.span();
             let call = quote_spanned!(span=> #loader(#(#params),*).await);
-            (
-                quote! {
-                    #[cfg(feature = "ssr")]
-                    #[doc(hidden)]
-                    #[allow(missing_docs, dead_code, non_snake_case, clippy::all)]
-                    fn #loader_ident(
-                        __rweb_params: ::rweb::__private::RouteParams,
-                    ) -> ::rweb::__private::BoxFuture<
-                        ::core::result::Result<::std::vec::Vec<u8>, ::rweb::__private::LoadError>,
-                    > {
-                        ::std::boxed::Box::pin(async move {
-                            #(let #params = ::rweb::__private::route_param(&__rweb_params, #names)?;)*
-                            let __rweb_props: #props_ty = ::rweb::__private::loader_output(#call)?;
-                            ::rweb::__private::encode_props(&__rweb_props)
-                        })
-                    }
-                },
-                quote!(::core::option::Option::Some(#loader_ident)),
-            )
+            quote! {
+                #(let #params = ::rweb::__private::route_param(&__rweb_params, #names)?;)*
+                let __rweb_props: #props_ty = ::rweb::__private::loader_output(#call)?;
+            }
         }
+    };
+
+    let document = if renders_document {
+        let mut lets = Vec::new();
+        let mut call_args = Vec::new();
+        for (index, (param, input)) in signature.params.iter().zip(&func.sig.inputs).enumerate() {
+            let syn::FnArg::Typed(input) = input else {
+                unreachable!("analyze refuses receivers")
+            };
+            let by_ref = matches!(&*input.ty, syn::Type::Reference(_));
+            let ty = page::strip_refs(&input.ty);
+            let var = format_ident!("__rweb_arg_{}", index);
+            let value = match &param.1 {
+                PageParam::Props { .. } => {
+                    call_args.push(if by_ref {
+                        quote!(&__rweb_props)
+                    } else {
+                        quote!(__rweb_props)
+                    });
+                    continue;
+                }
+                PageParam::Route(route_name) => {
+                    let ty = match ty {
+                        syn::Type::Path(p) if p.path.is_ident("str") => {
+                            quote!(::std::string::String)
+                        }
+                        other => quote!(#other),
+                    };
+                    quote!(::rweb::__private::route_param::<#ty>(&__rweb_params, #route_name)?)
+                }
+                PageParam::Capability(_) => {
+                    quote!(::rweb::__private::server_capability::<#ty>())
+                }
+                PageParam::Context(_) => {
+                    unreachable!("a page that takes a context does not render its document")
+                }
+            };
+            lets.push(quote!(let #var = #value;));
+            call_args.push(if by_ref { quote!(&#var) } else { quote!(#var) });
+        }
+        quote!({
+            #(#lets)*
+            #ident(#(#call_args),*)
+        })
+    } else {
+        quote!(::rweb::__private::describe_props(&__rweb_props))
     };
 
     let line = quote_spanned!(func.sig.ident.span()=> ::core::line!());
     Ok(quote! {
         #func
 
-        #loader_fn
+        #[cfg(feature = "ssr")]
+        #[doc(hidden)]
+        #[allow(missing_docs, dead_code, non_snake_case, unused_variables, clippy::all)]
+        fn #load_ident(
+            __rweb_params: ::rweb::__private::RouteParams,
+            __rweb_wants: ::rweb::__private::Wants,
+        ) -> ::rweb::__private::BoxFuture<
+            ::core::result::Result<::rweb::__private::Loaded, ::rweb::__private::LoadError>,
+        > {
+            ::std::boxed::Box::pin(async move {
+                #props
+                let __rweb_bytes = ::rweb::__private::encode_props(&__rweb_props)?;
+                let __rweb_document = match __rweb_wants {
+                    ::rweb::__private::Wants::Props => ::core::option::Option::None,
+                    ::rweb::__private::Wants::PropsAndDocument => {
+                        ::core::option::Option::Some(#document)
+                    }
+                };
+                ::core::result::Result::Ok(::rweb::__private::Loaded {
+                    props: __rweb_bytes,
+                    document: __rweb_document,
+                })
+            })
+        }
 
         #[cfg(feature = "ssr")]
         #[doc(hidden)]
@@ -139,7 +146,9 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
             module_path: ::core::module_path!(),
             function: #name_str,
             capabilities: ::rweb::__private::capability_mask(#caps),
-            loader: #loader_field,
+            has_loader: #has_loader,
+            renders_document: #renders_document,
+            load: #load_ident,
             file: ::core::file!(),
             line: #line,
         };
@@ -193,10 +202,13 @@ mod tests {
         .to_string();
         assert!(out.contains("pub fn order_page"));
         assert!(out.contains("const __rweb_page_order_page"));
-        assert!(out.contains("fn __rweb_loader_order_page"));
+        assert!(out.contains("fn __rweb_load_order_page"));
         assert!(out.contains("route_param (& __rweb_params , \"id\")"));
         assert!(out.contains("let __rweb_props : Order"));
         assert!(out.contains("capability_mask (1u32)"));
+        assert!(out.contains("has_loader : true"));
+        assert!(out.contains("renders_document : false"));
+        assert!(out.contains("describe_props (& __rweb_props)"));
         assert_eq!(out.matches("# [cfg (feature = \"ssr\")]").count(), 2);
     }
 
@@ -206,6 +218,24 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(out.contains("pub (crate) const __rweb_page_home"));
-        assert!(out.contains("loader : :: core :: option :: Option :: None"));
+        assert!(out.contains("has_loader : false"));
+    }
+
+    #[test]
+    fn document_pages_are_run_with_inert_capabilities() {
+        let out = expand(
+            "\"/users/{name}\"".parse().unwrap(),
+            "pub fn user(name: &str, nav: &Navigator) -> Document { todo!() }"
+                .parse()
+                .unwrap(),
+        )
+        .unwrap()
+        .to_string();
+        assert!(out.contains("renders_document : true"));
+        assert!(out.contains(
+            "route_param :: < :: std :: string :: String > (& __rweb_params , \"name\")"
+        ));
+        assert!(out.contains("server_capability :: < Navigator > ()"));
+        assert!(out.contains("user (& __rweb_arg_0 , & __rweb_arg_1)"));
     }
 }

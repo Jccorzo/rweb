@@ -17,25 +17,45 @@ use rweb_protocol::route::{RouteError, RoutePattern};
 
 pub use rweb_protocol::route::RouteParams;
 
-use crate::rpc::RpcError;
+use crate::doc::Document;
+use crate::rpc::{DecodeLimits, RpcError};
 
 /// A boxed future that can move between threads, as a multi-threaded server needs.
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 
-/// Why a page's loader produced no props.
+/// Why a page load produced no props.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LoadError {
-    /// A route parameter is missing or does not parse as the loader's argument type.
+    /// A route parameter is missing or does not parse as the type the loader or the page
+    /// takes. The path names nothing: a `404`.
     BadParam {
         /// The parameter.
         name: String,
         /// Why it did not parse.
         message: String,
     },
-    /// The loader returned an error (its `Display` text).
-    Loader(String),
+    /// The loader returned an error.
+    Loader {
+        /// The HTTP status it stands for: the status of an [`RpcError::Server`] in the `4xx`
+        /// range (a loader's way to say "not found" or "forbidden"), `500` for anything else.
+        status: u16,
+        /// The error's `Display` text. For a `4xx` it was written for the reader; for a `500`
+        /// it is for the server's log only.
+        message: String,
+    },
     /// The props could not be encoded.
     Encode(String),
+}
+
+impl LoadError {
+    /// The HTTP status of a response that failed this way.
+    pub fn status(&self) -> u16 {
+        match self {
+            Self::BadParam { .. } => 404,
+            Self::Loader { status, .. } => *status,
+            Self::Encode(_) => 500,
+        }
+    }
 }
 
 impl fmt::Display for LoadError {
@@ -44,7 +64,7 @@ impl fmt::Display for LoadError {
             Self::BadParam { name, message } => {
                 write!(f, "route parameter `{name}` is not valid: {message}")
             }
-            Self::Loader(message) => write!(f, "the page's loader failed: {message}"),
+            Self::Loader { message, .. } => write!(f, "the page's loader failed: {message}"),
             Self::Encode(message) => write!(f, "the page's props could not be encoded: {message}"),
         }
     }
@@ -52,13 +72,36 @@ impl fmt::Display for LoadError {
 
 impl std::error::Error for LoadError {}
 
-/// Runs a page's loader for matched route parameters; resolves to the postcard bytes of the
-/// props (the `INITIAL_PROPS_POSTCARD` frame).
-pub type LoaderFn = fn(RouteParams) -> BoxFuture<Result<Vec<u8>, LoadError>>;
+/// What a page load must produce besides the props.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Wants {
+    /// Only the props bytes (a frame stream).
+    Props,
+    /// The props bytes and the page's [`Document`] (HTML and Markdown), from the same value.
+    PropsAndDocument,
+}
 
-/// Runs a server function on the postcard bytes of its argument tuple; resolves to the
-/// postcard bytes of its result.
-pub type RpcHandlerFn = fn(Vec<u8>) -> BoxFuture<Result<Vec<u8>, RpcError>>;
+/// The result of one page load: the props a browser receives, and the document HTML and
+/// Markdown readers receive, both made from the same loader result, so no reader is told
+/// something the others are not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Loaded {
+    /// The postcard bytes of the props (the `INITIAL_PROPS_POSTCARD` frame). A page without a
+    /// loader has the empty props `()`, which encode to no bytes.
+    pub props: Vec<u8>,
+    /// The document, when it was asked for: the page's own output for a page that renders a
+    /// [`Document`] (see [`PageMeta::renders_document`]), otherwise a description of its props
+    /// ([`Document::describe`]).
+    pub document: Option<Document>,
+}
+
+/// Runs a page's load for matched route parameters (percent-decoded): the loader, if the page
+/// has one, then the props' encoding and, when asked, the document.
+pub type LoadFn = fn(RouteParams, Wants) -> BoxFuture<Result<Loaded, LoadError>>;
+
+/// Runs a server function on the postcard bytes of its argument tuple, decoded under the given
+/// limits; resolves to the postcard bytes of its result.
+pub type RpcHandlerFn = fn(Vec<u8>, DecodeLimits) -> BoxFuture<Result<Vec<u8>, RpcError>>;
 
 /// A page, as `#[page]` describes it.
 #[derive(Clone, Copy, Debug)]
@@ -71,8 +114,13 @@ pub struct PageMeta {
     pub function: &'static str,
     /// The capabilities its signature asks for.
     pub capabilities: CapabilityMask,
-    /// Its loader, if it has one.
-    pub loader: Option<LoaderFn>,
+    /// Whether it has a `loader`.
+    pub has_loader: bool,
+    /// Whether its document is its own output: it returns a `Document` and takes no window or
+    /// app context, so the server can run it. Otherwise readers get its props described.
+    pub renders_document: bool,
+    /// Loads it.
+    pub load: LoadFn,
     /// Source file of the declaration.
     pub file: &'static str,
     /// Source line of the declaration.
@@ -212,5 +260,173 @@ impl AppManifest {
             }
         }
         Ok(())
+    }
+}
+
+/// The SDK's types that may appear in a server function's signature, by full path, each with
+/// the fingerprint the schema hash uses in place of its definition (see
+/// `rweb_protocol::schema::TypeDecls::add_external`). A fingerprint changes whenever the
+/// type's encoding does; this crate's tests pin each encoding to its fingerprint.
+pub const SDK_WIRE_TYPES: &[(&str, &str)] = &[
+    (
+        "rweb::rpc::RpcError",
+        "rweb-sdk RpcError 2: NoTransport | InvalidName(String) | UnknownSchema(String) | SchemaConflict { current: Option<u64> } | Codec(String) | Transport(String) | Server { status: u16, message: String } | InvalidSchema(String)",
+    ),
+    (
+        "rweb::doc::Document",
+        "rweb-sdk Document 1: { title: Option<String>, blocks: Vec<DocBlock> }",
+    ),
+    (
+        "rweb::doc::DocBlock",
+        "rweb-sdk DocBlock 1: Heading { level: u8, spans } | Paragraph(spans) | Code(CodeBlock) | Table(TableBlock) | List(ListBlock) | Quote(Vec<DocBlock>) | Image(ImageBlock) | Rule",
+    ),
+    (
+        "rweb::doc::InlineSpan",
+        "rweb-sdk InlineSpan 1: Text(String) | Emphasis(spans) | Strong(spans) | Strikethrough(spans) | Code(String) | Link { href: String, spans } | LineBreak",
+    ),
+    (
+        "rweb::doc::CodeBlock",
+        "rweb-sdk CodeBlock 1: { language: Option<String>, code: String }",
+    ),
+    (
+        "rweb::doc::Alignment",
+        "rweb-sdk Alignment 1: None | Left | Center | Right",
+    ),
+    (
+        "rweb::doc::TableBlock",
+        "rweb-sdk TableBlock 1: { alignments: Vec<Alignment>, header: Vec<Vec<InlineSpan>>, rows: Vec<Vec<Vec<InlineSpan>>> }",
+    ),
+    (
+        "rweb::doc::ListBlock",
+        "rweb-sdk ListBlock 1: { start: Option<u32>, items: Vec<Vec<DocBlock>> }",
+    ),
+    (
+        "rweb::doc::ImageBlock",
+        "rweb-sdk ImageBlock 1: { src: String, alt: String, caption: Option<String> }",
+    ),
+];
+
+/// What glob imports of the SDK's modules bring into scope among [`SDK_WIRE_TYPES`]: for each
+/// glob prefix (`rweb::prelude` for `use rweb::prelude::*;`), the names and the full paths
+/// they stand for.
+pub const SDK_GLOB_EXPORTS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "rweb::prelude",
+        &[
+            ("RpcError", "rweb::rpc::RpcError"),
+            ("Alignment", "rweb::doc::Alignment"),
+            ("CodeBlock", "rweb::doc::CodeBlock"),
+            ("DocBlock", "rweb::doc::DocBlock"),
+            ("Document", "rweb::doc::Document"),
+            ("ImageBlock", "rweb::doc::ImageBlock"),
+            ("InlineSpan", "rweb::doc::InlineSpan"),
+            ("ListBlock", "rweb::doc::ListBlock"),
+            ("TableBlock", "rweb::doc::TableBlock"),
+        ],
+    ),
+    ("rweb::rpc", &[("RpcError", "rweb::rpc::RpcError")]),
+    (
+        "rweb::doc",
+        &[
+            ("Alignment", "rweb::doc::Alignment"),
+            ("CodeBlock", "rweb::doc::CodeBlock"),
+            ("DocBlock", "rweb::doc::DocBlock"),
+            ("Document", "rweb::doc::Document"),
+            ("ImageBlock", "rweb::doc::ImageBlock"),
+            ("InlineSpan", "rweb::doc::InlineSpan"),
+            ("ListBlock", "rweb::doc::ListBlock"),
+            ("TableBlock", "rweb::doc::TableBlock"),
+        ],
+    ),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::doc::{
+        Alignment, CodeBlock, DocBlock, ImageBlock, InlineSpan, ListBlock, TableBlock,
+    };
+
+    /// Every glob export is a registered wire type, and the prelude really exports it.
+    #[test]
+    fn glob_exports_are_wire_types() {
+        for (_, names) in SDK_GLOB_EXPORTS {
+            for (_, path) in *names {
+                assert!(
+                    SDK_WIRE_TYPES.iter().any(|(p, _)| p == path),
+                    "{path} is exported but has no fingerprint"
+                );
+            }
+        }
+        // Compiles only while the prelude exports these names.
+        #[allow(unused_imports)]
+        use crate::prelude::{
+            Alignment as _, CodeBlock as _, DocBlock as _, Document as _, ImageBlock as _,
+            InlineSpan as _, ListBlock as _, RpcError as _, TableBlock as _,
+        };
+    }
+
+    /// The encodings the fingerprints stand for. When one of these changes, change the
+    /// fingerprint's version in [`SDK_WIRE_TYPES`] too, so every schema hash that reaches the
+    /// type changes and old clients get a `409` instead of misreading bytes.
+    #[test]
+    fn wire_fingerprints_track_the_encodings() {
+        let enc = |v: &dyn erased::Enc| v.bytes();
+        assert_eq!(
+            enc(&RpcError::Server {
+                status: 404,
+                message: "x".into()
+            }),
+            [6, 0x94, 0x03, 1, b'x']
+        );
+        assert_eq!(enc(&RpcError::InvalidSchema("y".into())), [7, 1, b'y']);
+        assert_eq!(
+            enc(&RpcError::SchemaConflict {
+                current: Some(crate::protocol::hash::SchemaHash::from_u64(1))
+            }),
+            [3, 1, 1]
+        );
+        let doc = crate::doc::Document::new()
+            .title("t")
+            .block(DocBlock::heading(2, "h"))
+            .block(DocBlock::Code(CodeBlock::new("c").language("rs")))
+            .block(
+                TableBlock::new(["a"])
+                    .align([Alignment::Right])
+                    .row(["b"])
+                    .into(),
+            )
+            .block(ListBlock::numbered(["i"]).into())
+            .block(ImageBlock::new("s", "a").caption("c").into())
+            .block(DocBlock::paragraph([
+                InlineSpan::link("u", "l"),
+                InlineSpan::LineBreak,
+                InlineSpan::Strikethrough(vec![]),
+            ]))
+            .block(DocBlock::Rule);
+        assert_eq!(
+            enc(&doc),
+            [
+                1, 1, b't', 7, // title, 7 blocks
+                0, 2, 1, 0, 1, b'h', // Heading { level 2, [Text("h")] }
+                2, 1, 2, b'r', b's', 1, b'c', // Code
+                3, 1, 3, 1, 1, 0, 1, b'a', 1, 1, 1, 0, 1, b'b', // Table
+                4, 1, 1, 1, 1, 1, 1, 0, 1, b'i', // List
+                6, 1, b's', 1, b'a', 1, 1, b'c', // Image
+                1, 3, 5, 1, b'u', 1, 0, 1, b'l', 6, 3, 0, // Paragraph
+                7, // Rule
+            ]
+        );
+    }
+
+    mod erased {
+        pub trait Enc {
+            fn bytes(&self) -> Vec<u8>;
+        }
+        impl<T: serde::Serialize> Enc for T {
+            fn bytes(&self) -> Vec<u8> {
+                postcard::to_allocvec(self).unwrap()
+            }
+        }
     }
 }

@@ -23,6 +23,8 @@
 
 use serde::{Deserialize, Serialize};
 
+mod describe;
+
 /// A document: an optional title and its blocks in order.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Document {

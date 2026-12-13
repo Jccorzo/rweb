@@ -49,6 +49,8 @@ pub enum RpcError {
         /// The server's message.
         message: String,
     },
+    /// A projected call carried a schema hash that is not `0x` and 16 hex digits.
+    InvalidSchema(String),
 }
 
 impl fmt::Display for RpcError {
@@ -63,11 +65,53 @@ impl fmt::Display for RpcError {
             Self::Codec(e) => write!(f, "could not encode or decode the call: {e}"),
             Self::Transport(e) => write!(f, "the call did not complete: {e}"),
             Self::Server { status, message } => write!(f, "server error {status}: {message}"),
+            Self::InvalidSchema(text) => write!(f, "`{text}` is not a schema hash"),
         }
     }
 }
 
 impl std::error::Error for RpcError {}
+
+/// Bounds on decoding a server function's arguments from untrusted request bytes, beyond the
+/// body size the server limits first. Every value decoded counts against `max_values` (so
+/// elements that take no bytes cannot loop forever), and every nested struct, enum, tuple,
+/// sequence, map or option against `max_depth` (so a recursive type cannot exhaust the stack).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct DecodeLimits {
+    /// Deepest nesting. Default: 64.
+    pub max_depth: u32,
+    /// Most values decoded in all. Default: 1,048,576.
+    pub max_values: u64,
+}
+
+impl DecodeLimits {
+    /// Depth 64, 1,048,576 values.
+    pub const DEFAULT: Self = Self {
+        max_depth: 64,
+        max_values: 1 << 20,
+    };
+
+    /// With a different `max_depth`.
+    #[must_use]
+    pub const fn with_max_depth(mut self, value: u32) -> Self {
+        self.max_depth = value;
+        self
+    }
+
+    /// With a different `max_values`.
+    #[must_use]
+    pub const fn with_max_values(mut self, value: u64) -> Self {
+        self.max_values = value;
+        self
+    }
+}
+
+impl Default for DecodeLimits {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
 
 /// One call, as the transport sends it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -161,28 +205,25 @@ async fn send<A: Serialize, R: RpcReturn>(
     }
 }
 
-/// Calls server function `name` (`orders::load_order`) built against schema `schema`, with
-/// the argument tuple `args`. This is the call the server's projector writes into the client
-/// source in place of a server function's body.
+/// Calls server function `name` (`orders::load_order`) built against schema `schema` (its
+/// header form, `0x` and 16 hex digits), with the argument tuple `args`. This is the call the
+/// server's projector writes into the client source in place of a server function's body.
+///
+/// The schema is text rather than a `u64` literal so that the projected source stays within
+/// what the bytecode VM's integer literals hold (`i64`).
 pub async fn call<A: Serialize, R: RpcReturn>(
     name: &str,
-    schema: u64,
+    schema: &str,
     idempotent: bool,
     args: A,
 ) -> R {
-    match RpcName::parse(name) {
-        Ok(name) => {
-            send(
-                transport(),
-                name,
-                SchemaHash::from_u64(schema),
-                idempotent,
-                args,
-            )
-            .await
-        }
-        Err(_) => R::from_rpc_error(RpcError::InvalidName(name.to_owned())),
-    }
+    let Ok(name) = RpcName::parse(name) else {
+        return R::from_rpc_error(RpcError::InvalidName(name.to_owned()));
+    };
+    let Ok(schema) = schema.parse::<SchemaHash>() else {
+        return R::from_rpc_error(RpcError::InvalidSchema(schema.to_owned()));
+    };
+    send(transport(), name, schema, idempotent, args).await
 }
 
 /// The call a compiled client stub makes: like [`call`], with the schema hash looked up in the
