@@ -8,6 +8,7 @@ members = [
     "crates/rweb-runtime",
     "crates/rweb-flow",
     "crates/rweb-3d",
+    "crates/rweb-webview",
     "examples/orders",
     "apps/rweb-wasm-shell",
     "apps/rweb-browser",

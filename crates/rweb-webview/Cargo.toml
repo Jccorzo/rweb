@@ -1,0 +1,21 @@
+[package]
+name = "rweb-webview"
+description = "The rweb browser's HTML fallback without a window: the origin policy, the known Rust origins, the web surface seam, the cookie bridge rules and the surface lifecycle."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# `scripted::ScriptedSurface`: a web surface without a web view that records every call, keeps
+# its own cookies and lets a test deliver navigations, loads and titles.
+test-support = []
+
+[dependencies]
+# URLs, origins and cookies: the protocol crate's one definition of each (no `syntax`).
+rweb-protocol.workspace = true
+
+[lints]
+workspace = true
