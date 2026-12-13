@@ -13,7 +13,7 @@ of each mechanism are in the document named with it.
 | The GPU | page-written WGSL, glTF files | the driver, other tabs' memory | the shader gate, the glTF loader, per-origin quotas ([`THREE_D.md`](THREE_D.md)) |
 | The disk | symbol cache files | other origins' pages | verification on load, partitions per origin |
 | Cookies | `Set-Cookie` headers, page code | other hosts' cookies, `HttpOnly` values | the storage and matching rules, the jar outside the page's reach ([`RUNTIME.md`](RUNTIME.md#cookies)) |
-| The HTML fallback (rules only, not wired yet) | HTML pages, their navigations, a web view's cookie store | Rust-only origins, the Rust engine's cookie jar | the fallback policy, the navigation rule, the cookie bridge rules ([`WEBVIEW.md`](WEBVIEW.md)) |
+| The HTML fallback (no web view backend yet) | HTML pages, their navigations, a web view's cookie store | Rust-only origins, the Rust engine's cookie jar | the fallback policy, the navigation rule, the cookie bridge rules, the browser's tab router ([`WEBVIEW.md`](WEBVIEW.md)) |
 | The server's source | an app's server-only code and secrets | what clients receive | the projector, failing closed ([`SERVER.md`](SERVER.md)) |
 
 ## Page code
@@ -91,9 +91,11 @@ and attributes, never the value of an `HttpOnly` cookie.
 
 ## The HTML fallback
 
-`rweb-webview` holds the rules for showing ordinary HTML pages in an isolated web surface
-(see [`WEBVIEW.md`](WEBVIEW.md)). No web view backend exists yet and the browser does not use
-them; they are tested headlessly, and these are the guarantees they are built to give:
+`rweb-webview` holds the rules for showing ordinary HTML pages in an isolated web surface,
+and the browser's tab model applies them (see [`WEBVIEW.md`](WEBVIEW.md)). No web view backend
+exists yet: in the desktop browser an HTML page the policy would show says this build cannot
+show it. The rules and the tab model are tested headlessly, the whole sign-in path over real
+HTTP with a test surface, and these are the guarantees they give:
 
 - **Schemes**: a web surface shows `https`, and plain `http` only to loopback. Any other scheme
   is never shown; text that is not a URL, a URL with user information and a non-ASCII host are
@@ -116,7 +118,16 @@ them; they are tested headlessly, and these are the guarantees they are built to
 - **Known Rust origins** become known only by serving rweb frames or by the policy listing
   them; a response header, a link or a page cannot add one. The learned ones are bounded.
 - **Late events**: everything a surface reports carries its generation; reports from a surface
-  the browser has replaced are dropped.
+  the browser has replaced are dropped, and a navigation's late answer changes nothing once a
+  newer one started, whichever engine either went to.
+- **Every address goes to the Rust engine first**: an HTML page is shown only after a frame
+  request to it answered HTML and the policy allowed it; a blocked answer's body is never read
+  and no surface is made for it. An HTML answer's `Set-Cookie` headers never enter the jar.
+- **Strict cookies stay on their site**: a link or a redirect on another site's page, and a
+  page handed back from another site's surface, go out as cross-site navigations, without the
+  origin's `SameSite=Strict` cookies. A redirect chain that changes site once stays cross-site.
+  Redirects across origins are bounded (10) and a chain that comes back to an address it passed
+  is refused.
 
 Not defended against: a web surface runs the page's scripts under the platform web view's own
 security model, which rweb does not add to. A navigation callback sees only the address, so a

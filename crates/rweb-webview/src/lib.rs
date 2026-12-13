@@ -18,10 +18,10 @@
 //!   which one is visible;
 //! - `scripted` (feature `test-support`): a web surface without a web view for tests.
 //!
-//! Everything here is plain data and pure functions: no I/O, no clock, no threads. This
-//! version has no web view backend, and the browser does not use the crate yet. It does not
-//! depend on the runtime, and the runtime does not depend on it. See `docs/WEBVIEW.md` in the
-//! repository.
+//! Everything here is plain data and pure functions: no I/O, no clock, no threads. The
+//! browser's tab model applies these rules (which engine shows a page, the hand-back, the
+//! surfaces of a window); this version has no web view backend. It does not depend on the
+//! runtime, and the runtime does not depend on it. See `docs/WEBVIEW.md` in the repository.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]

@@ -204,8 +204,8 @@ Nothing is on crates.io; every crate has `publish = false`.
   hop and keeps `Cookie` and `Set-Cookie` away from the runtime. `apps/rweb-browser`: one jar
   per process given to the network thread, and a Cookies section in devtools (no `HttpOnly`
   values).
-- `rweb-webview`, the rules of an HTML fallback without a window or a web view (no backend yet,
-  and the browser does not use it yet): `WebFallbackPolicy` with three modes
+- `rweb-webview`, the rules of an HTML fallback without a window or a web view (no backend
+  yet): `WebFallbackPolicy` with three modes
   (`UnrestrictedPublic`, `BrandedAppShell`, `EnterpriseZeroTrust`), validated host patterns
   (exact or `*.domain`), downgrade protection for Rust-only addresses and one decision
   function; `KnownRustOrigins` (policy-listed origins and a bounded set of origins that served
@@ -216,6 +216,37 @@ Nothing is on crates.io; every crate has `publish = false`.
   in both directions, re-validated by the storage rules; `SurfacePool`, the live, hibernated
   and closed surfaces of a window with visibility computed from the active tab and the overlay
   count; and, behind `test-support`, `ScriptedSurface`. `docs/WEBVIEW.md`.
+- `apps/rweb-browser`: the tab router. Every navigation goes to the Rust engine first; a frame
+  stream stays there and makes its origin a known Rust origin, an HTML answer goes through the
+  fallback policy to a web surface of the window's pool, the system browser (the tab stays
+  where it was) or a blocked page (`tab::Slot::{Web, Blocked}`, `tab::NotShown`), and without
+  a web view backend it is a page saying this build cannot show it. Redirects to other origins
+  are followed as new navigations, cross-site from the first change of site on, at most 10,
+  loops refused. `BrowserTab::finished` returns `tab::Finished` (overtaken, taken, or the next
+  navigation to run). A surface's navigations are answered by the navigation rule at once and
+  acted on by the tab on the window's next turn (`BrowserTab::serve_web`, `Tabs::serve_web`),
+  dropped when an older web view sent them: a page handed back to the Rust engine brings that
+  origin's cookies into the jar through the cookie bridge (and an ephemeral surface forgets the
+  rest), loads, titles, scrolling, new windows (same tab, outside or refused) and an ended
+  content process (reload recovers). History entries remember their engine and scroll offset
+  (`history::{Engine, Shown}`); back, forward and reload decide the engine again. The tab list
+  tells the window's surfaces which tab is in front. New module `web` (`WebProfile`, one per
+  process: the policy, the known Rust origins, the jar; `WebSurfaces`, one per window: the
+  pool and the surfaces, effects carried out in one place). The command line sets the policy
+  (`--web-policy`, `--primary-origin`, `--allow-html`, `--rust-only`, `--rust-origin`,
+  `--unlisted-html`, `--web-ephemeral`), checked before the window opens. The window shows a
+  placeholder naming an HTML page's address and a blocked page's reason, opens addresses in
+  the system browser (`ServiceRequest::OpenExternally`), and devtools show the engine, the
+  policy's mode and the number of known Rust origins. Tests over real HTTP:
+  `tests/router.rs`, `tests/surfaces.rs` and the headless sign-in
+  `tests/e2e_dual_engine_oauth_handoff.rs`.
+- `rweb-runtime`: `Response::url` (where the fetcher's redirects ended);
+  `Credentials::Navigation(site)` for a navigation's request, which stores no cookie from a
+  final answer that is neither a redirect nor a frame stream; `TabError::NotFrames` and
+  `TabError::Redirected` for answers that are not the tab's to show, with
+  `TabHandle::withdraw`; `TabHandle::navigate_as(path, site)`; `CookieJar::now`.
+- `rweb-webview`: `SurfaceConfig::cookies` (put in a surface's store before its first load);
+  `SurfaceMove::Open` takes the scroll offset and whether the surface is the one shown.
 - `rweb-protocol`: `url`, the absolute URL parser (`parse_url`, `ParsedUrl`,
   `is_loopback_host`) moved from `rweb-runtime`'s `nav` module, which re-exports it, so crates
   that do not depend on the runtime read origins and hosts the same way; `ParsedUrl::same_site`.
@@ -275,6 +306,11 @@ Nothing is on crates.io; every crate has `publish = false`.
   follows only requests of the page it shows.
 - `rweb-runtime`, feature `native`: `NativeFetcher::new` takes a `NativeConfig`;
   `NativeFetcher::default()` replaces the unit value.
+- `rweb-runtime`: `transport::LoadError::NotFrames` is a struct variant with the URL, and
+  `open_page` takes the navigation's `SiteContext`.
+- `apps/rweb-browser`: `history::Entry` holds `shown` (`Shown`) instead of `page` and `scroll`
+  (read them with `page()` and `scroll()`); `cli::Command::{Window, Smoke}` carry the
+  `WebOptions`.
 - `rweb-runtime`: `transport::Request` has `credentials` (`Credentials::Include` with a
   `SiteContext`, or `Omit`): requests to the page's own origin include cookies as same-site
   requests, `CrossOriginHttp` requests omit them. `apps/rweb-browser`:
@@ -287,6 +323,13 @@ Nothing is on crates.io; every crate has `publish = false`.
 
 ### Fixed
 
+- `rweb-runtime`/`apps/rweb-browser`: a navigation the fetcher redirected within the origin
+  kept the requested path: the route values, the address, the history entry and the base its
+  links resolved against were those of the page that redirected (a sign-in redirecting to
+  `/orders/7` failed to read the route value `id`).
+- `rweb-runtime`/`apps/rweb-browser`: every navigation was same-site, so a link on another
+  site's page carried the target's `SameSite=Strict` cookies; it is now a cross-site
+  navigation.
 - `rweb-flow`: `Flow::range_rects` on a document without blocks returns no rectangles; it read a block that was not there and panicked. A range that starts past the last block is empty too.
 - The orders example's client tests no longer fail now and then: a test that cancels an order through the shared store ran beside one that compares the order list with it.
 - A table column sized to its content holds that content on one line. Lines break at a whole number of pixels, so a cell whose text was a fraction of a pixel wider than that pushed its last character to a second line ("Orde/r").

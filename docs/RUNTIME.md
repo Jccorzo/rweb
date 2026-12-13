@@ -35,6 +35,23 @@ decodes the stream as it arrives:
 A wrong hash, a malformed stream, a non-UTF-8 item or a server error never puts anything in the
 cache that was not verified; a server error after the code keeps the verified code cached.
 
+The fetcher follows redirects to the same origin and says where they ended
+(`Response::url`). The page is kept under that path: its route values, its history entry and
+the base its links resolve against come from where the redirects ended, not from what was
+requested. An answer from another origin is an error.
+
+Two answers are not the tab's to show, and fail the navigation with a typed error the embedder
+acts on: an answer that is not a frame stream (`TabError::NotFrames`, with the URL and the
+`Content-Type`; nothing of the body is read), which a browser may show some other way (an HTML
+page in a web surface), and a redirect to another origin (`TabError::Redirected`, with the
+status and the `Location`), which a browser may follow by opening the tab on that origin.
+`TabHandle::withdraw` takes such a failure back when the embedder took the answer elsewhere:
+the tab shows its last good page again.
+
+`TabHandle::navigate_as(path, site)` says who started the navigation (see
+[Cookies](#cookies)); `navigate`, `reload`, `back` and `forward` are the user's or the same
+site's.
+
 Each loaded page records where its code items came from (`LoadedPage::cache`, a
 `cache::CacheStats`): items the cache held (`hits`, and their source bytes `hit_bytes`), items
 the stream bundled and items fetched from `/_rweb/sym/`, each distinct item counted once.
@@ -111,6 +128,7 @@ dropped, so a late response of an older navigation never replaces a newer page.
                                                                       Failed
           Ready / Failed(with a page) ── UpgradeStarted ──▶ Upgrading ── UpgradeFinished ──▶ Ready / Failed
           (any) ── OutOfMemory ──▶ Failed (no page)          (any) ── Close ──▶ Closed (drops every event)
+          Failed(NotFrames | Redirected) ── Withdraw ──▶ Ready (the last good page) / Idle
 ```
 
 Every state but `Idle` and `Closed` carries the last page that rendered (`last_good`). A failed
@@ -355,16 +373,20 @@ jar (a cookie is used when stored and when a request carries it).
 
 | Request | `credentials` |
 |---|---|
-| a navigation's frame stream (`open_page`) | `Include(SiteContext::SameSite)` |
+| a navigation's frame stream (`open_page`) | `Navigation(site)`: `SameSite`, or `CrossSiteNavigation` when another site started it |
 | a symbol fetch, an asset fetch | `Include(SiteContext::SameSite)` |
 | a server function call (`rpc_exchange`, `ServerRpc`) | `Include(SiteContext::SameSite)` |
 | `OriginHttp.get` | `Include(SiteContext::SameSite)` |
 | `CrossOriginHttp.get` | `Omit`: no cookie goes, none is stored |
 
-Every request the runtime makes with cookies goes to the tab's own origin, so it is
-same-site. The runtime does not know which site started a navigation, so a navigation a link on
-another site started carries the origin's `SameSite=Strict` cookies too. The native fetcher
-consults the jar at every hop: the hop's `Cookie` header comes from the jar for the hop's URL,
+Every request the runtime makes with cookies goes to the tab's own origin. A navigation says
+who started it: the embedder passes `SiteContext::CrossSiteNavigation` to
+`TabHandle::navigate_as` for a link or a redirect on another site's page, and that request
+carries the origin's `Lax` and `None` cookies but not its `Strict` ones; everything else is
+same-site. A navigation's request (`Credentials::Navigation`) sends cookies as `Include` does,
+and stores those set by a redirect hop or a frame-stream answer, but none from a final answer
+that is something else (an HTML page is not the runtime's to show; whatever shows it asks for it
+with its own cookies). The native fetcher consults the jar at every hop: the hop's `Cookie` header comes from the jar for the hop's URL,
 and its `Set-Cookie` headers are stored before the redirect is followed, so a cookie a redirect
 sets goes with the next hop, and a cross-origin `3xx` comes back unfollowed with its cookies
 already stored. With a jar the fetcher owns the `Cookie` header (one a request carries is

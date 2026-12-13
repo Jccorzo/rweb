@@ -4,20 +4,23 @@
 runtime tab (`Runtime::open_tree_tab`, see `RUNTIME.md`): the browser translates the runtime's
 `View<TreeElement>` itself, draws documents with `rweb-flow`'s `DocumentFlow` and scenes with
 `rweb-3d`'s `Scene3dView`, and runs page tasks on GPUI's foreground executor. Network I/O runs
-on one background thread.
+on one background thread. A page a server answers with HTML instead goes to the HTML fallback
+(see [HTML pages](#html-pages)).
 
 The crate builds in two layers:
 
 - Without features (the workspace's minimum Rust): the model. Addresses, the URL bar, history,
-  tabs, prompts and pills, find, devtools snapshots, the network thread, the command line. Its
-  tests (`tests/controller.rs` against a scripted server, `tests/example.rs` against the orders
-  example) run with plain `cargo test`.
+  tabs, prompts and pills, find, devtools snapshots, the network thread, the command line, and
+  which engine shows a page. Its tests (`tests/controller.rs` against a scripted server,
+  `tests/example.rs` against the orders example, and over real HTTP `tests/navigation.rs`,
+  `tests/router.rs`, `tests/surfaces.rs` and `tests/e2e_dual_engine_oauth_handoff.rs`) run with
+  plain `cargo test`.
 - Feature `gpui` (current stable Rust): the window (`rweb_browser::gpui`) and the
   `rweb-browser` binary. Feature `gpui-test` adds the headless window tests (`tests/gpui.rs`).
 
 ```sh
-cargo +stable run -p rweb-browser --features gpui -- [URL]
-cargo +stable run -p rweb-browser --features gpui -- --smoke URL
+cargo +stable run -p rweb-browser --features gpui -- [OPTIONS] [URL]
+cargo +stable run -p rweb-browser --features gpui -- [OPTIONS] --smoke URL
 cargo +stable test -p rweb-browser --all-features
 ```
 
@@ -44,41 +47,81 @@ frame. The exit status is 0 for `ok` and 1 for `error`. The frame is drawn direc
 waiting for the display, which does not draw a covered or hidden window. If nothing settles in
 60 seconds the line says how far the load came.
 
+The options set the HTML fallback policy for the process (see [`WEBVIEW.md`](WEBVIEW.md)):
+
+| Option | Meaning |
+|---|---|
+| `--web-policy unrestricted\|app-shell\|zero-trust` | the mode; `unrestricted` (the default) shows any `https` HTML page |
+| `--primary-origin ORIGIN` | `app-shell`: the application's origin, only ever served as rweb frames |
+| `--allow-html HOST` | `app-shell`, `zero-trust`: a host (or `*.domain`) whose HTML pages are shown; repeatable |
+| `--rust-only HOST` | `zero-trust`: a host (or `*.domain`) only ever served as rweb frames; repeatable |
+| `--rust-origin ORIGIN` | an origin known to serve rweb frames from the start; repeatable |
+| `--unlisted-html block\|external` | `app-shell`, `zero-trust`: an unlisted host's HTML page is blocked (the default) or opened in the system browser |
+| `--web-ephemeral` | web surfaces keep nothing once a sign-in is handed back |
+
+The policy is checked before the window opens; a bad one prints what is wrong and the usage,
+and exits with status 2.
+
 ## Chrome
 
 From the top of the window:
 
-1. **Tab strip.** One entry per tab with its host and path, a close button, and `+`. Closing the
-   last tab leaves one empty tab.
+1. **Tab strip.** One entry per tab with its host and path (an HTML page's own title), a close
+   button, and `+`. Closing the last tab leaves one empty tab.
 2. **Toolbar.** Back, forward, reload (stop while loading), then the URL bar, find and devtools.
 3. **URL bar.** Shows the security state (`https`, or `dev http` for plain HTTP to loopback), the
    host in bold and the path after it. It is in one of four states, derived each time from what
    the user is typing and how the tab's load stands, never stored:
    - `Idle`: the page's address.
    - `Editing { text }`: the user is typing; enter opens it, escape goes back.
-   - `Loading { progress }`: connecting, then loading code, then loading data, with a bar.
-   - `Failed { error }`: why the load failed, with Retry.
+   - `Loading { progress }`: connecting, then loading code, then loading data (or loading the
+     HTML page in a web surface), with a bar.
+   - `Failed { error }`: why the load failed or the page was blocked, with Retry.
 4. **Permission prompt and pills** (see below).
 5. **Notice line.** Says the page's code was updated by its server, that a call was not retried
-   after an update, or that a version skew (a 409 from the server) reset the page's state.
+   after an update, or that a version skew (a 409 from the server) reset the page's state; that
+   an address opened in the system browser; that an HTML page's navigation or frame was not
+   allowed.
 6. **Find bar**, while open.
 7. **Page area.** Documents scroll; interactive pages are laid out in the area's flow; scenes
    fill it. While the page has failed since it last showed, the last good version stays with a
    banner saying what failed. A page with no good version shows an error page with Try again.
    A page whose code panicked the browser shows "The page crashed"; other tabs are unaffected.
+   An HTML page shows where its web view goes, naming the address; a page that was not shown
+   names the address and why.
 8. **Devtools drawer**, while open.
 
 Plain HTTP is refused off loopback, in the URL bar and in links and `Navigator.go`.
 
 ### History
 
-Each tab has one history across origins (at most 100 entries). Following a link to another
-origin closes the runtime tab and opens one for the new origin; back returns across the switch.
-Back and forward within one runtime tab reuse its kept pages with no network; each entry
-remembers where its document was scrolled and restores it.
+Each tab has one history across origins and engines (at most 100 entries). Following a link to
+another origin closes the runtime tab and opens one for the new origin; back returns across the
+switch. Back and forward within one runtime tab reuse its kept pages with no network; each entry
+remembers which engine showed it and where its page was scrolled, and restores it. Which engine
+shows an entry is decided again on every visit. A navigation that ends somewhere else after the
+server's redirects records where it ended.
 
 A navigation started while another is in flight drops the older one: its response, however
-late, changes nothing.
+late, changes nothing, whichever engine either went to.
+
+### HTML pages
+
+Every address goes to the Rust engine first. When the server answers with an HTML page, the
+fallback policy decides: the page is shown in a web surface (an isolated web view, placed over
+the page area), opened in the system browser (the tab stays where it was), or blocked (the page
+area says why; nothing of the page is read). This version has no web view backend: a page the
+policy would show says that this build cannot show it. A redirect to another origin is
+followed as a new navigation there, as a cross-site one when the site changes (at most 10 such
+redirects, and never round in a loop).
+
+When an HTML page goes to an origin known to serve rweb frames (the end of a sign-in at another
+site, say), the browser stops it, brings the web view's cookies for that origin into the
+profile's jar, closes the web view and opens the address in the Rust engine. A request of the
+page for a new window opens in the same tab (or outside, as the policy says). When the web
+page's process ends, the tab shows it crashed; reload opens it again. Each window keeps at most
+8 hidden web views live; past that, the least recently used sleeps and is made again when its
+tab comes back. The rules are in [`WEBVIEW.md`](WEBVIEW.md#in-the-browser).
 
 ## Permissions
 
@@ -129,6 +172,8 @@ and grants the page nothing:
   a count of the lines dropped to keep the tab's console within its bound.
 - **Cookies.** The cookies that go to the page's host: name, host-only or `Domain`, path,
   `Secure`, `HttpOnly`, `SameSite` and expiry, and the value unless the cookie is `HttpOnly`.
+- **Engine.** Which engine shows the page (`rust` or `web`), the HTML fallback policy's mode,
+  and how many origins are known to serve rweb frames.
 
 ## Shortcuts
 
@@ -165,7 +210,10 @@ store live in memory and end with the browser.
 
 The browser keeps one cookie jar for the process (its profile) and hands a clone to the
 network thread, where the runtime's native fetcher applies it to every request a page's origin
-is sent, each redirect hop included, and stores what every response sets. The window reads the
+is sent, each redirect hop included, and stores what every response sets (but what an HTML
+page's answer sets: a web view asks for that page with its own cookies). A navigation a link or
+a redirect on another site's page started, or one an HTML page of another site handed back,
+carries no `SameSite=Strict` cookies. The window reads the
 same jar for devtools. Requests to other origins (`CrossOriginHttp`) carry no cookies. Page
 code never sees a cookie. The rules and limits are in [`RUNTIME.md`](RUNTIME.md#cookies) and
 [`SECURITY.md`](SECURITY.md#cookies).
@@ -178,12 +226,14 @@ a 64 KiB console, 50 runtime history entries. Per origin: a 32 MiB
 symbol cache, a 1 MiB key-value store, 64 MiB of GPU memory. Per load: 256 symbol fetches of at
 most 1 MiB, 16 MiB server function responses, 32 MiB model files. The browser adds: at most 100
 history entries per tab, interactive pages of at most 20,000 elements nested at most 128 deep
-(deeper or larger parts are replaced by a note), at most 64 queued clipboard or file requests,
-and at most 64 diagnostics kept per tab. The cookie jar holds at most 50 cookies per domain and 3000
+(deeper or larger parts are replaced by a note), at most 64 queued clipboard, file or
+system-browser requests, at most 64 diagnostics kept per tab, at most 10 redirects across
+origins per navigation, at most 8 hidden web views live per window and at most 256 web view
+events waiting for their tabs. The cookie jar holds at most 50 cookies per domain and 3000
 in all.
 
-Closing a tab closes its runtime tab: its memory is released, its prompts go, and its GPU
-account is closed, with the scene's models released as its view is dropped.
+Closing a tab closes its runtime tab or its web view: its memory is released, its prompts go,
+and its GPU account is closed, with the scene's models released as its view is dropped.
 
 ## Not built
 

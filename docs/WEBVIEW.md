@@ -1,16 +1,17 @@
 # The HTML fallback
 
 Some servers answer the rweb browser with an ordinary HTML page instead of rweb frames: a
-sign-in provider, a payment page, documentation. The HTML fallback is how the browser will show
+sign-in provider, a payment page, documentation. The HTML fallback is how the browser shows
 such a page in an isolated web surface, and how a sign-in that passes through HTML pages lands
 back in the Rust page with its session.
 
-`crates/rweb-webview` holds every rule of that which needs no window and no web view. **This
-version has no web view backend, and the browser does not use the crate yet**: an HTML answer
-is still a load error in the browser, as before. What exists is the policy, the set
-of known Rust origins, the seam a backend will implement, the navigation rule, the cookie bridge
-rules and the lifecycle of a window's surfaces, all plain data and pure functions (no I/O, no
-clock, no threads), tested headlessly.
+`crates/rweb-webview` holds every rule of that which needs no window and no web view: the
+policy, the set of known Rust origins, the seam a backend implements, the navigation rule, the
+cookie bridge rules and the lifecycle of a window's surfaces, all plain data and pure functions
+(no I/O, no clock, no threads), tested headlessly. The browser's tab model applies them (see
+[In the browser](#in-the-browser) below). **This version has no web view backend**: in the
+desktop browser an HTML page the policy would show is a page saying that this build cannot show
+it; the tests drive the whole path with scripted surfaces.
 
 The crate depends only on `rweb-protocol`. The runtime does not depend on it, so the runtime,
 the wasm shell and headless builds compile no web view code; `cargo tree -p rweb-runtime
@@ -110,7 +111,8 @@ A backend implements `WebSurface` (navigate, reload, stop, back and forward, bou
 visibility, focus, read the cookies that would go to a URL, read all cookies, set and delete a
 cookie, developer tools, close) and `WebSurfaceFactory` (make one from a `SurfaceConfig`: its
 generation, first address, scroll offset, visibility, bounds, whether its storage is ephemeral,
-whether developer tools may open). Bounds are plain numbers in the window's logical pixels; no
+whether developer tools may open, and the cookies to put in its store before the first load).
+Bounds are plain numbers in the window's logical pixels; no
 GUI type appears. An operation a backend cannot perform answers `SurfaceError::Unsupported`.
 
 A surface talks to a `SurfaceListener`. Before a navigation, the listener is asked and answers
@@ -150,7 +152,8 @@ the browser's.
 `SurfacePool` holds a window's surfaces. Each is live (a web view exists and keeps its page),
 hibernated (the web view is gone; its address and scroll offset are kept) or closed (gone for
 good: every move on it is refused). `SurfacePool::apply` is the one function that moves them:
-open, show (its tab became the active one), hide, navigate, a page committed or scrolled
+open (at a scroll offset, and shown at once when its tab is the active one, so it never counts
+as a hidden surface), show (its tab became the active one), hide, navigate, a page committed or scrolled
 (reported by the surface), close (its tab closed or went back to the Rust engine), and the count
 of overlays open over the page area. It returns the effects for the backend, in order: create,
 navigate, show or hide, hibernate, destroy.
@@ -177,11 +180,66 @@ cargo test -p rweb-webview --lib
 cargo test -p rweb-webview --features test-support
 ```
 
+## In the browser
+
+The browser's tab model (`apps/rweb-browser`, modules `tab` and `web`) applies the rules. One
+`WebProfile` per process holds the policy, the one set of known Rust origins and the profile's
+cookie jar (the one the network thread applies); each window has one `WebSurfaces`, which owns
+the window's `SurfacePool`, the surfaces a backend made, and carries out the pool's effects in
+one place. A tab's slot holds the `SurfaceId` of its surface, never a web view.
+
+- **Every navigation goes to the Rust engine first.** The runtime asks for frames. A frame
+  stream stays in the runtime and its origin is noted as a known Rust origin. An answer of
+  `text/html` or `application/xhtml+xml` (nothing of its body read, its `Set-Cookie` headers
+  kept out of the jar) is decided by the policy as an HTML answer: shown in a surface of the
+  window's pool, opened in the system browser (the tab stays where it was: the runtime shows its
+  last good page again, or the page before is loaded again), or blocked (the tab shows the
+  address and the reason; no surface is made). Any other media type is the error page as
+  before. Without a backend, a page the policy would show is a distinct state: the page is
+  HTML and this build cannot show it.
+- **Redirects.** The network thread follows same-origin redirects; the page is kept under the
+  address they ended at (route values, history entry and the base its links resolve against).
+  A redirect to another origin comes back to the tab, which decides the location as a link out
+  of the redirecting page and starts a new navigation there: cross-site from the first hop that
+  changes site on, at most 10 such hops, and refused when it comes back to an address it
+  passed.
+- **Cookies on the way.** A navigation's request says who started it: the user (URL bar,
+  reload, back and forward) or a page on the same site is same-site; a link on another site's
+  page, a redirect from another site, or a page handed back from another site's surface is a
+  cross-site navigation, which carries `Lax` and `None` cookies but not `Strict` ones. A
+  surface opened for a known Rust origin's own HTML page gets that origin's cookies; for any
+  other page, none.
+- **What a surface sends.** The listener answers a navigation at once with the navigation rule
+  and queues every verdict other than "go", and every event, for the tab; the window hands the
+  queue to its tabs on its next turn, and each item is dropped unless it comes from the
+  surface's current generation. A hand-back reads the surface's cookies that apply to the
+  address through the bridge into the jar, purges an ephemeral surface, closes it, and starts
+  the Rust navigation in the cookie context the rule gave. A load that starts commits the
+  address (the browser's own load keeps its entry; a page's own navigation adds one); a title, a
+  scroll offset and the end of the load are kept. A request for a new window is judged as the
+  page going there itself: in the same tab, in the system browser, or refused with a notice.
+  When the page's content process ends, the tab shows it crashed; reload opens it again.
+- **History across engines.** Each entry remembers which engine showed it and where it was
+  scrolled. Back, forward and reload decide the engine again: an entry that was HTML may come
+  back as a Rust page and the other way round; an HTML page comes back where it was scrolled.
+- **The tab list** tells the window's surfaces which tab is in front on every select, new tab
+  and close: that tab's surface is shown, the others hidden (hibernated past the bound);
+  closing a tab closes its surface.
+- **The command line** sets the policy for the process (`--web-policy`, `--primary-origin`,
+  `--allow-html`, `--rust-only`, `--rust-origin`, `--unlisted-html`, `--web-ephemeral`; see
+  `docs/BROWSER.md`), checked by `WebFallbackPolicy::new` before the window opens; the default
+  is `UnrestrictedPublic`.
+
+`apps/rweb-browser/tests/e2e_dual_engine_oauth_handoff.rs` drives a whole sign-in headlessly
+over real HTTP: the Rust engine through the network thread and the jar, and a test surface that
+fetches its HTML pages with its own cookie store and follows a page's refresh after asking the
+browser.
+
 ## Not built yet
 
-- A web view backend: no OS web view, no window, no overlay guard, no system-browser opening.
-- The browser's use of it: no web engine in the tab, no blocked page, no handoff, no policy on
-  the command line.
+- A web view backend: no OS web view, no placement over the page area, no overlay guard. The
+  window draws a placeholder naming the address where the web view goes.
+- A new tab for a page's request for a new window (it opens in the same tab, or outside).
 - A capture lock for managed windows, and promotion of an origin from a response header (web
   views offer no response-header hook across platforms).
 - Telling frames apart where the platform's navigation callback does not say which frame it is
