@@ -18,7 +18,7 @@ use rweb_protocol::route::{RouteError, RoutePattern};
 pub use rweb_protocol::route::RouteParams;
 
 use crate::doc::Document;
-use crate::rpc::{DecodeLimits, RpcError};
+use crate::rpc::DecodeLimits;
 
 /// A boxed future that can move between threads, as a multi-threaded server needs.
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
@@ -36,7 +36,7 @@ pub enum LoadError {
     },
     /// The loader returned an error.
     Loader {
-        /// The HTTP status it stands for: the status of an [`RpcError::Server`] in the `4xx`
+        /// The HTTP status it stands for: the status of an [`RpcError::Server`](crate::rpc::RpcError::Server) in the `4xx`
         /// range (a loader's way to say "not found" or "forbidden"), `500` for anything else.
         status: u16,
         /// The error's `Display` text. For a `4xx` it was written for the reader; for a `500`
@@ -99,9 +99,31 @@ pub struct Loaded {
 /// has one, then the props' encoding and, when asked, the document.
 pub type LoadFn = fn(RouteParams, Wants) -> BoxFuture<Result<Loaded, LoadError>>;
 
+/// Why a server function's handler produced no response bytes. A function's own errors are not
+/// here: they are part of its result, encoded in the response.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HandlerError {
+    /// The request body is not a valid argument tuple (or exceeds the decode limits): the
+    /// caller's fault, a `400`.
+    Decode(String),
+    /// The result could not be encoded: the server's fault, a `500`.
+    Encode(String),
+}
+
+impl fmt::Display for HandlerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Decode(m) => write!(f, "the arguments do not decode: {m}"),
+            Self::Encode(m) => write!(f, "the result could not be encoded: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for HandlerError {}
+
 /// Runs a server function on the postcard bytes of its argument tuple, decoded under the given
 /// limits; resolves to the postcard bytes of its result.
-pub type RpcHandlerFn = fn(Vec<u8>, DecodeLimits) -> BoxFuture<Result<Vec<u8>, RpcError>>;
+pub type RpcHandlerFn = fn(Vec<u8>, DecodeLimits) -> BoxFuture<Result<Vec<u8>, HandlerError>>;
 
 /// A page, as `#[page]` describes it.
 #[derive(Clone, Copy, Debug)]
@@ -346,6 +368,7 @@ mod tests {
     use crate::doc::{
         Alignment, CodeBlock, DocBlock, ImageBlock, InlineSpan, ListBlock, TableBlock,
     };
+    use crate::rpc::RpcError;
 
     /// Every glob export is a registered wire type, and the prelude really exports it.
     #[test]

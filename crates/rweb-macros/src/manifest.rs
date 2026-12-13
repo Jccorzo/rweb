@@ -3,56 +3,9 @@
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
+use rweb_protocol::manifest::ManifestArgs;
 use syn::ext::IdentExt;
-use syn::parse::{Parse, ParseStream};
-use syn::punctuated::Punctuated;
 
-struct Manifest {
-    pages: Vec<syn::Path>,
-    server_fns: Vec<syn::Path>,
-}
-
-impl Parse for Manifest {
-    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-        let mut pages = None;
-        let mut server_fns = None;
-        while !input.is_empty() {
-            let key: syn::Ident = input.parse()?;
-            input.parse::<syn::Token![:]>()?;
-            let content;
-            syn::bracketed!(content in input);
-            let paths: Vec<syn::Path> =
-                Punctuated::<syn::Path, syn::Token![,]>::parse_terminated(&content)?
-                    .into_iter()
-                    .collect();
-            let slot = match key.to_string().as_str() {
-                "pages" => &mut pages,
-                "server_fns" => &mut server_fns,
-                _ => {
-                    return Err(syn::Error::new(
-                        key.span(),
-                        "expected `pages: [..]` or `server_fns: [..]`",
-                    ));
-                }
-            };
-            if slot.replace(paths).is_some() {
-                return Err(syn::Error::new(
-                    key.span(),
-                    format!("`{key}` is given twice"),
-                ));
-            }
-            if !input.is_empty() {
-                input.parse::<syn::Token![,]>()?;
-            }
-        }
-        Ok(Self {
-            pages: pages.unwrap_or_default(),
-            server_fns: server_fns.unwrap_or_default(),
-        })
-    }
-}
-
-/// `a::b::name` → `a::b::<prefix>name`.
 fn meta_path(path: &syn::Path, prefix: &str) -> syn::Path {
     let mut out = path.clone();
     if let Some(last) = out.segments.last_mut() {
@@ -62,7 +15,7 @@ fn meta_path(path: &syn::Path, prefix: &str) -> syn::Path {
 }
 
 pub(crate) fn expand(input: TokenStream) -> syn::Result<TokenStream> {
-    let manifest: Manifest = syn::parse2(input)?;
+    let manifest: ManifestArgs = syn::parse2(input)?;
     let pages = manifest.pages.iter().map(|p| meta_path(p, "__rweb_page_"));
     let server_fns = manifest
         .server_fns

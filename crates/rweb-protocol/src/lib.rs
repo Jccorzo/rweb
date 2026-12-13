@@ -29,6 +29,8 @@ pub mod frame;
 pub mod hash;
 pub mod http;
 #[cfg(feature = "syntax")]
+pub mod manifest;
+#[cfg(feature = "syntax")]
 pub mod page;
 pub mod payload;
 pub mod route;

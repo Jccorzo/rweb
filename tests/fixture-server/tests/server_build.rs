@@ -7,7 +7,7 @@ use std::task::{Context, Poll, Waker};
 
 use rweb::caps::Capability;
 use rweb::doc::{DocBlock, InlineSpan};
-use rweb::meta::{AppManifest, LoadError, ManifestError, Wants};
+use rweb::meta::{AppManifest, HandlerError, LoadError, ManifestError, Wants};
 use rweb::rpc::DecodeLimits;
 use rweb::rpc::RpcError;
 use rweb_fixture_server::{Order, manifest, orders};
@@ -162,10 +162,10 @@ fn rpc_handler_decodes_runs_and_encodes() {
     );
 
     let bad = block_on(handler(vec![0xff], DecodeLimits::DEFAULT));
-    assert!(matches!(bad, Err(RpcError::Codec(_))));
+    assert!(matches!(bad, Err(HandlerError::Decode(_))));
     let body = postcard::to_allocvec(&(5u64, "note".to_string())).unwrap();
     let limited = block_on(handler(body, DecodeLimits::DEFAULT.with_max_values(1)));
-    assert!(matches!(limited, Err(RpcError::Codec(ref m)) if m.contains("too many values")));
+    assert!(matches!(limited, Err(HandlerError::Decode(ref m)) if m.contains("too many values")));
 }
 
 #[test]

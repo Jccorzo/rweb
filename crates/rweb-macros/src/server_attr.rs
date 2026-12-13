@@ -70,7 +70,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
             __rweb_body: ::std::vec::Vec<u8>,
             __rweb_limits: ::rweb::__private::DecodeLimits,
         ) -> ::rweb::__private::BoxFuture<
-            ::core::result::Result<::std::vec::Vec<u8>, ::rweb::rpc::RpcError>,
+            ::core::result::Result<::std::vec::Vec<u8>, ::rweb::__private::HandlerError>,
         > {
             ::std::boxed::Box::pin(async move {
                 #ret_check;

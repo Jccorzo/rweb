@@ -11,7 +11,7 @@ use serde::de::DeserializeOwned;
 
 use crate::caps::CapabilityValue;
 pub use crate::doc::Document;
-pub use crate::meta::{BoxFuture, LoadError, Loaded, RouteParams, Wants};
+pub use crate::meta::{BoxFuture, HandlerError, LoadError, Loaded, RouteParams, Wants};
 pub use crate::rpc::DecodeLimits;
 use crate::rpc::{RpcError, RpcReturn};
 
@@ -72,13 +72,16 @@ pub fn encode_props<T: Serialize>(props: &T) -> Result<Vec<u8>, LoadError> {
 }
 
 /// A server function's arguments from the request body, decoded under `limits`.
-pub fn decode_args<A: DeserializeOwned>(body: &[u8], limits: DecodeLimits) -> Result<A, RpcError> {
-    crate::limited::from_postcard(body, limits).map_err(RpcError::Codec)
+pub fn decode_args<A: DeserializeOwned>(
+    body: &[u8],
+    limits: DecodeLimits,
+) -> Result<A, HandlerError> {
+    crate::limited::from_postcard(body, limits).map_err(HandlerError::Decode)
 }
 
 /// A server function's result as the response body.
-pub fn encode_result<R: Serialize>(result: &R) -> Result<Vec<u8>, RpcError> {
-    postcard::to_allocvec(result).map_err(|e| RpcError::Codec(e.to_string()))
+pub fn encode_result<R: Serialize>(result: &R) -> Result<Vec<u8>, HandlerError> {
+    postcard::to_allocvec(result).map_err(|e| HandlerError::Encode(e.to_string()))
 }
 
 /// Fails to compile, with the trait's explanation, when `R` cannot be a server function's
