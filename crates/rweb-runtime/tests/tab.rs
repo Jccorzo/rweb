@@ -322,7 +322,12 @@ fn a_render_failure_shows_the_last_good_page() {
     run(t.handle().navigate("/orders/1"));
     t.render();
     run(t.handle().navigate("/boom/3"));
-    assert_eq!(t.handle().state_name(), "ready", "{:?}", t.handle().borrow().state());
+    assert_eq!(
+        t.handle().state_name(),
+        "ready",
+        "{:?}",
+        t.handle().borrow().state()
+    );
     match t.render() {
         View::Page {
             output: PageOutput::Document(d),
@@ -382,7 +387,10 @@ fn items_the_cache_lacks_come_from_the_symbol_endpoint_and_are_verified() {
 fn soft_memory_pressure_trims_history_and_hard_pressure_fails_the_page() {
     let server = Server::default();
     for id in 1..=3 {
-        server.answer(&format!("/orders/{id}"), Answer::frames(&detail_bytes(id).all()));
+        server.answer(
+            &format!("/orders/{id}"),
+            Answer::frames(&detail_bytes(id).all()),
+        );
     }
     // Measure one page, then set the soft bound under two pages' worth.
     let rt = runtime(&server, RuntimeLimits::DEFAULT);
@@ -399,7 +407,10 @@ fn soft_memory_pressure_trims_history_and_hard_pressure_fails_the_page() {
     let rt = runtime(&server, limits);
     let mut t = tab(&rt);
     for id in 1..=3 {
-        server.answer(&format!("/orders/{id}"), Answer::frames(&detail_bytes(id).all()));
+        server.answer(
+            &format!("/orders/{id}"),
+            Answer::frames(&detail_bytes(id).all()),
+        );
     }
     run(t.handle().navigate("/orders/1"));
     run(t.handle().navigate("/orders/2"));
@@ -412,17 +423,27 @@ fn soft_memory_pressure_trims_history_and_hard_pressure_fails_the_page() {
         .iter()
         .map(|e| e.page.is_some())
         .collect();
-    assert_eq!(kept, vec![false, true], "the older page's code and props were dropped");
+    assert_eq!(
+        kept,
+        vec![false, true],
+        "the older page's code and props were dropped"
+    );
     // Back loads the trimmed page again.
     server.answer("/orders/1", Answer::frames(&detail_bytes(1).all()));
     assert!(run(t.handle().back()));
     // Once for the measurement, once in this tab, and once more for back.
     assert_eq!(server.requests_to("/orders/1"), 3);
-    assert_eq!(t.handle().state_name(), "ready", "{:?}", t.handle().borrow().state());
+    assert_eq!(
+        t.handle().state_name(),
+        "ready",
+        "{:?}",
+        t.handle().borrow().state()
+    );
     assert_eq!(document(&t.render()).title.as_deref(), Some("Order #1"));
 
     // A hard bound below one page: the page cannot stay.
-    let limits = RuntimeLimits::DEFAULT.with_memory(MemoryLimits::new(page_bytes / 4, page_bytes / 2));
+    let limits =
+        RuntimeLimits::DEFAULT.with_memory(MemoryLimits::new(page_bytes / 4, page_bytes / 2));
     let rt = runtime(&server, limits);
     let mut t = tab(&rt);
     run(t.handle().navigate("/orders/3"));
@@ -430,6 +451,9 @@ fn soft_memory_pressure_trims_history_and_hard_pressure_fails_the_page() {
         t.render(),
         View::Error(TabError::OutOfMemory { .. })
     ));
-    assert!(matches!(t.handle().borrow().state(), TabState::Failed { .. }));
+    assert!(matches!(
+        t.handle().borrow().state(),
+        TabState::Failed { .. }
+    ));
     assert!(t.handle().borrow().page_ids().is_empty());
 }

@@ -134,7 +134,10 @@ fn conflict(name: &str, models: &str, actions_src: &str, schema: &str) -> Answer
 }
 
 fn setup(server: &Server) -> (Runtime, TreeTab) {
-    server.answer("/orders/1/actions", Answer::frames(&page(MODELS_V1, &actions(S1, S2))));
+    server.answer(
+        "/orders/1/actions",
+        Answer::frames(&page(MODELS_V1, &actions(S1, S2))),
+    );
     let rt = Runtime::new(
         Rc::new(server.clone()),
         Rc::new(DefaultEmbedder),
@@ -142,7 +145,12 @@ fn setup(server: &Server) -> (Runtime, TreeTab) {
     );
     let mut t = rt.open_tree_tab(ORIGIN).unwrap();
     run(t.handle().navigate("/orders/1/actions"));
-    assert_eq!(t.handle().state_name(), "ready", "{:?}", t.handle().borrow().state());
+    assert_eq!(
+        t.handle().state_name(),
+        "ready",
+        "{:?}",
+        t.handle().borrow().state()
+    );
     let _ = t.render();
     (rt, t)
 }
@@ -222,7 +230,10 @@ fn both_server_functions_run_from_an_event_callback() {
     click(&mut t, "refresh");
     assert!(run(t.run_tasks()).is_empty());
     let text = status(&mut t);
-    assert!(text.starts_with("load failed:") && text.contains("500"), "{text}");
+    assert!(
+        text.starts_with("load failed:") && text.contains("500"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -288,7 +299,10 @@ fn a_409_on_a_function_that_is_not_idempotent_is_not_repeated() {
     assert!(run(t.run_tasks()).is_empty());
     assert_eq!(server.requests_to(&rpc_path("orders::cancel_order")), 1);
     let text = status(&mut t);
-    assert!(text.starts_with("not cancelled:") && text.contains("SchemaConflict"), "{text}");
+    assert!(
+        text.starts_with("not cancelled:") && text.contains("SchemaConflict"),
+        "{text}"
+    );
     let notices = t.handle().borrow_mut().take_notices();
     assert!(
         notices.contains(&Notice::UpdatedNotRetried {
@@ -440,37 +454,61 @@ fn count_text(t: &mut TreeTab) -> String {
 #[test]
 fn keyed_state_gains_a_field_with_its_default() {
     let v2 = edited(&[
-        (STRUCT, "pub struct Status { pub text: String, pub busy: bool, pub count: u32, pub note: String }"),
-        (INIT, "Status { text: \"idle\".to_string(), busy: false, count: 0, note: \"new\".to_string() }"),
+        (
+            STRUCT,
+            "pub struct Status { pub text: String, pub busy: bool, pub count: u32, pub note: String }",
+        ),
+        (
+            INIT,
+            "Status { text: \"idle\".to_string(), busy: false, count: 0, note: \"new\".to_string() }",
+        ),
         (SHOW, "format!(\"{}|{}|\", s.count, s.note)"),
     ]);
     let mut t = upgrade_state_to(&v2);
     assert_eq!(count_text(&mut t), "1||");
     assert!(status(&mut t).starts_with("not cancelled:"));
     let notices = t.handle().borrow_mut().take_notices();
-    assert!(!notices.iter().any(|n| matches!(n, Notice::StateReset(_))), "{notices:?}");
+    assert!(
+        !notices.iter().any(|n| matches!(n, Notice::StateReset(_))),
+        "{notices:?}"
+    );
 }
 
 #[test]
 fn keyed_state_loses_a_field() {
     let v2 = edited(&[
-        (STRUCT, "pub struct Status { pub text: String, pub busy: bool }"),
+        (
+            STRUCT,
+            "pub struct Status { pub text: String, pub busy: bool }",
+        ),
         (INIT, "Status { text: \"idle\".to_string(), busy: false }"),
         (SHOW, "\"gone\".to_string()"),
         (BUMP, ""),
     ]);
     let mut t = upgrade_state_to(&v2);
     assert_eq!(count_text(&mut t), "gone");
-    assert!(status(&mut t).starts_with("not cancelled:"), "the text survived");
+    assert!(
+        status(&mut t).starts_with("not cancelled:"),
+        "the text survived"
+    );
     let notices = t.handle().borrow_mut().take_notices();
-    assert!(!notices.iter().any(|n| matches!(n, Notice::StateReset(_))), "{notices:?}");
+    assert!(
+        !notices.iter().any(|n| matches!(n, Notice::StateReset(_))),
+        "{notices:?}"
+    );
 }
 
 #[test]
 fn keyed_state_of_an_incompatible_type_is_reset_with_a_diagnostic() {
     let v2 = edited(&[
-        (STRUCT, "pub struct Status { pub text: String, pub busy: bool, pub count: Vec<String> }"),
-        (INIT, "Status { text: \"idle\".to_string(), busy: false, count: Vec::new() }"),
+        (
+            STRUCT,
+            "pub struct Status { pub text: String, pub busy: bool, pub count: Vec<String> }",
+        ),
+        (
+            INIT,
+            "Status { text: \"idle\".to_string(), busy: false, count: Vec::new() }",
+        ),
         (SHOW, "format!(\"{} items\", s.count.len())"),
         (BUMP, "v.count.push(\"x\".to_string());"),
     ]);

@@ -69,18 +69,13 @@ pub fn value_bytes(v: &HotVal) -> usize {
         HotVal::List(items) => items.iter().map(value_bytes).sum(),
         HotVal::Tuple(items) => items.iter().map(value_bytes).sum(),
         HotVal::Opt(Some(inner)) => value_bytes(inner),
-        HotVal::Struct(s) => s
-            .fields
-            .iter()
-            .map(|(n, v)| n.len() + value_bytes(v))
-            .sum(),
+        HotVal::Struct(s) => s.fields.iter().map(|(n, v)| n.len() + value_bytes(v)).sum(),
         HotVal::Enum { fields, .. } => match fields {
             hot_ui::EnumFields::Unit => 0,
             hot_ui::EnumFields::Tuple(items) => items.iter().map(value_bytes).sum(),
-            hot_ui::EnumFields::Named(items) => items
-                .iter()
-                .map(|(n, v)| n.len() + value_bytes(v))
-                .sum(),
+            hot_ui::EnumFields::Named(items) => {
+                items.iter().map(|(n, v)| n.len() + value_bytes(v)).sum()
+            }
         },
         _ => 0,
     }

@@ -34,6 +34,7 @@ http-body.workspace = true
 http-body-util.workspace = true
 tower = { workspace = true, features = ["util"] }
 hot-ui-test.workspace = true
+rweb-runtime = { workspace = true, features = ["native"] }
 postcard.workspace = true
 syn.workspace = true
 prettyplease.workspace = true
@@ -46,6 +47,10 @@ required-features = ["ssr"]
 
 [[test]]
 name = "e2e"
+required-features = ["ssr"]
+
+[[test]]
+name = "client"
 required-features = ["ssr"]
 
 [lints]

@@ -187,9 +187,14 @@ pub fn install<B: TabBackend>(table: &mut HostTable<B>) {
     install_caps(table);
     table.register_fn(RPC_CALL, |mut args, ctx| {
         if args.len() != 4 {
-            return Err("`rweb::rpc::call` takes a name, a schema, idempotence and arguments".into());
+            return Err(
+                "`rweb::rpc::call` takes a name, a schema, idempotence and arguments".into(),
+            );
         }
-        let tuple = data(args.pop().unwrap_or(RtVal::Data(HotVal::Unit)), "the arguments")?;
+        let tuple = data(
+            args.pop().unwrap_or(RtVal::Data(HotVal::Unit)),
+            "the arguments",
+        )?;
         let name = string(&args[0], "the function name")?;
         let tab = B::tab_context(ctx).ok_or("server functions can only be called from a tab")?;
         let page = tab.page.get().ok_or("no page is running")?;
@@ -207,7 +212,10 @@ fn install_doc<B: TabBackend>(t: &mut HostTable<B>) {
     t.register_fn("Document::new", |_, _| Ok(op(Document::new())));
     t.register_fn("DocBlock::heading", |a, _| {
         let level = int(arg(&a, 0)?, "the level")?.clamp(1, 6) as u8;
-        Ok(op(DocBlock::heading(level, string(arg(&a, 1)?, "the text")?)))
+        Ok(op(DocBlock::heading(
+            level,
+            string(arg(&a, 1)?, "the text")?,
+        )))
     });
     t.register_fn("DocBlock::paragraph", |a, _| {
         Ok(op(DocBlock::paragraph(spans(arg(&a, 0)?)?)))
@@ -230,7 +238,9 @@ fn install_doc<B: TabBackend>(t: &mut HostTable<B>) {
         ("InlineSpan::code", |s| InlineSpan::code(s)),
     ];
     for (name, f) in span_fns {
-        t.register_fn(name, move |a, _| Ok(op(f(string(arg(&a, 0)?, "the text")?))));
+        t.register_fn(name, move |a, _| {
+            Ok(op(f(string(arg(&a, 0)?, "the text")?)))
+        });
     }
     t.register_fn("InlineSpan::link", |a, _| {
         Ok(op(InlineSpan::link(
@@ -238,7 +248,10 @@ fn install_doc<B: TabBackend>(t: &mut HostTable<B>) {
             string(arg(&a, 1)?, "the text")?,
         )))
     });
-    t.register_const("InlineSpan::LineBreak", HotVal::opaque(InlineSpan::LineBreak));
+    t.register_const(
+        "InlineSpan::LineBreak",
+        HotVal::opaque(InlineSpan::LineBreak),
+    );
     t.register_fn("CodeBlock::new", |a, _| {
         Ok(op(CodeBlock::new(string(arg(&a, 0)?, "the code")?)))
     });
@@ -266,24 +279,28 @@ fn install_doc<B: TabBackend>(t: &mut HostTable<B>) {
         t.register_const(name, HotVal::opaque(value));
     }
 
-    t.register_methods("Document", &["title", "block", "blocks"], |recv, m, a, _| {
-        let Some(doc) = recv.downcast_opaque::<Document>() else {
-            return Ok(None);
-        };
-        let doc = doc.clone();
-        Ok(Some(op(match m {
-            "title" => doc.title(string(arg(&a, 0)?, "the title")?),
-            "block" => doc.block(block(&data_ref(arg(&a, 0)?, "the block")?)?),
-            "blocks" => {
-                let blocks = list(arg(&a, 0)?, "the blocks")?
-                    .iter()
-                    .map(block)
-                    .collect::<Result<Vec<_>, _>>()?;
-                doc.blocks(blocks)
-            }
-            _ => return Ok(None),
-        })))
-    });
+    t.register_methods(
+        "Document",
+        &["title", "block", "blocks"],
+        |recv, m, a, _| {
+            let Some(doc) = recv.downcast_opaque::<Document>() else {
+                return Ok(None);
+            };
+            let doc = doc.clone();
+            Ok(Some(op(match m {
+                "title" => doc.title(string(arg(&a, 0)?, "the title")?),
+                "block" => doc.block(block(&data_ref(arg(&a, 0)?, "the block")?)?),
+                "blocks" => {
+                    let blocks = list(arg(&a, 0)?, "the blocks")?
+                        .iter()
+                        .map(block)
+                        .collect::<Result<Vec<_>, _>>()?;
+                    doc.blocks(blocks)
+                }
+                _ => return Ok(None),
+            })))
+        },
+    );
     t.register_methods("CodeBlock", &["language"], |recv, m, a, _| {
         let Some(b) = recv.downcast_opaque::<CodeBlock>() else {
             return Ok(None);
@@ -295,34 +312,38 @@ fn install_doc<B: TabBackend>(t: &mut HostTable<B>) {
             _ => Ok(None),
         }
     });
-    t.register_methods("TableBlock", &["align", "row", "row_spans"], |recv, m, a, _| {
-        let Some(b) = recv.downcast_opaque::<TableBlock>() else {
-            return Ok(None);
-        };
-        let b = b.clone();
-        Ok(Some(op(match m {
-            "align" => {
-                let al = list(arg(&a, 0)?, "the alignments")?
-                    .iter()
-                    .map(|v| {
-                        v.downcast_opaque::<Alignment>()
-                            .copied()
-                            .ok_or_else(|| format!("{} is not an `Alignment`", v.type_name()))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                b.align(al)
-            }
-            "row" => b.row(strings(arg(&a, 0)?, "the cells")?),
-            "row_spans" => {
-                let cells = list(arg(&a, 0)?, "the cells")?
-                    .iter()
-                    .map(|c| spans_of(c))
-                    .collect::<Result<Vec<_>, _>>()?;
-                b.row_spans(cells)
-            }
-            _ => return Ok(None),
-        })))
-    });
+    t.register_methods(
+        "TableBlock",
+        &["align", "row", "row_spans"],
+        |recv, m, a, _| {
+            let Some(b) = recv.downcast_opaque::<TableBlock>() else {
+                return Ok(None);
+            };
+            let b = b.clone();
+            Ok(Some(op(match m {
+                "align" => {
+                    let al = list(arg(&a, 0)?, "the alignments")?
+                        .iter()
+                        .map(|v| {
+                            v.downcast_opaque::<Alignment>()
+                                .copied()
+                                .ok_or_else(|| format!("{} is not an `Alignment`", v.type_name()))
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    b.align(al)
+                }
+                "row" => b.row(strings(arg(&a, 0)?, "the cells")?),
+                "row_spans" => {
+                    let cells = list(arg(&a, 0)?, "the cells")?
+                        .iter()
+                        .map(|c| spans_of(c))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    b.row_spans(cells)
+                }
+                _ => return Ok(None),
+            })))
+        },
+    );
     t.register_methods("ListBlock", &["item"], |recv, m, a, _| {
         let Some(b) = recv.downcast_opaque::<ListBlock>() else {
             return Ok(None);
@@ -357,10 +378,16 @@ fn install_scene<B: TabBackend>(t: &mut HostTable<B>) {
         Ok(op(Scene3dDesc::new(camera)))
     });
     t.register_fn("Camera3d::perspective", |a, _| {
-        Ok(op(Camera3d::perspective(float(arg(&a, 0)?, "the field of view")?)))
+        Ok(op(Camera3d::perspective(float(
+            arg(&a, 0)?,
+            "the field of view",
+        )?)))
     });
     t.register_fn("Camera3d::orthographic", |a, _| {
-        Ok(op(Camera3d::orthographic(float(arg(&a, 0)?, "the height")?)))
+        Ok(op(Camera3d::orthographic(float(
+            arg(&a, 0)?,
+            "the height",
+        )?)))
     });
     t.register_fn("Light3d::ambient", |a, _| {
         Ok(op(Light3d::ambient(
@@ -406,18 +433,22 @@ fn install_scene<B: TabBackend>(t: &mut HostTable<B>) {
     t.register_const("Color::WHITE", HotVal::opaque(Color::WHITE));
     t.register_const("Color::BLACK", HotVal::opaque(Color::BLACK));
 
-    t.register_methods("Scene3dDesc", &["light", "model", "background"], |recv, m, a, _| {
-        let Some(s) = recv.downcast_opaque::<Scene3dDesc>() else {
-            return Ok(None);
-        };
-        let s = s.clone();
-        Ok(Some(op(match m {
-            "light" => s.light(opaque::<Light3d>(arg(&a, 0)?, "a `Light3d`")?),
-            "model" => s.model(opaque::<Model3d>(arg(&a, 0)?, "a `Model3d`")?),
-            "background" => s.background(opaque::<Color>(arg(&a, 0)?, "a `Color`")?),
-            _ => return Ok(None),
-        })))
-    });
+    t.register_methods(
+        "Scene3dDesc",
+        &["light", "model", "background"],
+        |recv, m, a, _| {
+            let Some(s) = recv.downcast_opaque::<Scene3dDesc>() else {
+                return Ok(None);
+            };
+            let s = s.clone();
+            Ok(Some(op(match m {
+                "light" => s.light(opaque::<Light3d>(arg(&a, 0)?, "a `Light3d`")?),
+                "model" => s.model(opaque::<Model3d>(arg(&a, 0)?, "a `Model3d`")?),
+                "background" => s.background(opaque::<Color>(arg(&a, 0)?, "a `Color`")?),
+                _ => return Ok(None),
+            })))
+        },
+    );
     t.register_methods("Camera3d", &["eye", "target", "up"], |recv, m, a, _| {
         let Some(c) = recv.downcast_opaque::<Camera3d>() else {
             return Ok(None);
@@ -432,7 +463,13 @@ fn install_scene<B: TabBackend>(t: &mut HostTable<B>) {
     });
     t.register_methods(
         "Model3d",
-        &["translation", "rotation", "scale", "pickable", "cast_shadows"],
+        &[
+            "translation",
+            "rotation",
+            "scale",
+            "pickable",
+            "cast_shadows",
+        ],
         |recv, m, a, _| {
             let Some(md) = recv.downcast_opaque::<Model3d>() else {
                 return Ok(None);
@@ -476,7 +513,9 @@ fn install_caps<B: TabBackend>(t: &mut HostTable<B>) {
         |recv, m, a, ctx| {
             let Some(handle) = recv.downcast_opaque::<CapabilityHandle>() else {
                 // A value of a page-declared type that happens to share the name.
-                return Err(CapError::NotACapability(format!("a `{}`", recv.type_name())).to_string());
+                return Err(
+                    CapError::NotACapability(format!("a `{}`", recv.type_name())).to_string(),
+                );
             };
             let cap = handle.capability();
             let known = CAPABILITY_METHODS
@@ -541,7 +580,9 @@ fn capability_call<B: UiBackend>(
                         )
                         .await
                         {
-                            Ok(b) => String::from_utf8(b).map_err(|_| "the body is not UTF-8".into()),
+                            Ok(b) => {
+                                String::from_utf8(b).map_err(|_| "the body is not UTF-8".into())
+                            }
                             Err(e) => Err(e.to_string()),
                         }
                     }
@@ -641,7 +682,8 @@ fn op<B: UiBackend, T: Clone + 'static>(v: T) -> RtVal<B> {
 }
 
 fn arg<B: UiBackend>(a: &[RtVal<B>], i: usize) -> Result<&RtVal<B>, String> {
-    a.get(i).ok_or_else(|| format!("argument {} is missing", i + 1))
+    a.get(i)
+        .ok_or_else(|| format!("argument {} is missing", i + 1))
 }
 
 fn data<B: UiBackend>(v: RtVal<B>, what: &str) -> Result<HotVal, String> {

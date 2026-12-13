@@ -59,6 +59,7 @@
 //! - [`caps`]: the capability values a page asks for in its signature;
 //! - [`doc`]: the document model (blocks, spans, code, tables);
 //! - [`scene`]: declarative 3D scenes (camera, lights, models);
+//! - [`ui`]: interactive elements and keyed state, as page source is written against them;
 //! - [`rpc`]: how client code calls server functions;
 //! - [`meta`]: what the server build knows about pages and server functions.
 
@@ -74,6 +75,7 @@ mod limited;
 pub mod meta;
 pub mod rpc;
 pub mod scene;
+pub mod ui;
 
 #[doc(hidden)]
 #[path = "private.rs"]
@@ -99,6 +101,10 @@ pub mod prelude {
     pub use crate::rpc::RpcError;
     pub use crate::scene::{
         Camera3d, Color, Light3d, Model3d, OrbitControls, Projection, Scene3dDesc, Transform3d,
+    };
+    pub use crate::ui::{
+        AnyElement, App, AppContext, AsyncApp, ClickEvent, Context, Div, Entity, IntoElement, Task,
+        Window, div, h_flex, v_flex,
     };
     pub use crate::{page, server};
     /// `hot_ui` by name, so `#[derive(HotValue)]` and `#[derive(HotAction)]` expand without a

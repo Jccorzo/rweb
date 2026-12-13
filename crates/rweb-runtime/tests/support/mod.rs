@@ -130,7 +130,11 @@ impl Server {
 
     pub fn requests_to(&self, path: &str) -> usize {
         let url = format!("{ORIGIN}{path}");
-        self.requests.borrow().iter().filter(|r| r.url == url).count()
+        self.requests
+            .borrow()
+            .iter()
+            .filter(|r| r.url == url)
+            .count()
     }
 }
 
@@ -202,7 +206,11 @@ pub struct PageSpec<'a> {
 }
 
 impl<'a> PageSpec<'a> {
-    pub fn page(target: &'a str, entry: (&'a str, &'a str), modules: &'a [(&'a str, &'a str)]) -> Self {
+    pub fn page(
+        target: &'a str,
+        entry: (&'a str, &'a str),
+        modules: &'a [(&'a str, &'a str)],
+    ) -> Self {
         Self {
             target,
             entry: Some(entry),

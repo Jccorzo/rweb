@@ -55,10 +55,7 @@ impl MemoryStore {
 
 impl CacheStore for MemoryStore {
     fn load(&mut self) -> Vec<(SymbolHash, String)> {
-        self.items
-            .iter()
-            .map(|(h, s)| (*h, s.clone()))
-            .collect()
+        self.items.iter().map(|(h, s)| (*h, s.clone())).collect()
     }
 
     fn put(&mut self, hash: SymbolHash, source: &str) {
@@ -94,7 +91,10 @@ impl fmt::Display for CacheError {
                 write!(f, "the source sent for item {claimed} does not hash to it")
             }
             Self::TooLarge { hash, bytes } => {
-                write!(f, "item {hash} ({bytes} bytes) is larger than the cache budget")
+                write!(
+                    f,
+                    "item {hash} ({bytes} bytes) is larger than the cache budget"
+                )
             }
         }
     }

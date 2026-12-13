@@ -80,7 +80,11 @@ impl std::error::Error for BadOrigin {}
 
 impl Runtime {
     /// A runtime over `fetcher` and `embedder`, with `limits`.
-    pub fn new(fetcher: Rc<dyn Fetcher>, embedder: Rc<dyn Embedder>, limits: RuntimeLimits) -> Self {
+    pub fn new(
+        fetcher: Rc<dyn Fetcher>,
+        embedder: Rc<dyn Embedder>,
+        limits: RuntimeLimits,
+    ) -> Self {
         Self {
             shared: Rc::new(Shared {
                 limits,
@@ -125,7 +129,11 @@ impl Runtime {
     }
 
     /// A new tab for `origin`, rendering with `backend`.
-    pub fn open_tab<B: TabBackend>(&self, origin: &str, backend: B) -> Result<TabHandle<B>, BadOrigin> {
+    pub fn open_tab<B: TabBackend>(
+        &self,
+        origin: &str,
+        backend: B,
+    ) -> Result<TabHandle<B>, BadOrigin> {
         let origin = check_origin(origin)?;
         let id = self.next_tab.get() + 1;
         self.next_tab.set(id);

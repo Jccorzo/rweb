@@ -146,7 +146,11 @@ impl Forwardable {
     }
 
     fn head(&self) -> &'static str {
-        if self.is_async { "pub async fn" } else { "pub fn" }
+        if self.is_async {
+            "pub async fn"
+        } else {
+            "pub fn"
+        }
     }
 
     fn tail(&self) -> &'static str {
@@ -268,18 +272,29 @@ pub fn forwarders(
                         {
                             let (this, call) = match f.receiver {
                                 Receiver::None => (String::new(), format!("{ty}::{}", f.name)),
-                                Receiver::Ref => (format!("this: &{ty}"), format!("this.{}", f.name)),
-                                Receiver::Value => (format!("this: {ty}"), format!("this.{}", f.name)),
+                                Receiver::Ref => {
+                                    (format!("this: &{ty}"), format!("this.{}", f.name))
+                                }
+                                Receiver::Value => {
+                                    (format!("this: {ty}"), format!("this.{}", f.name))
+                                }
                             };
-                            let sep = if this.is_empty() || f.params.is_empty() { "" } else { ", " };
-                            extra.entry(declaring.clone()).or_default().push_str(&format!(
-                                "\n{} {fname}({this}{sep}{}){} {{ {call}({}){} }}",
-                                f.head(),
-                                f.params_text(),
-                                ret_text(&f.output),
-                                f.args_text(),
-                                f.tail(),
-                            ));
+                            let sep = if this.is_empty() || f.params.is_empty() {
+                                ""
+                            } else {
+                                ", "
+                            };
+                            extra
+                                .entry(declaring.clone())
+                                .or_default()
+                                .push_str(&format!(
+                                    "\n{} {fname}({this}{sep}{}){} {{ {call}({}){} }}",
+                                    f.head(),
+                                    f.params_text(),
+                                    ret_text(&f.output),
+                                    f.args_text(),
+                                    f.tail(),
+                                ));
                         }
                         text.push_str(&format!("\nuse {declaring}::{fname};"));
                         blocks.entry(ty.clone()).or_default().push(f);
@@ -309,8 +324,16 @@ pub fn forwarders(
                     Receiver::Ref => ("&self", "self"),
                     Receiver::Value => ("self", "self"),
                 };
-                let sep = if recv.is_empty() || f.params.is_empty() { "" } else { ", " };
-                let arg_sep = if first.is_empty() || f.params.is_empty() { "" } else { ", " };
+                let sep = if recv.is_empty() || f.params.is_empty() {
+                    ""
+                } else {
+                    ", "
+                };
+                let arg_sep = if first.is_empty() || f.params.is_empty() {
+                    ""
+                } else {
+                    ", "
+                };
                 text.push_str(&format!(
                     " {} {}({recv}{sep}{}){} {{ {}({first}{arg_sep}{}){} }}",
                     f.head(),

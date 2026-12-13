@@ -87,7 +87,9 @@ impl fmt::Display for TabError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Load(d) => write!(f, "the page did not load: {d}"),
-            Self::Server { status, message } => write!(f, "the server failed ({status}): {message}"),
+            Self::Server { status, message } => {
+                write!(f, "the server failed ({status}): {message}")
+            }
             Self::Compile(ds) => {
                 write!(f, "the page's code does not compile")?;
                 for d in ds {
@@ -99,7 +101,10 @@ impl fmt::Display for TabError {
             Self::Capability(e) => write!(f, "{e}"),
             Self::Render(d) => write!(f, "the page failed: {d}"),
             Self::OutOfMemory { used, limit } => {
-                write!(f, "the page uses {used} bytes, more than this tab's {limit}")
+                write!(
+                    f,
+                    "the page uses {used} bytes, more than this tab's {limit}"
+                )
             }
         }
     }
@@ -219,9 +224,9 @@ impl TabState {
     /// The page the view shows: the loaded page when there is one, else the last good one.
     pub fn shown(&self) -> Option<PageId> {
         match self {
-            Self::Ready { page, .. } | Self::Rendering { page, .. } | Self::Upgrading { page, .. } => {
-                Some(*page)
-            }
+            Self::Ready { page, .. }
+            | Self::Rendering { page, .. }
+            | Self::Upgrading { page, .. } => Some(*page),
             Self::Fetching { last_good, .. }
             | Self::Compiling { last_good, .. }
             | Self::AwaitingProps { last_good, .. }
@@ -596,11 +601,30 @@ impl<B: TabBackend> TabInstance<B> {
             }
             (s, TabEvent::Navigate { nav, path }) => {
                 let last_good = s.last_good().or(s.shown());
-                (S::Fetching { nav, path, last_good }, Applied::Yes)
+                (
+                    S::Fetching {
+                        nav,
+                        path,
+                        last_good,
+                    },
+                    Applied::Yes,
+                )
             }
-            (S::Fetching { nav, path, last_good }, TabEvent::Header { nav: n }) if n == nav => {
-                (S::Compiling { nav, path, last_good }, Applied::Yes)
-            }
+            (
+                S::Fetching {
+                    nav,
+                    path,
+                    last_good,
+                },
+                TabEvent::Header { nav: n },
+            ) if n == nav => (
+                S::Compiling {
+                    nav,
+                    path,
+                    last_good,
+                },
+                Applied::Yes,
+            ),
             (S::Compiling { nav, last_good, .. }, TabEvent::Compiled { nav: n, staged })
                 if n == nav =>
             {
@@ -865,7 +889,9 @@ impl<B: TabBackend> TabInstance<B> {
             self.trimmed += 1;
         }
         if arena::pressure(&self.memory(), &limits) != Pressure::Normal {
-            let budget = limits.soft_bytes.saturating_sub(self.memory().total() - self.cache.borrow().bytes());
+            let budget = limits
+                .soft_bytes
+                .saturating_sub(self.memory().total() - self.cache.borrow().bytes());
             self.cache.borrow_mut().evict_to(budget);
         }
         let used = self.memory();
@@ -883,7 +909,8 @@ impl<B: TabBackend> TabInstance<B> {
     /// bound lowered to what the tab's hard memory bound leaves.
     fn set_run_limits(&mut self, page: PageId) {
         let limits = self.ctx.shared.limits;
-        let heap = arena::run_heap_bound(&self.memory(), &limits.memory, limits.eval.max_heap_bytes);
+        let heap =
+            arena::run_heap_bound(&self.memory(), &limits.memory, limits.eval.max_heap_bytes);
         if let Some(p) = self.pages.get_mut(&page) {
             p.engine.set_limits(limits.eval.with_max_heap_bytes(heap));
         }
@@ -891,7 +918,11 @@ impl<B: TabBackend> TabInstance<B> {
 
     /// Renders the page the tab shows. A failure of the loaded page moves the tab to
     /// [`TabState::Failed`] and shows the last good page with a banner (or an error page).
-    pub fn render(&mut self, mut window: Option<&mut B::Window>, cx: &mut B::Cx) -> View<B::Element> {
+    pub fn render(
+        &mut self,
+        mut window: Option<&mut B::Window>,
+        cx: &mut B::Cx,
+    ) -> View<B::Element> {
         match &self.state {
             TabState::Ready { .. } => {}
             TabState::Failed { error, last_good } => {
@@ -1073,16 +1104,30 @@ fn page_args<B: TabBackend>(p: &LoadedPage, ctx: &TabContext) -> Result<Vec<RtVa
 fn route_value(text: &str, ty: &TypeHint) -> Result<HotVal, String> {
     Ok(match ty {
         TypeHint::Str => HotVal::str(text),
-        TypeHint::Int { .. } => HotVal::Int(text.parse().map_err(|_| format!("`{text}` is not an integer"))?),
+        TypeHint::Int { .. } => HotVal::Int(
+            text.parse()
+                .map_err(|_| format!("`{text}` is not an integer"))?,
+        ),
         TypeHint::UInt { .. } => {
-            let v: u64 = text.parse().map_err(|_| format!("`{text}` is not an unsigned integer"))?;
+            let v: u64 = text
+                .parse()
+                .map_err(|_| format!("`{text}` is not an unsigned integer"))?;
             HotVal::Int(i64::try_from(v).map_err(|_| format!("`{text}` is too large"))?)
         }
-        TypeHint::Bool => HotVal::Bool(text.parse().map_err(|_| format!("`{text}` is not a bool"))?),
-        TypeHint::Float { .. } => {
-            HotVal::Float(text.parse().map_err(|_| format!("`{text}` is not a number"))?)
+        TypeHint::Bool => HotVal::Bool(
+            text.parse()
+                .map_err(|_| format!("`{text}` is not a bool"))?,
+        ),
+        TypeHint::Float { .. } => HotVal::Float(
+            text.parse()
+                .map_err(|_| format!("`{text}` is not a number"))?,
+        ),
+        other => {
+            return Err(format!(
+                "route values of type `{}` are not supported",
+                other.display()
+            ));
         }
-        other => return Err(format!("route values of type `{}` are not supported", other.display())),
     })
 }
 
@@ -1170,7 +1215,9 @@ impl<B: TabBackend> TabHandle<B> {
     /// Navigates to `path` (a new history entry). Resolves when this navigation has loaded,
     /// failed, or been overtaken by a newer one.
     pub async fn navigate(&self, path: &str) {
-        let nav = self.borrow_mut().begin(path.to_owned(), HistoryTarget::Push);
+        let nav = self
+            .borrow_mut()
+            .begin(path.to_owned(), HistoryTarget::Push);
         self.load(nav, path.to_owned()).await;
     }
 
@@ -1183,7 +1230,9 @@ impl<B: TabBackend> TabHandle<B> {
                 None => return,
             }
         };
-        let nav = self.borrow_mut().begin(path.clone(), HistoryTarget::Replace);
+        let nav = self
+            .borrow_mut()
+            .begin(path.clone(), HistoryTarget::Replace);
         self.load(nav, path).await;
     }
 
@@ -1272,8 +1321,13 @@ impl<B: TabBackend> TabHandle<B> {
                     header = Some(h);
                     self.borrow_mut().apply(TabEvent::Header { nav });
                     if !header.as_ref().is_some_and(RouteHeader::bundles_code) {
-                        self.compile(nav, path, header.as_ref().unwrap_or_else(|| unreachable!()), &bundle)
-                            .await?;
+                        self.compile(
+                            nav,
+                            path,
+                            header.as_ref().unwrap_or_else(|| unreachable!()),
+                            &bundle,
+                        )
+                        .await?;
                     }
                 }
                 Some(StreamItem::Code(b)) => {
@@ -1308,7 +1362,9 @@ impl<B: TabBackend> TabHandle<B> {
                     if compiled {
                         return self.finish(nav, None);
                     }
-                    return Err(load_err(LoadError::Frames("the stream ended before the code".into())));
+                    return Err(load_err(LoadError::Frames(
+                        "the stream ended before the code".into(),
+                    )));
                 }
             }
         }
@@ -1332,10 +1388,16 @@ impl<B: TabBackend> TabHandle<B> {
         let program = Program::analyze(modules).map_err(TabError::Compile)?;
         let engine = compile_engine(&program, &ctx).map_err(TabError::Compile)?;
         let entry = header.entry.as_ref().ok_or_else(|| {
-            TabError::Load(Diagnostic::general(path, "the route header has no entry point"))
+            TabError::Load(Diagnostic::general(
+                path,
+                "the route header has no entry point",
+            ))
         })?;
         let route = RoutePattern::parse(&header.target).map_err(|e| {
-            TabError::Load(Diagnostic::general(path, format!("route `{}`: {e}", header.target)))
+            TabError::Load(Diagnostic::general(
+                path,
+                format!("route `{}`: {e}", header.target),
+            ))
         })?;
         let entry = program
             .entry(&entry.module, &entry.function, &route)
@@ -1382,7 +1444,9 @@ impl<B: TabBackend> TabHandle<B> {
                             &limits.wire,
                         )
                     })
-                    .map_err(|e| TabError::Props(Diagnostic::from(e.to_diagnostic(&entry.module))))?,
+                    .map_err(|e| {
+                        TabError::Props(Diagnostic::from(e.to_diagnostic(&entry.module)))
+                    })?,
             ),
             (Some(_), None) => {
                 return Err(TabError::Props(Diagnostic::general(
@@ -1474,9 +1538,40 @@ impl<B: TabBackend> TabHandle<B> {
                 .iter()
                 .map(|m| (m.name.clone(), m.source.clone(), m.items.clone()))
                 .collect();
+            let cache = tab.cache.clone();
+            let item_sources =
+                |items: &[SymbolHash]| -> Result<Vec<(SymbolHash, String)>, TabError> {
+                    let mut cache = cache.borrow_mut();
+                    items
+                        .iter()
+                        .map(|h| {
+                            bundle
+                                .source_of(h)
+                                .map(str::to_owned)
+                                .or_else(|| cache.get(h).map(|s| s.to_string()))
+                                .map(|s| (*h, s))
+                                .ok_or_else(|| {
+                                    TabError::Load(Diagnostic::general(
+                                        &header.target,
+                                        format!("item {h} left the cache during the update"),
+                                    ))
+                                })
+                        })
+                        .collect()
+                };
             for (name, source, items) in modules {
                 match merged.iter_mut().find(|(n, _, _)| *n == name) {
-                    Some(slot) => *slot = (name, source, items),
+                    Some(slot) => {
+                        let old = item_sources(&slot.2)?;
+                        let new = item_sources(&items)?;
+                        let items = crate::program::merge_items(&old, &new);
+                        let mut text = String::new();
+                        for (_, s) in &items {
+                            text.push_str(s);
+                            text.push('\n');
+                        }
+                        *slot = (name, text, items.into_iter().map(|(h, _)| h).collect());
+                    }
                     None => merged.push((name, source, items)),
                 }
             }
@@ -1490,7 +1585,8 @@ impl<B: TabBackend> TabHandle<B> {
             )));
         }
         let fail = |this: &Self, error: TabError| -> Result<UpgradeOutcome, TabError> {
-            this.borrow_mut().apply(TabEvent::UpgradeFinished(Err(error.clone())));
+            this.borrow_mut()
+                .apply(TabEvent::UpgradeFinished(Err(error.clone())));
             Err(error)
         };
         let program = match Program::analyze(merged) {
@@ -1544,7 +1640,10 @@ impl<B: TabBackend> TabHandle<B> {
     /// The stub of server function `name` in `page`'s code.
     fn stub(&self, page: PageId, name: &str) -> Result<crate::program::RpcStub, String> {
         let tab = self.borrow();
-        let p = tab.pages.get(&page).ok_or("the page that made the call is gone")?;
+        let p = tab
+            .pages
+            .get(&page)
+            .ok_or("the page that made the call is gone")?;
         p.program
             .stubs
             .get(name)
@@ -1552,9 +1651,17 @@ impl<B: TabBackend> TabHandle<B> {
             .ok_or_else(|| format!("`{name}` is not a server function of this page"))
     }
 
-    fn encode_args(&self, page: PageId, stub: &crate::program::RpcStub, args: &HotVal) -> Result<Vec<u8>, String> {
+    fn encode_args(
+        &self,
+        page: PageId,
+        stub: &crate::program::RpcStub,
+        args: &HotVal,
+    ) -> Result<Vec<u8>, String> {
         let tab = self.borrow();
-        let p = tab.pages.get(&page).ok_or("the page that made the call is gone")?;
+        let p = tab
+            .pages
+            .get(&page)
+            .ok_or("the page that made the call is gone")?;
         p.engine
             .with_types(|reg| {
                 hot_ui::encode_postcard(
@@ -1576,7 +1683,10 @@ impl<B: TabBackend> TabHandle<B> {
         bytes: &[u8],
     ) -> Result<HotVal, String> {
         let tab = self.borrow();
-        let p = tab.pages.get(&page).ok_or("the page that made the call is gone")?;
+        let p = tab
+            .pages
+            .get(&page)
+            .ok_or("the page that made the call is gone")?;
         let limits = tab.ctx.shared.limits.wire;
         p.engine
             .with_types(|reg| {
@@ -1632,7 +1742,12 @@ impl<B: TabBackend> TabHandle<B> {
     /// One server function call from page code: encode, send, decode; on a `409` upgrade the
     /// page and repeat the call if the function is idempotent, else resolve to
     /// `Err(RpcError::SchemaConflict)` and leave a notice.
-    pub async fn call_server(&self, page: PageId, name: &str, args: HotVal) -> Result<HotVal, String> {
+    pub async fn call_server(
+        &self,
+        page: PageId,
+        name: &str,
+        args: HotVal,
+    ) -> Result<HotVal, String> {
         let ctx = self.context();
         let shared = ctx.shared.clone();
         let rpc_name = rweb_protocol::RpcName::parse(name).map_err(|e| e.to_string())?;
@@ -1734,7 +1849,12 @@ async fn assemble<B: TabBackend>(
             .map(|i| (i.hash, lookup(&i.hash, &extra).unwrap_or_default()))
             .collect();
         let source = m
-            .assemble(|h| sources.iter().find(|(x, _)| x == h).map(|(_, s)| s.as_str()))
+            .assemble(|h| {
+                sources
+                    .iter()
+                    .find(|(x, _)| x == h)
+                    .map(|(_, s)| s.as_str())
+            })
             .map_err(|missing| LoadError::Frames(missing.to_string()))?;
         out.push((
             m.name.clone(),
@@ -1764,7 +1884,11 @@ fn compile_engine(program: &Program, ctx: &TabContext) -> Result<HotEngine, Vec<
             }
         }
     }
-    if errors.is_empty() { Ok(engine) } else { Err(errors) }
+    if errors.is_empty() {
+        Ok(engine)
+    } else {
+        Err(errors)
+    }
 }
 
 /// Drives a tab's tasks: resumes each with its awaited output until all have ended. Each step
@@ -1821,7 +1945,12 @@ pub async fn drive_tasks<B: TabBackend>(
                         tab.set_run_limits(page);
                         let backend = tab.backend.clone();
                         drop(tab);
-                        Some(r.task.task.resume(&backend, window.as_deref_mut(), cx, r.input.take()))
+                        Some(r.task.task.resume(
+                            &backend,
+                            window.as_deref_mut(),
+                            cx,
+                            r.input.take(),
+                        ))
                     } else {
                         None
                     }

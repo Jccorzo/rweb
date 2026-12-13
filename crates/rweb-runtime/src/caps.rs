@@ -132,7 +132,10 @@ impl fmt::Display for CapError {
             Self::WrongKind { needed, got } => write!(f, "this needs `{needed}`, not `{got}`"),
             Self::Revoked(c) => write!(f, "the `{c}` capability was revoked"),
             Self::OtherOrigin { cap, granted_to } => {
-                write!(f, "this `{cap}` capability was granted to {granted_to}, not this page")
+                write!(
+                    f,
+                    "this `{cap}` capability was granted to {granted_to}, not this page"
+                )
             }
             Self::Denied(c) => write!(f, "the `{c}` capability was not granted"),
         }
@@ -340,18 +343,26 @@ mod tests {
     #[test]
     fn elevated_capabilities_need_the_explicit_callback() {
         let mut t = GrantTable::new();
-        assert!(t.obtain(&DefaultEmbedder, "http://a", Capability::OriginHttp).is_ok());
+        assert!(
+            t.obtain(&DefaultEmbedder, "http://a", Capability::OriginHttp)
+                .is_ok()
+        );
         assert_eq!(
             t.obtain(&DefaultEmbedder, "http://a", Capability::ClipboardRead),
             Err(CapError::Denied(Capability::ClipboardRead))
         );
-        assert!(t.obtain(&AllowAll, "http://a", Capability::ClipboardRead).is_ok());
+        assert!(
+            t.obtain(&AllowAll, "http://a", Capability::ClipboardRead)
+                .is_ok()
+        );
     }
 
     #[test]
     fn checks_kind_origin_and_revocation_at_each_use() {
         let mut t = GrantTable::new();
-        let id = t.obtain(&DefaultEmbedder, "http://a", Capability::OriginHttp).unwrap();
+        let id = t
+            .obtain(&DefaultEmbedder, "http://a", Capability::OriginHttp)
+            .unwrap();
         let h = CapabilityHandle::new(Capability::OriginHttp, id, "http://a");
         assert_eq!(t.check(&h, Capability::OriginHttp, "http://a"), Ok(()));
         assert!(matches!(
@@ -368,7 +379,9 @@ mod tests {
             t.check(&copy, Capability::OriginHttp, "http://a"),
             Err(CapError::Revoked(Capability::OriginHttp))
         );
-        let again = t.obtain(&DefaultEmbedder, "http://a", Capability::OriginHttp).unwrap();
+        let again = t
+            .obtain(&DefaultEmbedder, "http://a", Capability::OriginHttp)
+            .unwrap();
         assert_ne!(again, id, "a revoked grant never comes back");
         assert!(t.check(&copy, Capability::OriginHttp, "http://a").is_err());
     }

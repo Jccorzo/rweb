@@ -6358,6 +6358,7 @@ dependencies = [
  "postcard",
  "prettyplease",
  "rweb-protocol",
+ "rweb-runtime",
  "rweb-sdk",
  "rweb-server",
  "serde",

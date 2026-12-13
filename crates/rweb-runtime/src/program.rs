@@ -107,7 +107,9 @@ pub struct Program {
 
 impl Program {
     /// Reads `modules` (name, source, items). Fails with every diagnostic found.
-    pub fn analyze(modules: Vec<(String, String, Vec<SymbolHash>)>) -> Result<Self, Vec<Diagnostic>> {
+    pub fn analyze(
+        modules: Vec<(String, String, Vec<SymbolHash>)>,
+    ) -> Result<Self, Vec<Diagnostic>> {
         let mut program = Program::default();
         let mut errors = Vec::new();
         let mut methods = HashMap::new();
@@ -119,9 +121,7 @@ impl Program {
                     program
                         .uses
                         .insert(name.clone(), collect_uses(&name, &file));
-                    program
-                        .declared
-                        .insert(name.clone(), declared_types(&file));
+                    program.declared.insert(name.clone(), declared_types(&file));
                     methods.insert(name.clone(), workaround::forwardable_items(&file));
                     files.push((name.clone(), file));
                 }
@@ -202,7 +202,12 @@ impl Program {
         let analyzed = page::analyze(sig, route, false)
             .or_else(|_| page::analyze(sig, route, true))
             .map_err(|e| {
-                Diagnostic::at(module, start.line as u32, start.column as u32 + 1, e.to_string())
+                Diagnostic::at(
+                    module,
+                    start.line as u32,
+                    start.column as u32 + 1,
+                    e.to_string(),
+                )
             })?;
         let renders_document = analyzed.renders_document(sig);
         let mut params = Vec::new();
@@ -223,7 +228,10 @@ impl Program {
 
     /// The items of every module.
     pub fn items(&self) -> Vec<SymbolHash> {
-        self.modules.iter().flat_map(|m| m.items.iter().copied()).collect()
+        self.modules
+            .iter()
+            .flat_map(|m| m.items.iter().copied())
+            .collect()
     }
 
     /// Bytes of module source held.
@@ -243,7 +251,10 @@ impl Program {
             Diagnostic::at(module, s.line as u32, s.column as u32 + 1, msg)
         };
         let [name, schema, idempotent, _args] = &call.args.iter().collect::<Vec<_>>()[..] else {
-            return Err(at(call.span(), "a server function stub takes four arguments".into()));
+            return Err(at(
+                call.span(),
+                "a server function stub takes four arguments".into(),
+            ));
         };
         let (Some(name_text), Some(schema_text), Some(idempotent)) =
             (lit_str(name), lit_str(schema), lit_bool(idempotent))
@@ -255,14 +266,21 @@ impl Program {
         };
         let rpc_name = RpcName::parse(&name_text)
             .map_err(|e| at(name.span(), format!("`{name_text}`: {e}")))?;
-        let schema = workaround::schema_from_text(&schema_text)
-            .ok_or_else(|| at(schema.span(), format!("`{schema_text}` is not a schema hash")))?;
+        let schema = workaround::schema_from_text(&schema_text).ok_or_else(|| {
+            at(
+                schema.span(),
+                format!("`{schema_text}` is not a schema hash"),
+            )
+        })?;
         let mut args = Vec::new();
         for input in &f.sig.inputs {
             match input {
                 syn::FnArg::Typed(pt) => args.push(TypeHint::from_syn(&pt.ty)),
                 syn::FnArg::Receiver(r) => {
-                    return Err(at(r.span(), "a server function stub cannot take `self`".into()));
+                    return Err(at(
+                        r.span(),
+                        "a server function stub cannot take `self`".into(),
+                    ));
                 }
             }
         }
@@ -299,7 +317,12 @@ fn stub_call(f: &syn::ItemFn) -> Option<&syn::ExprCall> {
     let syn::Expr::Path(p) = &*call.func else {
         return None;
     };
-    let segs: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
+    let segs: Vec<String> = p
+        .path
+        .segments
+        .iter()
+        .map(|s| s.ident.to_string())
+        .collect();
     (segs == ["rweb", "rpc", "call"]).then_some(call)
 }
 
@@ -321,6 +344,78 @@ fn lit_bool(e: &syn::Expr) -> Option<bool> {
         }) => Some(b.value),
         _ => None,
     }
+}
+
+/// What an item declares, for merging a module's new items into its old ones: two items with
+/// the same key are versions of one another. `None` for an item that declares nothing by name
+/// (a macro call), or that does not parse (nesting is bounded first).
+pub fn item_key(source: &str) -> Option<String> {
+    if parse_module("item", source).is_err() {
+        return None;
+    }
+    let file = syn::parse_file(source).ok()?;
+    let [item] = file.items.as_slice() else {
+        return None;
+    };
+    let text = |t: &dyn quote::ToTokens| t.to_token_stream().to_string();
+    Some(match item {
+        syn::Item::Fn(f) => format!("fn {}", f.sig.ident),
+        syn::Item::Struct(s) => format!("type {}", s.ident),
+        syn::Item::Enum(e) => format!("type {}", e.ident),
+        syn::Item::Union(u) => format!("type {}", u.ident),
+        syn::Item::Type(t) => format!("type {}", t.ident),
+        syn::Item::Const(c) => format!("value {}", c.ident),
+        syn::Item::Static(s) => format!("value {}", s.ident),
+        syn::Item::Trait(t) => format!("trait {}", t.ident),
+        syn::Item::Mod(m) => format!("mod {}", m.ident),
+        syn::Item::Impl(i) => match &i.trait_ {
+            Some((_, path, _)) => format!("impl {} for {}", text(path), text(&*i.self_ty)),
+            None => format!("impl {}", text(&*i.self_ty)),
+        },
+        syn::Item::Use(u) => format!("use {}", text(&u.tree)),
+        _ => return None,
+    })
+}
+
+/// A module's items after an update that sent `new` for it: each new item replaces the old
+/// item it is a version of, in place; the rest of the new items follow; old items the update
+/// did not touch stay. A `409` sends only what the server function's stub needs, so the rest
+/// of the page's module must survive it.
+pub fn merge_items(
+    old: &[(SymbolHash, String)],
+    new: &[(SymbolHash, String)],
+) -> Vec<(SymbolHash, String)> {
+    let new_keys: Vec<Option<String>> = new.iter().map(|(_, s)| item_key(s)).collect();
+    let mut used = vec![false; new.len()];
+    let mut out = Vec::with_capacity(old.len() + new.len());
+    for (hash, source) in old {
+        if let Some(i) = new.iter().position(|(h, _)| h == hash) {
+            // The same item again.
+            used[i] = true;
+            out.push(new[i].clone());
+            continue;
+        }
+        let key = item_key(source);
+        let replacement = key.as_ref().and_then(|k| {
+            new_keys
+                .iter()
+                .position(|n| n.as_ref() == Some(k))
+                .filter(|&i| !used[i])
+        });
+        match replacement {
+            Some(i) => {
+                used[i] = true;
+                out.push(new[i].clone());
+            }
+            None => out.push((*hash, source.clone())),
+        }
+    }
+    for (i, item) in new.iter().enumerate() {
+        if !used[i] && !out.iter().any(|(h, _)| *h == item.0) {
+            out.push(item.clone());
+        }
+    }
+    out
 }
 
 /// Parses a module after bounding its nesting.
@@ -488,7 +583,11 @@ mod tests {
     use super::*;
 
     fn module(name: &str, src: &str) -> (String, String, Vec<SymbolHash>) {
-        (name.into(), src.into(), vec![SymbolHash::of(src.as_bytes())])
+        (
+            name.into(),
+            src.into(),
+            vec![SymbolHash::of(src.as_bytes())],
+        )
     }
 
     #[test]
@@ -506,7 +605,10 @@ mod tests {
         let stub = &p.stubs["orders::cancel_order"];
         assert_eq!(stub.schema, SchemaHash::from_u64(0x81F0_CDE8_8898_416B));
         assert!(!stub.idempotent);
-        assert_eq!(stub.args, TypeHint::Tuple(vec![TypeHint::UInt { bits: 64 }]));
+        assert_eq!(
+            stub.args,
+            TypeHint::Tuple(vec![TypeHint::UInt { bits: 64 }])
+        );
         assert_eq!(
             stub.ret,
             TypeHint::Result(
@@ -551,5 +653,43 @@ mod tests {
         assert!(orders.contains("use models::__rweb_fwd__Order__total;"));
         assert!(orders.contains("impl Order {"));
         assert!(orders.starts_with(&p.modules[1].source));
+    }
+
+    #[test]
+    fn an_update_replaces_items_by_what_they_declare_and_keeps_the_rest() {
+        let item = |s: &str| (SymbolHash::of(s.as_bytes()), s.to_owned());
+        let old = vec![
+            item("use crate::models::Order;"),
+            item("pub fn stub() -> u64 { 1 }"),
+            item("pub struct State { pub a: u64 }"),
+            item("pub fn page() -> u64 { stub() }"),
+            item("impl State { pub fn get(&self) -> u64 { self.a } }"),
+        ];
+        let new = vec![
+            item("use crate::models::Order;"),
+            item("pub fn stub() -> u64 { 2 }"),
+            item("impl State { pub fn get(&self) -> u64 { self.a + 1 } }"),
+            item("pub fn helper() -> u64 { 3 }"),
+        ];
+        let merged: Vec<String> = merge_items(&old, &new)
+            .into_iter()
+            .map(|(_, s)| s)
+            .collect();
+        assert_eq!(
+            merged,
+            vec![
+                "use crate::models::Order;",
+                "pub fn stub() -> u64 { 2 }",
+                "pub struct State { pub a: u64 }",
+                "pub fn page() -> u64 { stub() }",
+                "impl State { pub fn get(&self) -> u64 { self.a + 1 } }",
+                "pub fn helper() -> u64 { 3 }",
+            ]
+        );
+        assert_eq!(
+            item_key("impl Clone for State {}").as_deref(),
+            Some("impl Clone for State")
+        );
+        assert_eq!(item_key("not rust"), None);
     }
 }

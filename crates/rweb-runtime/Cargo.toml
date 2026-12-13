@@ -42,3 +42,7 @@ zstd.workspace = true
 
 [lints]
 workspace = true
+
+[[test]]
+name = "gpui"
+required-features = ["gpui-test"]

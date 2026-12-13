@@ -21,11 +21,13 @@ use std::pin::Pin;
 use std::rc::Rc;
 
 use futures_core::Stream;
+use rweb::rpc::RpcError;
 use rweb_protocol::frame::{Compressed, StreamFlags};
 use rweb_protocol::http::{self, RequestMode};
 use rweb_protocol::payload::{CodeBundle, RouteHeader, ServerError};
-use rweb_protocol::{CacheDigest, Frame, FrameDecoder, FrameLimits, RpcName, SchemaHash, SymbolHash};
-use rweb::rpc::RpcError;
+use rweb_protocol::{
+    CacheDigest, Frame, FrameDecoder, FrameLimits, RpcName, SchemaHash, SymbolHash,
+};
 
 use crate::limits::RuntimeLimits;
 
@@ -691,7 +693,8 @@ pub(crate) mod test_support {
                 .find(|(u, _)| *u == request.url)
                 .and_then(|(_, q)| q.pop_front());
             Box::pin(async move {
-                let c = found.ok_or_else(|| FetchError(format!("no answer for {}", request.url)))?;
+                let c =
+                    found.ok_or_else(|| FetchError(format!("no answer for {}", request.url)))?;
                 Ok(Response {
                     status: c.status,
                     headers: c.headers,
@@ -853,7 +856,14 @@ mod tests {
         fetcher.answer(&url, Canned::full(200, http::MEDIA_SYMBOL, good.as_bytes()));
         let limits = RuntimeLimits::DEFAULT;
         let stats = TransferStats::default();
-        let got = block_on(fetch_symbols(&fetcher, "http://o", &[h, h], &limits, &stats)).unwrap();
+        let got = block_on(fetch_symbols(
+            &fetcher,
+            "http://o",
+            &[h, h],
+            &limits,
+            &stats,
+        ))
+        .unwrap();
         assert_eq!(got, vec![(h, good.to_owned())]);
         assert_eq!(fetcher.requests.borrow().len(), 1);
 
@@ -874,7 +884,10 @@ mod tests {
                 &limits.with_max_symbol_fetches(2),
                 &stats
             )),
-            Err(LoadError::TooManySymbols { missing: 3, limit: 2 })
+            Err(LoadError::TooManySymbols {
+                missing: 3,
+                limit: 2
+            })
         ));
 
         fetcher.answer(&url, Canned::full(200, http::MEDIA_SYMBOL, good.as_bytes()));

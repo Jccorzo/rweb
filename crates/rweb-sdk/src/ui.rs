@@ -1,0 +1,614 @@
+//! Interactive elements, natively: the types an interactive page's source is written against.
+//!
+//! In the browser an interactive page runs interpreted, and the client runtime supplies every
+//! name here. Natively, the app crate still compiles the page's source (the server build
+//! projects it from the same crate), so the same names exist here as a small retained element
+//! tree with keyed state:
+//!
+//! - [`div`], [`h_flex`] and [`v_flex`] build a [`Div`]: an id, an accessible label, children,
+//!   a click handler and style names;
+//! - [`Window::use_keyed_state`] keeps an [`Entity`] per key across renders;
+//! - [`Entity::read`] and [`Entity::update`] reach its value; [`Context::notify`] asks for a
+//!   render;
+//! - [`App::spawn`] starts an async task; a detached task waits in the app for the embedder,
+//!   which takes it with [`App::take_spawned`] and drives it on its own executor.
+//!
+//! The browser runtime accepts exactly this surface, and nothing else from a UI toolkit: no
+//! timers, no clipboard, no URL opening. Those are capabilities.
+
+use std::any::Any;
+use std::cell::{Cell, Ref, RefCell};
+use std::collections::HashMap;
+use std::fmt;
+use std::future::Future;
+use std::marker::PhantomData;
+use std::pin::Pin;
+use std::rc::Rc;
+
+use crate::scene::Color;
+
+/// A future the app keeps for the embedder.
+pub type LocalTask = Pin<Box<dyn Future<Output = ()>>>;
+
+/// What an [`App`] and its handles share.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct AppInner {
+    spawned: RefCell<Vec<LocalTask>>,
+    notified: Cell<bool>,
+}
+
+/// The app context a page and its event handlers receive.
+#[derive(Default)]
+pub struct App {
+    inner: Rc<AppInner>,
+}
+
+impl fmt::Debug for App {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("App")
+            .field("spawned", &self.inner.spawned.borrow().len())
+            .field("notified", &self.inner.notified.get())
+            .finish()
+    }
+}
+
+impl App {
+    /// An app with no tasks.
+    pub fn new() -> App {
+        App::default()
+    }
+
+    /// Starts `f` as a task. It runs once the task is [detached](Task::detach) and the embedder
+    /// drives it; dropping the task cancels it.
+    pub fn spawn<F>(&self, f: F) -> Task
+    where
+        F: AsyncFnOnce(&mut AsyncApp) + 'static,
+    {
+        let mut cx = AsyncApp {
+            inner: self.inner.clone(),
+        };
+        Task {
+            future: Some(Box::pin(async move { f(&mut cx).await })),
+            app: self.inner.clone(),
+        }
+    }
+
+    /// The detached tasks waiting to be driven, in the order they were detached.
+    pub fn take_spawned(&self) -> Vec<LocalTask> {
+        std::mem::take(&mut *self.inner.spawned.borrow_mut())
+    }
+
+    /// Whether anything asked for a render since the last call.
+    pub fn take_notified(&self) -> bool {
+        self.inner.notified.replace(false)
+    }
+}
+
+/// The app context an async task receives.
+pub struct AsyncApp {
+    inner: Rc<AppInner>,
+}
+
+impl fmt::Debug for AsyncApp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AsyncApp")
+    }
+}
+
+impl AsyncApp {
+    /// Starts another task, as [`App::spawn`] does.
+    pub fn spawn<F>(&self, f: F) -> Task
+    where
+        F: AsyncFnOnce(&mut AsyncApp) + 'static,
+    {
+        App {
+            inner: self.inner.clone(),
+        }
+        .spawn(f)
+    }
+}
+
+mod sealed {
+    pub trait Sealed {}
+    impl Sealed for super::App {}
+    impl Sealed for super::AsyncApp {}
+    impl<T> Sealed for super::Context<'_, T> {}
+}
+
+/// A context an [`Entity`] can be updated through: [`App`], [`AsyncApp`] or [`Context`].
+pub trait AppContext: sealed::Sealed {
+    #[doc(hidden)]
+    fn app_inner(&self) -> &Rc<AppInner>;
+}
+
+impl AppContext for App {
+    fn app_inner(&self) -> &Rc<AppInner> {
+        &self.inner
+    }
+}
+
+impl AppContext for AsyncApp {
+    fn app_inner(&self) -> &Rc<AppInner> {
+        &self.inner
+    }
+}
+
+impl<T> AppContext for Context<'_, T> {
+    fn app_inner(&self) -> &Rc<AppInner> {
+        self.inner
+    }
+}
+
+/// What an [`Entity::update`] closure receives besides the value.
+pub struct Context<'a, T> {
+    inner: &'a Rc<AppInner>,
+    _entity: PhantomData<fn(&mut T)>,
+}
+
+impl<T> fmt::Debug for Context<'_, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Context")
+    }
+}
+
+impl<T> Context<'_, T> {
+    /// Asks for a render.
+    pub fn notify(&mut self) {
+        self.inner.notified.set(true);
+    }
+
+    /// Starts a task, as [`App::spawn`] does.
+    pub fn spawn<F>(&self, f: F) -> Task
+    where
+        F: AsyncFnOnce(&mut AsyncApp) + 'static,
+    {
+        App {
+            inner: self.inner.clone(),
+        }
+        .spawn(f)
+    }
+}
+
+/// A started task. [`detach`](Task::detach) it to let it run; dropping it cancels it.
+#[must_use = "a task that is not detached is cancelled when dropped"]
+pub struct Task {
+    future: Option<LocalTask>,
+    app: Rc<AppInner>,
+}
+
+impl fmt::Debug for Task {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Task")
+    }
+}
+
+impl Task {
+    /// Lets the task run on its own.
+    pub fn detach(mut self) {
+        if let Some(future) = self.future.take() {
+            self.app.spawned.borrow_mut().push(future);
+        }
+    }
+}
+
+/// A value kept across renders, shared by the handlers that hold it.
+pub struct Entity<T> {
+    value: Rc<RefCell<T>>,
+}
+
+impl<T> Clone for Entity<T> {
+    fn clone(&self) -> Self {
+        Entity {
+            value: self.value.clone(),
+        }
+    }
+}
+
+impl<T: fmt::Debug> fmt::Debug for Entity<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Entity")
+            .field(&*self.value.borrow())
+            .finish()
+    }
+}
+
+impl<T: 'static> Entity<T> {
+    /// The value.
+    pub fn read<'a>(&'a self, _cx: &'a App) -> Ref<'a, T> {
+        self.value.borrow()
+    }
+
+    /// Changes the value; `f` also receives a [`Context`] to [notify](Context::notify) through.
+    pub fn update<C: AppContext, R>(
+        &self,
+        cx: &mut C,
+        f: impl FnOnce(&mut T, &mut Context<'_, T>) -> R,
+    ) -> R {
+        let mut context = Context {
+            inner: cx.app_inner(),
+            _entity: PhantomData,
+        };
+        f(&mut self.value.borrow_mut(), &mut context)
+    }
+}
+
+/// The window a page renders into: it keeps the page's keyed state.
+#[derive(Default)]
+pub struct Window {
+    keyed: HashMap<String, Rc<dyn Any>>,
+}
+
+impl fmt::Debug for Window {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Window")
+            .field("keyed", &self.keyed.len())
+            .finish()
+    }
+}
+
+impl Window {
+    /// A window with no state.
+    pub fn new() -> Window {
+        Window::default()
+    }
+
+    /// The state kept under `key`, made with `init` on first use (or when the kept value has
+    /// another type).
+    pub fn use_keyed_state<T: 'static>(
+        &mut self,
+        key: impl Into<String>,
+        cx: &mut App,
+        init: impl FnOnce(&mut Window, &mut App) -> T,
+    ) -> Entity<T> {
+        let key = key.into();
+        if let Some(kept) = self.keyed.get(&key)
+            && let Ok(value) = kept.clone().downcast::<RefCell<T>>()
+        {
+            return Entity { value };
+        }
+        let value = Rc::new(RefCell::new(init(self, cx)));
+        self.keyed.insert(key, value.clone());
+        Entity { value }
+    }
+}
+
+/// The event a click handler receives.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClickEvent;
+
+type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// A box: children, an id, a label, a click handler and styles.
+#[derive(Clone, Default)]
+pub struct Div {
+    kind: &'static str,
+    id: Option<String>,
+    label: Option<String>,
+    styles: Vec<String>,
+    children: Vec<AnyElement>,
+    on_click: Option<ClickHandler>,
+}
+
+impl fmt::Debug for Div {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Div")
+            .field("kind", &self.kind)
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .field("styles", &self.styles)
+            .field("children", &self.children)
+            .field("on_click", &self.on_click.is_some())
+            .finish()
+    }
+}
+
+/// A box.
+pub fn div() -> Div {
+    Div {
+        kind: "div",
+        ..Div::default()
+    }
+}
+
+/// A box laying out its children in a row.
+pub fn h_flex() -> Div {
+    Div {
+        kind: "h_flex",
+        ..Div::default()
+    }
+}
+
+/// A box laying out its children in a column.
+pub fn v_flex() -> Div {
+    Div {
+        kind: "v_flex",
+        ..Div::default()
+    }
+}
+
+macro_rules! styles {
+    ($($name:ident),* $(,)?) => {
+        $(
+            #[doc = concat!("The `", stringify!($name), "` style.")]
+            pub fn $name(mut self) -> Div {
+                self.styles.push(stringify!($name).to_owned());
+                self
+            }
+        )*
+    };
+}
+
+macro_rules! color_styles {
+    ($($name:ident),* $(,)?) => {
+        $(
+            #[doc = concat!("The `", stringify!($name), "` style, with a color.")]
+            pub fn $name(mut self, color: Color) -> Div {
+                self.styles.push(format!(
+                    "{}({}, {}, {}, {})",
+                    stringify!($name),
+                    color.r,
+                    color.g,
+                    color.b,
+                    color.a
+                ));
+                self
+            }
+        )*
+    };
+}
+
+impl Div {
+    /// Names the box, for handlers and for finding it.
+    pub fn id(mut self, id: impl Into<String>) -> Div {
+        self.id = Some(id.into());
+        self
+    }
+
+    /// Its accessible label.
+    pub fn aria_label(mut self, label: impl Into<String>) -> Div {
+        self.label = Some(label.into());
+        self
+    }
+
+    /// Adds a child.
+    pub fn child(mut self, child: impl IntoElement) -> Div {
+        self.children.push(child.into_any_element());
+        self
+    }
+
+    /// Adds children.
+    pub fn children<E: IntoElement>(mut self, children: impl IntoIterator<Item = E>) -> Div {
+        self.children
+            .extend(children.into_iter().map(IntoElement::into_any_element));
+        self
+    }
+
+    /// Calls `handler` when the box is clicked.
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Div {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+
+    styles!(
+        p_1,
+        p_2,
+        p_4,
+        px_2,
+        py_1,
+        gap_1,
+        gap_2,
+        gap_4,
+        flex,
+        flex_col,
+        flex_row,
+        flex_1,
+        size_full,
+        w_full,
+        h_full,
+        items_center,
+        justify_between,
+        justify_center,
+        text_sm,
+        text_lg,
+        text_xl,
+        font_bold,
+        border_1,
+        rounded_md,
+        cursor_pointer,
+    );
+    color_styles!(bg, text_color, border_color);
+
+    /// `div`, `h_flex` or `v_flex`.
+    pub fn kind(&self) -> &'static str {
+        self.kind
+    }
+
+    /// Its id.
+    pub fn element_id(&self) -> Option<&str> {
+        self.id.as_deref()
+    }
+
+    /// Its accessible label.
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+
+    /// Its style names, in order (`bg(r, g, b, a)` for a color style).
+    pub fn styles(&self) -> &[String] {
+        &self.styles
+    }
+
+    /// Its children.
+    pub fn child_elements(&self) -> &[AnyElement] {
+        &self.children
+    }
+
+    /// The box with id `id`: this one or a descendant.
+    pub fn find(&self, id: &str) -> Option<&Div> {
+        if self.id.as_deref() == Some(id) {
+            return Some(self);
+        }
+        self.children.iter().find_map(|c| match c {
+            AnyElement::Div(d) => d.find(id),
+            AnyElement::Text(_) => None,
+        })
+    }
+
+    /// Its text: its children's, joined.
+    pub fn text(&self) -> String {
+        self.children
+            .iter()
+            .map(|c| match c {
+                AnyElement::Div(d) => d.text(),
+                AnyElement::Text(t) => t.clone(),
+            })
+            .collect()
+    }
+
+    /// Runs its click handler; whether it had one.
+    pub fn click(&self, window: &mut Window, cx: &mut App) -> bool {
+        match &self.on_click {
+            Some(handler) => {
+                handler(&ClickEvent, window, cx);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// An element of any kind.
+#[derive(Clone, Debug)]
+pub enum AnyElement {
+    /// A box.
+    Div(Div),
+    /// Text.
+    Text(String),
+}
+
+/// What [`Div::child`] accepts.
+pub trait IntoElement {
+    /// The element.
+    fn into_any_element(self) -> AnyElement;
+}
+
+impl IntoElement for Div {
+    fn into_any_element(self) -> AnyElement {
+        AnyElement::Div(self)
+    }
+}
+
+impl IntoElement for AnyElement {
+    fn into_any_element(self) -> AnyElement {
+        self
+    }
+}
+
+impl IntoElement for String {
+    fn into_any_element(self) -> AnyElement {
+        AnyElement::Text(self)
+    }
+}
+
+impl IntoElement for &str {
+    fn into_any_element(self) -> AnyElement {
+        AnyElement::Text(self.to_owned())
+    }
+}
+
+impl IntoElement for &String {
+    fn into_any_element(self) -> AnyElement {
+        AnyElement::Text(self.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::task::{Context as TaskContext, Poll, Waker};
+
+    struct Counter {
+        clicks: u32,
+        text: String,
+    }
+
+    fn page(window: &mut Window, cx: &mut App) -> Div {
+        let state = window.use_keyed_state("counter", cx, |_, _| Counter {
+            clicks: 0,
+            text: "idle".to_string(),
+        });
+        let s = state.read(cx);
+        let click = state.clone();
+        v_flex()
+            .id("root")
+            .gap_2()
+            .child(div().id("count").child(format!("{}", s.clicks)))
+            .child(div().id("text").child(s.text.clone()))
+            .child(
+                div()
+                    .id("go")
+                    .bg(Color::rgb(1.0, 0.0, 0.0))
+                    .child("Go")
+                    .on_click(move |_, _, cx| {
+                        click.update(cx, |v, cx| {
+                            v.clicks += 1;
+                            cx.notify();
+                        });
+                        let later = click.clone();
+                        cx.spawn(async move |cx| {
+                            later.update(cx, |v, cx| {
+                                v.text = "done".to_string();
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                        // Not detached: cancelled.
+                        let _ = cx.spawn(async move |_| unreachable!());
+                    }),
+            )
+    }
+
+    #[test]
+    fn keyed_state_handlers_and_tasks() {
+        let mut window = Window::new();
+        let mut cx = App::new();
+        let root = page(&mut window, &mut cx);
+        assert_eq!(root.kind(), "v_flex");
+        assert_eq!(root.styles(), ["gap_2"]);
+        assert_eq!(root.find("go").unwrap().styles(), ["bg(1, 0, 0, 1)"]);
+        assert_eq!(root.find("count").unwrap().text(), "0");
+        assert!(root.find("go").unwrap().click(&mut window, &mut cx));
+        assert!(!root.find("count").unwrap().click(&mut window, &mut cx));
+        assert!(cx.take_notified());
+        assert!(!cx.take_notified());
+        let root = page(&mut window, &mut cx);
+        assert_eq!(root.find("count").unwrap().text(), "1");
+        assert_eq!(root.find("text").unwrap().text(), "idle");
+
+        let tasks = cx.take_spawned();
+        assert_eq!(tasks.len(), 1);
+        let mut waker_cx = TaskContext::from_waker(Waker::noop());
+        for mut task in tasks {
+            assert_eq!(task.as_mut().poll(&mut waker_cx), Poll::Ready(()));
+        }
+        assert!(cx.take_notified());
+        let root = page(&mut window, &mut cx);
+        assert_eq!(root.find("text").unwrap().text(), "done");
+    }
+
+    #[test]
+    fn a_key_reused_with_another_type_starts_over() {
+        let mut window = Window::new();
+        let mut cx = App::new();
+        let a = window.use_keyed_state("k", &mut cx, |_, _| 5u32);
+        a.update(&mut cx, |v, _| *v += 1);
+        let b = window.use_keyed_state("k", &mut cx, |_, _| 5u32);
+        assert_eq!(*b.read(&cx), 6);
+        let c = window.use_keyed_state("k", &mut cx, |_, _| "text".to_string());
+        assert_eq!(*c.read(&cx), "text");
+    }
+}

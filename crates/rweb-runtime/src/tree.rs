@@ -23,10 +23,34 @@ use crate::tab::{TabHandle, TaskQueue, View, drive_tasks};
 
 /// Style methods recorded by name (with their arguments): what the tree keeps of styling.
 pub const STYLE_METHODS: &[&str] = &[
-    "p_1", "p_2", "p_4", "px_2", "py_1", "gap_1", "gap_2", "gap_4", "flex", "flex_col",
-    "flex_row", "flex_1", "size_full", "w_full", "h_full", "items_center", "justify_between",
-    "justify_center", "text_sm", "text_lg", "text_xl", "font_bold", "border_1", "rounded_md",
-    "bg", "text_color", "border_color", "cursor_pointer",
+    "p_1",
+    "p_2",
+    "p_4",
+    "px_2",
+    "py_1",
+    "gap_1",
+    "gap_2",
+    "gap_4",
+    "flex",
+    "flex_col",
+    "flex_row",
+    "flex_1",
+    "size_full",
+    "w_full",
+    "h_full",
+    "items_center",
+    "justify_between",
+    "justify_center",
+    "text_sm",
+    "text_lg",
+    "text_xl",
+    "font_bold",
+    "border_1",
+    "rounded_md",
+    "bg",
+    "text_color",
+    "border_color",
+    "cursor_pointer",
 ];
 
 /// An element under construction.
@@ -55,6 +79,17 @@ impl fmt::Debug for TreeNode {
             .field("children", &self.children)
             .field("on_click", &self.on_click.is_some())
             .finish()
+    }
+}
+
+impl TreeNode {
+    /// All text under the node, depth first, joined with spaces.
+    pub fn text(&self) -> String {
+        let mut out = Vec::new();
+        for c in &self.children {
+            c.collect_text(&mut out);
+        }
+        out.join(" ")
     }
 }
 
@@ -124,7 +159,9 @@ pub struct TreeCx {
 
 impl fmt::Debug for TreeCx {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("TreeCx").field("tab", &self.tab.tab).finish_non_exhaustive()
+        f.debug_struct("TreeCx")
+            .field("tab", &self.tab.tab)
+            .finish_non_exhaustive()
     }
 }
 
@@ -228,7 +265,12 @@ impl UiBackend for TreeBackend {
                     RtVal::Data(HotVal::List(items)) => {
                         items.iter().cloned().map(RtVal::Data).collect()
                     }
-                    other => return Err(format!("`children` takes a list, not {}", other.kind_name())),
+                    other => {
+                        return Err(format!(
+                            "`children` takes a list, not {}",
+                            other.kind_name()
+                        ));
+                    }
                 };
                 for item in items {
                     n.children.push(self.into_element(item, ctx)?);
@@ -389,13 +431,22 @@ impl TreeTab {
             ..
         } = view
         else {
-            return Err(Diagnostic::general("view", "no interactive page is showing"));
+            return Err(Diagnostic::general(
+                "view",
+                "no interactive page is showing",
+            ));
         };
         let Some(node) = root.find(id) else {
-            return Err(Diagnostic::general("view", format!("no element has id `{id}`")));
+            return Err(Diagnostic::general(
+                "view",
+                format!("no element has id `{id}`"),
+            ));
         };
         let Some(handler) = node.on_click.clone() else {
-            return Err(Diagnostic::general("view", format!("`{id}` has no click handler")));
+            return Err(Diagnostic::general(
+                "view",
+                format!("`{id}` has no click handler"),
+            ));
         };
         let backend = self.handle.borrow().backend().clone();
         self.handle.with_page(*page, |_| ());
@@ -403,11 +454,7 @@ impl TreeTab {
         let result = invoke_event_closure(
             &backend,
             &handler,
-            vec![
-                RtVal::Data(HotVal::Unit),
-                RtVal::Window,
-                RtVal::Cx,
-            ],
+            vec![RtVal::Data(HotVal::Unit), RtVal::Window, RtVal::Cx],
             Some(&mut self.window),
             &mut self.cx,
         );

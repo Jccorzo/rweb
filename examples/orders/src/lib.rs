@@ -13,7 +13,7 @@ mod db;
 #[cfg(feature = "ssr")]
 pub fn manifest() -> rweb::meta::AppManifest {
     rweb::manifest! {
-        pages: [orders::order_list, orders::order_detail],
+        pages: [orders::order_list, orders::order_detail, orders::order_actions],
         server_fns: [orders::load_order, orders::cancel_order],
     }
 }
