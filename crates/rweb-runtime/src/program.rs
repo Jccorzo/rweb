@@ -197,9 +197,13 @@ impl Program {
                 )
             })?;
         let start = sig.ident.span().start();
-        let analyzed = page::analyze(sig, route, true).map_err(|e| {
-            Diagnostic::at(module, start.line as u32, start.column as u32 + 1, e.to_string())
-        })?;
+        // Whether the page has a loader is the server's to know: a parameter that is not a
+        // route value, a capability or a context is its props.
+        let analyzed = page::analyze(sig, route, false)
+            .or_else(|_| page::analyze(sig, route, true))
+            .map_err(|e| {
+                Diagnostic::at(module, start.line as u32, start.column as u32 + 1, e.to_string())
+            })?;
         let renders_document = analyzed.renders_document(sig);
         let mut params = Vec::new();
         for ((name, kind), arg) in analyzed.params.into_iter().zip(sig.inputs.iter()) {
