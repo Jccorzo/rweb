@@ -11,7 +11,8 @@
 //!
 //!   UrlBar = Editing{text}  while typing (a load in the background does not replace it)
 //!          | Failed{error}  for a refused address, or a load that failed or crashed
-//!          | Loading{progress} while the page loads (fetching → code → props)
+//!          | Loading{progress} while the page loads (fetching → code → props, or an HTML
+//!                           page loading in a web surface)
 //!          | Idle           otherwise: the page's address, origin first
 //! ```
 //!
@@ -29,6 +30,8 @@ pub enum Progress {
     Code,
     /// The code compiled; the page's data is on its way.
     Props,
+    /// The answer was an HTML page: a web surface is loading it.
+    WebPage,
 }
 
 impl Progress {
@@ -38,6 +41,7 @@ impl Progress {
             Self::Fetching => 20,
             Self::Code => 50,
             Self::Props => 80,
+            Self::WebPage => 60,
         }
     }
 
@@ -47,6 +51,7 @@ impl Progress {
             Self::Fetching => "connecting",
             Self::Code => "loading code",
             Self::Props => "loading data",
+            Self::WebPage => "loading the HTML page",
         }
     }
 }
@@ -90,6 +95,9 @@ impl UrlBar {
                 },
                 LoadState::Crashed { reason, .. } => Self::Failed {
                     error: reason.clone(),
+                },
+                LoadState::Blocked { reason, .. } => Self::Failed {
+                    error: reason.to_string(),
                 },
                 LoadState::Blank | LoadState::Ready { .. } => Self::Idle,
             },

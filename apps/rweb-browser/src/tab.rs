@@ -31,6 +31,47 @@
 //! page code (which the runtime should turn into errors, but a bug is a bug) closes that
 //! runtime tab and leaves the slot [`Slot::Crashed`] with the reason, shown as an error page.
 //! The window and the other tabs carry on; reload opens a fresh runtime tab.
+//!
+//! # Two engines
+//!
+//! Every navigation goes to the Rust engine first: the runtime asks for rweb frames. What the
+//! server answers decides the engine, in one place, [`BrowserTab::finished`] (under the
+//! generation guard):
+//!
+//! ```text
+//!   answer                          the slot becomes
+//!   frames                          Open (the Rust page); its origin is noted as a Rust origin
+//!   HTML (text/html, xhtml)         the fallback policy decides (rweb_webview):
+//!     show in a web surface           Web (a surface of the window's pool), or Blocked when
+//!                                     this build has no web view
+//!     open externally                 the address goes to the system browser; the tab stays
+//!                                     where it was
+//!     blocked                         Blocked { address, reason }; the body is never read
+//!   anything else                   the existing error page
+//!   a redirect to another origin    a new navigation there, as a cross-site one when the
+//!                                   sites differ, bounded across origins, loops refused
+//! ```
+//!
+//! A surface's events come back through [`BrowserTab::serve_web`] (see [`crate::web`]), one
+//! at a time and checked against the surface's current generation. When the page in a
+//! surface goes to a Rust origin (the end of a sign-in, say), the surface's cookies for that
+//! origin enter the profile's jar through the cookie bridge, the surface closes, and the Rust
+//! engine opens the address in the cookie context the navigation rule gave.
+//!
+//! The moves of [`Slot`], and the function that makes each:
+//!
+//! ```text
+//!   Empty | Blocked | Crashed | Web | Open(other origin) ──go──▶ Open   (go)
+//!   Open ──finished(frames)──▶ Open                               (finished)
+//!   Open ──finished(HTML, shown)──▶ Web                           (show_on_web)
+//!   Open ──finished(HTML, no web view / web view failed)──▶ Blocked (show_on_web)
+//!   Open ──finished(HTML or a redirect, blocked)──▶ Blocked       (block)
+//!   Open ──finished(HTML, opened outside, nothing to keep)──▶ Blocked (opened_externally)
+//!   Open ──a panic──▶ Crashed                                     (crash)
+//!   Web ──content process ended──▶ Crashed                        (on_surface)
+//!   Web ──hand back──▶ Open                                       (on_surface, then go)
+//!   any ──close──▶ Empty                                          (close)
+//! ```
 
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -39,20 +80,31 @@ use std::rc::Rc;
 use std::task::{Context, Poll};
 
 use rweb_flow::fenwick::ScrollAnchor;
+use rweb_protocol::cookie::SiteContext;
 use rweb_runtime::caps::{Ask, GrantScope, Prompt};
-use rweb_runtime::nav::NavTarget;
+use rweb_runtime::nav::{NavTarget, parse_url};
 use rweb_runtime::tab::{Notice, PageOutput, TabError, TabState, View};
 use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::tree::{TreeElement, TreeTab};
 use rweb_runtime::{Diagnostic, PageId, Runtime, TabId};
+use rweb_webview::surface::{Frame, NavigationRequest, SurfaceEvent};
+use rweb_webview::{
+    BlockReason, Decision, FallbackRequest, Initiator, NavigationVerdict, RequestKind, SurfaceId,
+};
 
 use crate::address::Address;
-use crate::history::History;
+use crate::embedder::BrowserEmbedder;
+use crate::history::{Engine, History};
 use crate::page::{self, PageNode};
 use crate::urlbar::{Progress, Typing, TypingEvent, UrlBar};
+use crate::web::{Inbound, TabKey, WebProfile, WebSurfaces};
 
 /// The most diagnostics a tab keeps for devtools (the oldest go first).
 pub const MAX_DIAGNOSTICS: usize = 64;
+
+/// The most redirects to another origin one navigation follows (the fetcher's same-origin
+/// redirects are counted by the fetcher).
+pub const MAX_CROSS_ORIGIN_REDIRECTS: usize = 10;
 
 /// What holds the browser tab's page.
 pub enum Slot {
@@ -60,11 +112,78 @@ pub enum Slot {
     Empty,
     /// The runtime tab of the current entry's origin.
     Open(TreeTab),
-    /// The runtime tab panicked and was closed; why.
+    /// A web surface showing the current entry's HTML page.
+    Web(WebSlot),
+    /// The address was not shown, and why; nothing of its body was read.
+    Blocked {
+        /// The address, as the server or the page gave it.
+        address: String,
+        /// Why.
+        reason: NotShown,
+    },
+    /// The runtime tab panicked and was closed, or the web page's content process ended;
+    /// why.
     Crashed {
         /// The panic's message.
         reason: String,
     },
+}
+
+/// A web surface in a tab's slot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebSlot {
+    /// The surface (its web view and generation are the window's pool's).
+    pub surface: SurfaceId,
+    /// How its page load stands.
+    pub phase: WebPhase,
+    /// The page's title, once it set one.
+    pub title: Option<String>,
+}
+
+/// How a web surface's page load stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WebPhase {
+    /// The surface was made; the load the browser asked for has not started.
+    Opening,
+    /// A page is loading.
+    Loading,
+    /// The page loaded.
+    Loaded,
+}
+
+/// Why an address was not shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotShown {
+    /// The fallback policy blocked it.
+    Policy(BlockReason),
+    /// The page is HTML and this build has no web view to show it.
+    NoWebView,
+    /// The web view could not be made.
+    WebViewFailed(String),
+    /// More than [`MAX_CROSS_ORIGIN_REDIRECTS`] redirects to other origins.
+    TooManyRedirects,
+    /// The redirects came back to an address they had passed.
+    RedirectLoop,
+    /// It opened in the system browser, and there was no page to stay on.
+    OpenedExternally,
+}
+
+impl std::fmt::Display for NotShown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Policy(reason) => f.write_str(reason.explain()),
+            Self::NoWebView => f.write_str(
+                "the page is HTML, and this build of the browser has no web view to show it",
+            ),
+            Self::WebViewFailed(e) => write!(f, "the web view could not be opened: {e}"),
+            Self::TooManyRedirects => write!(
+                f,
+                "the page redirects to other sites more than {MAX_CROSS_ORIGIN_REDIRECTS} times"
+            ),
+            Self::RedirectLoop => f.write_str("the page's redirects go round in a loop"),
+            Self::OpenedExternally => f.write_str("the page opened in the system browser"),
+        }
+    }
 }
 
 /// How the tab's load stands. Computed by [`BrowserTab::load_state`]; never stored.
@@ -93,12 +212,21 @@ pub enum LoadState {
         /// Whether the last good page still shows (with a banner) rather than an error page.
         last_good: bool,
     },
-    /// The page crashed its runtime tab.
+    /// The page crashed its runtime tab, or its web view.
     Crashed {
         /// Where.
         address: Address,
         /// Why.
         reason: String,
+    },
+    /// The address was not shown (see [`Slot::Blocked`]).
+    Blocked {
+        /// The entry.
+        address: Address,
+        /// What was not shown: the entry's URL, or where its redirects went.
+        url: String,
+        /// Why.
+        reason: NotShown,
     },
 }
 
@@ -111,6 +239,7 @@ impl LoadState {
             Self::Ready { .. } => "ready".into(),
             Self::Failed { error, .. } => format!("failed: {error}"),
             Self::Crashed { reason, .. } => format!("crashed: {reason}"),
+            Self::Blocked { reason, .. } => format!("blocked: {reason}"),
         }
     }
 }
@@ -133,6 +262,52 @@ pub enum PageView {
     Error(TabError),
     /// The tab crashed: why.
     Crashed(String),
+    /// An HTML page, in a web surface (the window places the surface over the page area).
+    Web {
+        /// The surface.
+        surface: SurfaceId,
+        /// The page's address.
+        url: String,
+        /// Its title, once it set one.
+        title: Option<String>,
+        /// Whether it still loads.
+        loading: bool,
+    },
+    /// A page that was not shown: the address and why.
+    Blocked {
+        /// The address.
+        url: String,
+        /// Why.
+        reason: NotShown,
+    },
+}
+
+/// What a navigation's end did. See [`BrowserTab::finished`].
+#[must_use]
+#[derive(Debug)]
+pub enum Finished {
+    /// A newer navigation started since: nothing changed.
+    Overtaken,
+    /// It counted; the tab shows its outcome.
+    Taken,
+    /// It counted and goes on as another navigation (a redirect to another origin, the page
+    /// to go back to): run this one.
+    Continue(Nav),
+}
+
+impl Finished {
+    /// Whether it counted.
+    pub fn taken(&self) -> bool {
+        !matches!(self, Self::Overtaken)
+    }
+
+    /// The navigation to run next, if any.
+    pub fn next(self) -> Option<Nav> {
+        match self {
+            Self::Continue(nav) => Some(nav),
+            _ => None,
+        }
+    }
 }
 
 /// A navigation for the window to run: drive [`Nav::future`] to its end, then call
@@ -174,14 +349,63 @@ enum How {
     Push,
     Traverse(isize),
     Reload,
+    /// The next hop of a navigation (a redirect to another origin): the entry stays, and
+    /// takes the address the hops end at.
+    Redirect,
+}
+
+/// How to put the history back when a navigation went out of the browser.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Undo {
+    /// Drop the entry it pushed.
+    Discard,
+    /// Move back by this much (it traversed).
+    Step(isize),
+    /// Nothing (a reload: the entry was there before).
+    Stay,
+}
+
+/// Who started a navigation, and what it went through: kept from [`BrowserTab::go`] to
+/// [`BrowserTab::finished`] of the same generation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Start {
+    /// The page that started it (a link, a redirect, a web page handing back); `None` for the
+    /// user.
+    from: Option<String>,
+    /// Its cookie context.
+    site: SiteContext,
+    /// The URLs that redirected it to another origin, in order.
+    hops: Vec<String>,
+    /// How to put the history back if it goes out of the browser.
+    undo: Undo,
+}
+
+impl Start {
+    fn user(undo: Undo) -> Self {
+        Self {
+            from: None,
+            site: SiteContext::SameSite,
+            hops: Vec::new(),
+            undo,
+        }
+    }
+
+    fn initiator(&self) -> Initiator<'_> {
+        self.from
+            .as_deref()
+            .map_or(Initiator::User, Initiator::Page)
+    }
 }
 
 /// A browser tab. See the module documentation.
 pub struct BrowserTab {
     runtime: Rc<Runtime>,
+    web: Rc<WebSurfaces>,
+    key: TabKey,
     slot: Slot,
     history: History,
     generation: u64,
+    started: Option<(u64, Start)>,
     typing: Typing,
     view: Option<View<TreeElement>>,
     scroll_restore: Option<ScrollAnchor>,
@@ -199,13 +423,26 @@ impl std::fmt::Debug for BrowserTab {
 }
 
 impl BrowserTab {
-    /// An empty tab on `runtime`.
+    /// An empty tab on `runtime`, with a web profile of its own and no web view: an HTML
+    /// page the policy would show is [`NotShown::NoWebView`].
     pub fn new(runtime: Rc<Runtime>) -> Self {
+        let web = WebSurfaces::new(
+            Rc::new(WebProfile::default()),
+            Rc::new(BrowserEmbedder::new()),
+        );
+        Self::with_web(runtime, Rc::new(web))
+    }
+
+    /// An empty tab on `runtime` whose HTML pages go to `web` (its window's surfaces).
+    pub fn with_web(runtime: Rc<Runtime>, web: Rc<WebSurfaces>) -> Self {
         Self {
             runtime,
+            key: web.register(),
+            web,
             slot: Slot::Empty,
             history: History::new(),
             generation: 0,
+            started: None,
             typing: Typing::Off,
             view: None,
             scroll_restore: None,
@@ -214,14 +451,44 @@ impl BrowserTab {
         }
     }
 
+    /// Moves the tab to `web` (another window's surfaces, or a profile set after the window
+    /// was made): a web page it shows closes and is loaded again when the entry is.
+    pub fn set_web(&mut self, web: Rc<WebSurfaces>) {
+        if let Slot::Web(_) = &self.slot {
+            self.close_slot();
+            self.slot = Slot::Empty;
+        }
+        self.key = web.register();
+        self.web = web;
+    }
+
     /// The runtime.
     pub fn runtime(&self) -> &Rc<Runtime> {
         &self.runtime
     }
 
+    /// The window's web surfaces this tab uses.
+    pub fn web(&self) -> &Rc<WebSurfaces> {
+        &self.web
+    }
+
+    /// The tab's key with [`BrowserTab::web`].
+    pub fn web_key(&self) -> TabKey {
+        self.key
+    }
+
     /// What holds the page.
     pub fn slot(&self) -> &Slot {
         &self.slot
+    }
+
+    /// The engine showing the page, if one is.
+    pub fn engine(&self) -> Option<Engine> {
+        match &self.slot {
+            Slot::Open(_) => Some(Engine::Rust),
+            Slot::Web(_) => Some(Engine::Web),
+            _ => None,
+        }
     }
 
     /// The runtime tab, while one is open.
@@ -247,8 +514,15 @@ impl BrowserTab {
         self.history.current().map(|e| &e.address)
     }
 
-    /// The page's title for the tab strip: the host and path.
+    /// The page's title for the tab strip: an HTML page's own title, or the host and path.
     pub fn title(&self) -> String {
+        if let Slot::Web(WebSlot {
+            title: Some(title), ..
+        }) = &self.slot
+            && !title.trim().is_empty()
+        {
+            return title.clone();
+        }
         match self.address() {
             Some(a) => format!("{}{}", a.host(), a.path),
             None => "New tab".into(),
@@ -267,6 +541,25 @@ impl BrowserTab {
                 return LoadState::Crashed {
                     address,
                     reason: reason.clone(),
+                };
+            }
+            Slot::Blocked {
+                address: url,
+                reason,
+            } => {
+                return LoadState::Blocked {
+                    address,
+                    url: url.clone(),
+                    reason: reason.clone(),
+                };
+            }
+            Slot::Web(w) => {
+                return match w.phase {
+                    WebPhase::Opening | WebPhase::Loading => LoadState::Loading {
+                        address,
+                        progress: Progress::WebPage,
+                    },
+                    WebPhase::Loaded => LoadState::Ready { address },
                 };
             }
             Slot::Open(t) => t,
@@ -316,7 +609,7 @@ impl BrowserTab {
     /// address is refused.
     pub fn submit(&mut self, text: &str) -> Option<Nav> {
         match Address::parse(text) {
-            Ok(address) => Some(self.go(address, How::Push)),
+            Ok(address) => Some(self.go(address, How::Push, Start::user(Undo::Discard))),
             Err(refused) => {
                 self.typing.apply(TypingEvent::Refused(refused.0));
                 None
@@ -324,18 +617,21 @@ impl BrowserTab {
         }
     }
 
-    /// Opens `address` as a new entry.
+    /// Opens `address` as a new entry (as the user would).
     pub fn open(&mut self, address: Address) -> Nav {
-        self.go(address, How::Push)
+        self.go(address, How::Push, Start::user(Undo::Discard))
     }
 
     /// Follows a link of the shown page (a document's `href`): resolved against the page's
     /// path; a link the runtime refuses (another scheme, plain HTTP off loopback) is `Err`.
+    /// A link to another site goes as a cross-site navigation (its `SameSite=Strict` cookies
+    /// stay out); a link the policy opens outside the browser goes there (the notice line
+    /// says so) and is `Err` with that.
     pub fn follow_link(&mut self, href: &str) -> Result<Nav, String> {
         let t = self.runtime_tab().ok_or("no page is open")?;
         let origin = t.handle().context().origin.clone();
         let target = t.handle().resolve_link(href).map_err(|e| e.to_string())?;
-        Ok(self.go(Address::of_target(&origin, &target), How::Push))
+        self.link_out(Address::of_target(&origin, &target))
     }
 
     /// Navigates where the shown page last asked to go with its `Navigator` since the last
@@ -344,7 +640,57 @@ impl BrowserTab {
         let t = self.runtime_tab()?;
         let origin = t.handle().context().origin.clone();
         let target: NavTarget = t.handle().take_navigation_requests().pop()?;
-        Some(self.go(Address::of_target(&origin, &target), How::Push))
+        self.link_out(Address::of_target(&origin, &target)).ok()
+    }
+
+    /// A navigation the shown Rust page started, to `address`: the policy decides the
+    /// engine and the cookie context when it leaves the page's origin.
+    fn link_out(&mut self, address: Address) -> Result<Nav, String> {
+        let from = self.current_url().unwrap_or_default();
+        let same_origin = self
+            .runtime_tab()
+            .is_some_and(|t| t.handle().context().origin == address.origin);
+        let site = if same_origin {
+            SiteContext::SameSite
+        } else {
+            let url = address.url();
+            match self.web.profile().decide(&FallbackRequest {
+                url: &url,
+                kind: RequestKind::LinkOut,
+                initiator: Initiator::Page(&from),
+            }) {
+                Decision::RustEngine { site } => site,
+                // Never for a link (it is the answer that decides on a web surface).
+                Decision::ShowInWebSurface => SiteContext::CrossSiteNavigation,
+                Decision::OpenExternally => {
+                    let note = self.send_out(&url);
+                    return Err(note);
+                }
+                Decision::Blocked(reason) => return Err(reason.explain().to_owned()),
+            }
+        };
+        let start = Start {
+            from: Some(from),
+            site,
+            hops: Vec::new(),
+            undo: Undo::Discard,
+        };
+        Ok(self.go(address, How::Push, start))
+    }
+
+    /// Queues `url` for the system browser; the notice line says so (and it is returned).
+    fn send_out(&mut self, url: &str) -> String {
+        let note = match self.web.open_externally(url) {
+            Ok(()) => format!("{url} opened in the system browser"),
+            Err(e) => format!("{url} could not be opened in the system browser: {e}"),
+        };
+        self.notice = Some(note.clone());
+        note
+    }
+
+    /// The current entry's URL.
+    fn current_url(&self) -> Option<String> {
+        self.address().map(Address::url)
     }
 
     /// Goes back one entry, if there is one.
@@ -359,25 +705,39 @@ impl BrowserTab {
 
     fn traverse(&mut self, delta: isize) -> Option<Nav> {
         let address = self.history.go(delta)?.address.clone();
-        Some(self.go(address, How::Traverse(delta)))
+        Some(self.go(
+            address,
+            How::Traverse(delta),
+            Start::user(Undo::Step(-delta)),
+        ))
     }
 
-    /// Loads the current entry again (the retry of a failed or crashed load).
+    /// Loads the current entry again (the retry of a failed or crashed load). Which engine
+    /// shows it is decided again.
     pub fn reload(&mut self) -> Option<Nav> {
         let address = self.address()?.clone();
-        Some(self.go(address, How::Reload))
+        Some(self.go(address, How::Reload, Start::user(Undo::Stay)))
     }
 
-    /// Stops the load in flight: the runtime abandons it and the last good page stays. The
-    /// window drops the [`Nav`] it was running.
+    /// Stops the load in flight: the runtime abandons it and the last good page stays (a web
+    /// surface is asked to stop, if its backend can). The window drops the [`Nav`] it was
+    /// running.
     pub fn stop(&mut self) {
         self.generation += 1;
-        if let Slot::Open(t) = &self.slot {
-            t.handle().cancel();
+        self.started = None;
+        match &self.slot {
+            Slot::Open(t) => t.handle().cancel(),
+            Slot::Web(w) => {
+                // A backend that cannot stop says so; the load goes on, harmlessly.
+                let _ = self.web.with_surface(w.surface, |s| s.stop());
+            }
+            _ => {}
         }
     }
 
-    fn go(&mut self, address: Address, how: How) -> Nav {
+    /// Starts a navigation to `address`: the one place a navigation begins. It always goes to
+    /// the Rust engine first (see the module documentation).
+    fn go(&mut self, address: Address, how: How, start: Start) -> Nav {
         self.generation += 1;
         self.typing.apply(TypingEvent::Navigated);
         self.notice = None;
@@ -386,14 +746,16 @@ impl BrowserTab {
         }
         let entry = self.history.current().cloned();
         self.scroll_restore = match how {
-            How::Traverse(_) => entry.as_ref().and_then(|e| e.scroll),
+            How::Traverse(_) => entry.as_ref().and_then(|e| e.scroll()),
             _ => None,
         };
+        let site = start.site;
+        self.started = Some((self.generation, start));
         let same_origin = self
             .runtime_tab()
             .is_some_and(|t| t.handle().context().origin == address.origin);
         if !same_origin {
-            self.close_runtime_tab();
+            self.close_slot();
             self.slot = match self.runtime.open_tree_tab(&address.origin) {
                 Ok(t) => Slot::Open(t),
                 Err(e) => Slot::Crashed {
@@ -412,7 +774,7 @@ impl BrowserTab {
         let h = t.handle().clone();
         let path = address.path.clone();
         let runtime_step = match how {
-            How::Push => None,
+            How::Push | How::Redirect => None,
             How::Reload => {
                 let has_entry = h.borrow().history().1.is_some();
                 (same_origin && has_entry).then_some(0)
@@ -427,7 +789,7 @@ impl BrowserTab {
                     .and_then(|c| c.checked_add_signed(delta))
                     .and_then(|i| entries.get(i))
                     .and_then(|e| e.page);
-                let wanted = entry.as_ref().and_then(|e| e.page);
+                let wanted = entry.as_ref().and_then(|e| e.page());
                 (same_origin && neighbour.is_some() && wanted == neighbour.map(|p| (tab_id, p)))
                     .then_some(delta)
             }
@@ -442,7 +804,7 @@ impl BrowserTab {
                 Some(_) => {
                     h.forward().await;
                 }
-                None => h.navigate(&path).await,
+                None => h.navigate_as(&path, site).await,
             }
         });
         // Started here, not at the window's first poll: the runtime tab is fetching (or back
@@ -460,31 +822,370 @@ impl BrowserTab {
         }
     }
 
-    /// A navigation of generation `generation` resolved with `result` (its future's output).
-    /// Returns `false` (and changes nothing) when a newer one started since.
-    pub fn finished(&mut self, generation: u64, result: Result<(), String>) -> bool {
+    /// A navigation of generation `generation` resolved with `result` (its future's output):
+    /// the router. [`Finished::Overtaken`] (and nothing changed) when a newer one started
+    /// since; else what the answer decided (see the module documentation).
+    pub fn finished(&mut self, generation: u64, result: Result<(), String>) -> Finished {
         if generation != self.generation {
-            return false;
+            return Finished::Overtaken;
         }
+        // Taken on every outcome, so nothing of this navigation outlives it.
+        let start = match self.started.take() {
+            Some((g, start)) if g == generation => start,
+            _ => Start::user(Undo::Stay),
+        };
         if let Err(reason) = result {
             self.crash(reason);
-            return true;
+            return Finished::Taken;
         }
         let Slot::Open(t) = &self.slot else {
-            return true;
+            return Finished::Taken;
         };
-        let tab_id = t.handle().context().tab;
-        let shown = match t.handle().borrow().state() {
-            TabState::Ready { page, .. }
-            | TabState::Rendering { page, .. }
-            | TabState::Upgrading { page, .. } => Some(*page),
-            _ => None,
+        let h = t.handle().clone();
+        let ctx = h.context().clone();
+        let (shown, failed) = {
+            let runtime = h.borrow();
+            match runtime.state() {
+                TabState::Ready { page, .. }
+                | TabState::Rendering { page, .. }
+                | TabState::Upgrading { page, .. } => {
+                    let (entries, cursor) = runtime.history();
+                    let landed = cursor
+                        .and_then(|c| entries.get(c))
+                        .filter(|e| e.page == Some(*page))
+                        .map(|e| e.path.clone());
+                    (Some((*page, landed)), None)
+                }
+                TabState::Failed { error, .. } => (None, Some(error.clone())),
+                _ => (None, None),
+            }
         };
-        if let Some(page) = shown {
-            self.history.shown_by(tab_id, page);
+        if let Some((page, landed)) = shown {
+            // Frames: this origin runs Rust pages. The entry takes the address the
+            // fetcher's redirects ended at.
+            self.web.profile().note_served_frames(&ctx.origin);
+            if let Some(path) = landed {
+                self.history.landed(Address {
+                    origin: ctx.origin.clone(),
+                    path,
+                });
+            }
+            self.history.shown_by(ctx.tab, page);
         }
         self.take_notices();
-        true
+        match failed {
+            Some(TabError::NotFrames { url, content_type }) if is_html(&content_type) => {
+                self.route_html(url, start)
+            }
+            Some(TabError::Redirected { url, location, .. }) => {
+                self.follow_redirect(url, &location, start)
+            }
+            _ => Finished::Taken,
+        }
+    }
+
+    /// The Rust engine's answer at `url` was an HTML page: the policy decides.
+    fn route_html(&mut self, url: String, start: Start) -> Finished {
+        let decision = self.web.profile().decide(&FallbackRequest {
+            url: &url,
+            kind: RequestKind::HtmlAnswer,
+            initiator: start.initiator(),
+        });
+        match decision {
+            Decision::ShowInWebSurface => {
+                self.show_on_web(url);
+                Finished::Taken
+            }
+            Decision::OpenExternally => self.opened_externally(url, start.undo),
+            Decision::Blocked(reason) => {
+                self.land(&url);
+                self.block(url, NotShown::Policy(reason));
+                Finished::Taken
+            }
+            // Never for an answer: the error page (not a frame stream) stays.
+            Decision::RustEngine { .. } => Finished::Taken,
+        }
+    }
+
+    /// The current entry is at `url` after all (where the fetcher's redirects ended).
+    fn land(&mut self, url: &str) {
+        if let Ok(address) = Address::parse(url) {
+            self.history.landed(address);
+        }
+    }
+
+    /// Opens a web surface at `url` for the current entry, scrolled where the entry last was.
+    /// A known Rust origin's own HTML page gets that origin's cookies; any other, none.
+    fn show_on_web(&mut self, url: String) {
+        self.land(&url);
+        if !self.web.has_backend() {
+            self.block(url, NotShown::NoWebView);
+            return;
+        }
+        let cookies = self.web.profile().cookies_for_surface(&url);
+        let scroll = self
+            .history
+            .current()
+            .map(|e| e.web_scroll())
+            .unwrap_or_default();
+        self.close_slot();
+        match self.web.open(self.key, &url, scroll, cookies) {
+            Ok(surface) => {
+                self.slot = Slot::Web(WebSlot {
+                    surface,
+                    phase: WebPhase::Opening,
+                    title: None,
+                });
+                self.history.shown_on_web();
+            }
+            Err(e) => {
+                self.slot = Slot::Blocked {
+                    address: url,
+                    reason: NotShown::WebViewFailed(e.to_string()),
+                }
+            }
+        }
+    }
+
+    /// Shows that `address` was not shown, and why.
+    fn block(&mut self, address: String, reason: NotShown) {
+        self.close_slot();
+        self.slot = Slot::Blocked { address, reason };
+    }
+
+    /// The policy sent `url` to the system browser: the tab stays where it was. The runtime
+    /// tab shows its last good page again when it kept one; otherwise the page before is
+    /// loaded again ([`Finished::Continue`]), or, for a reload, the tab says where the page
+    /// went.
+    fn opened_externally(&mut self, url: String, undo: Undo) -> Finished {
+        self.send_out(&url);
+        let kept = match &self.slot {
+            Slot::Open(t) => {
+                t.handle().withdraw()
+                    && matches!(t.handle().borrow().state(), TabState::Ready { .. })
+            }
+            _ => false,
+        };
+        match undo {
+            Undo::Discard => self.history.discard_current(),
+            Undo::Step(d) => {
+                self.history.go(d);
+            }
+            Undo::Stay => {}
+        }
+        if kept {
+            return Finished::Taken;
+        }
+        let back = self.address().cloned().filter(|_| undo != Undo::Stay);
+        match back {
+            Some(address) => {
+                let notice = self.notice.take();
+                let nav = self.go(address, How::Reload, Start::user(Undo::Stay));
+                self.notice = notice;
+                Finished::Continue(nav)
+            }
+            None if self.history.current().is_none() => {
+                self.close_slot();
+                self.slot = Slot::Empty;
+                Finished::Taken
+            }
+            None => {
+                self.block(url, NotShown::OpenedExternally);
+                Finished::Taken
+            }
+        }
+    }
+
+    /// The Rust engine's answer at `url` redirects to `location` on another origin: a new
+    /// navigation there, decided by the policy as a link from `url`, cross-site from the
+    /// first hop that changes site on, bounded and refused when it loops.
+    fn follow_redirect(&mut self, url: String, location: &str, mut start: Start) -> Finished {
+        let target = match parse_url(&url) {
+            Ok(base) => rweb_runtime::nav::resolve(&base.origin(), &base.path, location)
+                .map(|t| Address::of_target(&base.origin(), &t).url())
+                .unwrap_or_else(|_| location.to_owned()),
+            Err(_) => location.to_owned(),
+        };
+        if target == url || start.hops.contains(&target) {
+            self.block(target, NotShown::RedirectLoop);
+            return Finished::Taken;
+        }
+        start.hops.push(url.clone());
+        if start.hops.len() > MAX_CROSS_ORIGIN_REDIRECTS {
+            self.block(target, NotShown::TooManyRedirects);
+            return Finished::Taken;
+        }
+        let decision = self.web.profile().decide(&FallbackRequest {
+            url: &target,
+            kind: RequestKind::LinkOut,
+            initiator: Initiator::Page(&url),
+        });
+        let site = match decision {
+            Decision::RustEngine { site } => site,
+            Decision::ShowInWebSurface => SiteContext::CrossSiteNavigation,
+            Decision::OpenExternally => return self.opened_externally(target, start.undo),
+            Decision::Blocked(reason) => {
+                self.block(target, NotShown::Policy(reason));
+                return Finished::Taken;
+            }
+        };
+        let Ok(address) = Address::parse(&target) else {
+            self.block(target, NotShown::Policy(BlockReason::MalformedUrl));
+            return Finished::Taken;
+        };
+        start.site = match (start.site, site) {
+            (SiteContext::SameSite, SiteContext::SameSite) => SiteContext::SameSite,
+            _ => SiteContext::CrossSiteNavigation,
+        };
+        start.from = Some(url);
+        Finished::Continue(self.go(address, How::Redirect, start))
+    }
+
+    /// Acts on what the tab's web surface sent since the last call, oldest first: the
+    /// window calls it when its embedder's signal fires. A navigation the surface handed back
+    /// to the Rust engine is returned for the window to run (anything the surface sent after
+    /// it is dropped with the surface).
+    pub fn serve_web(&mut self) -> Option<Nav> {
+        loop {
+            let Slot::Web(w) = &self.slot else {
+                return None;
+            };
+            let surface = w.surface;
+            let item = self.web.take_next(surface)?;
+            if let Some(nav) = self.on_surface(surface, item) {
+                return Some(nav);
+            }
+        }
+    }
+
+    /// One item surface `surface` sent: dropped unless it comes from the surface's current
+    /// web view.
+    fn on_surface(&mut self, surface: SurfaceId, item: Inbound) -> Option<Nav> {
+        let generation = item.generation();
+        if self.web.generation(surface) != Some(generation) {
+            return None;
+        }
+        match item {
+            Inbound::Intercepted { verdict, .. } => self.on_verdict(surface, verdict),
+            Inbound::Event(event) => self.on_event(surface, event),
+        }
+    }
+
+    fn on_verdict(&mut self, surface: SurfaceId, verdict: NavigationVerdict) -> Option<Nav> {
+        match verdict {
+            NavigationVerdict::Proceed => None,
+            NavigationVerdict::HandBack { url, site } => self.hand_back(surface, &url, site),
+            NavigationVerdict::OpenExternally { url } => {
+                self.send_out(&url);
+                None
+            }
+            NavigationVerdict::Block { url, reason } => {
+                self.notice = Some(format!("{url} was not opened: {}", reason.explain()));
+                None
+            }
+            NavigationVerdict::RefuseFrame { reason } => {
+                self.notice = Some(format!(
+                    "A frame of this page was not loaded: {}",
+                    reason.explain()
+                ));
+                None
+            }
+        }
+    }
+
+    /// The page in `surface` went to `url`, which the Rust engine shows: the surface's
+    /// cookies for it enter the jar (and an ephemeral profile's surface forgets the rest),
+    /// the surface closes, and the Rust engine opens `url` in cookie context `site`.
+    fn hand_back(&mut self, surface: SurfaceId, url: &str, site: SiteContext) -> Option<Nav> {
+        let Ok(address) = Address::parse(url) else {
+            self.notice = Some(format!("{url} cannot be opened here"));
+            return None;
+        };
+        let from = self.current_url();
+        if let Err(e) = self.web.bring_cookies_back(surface, url) {
+            self.notice = Some(format!("The web page's cookies did not come back: {e}"));
+        }
+        let start = Start {
+            from,
+            site,
+            hops: Vec::new(),
+            undo: Undo::Discard,
+        };
+        let notice = self.notice.take();
+        let nav = self.go(address, How::Push, start);
+        self.notice = notice;
+        Some(nav)
+    }
+
+    fn on_event(&mut self, surface: SurfaceId, event: SurfaceEvent) -> Option<Nav> {
+        match event {
+            SurfaceEvent::LoadStarted { generation, url } => {
+                self.web.committed(surface, generation, &url);
+                let opening = self.change_web(|w| {
+                    let opening = w.phase == WebPhase::Opening;
+                    w.phase = WebPhase::Loading;
+                    w.title = None;
+                    opening
+                });
+                if let Ok(address) = Address::parse(&url) {
+                    if opening == Some(true) {
+                        self.history.landed(address);
+                    } else if self.address() != Some(&address) {
+                        self.history.push(address);
+                        self.history.shown_on_web();
+                    }
+                }
+                None
+            }
+            SurfaceEvent::LoadFinished { .. } => {
+                self.change_web(|w| w.phase = WebPhase::Loaded);
+                None
+            }
+            SurfaceEvent::TitleChanged { title, .. } => {
+                self.change_web(|w| w.title = Some(title.as_str().to_owned()));
+                None
+            }
+            SurfaceEvent::Scrolled { generation, scroll } => {
+                if self.web.scrolled(surface, generation, scroll) {
+                    self.history.note_web_scroll(scroll);
+                }
+                None
+            }
+            SurfaceEvent::NewWindowRequested { generation, url } => {
+                // No new windows: the address is judged as the page going there itself.
+                let verdict = self.web.profile().judge(&NavigationRequest {
+                    generation,
+                    url: url.clone(),
+                    frame: Frame::Top,
+                    by_browser: false,
+                    from: self.current_url(),
+                });
+                match verdict {
+                    NavigationVerdict::Proceed => {
+                        if let Err(e) = self.web.navigate(surface, &url) {
+                            self.notice = Some(format!("{url} was not opened: {e}"));
+                        }
+                        None
+                    }
+                    verdict => self.on_verdict(surface, verdict),
+                }
+            }
+            SurfaceEvent::ContentProcessEnded { .. } => {
+                self.close_slot();
+                self.slot = Slot::Crashed {
+                    reason: "the web page's content process ended; reload to open it again".into(),
+                };
+                None
+            }
+        }
+    }
+
+    /// Changes the web slot with `f`, if the slot is one.
+    fn change_web<R>(&mut self, f: impl FnOnce(&mut WebSlot) -> R) -> Option<R> {
+        match &mut self.slot {
+            Slot::Web(w) => Some(f(w)),
+            _ => None,
+        }
     }
 
     /// Takes the runtime's notices (a server update applied in place) into the tab's notice
@@ -536,6 +1237,24 @@ impl BrowserTab {
         let result = match &mut self.slot {
             Slot::Empty => return PageView::Blank,
             Slot::Crashed { reason } => return PageView::Crashed(reason.clone()),
+            Slot::Blocked { address, reason } => {
+                return PageView::Blocked {
+                    url: address.clone(),
+                    reason: reason.clone(),
+                };
+            }
+            Slot::Web(w) => {
+                return PageView::Web {
+                    surface: w.surface,
+                    url: self
+                        .history
+                        .current()
+                        .map(|e| e.address.url())
+                        .unwrap_or_default(),
+                    title: w.title.clone(),
+                    loading: w.phase != WebPhase::Loaded,
+                };
+            }
             Slot::Open(t) => catch_unwind(AssertUnwindSafe(|| t.render())),
         };
         let view = match result {
@@ -683,22 +1402,28 @@ impl BrowserTab {
         }
     }
 
-    /// Closes the tab: its runtime tab (pages, grants, prompts, GPU account) goes.
+    /// Closes the tab: its runtime tab (pages, grants, prompts, GPU account) or its web
+    /// surface goes.
     pub fn close(&mut self) {
         self.generation += 1;
-        self.close_runtime_tab();
+        self.started = None;
+        self.close_slot();
         self.slot = Slot::Empty;
     }
 
-    fn close_runtime_tab(&mut self) {
+    /// Closes what the slot holds (the runtime tab, or the web surface); the caller sets the
+    /// slot next.
+    fn close_slot(&mut self) {
         self.view = None;
-        if let Slot::Open(t) = &self.slot {
-            t.handle().close();
+        match &self.slot {
+            Slot::Open(t) => t.handle().close(),
+            Slot::Web(w) => self.web.close(w.surface),
+            _ => {}
         }
     }
 
     fn crash(&mut self, reason: String) {
-        self.close_runtime_tab();
+        self.close_slot();
         self.slot = Slot::Crashed {
             reason: format!("the page crashed: {reason}"),
         };
@@ -707,8 +1432,14 @@ impl BrowserTab {
 
 impl Drop for BrowserTab {
     fn drop(&mut self) {
-        self.close_runtime_tab();
+        self.close_slot();
     }
+}
+
+/// Whether `content_type` is an HTML page's.
+fn is_html(content_type: &str) -> bool {
+    let media = content_type.split(';').next().unwrap_or("").trim();
+    media.eq_ignore_ascii_case("text/html") || media.eq_ignore_ascii_case("application/xhtml+xml")
 }
 
 /// A batch of a page's tasks for the window to drive; then call [`BrowserTab::tasks_done`]

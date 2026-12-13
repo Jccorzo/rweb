@@ -188,16 +188,16 @@ fn origin_http_reaches_only_the_page_origin() {
     assert!(run(click(&mut s.t, "own")).is_empty());
     assert_eq!(status(&mut s.t), "three items");
     assert_eq!(s.server.requests_to("/api/items"), 1);
-    // Like the page's own load, it carries the origin's cookies, as a same-site request.
-    for path in ["/p", "/api/items"] {
+    // Like the page's own load (a same-site navigation), it carries the origin's cookies, as
+    // a same-site request.
+    for (path, credentials) in [
+        ("/p", Credentials::Navigation(SiteContext::SameSite)),
+        ("/api/items", Credentials::Include(SiteContext::SameSite)),
+    ] {
         let url = format!("{ORIGIN}{path}");
         let requests = s.server.requests.borrow();
         let request = requests.iter().find(|r| r.url == url).unwrap();
-        assert_eq!(
-            request.credentials,
-            Credentials::Include(SiteContext::SameSite),
-            "{path}"
-        );
+        assert_eq!(request.credentials, credentials, "{path}");
     }
 
     let before = s.server.requests.borrow().len();

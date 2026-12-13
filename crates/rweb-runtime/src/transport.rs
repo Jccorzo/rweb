@@ -53,9 +53,17 @@ pub enum Method {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Credentials {
     /// The jar's cookies for the URL go with it, matched for this kind of request, and the
-    /// response's `Set-Cookie` headers are stored. Every request to the page's own origin:
-    /// navigations, symbol and asset fetches, server function calls and `OriginHttp` requests.
+    /// response's `Set-Cookie` headers are stored. Every request to the page's own origin other
+    /// than a navigation: symbol and asset fetches, server function calls and `OriginHttp`
+    /// requests.
     Include(SiteContext),
+    /// A navigation's request for a page: the jar's cookies go as with `Include`, and the
+    /// `Set-Cookie` headers of the redirects it passes and of a frame stream answer are
+    /// stored; a final answer that is not a frame stream (an HTML page, say) stores nothing,
+    /// because the runtime does not show it: whatever shows that page asks for it again with
+    /// cookies of its own. The context says who started the navigation (see
+    /// [`SiteContext`]).
+    Navigation(SiteContext),
     /// No cookies go, and none are stored from the response: `CrossOriginHttp` requests.
     Omit,
 }
@@ -87,6 +95,9 @@ impl Request {
 
 /// An HTTP response: status and headers at once, the body as a stream.
 pub struct Response {
+    /// The URL it answers: the request's, or where the redirects the fetcher followed ended
+    /// (see [`Fetcher`]).
+    pub url: String,
     /// The status code.
     pub status: u16,
     /// Header names and values.
@@ -98,6 +109,7 @@ pub struct Response {
 impl fmt::Debug for Response {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Response")
+            .field("url", &self.url)
             .field("status", &self.status)
             .field("headers", &self.headers)
             .finish_non_exhaustive()
@@ -128,6 +140,11 @@ impl std::error::Error for FetchError {}
 
 /// What the runtime makes HTTP requests with. Implementations need not be `Send`; the runtime
 /// polls the futures on the thread that owns the tab.
+///
+/// A fetcher may follow redirects to the request's own origin (the native one does, for
+/// `GET`); the [`Response::url`] it returns then names where they ended, which must be on the
+/// request's origin. A redirect to another origin comes back as the `3xx` it is, with its
+/// `location`, for the embedder to decide.
 pub trait Fetcher {
     /// Sends `request`; resolves when the status and headers are in.
     fn fetch(&self, request: Request) -> LocalFuture<Result<Response, FetchError>>;
@@ -245,7 +262,21 @@ pub enum LoadError {
         url: String,
     },
     /// The response is not a frame stream (wrong `Content-Type`).
-    NotFrames(String),
+    NotFrames {
+        /// The URL that answered (after the redirects the fetcher followed).
+        url: String,
+        /// Its `Content-Type`, as sent.
+        content_type: String,
+    },
+    /// A page request was redirected to another origin, which the fetcher does not follow.
+    Redirect {
+        /// The URL that answered with the redirect.
+        url: String,
+        /// The status (`301`, `302`, `303`, `307` or `308`).
+        status: u16,
+        /// The `Location` header, as sent (it may be relative to `url`).
+        location: String,
+    },
     /// The frame stream is malformed or breaks a limit.
     Frames(String),
     /// A compressed payload does not decompress to its declared length.
@@ -275,7 +306,12 @@ impl fmt::Display for LoadError {
         match self {
             Self::Fetch(m) => write!(f, "the request failed: {m}"),
             Self::Status { status, url } => write!(f, "{url} answered {status}"),
-            Self::NotFrames(ct) => write!(f, "the response is `{ct}`, not a frame stream"),
+            Self::NotFrames { content_type, .. } => {
+                write!(f, "the response is `{content_type}`, not a frame stream")
+            }
+            Self::Redirect {
+                status, location, ..
+            } => write!(f, "it redirects ({status}) to `{location}`, another origin"),
             Self::Frames(m) => write!(f, "the frame stream is malformed: {m}"),
             Self::Decompress(m) => write!(f, "a code frame does not decompress: {m}"),
             Self::HashMismatch(h) => write!(f, "the source sent for item {h} does not hash to it"),
@@ -345,8 +381,15 @@ pub fn decompress(c: &Compressed, limits: &FrameLimits) -> Result<Vec<u8>, LoadE
     Ok(out)
 }
 
-/// The request for a page: `GET` with the frame media type, the cache digest and the mode.
-pub fn page_request(origin: &str, path: &str, digest: &CacheDigest, mode: RequestMode) -> Request {
+/// The request for a page: `GET` with the frame media type, the cache digest and the mode, as
+/// a navigation started in cookie context `site`.
+pub fn page_request(
+    origin: &str,
+    path: &str,
+    digest: &CacheDigest,
+    mode: RequestMode,
+    site: SiteContext,
+) -> Request {
     Request {
         method: Method::Get,
         url: format!("{origin}{path}"),
@@ -356,7 +399,7 @@ pub fn page_request(origin: &str, path: &str, digest: &CacheDigest, mode: Reques
             (http::HEADER_MODE.into(), mode.as_str().into()),
         ],
         body: Vec::new(),
-        credentials: Credentials::Include(SiteContext::SameSite),
+        credentials: Credentials::Navigation(site),
     }
 }
 
@@ -379,6 +422,7 @@ pub enum StreamItem {
 
 /// A frame stream decoded as its chunks arrive. See the module documentation.
 pub struct PageStream {
+    url: String,
     body: Body,
     decoder: FrameDecoder,
     pending: Vec<u8>,
@@ -408,9 +452,13 @@ impl PageStream {
         let content_type = response.header("content-type").unwrap_or("").to_owned();
         let media = content_type.split(';').next().unwrap_or("").trim();
         if !media.eq_ignore_ascii_case(http::MEDIA_FRAME) {
-            return Err(LoadError::NotFrames(content_type));
+            return Err(LoadError::NotFrames {
+                url: response.url,
+                content_type,
+            });
         }
         Ok(Self {
+            url: response.url,
             body: response.body,
             decoder: FrameDecoder::new(limits),
             pending: Vec::new(),
@@ -419,6 +467,11 @@ impl PageStream {
             ended: false,
             frame_bytes: 0,
         })
+    }
+
+    /// The URL that answered with it.
+    pub fn url(&self) -> &str {
+        &self.url
     }
 
     /// The stream's flags, once its header is in.
@@ -495,28 +548,52 @@ fn frame_kind(frame: &Frame) -> &'static str {
     }
 }
 
-/// Opens the page at `path` on `origin`. A non-`200` status is an error unless the body is a
-/// frame stream (a loader failure after the code is a `SERVER_ERROR` frame in a `200`).
+/// Opens the page at `path` on `origin`, as a navigation started in cookie context `site`.
+/// A non-`200` status is an error unless the body is a frame stream (a loader failure after
+/// the code is a `SERVER_ERROR` frame in a `200`); a redirect the fetcher did not follow (to
+/// another origin) is [`LoadError::Redirect`]. The stream's [`PageStream::url`] says where
+/// the redirects the fetcher followed ended; one that ended on another origin is an error.
+#[allow(clippy::too_many_arguments)]
 pub async fn open_page(
     fetcher: &dyn Fetcher,
     origin: &str,
     path: &str,
     digest: &CacheDigest,
     mode: RequestMode,
+    site: SiteContext,
     limits: &RuntimeLimits,
     stats: &TransferStats,
 ) -> Result<PageStream, LoadError> {
-    let request = page_request(origin, path, digest, mode);
+    let request = page_request(origin, path, digest, mode, site);
     let url = request.url.clone();
     stats.add_request(&url);
     let response = fetcher
         .fetch(request)
         .await
         .map_err(|e| LoadError::Fetch(e.0))?;
+    let answered = rweb_protocol::url::parse_url(&response.url).map(|u| u.origin());
+    if !answered
+        .as_ref()
+        .is_ok_and(|o| o.eq_ignore_ascii_case(origin))
+    {
+        return Err(LoadError::Fetch(format!(
+            "`{url}` was answered from `{}`, which is not on its origin",
+            response.url.chars().take(200).collect::<String>()
+        )));
+    }
+    if matches!(response.status, 301 | 302 | 303 | 307 | 308)
+        && let Some(location) = response.header("location")
+    {
+        return Err(LoadError::Redirect {
+            url: response.url.clone(),
+            status: response.status,
+            location: location.to_owned(),
+        });
+    }
     if response.status != 200 {
         return Err(LoadError::Status {
             status: response.status,
-            url,
+            url: response.url,
         });
     }
     PageStream::new(response, limits.frames, stats.clone())
@@ -946,6 +1023,7 @@ pub(crate) mod test_support {
                 let c =
                     found.ok_or_else(|| FetchError(format!("no answer for {}", request.url)))?;
                 Ok(Response {
+                    url: request.url.clone(),
                     status: c.status,
                     headers: c.headers,
                     body: c.body.body(),
@@ -1013,6 +1091,7 @@ mod tests {
         }
         pipe.close();
         let response = Response {
+            url: "http://o/p".into(),
             status: 200,
             headers: vec![("content-type".into(), http::MEDIA_FRAME.into())],
             body: pipe.body(),
@@ -1041,6 +1120,7 @@ mod tests {
         }
         pipe.close();
         let response = Response {
+            url: "http://o/p".into(),
             status: 200,
             headers: vec![("content-type".into(), http::MEDIA_FRAME.into())],
             body: pipe.body(),
@@ -1100,6 +1180,7 @@ mod tests {
         let bytes = stream_bytes(&["fn a() {}"], &[1]);
         for cut in [3, bytes.len() - 1] {
             let r = Response {
+                url: "http://o/p".into(),
                 status: 200,
                 headers: vec![("content-type".into(), http::MEDIA_FRAME.into())],
                 body: Canned::full(200, "", &bytes[..cut]).body.body(),
@@ -1119,6 +1200,7 @@ mod tests {
         let mut garbled = bytes.clone();
         garbled[0] = b'X';
         let r = Response {
+            url: "http://o/p".into(),
             status: 200,
             headers: vec![("content-type".into(), http::MEDIA_FRAME.into())],
             body: Canned::full(200, "", &garbled).body.body(),
@@ -1263,6 +1345,7 @@ mod tests {
                 "/p",
                 &digest,
                 RequestMode::Full,
+                SiteContext::SameSite,
                 &limits,
                 &stats,
             )
@@ -1271,7 +1354,7 @@ mod tests {
         });
         let requests = fetcher.requests.borrow();
         assert_eq!(requests.len(), 4);
-        for r in requests.iter() {
+        for r in &requests[..3] {
             assert_eq!(
                 r.credentials,
                 Credentials::Include(SiteContext::SameSite),
@@ -1279,6 +1362,71 @@ mod tests {
                 r.url
             );
         }
+        // The page request is a navigation, in the context it was started in.
+        assert_eq!(
+            requests[3].credentials,
+            Credentials::Navigation(SiteContext::SameSite)
+        );
+    }
+
+    #[test]
+    fn a_page_request_says_who_started_it_and_where_it_ended() {
+        let fetcher = CannedFetcher::default();
+        let stats = TransferStats::default();
+        let limits = RuntimeLimits::DEFAULT;
+        let digest = CacheDigest::default();
+        let open = |path: &str, site| {
+            block_on(open_page(
+                &fetcher,
+                "http://o",
+                path,
+                &digest,
+                RequestMode::Full,
+                site,
+                &limits,
+                &stats,
+            ))
+        };
+        fetcher.answer(
+            "http://o/html",
+            Canned::full(200, "text/html; charset=utf-8", b"<p>"),
+        );
+        let err = open("/html", SiteContext::CrossSiteNavigation).unwrap_err();
+        assert_eq!(
+            err,
+            LoadError::NotFrames {
+                url: "http://o/html".into(),
+                content_type: "text/html; charset=utf-8".into()
+            }
+        );
+        assert_eq!(
+            fetcher.requests.borrow()[0].credentials,
+            Credentials::Navigation(SiteContext::CrossSiteNavigation)
+        );
+        let mut moved = Canned::full(302, "text/plain", b"");
+        moved
+            .headers
+            .push(("location".into(), "https://x.test/a".into()));
+        fetcher.answer("http://o/moved", moved);
+        assert_eq!(
+            open("/moved", SiteContext::SameSite).unwrap_err(),
+            LoadError::Redirect {
+                url: "http://o/moved".into(),
+                status: 302,
+                location: "https://x.test/a".into()
+            }
+        );
+        // A redirect without a location is a status like any other.
+        fetcher.answer("http://o/nowhere", Canned::full(302, "text/plain", b""));
+        assert!(matches!(
+            open("/nowhere", SiteContext::SameSite),
+            Err(LoadError::Status { status: 302, .. })
+        ));
+        fetcher.answer("http://o/p", Canned::full(200, http::MEDIA_FRAME, b""));
+        assert_eq!(
+            open("/p", SiteContext::SameSite).unwrap().url(),
+            "http://o/p"
+        );
     }
 
     #[test]

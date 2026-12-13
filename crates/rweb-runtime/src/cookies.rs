@@ -258,6 +258,12 @@ impl CookieJar {
         self.limits
     }
 
+    /// Now, by the jar's clock (seconds since the Unix epoch): the time anything moving
+    /// cookies in or out of it reads, so there is one clock.
+    pub fn now(&self) -> u64 {
+        (self.clock)()
+    }
+
     /// The store, with what has expired by now removed, and now.
     fn read(&self) -> (MutexGuard<'_, Store>, u64) {
         let now = (self.clock)();

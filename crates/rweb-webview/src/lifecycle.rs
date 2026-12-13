@@ -69,6 +69,9 @@ pub enum SurfaceMove {
     Open {
         /// The first page.
         url: String,
+        /// Where to scroll it once loaded (zero for the top; a page the history comes back
+        /// to is put where it was).
+        scroll: Scroll,
     },
     /// Its tab became the one shown (any other surface is no longer shown).
     Show(SurfaceId),
@@ -302,20 +305,20 @@ impl SurfacePool {
         let mut transition = Transition::default();
         let effects = &mut transition.effects;
         match mv {
-            SurfaceMove::Open { url } => {
+            SurfaceMove::Open { url, scroll } => {
                 check_url(&url)?;
                 let id = SurfaceId(self.next_id);
                 self.next_id += 1;
                 let generation = self.new_generation();
                 let last_used = self.tick();
-                effects.push(create(id, generation, url.clone(), Scroll::default()));
+                effects.push(create(id, generation, url.clone(), scroll));
                 self.entries.insert(
                     id,
                     Entry {
                         held: Held::Live {
                             generation,
                             url,
-                            scroll: Scroll::default(),
+                            scroll,
                         },
                         last_used,
                     },
@@ -567,7 +570,12 @@ mod tests {
     use super::*;
 
     fn open(pool: &mut SurfacePool, url: &str) -> (SurfaceId, Vec<Effect>) {
-        let t = pool.apply(SurfaceMove::Open { url: url.into() }).unwrap();
+        let t = pool
+            .apply(SurfaceMove::Open {
+                url: url.into(),
+                scroll: Scroll::default(),
+            })
+            .unwrap();
         (t.opened.unwrap(), t.effects)
     }
 
@@ -588,6 +596,27 @@ mod tests {
     }
 
     const AT: Scroll = Scroll { x: 0.0, y: 640.0 };
+
+    #[test]
+    fn a_surface_opens_where_its_page_was_scrolled() {
+        let mut pool = SurfacePool::default();
+        let scroll = Scroll { x: 0.0, y: 640.0 };
+        let t = pool
+            .apply(SurfaceMove::Open {
+                url: "https://a.test/doc".into(),
+                scroll,
+            })
+            .unwrap();
+        let id = t.opened.unwrap();
+        assert!(matches!(
+            &t.effects[..],
+            [Effect::Create { scroll: s, .. }] if *s == scroll
+        ));
+        assert!(matches!(
+            pool.state(id),
+            SurfaceState::Live { scroll: s, .. } if s == scroll
+        ));
+    }
 
     #[test]
     fn open_show_hide_and_close() {
@@ -977,7 +1006,10 @@ mod tests {
         let mut pool = SurfacePool::default();
         let long = format!("https://a.test/{}", "a".repeat(MAX_URL_BYTES));
         assert_eq!(
-            pool.apply(SurfaceMove::Open { url: long.clone() }),
+            pool.apply(SurfaceMove::Open {
+                url: long.clone(),
+                scroll: Scroll::default()
+            }),
             Err(MoveError::UrlTooLong)
         );
         let (a, _) = open(&mut pool, "https://a.test/");

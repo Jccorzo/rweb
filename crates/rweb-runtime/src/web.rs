@@ -64,7 +64,15 @@ impl Fetcher for WebFetcher {
                     pending: None,
                 }),
             };
+            // The browser follows redirects itself; `url` is where they ended (empty for a
+            // response it did not get from the network).
+            let url = response.url();
             Ok(Response {
+                url: if url.is_empty() {
+                    request.url.clone()
+                } else {
+                    url
+                },
                 status: response.status(),
                 headers,
                 body,

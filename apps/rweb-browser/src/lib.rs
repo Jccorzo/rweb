@@ -24,6 +24,7 @@ pub mod page;
 pub mod tab;
 pub mod tabs;
 pub mod urlbar;
+pub mod web;
 
 #[cfg(feature = "gpui")]
 pub mod gpui;

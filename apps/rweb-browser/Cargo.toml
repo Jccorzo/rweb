@@ -31,11 +31,16 @@ rweb-protocol.workspace = true
 rweb-sdk.workspace = true
 rweb-flow.workspace = true
 rweb-3d.workspace = true
+# The HTML fallback's rules: the policy, the known Rust origins, the web surface seam, the
+# cookie bridge and the surfaces' lifecycle. The browser's own; the runtime never depends on it.
+rweb-webview.workspace = true
 futures-core.workspace = true
 tokio = { workspace = true, features = ["rt", "net", "time", "sync", "macros"] }
 gpui-kit = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The scripted web surface stands for a web view in the tests.
+rweb-webview = { workspace = true, features = ["test-support"] }
 rweb-server = { workspace = true, features = ["http"] }
 rweb-example-orders = { path = "../../examples/orders" }
 axum.workspace = true

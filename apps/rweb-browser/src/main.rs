@@ -10,6 +10,7 @@ use rweb_browser::cli::{Command, SmokeOutcome, USAGE, cache_dir};
 use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::gpui::{BrowserWindow, PlatformFilePicker};
 use rweb_browser::net::ThreadedFetcher;
+use rweb_browser::web::WebSurfaces;
 use rweb_runtime::RuntimeLimits;
 use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::native::NativeConfig;
@@ -25,16 +26,24 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let (url, smoke) = match command {
+    let (url, smoke, web) = match command {
         Command::Help => {
             println!("{USAGE}");
             return;
         }
-        Command::Window { url } => (url, false),
-        Command::Smoke { url } => (Some(url), true),
+        Command::Window { url, web } => (url, false, web),
+        Command::Smoke { url, web } => (Some(url), true, web),
     };
     // The profile's cookies: one jar for the process, in memory, on the system clock.
     let cookies = CookieJar::default();
+    // The profile's HTML fallback: one policy, one set of known Rust origins, the same jar.
+    let profile = match web.profile(cookies.clone()) {
+        Ok(p) => Rc::new(p),
+        Err(e) => {
+            eprintln!("the web policy is not valid: {e}\n{USAGE}");
+            std::process::exit(2);
+        }
+    };
     let fetcher = match ThreadedFetcher::native(NativeConfig::default(), cookies.clone()) {
         Ok(f) => f,
         Err(e) => {
@@ -66,9 +75,12 @@ fn main() {
         let first = url.clone();
         let opened = gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| {
+                // No web view backend yet: an HTML page says this build cannot show it.
+                let web = WebSurfaces::new(profile, embedder.clone());
                 let mut w =
                     BrowserWindow::new(runtime, embedder, Rc::new(PlatformFilePicker), window, cx)
-                        .with_cookies(cookies);
+                        .with_cookies(cookies)
+                        .with_web(web);
                 match (&first, smoke) {
                     (Some(u), true) => {
                         let line_url = u.clone();

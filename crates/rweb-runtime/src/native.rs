@@ -56,7 +56,9 @@
 //! followed: the `3xx` response comes back unchanged, `location` header included, for the
 //! embedder to decide (a top-level navigation may follow it by switching the tab to the other
 //! origin; nothing else may). A redirect to a URL this fetcher refuses (another scheme, plain
-//! HTTP to a non-loopback host, a malformed URL) is an error.
+//! HTTP to a non-loopback host, a malformed URL) is an error. The response's
+//! [`url`](Response::url) is the URL that answered it: the request's, or the last redirect
+//! followed.
 //!
 //! # Cookies
 //!
@@ -65,7 +67,10 @@
 //! `Credentials::Include`, the jar's `Cookie` header for the hop's URL goes with the hop and
 //! the hop's `Set-Cookie` headers are stored before the redirect is looked at, so a cookie set
 //! by one hop goes with the next, and a cross-origin `3xx` comes back with its cookies already
-//! stored. With `Credentials::Omit`, no cookie goes and none is stored. With a jar the fetcher
+//! stored. `Credentials::Navigation` (a page request) is the same, except that a final answer
+//! that is neither a redirect nor a frame stream stores nothing: an HTML page is not the
+//! runtime's to show, and whatever shows it asks for it with its own cookies. With
+//! `Credentials::Omit`, no cookie goes and none is stored. With a jar the fetcher
 //! owns the `Cookie` header (one the request carries is dropped), and the responses it returns
 //! have no `Set-Cookie` header: what a server sets reaches the jar and nothing else. Without a
 //! jar, headers pass as they are.
@@ -767,7 +772,9 @@ async fn fetch(
     loop {
         // The jar, the hop's URL as cookies see it and the kind of request, when cookies apply.
         let jar = match (cookies, request.credentials) {
-            (Some(jar), Credentials::Include(site)) => Some((jar, cookie_url(&target)?, site)),
+            (Some(jar), Credentials::Include(site) | Credentials::Navigation(site)) => {
+                Some((jar, cookie_url(&target)?, site))
+            }
             _ => None,
         };
         let cookie = jar
@@ -775,7 +782,9 @@ async fn fetch(
             .and_then(|(jar, url, site)| jar.header(url, *site));
         let head = exchange(shared, &target, &request, cookie.as_deref()).await?;
         let mut response = into_response(&target, &limits, head)?;
-        if let Some((jar, url, _)) = &jar {
+        if let Some((jar, url, _)) = &jar
+            && stores_cookies(&request, &response)
+        {
             // A refused cookie is dropped, as the RFC says; nothing else depends on it.
             let _refused = jar.store_response(url, &response.headers);
         }
@@ -802,6 +811,26 @@ async fn fetch(
         }
         seen.push(next_url);
         target = next;
+    }
+}
+
+/// Whether the `Set-Cookie` headers of `response` go into the jar: always for
+/// `Credentials::Include`; for a navigation's request, only from a redirect or a frame stream
+/// (see [`Credentials::Navigation`]).
+fn stores_cookies(request: &Request, response: &Response) -> bool {
+    match request.credentials {
+        Credentials::Include(_) => true,
+        Credentials::Omit => false,
+        Credentials::Navigation(_) => {
+            let redirect = matches!(response.status, 301 | 302 | 303 | 307 | 308)
+                && response.header("location").is_some();
+            let media = response
+                .header("content-type")
+                .and_then(|ct| ct.split(';').next())
+                .unwrap_or("")
+                .trim();
+            redirect || media.eq_ignore_ascii_case(rweb_protocol::http::MEDIA_FRAME)
+        }
     }
 }
 
@@ -1015,6 +1044,7 @@ fn into_response(
         idle_timeout: limits.body_idle_timeout,
     });
     Ok(Response {
+        url: target.to_string(),
         status: parts.status.as_u16(),
         headers,
         body,

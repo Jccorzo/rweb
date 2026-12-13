@@ -172,6 +172,12 @@ pub struct Snapshot {
     pub console_dropped: u64,
     /// The cookies that go to the page's host (see [`Snapshot::with_cookies`]).
     pub cookies: Vec<CookieRow>,
+    /// Which engine shows the page (`rust` or `web`), if one does.
+    pub engine: Option<&'static str>,
+    /// The HTML fallback policy's mode.
+    pub policy: &'static str,
+    /// How many origins are known to serve rweb frames.
+    pub known_origins: usize,
 }
 
 /// One cookie as devtools show it.
@@ -262,9 +268,16 @@ fn utc_text(seconds: u64) -> String {
 impl Snapshot {
     /// What devtools show for `tab` now.
     pub fn of(tab: &BrowserTab) -> Self {
+        let profile = tab.web().profile();
+        let engine = tab.engine().map(|e| e.label());
+        let policy = profile.mode_name();
+        let known_origins = profile.known_origins();
         let Some(t) = tab.runtime_tab() else {
             return Self {
                 diagnostics: tab.diagnostics().to_vec(),
+                engine,
+                policy,
+                known_origins,
                 ..Self::default()
             };
         };
@@ -315,7 +328,21 @@ impl Snapshot {
             console: console.lines().cloned().collect(),
             console_dropped: console.dropped(),
             cookies: Vec::new(),
+            engine,
+            policy,
+            known_origins,
         }
+    }
+
+    /// The engine line: which engine shows the page, the policy's mode, and how many origins
+    /// are known to serve rweb frames.
+    pub fn engine_line(&self) -> String {
+        format!(
+            "engine: {} · policy: {} · known Rust origins: {}",
+            self.engine.unwrap_or("none"),
+            self.policy,
+            self.known_origins
+        )
     }
 
     /// The same snapshot listing the cookies `jar` holds that go to the page's host, on some

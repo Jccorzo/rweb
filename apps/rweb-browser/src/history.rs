@@ -1,43 +1,115 @@
-//! A browser tab's history: the addresses it visited, across origins, with the scroll position
-//! of each document page.
+//! A browser tab's history: the addresses it visited, across origins and engines, with where
+//! each page was scrolled to.
 //!
 //! The runtime keeps a history per runtime tab, which is per origin; a browser tab moves
-//! between origins by closing its runtime tab and opening another, so the history the user
-//! goes back and forward in is this one. Each entry remembers the page that showed it (the
-//! runtime tab and page ids, while that page lives) and the document's scroll anchor when the
-//! page was left, so going back to a document puts the reader where they were.
+//! between origins by closing its runtime tab and opening another, and between engines (the
+//! Rust engine and a web surface for an HTML page), so the history the user goes back and
+//! forward in is this one. Each entry remembers what showed it ([`Shown`]): the runtime tab
+//! and page (while that page lives) and the document's scroll anchor when the page was left,
+//! or a web surface and its scroll offset. Going back to a document puts the reader where they
+//! were; going back to an HTML page opens a surface scrolled where it was. Which engine shows
+//! an entry is decided again on every visit (the server may have changed what it serves).
 
 use rweb_flow::fenwick::ScrollAnchor;
 use rweb_runtime::{PageId, TabId};
+use rweb_webview::surface::Scroll;
 
 use crate::address::Address;
 
 /// The most entries a tab's history keeps (the oldest go first).
 pub const MAX_ENTRIES: usize = 100;
 
+/// Which engine showed a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Engine {
+    /// The Rust engine: rweb frames, run by the runtime.
+    Rust,
+    /// A web surface: an HTML page.
+    Web,
+}
+
+impl Engine {
+    /// Its name, as devtools show it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rust => "rust",
+            Self::Web => "web",
+        }
+    }
+}
+
+/// What last showed an entry.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shown {
+    /// Nothing yet (it is loading, or failed).
+    Nothing,
+    /// A page of the Rust engine.
+    Rust {
+        /// The runtime tab and page, while that page lives.
+        page: Option<(TabId, PageId)>,
+        /// Where the document was scrolled to, last seen.
+        scroll: Option<ScrollAnchor>,
+    },
+    /// A web surface.
+    Web {
+        /// Where the page was scrolled to, last seen.
+        scroll: Scroll,
+    },
+}
+
 /// One visited address.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     /// Where.
     pub address: Address,
-    /// The runtime tab and page that showed it, once it loaded.
-    pub page: Option<(TabId, PageId)>,
-    /// Where a document page was scrolled to, last seen.
-    pub scroll: Option<ScrollAnchor>,
+    /// What showed it.
+    pub shown: Shown,
 }
 
 impl Entry {
     fn new(address: Address) -> Self {
         Self {
             address,
-            page: None,
-            scroll: None,
+            shown: Shown::Nothing,
+        }
+    }
+
+    /// The engine that last showed it, if one did.
+    pub fn engine(&self) -> Option<Engine> {
+        match self.shown {
+            Shown::Nothing => None,
+            Shown::Rust { .. } => Some(Engine::Rust),
+            Shown::Web { .. } => Some(Engine::Web),
+        }
+    }
+
+    /// The runtime tab and page that showed it, while that page lives.
+    pub fn page(&self) -> Option<(TabId, PageId)> {
+        match self.shown {
+            Shown::Rust { page, .. } => page,
+            _ => None,
+        }
+    }
+
+    /// Where a document page was scrolled to, last seen.
+    pub fn scroll(&self) -> Option<ScrollAnchor> {
+        match self.shown {
+            Shown::Rust { scroll, .. } => scroll,
+            _ => None,
+        }
+    }
+
+    /// Where an HTML page was scrolled to, last seen (zero for the top).
+    pub fn web_scroll(&self) -> Scroll {
+        match self.shown {
+            Shown::Web { scroll } => scroll,
+            _ => Scroll::default(),
         }
     }
 }
 
 /// The entries and the current one.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct History {
     entries: Vec<Entry>,
     cursor: Option<usize>,
@@ -85,6 +157,26 @@ impl History {
         }
     }
 
+    /// The current entry's page is at `address` after all (the redirects its load followed
+    /// ended there): what it shows is kept.
+    pub fn landed(&mut self, address: Address) {
+        if let Some(c) = self.cursor {
+            self.entries[c].address = address;
+        }
+    }
+
+    /// Removes the current entry (one just pushed for a navigation that went elsewhere: out
+    /// of the browser); the one before becomes current.
+    pub fn discard_current(&mut self) {
+        let Some(c) = self.cursor else { return };
+        self.entries.remove(c);
+        self.cursor = match c {
+            0 if self.entries.is_empty() => None,
+            0 => Some(0),
+            c => Some(c - 1),
+        };
+    }
+
     /// Whether there is an entry before the current one.
     pub fn can_go_back(&self) -> bool {
         self.cursor.is_some_and(|c| c > 0)
@@ -106,13 +198,26 @@ impl History {
         self.entries.get(i)
     }
 
-    /// Records that the current entry is shown by `page` of runtime tab `tab`.
+    /// Records that the current entry is shown by `page` of runtime tab `tab` (the document
+    /// scroll anchor it had is kept).
     pub fn shown_by(&mut self, tab: TabId, page: PageId) {
         if let Some(c) = self.cursor {
             let e = &mut self.entries[c];
-            if e.page != Some((tab, page)) {
-                e.page = Some((tab, page));
-            }
+            let scroll = e.scroll();
+            e.shown = Shown::Rust {
+                page: Some((tab, page)),
+                scroll,
+            };
+        }
+    }
+
+    /// Records that the current entry is shown by a web surface (the offset it had is kept).
+    pub fn shown_on_web(&mut self) {
+        if let Some(c) = self.cursor {
+            let e = &mut self.entries[c];
+            e.shown = Shown::Web {
+                scroll: e.web_scroll(),
+            };
         }
     }
 
@@ -123,9 +228,19 @@ impl History {
             .entries
             .iter_mut()
             .rev()
-            .find(|e| e.page == Some((tab, page)))
+            .find(|e| e.page() == Some((tab, page)))
+            && let Shown::Rust { scroll, .. } = &mut e.shown
         {
-            e.scroll = Some(anchor);
+            *scroll = Some(anchor);
+        }
+    }
+
+    /// Records the scroll offset of the HTML page the current entry shows.
+    pub fn note_web_scroll(&mut self, offset: Scroll) {
+        if let Some(c) = self.cursor
+            && let Shown::Web { scroll } = &mut self.entries[c].shown
+        {
+            *scroll = offset;
         }
     }
 }
@@ -189,10 +304,57 @@ mod tests {
         // The old page is still on screen while the next one loads: its scroll lands on its
         // own entry, not on the new current one.
         h.note_scroll(TabId(1), PageId(1), anchor);
-        assert_eq!(h.current().unwrap().scroll, None);
-        assert_eq!(h.go(-1).unwrap().scroll, Some(anchor));
+        assert_eq!(h.current().unwrap().scroll(), None);
+        assert_eq!(h.go(-1).unwrap().scroll(), Some(anchor));
         // An unknown page changes nothing.
         h.note_scroll(TabId(2), PageId(1), ScrollAnchor::default());
-        assert_eq!(h.current().unwrap().scroll, Some(anchor));
+        assert_eq!(h.current().unwrap().scroll(), Some(anchor));
+        // Shown by another page later, the entry keeps where it was scrolled.
+        h.shown_by(TabId(3), PageId(1));
+        assert_eq!(h.current().unwrap().scroll(), Some(anchor));
+    }
+
+    #[test]
+    fn an_entry_remembers_its_engine_and_where_each_scrolled() {
+        let mut h = History::new();
+        h.push(a("/doc"));
+        assert_eq!(h.current().unwrap().engine(), None);
+        h.shown_by(TabId(1), PageId(1));
+        assert_eq!(h.current().unwrap().engine(), Some(Engine::Rust));
+        h.push(Address::parse("https://idp.test/login").unwrap());
+        // A scroll before the surface showed the entry has nowhere to go.
+        h.note_web_scroll(Scroll { x: 0.0, y: 5.0 });
+        assert_eq!(h.current().unwrap().web_scroll(), Scroll::default());
+        h.shown_on_web();
+        let offset = Scroll { x: 0.0, y: 300.0 };
+        h.note_web_scroll(offset);
+        assert_eq!(h.current().unwrap().engine(), Some(Engine::Web));
+        assert_eq!(h.current().unwrap().web_scroll(), offset);
+        assert_eq!(h.current().unwrap().page(), None);
+        // Shown again by a surface (back to it), the offset stays for it.
+        h.shown_on_web();
+        assert_eq!(h.current().unwrap().web_scroll(), offset);
+        // The redirects ended elsewhere: the address changes, what showed it stays.
+        h.landed(Address::parse("https://idp.test/login/form").unwrap());
+        assert_eq!(h.current().unwrap().address.path, "/login/form");
+        assert_eq!(h.current().unwrap().engine(), Some(Engine::Web));
+        // The same address served by the other engine on a later visit.
+        h.shown_by(TabId(2), PageId(4));
+        assert_eq!(h.current().unwrap().engine(), Some(Engine::Rust));
+        assert_eq!(h.current().unwrap().web_scroll(), Scroll::default());
+    }
+
+    #[test]
+    fn a_discarded_entry_leaves_the_one_before_current() {
+        let mut h = History::new();
+        h.discard_current();
+        assert_eq!(h.cursor(), None);
+        h.push(a("/1"));
+        h.push(a("/2"));
+        h.discard_current();
+        assert_eq!(h.current().unwrap().address, a("/1"));
+        assert_eq!(h.entries().len(), 1);
+        h.discard_current();
+        assert_eq!((h.cursor(), h.entries().len()), (None, 0));
     }
 }

@@ -116,8 +116,8 @@ impl std::fmt::Debug for ScriptedSurface {
 }
 
 impl ScriptedSurface {
-    /// A surface for `config` sending to `listener`, with the first page pending as the
-    /// browser's own load.
+    /// A surface for `config` sending to `listener`, with `config.cookies` in its store and
+    /// the first page pending as the browser's own load.
     pub fn new(config: SurfaceConfig, listener: Rc<dyn SurfaceListener>) -> Self {
         let mut mark = LoadMark::default();
         mark.expect(&config.url);
@@ -133,10 +133,10 @@ impl ScriptedSurface {
                 visible: config.visible,
                 bounds: config.bounds,
                 scroll: config.scroll,
+                cookies: config.cookies.clone(),
                 config,
                 listener,
                 calls: Vec::new(),
-                cookies: Vec::new(),
                 mark,
                 pending,
                 current: None,
@@ -620,7 +620,21 @@ mod tests {
             },
             ephemeral: true,
             devtools: false,
+            cookies: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_cookies_of_its_config_are_in_its_store_before_the_first_load() {
+        let url = CookieUrl::parse("https://app.example/legacy").unwrap();
+        let session = Cookie::parse("session=s; Path=/; HttpOnly", &url, NOW).unwrap();
+        let mut c = config("https://app.example/legacy");
+        c.cookies = vec![WebCookie::from_cookie(&session)];
+        let surface = ScriptedSurface::new(c, Rc::new(RecordingListener::allowing()));
+        assert_eq!(surface.cookie_store().len(), 1);
+        assert_eq!(surface.cookie_store()[0].name, "session");
+        assert!(surface.calls().is_empty(), "no call was needed");
+        assert!(surface.current_url().is_none(), "nothing loaded yet");
     }
 
     #[test]

@@ -81,6 +81,10 @@ pub struct SurfaceConfig {
     pub ephemeral: bool,
     /// Whether the developer tools may be opened.
     pub devtools: bool,
+    /// Cookies to put in its store before the first page loads (what
+    /// [`export_to_surface`](crate::cookie_bridge::export_to_surface) gives when a Rust
+    /// origin shows one of its own HTML pages; empty otherwise).
+    pub cookies: Vec<WebCookie>,
 }
 
 /// Which frame a navigation is for.
@@ -299,8 +303,8 @@ pub trait WebSurfaceFactory {
     /// The surfaces it makes.
     type Surface: WebSurface;
 
-    /// A surface for `config`, sending to `listener`. It starts loading `config.url` (marked
-    /// as the browser's own load).
+    /// A surface for `config`, sending to `listener`, with `config.cookies` in its store. It
+    /// starts loading `config.url` (marked as the browser's own load) once they are there.
     fn create(
         &mut self,
         config: SurfaceConfig,

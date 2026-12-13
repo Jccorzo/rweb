@@ -36,6 +36,7 @@ pub const BODY_CHANNEL_CHUNKS: usize = 8;
 type Chunk = Result<Vec<u8>, FetchError>;
 
 struct Head {
+    url: String,
     status: u16,
     headers: Vec<(String, String)>,
     body: mpsc::Receiver<Chunk>,
@@ -105,6 +106,7 @@ async fn run(fetcher: Rc<dyn Fetcher>, job: Job) {
     };
     let (tx, rx) = mpsc::channel(BODY_CHANNEL_CHUNKS);
     let sent = head.send(Ok(Head {
+        url: response.url,
         status: response.status,
         headers: response.headers,
         body: rx,
@@ -149,6 +151,7 @@ impl Fetcher for ThreadedFetcher {
                 .map_err(|_| FetchError("the network thread dropped the request".into()))??;
             let body: Body = Box::pin(ChannelBody(head.body));
             Ok(Response {
+                url: head.url,
                 status: head.status,
                 headers: head.headers,
                 body,
@@ -219,6 +222,7 @@ mod tests {
                     Poll::Ready(Some(Ok(url.clone().into_bytes())))
                 });
                 Ok(Response {
+                    url: request.url,
                     status: 200,
                     headers: vec![("x-test".into(), "1".into())],
                     body,

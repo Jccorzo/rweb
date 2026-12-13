@@ -80,6 +80,9 @@ pub enum ServiceRequest {
     ClipboardWrite(String),
     /// Let the user pick a file; its name and text, or `None` when they cancel.
     PickFile(oneshot::Sender<Result<Option<(String, String)>, String>>),
+    /// Open this address in the system browser, outside rweb (the fallback policy sends it
+    /// there; the tab stays where it was). An `https` URL, or `http` to loopback.
+    OpenExternally(String),
 }
 
 /// The browser's [`Embedder`]. See the module documentation.
@@ -109,6 +112,17 @@ impl BrowserEmbedder {
     /// How many times the prompts changed.
     pub fn prompt_changes(&self) -> u64 {
         self.prompt_changes.get()
+    }
+
+    /// Queues `url` for the window to open in the system browser.
+    pub fn open_externally(&self, url: &str) -> Result<(), String> {
+        self.queue(ServiceRequest::OpenExternally(url.to_owned()))
+    }
+
+    /// Fires the signal: something else the window serves on its next turn is waiting (what a
+    /// web surface sent).
+    pub fn wake(&self) {
+        self.signal.fire();
     }
 
     fn queue(&self, request: ServiceRequest) -> Result<(), String> {
@@ -194,14 +208,16 @@ mod tests {
         assert!(poll_once(&mut fired).is_some(), "the window was woken");
         e.clipboard_write("hello").unwrap();
         let mut pick = e.pick_file();
+        e.open_externally("https://docs.example/").unwrap();
         let reqs = e.take_requests();
-        assert_eq!(reqs.len(), 3);
+        assert_eq!(reqs.len(), 4);
         assert!(e.take_requests().is_empty());
         for r in reqs {
             match r {
                 ServiceRequest::ClipboardRead(tx) => tx.send(Ok("text".into())).unwrap(),
                 ServiceRequest::ClipboardWrite(t) => assert_eq!(t, "hello"),
                 ServiceRequest::PickFile(tx) => drop(tx),
+                ServiceRequest::OpenExternally(url) => assert_eq!(url, "https://docs.example/"),
             }
         }
         assert_eq!(poll_once(&mut read), Some(Ok("text".into())));

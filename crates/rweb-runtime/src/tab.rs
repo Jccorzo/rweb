@@ -37,6 +37,7 @@ use hot_ui::types::TypeHint;
 use hot_ui::{CompileConfig, Ctx, HotEngine, HotTask, HotVal, RtVal, TaskStep, WireType};
 use rweb::doc::Document;
 use rweb::scene::Scene3dDesc;
+use rweb_protocol::cookie::SiteContext;
 use rweb_protocol::http::RequestMode;
 use rweb_protocol::page::PageParam;
 use rweb_protocol::payload::{CodeBundle, ModuleManifest, RouteHeader};
@@ -81,6 +82,25 @@ pub enum TabError {
         /// The bound.
         limit: usize,
     },
+    /// The server answered the navigation with something other than a frame stream (an HTML
+    /// page, say). Nothing of the body was read; what to do with the address is the
+    /// embedder's.
+    NotFrames {
+        /// The URL that answered (after the redirects the fetcher followed).
+        url: String,
+        /// Its `Content-Type`, as sent.
+        content_type: String,
+    },
+    /// The server redirected the navigation to another origin, which a tab does not follow:
+    /// the embedder may (a browser opens the tab on that origin).
+    Redirected {
+        /// The URL that answered with the redirect.
+        url: String,
+        /// The status.
+        status: u16,
+        /// The `Location` header, as sent (it may be relative to `url`).
+        location: String,
+    },
 }
 
 impl fmt::Display for TabError {
@@ -106,6 +126,20 @@ impl fmt::Display for TabError {
                     "the page uses {used} bytes, more than this tab's {limit}"
                 )
             }
+            Self::NotFrames { url, content_type } => write!(
+                f,
+                "the page did not load: {url}: the response is `{content_type}`, not a frame \
+                 stream"
+            ),
+            Self::Redirected {
+                url,
+                status,
+                location,
+            } => write!(
+                f,
+                "the page did not load: {url} redirects ({status}) to `{location}`, another \
+                 origin"
+            ),
         }
     }
 }
@@ -302,6 +336,9 @@ pub enum TabEvent {
     },
     /// The navigation in flight is abandoned.
     Cancel,
+    /// The navigation that failed with an answer that is not the tab's to show (see
+    /// [`TabHandle::withdraw`]) is withdrawn.
+    Withdraw,
     /// A render pass starts.
     RenderStarted,
     /// A render pass ended.
@@ -737,6 +774,22 @@ impl<B: TabBackend> TabInstance<B> {
                     Applied::Yes,
                 )
             }
+            (
+                S::Failed {
+                    error: TabError::NotFrames { .. } | TabError::Redirected { .. },
+                    last_good,
+                },
+                TabEvent::Withdraw,
+            ) => (
+                match last_good {
+                    Some(page) if self.pages.contains_key(&page) => S::Ready {
+                        page,
+                        last_good: Some(page),
+                    },
+                    _ => S::Idle,
+                },
+                Applied::Yes,
+            ),
             (S::Ready { page, last_good }, TabEvent::RenderStarted) => {
                 (S::Rendering { page, last_good }, Applied::Yes)
             }
@@ -867,7 +920,10 @@ impl<B: TabBackend> TabInstance<B> {
                 }
             },
             HistoryTarget::At(i) if i < self.history.len() => {
-                self.history[i].page = Some(page);
+                self.history[i] = HistoryEntry {
+                    path,
+                    page: Some(page),
+                };
                 self.cursor = Some(i);
             }
             HistoryTarget::At(_) => {}
@@ -1291,13 +1347,22 @@ impl<B: TabBackend> TabHandle<B> {
         .await
     }
 
-    /// Navigates to `path` (a new history entry). Resolves when this navigation has loaded,
-    /// failed, or been overtaken by a newer one.
+    /// Navigates to `path` (a new history entry), as a navigation the user or a page of the
+    /// same site started. Resolves when this navigation has loaded, failed, or been overtaken
+    /// by a newer one.
     pub async fn navigate(&self, path: &str) {
+        self.navigate_as(path, SiteContext::SameSite).await;
+    }
+
+    /// Navigates to `path` (a new history entry) as a navigation started in cookie context
+    /// `site`: [`SiteContext::CrossSiteNavigation`] when another site started it (a link or a
+    /// redirect on another site's page), so the origin's `SameSite=Strict` cookies stay out.
+    /// Resolves as [`TabHandle::navigate`] does.
+    pub async fn navigate_as(&self, path: &str, site: SiteContext) {
         let nav = self
             .borrow_mut()
             .begin(path.to_owned(), HistoryTarget::Push);
-        self.load(nav, path.to_owned()).await;
+        self.load(nav, path.to_owned(), site).await;
     }
 
     /// Starts the page at `path` (a new history entry) from props the embedder already has:
@@ -1311,7 +1376,10 @@ impl<B: TabBackend> TabHandle<B> {
         let nav = self
             .borrow_mut()
             .begin(path.to_owned(), HistoryTarget::Push);
-        if let Err(error) = self.load_inner(nav, path, Some(&props)).await {
+        if let Err(error) = self
+            .load_inner(nav, path, Some(&props), SiteContext::SameSite)
+            .await
+        {
             self.borrow_mut().apply(TabEvent::LoadFailed { nav, error });
         }
     }
@@ -1328,7 +1396,7 @@ impl<B: TabBackend> TabHandle<B> {
         let nav = self
             .borrow_mut()
             .begin(path.clone(), HistoryTarget::Replace);
-        self.load(nav, path).await;
+        self.load(nav, path, SiteContext::SameSite).await;
     }
 
     /// Goes back one entry. Returns whether there was one.
@@ -1358,7 +1426,7 @@ impl<B: TabBackend> TabHandle<B> {
                 self.borrow_mut().apply(TabEvent::Restore { nav, page });
                 self.settle();
             }
-            None => self.load(nav, path).await,
+            None => self.load(nav, path, SiteContext::SameSite).await,
         }
         true
     }
@@ -1369,26 +1437,39 @@ impl<B: TabBackend> TabHandle<B> {
         self.settle();
     }
 
+    /// Withdraws the navigation that just failed because its answer is not the tab's to show
+    /// ([`TabError::NotFrames`], [`TabError::Redirected`]) when the embedder took that answer
+    /// elsewhere (opened it outside the browser): the tab shows its last good page again, or
+    /// nothing. Any other state is left as it is. Returns whether it applied.
+    pub fn withdraw(&self) -> bool {
+        let applied = self.borrow_mut().apply(TabEvent::Withdraw) == Applied::Yes;
+        self.settle();
+        applied
+    }
+
     /// Closes the tab: its pages, grants and prompts go, and its GPU account closes.
     pub fn close(&self) {
         self.borrow_mut().apply(TabEvent::Close);
         self.settle();
     }
 
-    async fn load(&self, nav: NavId, path: String) {
-        if let Err(error) = self.load_inner(nav, &path, None).await {
+    async fn load(&self, nav: NavId, path: String, site: SiteContext) {
+        if let Err(error) = self.load_inner(nav, &path, None, site).await {
             self.borrow_mut().apply(TabEvent::LoadFailed { nav, error });
         }
         self.settle();
     }
 
-    /// Loads `path` for `nav`: the full stream, or with `inline_props` only the code (the props
-    /// are those bytes).
+    /// Loads `path` for `nav` (a navigation started in cookie context `site`): the full
+    /// stream, or with `inline_props` only the code (the props are those bytes). The page is
+    /// kept under the path where the fetcher's redirects ended: its route values, its history
+    /// entry and the base its links resolve against come from there.
     async fn load_inner(
         &self,
         nav: NavId,
         path: &str,
         inline_props: Option<&[u8]>,
+        site: SiteContext,
     ) -> Result<(), TabError> {
         let (ctx, digest) = {
             let tab = self.borrow();
@@ -1397,7 +1478,6 @@ impl<B: TabBackend> TabHandle<B> {
         };
         let shared = ctx.shared.clone();
         let limits = shared.limits;
-        let load_err = |e: LoadError| TabError::Load(Diagnostic::general(path, e.to_string()));
         let mut stream = open_page(
             &*shared.fetcher,
             &ctx.origin,
@@ -1408,11 +1488,29 @@ impl<B: TabBackend> TabHandle<B> {
             } else {
                 RequestMode::Full
             },
+            site,
             &limits,
             &ctx.stats,
         )
         .await
-        .map_err(load_err)?;
+        .map_err(|e| match e {
+            LoadError::NotFrames { url, content_type } => TabError::NotFrames { url, content_type },
+            LoadError::Redirect {
+                url,
+                status,
+                location,
+            } => TabError::Redirected {
+                url,
+                status,
+                location,
+            },
+            e => TabError::Load(Diagnostic::general(path, e.to_string())),
+        })?;
+        // Where the redirects the fetcher followed ended (`open_page` checked the origin).
+        let landed =
+            crate::nav::parse_url(stream.url()).map_or_else(|_| path.to_owned(), |u| u.path);
+        let path = landed.as_str();
+        let load_err = |e: LoadError| TabError::Load(Diagnostic::general(path, e.to_string()));
         let mut header: Option<RouteHeader> = None;
         let mut bundle = CodeBundle::default();
         loop {

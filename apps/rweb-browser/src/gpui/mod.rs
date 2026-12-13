@@ -18,9 +18,19 @@
 //!
 //! A navigation runs as one task per tab; starting another drops (cancels) it. While it runs
 //! it redraws on every state change of the runtime tab (fetching, code, props). When it ends,
-//! [`BrowserTab::finished`] decides whether it still counts. Page tasks run as detached tasks
-//! and report to [`BrowserTab::tasks_done`]. The embedder's requests (clipboard, file picker)
-//! and prompt changes wake one service task, which answers them with the window's services.
+//! [`BrowserTab::finished`] decides whether it still counts, and what the answer was (a
+//! redirect to another origin comes back as the next navigation to run). Page tasks run as
+//! detached tasks and report to [`BrowserTab::tasks_done`]. The embedder's requests
+//! (clipboard, file picker, an address for the system browser), prompt changes and what web
+//! surfaces sent wake one service task, which answers them with the window's services and
+//! hands the surfaces' events to their tabs ([`Tabs::serve_web`]).
+//!
+//! # HTML pages
+//!
+//! A tab whose page is HTML holds a web surface of the window's [`WebSurfaces`] (see
+//! [`BrowserWindow::with_web`]). This window draws a placeholder in the page area naming the
+//! address; a backend places its web view there. Without a backend the page area says the
+//! page is HTML and this build cannot show it. A blocked page says why.
 
 pub mod page;
 
@@ -52,9 +62,10 @@ use crate::cli::SmokeOutcome;
 use crate::devtools::{Devtools, DevtoolsEvent, EditState, Snapshot, bytes_text};
 use crate::embedder::{BrowserEmbedder, ServiceRequest};
 use crate::find::{FindBar, FindEvent};
-use crate::tab::{BrowserTab, LoadState, Nav, PageView, Tasks};
+use crate::tab::{BrowserTab, Finished, LoadState, Nav, PageView, Tasks};
 use crate::tabs::Tabs;
 use crate::urlbar::{Typing, TypingEvent, UrlBar};
+use crate::web::WebSurfaces;
 
 actions!(
     rweb_browser,
@@ -298,6 +309,14 @@ impl BrowserWindow {
         self
     }
 
+    /// With `web` for its tabs' HTML pages: the profile's policy, known Rust origins and jar,
+    /// and the web view backend, if any. `web` must wake this window's embedder (be made with
+    /// it). Call it before the first navigation.
+    pub fn with_web(mut self, web: WebSurfaces) -> Self {
+        self.tabs.set_web(Rc::new(web));
+        self
+    }
+
     /// The tabs.
     pub fn tabs(&self) -> &Tabs {
         &self.tabs
@@ -525,8 +544,9 @@ impl BrowserWindow {
     ) {
         if let Some(index) = self.tabs.index_of(id)
             && let Some(tab) = self.tabs.get_mut(index)
+            && let Finished::Continue(next) = tab.finished(generation, result)
         {
-            tab.finished(generation, result);
+            self.run_nav(id, next, cx);
         }
         self.check_smoke(cx);
         cx.notify();
@@ -608,7 +628,11 @@ impl BrowserWindow {
                     })
                     .detach();
                 }
+                ServiceRequest::OpenExternally(url) => cx.open_url(&url),
             }
+        }
+        for (id, nav) in self.tabs.serve_web() {
+            self.run_nav(id, nav, cx);
         }
         // Prompts changed, or a request was queued: draw again.
         cx.notify();
@@ -925,6 +949,7 @@ impl BrowserWindow {
             LoadState::Ready { .. } => None,
             LoadState::Failed { error, .. } => Some(error.to_string()),
             LoadState::Crashed { reason, .. } => Some(reason),
+            LoadState::Blocked { url, reason, .. } => Some(format!("{url}: {reason}")),
         };
         let Some(report) = smoke.take() else { return };
         let started = smoke.started;
@@ -998,6 +1023,22 @@ impl BrowserWindow {
                 ui.scene = None;
                 ui.shown = None;
                 return error_page("The page crashed", &reason, true, cx).into_any_element();
+            }
+            PageView::Blocked { url, reason } => {
+                ui.scene = None;
+                ui.shown = None;
+                let title = format!("{url} was not shown");
+                return error_page(&title, &reason.to_string(), false, cx).into_any_element();
+            }
+            PageView::Web {
+                url,
+                title,
+                loading,
+                ..
+            } => {
+                ui.scene = None;
+                ui.shown = None;
+                return web_placeholder(&url, title.as_deref(), loading).into_any_element();
             }
             PageView::Page {
                 page,
@@ -1496,6 +1537,7 @@ impl BrowserWindow {
                 bytes_text(s.gpu.2)
             ),
             format!("received: {}", bytes_text(s.bytes_received)),
+            s.engine_line(),
         ];
         let mut diagnostics: Vec<String> = s.error.iter().cloned().collect();
         diagnostics.extend(s.diagnostics.iter().map(|d| d.to_string()));
@@ -1585,6 +1627,31 @@ fn blank_page() -> impl IntoElement {
         .justify_center()
         .text_color(rgba(0x7171_7aff))
         .child("Type an address above.")
+}
+
+/// Where a web surface shows an HTML page: the page area names the address while the web
+/// view (a backend's, placed over this area) draws it.
+fn web_placeholder(url: &str, title: Option<&str>, loading: bool) -> impl IntoElement {
+    let state = if loading { "loading" } else { "shown" };
+    let label = format!("HTML page ({state}): {url}");
+    div()
+        .id("page-web")
+        .test_support()
+        .aria_label(SharedString::from(label))
+        .size_full()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .p(px(24.))
+        .text_color(rgba(0x5252_5bff))
+        .child(
+            div()
+                .font_weight(FontWeight::BOLD)
+                .child(SharedString::from(title.unwrap_or("HTML page").to_owned())),
+        )
+        .child(SharedString::from(format!(
+            "This page is HTML, shown by the web view: {url}"
+        )))
 }
 
 fn error_page(

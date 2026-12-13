@@ -1,15 +1,22 @@
 //! The window's tabs: an ordered list with one active, never empty.
+//!
+//! The list also says which tab's web surface is shown: every select, new tab and close tells
+//! the window's [`WebSurfaces`] which tab is in front, and its pool shows that tab's surface
+//! and hides (or hibernates) the others.
 
 use std::rc::Rc;
 
 use rweb_runtime::Runtime;
 
-use crate::tab::BrowserTab;
+use crate::embedder::BrowserEmbedder;
+use crate::tab::{BrowserTab, Nav, Slot};
+use crate::web::{WebProfile, WebSurfaces};
 
 /// The tab strip's model. Closing the last tab leaves one empty tab.
 #[derive(Debug)]
 pub struct Tabs {
     runtime: Rc<Runtime>,
+    web: Rc<WebSurfaces>,
     tabs: Vec<BrowserTab>,
     active: usize,
     next_id: u64,
@@ -17,10 +24,20 @@ pub struct Tabs {
 }
 
 impl Tabs {
-    /// One empty tab on `runtime`.
+    /// One empty tab on `runtime`, with a web profile of their own and no web view.
     pub fn new(runtime: Rc<Runtime>) -> Self {
+        let web = WebSurfaces::new(
+            Rc::new(WebProfile::default()),
+            Rc::new(BrowserEmbedder::new()),
+        );
+        Self::with_web(runtime, Rc::new(web))
+    }
+
+    /// One empty tab on `runtime`, whose HTML pages go to `web`.
+    pub fn with_web(runtime: Rc<Runtime>, web: Rc<WebSurfaces>) -> Self {
         let mut t = Self {
             runtime,
+            web,
             tabs: Vec::new(),
             active: 0,
             next_id: 0,
@@ -30,18 +47,62 @@ impl Tabs {
         t
     }
 
+    /// Moves every tab to `web` (see [`BrowserTab::set_web`]).
+    pub fn set_web(&mut self, web: Rc<WebSurfaces>) {
+        for tab in &mut self.tabs {
+            tab.set_web(web.clone());
+        }
+        self.web = web;
+        self.front();
+    }
+
     /// The runtime.
     pub fn runtime(&self) -> &Rc<Runtime> {
         &self.runtime
     }
 
+    /// The window's web surfaces.
+    pub fn web(&self) -> &Rc<WebSurfaces> {
+        &self.web
+    }
+
     /// Opens an empty tab after the others and makes it active; its index.
     pub fn new_tab(&mut self) -> usize {
-        self.tabs.push(BrowserTab::new(self.runtime.clone()));
+        self.tabs
+            .push(BrowserTab::with_web(self.runtime.clone(), self.web.clone()));
         self.next_id += 1;
         self.ids.push(self.next_id);
         self.active = self.tabs.len() - 1;
+        self.front();
         self.active
+    }
+
+    /// Tells the surfaces which tab is in front.
+    fn front(&self) {
+        self.web
+            .set_active(self.tabs.get(self.active).map(BrowserTab::web_key));
+    }
+
+    /// Hands what the web surfaces sent to their tabs (see [`BrowserTab::serve_web`]): the
+    /// navigations they started, by tab id, for the window to run. What no tab's surface sent
+    /// any more is dropped.
+    pub fn serve_web(&mut self) -> Vec<(u64, Nav)> {
+        let mut navs = Vec::new();
+        for (tab, id) in self.tabs.iter_mut().zip(&self.ids) {
+            if let Some(nav) = tab.serve_web() {
+                navs.push((*id, nav));
+            }
+        }
+        let held: Vec<_> = self
+            .tabs
+            .iter()
+            .filter_map(|t| match t.slot() {
+                Slot::Web(w) => Some(w.surface),
+                _ => None,
+            })
+            .collect();
+        self.web.discard_unclaimed(|id| held.contains(&id));
+        navs
     }
 
     /// Closes tab `index` (its runtime tab and everything it held go). The tab to its right
@@ -59,6 +120,7 @@ impl Tabs {
         } else if index < self.active || self.active >= self.tabs.len() {
             self.active = self.active.saturating_sub(1).min(self.tabs.len() - 1);
         }
+        self.front();
         true
     }
 
@@ -66,6 +128,7 @@ impl Tabs {
     pub fn select(&mut self, index: usize) -> bool {
         if index < self.tabs.len() {
             self.active = index;
+            self.front();
             true
         } else {
             false

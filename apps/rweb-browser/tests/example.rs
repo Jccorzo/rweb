@@ -77,7 +77,7 @@ fn tab() -> BrowserTab {
 fn drive(tab: &mut BrowserTab, nav: Option<Nav>) {
     let nav = nav.expect("a navigation");
     let result = block_on(nav.future);
-    assert!(tab.finished(nav.generation, result));
+    assert!(tab.finished(nav.generation, result).taken());
     let state = tab.load_state();
     assert!(matches!(state, LoadState::Ready { .. }), "{state:?}");
 }

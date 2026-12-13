@@ -206,6 +206,58 @@ fn a_late_response_of_an_older_navigation_is_dropped() {
     assert_eq!(cursor, Some(0));
 }
 
+fn failure(t: &TreeTab) -> Option<TabError> {
+    match t.handle().borrow().state() {
+        TabState::Failed { error, .. } => Some(error.clone()),
+        _ => None,
+    }
+}
+
+#[test]
+fn an_answer_that_is_not_the_tabs_fails_typed_and_can_be_withdrawn() {
+    let server = Server::default();
+    server.answer("/orders/1", Answer::frames(&detail_bytes(1).all()));
+    server.answer(
+        "/login",
+        Answer::full(200, "text/html; charset=utf-8", b"<form>"),
+    );
+    server.answer(
+        "/away",
+        Answer::full(302, "text/plain", b"").header("location", "https://idp.test/a"),
+    );
+    let rt = runtime(&server, RuntimeLimits::DEFAULT);
+    let t = tab(&rt);
+    // Nothing to withdraw yet.
+    assert!(!t.handle().withdraw());
+    run(t.handle().navigate("/orders/1"));
+    run(t.handle().navigate("/login"));
+    assert_eq!(
+        failure(&t),
+        Some(TabError::NotFrames {
+            url: format!("{ORIGIN}/login"),
+            content_type: "text/html; charset=utf-8".into(),
+        })
+    );
+    assert!(t.handle().withdraw());
+    assert_eq!(t.handle().state_name(), "ready");
+    assert_eq!(t.handle().borrow().history().0.len(), 1);
+    run(t.handle().navigate("/away"));
+    assert_eq!(
+        failure(&t),
+        Some(TabError::Redirected {
+            url: format!("{ORIGIN}/away"),
+            status: 302,
+            location: "https://idp.test/a".into(),
+        })
+    );
+    assert!(t.handle().withdraw());
+    // Any other failure stays.
+    server.answer("/gone", Answer::full(404, "text/plain", b""));
+    run(t.handle().navigate("/gone"));
+    assert!(!t.handle().withdraw());
+    assert_eq!(t.handle().state_name(), "failed");
+}
+
 #[test]
 fn back_forward_reload_and_cancel() {
     let server = Server::default();

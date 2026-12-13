@@ -145,7 +145,7 @@ fn step(tab: &mut BrowserTab, f: impl FnOnce(&mut BrowserTab) -> Nav) {
 fn drive(tab: &mut BrowserTab, nav: Nav) {
     let result = run(nav.future);
     assert!(
-        tab.finished(nav.generation, result),
+        tab.finished(nav.generation, result).taken(),
         "an overtaken navigation"
     );
 }
@@ -271,7 +271,7 @@ fn the_bar_follows_the_load_through_its_stages() {
     pipe.push(&bytes.props);
     pipe.close();
     let result = run(future);
-    assert!(s.tab.finished(generation, result));
+    assert!(s.tab.finished(generation, result).taken());
     assert_eq!(s.tab.url_bar(), UrlBar::Idle);
     assert_eq!(title(&mut s.tab), "Slow");
 }
@@ -435,7 +435,7 @@ fn a_late_response_of_an_overtaken_navigation_is_dropped() {
     pipe.push(&doc_bytes("/slow", "Slow", &[]));
     pipe.close();
     let result = run(slow_future);
-    assert!(!s.tab.finished(slow.generation, result), "dropped");
+    assert!(!s.tab.finished(slow.generation, result).taken(), "dropped");
     assert_eq!(title(&mut s.tab), "Fast");
     assert_eq!(s.tab.address(), Some(&at(ORIGIN, "/fast")));
     assert_eq!(s.tab.url_bar(), UrlBar::Idle);
@@ -454,7 +454,7 @@ fn a_late_response_of_an_overtaken_navigation_is_dropped() {
     pipe.push(&doc_bytes("/slow2", "Slow", &[]));
     pipe.close();
     let result = run(slow_future);
-    assert!(!s.tab.finished(slow.generation, result));
+    assert!(!s.tab.finished(slow.generation, result).taken());
     assert_eq!(title(&mut s.tab), "O");
 
     // Stop abandons the load in flight and keeps the page.
@@ -467,7 +467,7 @@ fn a_late_response_of_an_overtaken_navigation_is_dropped() {
     s.tab.stop();
     drop(f);
     assert_eq!(title(&mut s.tab), "O");
-    assert!(!s.tab.finished(nav.generation, Ok(())));
+    assert!(!s.tab.finished(nav.generation, Ok(())).taken());
 }
 
 #[test]
@@ -645,7 +645,7 @@ fn a_crash_closes_the_runtime_tab_and_reload_recovers() {
     let nav = tab.open(at(ORIGIN, "/boom"));
     let result = run(nav.future);
     assert!(result.is_err());
-    assert!(tab.finished(nav.generation, result));
+    assert!(tab.finished(nav.generation, result).taken());
     assert!(matches!(tab.slot(), Slot::Crashed { .. }));
     let state = tab.load_state();
     assert!(

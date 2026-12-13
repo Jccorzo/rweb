@@ -747,8 +747,12 @@ async fn same_origin_redirects_are_followed_for_get() {
     ] {
         let mut r = fetcher.fetch(get(format!("{base}{path}"))).await.unwrap();
         assert_eq!(r.status, 200, "{path}");
+        // The response says where the redirects ended.
+        assert_eq!(r.url, format!("{base}{end}"), "{path}");
         assert_eq!(text(&mut r).await, end, "{path}");
     }
+    let r = fetcher.fetch(get(format!("{base}/plain"))).await.unwrap();
+    assert_eq!(r.url, format!("{base}/plain"));
     // A POST's redirect comes back as it is.
     let r = fetcher
         .fetch(Request {
@@ -778,6 +782,7 @@ async fn a_cross_origin_redirect_is_returned_unchanged() {
         .await
         .unwrap();
     assert_eq!(r.status, 302);
+    assert_eq!(r.url, format!("http://127.0.0.1:{}/cross", server.port()));
     let location = format!("http://localhost:{}/end", server.port());
     assert_eq!(r.header("location"), Some(location.as_str()));
     assert_eq!(text(&mut r).await, "moved");
@@ -851,6 +856,16 @@ fn cookie_handler(port: Arc<AtomicU16>) -> Handler {
                     format!("https://localhost:{}/echo", port.load(Ordering::SeqCst)),
                 ),
             "/set" => response.header("set-cookie", "other=1; Path=/"),
+            "/html" => response
+                .header("content-type", "text/html")
+                .header("set-cookie", "html=1; Path=/"),
+            "/frames" => response
+                .header("content-type", rweb_protocol::http::MEDIA_FRAME)
+                .header("set-cookie", "frames=1; Path=/"),
+            "/to-html" => response
+                .status(303)
+                .header("set-cookie", "hop=1; Path=/")
+                .header("location", "/html"),
             "/clear" => response.header("set-cookie", "sid=; Max-Age=0; Path=/"),
             _ => response,
         };
@@ -924,6 +939,53 @@ async fn the_jar_applies_at_every_hop_and_to_no_other_origin() {
         let mut r = fetcher.fetch(get(format!("{base}/echo"))).await.unwrap();
         assert_eq!(text(&mut r).await, "left=1");
     }
+}
+
+#[tokio::test]
+async fn a_navigation_stores_cookies_from_redirects_and_frames_only() {
+    let pki = pki();
+    let port = Arc::new(AtomicU16::new(0));
+    let server = https_server(
+        server_tls(&pki, &[b"h2"]),
+        cookie_handler(port.clone()),
+        Mode::Normal,
+    )
+    .await;
+    port.store(server.port(), Ordering::SeqCst);
+    let jar = CookieJar::default();
+    let fetcher = trusting(&pki, NativeLimits::DEFAULT).with_cookies(jar.clone());
+    let base = format!("https://127.0.0.1:{}", server.port());
+    let navigate = |path: &str, site| {
+        let mut r = get(format!("{base}{path}"));
+        r.credentials = Credentials::Navigation(site);
+        fetcher.fetch(r)
+    };
+    let names = || {
+        let mut n: Vec<String> = jar
+            .cookies_for_host("127.0.0.1")
+            .iter()
+            .map(|c| c.name().to_owned())
+            .collect();
+        n.sort();
+        n
+    };
+    // An HTML answer is not the runtime's: its cookie stays out of the jar (whatever shows
+    // the page asks for it with its own cookies).
+    let r = navigate("/html", SiteContext::SameSite).await.unwrap();
+    assert_eq!(r.header("set-cookie"), None);
+    assert!(names().is_empty());
+    // A redirect hop's cookie is stored and goes with the next hop; the HTML page it ends
+    // at still stores nothing.
+    let mut r = navigate("/to-html", SiteContext::SameSite).await.unwrap();
+    assert_eq!(r.url, format!("{base}/html"));
+    assert_eq!(text(&mut r).await, "hop=1");
+    assert_eq!(names(), ["hop"]);
+    // A frame stream's cookie is stored, and the jar's cookies went with the request.
+    let mut r = navigate("/frames", SiteContext::CrossSiteNavigation)
+        .await
+        .unwrap();
+    assert_eq!(text(&mut r).await, "hop=1");
+    assert_eq!(names(), ["frames", "hop"]);
 }
 
 #[tokio::test]
