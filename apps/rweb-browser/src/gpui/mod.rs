@@ -1628,56 +1628,56 @@ impl Render for BrowserWindow {
                     )),
                 )
         });
-        let root =
-            div()
-                .id("browser")
-                .key_context(KEY_CONTEXT)
-                .track_focus(&self.focus)
-                .size_full()
-                .flex()
-                .flex_col()
-                .bg(rgba(0xffff_ffff))
-                .text_color(rgba(0x1818_1bff))
-                .text_size(px(14.))
-                .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
-                .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
-                    let i = this.tabs.active_index();
-                    this.close_tab(i, window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &Reload, _, cx| this.reload(cx)))
-                .on_action(cx.listener(|this, _: &Stop, _, cx| this.stop(cx)))
-                .on_action(cx.listener(|this, _: &Back, _, cx| this.back(cx)))
-                .on_action(cx.listener(|this, _: &Forward, _, cx| this.forward(cx)))
-                .on_action(cx.listener(|this, _: &FocusUrl, window, cx| this.focus_url(window, cx)))
-                .on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(window, cx)))
-                .on_action(cx.listener(|this, _: &ToggleDevtools, window, cx| {
+        div()
+            .id("browser")
+            .key_context(KEY_CONTEXT)
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgba(0xffff_ffff))
+            .text_color(rgba(0x1818_1bff))
+            .text_size(px(14.))
+            .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                let i = this.tabs.active_index();
+                this.close_tab(i, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &Reload, _, cx| this.reload(cx)))
+            .on_action(cx.listener(|this, _: &Stop, _, cx| this.stop(cx)))
+            .on_action(cx.listener(|this, _: &Back, _, cx| this.back(cx)))
+            .on_action(cx.listener(|this, _: &Forward, _, cx| this.forward(cx)))
+            .on_action(cx.listener(|this, _: &FocusUrl, window, cx| this.focus_url(window, cx)))
+            .on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &ToggleDevtools, window, cx| {
                     this.toggle_devtools(window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy_selection(cx)))
-                .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
-                    if this.tabs.active().typing().is_text() {
-                        this.tabs.active_mut().type_event(TypingEvent::Escape);
-                        window.focus(&this.focus, cx);
-                    } else {
-                        this.close_find(cx);
-                    }
-                    cx.notify();
-                }))
-                .child(self.render_tab_strip(cx))
-                .child(self.render_toolbar(cx))
-                .children(self.render_permissions(cx))
-                .children(notice)
-                .children(self.render_find(cx))
-                .child(
-                    div()
-                        .id("page")
-                        .test_support()
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_hidden()
-                        .child(page),
-                )
-                .children(self.render_devtools(cx));
-        root
+                }),
+            )
+            .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy_selection(cx)))
+            .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+                if this.tabs.active().typing().is_text() {
+                    this.tabs.active_mut().type_event(TypingEvent::Escape);
+                    window.focus(&this.focus, cx);
+                } else {
+                    this.close_find(cx);
+                }
+                cx.notify();
+            }))
+            .child(self.render_tab_strip(cx))
+            .child(self.render_toolbar(cx))
+            .children(self.render_permissions(cx))
+            .children(notice)
+            .children(self.render_find(cx))
+            .child(
+                div()
+                    .id("page")
+                    .test_support()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(page),
+            )
+            .children(self.render_devtools(cx))
     }
 }

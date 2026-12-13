@@ -8,7 +8,7 @@
 //!
 //! The model (addresses, the URL bar, history, tabs, prompts, devtools, find, the network
 //! thread) has no windowing dependency and is always compiled; the window is behind the
-//! `gpui` feature ([`gpui`], built on the stable toolchain).
+//! `gpui` feature (module `gpui`, built on the stable toolchain).
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]

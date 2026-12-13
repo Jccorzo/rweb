@@ -3,7 +3,6 @@
 //! reload, failures and retry, the navigation generation, permission prompts and pills, local
 //! code edits, crashes, and what closing a tab releases.
 
-#[allow(dead_code)]
 #[path = "../../../crates/rweb-runtime/tests/support/mod.rs"]
 mod support;
 

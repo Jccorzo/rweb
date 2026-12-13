@@ -11,7 +11,6 @@
 #[path = "../../../examples/orders/tests/support/mod.rs"]
 mod orders;
 
-#[allow(dead_code)]
 #[path = "../../../crates/rweb-runtime/tests/support/mod.rs"]
 mod scripted;
 
