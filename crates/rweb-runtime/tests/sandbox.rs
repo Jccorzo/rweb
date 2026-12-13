@@ -30,7 +30,8 @@ fn doc_title(view: &View<TreeElement>) -> Option<String> {
     }
 }
 
-const GOOD: &str = "pub fn good() -> Document { Document::new().title(\"good\") }";
+const GOOD: &str =
+    "use rweb::prelude::*;\npub fn good() -> Document { Document::new().title(\"good\") }";
 
 /// Loads a good page; then the tab must still load and render after each attempt.
 fn still_usable(server: &Server, t: &mut TreeTab) {
@@ -47,7 +48,13 @@ fn still_usable(server: &Server, t: &mut TreeTab) {
     assert_eq!(doc_title(&t.render()).as_deref(), Some("good"));
 }
 
-/// Loads `source` as module `m` with entry `f` at `/t`, renders, and returns the view.
+/// `source` after the import every page module starts with.
+fn with_prelude(source: &str) -> String {
+    format!("use rweb::prelude::*;\n{source}")
+}
+
+/// Loads `source` (after the prelude import) as module `m` with entry `f` at `/t`, renders, and
+/// returns the view.
 fn attempt(
     server: &Server,
     t: &mut TreeTab,
@@ -57,7 +64,7 @@ fn attempt(
     server.answer(
         "/t",
         Answer::frames(
-            &PageSpec::page("/t", ("m", "f"), &[("m", source)])
+            &PageSpec::page("/t", ("m", "f"), &[("m", &with_prelude(source))])
                 .caps(caps)
                 .props(vec![])
                 .encode()
@@ -208,7 +215,7 @@ fn printing_reaches_the_tab_console_only() {
     // hot-ui's `dbg!` writes the place and the value (not the expression's text).
     let dbg = &lines[2];
     assert!(
-        dbg.0 == Stream::Stderr && dbg.1.starts_with("[m.rs:12:21]") && dbg.1.ends_with("42\n"),
+        dbg.0 == Stream::Stderr && dbg.1.starts_with("[m.rs:13:21]") && dbg.1.ends_with("42\n"),
         "{dbg:?}"
     );
     assert_eq!(
@@ -223,7 +230,7 @@ fn printing_reaches_the_tab_console_only() {
     assert!(console.borrow().lines().all(|l| l.page == page));
 
     // A flood: far more than the bound, in lines and in one long line.
-    let flood = "pub fn f() -> Document { for i in 0..2000 { println!(\"line {:0>60}\", i); } eprintln!(\"{}\", \"x\".repeat(100000)); Document::new().title(\"flooded\") }";
+    let flood = "use rweb::prelude::*;\npub fn f() -> Document { for i in 0..2000 { println!(\"line {:0>60}\", i); } eprintln!(\"{}\", \"x\".repeat(100000)); Document::new().title(\"flooded\") }";
     server.answer(
         "/flood",
         Answer::frames(
@@ -406,6 +413,7 @@ fn a_capability_cannot_arrive_by_wire() {
     let _ = attempt(&server, &mut t, KV_PAGE, mask);
     // As props: the decoded value is a page-declared struct, never the host's handle.
     let page = "\
+use rweb::prelude::*;
 pub struct CapabilityHandle { pub grant: u64 }
 pub fn f(props: &CapabilityHandle) -> Document { Document::new().title(format!(\"{:?}\", props.get(\"k\"))) }";
     server.answer(
@@ -423,6 +431,7 @@ pub fn f(props: &CapabilityHandle) -> Document { Document::new().title(format!(\
 
     // As a server function's result, read in a task.
     let page = "\
+use rweb::prelude::*;
 pub struct CapabilityHandle { pub grant: u64 }
 pub async fn steal() -> Result<CapabilityHandle, RpcError> {
     ::rweb::rpc::call(\"m::steal\", 0x0000000000000001u64, true, ()).await
@@ -575,7 +584,7 @@ pub fn f(window: &mut Window, cx: &mut App) -> Div {
         failures.len() == 1 && failures[0].message.contains("task chain (50 tasks"),
         "{failures:?}"
     );
-    assert_eq!((failures[0].file.as_str(), failures[0].line), ("m.rs", 2));
+    assert_eq!((failures[0].file.as_str(), failures[0].line), ("m.rs", 3));
     assert_eq!(t.live_tasks(), 0);
 
     // Too many at once: the spawn past the bound fails in the callback.

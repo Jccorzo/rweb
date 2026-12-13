@@ -270,3 +270,71 @@ fn an_import_the_sdk_does_not_have_fails_at_the_import() {
         assert!(message.contains("m.rs"), "{message} for {body}");
     }
 }
+
+/// An SDK item answers under its own module's path and no other: not under another SDK
+/// module, not under a made-up qualifier, and not without an import.
+#[test]
+fn an_sdk_item_answers_only_under_its_own_path() {
+    let doc = |body: &str| {
+        format!(
+            "pub fn f() -> rweb::doc::Document {{ let _ = {body}; rweb::doc::Document::new() }}"
+        )
+    };
+    let attempts = [
+        // Another SDK module's path.
+        doc("rweb::scene::Document::new()"),
+        doc("rweb::doc::Camera3d::perspective(50.0)"),
+        doc("rweb::doc::OrbitControls::new()"),
+        doc("rweb::ui::Document::new()"),
+        doc("rweb::doc::Document::new().block(rweb::scene::DocBlock::Rule)"),
+        doc("rweb::scene::Light3d::ambient(rweb::doc::Color::WHITE, 0.3)"),
+        doc("rweb::doc::TableBlock::new([\"a\"]).align([rweb::scene::Alignment::Left])"),
+        doc("rweb::doc::shader_canvas_3d(\"x\")"),
+        doc("rweb::Document::new()"),
+        // A qualifier that is not the SDK's.
+        doc("other::Document::new()"),
+        doc("other::doc::Document::new()"),
+        doc("other::rweb::doc::Document::new()"),
+        doc("rweb::scene::Light3d::ambient(other::Color::WHITE, 0.3)"),
+        doc("other::rpc::call(\"m::f\", 1u64, true, ())"),
+        // No import: these are not names in the module.
+        doc("Document::new()"),
+        doc("DocBlock::text(\"x\")"),
+        doc("Camera3d::perspective(50.0)"),
+        // (A capitalized path nothing names reads as a unit variant of a type of the page's
+        // own; it is not the SDK's value, so no host function takes it.)
+        doc("rweb::scene::Light3d::ambient(Color::WHITE, 0.3)"),
+        doc("rweb::doc::Document::new().block(DocBlock::Rule)"),
+        doc("rweb::doc::TableBlock::new([\"a\"]).align([Alignment::Left])"),
+        doc("new()"),
+        doc("text(\"x\")"),
+        doc("perspective(50.0)"),
+        doc("shader_canvas_3d(\"x\")"),
+        doc("call(\"m::f\", 1u64, true, ())"),
+        // An import from the wrong module, used under the right type name.
+        format!("use other::Document;\n// item\n{}", doc("Document::new()")),
+        format!("use other::doc::*;\n// item\n{}", doc("Document::new()")),
+    ];
+    for source in &attempts {
+        let message = failure(source);
+        assert!(message.contains("m.rs"), "{message} for {source}");
+    }
+    // The same items by their own paths.
+    for body in [
+        "rweb::doc::Document::new()",
+        "rweb::prelude::Document::new()",
+        "rweb::scene::Camera3d::perspective(50.0)",
+        "rweb::scene::Color::WHITE",
+        "rweb::prelude::Color::BLACK",
+        "rweb::doc::DocBlock::Rule",
+        "rweb::doc::Alignment::Left",
+        "rweb::doc::InlineSpan::LineBreak",
+        "rweb::doc::InlineSpan::strong(\"x\")",
+        "rweb::scene::Light3d::ambient(rweb::scene::Color::WHITE, 0.3)",
+        "rweb::doc::Document::new().block(rweb::doc::DocBlock::Rule)",
+        "rweb::doc::TableBlock::new([\"a\"]).align([rweb::doc::Alignment::Left])",
+        "rweb::scene::shader_canvas_3d(\"x\")",
+    ] {
+        document(&doc(body));
+    }
+}

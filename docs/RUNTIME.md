@@ -375,15 +375,24 @@ import of it, or of a name a module does not have, is a diagnostic at the import
 
 `RpcError` is declared by the interpreter, once, in `rweb::rpc`. Every other name is the
 browser's own item: its module re-exports it from `rweb_sdk::<module>::<name>`, a crate name no
-module has, and that path is what the host is asked for. A unit test compares the table with
-the SDK's source: a public item added to an SDK module must be listed there, either as a name
-page code can use or as compiled-only.
+module has, and the host answers each function and constant at that path only
+(`bridge::host_path`). So an item answers under its own module's path and no other:
+
+- `rweb::scene::Document::new()` and `rweb::doc::Color::WHITE` are errors (the module has no
+  such name);
+- so are `other::Document::new()`, a bare `new()`, and `Document::new()` in a module that
+  imports nothing;
+- a capitalized path nothing names (`other::Color::WHITE`) reads as a unit variant of a type
+  of the page's own: it is not the SDK's value, and no host function takes it.
+
+A unit test compares the table with the SDK's source: a public item added to an SDK module
+must be listed there, either as a name page code can use or as compiled-only. Registering a
+host item whose name is not in the table fails in debug builds.
 
 ## Orbit controls
 
 Page code builds orbit controls with `OrbitControls::new()` or `OrbitControls::default()`;
-both give the same defaults. `default` is the only `default` the host has, and it answers at
-the path the SDK's `OrbitControls` stands for and nowhere else
-(`HostTable::register_fn_exact`): `default()` alone, or `default` under another type's name
-(`OriginHttp::default()`), is an unknown function. A page's own types' `default` resolve in
-the engine first.
+both give the same defaults. `default` is the only `default` the host has, and like every
+host function it answers only under the SDK's `OrbitControls`: `default()` alone, or
+`default` under another type's name (`OriginHttp::default()`), is an unknown function. A
+page's own types' `default` resolve in the engine first.

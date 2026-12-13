@@ -405,7 +405,7 @@ fn go(h: &Harness, cx: &mut TestAppContext, path: &str) {
 
 fn doc_bytes(path: &str, title: &str) -> Vec<u8> {
     let source = format!(
-        "pub fn page() -> Document {{ Document::new().title(\"{title}\").block(DocBlock::heading(1, \"{title}\")) }}"
+        "use rweb::prelude::*;\npub fn page() -> Document {{ Document::new().title(\"{title}\").block(DocBlock::heading(1, \"{title}\")) }}"
     );
     scripted::PageSpec::page(path, ("m", "page"), &[("m", &source)])
         .props(vec![])
@@ -416,6 +416,7 @@ fn doc_bytes(path: &str, title: &str) -> Vec<u8> {
 fn cap_page(cap: &str, id: &str, body: &str) -> String {
     format!(
         "\
+use rweb::prelude::*;
 pub struct Status {{ pub text: String }}
 pub fn f(c: {cap}, window: &mut Window, cx: &mut App) -> Div {{
     let state = window.use_keyed_state(\"status\", cx, |_, _| Status {{ text: \"idle\".to_string() }});

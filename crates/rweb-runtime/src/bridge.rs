@@ -188,17 +188,36 @@ pub fn context_method_allowed(kind: ContextKind, method: &str) -> bool {
     }
 }
 
-/// The path of the server-call function: what `rweb::rpc::call`, which projected stubs call,
-/// stands for (see [`crate::program::sdk_modules`]). It answers at this path only.
-pub const RPC_CALL: &str = "rweb_sdk::rpc::call";
+/// The path an SDK item stands for in page code, and the only path the host answers it at:
+/// `rweb_sdk::<module>::<item>`, where `item` is a function (`shader_canvas_3d`), an
+/// associated function (`Document::new`) or a constant (`Color::WHITE`). Page code reaches it
+/// through the SDK's modules ([`crate::program::sdk_modules`]), which re-export the item's
+/// first segment from there; so an item written under another module, another qualifier, or
+/// with no import at all, names nothing.
+pub fn host_path(module: &str, item: &str) -> String {
+    debug_assert!(
+        crate::program::SDK_MODULES
+            .iter()
+            .any(|m| m.name == module && m.host.contains(&item.split("::").next().unwrap_or(item))),
+        "`{module}::{item}` is not in the SDK module table"
+    );
+    format!("{}::{module}::{item}", crate::program::HOST_CRATE)
+}
 
-/// The path of the orbit controls' `default`, the only `default` the host answers, and at
-/// this path only: what `OrbitControls::default` stands for once page code has imported the
-/// type.
-pub const ORBIT_DEFAULT: &str = "rweb_sdk::scene::OrbitControls::default";
+/// Registers the function `item` of SDK module `module`, at [`host_path`] only.
+fn sdk_fn<B: TabBackend>(
+    t: &mut HostTable<B>,
+    module: &str,
+    item: &str,
+    f: impl Fn(Vec<RtVal<B>>, &mut Ctx<'_, B>) -> Result<RtVal<B>, String> + 'static,
+) {
+    t.register_fn_exact(&host_path(module, item), f);
+}
 
-/// The path `shader_canvas_3d` stands for once page code has imported it.
-pub const SHADER_CANVAS_3D: &str = "rweb_sdk::scene::shader_canvas_3d";
+/// Registers the constant `item` of SDK module `module`, at [`host_path`] only.
+fn sdk_const<B: TabBackend>(t: &mut HostTable<B>, module: &str, item: &str, value: HotVal) {
+    t.register_const_exact(&host_path(module, item), value);
+}
 
 /// The element constructors every backend answers itself.
 pub const ELEMENT_CONSTRUCTORS: &[&str] = &["div", "h_flex", "v_flex"];
@@ -217,7 +236,7 @@ pub fn install<B: TabBackend>(table: &mut HostTable<B>) {
     install_doc(table);
     install_scene(table);
     install_caps(table);
-    table.register_fn_exact(RPC_CALL, |mut args, ctx| {
+    sdk_fn(table, "rpc", "call", |mut args, ctx| {
         if args.len() != 4 {
             return Err(
                 "`rweb::rpc::call` takes a name, a schema, idempotence and arguments".into(),
@@ -241,28 +260,28 @@ pub fn install<B: TabBackend>(table: &mut HostTable<B>) {
 }
 
 fn install_doc<B: TabBackend>(t: &mut HostTable<B>) {
-    t.register_fn("Document::new", |_, _| Ok(op(Document::new())));
-    t.register_fn("DocBlock::heading", |a, _| {
+    sdk_fn(t, "doc", "Document::new", |_, _| Ok(op(Document::new())));
+    sdk_fn(t, "doc", "DocBlock::heading", |a, _| {
         let level = int(arg(&a, 0)?, "the level")?.clamp(1, 6) as u8;
         Ok(op(DocBlock::heading(
             level,
             string(arg(&a, 1)?, "the text")?,
         )))
     });
-    t.register_fn("DocBlock::paragraph", |a, _| {
+    sdk_fn(t, "doc", "DocBlock::paragraph", |a, _| {
         Ok(op(DocBlock::paragraph(spans(arg(&a, 0)?)?)))
     });
-    t.register_fn("DocBlock::text", |a, _| {
+    sdk_fn(t, "doc", "DocBlock::text", |a, _| {
         Ok(op(DocBlock::text(string(arg(&a, 0)?, "the text")?)))
     });
-    t.register_fn("DocBlock::quote", |a, _| {
+    sdk_fn(t, "doc", "DocBlock::quote", |a, _| {
         let blocks = list(arg(&a, 0)?, "the blocks")?
             .iter()
             .map(block)
             .collect::<Result<Vec<_>, _>>()?;
         Ok(op(DocBlock::quote(blocks)))
     });
-    t.register_const("DocBlock::Rule", HotVal::opaque(DocBlock::Rule));
+    sdk_const(t, "doc", "DocBlock::Rule", HotVal::opaque(DocBlock::Rule));
     type SpanFn = fn(String) -> InlineSpan;
     let span_fns: [(&str, SpanFn); 4] = [
         ("InlineSpan::text", |s| InlineSpan::text(s)),
@@ -271,33 +290,35 @@ fn install_doc<B: TabBackend>(t: &mut HostTable<B>) {
         ("InlineSpan::code", |s| InlineSpan::code(s)),
     ];
     for (name, f) in span_fns {
-        t.register_fn(name, move |a, _| {
+        sdk_fn(t, "doc", name, move |a, _| {
             Ok(op(f(string(arg(&a, 0)?, "the text")?)))
         });
     }
-    t.register_fn("InlineSpan::link", |a, _| {
+    sdk_fn(t, "doc", "InlineSpan::link", |a, _| {
         Ok(op(InlineSpan::link(
             string(arg(&a, 0)?, "the link target")?,
             string(arg(&a, 1)?, "the text")?,
         )))
     });
-    t.register_const(
+    sdk_const(
+        t,
+        "doc",
         "InlineSpan::LineBreak",
         HotVal::opaque(InlineSpan::LineBreak),
     );
-    t.register_fn("CodeBlock::new", |a, _| {
+    sdk_fn(t, "doc", "CodeBlock::new", |a, _| {
         Ok(op(CodeBlock::new(string(arg(&a, 0)?, "the code")?)))
     });
-    t.register_fn("TableBlock::new", |a, _| {
+    sdk_fn(t, "doc", "TableBlock::new", |a, _| {
         Ok(op(TableBlock::new(strings(arg(&a, 0)?, "the header")?)))
     });
-    t.register_fn("ListBlock::bulleted", |a, _| {
+    sdk_fn(t, "doc", "ListBlock::bulleted", |a, _| {
         Ok(op(ListBlock::bulleted(strings(arg(&a, 0)?, "the items")?)))
     });
-    t.register_fn("ListBlock::numbered", |a, _| {
+    sdk_fn(t, "doc", "ListBlock::numbered", |a, _| {
         Ok(op(ListBlock::numbered(strings(arg(&a, 0)?, "the items")?)))
     });
-    t.register_fn("ImageBlock::new", |a, _| {
+    sdk_fn(t, "doc", "ImageBlock::new", |a, _| {
         Ok(op(ImageBlock::new(
             string(arg(&a, 0)?, "the source")?,
             string(arg(&a, 1)?, "the alternative text")?,
@@ -309,7 +330,7 @@ fn install_doc<B: TabBackend>(t: &mut HostTable<B>) {
         ("Alignment::Center", Alignment::Center),
         ("Alignment::Right", Alignment::Right),
     ] {
-        t.register_const(name, HotVal::opaque(value));
+        sdk_const(t, "doc", name, HotVal::opaque(value));
     }
 
     t.register_methods(
@@ -406,56 +427,56 @@ fn install_doc<B: TabBackend>(t: &mut HostTable<B>) {
 }
 
 fn install_scene<B: TabBackend>(t: &mut HostTable<B>) {
-    t.register_fn("Scene3dDesc::new", |a, _| {
+    sdk_fn(t, "scene", "Scene3dDesc::new", |a, _| {
         let camera = opaque::<Camera3d>(arg(&a, 0)?, "a `Camera3d`")?;
         Ok(op(Scene3dDesc::new(camera)))
     });
-    t.register_fn("Camera3d::perspective", |a, _| {
+    sdk_fn(t, "scene", "Camera3d::perspective", |a, _| {
         Ok(op(Camera3d::perspective(float(
             arg(&a, 0)?,
             "the field of view",
         )?)))
     });
-    t.register_fn("Camera3d::orthographic", |a, _| {
+    sdk_fn(t, "scene", "Camera3d::orthographic", |a, _| {
         Ok(op(Camera3d::orthographic(float(
             arg(&a, 0)?,
             "the height",
         )?)))
     });
-    t.register_fn("Light3d::ambient", |a, _| {
+    sdk_fn(t, "scene", "Light3d::ambient", |a, _| {
         Ok(op(Light3d::ambient(
             opaque::<Color>(arg(&a, 0)?, "a `Color`")?,
             float(arg(&a, 1)?, "the intensity")?,
         )))
     });
-    t.register_fn("Light3d::directional", |a, _| {
+    sdk_fn(t, "scene", "Light3d::directional", |a, _| {
         Ok(op(Light3d::directional(
             vec3(arg(&a, 0)?)?,
             opaque::<Color>(arg(&a, 1)?, "a `Color`")?,
             float(arg(&a, 2)?, "the intensity")?,
         )))
     });
-    t.register_fn("Light3d::point", |a, _| {
+    sdk_fn(t, "scene", "Light3d::point", |a, _| {
         Ok(op(Light3d::point(
             vec3(arg(&a, 0)?)?,
             opaque::<Color>(arg(&a, 1)?, "a `Color`")?,
             float(arg(&a, 2)?, "the intensity")?,
         )))
     });
-    t.register_fn("Model3d::new", |a, _| {
+    sdk_fn(t, "scene", "Model3d::new", |a, _| {
         Ok(op(Model3d::new(
             string(arg(&a, 0)?, "the id")?,
             string(arg(&a, 1)?, "the source")?,
         )))
     });
-    t.register_fn("Color::rgb", |a, _| {
+    sdk_fn(t, "scene", "Color::rgb", |a, _| {
         Ok(op(Color::rgb(
             float(arg(&a, 0)?, "red")?,
             float(arg(&a, 1)?, "green")?,
             float(arg(&a, 2)?, "blue")?,
         )))
     });
-    t.register_fn("Color::rgba", |a, _| {
+    sdk_fn(t, "scene", "Color::rgba", |a, _| {
         Ok(op(Color::rgba(
             float(arg(&a, 0)?, "red")?,
             float(arg(&a, 1)?, "green")?,
@@ -463,26 +484,26 @@ fn install_scene<B: TabBackend>(t: &mut HostTable<B>) {
             float(arg(&a, 3)?, "alpha")?,
         )))
     });
-    t.register_fn("OrbitControls::new", |_, _| {
+    sdk_fn(t, "scene", "OrbitControls::new", |_, _| {
         Ok(op(OrbitControls::default()))
     });
-    // At its own path only: a `default` registered as the other functions are would also
-    // answer a bare `default()`, the one call page code can never mean.
-    t.register_fn_exact(ORBIT_DEFAULT, |_, _| Ok(op(OrbitControls::default())));
-    t.register_fn("ShaderCanvas::new", |a, _| {
+    sdk_fn(t, "scene", "OrbitControls::default", |_, _| {
+        Ok(op(OrbitControls::default()))
+    });
+    sdk_fn(t, "scene", "ShaderCanvas::new", |a, _| {
         Ok(op(ShaderCanvas::new(string(
             arg(&a, 0)?,
             "the shader source",
         )?)))
     });
-    t.register_fn_exact(SHADER_CANVAS_3D, |a, _| {
+    sdk_fn(t, "scene", "shader_canvas_3d", |a, _| {
         Ok(op(shader_canvas_3d(string(
             arg(&a, 0)?,
             "the shader source",
         )?)))
     });
-    t.register_const("Color::WHITE", HotVal::opaque(Color::WHITE));
-    t.register_const("Color::BLACK", HotVal::opaque(Color::BLACK));
+    sdk_const(t, "scene", "Color::WHITE", HotVal::opaque(Color::WHITE));
+    sdk_const(t, "scene", "Color::BLACK", HotVal::opaque(Color::BLACK));
 
     t.register_methods(
         "Scene3dDesc",

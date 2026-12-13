@@ -31,7 +31,8 @@ fn doc_source(title: &str, links: &[&str]) -> String {
         .map(|l| format!("InlineSpan::link(\"{l}\", \"{l}\")"))
         .collect();
     format!(
-        "pub fn page() -> Document {{
+        "use rweb::prelude::*;
+pub fn page() -> Document {{
     Document::new()
         .title(\"{title}\")
         .block(DocBlock::heading(1, \"{title}\"))
@@ -62,6 +63,7 @@ fn serve_doc(server: &Server, path: &str, title: &str, links: &[&str]) {
 fn cap_page(cap: &str, buttons: &[(&str, &str)]) -> String {
     let mut out = format!(
         "\
+use rweb::prelude::*;
 pub struct Status {{ pub text: String }}
 pub fn f(c: {cap}, window: &mut Window, cx: &mut App) -> Div {{
     let state = window.use_keyed_state(\"status\", cx, |_, _| Status {{ text: \"idle\".to_string() }});
@@ -587,7 +589,7 @@ fn a_local_edit_changes_the_page_until_reload() {
 #[test]
 fn devtools_show_what_the_page_printed() {
     let mut s = setup();
-    let source = "pub fn page() -> Document { println!(\"rendered\"); eprint!(\"careful\"); Document::new().title(\"Printed\") }";
+    let source = "use rweb::prelude::*;\npub fn page() -> Document { println!(\"rendered\"); eprint!(\"careful\"); Document::new().title(\"Printed\") }";
     s.server.answer(
         "/p",
         Answer::frames(
