@@ -7,8 +7,11 @@
 //! description and OpenGraph tags in its head, a `link rel="alternate"` to the Markdown, and
 //! the boot data a wasm shell will start from: a `<script type="application/json"
 //! id="rweb-boot">` element holding the route, the entry point, the capability mask and the
-//! props (postcard bytes, base64url). Every value goes through [`escape`] for the position it
-//! lands in; URLs other than relative, `http`, `https` and `mailto` are dropped.
+//! props (postcard bytes, base64url). With a wasm shell configured ([`ShellAssets`]), a page's
+//! head also loads the shell's entry as a module script (and preloads the rest), which enhances
+//! the page; with scripting off, or no shell, the semantic HTML is the page. Every value goes
+//! through [`escape`] for the position it lands in; URLs other than relative, `http`, `https`
+//! and `mailto` are dropped.
 
 pub mod escape;
 
@@ -16,6 +19,8 @@ use rweb::doc::{Alignment, DocBlock, Document, InlineSpan};
 use rweb_protocol::caps::CapabilityMask;
 
 use escape::{html_attr, html_text, json_string, safe_url};
+
+use crate::shell::ShellAssets;
 
 pub use rweb::doc::markdown::markdown;
 
@@ -43,6 +48,9 @@ pub struct HtmlPage<'a> {
     pub origin: Option<&'a str>,
     /// The boot data, for a page (not an error page).
     pub boot: Option<Boot<'a>>,
+    /// The wasm shell the page loads, if the server has one (only pages with boot data load
+    /// it).
+    pub shell: Option<&'a ShellAssets>,
 }
 
 /// The plain text of spans.
@@ -119,6 +127,9 @@ pub fn html(doc: &Document, page: &HtmlPage<'_>) -> String {
             html_attr(&path)
         ));
     }
+    if let (Some(shell), Some(_)) = (page.shell, &page.boot) {
+        shell_tags(shell, &mut out);
+    }
     out.push_str("</head>\n<body>\n<main>\n<article>\n");
     for block in &doc.blocks {
         html_block(block, &mut out);
@@ -136,6 +147,28 @@ pub fn html(doc: &Document, page: &HtmlPage<'_>) -> String {
     }
     out.push_str("</body>\n</html>\n");
     out
+}
+
+/// The shell's entry as a module script (deferred: it runs after the boot data is parsed), the
+/// other scripts as module preloads and the WebAssembly as a fetch preload (`crossorigin`, as
+/// the loader's `fetch` is a CORS request), so they download while the HTML is still parsed.
+fn shell_tags(shell: &ShellAssets, out: &mut String) {
+    for file in shell.files() {
+        let path = html_attr(&shell.path(file.name()));
+        if file.name() == ShellAssets::ENTRY {
+            continue;
+        } else if file.is_wasm() {
+            out.push_str(&format!(
+                "<link rel=\"preload\" href=\"{path}\" as=\"fetch\" type=\"application/wasm\" crossorigin>\n"
+            ));
+        } else {
+            out.push_str(&format!("<link rel=\"modulepreload\" href=\"{path}\">\n"));
+        }
+    }
+    out.push_str(&format!(
+        "<script type=\"module\" src=\"{}\"></script>\n",
+        html_attr(&shell.path(ShellAssets::ENTRY))
+    ));
 }
 
 fn html_spans(spans: &[InlineSpan], out: &mut String) {
@@ -313,6 +346,7 @@ mod tests {
                 capabilities: CapabilityMask::EMPTY,
                 props: b"\x00<>",
             }),
+            shell: None,
         };
         let out = html(&hostile_doc(), &page);
         assert_eq!(
@@ -403,6 +437,7 @@ mod tests {
             path: "/orders",
             origin: None,
             boot: None,
+            shell: None,
         };
         let out = html(&doc, &page);
         assert!(out.contains("<title>Orders</title>"));
@@ -418,5 +453,58 @@ mod tests {
             md,
             "# Orders\n\nOpen **now**[first](</orders/1>)\n\n| Id | Total |\n| :--- | ---: |\n| 1 | 9.50 |\n\n1. a\n2. b\n\n---\n"
         );
+    }
+
+    #[test]
+    fn a_page_loads_the_shell_only_when_there_is_one_and_it_has_boot_data() {
+        let shell = ShellAssets::from_files([
+            ("boot.js".to_owned(), b"import './glue.js';".to_vec()),
+            ("glue.js".to_owned(), b"export {}".to_vec()),
+            ("glue_bg.wasm".to_owned(), b"\0asm".to_vec()),
+        ])
+        .unwrap();
+        let doc = Document::new().title("Order").block(DocBlock::text("Ada"));
+        let boot = Boot {
+            route: "/orders/{id}",
+            module: "orders",
+            function: "order_detail",
+            capabilities: CapabilityMask::EMPTY,
+            props: b"\x01",
+        };
+        let page = |boot, shell| HtmlPage {
+            path: "/orders/1",
+            origin: None,
+            boot,
+            shell,
+        };
+        let base = format!("/_rweb/shell/{}", shell.hash());
+        let out = html(&doc, &page(Some(boot), Some(&shell)));
+        let head = &out[..out.find("</head>").unwrap()];
+        assert!(
+            head.contains(&format!(
+                "<script type=\"module\" src=\"{base}/boot.js\"></script>\n"
+            )),
+            "{out}"
+        );
+        assert!(head.contains(&format!(
+            "<link rel=\"modulepreload\" href=\"{base}/glue.js\">"
+        )));
+        assert!(head.contains(&format!(
+            "<link rel=\"preload\" href=\"{base}/glue_bg.wasm\" as=\"fetch\" type=\"application/wasm\" crossorigin>"
+        )));
+        assert_eq!(
+            out.matches("<script").count(),
+            2,
+            "the shell and the boot data"
+        );
+        // The content is in the HTML whatever the script does.
+        assert!(out.contains("<main>\n<article>\n<p>Ada</p>"));
+        // No shell, or no boot data (an error page): no script but the boot data.
+        let out = html(&doc, &page(Some(boot), None));
+        assert!(!out.contains("/_rweb/shell/"));
+        assert_eq!(out.matches("<script").count(), 1);
+        let out = html(&doc, &page(None, Some(&shell)));
+        assert!(!out.contains("/_rweb/shell/"));
+        assert!(!out.contains("<script"));
     }
 }

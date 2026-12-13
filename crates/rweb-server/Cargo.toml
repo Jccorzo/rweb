@@ -30,6 +30,7 @@ proc-macro2 = { workspace = true, features = ["span-locations"] }
 prettyplease.workspace = true
 postcard.workspace = true
 serde.workspace = true
+blake3.workspace = true
 axum = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["rt", "net", "sync"] }
 http-body = { workspace = true, optional = true }

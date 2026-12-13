@@ -9,7 +9,9 @@
 //!   running binary's registrations as an immutable [`AppBundle`];
 //! - the HTTP server ([`http`], feature `http`): one URL per page in three representations
 //!   (HTML, Markdown and frame streams, all from one loader result), the symbol endpoint, and
-//!   server functions with schema checks.
+//!   server functions with schema checks;
+//! - the wasm shell's files ([`shell`]), served immutable and loaded by every page's HTML when
+//!   the server has them.
 //!
 //! `docs/SERVER.md` in the repository describes the rules; `docs/PROTOCOL.md` the wire format.
 
@@ -24,6 +26,7 @@ mod graph;
 pub mod http;
 pub mod projector;
 pub mod render;
+pub mod shell;
 pub mod slicer;
 mod source;
 

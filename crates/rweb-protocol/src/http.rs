@@ -55,6 +55,10 @@ pub const SYMBOL_PATH_PREFIX: &str = "/_rweb/sym/";
 /// Prefix of the RPC path: `/_rweb/rpc/<segment>/<segment>/...` (an [`RpcName`] with `::`
 /// written as `/`).
 pub const RPC_PATH_PREFIX: &str = "/_rweb/rpc/";
+/// Prefix of the wasm shell's files: `/_rweb/shell/<64 lowercase hex digits>/<file name>`,
+/// the hash naming the whole set of files, so they are immutable and can name each other by
+/// relative URLs.
+pub const SHELL_PATH_PREFIX: &str = "/_rweb/shell/";
 
 /// The path of the immutable, cacheable resource holding the source of one item.
 pub fn symbol_path(hash: &SymbolHash) -> String {
