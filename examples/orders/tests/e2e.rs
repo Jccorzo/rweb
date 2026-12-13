@@ -630,8 +630,9 @@ async fn the_cache_digest_reduces_the_bundle() {
     assert!(list_val.field("orders").is_some());
 
     eprintln!(
-        "/orders/1 code: {cold_raw} bytes raw, {cold_wire} zstd; warm: {} bytes of stream; \
+        "/orders/1 stream: {} bytes, code {cold_raw} bytes raw, {cold_wire} zstd; warm: {} bytes of stream; \
          /orders after /orders/1: {partial_raw} raw, {partial_wire} zstd",
+        cold.body.len(),
         warm.body.len()
     );
 }
