@@ -350,9 +350,10 @@ accepts only `200`, and stops reading at the size limit.
 
 ## Orbit controls
 
-Page code builds orbit controls with `OrbitControls::new()`, not `OrbitControls::default()`.
-The host answers a path nothing in the engine names by its registered path, then by its last
-segment, so a host function registered as `OrbitControls::default` would also answer
-`T::default()` for every type a page does not declare: `OriginHttp::default()` would make
-orbit controls instead of failing. A page's own types' `default` resolve in the engine first.
+Page code builds orbit controls with `OrbitControls::new()` or `OrbitControls::default()`;
+both give the same defaults. `default` is the only `default` the host has, and it answers at
+`OrbitControls::default` and `rweb::scene::OrbitControls::default` and nowhere else
+(`HostTable::register_fn_exact`): `default()` alone, or `default` under another type's name
+(`OriginHttp::default()`), is an unknown function. A page's own types' `default` resolve in
+the engine first.
 

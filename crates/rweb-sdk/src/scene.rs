@@ -211,7 +211,7 @@ impl Default for OrbitControls {
 
 impl OrbitControls {
     /// The defaults: distance 0.5 to 50, panning on, no auto-rotation. The same as
-    /// `OrbitControls::default()`; page code running in the browser's sandbox uses `new`.
+    /// `OrbitControls::default()`.
     pub fn new() -> Self {
         Self::default()
     }

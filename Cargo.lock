@@ -3523,9 +3523,9 @@ dependencies = [
 
 [[package]]
 name = "hot-ui"
-version = "0.2.1"
+version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f35e05973c65bfd004ddc32773f77717b9bd57d0a1c316eddfe3b4c26a1685b7"
+checksum = "0ff3fe079677799ed6c748e4da5b12a228cb6bf0ea56bb2e7f29c9dc1ce86ee8"
 dependencies = [
  "hot-ui-macros",
  "postcard",
@@ -3539,9 +3539,9 @@ dependencies = [
 
 [[package]]
 name = "hot-ui-macros"
-version = "0.2.1"
+version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8dceb029557a063b5fe2ce8a22014ee3eb5ceadee23c1d01f824e829bab7e46"
+checksum = "311ee4e6536d2ea7c2f3dccedc074b876908c51fc745a3104b7d605c8e66c254"
 dependencies = [
  "proc-macro2",
  "quote",

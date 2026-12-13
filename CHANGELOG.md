@@ -195,6 +195,7 @@ Nothing is on crates.io; every crate has `publish = false`.
 ### Changed
 
 - Debug builds optimize the dependencies and the `rweb-3d` and `rweb-flow` crates (`opt-level = 2`). An unoptimized browser spent a whole core redrawing the showroom page (about 97% against about 19% with this, measured on an Apple M5); the first debug build takes longer.
+- `hot-ui` 0.2.2 (from 0.2.1). A qualified path reaches a host function only under the qualifier that was written, so page code may write `OrbitControls::default()` as well as `OrbitControls::new()`: the runtime answers `default` at `OrbitControls::default` and `rweb::scene::OrbitControls::default` only, and `default()` alone or under another type's name is an unknown function.
 - `hot-ui` 0.2.1 (from 0.2.0), and the runtime's workarounds for 0.2.0 are gone:
   - `rpc::call` takes the schema hash as a `u64`, and projected stubs write it as a `u64`
     literal; `RpcError::InvalidSchema` is removed (the `RpcError` fingerprint is now 3).

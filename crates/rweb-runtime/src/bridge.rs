@@ -191,6 +191,13 @@ pub fn context_method_allowed(kind: ContextKind, method: &str) -> bool {
 /// The path projected stubs call.
 pub const RPC_CALL: &str = "rweb::rpc::call";
 
+/// The paths at which page code reaches the orbit controls' `default`, the only `default` the
+/// host answers: as written after the prelude import, and in full.
+pub const ORBIT_DEFAULT_PATHS: &[&str] = &[
+    "OrbitControls::default",
+    "rweb::scene::OrbitControls::default",
+];
+
 /// Registers every host function, constant and method page code may reach. The one table
 /// builder; see the module documentation.
 pub fn install<B: TabBackend>(table: &mut HostTable<B>) {
@@ -443,14 +450,14 @@ fn install_scene<B: TabBackend>(t: &mut HostTable<B>) {
             float(arg(&a, 3)?, "alpha")?,
         )))
     });
-    // `new`, not `default`: the host answers a path nothing in the engine names by its
-    // registered path, then by its last segment, so a host `OrbitControls::default` would
-    // answer `T::default()` for every `T` the page does not declare (`OriginHttp::default()`
-    // would make orbit controls instead of failing; `ambient_apis_are_unreachable_by_every_path`
-    // fails if one is registered). Page types' own `default` resolve in the engine first.
     t.register_fn("OrbitControls::new", |_, _| {
         Ok(op(OrbitControls::default()))
     });
+    // `default` answers at these paths only: a `default` registered as the other functions
+    // are would also answer a bare `default()`, the one call page code can never mean.
+    for path in ORBIT_DEFAULT_PATHS {
+        t.register_fn_exact(path, |_, _| Ok(op(OrbitControls::default())));
+    }
     t.register_fn("ShaderCanvas::new", |a, _| {
         Ok(op(ShaderCanvas::new(string(
             arg(&a, 0)?,

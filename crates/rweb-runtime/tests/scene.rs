@@ -31,6 +31,18 @@ pub fn canvas() -> Scene3dDesc {
     shader_canvas_3d(\"@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\")
 }";
 
+/// Every spelling of the orbit controls' defaults page code may write.
+const DEFAULT_ORBIT_PAGE: &str = "\
+use rweb::prelude::*;
+// item
+pub fn short() -> Scene3dDesc {
+    Scene3dDesc::new(Camera3d::perspective(50.0).orbit(OrbitControls::default().auto_rotate(15.0)))
+}
+// item
+pub fn full() -> Scene3dDesc {
+    Scene3dDesc::new(Camera3d::perspective(50.0).orbit(rweb::scene::OrbitControls::default().auto_rotate(15.0)))
+}";
+
 fn scene(view: &View<rweb_runtime::tree::TreeElement>) -> &Scene3dDesc {
     match view {
         View::Page {
@@ -91,6 +103,36 @@ fn page_code_builds_scenes_with_orbit_controls_and_shader_canvases() {
             "@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }"
         ))
     );
+}
+
+#[test]
+fn page_code_builds_orbit_controls_with_default() {
+    let server = Server::default();
+    let functions = ["short", "full"];
+    for function in functions {
+        let path = format!("/{function}");
+        server.answer(
+            &path,
+            Answer::frames(
+                &PageSpec::page(&path, ("pages", function), &[("pages", DEFAULT_ORBIT_PAGE)])
+                    .props(vec![])
+                    .encode()
+                    .all(),
+            ),
+        );
+    }
+    let rt = Runtime::new(
+        Rc::new(server),
+        Rc::new(DefaultEmbedder),
+        RuntimeLimits::DEFAULT,
+    );
+    let mut t = rt.open_tree_tab(ORIGIN).unwrap();
+    let expected = Camera3d::perspective(50.0).orbit(OrbitControls::default().auto_rotate(15.0));
+    for function in functions {
+        run(t.handle().navigate(&format!("/{function}")));
+        let view = t.render();
+        assert_eq!(scene(&view).camera, expected, "{function}");
+    }
 }
 
 #[test]

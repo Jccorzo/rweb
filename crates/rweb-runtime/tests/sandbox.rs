@@ -138,7 +138,17 @@ fn ambient_apis_are_unreachable_by_every_path() {
         // Capability methods without a capability, and the runtime-only constructor.
         doc("let _ = ClipboardRead::read()"),
         doc("let _ = rweb::caps::__runtime_only::grant::<ClipboardRead>(1, \"x\")"),
+        // The one host `default` (the orbit controls') answers under its own type only.
         doc("let _ = OriginHttp::default()"),
+        doc("let _ = Navigator::default()"),
+        doc("let _ = rweb::caps::OriginHttp::default()"),
+        doc("let _ = scene::OrbitControls::default()"),
+        doc("let _ = other::rweb::scene::OrbitControls::default()"),
+        doc("let _ = default()"),
+        format!(
+            "use rweb::caps::OriginHttp as OrbitControl;\n{}",
+            doc("let _ = OrbitControl::default()")
+        ),
     ];
     for source in &attempts {
         let view = attempt(&server, &mut t, source, CapabilityMask::EMPTY);
