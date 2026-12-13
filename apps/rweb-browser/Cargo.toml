@@ -27,6 +27,7 @@ gpui-test = ["gpui", "gpui-kit/test-support", "rweb-flow/gpui-test", "rweb-3d/gp
 
 [dependencies]
 rweb-runtime = { workspace = true, features = ["native"] }
+rweb-protocol.workspace = true
 rweb-sdk.workspace = true
 rweb-flow.workspace = true
 rweb-3d.workspace = true
@@ -35,7 +36,6 @@ tokio = { workspace = true, features = ["rt", "net", "time", "sync", "macros"] }
 gpui-kit = { workspace = true, optional = true }
 
 [dev-dependencies]
-rweb-protocol.workspace = true
 rweb-server = { workspace = true, features = ["http"] }
 rweb-example-orders = { path = "../../examples/orders" }
 axum.workspace = true

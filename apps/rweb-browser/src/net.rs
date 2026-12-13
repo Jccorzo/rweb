@@ -13,12 +13,19 @@
 //! Dropping the response future before the head arrives, or the body before it ends, cancels
 //! the request on the network thread. Dropping the [`ThreadedFetcher`] (every clone) ends the
 //! thread once the requests in flight are cancelled or done.
+//!
+//! The native fetcher applies the browser profile's cookie jar ([`CookieJar`]) there, at every
+//! hop of the redirects it follows. The jar is shared behind a lock, so the window keeps a
+//! clone of it (devtools list the current origin's cookies) while the network thread uses it;
+//! nothing about cookies crosses the channels: requests leave without a `Cookie` header and
+//! responses come back without `Set-Cookie`.
 
 use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll};
 
 use futures_core::Stream;
+use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::native::{NativeConfig, NativeFetcher};
 use rweb_runtime::transport::{Body, FetchError, Fetcher, LocalFuture, Request, Response};
 use tokio::sync::{mpsc, oneshot};
@@ -55,9 +62,10 @@ impl std::fmt::Debug for Job {
 }
 
 impl ThreadedFetcher {
-    /// The native fetcher with `config`, on a new network thread.
-    pub fn native(config: NativeConfig) -> std::io::Result<Self> {
-        Self::spawn(move || Rc::new(NativeFetcher::new(config)))
+    /// The native fetcher with `config`, applying `cookies` (the profile's jar), on a new
+    /// network thread.
+    pub fn native(config: NativeConfig, cookies: CookieJar) -> std::io::Result<Self> {
+        Self::spawn(move || Rc::new(NativeFetcher::new(config).with_cookies(cookies)))
     }
 
     /// The fetcher `make` builds, on a new network thread (with a tokio runtime, IO and time
@@ -238,6 +246,7 @@ mod tests {
             url: url.into(),
             headers: vec![],
             body: vec![],
+            credentials: rweb_runtime::transport::Credentials::Omit,
         }
     }
 
@@ -297,7 +306,7 @@ mod tests {
 
     #[test]
     fn the_native_fetcher_refuses_plain_http_off_loopback() {
-        let f = ThreadedFetcher::native(NativeConfig::default()).unwrap();
+        let f = ThreadedFetcher::native(NativeConfig::default(), CookieJar::default()).unwrap();
         let err = block_on(f.fetch(get("http://example.com/"))).unwrap_err();
         assert!(
             err.0.contains("plain HTTP") || err.0.contains("http"),

@@ -32,12 +32,15 @@ use rweb::scene::{
     Camera3d, Color, Light3d, Model3d, OrbitControls, Scene3dDesc, ShaderCanvas, shader_canvas_3d,
 };
 use rweb_protocol::Capability;
+use rweb_protocol::cookie::SiteContext;
 
 use crate::caps::{CapError, CapabilityHandle, Embedder, GrantTable, Use};
 use crate::console::Console;
 use crate::limits::RuntimeLimits;
 use crate::nav::NavigationRequest;
-use crate::transport::{Fetcher, LocalFuture, Method, Request, TransferStats, read_body};
+use crate::transport::{
+    Credentials, Fetcher, LocalFuture, Method, Request, TransferStats, read_body,
+};
 
 /// A tab's id, unique in its runtime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -982,9 +985,11 @@ impl CapOp {
                     )))));
                 }
                 let url = format!("{}{target}", tab.origin);
-                Ok(http_get(&shared, tab, url).await)
+                let credentials = Credentials::Include(SiteContext::SameSite);
+                Ok(http_get(&shared, tab, url, credentials).await)
             }
-            Self::CrossGet(url, _) => Ok(http_get(&shared, tab, url).await),
+            // Another origin's requests carry no cookies, and its cookies are not kept.
+            Self::CrossGet(url, _) => Ok(http_get(&shared, tab, url, Credentials::Omit).await),
             Self::ClipboardRead => {
                 let out = shared.embedder.clipboard_read().await;
                 Ok(result_val(out.map(HotVal::str).map_err(HotVal::str)))
@@ -1006,8 +1011,14 @@ impl CapOp {
     }
 }
 
-/// A `GET` for a capability: `200` only, the body as UTF-8 text within the response bound.
-async fn http_get(shared: &Rc<Shared>, tab: &Rc<TabContext>, url: String) -> HotVal {
+/// A `GET` for a capability: `200` only, the body as UTF-8 text within the response bound. The
+/// page gets the body and nothing else: no status line, no headers, no cookies.
+async fn http_get(
+    shared: &Rc<Shared>,
+    tab: &Rc<TabContext>,
+    url: String,
+    credentials: Credentials,
+) -> HotVal {
     let stats = tab.stats.clone();
     let response = shared
         .fetcher
@@ -1016,6 +1027,7 @@ async fn http_get(shared: &Rc<Shared>, tab: &Rc<TabContext>, url: String) -> Hot
             url,
             headers: Vec::new(),
             body: Vec::new(),
+            credentials,
         })
         .await;
     let out = match response {

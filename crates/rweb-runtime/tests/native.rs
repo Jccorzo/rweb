@@ -1,13 +1,13 @@
 //! The native fetcher against local servers: TLS with a test CA made at run time, HTTP/2 when
 //! the server offers it and HTTP/1.1 when not, one HTTP/2 connection per origin and a broken one
 //! dropped, untrusted certificates refused, plain HTTP to loopback only, the body and head
-//! bounds, redirects, each timeout in virtual time, and hostile URLs.
+//! bounds, redirects, cookies at every hop, each timeout in virtual time, and hostile URLs.
 
 use std::convert::Infallible;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -15,8 +15,12 @@ use http_body_util::Full;
 use hyper::body::Incoming;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rweb_protocol::cookie::SiteContext;
+use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::native::{NativeConfig, NativeFetcher, NativeLimits, TrustRoots};
-use rweb_runtime::transport::{Body, FetchError, Fetcher, Method, Request, Response, next_chunk};
+use rweb_runtime::transport::{
+    Body, Credentials, FetchError, Fetcher, Method, Request, Response, next_chunk,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
@@ -324,6 +328,7 @@ fn get(url: impl Into<String>) -> Request {
         url: url.into(),
         headers: vec![("accept".into(), "*/*".into())],
         body: Vec::new(),
+        credentials: Credentials::Include(SiteContext::SameSite),
     }
 }
 
@@ -434,6 +439,7 @@ async fn https_speaks_http2_when_offered_and_keeps_one_connection_per_origin() {
                 ("host".into(), "elsewhere.example".into()),
             ],
             body: b"hello".to_vec(),
+            credentials: Credentials::Include(SiteContext::SameSite),
         })
         .await
         .unwrap();
@@ -495,6 +501,7 @@ async fn a_get_that_breaks_a_pooled_connection_is_sent_again_and_a_post_is_not()
             url: url("/3"),
             headers: Vec::new(),
             body: b"once".to_vec(),
+            credentials: Credentials::Include(SiteContext::SameSite),
         })
         .await
         .unwrap_err();
@@ -749,6 +756,7 @@ async fn same_origin_redirects_are_followed_for_get() {
             url: format!("{base}/start"),
             headers: Vec::new(),
             body: b"x".to_vec(),
+            credentials: Credentials::Include(SiteContext::SameSite),
         })
         .await
         .unwrap();
@@ -808,6 +816,132 @@ async fn redirect_loops_the_cap_and_refused_targets_are_errors() {
         .unwrap_err();
     assert!(e.0.contains("more than 2 redirects"), "{e}");
     assert!(two.fetch(get(format!("{base}/chain/0/2"))).await.is_ok());
+}
+
+// --- Cookies --------------------------------------------------------------------------------
+
+/// Sets cookies and echoes the `Cookie` header it receives (`none` without one) in the body:
+/// `/login` sets `sid` and redirects to `/echo`; `/away` sets `left` and redirects to the same
+/// port on `localhost` (another origin); `/set` sets `other`; `/clear` deletes `sid`.
+fn cookie_handler(port: Arc<AtomicU16>) -> Handler {
+    Arc::new(move |req| {
+        let seen: Vec<&str> = req
+            .headers()
+            .get_all("cookie")
+            .iter()
+            .map(|v| v.to_str().unwrap())
+            .collect();
+        let echo = if seen.is_empty() {
+            "none".to_owned()
+        } else {
+            seen.join("; ")
+        };
+        let response = hyper::Response::builder();
+        let response = match req.uri().path() {
+            "/login" => response
+                .status(302)
+                .header("set-cookie", "sid=abc; HttpOnly; SameSite=Lax; Path=/")
+                .header("set-cookie", "bad=1; Domain=example.com")
+                .header("location", "/echo"),
+            "/away" => response
+                .status(302)
+                .header("set-cookie", "left=1; Path=/")
+                .header(
+                    "location",
+                    format!("https://localhost:{}/echo", port.load(Ordering::SeqCst)),
+                ),
+            "/set" => response.header("set-cookie", "other=1; Path=/"),
+            "/clear" => response.header("set-cookie", "sid=; Max-Age=0; Path=/"),
+            _ => response,
+        };
+        response.body(Full::new(Bytes::from(echo))).unwrap()
+    })
+}
+
+#[tokio::test]
+async fn the_jar_applies_at_every_hop_and_to_no_other_origin() {
+    let pki = pki();
+    for alpn in [&[b"h2".as_slice()][..], &[b"http/1.1".as_slice()][..]] {
+        let port = Arc::new(AtomicU16::new(0));
+        let server = https_server(
+            server_tls(&pki, alpn),
+            cookie_handler(port.clone()),
+            Mode::Normal,
+        )
+        .await;
+        port.store(server.port(), Ordering::SeqCst);
+        let jar = CookieJar::default();
+        let fetcher = trusting(&pki, NativeLimits::DEFAULT).with_cookies(jar.clone());
+        let base = format!("https://127.0.0.1:{}", server.port());
+        let other = format!("https://localhost:{}", server.port());
+
+        // A same-origin redirect hop sets a cookie that the next hop sends; the response
+        // handed back carries no `Set-Cookie` (the refused one is dropped too).
+        let mut r = fetcher.fetch(get(format!("{base}/login"))).await.unwrap();
+        assert_eq!(r.status, 200);
+        assert_eq!(r.header("set-cookie"), None);
+        assert_eq!(text(&mut r).await, "sid=abc", "{alpn:?}");
+        assert_eq!(jar.len(), 1);
+
+        // A cross-origin 3xx comes back unfollowed, its cookie already stored.
+        let mut r = fetcher.fetch(get(format!("{base}/away"))).await.unwrap();
+        assert_eq!(r.status, 302);
+        assert_eq!(r.header("location"), Some(format!("{other}/echo").as_str()));
+        assert_eq!(r.header("set-cookie"), None);
+        assert_eq!(text(&mut r).await, "sid=abc");
+        let mut r = fetcher.fetch(get(format!("{base}/echo"))).await.unwrap();
+        assert_eq!(text(&mut r).await, "sid=abc; left=1");
+
+        // The other origin sees none of them.
+        let mut r = fetcher.fetch(get(format!("{other}/echo"))).await.unwrap();
+        assert_eq!(text(&mut r).await, "none");
+
+        // With `Omit`, no cookie goes (not even one the request brings) and none is stored.
+        let mut omit = get(format!("{base}/set"));
+        omit.credentials = Credentials::Omit;
+        omit.headers.push(("cookie".into(), "forged=1".into()));
+        let mut r = fetcher.fetch(omit).await.unwrap();
+        assert_eq!(r.header("set-cookie"), None);
+        assert_eq!(text(&mut r).await, "none");
+        assert!(
+            jar.cookies_for_host("127.0.0.1")
+                .iter()
+                .all(|c| c.name() != "other")
+        );
+
+        // With `Include`, the jar owns the header: a forged one is replaced.
+        let mut forged = get(format!("{base}/echo"));
+        forged.headers.push(("cookie".into(), "forged=1".into()));
+        let mut r = fetcher.fetch(forged).await.unwrap();
+        assert_eq!(text(&mut r).await, "sid=abc; left=1");
+
+        // A cross-site request carries only `SameSite=None` cookies; a deletion deletes.
+        let mut cross = get(format!("{base}/echo"));
+        cross.credentials = Credentials::Include(SiteContext::CrossSite);
+        let mut r = fetcher.fetch(cross).await.unwrap();
+        assert_eq!(text(&mut r).await, "none");
+        fetcher.fetch(get(format!("{base}/clear"))).await.unwrap();
+        let mut r = fetcher.fetch(get(format!("{base}/echo"))).await.unwrap();
+        assert_eq!(text(&mut r).await, "left=1");
+    }
+}
+
+#[tokio::test]
+async fn without_a_jar_headers_pass_as_they_are() {
+    let pki = pki();
+    let port = Arc::new(AtomicU16::new(0));
+    let server = https_server(
+        server_tls(&pki, &[b"h2"]),
+        cookie_handler(port),
+        Mode::Normal,
+    )
+    .await;
+    let fetcher = trusting(&pki, NativeLimits::DEFAULT);
+    let mut request = get(format!("https://127.0.0.1:{}/set", server.port()));
+    request.headers.push(("cookie".into(), "mine=1".into()));
+    let mut r = fetcher.fetch(request).await.unwrap();
+    assert_eq!(r.header("set-cookie"), Some("other=1; Path=/"));
+    assert_eq!(text(&mut r).await, "mine=1");
 }
 
 // --- Timeouts -------------------------------------------------------------------------------

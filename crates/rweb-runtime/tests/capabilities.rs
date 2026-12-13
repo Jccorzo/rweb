@@ -7,11 +7,12 @@ mod support;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use rweb_protocol::cookie::SiteContext;
 use rweb_protocol::{Capability, CapabilityMask};
 use rweb_runtime::caps::{Answer as Choice, Ask, Embedder, GrantScope, Policy, Prompt};
 use rweb_runtime::nav::NavTarget;
 use rweb_runtime::tab::{PageOutput, View};
-use rweb_runtime::transport::LocalFuture;
+use rweb_runtime::transport::{Credentials, LocalFuture};
 use rweb_runtime::tree::{TreeElement, TreeTab};
 use rweb_runtime::{Diagnostic, Runtime, RuntimeLimits};
 use support::*;
@@ -187,6 +188,17 @@ fn origin_http_reaches_only_the_page_origin() {
     assert!(run(click(&mut s.t, "own")).is_empty());
     assert_eq!(status(&mut s.t), "three items");
     assert_eq!(s.server.requests_to("/api/items"), 1);
+    // Like the page's own load, it carries the origin's cookies, as a same-site request.
+    for path in ["/p", "/api/items"] {
+        let url = format!("{ORIGIN}{path}");
+        let requests = s.server.requests.borrow();
+        let request = requests.iter().find(|r| r.url == url).unwrap();
+        assert_eq!(
+            request.credentials,
+            Credentials::Include(SiteContext::SameSite),
+            "{path}"
+        );
+    }
 
     let before = s.server.requests.borrow().len();
     for id in ["other", "scheme_relative"] {
@@ -247,6 +259,10 @@ fn cross_origin_http_asks_per_host_and_stops_when_revoked() {
     assert!(s.rt.answer_prompt(prompt.id, Choice::AllowPage));
     assert!(run(tasks).is_empty());
     assert_eq!(status(&mut s.t), "api data");
+    // A request to another origin carries no cookies, and none it sets are kept.
+    let last = s.server.requests.borrow().last().cloned().unwrap();
+    assert_eq!(last.url, "https://api.test/data");
+    assert_eq!(last.credentials, Credentials::Omit);
 
     // Another host is its own question; denied, the page gets `Err` and no request goes out.
     let mut tasks = click(&mut s.t, "other");

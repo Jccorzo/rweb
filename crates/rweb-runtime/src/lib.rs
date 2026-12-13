@@ -11,8 +11,9 @@
 //! The core is generic over the hot-ui backend ([`bridge::TabBackend`]) and uses no threads,
 //! clocks or executor: loads, calls and tasks are plain futures the embedder polls. It builds
 //! for `wasm32-unknown-unknown`. [`tree`] is a headless backend; the `gpui` feature adds a
-//! GPUI one, the `native` feature a [`transport::Fetcher`] over hyper, tokio and rustls, and
-//! the `web` feature (on `wasm32`) one over the browser's `fetch` (`web::WebFetcher`).
+//! GPUI one, the `native` feature a [`transport::Fetcher`] over hyper, tokio and rustls with an
+//! in-memory cookie jar (`cookies::CookieJar`), and the `web` feature (on `wasm32`) one over the
+//! browser's `fetch` (`web::WebFetcher`), where the browser keeps the cookies.
 //!
 //! `docs/RUNTIME.md` in the repository describes the tab lifecycle, the sandbox profile (all
 //! that page code reaches), the capability model, the limits and the skew upgrade.
@@ -25,6 +26,8 @@ pub mod bridge;
 pub mod cache;
 pub mod caps;
 pub mod console;
+#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
+pub mod cookies;
 pub mod diag;
 #[cfg(feature = "gpui")]
 pub mod gpui;

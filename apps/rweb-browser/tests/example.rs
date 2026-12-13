@@ -17,6 +17,7 @@ use rweb_browser::net::ThreadedFetcher;
 use rweb_browser::page::PageNode;
 use rweb_browser::tab::{BrowserTab, LoadState, Nav, PageView};
 use rweb_runtime::RuntimeLimits;
+use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::native::NativeConfig;
 use rweb_runtime::tab::PageOutput;
 
@@ -63,7 +64,7 @@ fn serve() -> Served {
 }
 
 fn tab() -> BrowserTab {
-    let fetcher = ThreadedFetcher::native(NativeConfig::default()).unwrap();
+    let fetcher = ThreadedFetcher::native(NativeConfig::default(), CookieJar::default()).unwrap();
     let runtime = rweb_browser::runtime(
         Rc::new(fetcher),
         Rc::new(BrowserEmbedder::new()),

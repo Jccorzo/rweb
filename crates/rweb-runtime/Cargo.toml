@@ -11,7 +11,8 @@ publish.workspace = true
 [features]
 default = []
 # A `Fetcher` over hyper, tokio and rustls for native embedders and tests (not for wasm32):
-# HTTPS with HTTP/2 or HTTP/1.1, plain HTTP to loopback only, limits and timeouts.
+# HTTPS with HTTP/2 or HTTP/1.1, plain HTTP to loopback only, limits and timeouts, and an
+# in-memory cookie jar it applies to every hop.
 native = [
     "dep:hyper",
     "dep:hyper-util",

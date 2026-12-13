@@ -33,6 +33,7 @@ use rweb_browser::net::ThreadedFetcher;
 use rweb_browser::page::PageNode;
 use rweb_browser::tab::{LoadState, PageView};
 use rweb_protocol::{Capability, CapabilityMask};
+use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::native::NativeConfig;
 use rweb_runtime::tab::PageOutput;
 use rweb_runtime::transport::{Fetcher, LocalFuture};
@@ -189,7 +190,7 @@ fn serve_example() -> (tokio::runtime::Runtime, String) {
 }
 
 fn network() -> Rc<dyn Fetcher> {
-    Rc::new(ThreadedFetcher::native(NativeConfig::default()).unwrap())
+    Rc::new(ThreadedFetcher::native(NativeConfig::default(), CookieJar::default()).unwrap())
 }
 
 #[gpui_kit::test]

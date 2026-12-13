@@ -22,6 +22,7 @@ use std::rc::Rc;
 
 use futures_core::Stream;
 use rweb::rpc::RpcError;
+use rweb_protocol::cookie::SiteContext;
 use rweb_protocol::frame::{Compressed, StreamFlags};
 use rweb_protocol::http::{self, RequestMode};
 use rweb_protocol::payload::{CodeBundle, RouteHeader, ServerError};
@@ -46,6 +47,19 @@ pub enum Method {
     Post,
 }
 
+/// Whether a request carries cookies. A fetcher with a cookie jar (the native fetcher given one,
+/// feature `native`) follows it; the browser's `fetch` (feature `web`) leaves cookies to the
+/// host browser, whose default sends them to the page's own origin only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Credentials {
+    /// The jar's cookies for the URL go with it, matched for this kind of request, and the
+    /// response's `Set-Cookie` headers are stored. Every request to the page's own origin:
+    /// navigations, symbol and asset fetches, server function calls and `OriginHttp` requests.
+    Include(SiteContext),
+    /// No cookies go, and none are stored from the response: `CrossOriginHttp` requests.
+    Omit,
+}
+
 /// An HTTP request the runtime asks its [`Fetcher`] to make.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
@@ -57,6 +71,8 @@ pub struct Request {
     pub headers: Vec<(String, String)>,
     /// The body (empty for `GET`).
     pub body: Vec<u8>,
+    /// Whether cookies go with it.
+    pub credentials: Credentials,
 }
 
 impl Request {
@@ -340,6 +356,7 @@ pub fn page_request(origin: &str, path: &str, digest: &CacheDigest, mode: Reques
             (http::HEADER_MODE.into(), mode.as_str().into()),
         ],
         body: Vec::new(),
+        credentials: Credentials::Include(SiteContext::SameSite),
     }
 }
 
@@ -542,6 +559,7 @@ pub async fn fetch_asset(
             url: url.clone(),
             headers: Vec::new(),
             body: Vec::new(),
+            credentials: Credentials::Include(SiteContext::SameSite),
         })
         .await
         .map_err(|e| LoadError::Fetch(e.0))?;
@@ -581,6 +599,7 @@ pub async fn fetch_symbols(
                 url: url.clone(),
                 headers: Vec::new(),
                 body: Vec::new(),
+                credentials: Credentials::Include(SiteContext::SameSite),
             })
             .await
             .map_err(|e| LoadError::Fetch(e.0))?;
@@ -739,6 +758,7 @@ pub async fn rpc_exchange(
             url,
             headers,
             body,
+            credentials: Credentials::Include(SiteContext::SameSite),
         })
         .await
         .map_err(|e| RpcError::Transport(e.0))?;
@@ -1194,6 +1214,71 @@ mod tests {
             )),
             Err(LoadError::TooLarge { .. })
         ));
+    }
+
+    #[test]
+    fn every_request_to_the_page_origin_carries_its_cookies() {
+        let fetcher = CannedFetcher::default();
+        let stats = TransferStats::default();
+        let limits = RuntimeLimits::DEFAULT;
+        let source = "fn a() {}";
+        let h = SymbolHash::of(source.as_bytes());
+        let name = RpcName::parse("orders::load_order").unwrap();
+        fetcher.answer(
+            &format!("http://o{}", http::symbol_path(&h)),
+            Canned::full(200, http::MEDIA_SYMBOL, source.as_bytes()),
+        );
+        fetcher.answer(
+            "http://o/m.glb",
+            Canned::full(200, "model/gltf-binary", b"m"),
+        );
+        fetcher.answer(
+            &format!("http://o{}", name.rpc_path()),
+            Canned::full(200, http::MEDIA_RPC, &[0]),
+        );
+        fetcher.answer("http://o/p", Canned::full(200, http::MEDIA_FRAME, b""));
+        block_on(async {
+            fetch_symbols(&fetcher, "http://o", &[h], &limits, &stats)
+                .await
+                .unwrap();
+            fetch_asset(&fetcher, "http://o", "/m.glb", 16, &stats)
+                .await
+                .unwrap();
+            rpc_exchange(
+                &fetcher,
+                "http://o",
+                &name,
+                SchemaHash::from_u64(1),
+                vec![],
+                None,
+                &limits,
+                &stats,
+            )
+            .await
+            .unwrap();
+            let digest = CacheDigest::default();
+            open_page(
+                &fetcher,
+                "http://o",
+                "/p",
+                &digest,
+                RequestMode::Full,
+                &limits,
+                &stats,
+            )
+            .await
+            .unwrap();
+        });
+        let requests = fetcher.requests.borrow();
+        assert_eq!(requests.len(), 4);
+        for r in requests.iter() {
+            assert_eq!(
+                r.credentials,
+                Credentials::Include(SiteContext::SameSite),
+                "{}",
+                r.url
+            );
+        }
     }
 
     #[test]

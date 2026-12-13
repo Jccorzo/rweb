@@ -11,6 +11,7 @@ use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::gpui::{BrowserWindow, PlatformFilePicker};
 use rweb_browser::net::ThreadedFetcher;
 use rweb_runtime::RuntimeLimits;
+use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::native::NativeConfig;
 
 /// How long the smoke run waits for its frame.
@@ -32,7 +33,9 @@ fn main() {
         Command::Window { url } => (url, false),
         Command::Smoke { url } => (Some(url), true),
     };
-    let fetcher = match ThreadedFetcher::native(NativeConfig::default()) {
+    // The profile's cookies: one jar for the process, in memory, on the system clock.
+    let cookies = CookieJar::default();
+    let fetcher = match ThreadedFetcher::native(NativeConfig::default(), cookies.clone()) {
         Ok(f) => f,
         Err(e) => {
             let message = format!("the network thread did not start: {e}");
@@ -64,7 +67,8 @@ fn main() {
         let opened = gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| {
                 let mut w =
-                    BrowserWindow::new(runtime, embedder, Rc::new(PlatformFilePicker), window, cx);
+                    BrowserWindow::new(runtime, embedder, Rc::new(PlatformFilePicker), window, cx)
+                        .with_cookies(cookies);
                 match (&first, smoke) {
                     (Some(u), true) => {
                         let line_url = u.clone();

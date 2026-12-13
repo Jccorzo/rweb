@@ -3,8 +3,9 @@
 //!
 //! Devtools have no authority of their own: they read what the runtime already holds for the
 //! tab (the page's projected client source, the transfer log, the symbol cache counts, memory
-//! and GPU use against the limits, the diagnostics, what the page printed), and the only thing
-//! they change is the
+//! and GPU use against the limits, the diagnostics, what the page printed) and the cookies the
+//! profile's jar holds for the page's host (names and attributes; never the value of an
+//! `HttpOnly` cookie), and the only thing they change is the
 //! page's code, here, through [`crate::tab::BrowserTab::edit_locally`]: never sent, marked
 //! "locally modified", gone on reload. An edit cannot ask for capabilities the page's route
 //! header did not grant.
@@ -22,8 +23,10 @@
 //!                                                (change text → Editing)
 //! ```
 
+use rweb_protocol::cookie::{Cookie, CookieDomain, CookieUrl, Expiry, SameSite};
 use rweb_runtime::bridge::TabId;
 use rweb_runtime::console::{ConsoleLine, Stream};
+use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::tab::TabError;
 use rweb_runtime::transport::{TransferEvent, TransferKind};
 use rweb_runtime::{CacheStats, Diagnostic};
@@ -167,6 +170,93 @@ pub struct Snapshot {
     pub console: Vec<ConsoleLine>,
     /// Lines the console dropped to stay within its bound.
     pub console_dropped: u64,
+    /// The cookies that go to the page's host (see [`Snapshot::with_cookies`]).
+    pub cookies: Vec<CookieRow>,
+}
+
+/// One cookie as devtools show it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CookieRow {
+    /// Its name.
+    pub name: String,
+    /// Its value; `None` for an `HttpOnly` cookie, whose value devtools never show.
+    pub value: Option<String>,
+    /// `Domain=…`, or host-only.
+    pub domain: CookieDomain,
+    /// Its path.
+    pub path: String,
+    /// Whether it goes only on secure requests.
+    pub secure: bool,
+    /// Whether it is `HttpOnly`.
+    pub http_only: bool,
+    /// Its `SameSite` rule.
+    pub same_site: SameSite,
+    /// When it expires.
+    pub expiry: Expiry,
+}
+
+impl CookieRow {
+    /// The row for `cookie`.
+    pub fn of(cookie: &Cookie) -> Self {
+        Self {
+            name: cookie.name().to_owned(),
+            value: (!cookie.is_http_only()).then(|| cookie.value().to_owned()),
+            domain: cookie.domain().clone(),
+            path: cookie.path().to_owned(),
+            secure: cookie.is_secure(),
+            http_only: cookie.is_http_only(),
+            same_site: cookie.same_site(),
+            expiry: cookie.expiry(),
+        }
+    }
+
+    /// `name=value  host-only  path=/  Secure  HttpOnly  SameSite=Lax  session`, the value
+    /// of an `HttpOnly` cookie left out.
+    pub fn line(&self) -> String {
+        let mut parts = vec![match &self.value {
+            Some(v) => format!("{}={v}", self.name),
+            None => format!("{} (value hidden)", self.name),
+        }];
+        parts.push(match &self.domain {
+            CookieDomain::HostOnly => "host-only".to_owned(),
+            CookieDomain::Domain(d) => format!("Domain={d}"),
+        });
+        parts.push(format!("path={}", self.path));
+        if self.secure {
+            parts.push("Secure".to_owned());
+        }
+        if self.http_only {
+            parts.push("HttpOnly".to_owned());
+        }
+        parts.push(format!("SameSite={}", self.same_site.as_str()));
+        parts.push(match self.expiry {
+            Expiry::Session => "session".to_owned(),
+            Expiry::At(at) => format!("until {}", utc_text(at)),
+        });
+        parts.join("  ")
+    }
+}
+
+/// `2027-06-09 10:18:14 UTC` for seconds since the Unix epoch.
+fn utc_text(seconds: u64) -> String {
+    let days = (seconds / 86_400) as i64;
+    let rest = seconds % 86_400;
+    // Days to a civil date (H. Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
 }
 
 impl Snapshot {
@@ -224,7 +314,34 @@ impl Snapshot {
             diagnostics: tab.diagnostics().to_vec(),
             console: console.lines().cloned().collect(),
             console_dropped: console.dropped(),
+            cookies: Vec::new(),
         }
+    }
+
+    /// The same snapshot listing the cookies `jar` holds that go to the page's host, on some
+    /// request (none without a page). Reading them does not count as using them.
+    pub fn with_cookies(mut self, jar: &CookieJar) -> Self {
+        let host = self
+            .page
+            .as_deref()
+            .and_then(|page| CookieUrl::parse(page).ok());
+        self.cookies = match host {
+            Some(url) => jar
+                .cookies_for_host(url.host())
+                .iter()
+                .map(CookieRow::of)
+                .collect(),
+            None => Vec::new(),
+        };
+        self
+    }
+
+    /// The cookies as lines (see [`CookieRow::line`]), or one line saying there are none.
+    pub fn cookie_lines(&self) -> Vec<String> {
+        if self.cookies.is_empty() {
+            return vec!["(no cookies)".to_owned()];
+        }
+        self.cookies.iter().map(CookieRow::line).collect()
     }
 
     /// The console as lines: `out  text` and `err  text`, a print's trailing newline dropped,
@@ -361,5 +478,39 @@ mod tests {
             ]
         );
         assert_eq!(bytes_text(3 * 1_048_576), "3.0 MB");
+    }
+
+    #[test]
+    fn cookies_list_the_page_host_and_never_an_http_only_value() {
+        let now = 1_800_000_000;
+        let jar = CookieJar::new(std::sync::Arc::new(move || now));
+        let from = CookieUrl::parse("https://shop.example/a").unwrap();
+        jar.store(&from, "session=s3cret; HttpOnly; SameSite=Strict; Path=/")
+            .unwrap();
+        jar.store(&from, "theme=dark; Domain=shop.example; Max-Age=60")
+            .unwrap();
+        jar.store(&CookieUrl::parse("https://other.example/").unwrap(), "x=1")
+            .unwrap();
+        let s = Snapshot {
+            page: Some("https://shop.example/a/b".into()),
+            ..Snapshot::default()
+        }
+        .with_cookies(&jar);
+        assert_eq!(
+            s.cookie_lines(),
+            [
+                "session (value hidden)  host-only  path=/  HttpOnly  SameSite=Strict  session",
+                "theme=dark  Domain=shop.example  path=/  SameSite=Lax  \
+                 until 2027-01-15 08:01:00 UTC",
+            ]
+        );
+        assert!(!format!("{s:?}").contains("s3cret"));
+        // Without a page there is no host to list.
+        assert_eq!(
+            Snapshot::default().with_cookies(&jar).cookie_lines(),
+            ["(no cookies)"]
+        );
+        assert_eq!(utc_text(0), "1970-01-01 00:00:00 UTC");
+        assert_eq!(utc_text(951_825_600), "2000-02-29 12:00:00 UTC");
     }
 }

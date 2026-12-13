@@ -43,6 +43,7 @@ use rweb_flow::flow::FindSummary;
 use rweb_flow::gpui::{DocumentFlow, DocumentFlowEvent};
 use rweb_flow::units::Lu;
 use rweb_runtime::caps::Answer;
+use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::tab::PageOutput;
 use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{PageId, Runtime, TabContext, TabId};
@@ -226,6 +227,7 @@ pub struct BrowserWindow {
     devtools_module: usize,
     focus: FocusHandle,
     scene_options: Scene3dOptions,
+    cookies: Option<CookieJar>,
     smoke: Option<Smoke>,
     handle: AnyWindowHandle,
     _service: Task<()>,
@@ -272,6 +274,7 @@ impl BrowserWindow {
             devtools_module: 0,
             focus: cx.focus_handle(),
             scene_options: Scene3dOptions::default(),
+            cookies: None,
             smoke: None,
             handle: window.window_handle(),
             _service: service,
@@ -285,6 +288,13 @@ impl BrowserWindow {
     /// With different options for scene pages (tests turn the GPU off).
     pub fn with_scene_options(mut self, options: Scene3dOptions) -> Self {
         self.scene_options = options;
+        self
+    }
+
+    /// Listing the current origin's cookies from `jar` (the profile's, which the network
+    /// thread applies) in devtools.
+    pub fn with_cookies(mut self, jar: CookieJar) -> Self {
+        self.cookies = Some(jar);
         self
     }
 
@@ -1405,7 +1415,10 @@ impl BrowserWindow {
         let Devtools::Open(edit) = &self.devtools else {
             return None;
         };
-        let s = Snapshot::of(self.tabs.active());
+        let mut s = Snapshot::of(self.tabs.active());
+        if let Some(jar) = &self.cookies {
+            s = s.with_cookies(jar);
+        }
         let editing = !matches!(edit, EditState::Viewing);
         let modules: Vec<AnyElement> = s
             .modules
@@ -1537,6 +1550,7 @@ impl BrowserWindow {
                         .overflow_y_scroll()
                         .child(lines("devtools-network", "Network", s.transfer_lines()))
                         .child(lines("devtools-stats", "Resources", stats))
+                        .child(lines("devtools-cookies", "Cookies", s.cookie_lines()))
                         .child(lines("devtools-diagnostics", "Diagnostics", diagnostics))
                         .child(lines("devtools-console", "Console", s.console_lines())),
                 )

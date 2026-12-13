@@ -58,6 +58,18 @@
 //! origin; nothing else may). A redirect to a URL this fetcher refuses (another scheme, plain
 //! HTTP to a non-loopback host, a malformed URL) is an error.
 //!
+//! # Cookies
+//!
+//! A fetcher given a jar ([`NativeFetcher::with_cookies`]) applies it at every hop, the
+//! redirects it follows included, as the request's [`Credentials`] say: with
+//! `Credentials::Include`, the jar's `Cookie` header for the hop's URL goes with the hop and
+//! the hop's `Set-Cookie` headers are stored before the redirect is looked at, so a cookie set
+//! by one hop goes with the next, and a cross-origin `3xx` comes back with its cookies already
+//! stored. With `Credentials::Omit`, no cookie goes and none is stored. With a jar the fetcher
+//! owns the `Cookie` header (one the request carries is dropped), and the responses it returns
+//! have no `Set-Cookie` header: what a server sets reaches the jar and nothing else. Without a
+//! jar, headers pass as they are.
+//!
 //! The futures need a tokio runtime with IO and time enabled (current-thread is enough):
 //! connections are driven on it with `tokio::spawn`.
 
@@ -82,7 +94,12 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::time::{Instant, Sleep};
 
-use crate::transport::{Body, FetchError, Fetcher, LocalFuture, Method, Request, Response};
+use rweb_protocol::cookie::CookieUrl;
+
+use crate::cookies::CookieJar;
+use crate::transport::{
+    Body, Credentials, FetchError, Fetcher, LocalFuture, Method, Request, Response,
+};
 
 /// The native fetcher's bounds and timeouts. Start from [`NativeLimits::DEFAULT`] and change
 /// fields with the `with_*` methods; fields may be added in later versions.
@@ -225,10 +242,12 @@ impl NativeConfig {
     }
 }
 
-/// The native fetcher. See the module documentation. Clones share the connection pool.
+/// The native fetcher. See the module documentation. Clones share the connection pool and the
+/// cookie jar.
 #[derive(Clone)]
 pub struct NativeFetcher {
     shared: Arc<Shared>,
+    cookies: Option<CookieJar>,
 }
 
 impl NativeFetcher {
@@ -243,12 +262,26 @@ impl NativeFetcher {
                 pool: Arc::new(Mutex::new(Pool::default())),
                 next_id: AtomicU64::new(0),
             }),
+            cookies: None,
         }
+    }
+
+    /// The same fetcher applying `jar` (see the module documentation). Clones made from it
+    /// share the jar.
+    #[must_use]
+    pub fn with_cookies(mut self, jar: CookieJar) -> Self {
+        self.cookies = Some(jar);
+        self
     }
 
     /// The configuration it was made with.
     pub fn config(&self) -> &NativeConfig {
         &self.shared.config
+    }
+
+    /// The cookie jar it applies, if any.
+    pub fn cookies(&self) -> Option<&CookieJar> {
+        self.cookies.as_ref()
     }
 }
 
@@ -264,6 +297,7 @@ impl fmt::Debug for NativeFetcher {
         f.debug_struct("NativeFetcher")
             .field("config", &self.shared.config)
             .field("pooled", &lock(&self.shared.pool).open.len())
+            .field("cookies", &self.cookies)
             .finish()
     }
 }
@@ -271,7 +305,8 @@ impl fmt::Debug for NativeFetcher {
 impl Fetcher for NativeFetcher {
     fn fetch(&self, request: Request) -> LocalFuture<Result<Response, FetchError>> {
         let shared = self.shared.clone();
-        Box::pin(async move { fetch(&shared, request).await })
+        let cookies = self.cookies.clone();
+        Box::pin(async move { fetch(&shared, cookies.as_ref(), request).await })
     }
 }
 
@@ -716,13 +751,39 @@ impl Pool {
 
 // --- Fetching -------------------------------------------------------------------------------
 
-async fn fetch(shared: &Shared, request: Request) -> Result<Response, FetchError> {
+async fn fetch(
+    shared: &Shared,
+    cookies: Option<&CookieJar>,
+    mut request: Request,
+) -> Result<Response, FetchError> {
     let limits = shared.config.limits;
     let mut target = Target::parse(&request.url)?;
     let mut seen = vec![target.to_string()];
+    if cookies.is_some() {
+        request
+            .headers
+            .retain(|(name, _)| !name.eq_ignore_ascii_case("cookie"));
+    }
     loop {
-        let head = exchange(shared, &target, &request).await?;
-        let response = into_response(&target, &limits, head)?;
+        // The jar, the hop's URL as cookies see it and the kind of request, when cookies apply.
+        let jar = match (cookies, request.credentials) {
+            (Some(jar), Credentials::Include(site)) => Some((jar, cookie_url(&target)?, site)),
+            _ => None,
+        };
+        let cookie = jar
+            .as_ref()
+            .and_then(|(jar, url, site)| jar.header(url, *site));
+        let head = exchange(shared, &target, &request, cookie.as_deref()).await?;
+        let mut response = into_response(&target, &limits, head)?;
+        if let Some((jar, url, _)) = &jar {
+            // A refused cookie is dropped, as the RFC says; nothing else depends on it.
+            let _refused = jar.store_response(url, &response.headers);
+        }
+        if cookies.is_some() {
+            response
+                .headers
+                .retain(|(name, _)| !name.eq_ignore_ascii_case("set-cookie"));
+        }
         let Some(next) = redirect(&request, &target, &response)? else {
             return Ok(response);
         };
@@ -742,6 +803,13 @@ async fn fetch(shared: &Shared, request: Request) -> Result<Response, FetchError
         seen.push(next_url);
         target = next;
     }
+}
+
+/// `target` as cookies see it. Every URL this fetcher accepts is one; anything else is an error
+/// rather than a request sent without its cookies.
+fn cookie_url(target: &Target) -> Result<CookieUrl, FetchError> {
+    CookieUrl::parse(&target.to_string())
+        .map_err(|e| FetchError(format!("`{target}`: cookies cannot apply: {e}")))
 }
 
 /// Where a response redirects to, if this fetcher follows it (see the module documentation).
@@ -766,12 +834,13 @@ async fn exchange(
     shared: &Shared,
     target: &Target,
     request: &Request,
+    cookie: Option<&str>,
 ) -> Result<hyper::Response<Incoming>, FetchError> {
     let limits = &shared.config.limits;
     if target.origin.scheme == Scheme::Https {
         let pooled = lock(&shared.pool).checkout(&target.origin);
         if let Some(mut conn) = pooled {
-            match send_h2(shared, &mut conn, target, request).await {
+            match send_h2(shared, &mut conn, target, request, cookie).await {
                 Ok(response) => return Ok(response),
                 Err(failure) if !failure.send_again => return Err(failure.error),
                 Err(_) => {}
@@ -779,8 +848,8 @@ async fn exchange(
         }
     }
     match connect(shared, target).await? {
-        Conn::Http1(sender) => send_h1(sender, target, request, limits).await,
-        Conn::Http2(mut conn) => send_h2(shared, &mut conn, target, request)
+        Conn::Http1(sender) => send_h1(sender, target, request, cookie, limits).await,
+        Conn::Http2(mut conn) => send_h2(shared, &mut conn, target, request, cookie)
             .await
             .map_err(|f| f.error),
     }
@@ -799,9 +868,10 @@ async fn send_h2(
     conn: &mut H2Conn,
     target: &Target,
     request: &Request,
+    cookie: Option<&str>,
 ) -> Result<hyper::Response<Incoming>, Failure> {
     let limits = &shared.config.limits;
-    let outcome = match build(target, request, Version::Http2) {
+    let outcome = match build(target, request, cookie, Version::Http2) {
         Ok(req) => {
             let sender = &mut conn.sender;
             let send = async move {
@@ -839,9 +909,10 @@ async fn send_h1(
     mut sender: http1::SendRequest<Full<Bytes>>,
     target: &Target,
     request: &Request,
+    cookie: Option<&str>,
     limits: &NativeLimits,
 ) -> Result<hyper::Response<Incoming>, FetchError> {
-    let req = build(target, request, Version::Http1)?;
+    let req = build(target, request, cookie, Version::Http1)?;
     let send = sender.send_request(req);
     // The connection serves this one request: it closes once the response is read.
     drop(sender);
@@ -871,9 +942,11 @@ fn skipped(name: &str, version: Version) -> bool {
         || (version == Version::Http2 && CONNECTION.iter().any(|h| name.eq_ignore_ascii_case(h)))
 }
 
+/// The hyper request for `request` to `target`, with `cookie` as its `Cookie` header.
 fn build(
     target: &Target,
     request: &Request,
+    cookie: Option<&str>,
     version: Version,
 ) -> Result<hyper::Request<Full<Bytes>>, FetchError> {
     let mut builder = hyper::Request::builder().method(match request.method {
@@ -892,6 +965,9 @@ fn build(
         if !skipped(name, version) {
             builder = builder.header(name.as_str(), value.as_str());
         }
+    }
+    if let Some(cookie) = cookie {
+        builder = builder.header(hyper::header::COOKIE, cookie);
     }
     builder
         .body(Full::new(Bytes::from(request.body.clone())))
@@ -1329,6 +1405,7 @@ mod tests {
                 url: url.into(),
                 headers: Vec::new(),
                 body: Vec::new(),
+                credentials: Credentials::Omit,
             };
             let err = tokio::time::timeout(Duration::from_secs(3600), fetcher.fetch(request))
                 .await
