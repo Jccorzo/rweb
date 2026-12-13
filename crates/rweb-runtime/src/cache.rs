@@ -6,6 +6,15 @@
 //! request carries from what it holds. [`SymbolCache::insert`] is the only way in: it checks the
 //! hash against the source first, so a wrong hash from the network or from a persisted store
 //! never gets into the cache, and never into the digest.
+//!
+//! The cache decides eviction alone, in memory. A [`CacheStore`] only keeps what that decision
+//! needs across runs: the items, and the order they were last used in ([`CacheStore::touch`] on
+//! every use). A cache over a store loads the items least recently used first, so its order in
+//! memory is the order on the store, and trims back to its budget as it loads; whatever it
+//! evicts, then or later, it removes from the store. [`disk::DiskStore`] keeps items on disk.
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod disk;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -14,17 +23,40 @@ use std::rc::Rc;
 use rweb_protocol::{CacheDigest, SymbolHash};
 
 /// Where a cache keeps its items between runs. The runtime treats what a store returns as
-/// untrusted: every item is verified again on load.
+/// untrusted: every item is verified again on load. A store never decides what to keep: the
+/// cache tells it what to [`put`](CacheStore::put) and what to [`remove`](CacheStore::remove).
 pub trait CacheStore {
-    /// Every item the store holds.
-    fn load(&mut self) -> Vec<(SymbolHash, String)>;
-    /// Keeps `source` under `hash` (already verified).
+    /// The hashes of every item the store holds, least recently used first (by
+    /// [`CacheStore::touch`] and [`CacheStore::put`]); a store that keeps no order may list
+    /// them in any order.
+    fn list(&mut self) -> Vec<SymbolHash>;
+    /// The source kept under `hash`.
+    fn read(&mut self, hash: &SymbolHash) -> StoreRead;
+    /// Keeps `source` under `hash` (already verified), as the most recently used item.
     fn put(&mut self, hash: SymbolHash, source: &str);
     /// Forgets `hash`.
     fn remove(&mut self, hash: &SymbolHash);
+    /// Records that `hash` (whose verified source is `source`) was just used, so a later
+    /// [`CacheStore::list`] puts it last. A store that lost the item keeps it again. The
+    /// default does nothing: a store without an order.
+    fn touch(&mut self, hash: &SymbolHash, source: &str) {
+        let _ = (hash, source);
+    }
 }
 
-/// A [`CacheStore`] in memory: what a tab's cache survives is the store value's life.
+/// What [`CacheStore::read`] found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StoreRead {
+    /// The source kept under the hash (the cache verifies it again).
+    Found(String),
+    /// Nothing is kept under the hash (any more).
+    Missing,
+    /// What was kept failed the store's own checks and was dropped.
+    Discarded,
+}
+
+/// A [`CacheStore`] in memory: what a tab's cache survives is the store value's life. It keeps
+/// no order of use: [`CacheStore::list`] is in hash order.
 #[derive(Clone, Debug, Default)]
 pub struct MemoryStore {
     items: BTreeMap<SymbolHash, String>,
@@ -54,8 +86,15 @@ impl MemoryStore {
 }
 
 impl CacheStore for MemoryStore {
-    fn load(&mut self) -> Vec<(SymbolHash, String)> {
-        self.items.iter().map(|(h, s)| (*h, s.clone())).collect()
+    fn list(&mut self) -> Vec<SymbolHash> {
+        self.items.keys().copied().collect()
+    }
+
+    fn read(&mut self, hash: &SymbolHash) -> StoreRead {
+        match self.items.get(hash) {
+            Some(source) => StoreRead::Found(source.clone()),
+            None => StoreRead::Missing,
+        }
     }
 
     fn put(&mut self, hash: SymbolHash, source: &str) {
@@ -64,6 +103,32 @@ impl CacheStore for MemoryStore {
 
     fn remove(&mut self, hash: &SymbolHash) {
         self.items.remove(hash);
+    }
+}
+
+/// Makes the store of an origin's cache: given the origin, a store, or why there is none (the
+/// runtime then keeps that origin's cache in memory and shows the reason). See
+/// [`Runtime::with_cache_stores`](crate::Runtime::with_cache_stores).
+pub type StoreFactory = Box<dyn Fn(&str) -> Result<Box<dyn CacheStore>, String>>;
+
+/// Where the code items of one navigation came from, counted once per distinct item: the
+/// numbers a developer tool shows for a load.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CacheStats {
+    /// Items the origin's cache already held.
+    pub hits: usize,
+    /// Items the page stream bundled.
+    pub bundled: usize,
+    /// Items fetched one by one from the symbol endpoint.
+    pub fetched: usize,
+    /// Source bytes of the items the cache held (what the network did not carry).
+    pub hit_bytes: usize,
+}
+
+impl CacheStats {
+    /// Items that came over the network: bundled or fetched.
+    pub fn misses(&self) -> usize {
+        self.bundled + self.fetched
     }
 }
 
@@ -134,10 +199,12 @@ impl SymbolCache {
         Self::with_store(budget, Box::new(MemoryStore::new()))
     }
 
-    /// A cache of `budget` bytes over `store`, loaded from it. Items whose source does not hash
-    /// to their hash are dropped from the store; items past the budget are evicted.
+    /// A cache of `budget` bytes over `store`, loaded from it least recently used first, one
+    /// item at a time. Items whose source does not hash to their hash are dropped from the
+    /// store; items past the budget are evicted (and removed from the store) as the load goes,
+    /// least recently used first, by the same decision as every later eviction.
     pub fn with_store(budget: usize, mut store: Box<dyn CacheStore>) -> Self {
-        let loaded = store.load();
+        let order = store.list();
         let mut cache = Self {
             entries: HashMap::new(),
             bytes: 0,
@@ -146,16 +213,24 @@ impl SymbolCache {
             store,
             rejected_on_load: 0,
         };
-        for (hash, source) in loaded {
-            if cache.insert(hash, &source).is_err() {
-                cache.store.remove(&hash);
-                cache.rejected_on_load += 1;
+        for hash in order {
+            match cache.store.read(&hash) {
+                StoreRead::Found(source) => {
+                    // Already on the store: not written again.
+                    if cache.admit(hash, &source, false).is_err() {
+                        cache.store.remove(&hash);
+                        cache.rejected_on_load += 1;
+                    }
+                }
+                StoreRead::Missing => {}
+                StoreRead::Discarded => cache.rejected_on_load += 1,
             }
         }
         cache
     }
 
-    /// How many stored items failed verification when the cache was loaded.
+    /// How many stored items failed verification (the store's or the cache's) when the cache
+    /// was loaded.
     pub fn rejected_on_load(&self) -> usize {
         self.rejected_on_load
     }
@@ -164,12 +239,18 @@ impl SymbolCache {
     /// it, evicting least recently used unpinned items to stay within the budget. Returns
     /// whether the item is new.
     pub fn insert(&mut self, hash: SymbolHash, source: &str) -> Result<bool, CacheError> {
+        self.admit(hash, source, true)
+    }
+
+    /// [`SymbolCache::insert`], writing a new item to the store only if `persist`.
+    fn admit(&mut self, hash: SymbolHash, source: &str, persist: bool) -> Result<bool, CacheError> {
         if !hash.verifies(source.as_bytes()) {
             return Err(CacheError::HashMismatch { claimed: hash });
         }
         self.tick += 1;
         if let Some(e) = self.entries.get_mut(&hash) {
             e.last_use = self.tick;
+            self.store.touch(&hash, &e.source);
             return Ok(false);
         }
         if source.len() > self.budget {
@@ -187,19 +268,20 @@ impl SymbolCache {
                 pins: 0,
             },
         );
-        self.store.put(hash, source);
+        if persist {
+            self.store.put(hash, source);
+        }
         self.evict_to(self.budget);
         Ok(true)
     }
 
-    /// The source of `hash`, marking it used.
+    /// The source of `hash`, marking it used (in memory and on the store).
     pub fn get(&mut self, hash: &SymbolHash) -> Option<Rc<str>> {
         self.tick += 1;
-        let tick = self.tick;
-        self.entries.get_mut(hash).map(|e| {
-            e.last_use = tick;
-            e.source.clone()
-        })
+        let e = self.entries.get_mut(hash)?;
+        e.last_use = self.tick;
+        self.store.touch(hash, &e.source);
+        Some(e.source.clone())
     }
 
     /// Whether the cache holds `hash`.
@@ -353,6 +435,65 @@ mod tests {
         let digest = cache.digest();
         assert!(items.iter().all(|(h, _)| digest.contains(h)));
         assert_eq!(digest.len(), 10);
+    }
+
+    /// A store that lists its items in a given order and records what the cache asks of it.
+    struct Recording {
+        items: Vec<(SymbolHash, String)>,
+        log: Rc<std::cell::RefCell<Vec<String>>>,
+    }
+
+    impl CacheStore for Recording {
+        fn list(&mut self) -> Vec<SymbolHash> {
+            self.items.iter().map(|(h, _)| *h).collect()
+        }
+        fn read(&mut self, hash: &SymbolHash) -> StoreRead {
+            match self.items.iter().find(|(h, _)| h == hash) {
+                Some((_, s)) => StoreRead::Found(s.clone()),
+                None => StoreRead::Missing,
+            }
+        }
+        fn put(&mut self, hash: SymbolHash, source: &str) {
+            self.log.borrow_mut().push(format!("put {source}"));
+            self.items.push((hash, source.to_owned()));
+        }
+        fn remove(&mut self, hash: &SymbolHash) {
+            let source = self.read(hash);
+            self.log.borrow_mut().push(format!("remove {source:?}"));
+            self.items.retain(|(h, _)| h != hash);
+        }
+        fn touch(&mut self, _hash: &SymbolHash, source: &str) {
+            self.log.borrow_mut().push(format!("touch {source}"));
+        }
+    }
+
+    #[test]
+    fn the_store_keeps_the_order_and_the_cache_decides() {
+        let (a, sa) = item("fn a() { 1 }");
+        let (b, sb) = item("fn b() { 2 }");
+        let (c, sc) = item("fn c() { 3 }");
+        let log = Rc::new(std::cell::RefCell::new(Vec::new()));
+        // Listed least recently used first: b, then a.
+        let store = Recording {
+            items: vec![(b, sb.clone()), (a, sa.clone())],
+            log: log.clone(),
+        };
+        let mut cache = SymbolCache::with_store(sa.len() + sb.len(), Box::new(store));
+        assert!(log.borrow().is_empty(), "loading writes nothing back");
+        cache.get(&a);
+        cache.insert(a, &sa).unwrap();
+        cache.insert(c, &sc).unwrap();
+        // b was listed first and not used since: it goes.
+        assert!(!cache.contains(&b));
+        assert_eq!(
+            *log.borrow(),
+            vec![
+                "touch fn a() { 1 }".to_owned(),
+                "touch fn a() { 1 }".to_owned(),
+                "put fn c() { 3 }".to_owned(),
+                format!("remove {:?}", StoreRead::Found(sb.clone())),
+            ]
+        );
     }
 
     #[test]
