@@ -8,8 +8,11 @@
 //!
 //! Document and scene pages come out of [`TabInstance::render`](crate::tab::TabInstance::render)
 //! as [`PageOutput::Document`](crate::tab::PageOutput::Document) and
-//! [`PageOutput::Scene`](crate::tab::PageOutput::Scene), the same values on every backend: the
-//! embedder draws them.
+//! [`PageOutput::Scene`](crate::tab::PageOutput::Scene), the same values on every backend.
+//! [`TabView`] is a ready-made GPUI view of a tab: interactive pages as their elements,
+//! documents in a retained [`DocumentFlow`] (so scrolling, selection and find survive
+//! re-renders, and an updated document re-lays out only the blocks that changed), scenes as a
+//! placeholder for the embedder to replace.
 //!
 //! Known gap: the generated backend runs spawned tasks on GPUI's executor without the
 //! runtime's task count and step bounds (each step still runs under the evaluation limits).
@@ -19,11 +22,15 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Once;
 
-use gpui_kit::{App, Global, Window, WindowId};
+use gpui_kit::{
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, Global, IntoElement,
+    ParentElement as _, Render, Styled as _, Window, WindowId, div,
+};
 use hot_ui::Ctx;
+use rweb_flow::gpui::{DocumentFlow, DocumentFlowEvent};
 
 use crate::bridge::{self, TabBackend, TabContext};
-use crate::tab::TabHandle;
+use crate::tab::{PageOutput, TabHandle, View};
 use crate::{BadOrigin, Runtime};
 
 #[allow(missing_docs, unreachable_pub, clippy::all)]
@@ -92,5 +99,75 @@ impl Runtime {
         let tab = self.open_tab(origin, backend())?;
         attach(window, &tab, cx);
         Ok(tab)
+    }
+}
+
+/// What a [`TabView`] tells its embedder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TabViewEvent {
+    /// A link in a document page was clicked. The view does not navigate: the embedder decides
+    /// (resolve it against the page, then `navigate` the tab or open it elsewhere).
+    LinkClicked {
+        /// The link's target, as written in the document.
+        href: String,
+    },
+}
+
+/// A GPUI view of a tab. See the module documentation.
+pub struct TabView {
+    tab: TabHandle<GpuiBackend>,
+    document: Entity<DocumentFlow>,
+}
+
+impl EventEmitter<TabViewEvent> for TabView {}
+
+impl TabView {
+    /// A view of `tab`. Call [`rweb_flow::gpui::init`] once to bind the document keys.
+    pub fn new(tab: TabHandle<GpuiBackend>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let document = cx.new(|cx| DocumentFlow::new(window, cx));
+        cx.subscribe(&document, |_, _, ev: &DocumentFlowEvent, cx| {
+            if let DocumentFlowEvent::LinkClicked { href } = ev {
+                cx.emit(TabViewEvent::LinkClicked { href: href.clone() });
+            }
+        })
+        .detach();
+        Self { tab, document }
+    }
+
+    /// The tab.
+    pub fn tab(&self) -> &TabHandle<GpuiBackend> {
+        &self.tab
+    }
+
+    /// The document view (for find, copy and theming).
+    pub fn document_view(&self) -> &Entity<DocumentFlow> {
+        &self.document
+    }
+}
+
+impl Render for TabView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view: View<AnyElement> = self.tab.borrow_mut().render(Some(window), cx);
+        let (output, banner) = match view {
+            View::Blank => return div().size_full(),
+            View::Error(e) => return div().size_full().child(e.to_string()),
+            View::Page { output, banner, .. } => (output, banner),
+        };
+        let body: AnyElement = match output {
+            PageOutput::Element(el) => el,
+            PageOutput::Document(doc) => {
+                self.document.update(cx, |d, cx| {
+                    d.set_document(doc, cx);
+                });
+                self.document.clone().into_any_element()
+            }
+            PageOutput::Scene(_) => div().child("3D scene").into_any_element(),
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .children(banner.map(|b| div().child(b.to_string())))
+            .child(div().flex_1().min_h_0().child(body))
     }
 }

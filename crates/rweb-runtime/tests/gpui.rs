@@ -10,14 +10,16 @@ use std::rc::Rc;
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, AppContext as _, Bounds, Context, Entity, IntoElement,
-    ParentElement as _, Point, Render, Styled as _, TestAppContext, Window, WindowBounds,
-    WindowOptions, div, px, size,
+    AnyElement, AnyWindowHandle, AppContext as _, Bounds, Context, Entity, InputEvent as _,
+    IntoElement, ParentElement as _, Point, Render, Styled as _, TestAppContext, Window,
+    WindowBounds, WindowOptions, div, px, size,
 };
 use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb::rpc::RpcError;
+use rweb_flow::gpui::init as init_document_keys;
+use rweb_flow::selection::{DocPos, SelectionRange};
 use rweb_protocol::{RpcName, http};
-use rweb_runtime::gpui::GpuiBackend;
+use rweb_runtime::gpui::{GpuiBackend, TabView, TabViewEvent};
 use rweb_runtime::tab::{PageOutput, View};
 use rweb_runtime::{DefaultEmbedder, Runtime, RuntimeLimits, TabHandle};
 use support::*;
@@ -204,4 +206,130 @@ fn an_interactive_page_calls_a_server_function_from_a_click(cx: &mut TestAppCont
     );
     let errors = harness.read_with(cx, |h, _| h.errors.clone());
     assert!(errors.is_empty(), "{errors:?}");
+}
+
+const LINK_PAGE: &str = "\
+pub fn page() -> Document {
+    let mut doc = Document::new().title(\"Long\");
+    let mut i = 0;
+    while i < 40 {
+        doc = doc.block(DocBlock::paragraph([
+            InlineSpan::text(\"Paragraph about an order and its card. \"),
+            InlineSpan::link(\"/orders/7\", \"Order seven\"),
+        ]));
+        i += 1;
+    }
+    doc
+}";
+
+/// Holds a `TabView` and the events it emitted.
+struct ViewHarness {
+    view: Entity<TabView>,
+    events: Vec<TabViewEvent>,
+}
+
+impl Render for ViewHarness {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.view.clone())
+    }
+}
+
+#[gpui_kit::test]
+fn a_document_page_is_shown_by_the_document_view(cx: &mut TestAppContext) {
+    let server = Server::default();
+    server.answer(
+        "/long",
+        Answer::frames(
+            &PageSpec::page("/long", ("m", "page"), &[("m", LINK_PAGE)])
+                .props(vec![])
+                .encode()
+                .all(),
+        ),
+    );
+    cx.executor().allow_parking();
+    cx.update(init_document_keys);
+    let srv = server.clone();
+    let handle = cx.open_window(size(px(600.), px(400.)), move |window, cx| {
+        let rt = Runtime::new(
+            Rc::new(srv),
+            Rc::new(DefaultEmbedder),
+            RuntimeLimits::DEFAULT,
+        );
+        let tab = rt.open_gpui_tab(ORIGIN, window, cx).unwrap();
+        run(tab.navigate("/long"));
+        let view = cx.new(|cx| TabView::new(tab, window, cx));
+        cx.subscribe(&view, |h: &mut ViewHarness, _, ev, _| {
+            h.events.push(ev.clone())
+        })
+        .detach();
+        ViewHarness {
+            view,
+            events: Vec::new(),
+        }
+    });
+    let window: AnyWindowHandle = handle.into();
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    let flow = cx.read(|cx| {
+        handle
+            .read(cx)
+            .unwrap()
+            .view
+            .read(cx)
+            .document_view()
+            .clone()
+    });
+    let (blocks, laid, at) = flow.update(cx, |f, _| {
+        let f = f.flow_mut();
+        let r = f.range_rects(SelectionRange::new(DocPos::new(0, 41), DocPos::new(0, 45)))[0];
+        let x = r.x + f.column_x() + r.w / 2;
+        let y = r.y + r.h / 2 - f.scroll_offset();
+        (
+            f.block_count(),
+            f.stats().blocks_laid_out,
+            Point::new(px(x.to_px()), px(y.to_px())),
+        )
+    });
+    assert_eq!(blocks, 40);
+    // Only what is on screen (and the overscan) is laid out.
+    assert!(laid > 0 && laid < 40, "{laid}");
+    // Rendering again does not lay anything out again.
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    assert_eq!(
+        flow.read_with(cx, |f, _| f.flow().stats().blocks_laid_out),
+        laid
+    );
+    // A link click reaches the embedder; the tab does not navigate.
+    cx.update_window(window, |_, window, cx| {
+        for ev in [
+            gpui_kit::MouseDownEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: at,
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            }
+            .to_platform_input(),
+            gpui_kit::MouseUpEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: at,
+                modifiers: Default::default(),
+                click_count: 1,
+            }
+            .to_platform_input(),
+        ] {
+            window.dispatch_event(ev, cx);
+            window.render_frame(cx);
+        }
+    })
+    .unwrap();
+    let events = cx.read(|cx| handle.read(cx).unwrap().events.clone());
+    assert_eq!(
+        events,
+        [TabViewEvent::LinkClicked {
+            href: "/orders/7".into()
+        }]
+    );
+    assert_eq!(server.requests_to("/orders/7"), 0);
 }
