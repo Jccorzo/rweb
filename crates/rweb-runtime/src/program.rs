@@ -1,0 +1,551 @@
+//! What a set of modules from the server is, read before the engine sees it: the imports of
+//! each module, its server function stubs, its page functions' signatures, and the sandbox
+//! checks the engine does not make itself.
+//!
+//! Module sources come from the network, so they are hostile: nesting is bounded before any
+//! parser recurses into it, and every refusal is a [`Diagnostic`] with a place.
+
+use std::collections::{BTreeSet, HashMap};
+
+use hot_ui::types::TypeHint;
+use proc_macro2::Span;
+use rweb_protocol::page::{self, PageParam};
+use rweb_protocol::{RoutePattern, RpcName, SchemaHash, SymbolHash};
+use syn::spanned::Spanned;
+use syn::visit::Visit;
+
+use crate::diag::Diagnostic;
+use crate::workaround;
+
+/// The interpreter's declarations of the prelude types page code decodes into, as the engine
+/// module [`workaround::PRELUDE_MODULE`]. They must encode exactly as the SDK's types (a test
+/// checks each variant): `SchemaHash` is a `u64` in postcard.
+pub const PRELUDE_SOURCE: &str = "\
+pub enum RpcError {
+    NoTransport,
+    InvalidName(String),
+    UnknownSchema(String),
+    SchemaConflict { current: Option<u64> },
+    Codec(String),
+    Transport(String),
+    Server { status: u16, message: String },
+    InvalidSchema(String),
+}
+";
+
+/// Deepest bracket nesting a module may have. The parsers recurse per level, so this bounds
+/// their stack use on hostile input.
+pub const MAX_NESTING: usize = 128;
+
+/// One module as the server sent it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleCode {
+    /// The engine module name (`orders`, `pages::orders`).
+    pub name: String,
+    /// The source as assembled from its items.
+    pub source: String,
+    /// What the engine compiles: the source plus the forwarders some workarounds append.
+    pub engine_source: String,
+    /// The module's items, in order.
+    pub items: Vec<SymbolHash>,
+}
+
+/// A server function stub in page code: what calling it sends and decodes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RpcStub {
+    /// The function's name.
+    pub name: RpcName,
+    /// The module the stub is in.
+    pub module: String,
+    /// The schema hash the stub was built against.
+    pub schema: SchemaHash,
+    /// Whether the function is idempotent (may be repeated after an update).
+    pub idempotent: bool,
+    /// The argument tuple's type, with names resolved to their declaring modules.
+    pub args: TypeHint,
+    /// The return type, with names resolved to their declaring modules.
+    pub ret: TypeHint,
+}
+
+/// A parameter of a page function, ready for the runtime to fill.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EntryParam {
+    /// Its name.
+    pub name: String,
+    /// What fills it.
+    pub kind: PageParam,
+    /// Its type, with names resolved to their declaring modules.
+    pub ty: TypeHint,
+}
+
+/// The function a page renders, read from its signature.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageEntry {
+    /// The module.
+    pub module: String,
+    /// The function.
+    pub function: String,
+    /// Its parameters, in order.
+    pub params: Vec<EntryParam>,
+    /// Whether it returns a `Document` without a window or app context.
+    pub renders_document: bool,
+}
+
+/// A set of modules, analysed. See the module documentation.
+#[derive(Clone, Debug, Default)]
+pub struct Program {
+    /// The modules, in the order the route header lists them.
+    pub modules: Vec<ModuleCode>,
+    /// Each module's imports: alias to engine path (`Order` to `models::Order`).
+    pub uses: HashMap<String, HashMap<String, Vec<String>>>,
+    /// The server function stubs, by function name.
+    pub stubs: HashMap<String, RpcStub>,
+    /// Type names each module declares.
+    pub declared: HashMap<String, BTreeSet<String>>,
+    signatures: HashMap<(String, String), syn::Signature>,
+}
+
+impl Program {
+    /// Reads `modules` (name, source, items). Fails with every diagnostic found.
+    pub fn analyze(modules: Vec<(String, String, Vec<SymbolHash>)>) -> Result<Self, Vec<Diagnostic>> {
+        let mut program = Program::default();
+        let mut errors = Vec::new();
+        let mut methods = HashMap::new();
+        let mut files = Vec::new();
+        for (name, source, items) in modules {
+            match parse_module(&name, &source) {
+                Ok(file) => {
+                    errors.extend(vet(&name, &file));
+                    program
+                        .uses
+                        .insert(name.clone(), collect_uses(&name, &file));
+                    program
+                        .declared
+                        .insert(name.clone(), declared_types(&file));
+                    methods.insert(name.clone(), workaround::forwardable_items(&file));
+                    files.push((name.clone(), file));
+                }
+                Err(d) => errors.push(d),
+            }
+            program.modules.push(ModuleCode {
+                engine_source: source.clone(),
+                name,
+                source,
+                items,
+            });
+        }
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+        for (name, file) in &files {
+            for item in &file.items {
+                if let syn::Item::Fn(f) = item {
+                    program
+                        .signatures
+                        .insert((name.clone(), f.sig.ident.to_string()), f.sig.clone());
+                    match program.stub_of(name, f) {
+                        Ok(Some(stub)) => {
+                            program.stubs.insert(stub.name.to_string(), stub);
+                        }
+                        Ok(None) => {}
+                        Err(d) => errors.push(d),
+                    }
+                }
+            }
+        }
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+        let names: Vec<String> = program.modules.iter().map(|m| m.name.clone()).collect();
+        let aliases: Vec<&str> = crate::bridge::host_function_paths()
+            .into_iter()
+            .filter_map(|p| p.rsplit("::").next())
+            .collect();
+        let extra = workaround::forwarders(&names, &methods, &program.uses, &aliases);
+        for m in &mut program.modules {
+            if let Some(text) = extra.get(&m.name) {
+                m.engine_source.push_str(text);
+            }
+        }
+        Ok(program)
+    }
+
+    /// `hint` as written in `module`, with every name resolved to its declaring module.
+    pub fn qualify(&self, module: &str, hint: &TypeHint) -> TypeHint {
+        let empty = HashMap::new();
+        let uses = self.uses.get(module).unwrap_or(&empty);
+        let declared = self.declared.get(module);
+        workaround::qualify_hint(hint, module, uses, &|n| {
+            declared.is_some_and(|d| d.contains(n))
+        })
+    }
+
+    /// The page function `module::function`, read for `route`.
+    pub fn entry(
+        &self,
+        module: &str,
+        function: &str,
+        route: &RoutePattern,
+    ) -> Result<PageEntry, Diagnostic> {
+        let sig = self
+            .signatures
+            .get(&(module.to_owned(), function.to_owned()))
+            .ok_or_else(|| {
+                Diagnostic::general(
+                    format!("{module}.rs"),
+                    format!("the route's entry `{function}` is not a function of `{module}`"),
+                )
+            })?;
+        let start = sig.ident.span().start();
+        let analyzed = page::analyze(sig, route, true).map_err(|e| {
+            Diagnostic::at(module, start.line as u32, start.column as u32 + 1, e.to_string())
+        })?;
+        let renders_document = analyzed.renders_document(sig);
+        let mut params = Vec::new();
+        for ((name, kind), arg) in analyzed.params.into_iter().zip(sig.inputs.iter()) {
+            let ty = match arg {
+                syn::FnArg::Typed(pt) => self.qualify(module, &TypeHint::from_syn(&pt.ty)),
+                syn::FnArg::Receiver(_) => TypeHint::Unit,
+            };
+            params.push(EntryParam { name, kind, ty });
+        }
+        Ok(PageEntry {
+            module: module.to_owned(),
+            function: function.to_owned(),
+            params,
+            renders_document,
+        })
+    }
+
+    /// The items of every module.
+    pub fn items(&self) -> Vec<SymbolHash> {
+        self.modules.iter().flat_map(|m| m.items.iter().copied()).collect()
+    }
+
+    /// Bytes of module source held.
+    pub fn bytes(&self) -> usize {
+        self.modules
+            .iter()
+            .map(|m| m.source.len() + m.engine_source.len())
+            .sum()
+    }
+
+    fn stub_of(&self, module: &str, f: &syn::ItemFn) -> Result<Option<RpcStub>, Diagnostic> {
+        let Some(call) = stub_call(f) else {
+            return Ok(None);
+        };
+        let at = |span: Span, msg: String| {
+            let s = span.start();
+            Diagnostic::at(module, s.line as u32, s.column as u32 + 1, msg)
+        };
+        let [name, schema, idempotent, _args] = &call.args.iter().collect::<Vec<_>>()[..] else {
+            return Err(at(call.span(), "a server function stub takes four arguments".into()));
+        };
+        let (Some(name_text), Some(schema_text), Some(idempotent)) =
+            (lit_str(name), lit_str(schema), lit_bool(idempotent))
+        else {
+            return Err(at(
+                call.span(),
+                "a server function stub's name, schema and idempotence must be literals".into(),
+            ));
+        };
+        let rpc_name = RpcName::parse(&name_text)
+            .map_err(|e| at(name.span(), format!("`{name_text}`: {e}")))?;
+        let schema = workaround::schema_from_text(&schema_text)
+            .ok_or_else(|| at(schema.span(), format!("`{schema_text}` is not a schema hash")))?;
+        let mut args = Vec::new();
+        for input in &f.sig.inputs {
+            match input {
+                syn::FnArg::Typed(pt) => args.push(TypeHint::from_syn(&pt.ty)),
+                syn::FnArg::Receiver(r) => {
+                    return Err(at(r.span(), "a server function stub cannot take `self`".into()));
+                }
+            }
+        }
+        let ret = match &f.sig.output {
+            syn::ReturnType::Default => TypeHint::Unit,
+            syn::ReturnType::Type(_, t) => TypeHint::from_syn(t),
+        };
+        Ok(Some(RpcStub {
+            name: rpc_name,
+            module: module.to_owned(),
+            schema,
+            idempotent,
+            args: self.qualify(module, &TypeHint::Tuple(args)),
+            ret: self.qualify(module, &ret),
+        }))
+    }
+}
+
+/// The `::rweb::rpc::call(..)` a stub's body is, if `f` is a stub.
+fn stub_call(f: &syn::ItemFn) -> Option<&syn::ExprCall> {
+    let [stmt] = &f.block.stmts[..] else {
+        return None;
+    };
+    let expr = match stmt {
+        syn::Stmt::Expr(e, None) => e,
+        _ => return None,
+    };
+    let syn::Expr::Await(aw) = expr else {
+        return None;
+    };
+    let syn::Expr::Call(call) = &*aw.base else {
+        return None;
+    };
+    let syn::Expr::Path(p) = &*call.func else {
+        return None;
+    };
+    let segs: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
+    (segs == ["rweb", "rpc", "call"]).then_some(call)
+}
+
+fn lit_str(e: &syn::Expr) -> Option<String> {
+    match e {
+        syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(s),
+            ..
+        }) => Some(s.value()),
+        _ => None,
+    }
+}
+
+fn lit_bool(e: &syn::Expr) -> Option<bool> {
+    match e {
+        syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Bool(b),
+            ..
+        }) => Some(b.value),
+        _ => None,
+    }
+}
+
+/// Parses a module after bounding its nesting.
+pub fn parse_module(name: &str, source: &str) -> Result<syn::File, Diagnostic> {
+    let mut depth = 0usize;
+    let (mut line, mut col) = (1u32, 0u32);
+    for c in source.chars() {
+        col += 1;
+        match c {
+            '\n' => {
+                line += 1;
+                col = 0;
+            }
+            '(' | '[' | '{' => {
+                depth += 1;
+                if depth > MAX_NESTING {
+                    return Err(Diagnostic::at(
+                        name,
+                        line,
+                        col,
+                        format!("the code nests deeper than {MAX_NESTING} levels"),
+                    ));
+                }
+            }
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    syn::parse_file(source).map_err(|e| {
+        let s = e.span().start();
+        Diagnostic::at(name, s.line as u32, s.column as u32 + 1, e.to_string())
+    })
+}
+
+/// The sandbox checks the engine does not make (see [`workaround::AMBIENT_MACROS`] and
+/// [`workaround::AMBIENT_NAMES`]).
+pub fn vet(module: &str, file: &syn::File) -> Vec<Diagnostic> {
+    struct V<'a> {
+        module: &'a str,
+        out: Vec<Diagnostic>,
+    }
+    impl V<'_> {
+        fn refuse(&mut self, span: Span, what: String) {
+            let s = span.start();
+            self.out.push(Diagnostic::at(
+                self.module,
+                s.line as u32,
+                s.column as u32 + 1,
+                format!("{what} is not available to page code"),
+            ));
+        }
+    }
+    impl<'ast> Visit<'ast> for V<'_> {
+        fn visit_macro(&mut self, m: &'ast syn::Macro) {
+            if let Some(last) = m.path.segments.last() {
+                let name = last.ident.to_string();
+                if workaround::AMBIENT_MACROS.contains(&name.as_str()) {
+                    self.refuse(last.ident.span(), format!("`{name}!`"));
+                }
+            }
+            syn::visit::visit_macro(self, m);
+        }
+        fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
+            let name = m.method.to_string();
+            if workaround::AMBIENT_NAMES.contains(&name.as_str()) {
+                self.refuse(m.method.span(), format!("`.{name}()`"));
+            }
+            syn::visit::visit_expr_method_call(self, m);
+        }
+        fn visit_path_segment(&mut self, s: &'ast syn::PathSegment) {
+            let name = s.ident.to_string();
+            if workaround::AMBIENT_NAMES.contains(&name.as_str()) {
+                self.refuse(s.ident.span(), format!("`{name}`"));
+            }
+            syn::visit::visit_path_segment(self, s);
+        }
+    }
+    let mut v = V {
+        module,
+        out: Vec::new(),
+    };
+    v.visit_file(file);
+    v.out
+}
+
+/// Each `use` of `file`, flattened: alias to engine path. Leading `crate::` and `self::` go;
+/// `super::` is resolved against `module`; glob imports and `rweb::` paths are left out (the
+/// engine ignores globs, and `rweb` names are the host's).
+pub fn collect_uses(module: &str, file: &syn::File) -> HashMap<String, Vec<String>> {
+    fn walk(tree: &syn::UseTree, prefix: &mut Vec<String>, out: &mut Vec<(String, Vec<String>)>) {
+        match tree {
+            syn::UseTree::Path(p) => {
+                prefix.push(p.ident.to_string());
+                walk(&p.tree, prefix, out);
+                prefix.pop();
+            }
+            syn::UseTree::Name(n) => {
+                let mut path = prefix.clone();
+                path.push(n.ident.to_string());
+                out.push((n.ident.to_string(), path));
+            }
+            syn::UseTree::Rename(r) => {
+                let mut path = prefix.clone();
+                path.push(r.ident.to_string());
+                out.push((r.rename.to_string(), path));
+            }
+            syn::UseTree::Glob(_) => {}
+            syn::UseTree::Group(g) => {
+                for t in &g.items {
+                    walk(t, prefix, out);
+                }
+            }
+        }
+    }
+    let mut flat = Vec::new();
+    for item in &file.items {
+        if let syn::Item::Use(u) = item {
+            walk(&u.tree, &mut Vec::new(), &mut flat);
+        }
+    }
+    let here: Vec<String> = module.split("::").map(str::to_owned).collect();
+    let mut out = HashMap::new();
+    for (alias, path) in flat {
+        let mut resolved: Vec<String> = Vec::new();
+        let mut segs = path.as_slice();
+        match segs.first().map(String::as_str) {
+            Some("crate") => segs = &segs[1..],
+            Some("self") => {
+                resolved.extend(here.iter().cloned());
+                segs = &segs[1..];
+            }
+            Some("super") => {
+                let mut base = here.clone();
+                while segs.first().map(String::as_str) == Some("super") {
+                    base.pop();
+                    segs = &segs[1..];
+                }
+                resolved.extend(base);
+            }
+            Some("rweb") | Some("std") | Some("core") | Some("alloc") => continue,
+            _ => {}
+        }
+        resolved.extend(segs.iter().cloned());
+        if resolved.len() >= 2 {
+            out.insert(alias, resolved);
+        }
+    }
+    out
+}
+
+fn declared_types(file: &syn::File) -> BTreeSet<String> {
+    file.items
+        .iter()
+        .filter_map(|i| match i {
+            syn::Item::Struct(s) => Some(s.ident.to_string()),
+            syn::Item::Enum(e) => Some(e.ident.to_string()),
+            syn::Item::Type(t) => Some(t.ident.to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn module(name: &str, src: &str) -> (String, String, Vec<SymbolHash>) {
+        (name.into(), src.into(), vec![SymbolHash::of(src.as_bytes())])
+    }
+
+    #[test]
+    fn stubs_are_read_with_their_types_resolved() {
+        let p = Program::analyze(vec![
+            module("models", "pub struct Order { pub id: u64 }"),
+            module(
+                "orders",
+                "use crate::models::Order;\nuse rweb::prelude::*;\n\
+                 pub async fn cancel_order(id: u64) -> Result<Order, RpcError> { \
+                 ::rweb::rpc::call(\"orders::cancel_order\", \"0x81F0CDE88898416B\", false, (id,)).await }",
+            ),
+        ])
+        .unwrap();
+        let stub = &p.stubs["orders::cancel_order"];
+        assert_eq!(stub.schema, SchemaHash::from_u64(0x81F0_CDE8_8898_416B));
+        assert!(!stub.idempotent);
+        assert_eq!(stub.args, TypeHint::Tuple(vec![TypeHint::UInt { bits: 64 }]));
+        assert_eq!(
+            stub.ret,
+            TypeHint::Result(
+                Box::new(TypeHint::Named(vec!["models".into(), "Order".into()])),
+                Box::new(TypeHint::Named(vec!["rweb".into(), "RpcError".into()]))
+            )
+        );
+    }
+
+    #[test]
+    fn ambient_output_and_timers_are_refused_with_a_place() {
+        let err = Program::analyze(vec![module(
+            "m",
+            "pub fn f(cx: &mut App) {\n    println!(\"hi\");\n    let _ = cx.background_executor();\n    std::dbg!(1);\n}",
+        )])
+        .unwrap_err();
+        let lines: Vec<u32> = err.iter().map(|d| d.line).collect();
+        assert_eq!(lines, vec![2, 3, 4], "{err:?}");
+        assert!(err[0].message.contains("`println!`"));
+    }
+
+    #[test]
+    fn deep_nesting_is_refused_before_parsing() {
+        let src = format!("fn f() {{ {}1{} }}", "(".repeat(10_000), ")".repeat(10_000));
+        let err = Program::analyze(vec![module("m", &src)]).unwrap_err();
+        assert!(err[0].message.contains("nests deeper"));
+    }
+
+    #[test]
+    fn cross_module_methods_get_forwarders() {
+        let p = Program::analyze(vec![
+            module(
+                "models",
+                "pub struct Order { pub n: u64 }\nimpl Order { pub fn total(&self, k: u64) -> u64 { self.n * k } }",
+            ),
+            module("orders", "use crate::models::Order;\npub fn f(o: &Order) -> u64 { o.total(2) }"),
+        ])
+        .unwrap();
+        let models = &p.modules[0].engine_source;
+        let orders = &p.modules[1].engine_source;
+        assert!(models.contains("pub fn __rweb_fwd__Order__total(this: &Order, a0: u64) -> u64"));
+        assert!(orders.contains("use models::__rweb_fwd__Order__total;"));
+        assert!(orders.contains("impl Order {"));
+        assert!(orders.starts_with(&p.modules[1].source));
+    }
+}

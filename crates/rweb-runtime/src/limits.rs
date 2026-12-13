@@ -1,0 +1,192 @@
+//! Every bound the runtime enforces, in one value.
+//!
+//! All network input and all page code is hostile: each byte count, item count and step count
+//! that a server or a page could grow has a bound here. [`RuntimeLimits::DEFAULT`] is what a
+//! browser uses unless its embedder says otherwise; `docs/RUNTIME.md` lists the values.
+
+use hot_ui::{EvalLimits, WireLimits};
+use rweb_protocol::FrameLimits;
+
+/// The bytes one tab may hold before the runtime trims it, and before it gives up on the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MemoryLimits {
+    /// Above this many accounted bytes the tab is trimmed: compiled code and props of history
+    /// entries are dropped (they are fetched again on back and forward), then the origin's
+    /// symbol cache is shrunk to the pages that are live.
+    pub soft_bytes: usize,
+    /// Above this many accounted bytes, after trimming, the page fails with an out-of-memory
+    /// error page. Each interpreted run's heap bound is also at most what is left under it.
+    pub hard_bytes: usize,
+}
+
+impl MemoryLimits {
+    /// 48 MiB soft, 96 MiB hard.
+    pub const DEFAULT: Self = Self {
+        soft_bytes: 48 * 1024 * 1024,
+        hard_bytes: 96 * 1024 * 1024,
+    };
+
+    /// With these two bounds. A soft bound above the hard one is lowered to it.
+    pub const fn new(soft_bytes: usize, hard_bytes: usize) -> Self {
+        let soft_bytes = if soft_bytes > hard_bytes {
+            hard_bytes
+        } else {
+            soft_bytes
+        };
+        Self {
+            soft_bytes,
+            hard_bytes,
+        }
+    }
+}
+
+impl Default for MemoryLimits {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// The runtime's bounds. Start from [`RuntimeLimits::DEFAULT`] and change fields with the
+/// `with_*` methods; fields may be added in later versions.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct RuntimeLimits {
+    /// The interpreter's bounds for one render pass, one event callback and one async step:
+    /// instructions, call depth, collection and string sizes, and heap bytes (lowered further
+    /// to what the tab's hard memory bound leaves).
+    pub eval: EvalLimits,
+    /// The frame decoder's bounds for page streams and conflict streams.
+    pub frames: FrameLimits,
+    /// The bounds for decoding props and server function results into interpreter values.
+    pub wire: WireLimits,
+    /// Most items one load may fetch from the symbol endpoint.
+    pub max_symbol_fetches: usize,
+    /// Largest item source the symbol endpoint may send.
+    pub max_symbol_bytes: usize,
+    /// Largest server function response body (a `200` or an error body).
+    pub max_rpc_response_bytes: usize,
+    /// Most tasks (`cx.spawn(..)`) alive at once in one tab.
+    pub max_tasks: usize,
+    /// Most steps one task may take (one step runs up to the next `.await`).
+    pub max_task_steps: u32,
+    /// Most history entries a tab keeps.
+    pub max_history: usize,
+    /// Bytes of item sources an origin's symbol cache keeps.
+    pub cache_budget_bytes: usize,
+    /// Bytes of keys and values an origin's key-value store keeps.
+    pub max_kv_bytes: usize,
+    /// Per-tab memory bounds.
+    pub memory: MemoryLimits,
+}
+
+impl RuntimeLimits {
+    /// The defaults: hot-ui's [`EvalLimits::DEFAULT`], the protocol's [`FrameLimits::DEFAULT`],
+    /// hot-ui's [`WireLimits::DEFAULT`], 256 symbol fetches of at most 1 MiB each, 16 MiB server
+    /// function responses, 64 tasks of at most 10,000 steps, 50 history entries, a 32 MiB symbol
+    /// cache and a 1 MiB key-value store per origin, and [`MemoryLimits::DEFAULT`].
+    pub const DEFAULT: Self = Self {
+        eval: EvalLimits::DEFAULT,
+        frames: FrameLimits::DEFAULT,
+        wire: WireLimits::DEFAULT,
+        max_symbol_fetches: 256,
+        max_symbol_bytes: 1024 * 1024,
+        max_rpc_response_bytes: 16 * 1024 * 1024,
+        max_tasks: 64,
+        max_task_steps: 10_000,
+        max_history: 50,
+        cache_budget_bytes: 32 * 1024 * 1024,
+        max_kv_bytes: 1024 * 1024,
+        memory: MemoryLimits::DEFAULT,
+    };
+
+    /// With different interpreter bounds.
+    #[must_use]
+    pub const fn with_eval(mut self, eval: EvalLimits) -> Self {
+        self.eval = eval;
+        self
+    }
+
+    /// With different frame decoder bounds.
+    #[must_use]
+    pub const fn with_frames(mut self, frames: FrameLimits) -> Self {
+        self.frames = frames;
+        self
+    }
+
+    /// With different value decoding bounds.
+    #[must_use]
+    pub const fn with_wire(mut self, wire: WireLimits) -> Self {
+        self.wire = wire;
+        self
+    }
+
+    /// With a different bound on symbol fetches per load.
+    #[must_use]
+    pub const fn with_max_symbol_fetches(mut self, n: usize) -> Self {
+        self.max_symbol_fetches = n;
+        self
+    }
+
+    /// With a different bound on one fetched item's size.
+    #[must_use]
+    pub const fn with_max_symbol_bytes(mut self, n: usize) -> Self {
+        self.max_symbol_bytes = n;
+        self
+    }
+
+    /// With a different bound on server function response bodies.
+    #[must_use]
+    pub const fn with_max_rpc_response_bytes(mut self, n: usize) -> Self {
+        self.max_rpc_response_bytes = n;
+        self
+    }
+
+    /// With a different bound on live tasks per tab.
+    #[must_use]
+    pub const fn with_max_tasks(mut self, n: usize) -> Self {
+        self.max_tasks = n;
+        self
+    }
+
+    /// With a different bound on steps per task.
+    #[must_use]
+    pub const fn with_max_task_steps(mut self, n: u32) -> Self {
+        self.max_task_steps = n;
+        self
+    }
+
+    /// With a different bound on history entries.
+    #[must_use]
+    pub const fn with_max_history(mut self, n: usize) -> Self {
+        self.max_history = n;
+        self
+    }
+
+    /// With a different symbol cache budget per origin.
+    #[must_use]
+    pub const fn with_cache_budget_bytes(mut self, n: usize) -> Self {
+        self.cache_budget_bytes = n;
+        self
+    }
+
+    /// With a different key-value store bound per origin.
+    #[must_use]
+    pub const fn with_max_kv_bytes(mut self, n: usize) -> Self {
+        self.max_kv_bytes = n;
+        self
+    }
+
+    /// With different per-tab memory bounds.
+    #[must_use]
+    pub const fn with_memory(mut self, memory: MemoryLimits) -> Self {
+        self.memory = memory;
+        self
+    }
+}
+
+impl Default for RuntimeLimits {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}

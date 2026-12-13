@@ -5,6 +5,7 @@ members = [
     "crates/rweb-sdk",
     "crates/rweb-macros",
     "crates/rweb-server",
+    "crates/rweb-runtime",
     "examples/orders",
     "tests/fixture-server",
     "tests/fixture-client",
@@ -23,6 +24,7 @@ rweb-protocol = { path = "crates/rweb-protocol", version = "0.1.0", default-feat
 rweb-macros = { path = "crates/rweb-macros", version = "0.1.0" }
 rweb-sdk = { path = "crates/rweb-sdk", version = "0.1.0" }
 rweb-server = { path = "crates/rweb-server", version = "0.1.0", default-features = false }
+rweb-runtime = { path = "crates/rweb-runtime", version = "0.1.0", default-features = false }
 
 hot-ui = { version = "0.2", default-features = false }
 blake3 = { version = "1.8", default-features = false }
@@ -49,6 +51,16 @@ zstd = { version = "0.14.5", default-features = false }
 # - tracing: where the details of a failure go that a client must not see. axum already
 #   depends on it.
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
+
+# The client runtime. Each builds for wasm32-unknown-unknown:
+# - ruzstd decodes code bundles in pure Rust (the zstd crate binds the C library, which does not
+#   build for wasm32-unknown-unknown without a C toolchain for it).
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
+# - futures-core: the `Stream` trait a response body is, and nothing else (no executor).
+futures-core = { version = "0.3.31", default-features = false, features = ["std"] }
+# - gpui-kit: the GPUI binding, behind the runtime's `gpui` feature; the hot-ui bridge macros
+#   generate the backend for exactly this version.
+gpui-kit = { version = "=0.10.0" }
 
 # Dev-only.
 proptest = { version = "1.12", default-features = false, features = ["std"] }

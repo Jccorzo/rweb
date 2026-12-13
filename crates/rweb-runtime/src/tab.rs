@@ -1,0 +1,1874 @@
+//! A tab: one page at a time on its own sandboxed engine, with history, grants and memory
+//! bounds.
+//!
+//! # Lifecycle
+//!
+//! A tab's state is one [`TabState`] value, and [`TabInstance::apply`] is the only place it
+//! changes. Every event a load produces carries the [`NavId`] of the navigation it belongs to;
+//! an event of any navigation but the latest is dropped there, so a late response from an
+//! older navigation never replaces a newer page.
+//!
+//! ```text
+//!            navigate                header            code compiled
+//!   Idle ─────────────▶ Fetching ───────────▶ Compiling ─────────────▶ AwaitingProps
+//!                          │  ▲                  │                         │ props decoded
+//!                          │  └── navigate ──────┴──── (from any state) ───┤
+//!                          ▼ failure                                       ▼
+//!                       Failed ◀────── render failed ── Rendering ◀──── Ready ◀── back/forward
+//!                  (last good page                        │  ▲          │  ▲      to a kept page
+//!                   with a banner,                        └──┘ render   │  │
+//!                   or an error page)                                    ▼  │ upgraded
+//!                                                                    Upgrading
+//!   any ── close ──▶ Closed
+//! ```
+//!
+//! A failed load, compile, render or upgrade keeps the last page that loaded and rendered (the
+//! view shows it with a banner and the diagnostic); with no such page the view is an error
+//! page.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::fmt;
+use std::rc::{Rc, Weak};
+use std::task::Waker;
+
+use hot_ui::types::TypeHint;
+use hot_ui::{CompileConfig, Ctx, HotEngine, HotTask, HotVal, RtVal, TaskStep, WireType};
+use rweb::doc::Document;
+use rweb::scene::Scene3dDesc;
+use rweb_protocol::http::RequestMode;
+use rweb_protocol::page::PageParam;
+use rweb_protocol::payload::{CodeBundle, ModuleManifest, RouteHeader};
+use rweb_protocol::{Capability, RoutePattern, SymbolHash};
+
+use crate::arena::{self, MemoryUse, Pressure};
+use crate::bridge::{PageId, RpcHost, TabBackend, TabContext, TabId};
+use crate::cache::SymbolCache;
+use crate::caps::{CapError, CapabilityHandle};
+use crate::diag::Diagnostic;
+use crate::program::{PRELUDE_SOURCE, PageEntry, Program};
+use crate::transport::{LoadError, StreamItem, fetch_symbols, open_page};
+use crate::workaround::PRELUDE_MODULE;
+
+/// A navigation's id: the latest one is the only one whose events count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NavId(pub u64);
+
+/// Why a page is not showing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TabError {
+    /// The network, the server or the stream failed.
+    Load(Diagnostic),
+    /// The server said the page failed (a status and its message).
+    Server {
+        /// The status.
+        status: u16,
+        /// The message.
+        message: String,
+    },
+    /// The code did not compile, or the page cannot be called.
+    Compile(Vec<Diagnostic>),
+    /// The props do not decode, or a route value does not convert.
+    Props(Diagnostic),
+    /// The page asked for a capability it was not granted.
+    Capability(CapError),
+    /// Rendering failed (an error in page code, or a limit).
+    Render(Diagnostic),
+    /// The tab went over its hard memory bound.
+    OutOfMemory {
+        /// What it held.
+        used: usize,
+        /// The bound.
+        limit: usize,
+    },
+}
+
+impl fmt::Display for TabError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Load(d) => write!(f, "the page did not load: {d}"),
+            Self::Server { status, message } => write!(f, "the server failed ({status}): {message}"),
+            Self::Compile(ds) => {
+                write!(f, "the page's code does not compile")?;
+                for d in ds {
+                    write!(f, "\n{d}")?;
+                }
+                Ok(())
+            }
+            Self::Props(d) => write!(f, "the page's data does not decode: {d}"),
+            Self::Capability(e) => write!(f, "{e}"),
+            Self::Render(d) => write!(f, "the page failed: {d}"),
+            Self::OutOfMemory { used, limit } => {
+                write!(f, "the page uses {used} bytes, more than this tab's {limit}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for TabError {}
+
+/// Code compiled for a navigation, waiting for its props.
+pub struct Staged {
+    path: String,
+    header: RouteHeader,
+    program: Program,
+    entry: PageEntry,
+    engine: HotEngine,
+}
+
+impl fmt::Debug for Staged {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Staged")
+            .field("path", &self.path)
+            .field("entry", &self.entry.function)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Where a tab is. See the module documentation; [`TabInstance::apply`] is the only place it
+/// changes.
+#[derive(Debug)]
+pub enum TabState {
+    /// Nothing loaded yet.
+    Idle,
+    /// A navigation's request is out; no route header yet.
+    Fetching {
+        /// The navigation.
+        nav: NavId,
+        /// The path requested.
+        path: String,
+        /// The last good page, shown meanwhile.
+        last_good: Option<PageId>,
+    },
+    /// The route header is in; code is being assembled, fetched and compiled.
+    Compiling {
+        /// The navigation.
+        nav: NavId,
+        /// The path requested.
+        path: String,
+        /// The last good page, shown meanwhile.
+        last_good: Option<PageId>,
+    },
+    /// The code compiled; the props are still on their way.
+    AwaitingProps {
+        /// The navigation.
+        nav: NavId,
+        /// The compiled code.
+        staged: Box<Staged>,
+        /// The last good page, shown meanwhile.
+        last_good: Option<PageId>,
+    },
+    /// A page is loaded and can render.
+    Ready {
+        /// The page.
+        page: PageId,
+        /// The last page that rendered (this one once it has).
+        last_good: Option<PageId>,
+    },
+    /// A render pass is running.
+    Rendering {
+        /// The page.
+        page: PageId,
+        /// The last page that rendered.
+        last_good: Option<PageId>,
+    },
+    /// New code from a server update is being installed into the page.
+    Upgrading {
+        /// The page.
+        page: PageId,
+        /// The last page that rendered.
+        last_good: Option<PageId>,
+    },
+    /// The latest load, render or upgrade failed.
+    Failed {
+        /// Why.
+        error: TabError,
+        /// The page shown with a banner, if any; otherwise an error page.
+        last_good: Option<PageId>,
+    },
+    /// Closed: every event is dropped.
+    Closed,
+}
+
+impl TabState {
+    /// The state's name, for tests and logs.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Fetching { .. } => "fetching",
+            Self::Compiling { .. } => "compiling",
+            Self::AwaitingProps { .. } => "awaiting-props",
+            Self::Ready { .. } => "ready",
+            Self::Rendering { .. } => "rendering",
+            Self::Upgrading { .. } => "upgrading",
+            Self::Failed { .. } => "failed",
+            Self::Closed => "closed",
+        }
+    }
+
+    /// The navigation in flight, if any.
+    pub fn nav(&self) -> Option<NavId> {
+        match self {
+            Self::Fetching { nav, .. }
+            | Self::Compiling { nav, .. }
+            | Self::AwaitingProps { nav, .. } => Some(*nav),
+            _ => None,
+        }
+    }
+
+    /// The page the view shows: the loaded page when there is one, else the last good one.
+    pub fn shown(&self) -> Option<PageId> {
+        match self {
+            Self::Ready { page, .. } | Self::Rendering { page, .. } | Self::Upgrading { page, .. } => {
+                Some(*page)
+            }
+            Self::Fetching { last_good, .. }
+            | Self::Compiling { last_good, .. }
+            | Self::AwaitingProps { last_good, .. }
+            | Self::Failed { last_good, .. } => *last_good,
+            Self::Idle | Self::Closed => None,
+        }
+    }
+
+    fn last_good(&self) -> Option<PageId> {
+        match self {
+            Self::Ready { last_good, .. }
+            | Self::Rendering { last_good, .. }
+            | Self::Upgrading { last_good, .. }
+            | Self::Fetching { last_good, .. }
+            | Self::Compiling { last_good, .. }
+            | Self::AwaitingProps { last_good, .. }
+            | Self::Failed { last_good, .. } => *last_good,
+            Self::Idle | Self::Closed => None,
+        }
+    }
+}
+
+/// What moves a tab. Load events carry their navigation's id.
+#[derive(Debug)]
+pub enum TabEvent {
+    /// A navigation starts (a link, back or forward to a page that was trimmed, a reload).
+    Navigate {
+        /// Its id.
+        nav: NavId,
+        /// The path.
+        path: String,
+    },
+    /// The route header arrived.
+    Header {
+        /// The navigation.
+        nav: NavId,
+    },
+    /// The code compiled.
+    Compiled {
+        /// The navigation.
+        nav: NavId,
+        /// The compiled code.
+        staged: Box<Staged>,
+    },
+    /// The props decoded (or the page takes none): the staged code becomes a loaded page.
+    PropsReady {
+        /// The navigation.
+        nav: NavId,
+        /// The decoded props, if the page takes any.
+        props: Option<HotVal>,
+        /// The route values.
+        route: Vec<(String, String)>,
+        /// The capabilities granted to the page.
+        caps: Vec<CapabilityHandle>,
+    },
+    /// The navigation failed.
+    LoadFailed {
+        /// The navigation.
+        nav: NavId,
+        /// Why.
+        error: TabError,
+    },
+    /// Back or forward to a page the tab still holds.
+    Restore {
+        /// The navigation.
+        nav: NavId,
+        /// The page.
+        page: PageId,
+    },
+    /// The navigation in flight is abandoned.
+    Cancel,
+    /// A render pass starts.
+    RenderStarted,
+    /// A render pass ended.
+    RenderFinished(Result<(), TabError>),
+    /// An upgrade of `page` starts.
+    UpgradeStarted {
+        /// The page.
+        page: PageId,
+    },
+    /// The upgrade ended.
+    UpgradeFinished(Result<(), TabError>),
+    /// The tab is over its hard memory bound.
+    OutOfMemory(TabError),
+    /// The tab closes.
+    Close,
+}
+
+/// Whether [`TabInstance::apply`] took an event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Applied {
+    /// It moved the tab.
+    Yes,
+    /// It was dropped: from an older navigation, or not valid in the current state.
+    Dropped,
+}
+
+/// A notice the view shows once: something the user should know that is not a failure.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Notice {
+    /// The server was updated during a call to a function that is not idempotent; the page
+    /// runs the new code, and the call was not repeated.
+    UpdatedNotRetried {
+        /// The function.
+        function: String,
+    },
+    /// The server was updated and the page now runs the new code.
+    Updated,
+    /// Keyed state could not follow a type change and was reset (see the diagnostic).
+    StateReset(Diagnostic),
+}
+
+/// A loaded page: its code on its own engine, its props, and its capabilities.
+pub struct LoadedPage {
+    /// The path it was loaded from.
+    pub path: String,
+    /// The route header it was loaded with (updated by upgrades).
+    pub header: RouteHeader,
+    /// Its code.
+    pub program: Program,
+    /// Its function.
+    pub entry: PageEntry,
+    /// The engine its code runs on.
+    pub engine: HotEngine,
+    /// Its decoded props, if it takes any.
+    pub props: Option<HotVal>,
+    /// Its route values.
+    pub route: Vec<(String, String)>,
+    /// The capabilities it asked for and was granted.
+    pub caps: Vec<CapabilityHandle>,
+}
+
+impl fmt::Debug for LoadedPage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LoadedPage")
+            .field("path", &self.path)
+            .field("entry", &self.entry.function)
+            .finish_non_exhaustive()
+    }
+}
+
+impl LoadedPage {
+    fn bytes(&self) -> usize {
+        self.program.bytes() + self.props.as_ref().map_or(0, arena::value_bytes)
+    }
+}
+
+/// What a page renders to.
+pub enum PageOutput<E> {
+    /// A document (the SDK value the page built).
+    Document(Document),
+    /// A 3D scene description.
+    Scene(Scene3dDesc),
+    /// A backend element.
+    Element(E),
+}
+
+impl<E> fmt::Debug for PageOutput<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Document(d) => f.debug_tuple("Document").field(d).finish(),
+            Self::Scene(s) => f.debug_tuple("Scene").field(s).finish(),
+            Self::Element(_) => f.write_str("Element(..)"),
+        }
+    }
+}
+
+/// What the tab shows.
+#[derive(Debug)]
+pub enum View<E> {
+    /// Nothing loaded yet.
+    Blank,
+    /// A page, with a banner when a later load, render or upgrade failed.
+    Page {
+        /// The page.
+        page: PageId,
+        /// What it rendered to.
+        output: PageOutput<E>,
+        /// The failure to show above it.
+        banner: Option<TabError>,
+    },
+    /// No page can show: why.
+    Error(TabError),
+}
+
+/// One history entry: a path, and its page while the tab keeps it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryEntry {
+    /// The path.
+    pub path: String,
+    /// The page, until trimming drops it (then back and forward load it again).
+    pub page: Option<PageId>,
+}
+
+/// A task a page spawned, and what it has used.
+pub struct QueuedTask<B: TabBackend> {
+    /// The page whose code spawned it.
+    pub page: PageId,
+    /// The task.
+    pub task: HotTask<B>,
+    /// Steps taken by it and the tasks it was spawned from.
+    pub steps: u32,
+}
+
+/// Tasks a page spawned that wait for the embedder to drive them. Bounded: at most
+/// `max_tasks` alive, and a chain of tasks spawning tasks shares one step budget.
+pub struct TaskQueue<B: TabBackend> {
+    /// Tasks not started yet.
+    pub spawned: Vec<QueuedTask<B>>,
+    /// Tasks alive (spawned and not ended).
+    pub live: usize,
+    /// While a task step runs: its page and steps, which tasks it spawns inherit.
+    pub running: Option<(PageId, u32)>,
+    /// The page whose run spawns (outside task steps).
+    pub page: Option<PageId>,
+    max_tasks: usize,
+}
+
+impl<B: TabBackend> TaskQueue<B> {
+    /// An empty queue with at most `max_tasks` alive.
+    pub fn new(max_tasks: usize) -> Self {
+        Self {
+            spawned: Vec::new(),
+            live: 0,
+            running: None,
+            page: None,
+            max_tasks,
+        }
+    }
+
+    /// Queues a task `cx.spawn(..)` made; refuses past the bound.
+    pub fn push(&mut self, task: HotTask<B>) -> Result<(), String> {
+        if self.live >= self.max_tasks {
+            return Err(format!(
+                "a page may have at most {} tasks at once",
+                self.max_tasks
+            ));
+        }
+        let (page, steps) = match self.running {
+            Some(r) => r,
+            None => (self.page.ok_or("no page is running")?, 0),
+        };
+        self.live += 1;
+        self.spawned.push(QueuedTask { page, task, steps });
+        Ok(())
+    }
+}
+
+/// One tab. Held in a [`TabHandle`]; see the module documentation.
+pub struct TabInstance<B: TabBackend> {
+    ctx: Rc<TabContext>,
+    backend: B,
+    cache: Rc<RefCell<SymbolCache>>,
+    state: TabState,
+    next_nav: u64,
+    next_page: u64,
+    pages: BTreeMap<PageId, LoadedPage>,
+    history: Vec<HistoryEntry>,
+    cursor: Option<usize>,
+    pending_target: Option<HistoryTarget>,
+    notices: Vec<Notice>,
+    waiters: Vec<Waker>,
+    trimmed: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HistoryTarget {
+    Push,
+    Replace,
+    At(usize),
+}
+
+impl<B: TabBackend> fmt::Debug for TabInstance<B> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TabInstance")
+            .field("tab", &self.ctx.tab)
+            .field("state", &self.state.name())
+            .field("history", &self.history)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<B: TabBackend> TabInstance<B> {
+    /// The tab's id.
+    pub fn id(&self) -> TabId {
+        self.ctx.tab
+    }
+
+    /// Its context (origin, grants, counters).
+    pub fn context(&self) -> &Rc<TabContext> {
+        &self.ctx
+    }
+
+    /// The backend it renders with.
+    pub fn backend(&self) -> &B {
+        &self.backend
+    }
+
+    /// Its state.
+    pub fn state(&self) -> &TabState {
+        &self.state
+    }
+
+    /// A loaded page.
+    pub fn page(&self, id: PageId) -> Option<&LoadedPage> {
+        self.pages.get(&id)
+    }
+
+    /// A loaded page, to change.
+    pub fn page_mut(&mut self, id: PageId) -> Option<&mut LoadedPage> {
+        self.pages.get_mut(&id)
+    }
+
+    /// The pages the tab holds.
+    pub fn page_ids(&self) -> Vec<PageId> {
+        self.pages.keys().copied().collect()
+    }
+
+    /// The history and the index of the current entry.
+    pub fn history(&self) -> (&[HistoryEntry], Option<usize>) {
+        (&self.history, self.cursor)
+    }
+
+    /// Notices not yet taken.
+    pub fn take_notices(&mut self) -> Vec<Notice> {
+        std::mem::take(&mut self.notices)
+    }
+
+    /// How many times trimming dropped pages from history.
+    pub fn trim_count(&self) -> usize {
+        self.trimmed
+    }
+
+    /// The origin's symbol cache.
+    pub fn cache(&self) -> &Rc<RefCell<SymbolCache>> {
+        &self.cache
+    }
+
+    /// The tab's memory use, computed from what it holds.
+    pub fn memory(&self) -> MemoryUse {
+        let shown = self.state.shown();
+        let mut used = MemoryUse {
+            cache: self.cache.borrow().bytes(),
+            ..Default::default()
+        };
+        if let TabState::AwaitingProps { staged, .. } = &self.state {
+            used.code += staged.program.bytes();
+        }
+        for (id, page) in &self.pages {
+            if Some(*id) == shown {
+                used.code += page.program.bytes();
+                used.props += page.props.as_ref().map_or(0, arena::value_bytes);
+            } else {
+                used.history += page.bytes();
+            }
+        }
+        used
+    }
+
+    /// The transition function: the only place the state changes. Events from a navigation
+    /// other than the one in flight, and events the current state does not take, are dropped.
+    pub fn apply(&mut self, event: TabEvent) -> Applied {
+        use TabState as S;
+        let state = std::mem::replace(&mut self.state, S::Idle);
+        let (next, applied) = match (state, event) {
+            (S::Closed, _) => (S::Closed, Applied::Dropped),
+            (_, TabEvent::Close) => {
+                self.pages.clear();
+                self.history.clear();
+                self.cursor = None;
+                (S::Closed, Applied::Yes)
+            }
+            (s, TabEvent::Navigate { nav, path }) => {
+                let last_good = s.last_good().or(s.shown());
+                (S::Fetching { nav, path, last_good }, Applied::Yes)
+            }
+            (S::Fetching { nav, path, last_good }, TabEvent::Header { nav: n }) if n == nav => {
+                (S::Compiling { nav, path, last_good }, Applied::Yes)
+            }
+            (S::Compiling { nav, last_good, .. }, TabEvent::Compiled { nav: n, staged })
+                if n == nav =>
+            {
+                (
+                    S::AwaitingProps {
+                        nav,
+                        staged,
+                        last_good,
+                    },
+                    Applied::Yes,
+                )
+            }
+            (
+                S::AwaitingProps {
+                    nav,
+                    staged,
+                    last_good,
+                },
+                TabEvent::PropsReady {
+                    nav: n,
+                    props,
+                    route,
+                    caps,
+                },
+            ) if n == nav => {
+                let Staged {
+                    path,
+                    header,
+                    program,
+                    entry,
+                    engine,
+                } = *staged;
+                let page = self.keep_page(LoadedPage {
+                    path,
+                    header,
+                    program,
+                    entry,
+                    engine,
+                    props,
+                    route,
+                    caps,
+                });
+                self.record_history(page);
+                (S::Ready { page, last_good }, Applied::Yes)
+            }
+            (
+                S::Fetching { nav, last_good, .. }
+                | S::Compiling { nav, last_good, .. }
+                | S::AwaitingProps { nav, last_good, .. },
+                TabEvent::LoadFailed { nav: n, error },
+            ) if n == nav => {
+                self.pending_target = None;
+                (S::Failed { error, last_good }, Applied::Yes)
+            }
+            (s, TabEvent::Restore { nav, page })
+                if s.nav() == Some(nav) && self.pages.contains_key(&page) =>
+            {
+                let last_good = s.last_good();
+                self.record_history(page);
+                (S::Ready { page, last_good }, Applied::Yes)
+            }
+            (
+                S::Fetching { last_good, .. }
+                | S::Compiling { last_good, .. }
+                | S::AwaitingProps { last_good, .. },
+                TabEvent::Cancel,
+            ) => {
+                self.pending_target = None;
+                (
+                    match last_good {
+                        Some(page) if self.pages.contains_key(&page) => S::Ready {
+                            page,
+                            last_good: Some(page),
+                        },
+                        _ => S::Idle,
+                    },
+                    Applied::Yes,
+                )
+            }
+            (S::Ready { page, last_good }, TabEvent::RenderStarted) => {
+                (S::Rendering { page, last_good }, Applied::Yes)
+            }
+            (S::Rendering { page, .. }, TabEvent::RenderFinished(Ok(()))) => (
+                S::Ready {
+                    page,
+                    last_good: Some(page),
+                },
+                Applied::Yes,
+            ),
+            (S::Rendering { page, last_good }, TabEvent::RenderFinished(Err(error))) => (
+                S::Failed {
+                    error,
+                    last_good: last_good.filter(|p| *p != page && self.pages.contains_key(p)),
+                },
+                Applied::Yes,
+            ),
+            (S::Ready { page, last_good }, TabEvent::UpgradeStarted { page: p }) if p == page => (
+                S::Upgrading {
+                    page,
+                    last_good: last_good_or(page, last_good),
+                },
+                Applied::Yes,
+            ),
+            // A failed page can be repaired by new code.
+            (
+                S::Failed {
+                    last_good: Some(page),
+                    ..
+                },
+                TabEvent::UpgradeStarted { page: p },
+            ) if p == page => (
+                S::Upgrading {
+                    page,
+                    last_good: Some(page),
+                },
+                Applied::Yes,
+            ),
+            (S::Upgrading { page, .. }, TabEvent::UpgradeFinished(Ok(()))) => {
+                self.notices.push(Notice::Updated);
+                (
+                    S::Ready {
+                        page,
+                        last_good: Some(page),
+                    },
+                    Applied::Yes,
+                )
+            }
+            (S::Upgrading { page, .. }, TabEvent::UpgradeFinished(Err(error))) => (
+                S::Failed {
+                    error,
+                    last_good: Some(page),
+                },
+                Applied::Yes,
+            ),
+            (_, TabEvent::OutOfMemory(error)) => {
+                self.pages.clear();
+                for e in &mut self.history {
+                    e.page = None;
+                }
+                (
+                    S::Failed {
+                        error,
+                        last_good: None,
+                    },
+                    Applied::Yes,
+                )
+            }
+            (s, _) => (s, Applied::Dropped),
+        };
+        self.state = next;
+        if applied == Applied::Yes {
+            self.drop_unreachable_pages();
+            for w in self.waiters.drain(..) {
+                w.wake();
+            }
+        }
+        applied
+    }
+
+    fn record_history(&mut self, page: PageId) {
+        let path = self.pages[&page].path.clone();
+        match self.pending_target.take().unwrap_or(HistoryTarget::Push) {
+            HistoryTarget::Push => {
+                let keep = self.cursor.map_or(0, |c| c + 1);
+                self.history.truncate(keep);
+                self.history.push(HistoryEntry {
+                    path,
+                    page: Some(page),
+                });
+                let max = self.ctx.shared.limits.max_history.max(1);
+                if self.history.len() > max {
+                    let excess = self.history.len() - max;
+                    self.history.drain(..excess);
+                }
+                self.cursor = Some(self.history.len() - 1);
+            }
+            HistoryTarget::Replace => match self.cursor {
+                Some(c) => {
+                    self.history[c] = HistoryEntry {
+                        path,
+                        page: Some(page),
+                    }
+                }
+                None => {
+                    self.history.push(HistoryEntry {
+                        path,
+                        page: Some(page),
+                    });
+                    self.cursor = Some(0);
+                }
+            },
+            HistoryTarget::At(i) if i < self.history.len() => {
+                self.history[i].page = Some(page);
+                self.cursor = Some(i);
+            }
+            HistoryTarget::At(_) => {}
+        }
+    }
+
+    /// Pages that neither the state nor the history refers to are dropped (with their pins).
+    fn drop_unreachable_pages(&mut self) {
+        let mut keep: Vec<PageId> = self.history.iter().filter_map(|e| e.page).collect();
+        keep.extend(self.state.shown());
+        keep.extend(self.state.last_good());
+        let gone: Vec<PageId> = self
+            .pages
+            .keys()
+            .filter(|id| !keep.contains(id))
+            .copied()
+            .collect();
+        for id in gone {
+            if let Some(p) = self.pages.remove(&id) {
+                self.cache.borrow_mut().unpin(&p.program.items());
+            }
+        }
+    }
+
+    fn begin(&mut self, path: String, target: HistoryTarget) -> NavId {
+        self.next_nav += 1;
+        let nav = NavId(self.next_nav);
+        self.pending_target = Some(target);
+        self.apply(TabEvent::Navigate { nav, path });
+        nav
+    }
+
+    fn is_current(&self, nav: NavId) -> bool {
+        self.state.nav() == Some(nav)
+    }
+
+    fn keep_page(&mut self, page: LoadedPage) -> PageId {
+        self.next_page += 1;
+        let id = PageId(self.next_page);
+        self.cache.borrow_mut().pin(&page.program.items());
+        self.pages.insert(id, page);
+        id
+    }
+
+    /// Trims under soft pressure, and fails the page under hard pressure. Returns whether the
+    /// page can stay.
+    pub fn enforce_memory(&mut self) -> bool {
+        let limits = self.ctx.shared.limits.memory;
+        if arena::pressure(&self.memory(), &limits) == Pressure::Normal {
+            return true;
+        }
+        // Soft: drop the pages kept for back and forward, then cached items no page uses.
+        let shown = self.state.shown();
+        let mut dropped = false;
+        for e in &mut self.history {
+            if e.page.is_some() && e.page != shown {
+                e.page = None;
+                dropped = true;
+            }
+        }
+        if let TabState::Ready { last_good, .. } | TabState::Failed { last_good, .. } =
+            &mut self.state
+            && *last_good != shown
+        {
+            *last_good = None;
+        }
+        self.drop_unreachable_pages();
+        if dropped {
+            self.trimmed += 1;
+        }
+        if arena::pressure(&self.memory(), &limits) != Pressure::Normal {
+            let budget = limits.soft_bytes.saturating_sub(self.memory().total() - self.cache.borrow().bytes());
+            self.cache.borrow_mut().evict_to(budget);
+        }
+        let used = self.memory();
+        if arena::pressure(&used, &limits) == Pressure::Hard {
+            self.apply(TabEvent::OutOfMemory(TabError::OutOfMemory {
+                used: used.total(),
+                limit: limits.hard_bytes,
+            }));
+            return false;
+        }
+        true
+    }
+
+    /// Sets `page`'s engine bounds for its next run: the configured ones, with the heap
+    /// bound lowered to what the tab's hard memory bound leaves.
+    fn set_run_limits(&mut self, page: PageId) {
+        let limits = self.ctx.shared.limits;
+        let heap = arena::run_heap_bound(&self.memory(), &limits.memory, limits.eval.max_heap_bytes);
+        if let Some(p) = self.pages.get_mut(&page) {
+            p.engine.set_limits(limits.eval.with_max_heap_bytes(heap));
+        }
+    }
+
+    /// Renders the page the tab shows. A failure of the loaded page moves the tab to
+    /// [`TabState::Failed`] and shows the last good page with a banner (or an error page).
+    pub fn render(&mut self, mut window: Option<&mut B::Window>, cx: &mut B::Cx) -> View<B::Element> {
+        match &self.state {
+            TabState::Ready { .. } => {}
+            TabState::Failed { error, last_good } => {
+                let error = error.clone();
+                return match *last_good {
+                    Some(page) => match self.run_page(page, window.as_deref_mut(), cx) {
+                        Ok(output) => View::Page {
+                            page,
+                            output,
+                            banner: Some(error),
+                        },
+                        Err(_) => View::Error(error),
+                    },
+                    None => View::Error(error),
+                };
+            }
+            other => {
+                return match other.shown() {
+                    Some(page) => match self.run_page(page, window.as_deref_mut(), cx) {
+                        Ok(output) => View::Page {
+                            page,
+                            output,
+                            banner: None,
+                        },
+                        Err(e) => View::Error(e),
+                    },
+                    None => View::Blank,
+                };
+            }
+        }
+        let Some(page) = self.state.shown() else {
+            return View::Blank;
+        };
+        self.apply(TabEvent::RenderStarted);
+        let result = self.run_page(page, window.as_deref_mut(), cx);
+        self.collect_state_resets(page);
+        match result {
+            Ok(output) => {
+                self.apply(TabEvent::RenderFinished(Ok(())));
+                View::Page {
+                    page,
+                    output,
+                    banner: None,
+                }
+            }
+            Err(error) => {
+                self.apply(TabEvent::RenderFinished(Err(error.clone())));
+                match self.state.shown() {
+                    Some(old) => match self.run_page(old, window.as_deref_mut(), cx) {
+                        Ok(output) => View::Page {
+                            page: old,
+                            output,
+                            banner: Some(error),
+                        },
+                        Err(_) => View::Error(error),
+                    },
+                    None => View::Error(error),
+                }
+            }
+        }
+    }
+
+    /// Diagnostics hot-ui recorded for keyed state it reset become notices.
+    fn collect_state_resets(&mut self, page: PageId) {
+        if let Some(p) = self.pages.get(&page) {
+            for d in p.engine.take_callback_errors() {
+                if d.message.starts_with("keyed state") {
+                    self.notices.push(Notice::StateReset(Diagnostic::from(&d)));
+                }
+            }
+        }
+    }
+
+    /// Runs page `page`'s function into its output.
+    pub fn run_page(
+        &mut self,
+        page: PageId,
+        mut window: Option<&mut B::Window>,
+        cx: &mut B::Cx,
+    ) -> Result<PageOutput<B::Element>, TabError> {
+        let args = {
+            let p = self.pages.get(&page).ok_or_else(|| {
+                TabError::Render(Diagnostic::general("tab", "the page is no longer held"))
+            })?;
+            page_args(p, &self.ctx).map_err(|e| match e {
+                ArgError::Cap(c) => TabError::Capability(c),
+                ArgError::Props(d) => TabError::Props(d),
+            })?
+        };
+        self.set_run_limits(page);
+        self.ctx.page.set(Some(page));
+        let p = &self.pages[&page];
+        let value = p.engine.call(
+            &self.backend,
+            &p.entry.module,
+            &p.entry.function,
+            args,
+            None,
+            window.as_deref_mut(),
+            cx,
+        );
+        let value = value.map_err(|d| TabError::Render(Diagnostic::from(&d)))?;
+        if let Some(h) = value.as_hot() {
+            if let Some(doc) = h.downcast_opaque::<Document>() {
+                return Ok(PageOutput::Document(doc.clone()));
+            }
+            if let Some(scene) = h.downcast_opaque::<Scene3dDesc>() {
+                return Ok(PageOutput::Scene(scene.clone()));
+            }
+        }
+        if p.entry.renders_document {
+            return Err(TabError::Render(Diagnostic::general(
+                format!("{}.rs", p.entry.module),
+                format!("`{}` did not return a `Document`", p.entry.function),
+            )));
+        }
+        let mut ctx = Ctx {
+            window,
+            cx,
+            backend: &self.backend,
+        };
+        self.backend
+            .into_element(value, &mut ctx)
+            .map(PageOutput::Element)
+            .map_err(|m| TabError::Render(Diagnostic::general(format!("{}.rs", p.entry.module), m)))
+    }
+}
+
+fn last_good_or(page: PageId, last_good: Option<PageId>) -> Option<PageId> {
+    last_good.or(Some(page))
+}
+
+enum ArgError {
+    Cap(CapError),
+    Props(Diagnostic),
+}
+
+/// The arguments of a page's function: route values, capability values, contexts and props.
+fn page_args<B: TabBackend>(p: &LoadedPage, ctx: &TabContext) -> Result<Vec<RtVal<B>>, ArgError> {
+    let mut args = Vec::with_capacity(p.entry.params.len());
+    for param in &p.entry.params {
+        args.push(match &param.kind {
+            PageParam::Route(name) => {
+                let text = p
+                    .route
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .map(|(_, v)| v.as_str())
+                    .unwrap_or("");
+                RtVal::Data(route_value(text, &param.ty).map_err(|m| {
+                    ArgError::Props(Diagnostic::general(
+                        format!("{}.rs", p.entry.module),
+                        format!("route value `{name}`: {m}"),
+                    ))
+                })?)
+            }
+            PageParam::Capability(cap) => {
+                let handle = p
+                    .caps
+                    .iter()
+                    .find(|h| h.capability() == *cap)
+                    .ok_or(ArgError::Cap(CapError::Denied(*cap)))?;
+                ctx.shared
+                    .grants
+                    .borrow()
+                    .check(handle, *cap, &ctx.origin)
+                    .map_err(ArgError::Cap)?;
+                RtVal::Data(HotVal::opaque(handle.clone()))
+            }
+            PageParam::Context(name) if name == "Window" => RtVal::Window,
+            PageParam::Context(_) => RtVal::Cx,
+            PageParam::Props { .. } => RtVal::Data(p.props.clone().unwrap_or(HotVal::Unit)),
+        });
+    }
+    Ok(args)
+}
+
+/// A route value as the parameter's type.
+fn route_value(text: &str, ty: &TypeHint) -> Result<HotVal, String> {
+    Ok(match ty {
+        TypeHint::Str => HotVal::str(text),
+        TypeHint::Int { .. } => HotVal::Int(text.parse().map_err(|_| format!("`{text}` is not an integer"))?),
+        TypeHint::UInt { .. } => {
+            let v: u64 = text.parse().map_err(|_| format!("`{text}` is not an unsigned integer"))?;
+            HotVal::Int(i64::try_from(v).map_err(|_| format!("`{text}` is too large"))?)
+        }
+        TypeHint::Bool => HotVal::Bool(text.parse().map_err(|_| format!("`{text}` is not a bool"))?),
+        TypeHint::Float { .. } => {
+            HotVal::Float(text.parse().map_err(|_| format!("`{text}` is not a number"))?)
+        }
+        other => return Err(format!("route values of type `{}` are not supported", other.display())),
+    })
+}
+
+/// A shared handle to a tab: what an embedder holds. Loads run as futures on the embedder's
+/// executor; the tab is borrowed only between awaits, so several navigations, calls and renders
+/// can be in flight at once.
+pub struct TabHandle<B: TabBackend>(Rc<TabCell<B>>);
+
+impl<B: TabBackend> Clone for TabHandle<B> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<B: TabBackend> fmt::Debug for TabHandle<B> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.inner.borrow().fmt(f)
+    }
+}
+
+/// The tab behind a [`TabHandle`].
+pub struct TabCell<B: TabBackend> {
+    inner: RefCell<TabInstance<B>>,
+}
+
+impl<B: TabBackend> TabHandle<B> {
+    /// A new tab for `origin` (`http://host:port`), rendering with `backend`.
+    pub(crate) fn new(ctx: Rc<TabContext>, backend: B, cache: Rc<RefCell<SymbolCache>>) -> Self {
+        let cell = Rc::new(TabCell {
+            inner: RefCell::new(TabInstance {
+                ctx: ctx.clone(),
+                backend,
+                cache,
+                state: TabState::Idle,
+                next_nav: 0,
+                next_page: 0,
+                pages: BTreeMap::new(),
+                history: Vec::new(),
+                cursor: None,
+                pending_target: None,
+                notices: Vec::new(),
+                waiters: Vec::new(),
+                trimmed: 0,
+            }),
+        });
+        let weak: Weak<dyn RpcHost> = Rc::downgrade(&(cell.clone() as Rc<dyn RpcHost>));
+        *ctx.rpc.borrow_mut() = Some(weak);
+        Self(cell)
+    }
+
+    /// The tab, borrowed. Do not hold the borrow across an `.await`.
+    pub fn borrow(&self) -> std::cell::Ref<'_, TabInstance<B>> {
+        self.0.inner.borrow()
+    }
+
+    /// The tab, borrowed mutably. Do not hold the borrow across an `.await`.
+    pub fn borrow_mut(&self) -> std::cell::RefMut<'_, TabInstance<B>> {
+        self.0.inner.borrow_mut()
+    }
+
+    /// The tab's context.
+    pub fn context(&self) -> Rc<TabContext> {
+        self.borrow().ctx.clone()
+    }
+
+    /// The name of the tab's state.
+    pub fn state_name(&self) -> &'static str {
+        self.borrow().state.name()
+    }
+
+    /// Resolves once `pred` holds for the tab's state (checked now and after each change).
+    pub async fn wait_until(&self, pred: impl Fn(&TabState) -> bool) {
+        std::future::poll_fn(|cx| {
+            let mut tab = self.0.inner.borrow_mut();
+            if pred(&tab.state) {
+                std::task::Poll::Ready(())
+            } else {
+                tab.waiters.push(cx.waker().clone());
+                std::task::Poll::Pending
+            }
+        })
+        .await
+    }
+
+    /// Navigates to `path` (a new history entry). Resolves when this navigation has loaded,
+    /// failed, or been overtaken by a newer one.
+    pub async fn navigate(&self, path: &str) {
+        let nav = self.borrow_mut().begin(path.to_owned(), HistoryTarget::Push);
+        self.load(nav, path.to_owned()).await;
+    }
+
+    /// Loads the current entry again.
+    pub async fn reload(&self) {
+        let path = {
+            let tab = self.borrow();
+            match tab.cursor {
+                Some(c) => tab.history[c].path.clone(),
+                None => return,
+            }
+        };
+        let nav = self.borrow_mut().begin(path.clone(), HistoryTarget::Replace);
+        self.load(nav, path).await;
+    }
+
+    /// Goes back one entry. Returns whether there was one.
+    pub async fn back(&self) -> bool {
+        self.traverse(-1).await
+    }
+
+    /// Goes forward one entry. Returns whether there was one.
+    pub async fn forward(&self) -> bool {
+        self.traverse(1).await
+    }
+
+    async fn traverse(&self, delta: isize) -> bool {
+        let (nav, path, page) = {
+            let mut tab = self.borrow_mut();
+            let Some(c) = tab.cursor else { return false };
+            let i = c as isize + delta;
+            if i < 0 || i as usize >= tab.history.len() {
+                return false;
+            }
+            let entry = tab.history[i as usize].clone();
+            let nav = tab.begin(entry.path.clone(), HistoryTarget::At(i as usize));
+            (nav, entry.path, entry.page)
+        };
+        match page {
+            Some(page) => {
+                self.borrow_mut().apply(TabEvent::Restore { nav, page });
+            }
+            None => self.load(nav, path).await,
+        }
+        true
+    }
+
+    /// Abandons the navigation in flight, if any: its late events are dropped.
+    pub fn cancel(&self) {
+        self.borrow_mut().apply(TabEvent::Cancel);
+    }
+
+    /// Closes the tab.
+    pub fn close(&self) {
+        self.borrow_mut().apply(TabEvent::Close);
+    }
+
+    async fn load(&self, nav: NavId, path: String) {
+        if let Err(error) = self.load_inner(nav, &path).await {
+            self.borrow_mut().apply(TabEvent::LoadFailed { nav, error });
+        }
+    }
+
+    async fn load_inner(&self, nav: NavId, path: &str) -> Result<(), TabError> {
+        let (ctx, digest) = {
+            let tab = self.borrow();
+            let digest = tab.cache.borrow().digest();
+            (tab.ctx.clone(), digest)
+        };
+        let shared = ctx.shared.clone();
+        let limits = shared.limits;
+        let load_err = |e: LoadError| TabError::Load(Diagnostic::general(path, e.to_string()));
+        let mut stream = open_page(
+            &*shared.fetcher,
+            &ctx.origin,
+            path,
+            &digest,
+            RequestMode::Full,
+            &limits,
+            &ctx.stats,
+        )
+        .await
+        .map_err(load_err)?;
+        let mut header: Option<RouteHeader> = None;
+        let mut bundle = CodeBundle::default();
+        loop {
+            let item = stream.next().await.map_err(load_err)?;
+            if !self.borrow().is_current(nav) {
+                return Ok(());
+            }
+            let compiled = matches!(self.borrow().state, TabState::AwaitingProps { .. });
+            match item {
+                Some(StreamItem::Header(h)) => {
+                    if header.is_some() || h.entry.is_none() {
+                        return Err(load_err(LoadError::Frames(
+                            "the stream's route header is not a page's".into(),
+                        )));
+                    }
+                    header = Some(h);
+                    self.borrow_mut().apply(TabEvent::Header { nav });
+                    if !header.as_ref().is_some_and(RouteHeader::bundles_code) {
+                        self.compile(nav, path, header.as_ref().unwrap_or_else(|| unreachable!()), &bundle)
+                            .await?;
+                    }
+                }
+                Some(StreamItem::Code(b)) => {
+                    bundle = b;
+                    let Some(h) = header.as_ref() else {
+                        return Err(load_err(LoadError::Frames("code before the header".into())));
+                    };
+                    // The code is complete: compile it now, while the props are on their way.
+                    self.compile(nav, path, h, &bundle).await?;
+                }
+                Some(StreamItem::DeferredCode(b)) => {
+                    let tab = self.borrow();
+                    let mut cache = tab.cache.borrow_mut();
+                    for item in &b.items {
+                        let _ = cache.insert(item.hash, &item.source);
+                    }
+                }
+                Some(StreamItem::Props(bytes)) => {
+                    if !compiled {
+                        return Err(load_err(LoadError::Frames("props before the code".into())));
+                    }
+                    return self.finish(nav, Some(&bytes));
+                }
+                Some(StreamItem::Delta(_)) => {}
+                Some(StreamItem::ServerError(e)) => {
+                    return Err(TabError::Server {
+                        status: e.status,
+                        message: e.message,
+                    });
+                }
+                None => {
+                    if compiled {
+                        return self.finish(nav, None);
+                    }
+                    return Err(load_err(LoadError::Frames("the stream ended before the code".into())));
+                }
+            }
+        }
+    }
+
+    /// Assembles, fetches what is missing, analyses and compiles the code of `header`.
+    async fn compile(
+        &self,
+        nav: NavId,
+        path: &str,
+        header: &RouteHeader,
+        bundle: &CodeBundle,
+    ) -> Result<(), TabError> {
+        let ctx = self.context();
+        let modules = assemble(self, &ctx, &header.modules, bundle)
+            .await
+            .map_err(|e| TabError::Load(Diagnostic::general(path, e.to_string())))?;
+        if !self.borrow().is_current(nav) {
+            return Ok(());
+        }
+        let program = Program::analyze(modules).map_err(TabError::Compile)?;
+        let engine = compile_engine(&program, &ctx).map_err(TabError::Compile)?;
+        let entry = header.entry.as_ref().ok_or_else(|| {
+            TabError::Load(Diagnostic::general(path, "the route header has no entry point"))
+        })?;
+        let route = RoutePattern::parse(&header.target).map_err(|e| {
+            TabError::Load(Diagnostic::general(path, format!("route `{}`: {e}", header.target)))
+        })?;
+        let entry = program
+            .entry(&entry.module, &entry.function, &route)
+            .map_err(|d| TabError::Compile(vec![d]))?;
+        let staged = Box::new(Staged {
+            path: path.to_owned(),
+            header: header.clone(),
+            program,
+            entry,
+            engine,
+        });
+        self.borrow_mut().apply(TabEvent::Compiled { nav, staged });
+        Ok(())
+    }
+
+    /// Decodes the props for the staged code, and moves the tab to the loaded page.
+    fn finish(&self, nav: NavId, props: Option<&[u8]>) -> Result<(), TabError> {
+        let mut tab = self.borrow_mut();
+        let ctx = tab.ctx.clone();
+        let limits = ctx.shared.limits;
+        let TabState::AwaitingProps { nav: n, staged, .. } = &tab.state else {
+            return Ok(());
+        };
+        if *n != nav {
+            return Ok(());
+        }
+        let entry = &staged.entry;
+        let props_ty = entry.params.iter().find_map(|p| match p.kind {
+            PageParam::Props { .. } => Some(p.ty.clone()),
+            _ => None,
+        });
+        let props = match (props_ty, props) {
+            (Some(ty), Some(bytes)) => Some(
+                staged
+                    .engine
+                    .with_types(|reg| {
+                        hot_ui::decode_postcard(
+                            reg,
+                            WireType::Hint {
+                                module: &entry.module,
+                                hint: &ty,
+                            },
+                            bytes,
+                            &limits.wire,
+                        )
+                    })
+                    .map_err(|e| TabError::Props(Diagnostic::from(e.to_diagnostic(&entry.module))))?,
+            ),
+            (Some(_), None) => {
+                return Err(TabError::Props(Diagnostic::general(
+                    &staged.path,
+                    "the stream ended without the page's props",
+                )));
+            }
+            (None, _) => None,
+        };
+        let route = RoutePattern::parse(&staged.header.target)
+            .ok()
+            .and_then(|r| r.matches(staged.path.split('?').next().unwrap_or("")))
+            .map(|params| {
+                params
+                    .iter()
+                    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut caps = Vec::new();
+        for cap in staged.header.capabilities.iter() {
+            let id = ctx
+                .shared
+                .grants
+                .borrow_mut()
+                .obtain(&*ctx.shared.embedder, &ctx.origin, cap);
+            if let Ok(id) = id {
+                caps.push(CapabilityHandle::new(cap, id, &ctx.origin));
+            }
+        }
+        tab.apply(TabEvent::PropsReady {
+            nav,
+            props,
+            route,
+            caps,
+        });
+        tab.enforce_memory();
+        Ok(())
+    }
+
+    /// Revokes `origin`'s grant of `cap` (a convenience over the runtime's grant table).
+    pub fn revoke(&self, cap: Capability) -> bool {
+        let ctx = self.context();
+        ctx.shared.grants.borrow_mut().revoke(&ctx.origin, cap)
+    }
+
+    /// Runs `page`'s event closure or any engine work with the tab's page context set.
+    pub fn with_page<R>(&self, page: PageId, f: impl FnOnce(&TabInstance<B>) -> R) -> R {
+        let mut tab = self.borrow_mut();
+        tab.ctx.page.set(Some(page));
+        tab.set_run_limits(page);
+        f(&tab)
+    }
+
+    /// Applies new code a `409` carried to `page`: installs it as a new version of the page's
+    /// modules (keyed state migrates at its next read, in-flight tasks keep the version they
+    /// started in). Code identical to what the page runs is not installed again. Code that
+    /// does not compile leaves the old version live and fails the tab with the diagnostic.
+    pub async fn upgrade(
+        &self,
+        page: PageId,
+        header: &RouteHeader,
+        bundle: &CodeBundle,
+    ) -> Result<UpgradeOutcome, TabError> {
+        let ctx = self.context();
+        let modules = assemble(self, &ctx, &header.modules, bundle)
+            .await
+            .map_err(|e| TabError::Load(Diagnostic::general(&header.target, e.to_string())))?;
+        let merged = {
+            let tab = self.borrow();
+            let Some(p) = tab.pages.get(&page) else {
+                return Err(TabError::Load(Diagnostic::general(
+                    &header.target,
+                    "the page that made the call is gone",
+                )));
+            };
+            let same = modules.iter().all(|(name, _, items)| {
+                p.program
+                    .modules
+                    .iter()
+                    .any(|m| &m.name == name && &m.items == items)
+            });
+            if same {
+                return Ok(UpgradeOutcome::AlreadyCurrent);
+            }
+            let mut merged: Vec<(String, String, Vec<SymbolHash>)> = p
+                .program
+                .modules
+                .iter()
+                .map(|m| (m.name.clone(), m.source.clone(), m.items.clone()))
+                .collect();
+            for (name, source, items) in modules {
+                match merged.iter_mut().find(|(n, _, _)| *n == name) {
+                    Some(slot) => *slot = (name, source, items),
+                    None => merged.push((name, source, items)),
+                }
+            }
+            merged
+        };
+        let started = self.borrow_mut().apply(TabEvent::UpgradeStarted { page });
+        if started == Applied::Dropped {
+            return Err(TabError::Load(Diagnostic::general(
+                &header.target,
+                "the page is not in a state an update can be installed in",
+            )));
+        }
+        let fail = |this: &Self, error: TabError| -> Result<UpgradeOutcome, TabError> {
+            this.borrow_mut().apply(TabEvent::UpgradeFinished(Err(error.clone())));
+            Err(error)
+        };
+        let program = match Program::analyze(merged) {
+            Ok(p) => p,
+            Err(ds) => return fail(self, TabError::Compile(ds)),
+        };
+        // Compile on a scratch engine first, so a failure leaves the live engine untouched.
+        if let Err(ds) = compile_engine(&program, &ctx) {
+            return fail(self, TabError::Compile(ds));
+        }
+        let mut tab = self.borrow_mut();
+        let Some(p) = tab.pages.get_mut(&page) else {
+            drop(tab);
+            return fail(
+                self,
+                TabError::Load(Diagnostic::general(&header.target, "the page is gone")),
+            );
+        };
+        let mut errors = Vec::new();
+        for m in &program.modules {
+            let old = p.program.modules.iter().find(|o| o.name == m.name);
+            if old.is_some_and(|o| o.engine_source == m.engine_source) {
+                continue;
+            }
+            if let Err(ds) = p.engine.upsert_module(&m.name, &m.engine_source) {
+                errors.extend(ds.iter().map(Diagnostic::from));
+            }
+        }
+        if !errors.is_empty() {
+            drop(tab);
+            return fail(self, TabError::Compile(errors));
+        }
+        let route = RoutePattern::parse(&p.header.target).ok();
+        if let (Some(route), Some(e)) = (route, p.header.entry.clone())
+            && let Ok(entry) = program.entry(&e.module, &e.function, &route)
+        {
+            p.entry = entry;
+        }
+        let old_items = p.program.items();
+        p.program = program;
+        let new_items = p.program.items();
+        {
+            let mut cache = tab.cache.borrow_mut();
+            cache.unpin(&old_items);
+            cache.pin(&new_items);
+        }
+        tab.apply(TabEvent::UpgradeFinished(Ok(())));
+        Ok(UpgradeOutcome::Upgraded)
+    }
+
+    /// The stub of server function `name` in `page`'s code.
+    fn stub(&self, page: PageId, name: &str) -> Result<crate::program::RpcStub, String> {
+        let tab = self.borrow();
+        let p = tab.pages.get(&page).ok_or("the page that made the call is gone")?;
+        p.program
+            .stubs
+            .get(name)
+            .cloned()
+            .ok_or_else(|| format!("`{name}` is not a server function of this page"))
+    }
+
+    fn encode_args(&self, page: PageId, stub: &crate::program::RpcStub, args: &HotVal) -> Result<Vec<u8>, String> {
+        let tab = self.borrow();
+        let p = tab.pages.get(&page).ok_or("the page that made the call is gone")?;
+        p.engine
+            .with_types(|reg| {
+                hot_ui::encode_postcard(
+                    reg,
+                    WireType::Hint {
+                        module: &stub.module,
+                        hint: &stub.args,
+                    },
+                    args,
+                )
+            })
+            .map_err(|e| e.to_diagnostic(&stub.module).one_line())
+    }
+
+    fn decode_reply(
+        &self,
+        page: PageId,
+        stub: &crate::program::RpcStub,
+        bytes: &[u8],
+    ) -> Result<HotVal, String> {
+        let tab = self.borrow();
+        let p = tab.pages.get(&page).ok_or("the page that made the call is gone")?;
+        let limits = tab.ctx.shared.limits.wire;
+        p.engine
+            .with_types(|reg| {
+                hot_ui::decode_postcard(
+                    reg,
+                    WireType::Hint {
+                        module: &stub.module,
+                        hint: &stub.ret,
+                    },
+                    bytes,
+                    &limits,
+                )
+            })
+            .map_err(|e| e.to_diagnostic(&stub.module).one_line())
+    }
+
+    /// The stub's `Err(error)`, decoded as its return type (when its error type is `RpcError`).
+    fn error_value(
+        &self,
+        page: PageId,
+        stub: &crate::program::RpcStub,
+        error: rweb::rpc::RpcError,
+    ) -> Result<HotVal, String> {
+        let bytes = postcard::to_allocvec(&Result::<(), _>::Err(error.clone()))
+            .map_err(|e| e.to_string())?;
+        self.decode_reply(page, stub, &bytes)
+            .map_err(|_| format!("the call failed: {error}"))
+    }
+}
+
+/// What an upgrade did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpgradeOutcome {
+    /// New code was installed.
+    Upgraded,
+    /// The page already ran this code (another call's conflict installed it).
+    AlreadyCurrent,
+}
+
+impl<B: TabBackend> RpcHost for TabCell<B> {
+    fn rpc_call(
+        self: Rc<Self>,
+        page: PageId,
+        name: String,
+        args: HotVal,
+    ) -> crate::transport::LocalFuture<Result<HotVal, String>> {
+        let handle = TabHandle(self);
+        Box::pin(async move { handle.call_server(page, &name, args).await })
+    }
+}
+
+impl<B: TabBackend> TabHandle<B> {
+    /// One server function call from page code: encode, send, decode; on a `409` upgrade the
+    /// page and repeat the call if the function is idempotent, else resolve to
+    /// `Err(RpcError::SchemaConflict)` and leave a notice.
+    pub async fn call_server(&self, page: PageId, name: &str, args: HotVal) -> Result<HotVal, String> {
+        let ctx = self.context();
+        let shared = ctx.shared.clone();
+        let rpc_name = rweb_protocol::RpcName::parse(name).map_err(|e| e.to_string())?;
+        let mut stub = self.stub(page, name)?;
+        let mut upgraded = false;
+        loop {
+            let body = self.encode_args(page, &stub, &args)?;
+            let digest = self.borrow().cache.borrow().digest();
+            let outcome = crate::transport::rpc_exchange(
+                &*shared.fetcher,
+                &ctx.origin,
+                &rpc_name,
+                stub.schema,
+                body,
+                Some(&digest),
+                &shared.limits,
+                &ctx.stats,
+            )
+            .await;
+            match outcome {
+                Ok(crate::transport::RpcOutcome::Reply(bytes)) => {
+                    return self.decode_reply(page, &stub, &bytes);
+                }
+                Ok(crate::transport::RpcOutcome::Conflict(code)) => {
+                    let current = code.current;
+                    let conflict = rweb::rpc::RpcError::SchemaConflict { current };
+                    if upgraded {
+                        return self.error_value(page, &stub, conflict);
+                    }
+                    upgraded = true;
+                    if let Err(e) = self.upgrade(page, &code.header, &code.bundle).await {
+                        let _ = e;
+                        return self.error_value(page, &stub, conflict);
+                    }
+                    let new_stub = self.stub(page, name)?;
+                    if !new_stub.idempotent {
+                        self.borrow_mut().notices.push(Notice::UpdatedNotRetried {
+                            function: name.to_owned(),
+                        });
+                        return self.error_value(page, &new_stub, conflict);
+                    }
+                    stub = new_stub;
+                }
+                Err(e) => return self.error_value(page, &stub, e),
+            }
+        }
+    }
+}
+
+/// The module sources of `manifests`: from the bundle, the cache, and the symbol endpoint, in
+/// that order. Bundle and fetched items go into the cache (verified there); an item the cache
+/// refuses (too large) is still used for this load.
+async fn assemble<B: TabBackend>(
+    handle: &TabHandle<B>,
+    ctx: &TabContext,
+    manifests: &[ModuleManifest],
+    bundle: &CodeBundle,
+) -> Result<Vec<(String, String, Vec<SymbolHash>)>, LoadError> {
+    let cache = handle.borrow().cache.clone();
+    {
+        let mut c = cache.borrow_mut();
+        for item in &bundle.items {
+            let _ = c.insert(item.hash, &item.source);
+        }
+    }
+    let mut extra: BTreeMap<SymbolHash, String> = BTreeMap::new();
+    let lookup = |h: &SymbolHash, extra: &BTreeMap<SymbolHash, String>| -> Option<String> {
+        bundle
+            .source_of(h)
+            .map(str::to_owned)
+            .or_else(|| extra.get(h).cloned())
+            .or_else(|| cache.borrow_mut().get(h).map(|s| s.to_string()))
+    };
+    let missing: Vec<SymbolHash> = manifests
+        .iter()
+        .flat_map(|m| m.items.iter().map(|i| i.hash))
+        .filter(|h| lookup(h, &extra).is_none())
+        .collect();
+    if !missing.is_empty() {
+        let fetched = fetch_symbols(
+            &*ctx.shared.fetcher,
+            &ctx.origin,
+            &missing,
+            &ctx.shared.limits,
+            &ctx.stats,
+        )
+        .await?;
+        let mut c = cache.borrow_mut();
+        for (h, s) in fetched {
+            let _ = c.insert(h, &s);
+            extra.insert(h, s);
+        }
+    }
+    let mut out = Vec::new();
+    for m in manifests {
+        let sources: Vec<(SymbolHash, String)> = m
+            .items
+            .iter()
+            .map(|i| (i.hash, lookup(&i.hash, &extra).unwrap_or_default()))
+            .collect();
+        let source = m
+            .assemble(|h| sources.iter().find(|(x, _)| x == h).map(|(_, s)| s.as_str()))
+            .map_err(|missing| LoadError::Frames(missing.to_string()))?;
+        out.push((
+            m.name.clone(),
+            source,
+            m.items.iter().map(|i| i.hash).collect(),
+        ));
+    }
+    Ok(out)
+}
+
+/// A sandboxed engine with the prelude and `program`'s modules, every function compiled.
+fn compile_engine(program: &Program, ctx: &TabContext) -> Result<HotEngine, Vec<Diagnostic>> {
+    let mut engine = HotEngine::with_config(ctx.shared.limits.eval, CompileConfig::sandboxed());
+    engine
+        .upsert_module(PRELUDE_MODULE, PRELUDE_SOURCE)
+        .map_err(|ds| ds.iter().map(Diagnostic::from).collect::<Vec<_>>())?;
+    let mut errors = Vec::new();
+    for m in &program.modules {
+        if let Err(ds) = engine.upsert_module(&m.name, &m.engine_source) {
+            errors.extend(ds.iter().map(Diagnostic::from));
+        }
+    }
+    if errors.is_empty() {
+        for m in &program.modules {
+            if let Err(ds) = engine.compile_all(&m.name) {
+                errors.extend(ds.iter().map(Diagnostic::from));
+            }
+        }
+    }
+    if errors.is_empty() { Ok(engine) } else { Err(errors) }
+}
+
+/// Drives a tab's tasks: resumes each with its awaited output until all have ended. Each step
+/// runs with the task's page set as the running page; a task past its step budget is
+/// cancelled with a diagnostic.
+pub async fn drive_tasks<B: TabBackend>(
+    handle: &TabHandle<B>,
+    queue: &Rc<RefCell<TaskQueue<B>>>,
+    mut window: Option<&mut B::Window>,
+    cx: &mut B::Cx,
+) -> Vec<Diagnostic> {
+    struct Running<B: TabBackend> {
+        task: QueuedTask<B>,
+        waiting: Option<hot_ui::HostFuture>,
+        input: Option<Result<HotVal, String>>,
+    }
+    let max_steps = handle.context().shared.limits.max_task_steps;
+    let mut running: Vec<Running<B>> = Vec::new();
+    let mut failures = Vec::new();
+    loop {
+        running.extend(queue.borrow_mut().spawned.drain(..).map(|task| Running {
+            task,
+            waiting: None,
+            input: None,
+        }));
+        if running.is_empty() {
+            return failures;
+        }
+        // Run every task that can take a step.
+        let mut i = 0;
+        let mut stepped = false;
+        while i < running.len() {
+            if running[i].waiting.is_some() {
+                i += 1;
+                continue;
+            }
+            stepped = true;
+            let r = &mut running[i];
+            r.task.steps += 1;
+            let ended = if r.task.steps > max_steps {
+                r.task.task.cancel();
+                failures.push(Diagnostic::general(
+                    "task",
+                    format!("a task chain went past {max_steps} steps and was cancelled"),
+                ));
+                true
+            } else {
+                let page = r.task.page;
+                queue.borrow_mut().running = Some((page, r.task.steps));
+                let step = {
+                    let mut tab = handle.borrow_mut();
+                    tab.ctx.page.set(Some(page));
+                    if tab.pages.contains_key(&page) {
+                        tab.set_run_limits(page);
+                        let backend = tab.backend.clone();
+                        drop(tab);
+                        Some(r.task.task.resume(&backend, window.as_deref_mut(), cx, r.input.take()))
+                    } else {
+                        None
+                    }
+                };
+                queue.borrow_mut().running = None;
+                match step {
+                    Some(TaskStep::Wait(fut)) => {
+                        r.waiting = Some(fut);
+                        false
+                    }
+                    Some(TaskStep::Failed(d)) => {
+                        failures.push(Diagnostic::from(&d));
+                        true
+                    }
+                    // Done, cancelled, or its page is gone.
+                    _ => true,
+                }
+            };
+            if ended {
+                running.swap_remove(i);
+                let mut q = queue.borrow_mut();
+                q.live = q.live.saturating_sub(1);
+            } else {
+                i += 1;
+            }
+        }
+        if stepped {
+            continue;
+        }
+        // Every task waits: poll their futures until one is ready.
+        std::future::poll_fn(|cx| {
+            let mut any = false;
+            for r in running.iter_mut() {
+                if let Some(f) = r.waiting.as_mut()
+                    && let std::task::Poll::Ready(out) = f.as_mut().poll(cx)
+                {
+                    r.waiting = None;
+                    r.input = Some(out);
+                    any = true;
+                }
+            }
+            if any {
+                std::task::Poll::Ready(())
+            } else {
+                std::task::Poll::Pending
+            }
+        })
+        .await;
+    }
+}

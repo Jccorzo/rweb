@@ -1,0 +1,764 @@
+//! The host side of the sandbox: the one table of host functions every backend registers, and
+//! the trait a backend implements to tell host functions which tab a run belongs to.
+//!
+//! [`install`] is the only place host functions are registered. It is generic over the backend
+//! and captures nothing, so the same builder fills the generic [`crate::tree`] backend's table
+//! and the GPUI backend's (through hot-ui's host setup hook). What it registers is the whole
+//! of what page code reaches beyond the interpreter's own built-ins; `docs/RUNTIME.md` lists it:
+//!
+//! - the document model and the 3D scene description, as builders over the SDK's own types
+//!   (held as opaque values, so a page's `Document` reaches the embedder as the SDK value);
+//! - server function calls (`::rweb::rpc::call`, which projected stubs make);
+//! - the methods of capability values, each re-checking its grant at the call.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::{Rc, Weak};
+
+use hot_ui::{Ctx, EnumFields, HostTable, HotVal, RtVal, UiBackend, host_future};
+use rweb::doc::{
+    Alignment, CodeBlock, DocBlock, Document, ImageBlock, InlineSpan, ListBlock, TableBlock,
+};
+use rweb::scene::{Camera3d, Color, Light3d, Model3d, Scene3dDesc};
+use rweb_protocol::Capability;
+
+use crate::caps::{CapError, CapabilityHandle, Embedder, GrantTable};
+use crate::limits::RuntimeLimits;
+use crate::transport::{Fetcher, LocalFuture, Method, Request, TransferStats, read_body};
+
+/// A tab's id, unique in its runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TabId(pub u64);
+
+/// A page instance's id, unique in its tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PageId(pub u64);
+
+/// What every tab of a runtime shares: bounds, the network, the embedder, the grants and the
+/// per-origin key-value stores.
+pub struct Shared {
+    /// The bounds.
+    pub limits: RuntimeLimits,
+    /// The network.
+    pub fetcher: Rc<dyn Fetcher>,
+    /// The embedder.
+    pub embedder: Rc<dyn Embedder>,
+    /// Every grant.
+    pub grants: RefCell<GrantTable>,
+    /// Key-value stores by origin.
+    pub kv: RefCell<HashMap<String, KvStore>>,
+}
+
+impl std::fmt::Debug for Shared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Shared")
+            .field("limits", &self.limits)
+            .field("grants", &self.grants)
+            .finish_non_exhaustive()
+    }
+}
+
+/// One origin's key-value store, bounded in bytes.
+#[derive(Clone, Debug, Default)]
+pub struct KvStore {
+    items: HashMap<String, String>,
+    bytes: usize,
+}
+
+impl KvStore {
+    /// The value of `key`.
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.items.get(key).map(String::as_str)
+    }
+
+    /// Sets `key`, failing when the store would go over `limit` bytes.
+    pub fn set(&mut self, key: &str, value: &str, limit: usize) -> Result<(), String> {
+        let old = self.items.get(key).map_or(0, |v| key.len() + v.len());
+        let new = self.bytes - old + key.len() + value.len();
+        if new > limit {
+            return Err(format!("the store is limited to {limit} bytes"));
+        }
+        self.items.insert(key.to_owned(), value.to_owned());
+        self.bytes = new;
+        Ok(())
+    }
+
+    /// Removes `key`.
+    pub fn remove(&mut self, key: &str) {
+        if let Some(v) = self.items.remove(key) {
+            self.bytes -= key.len() + v.len();
+        }
+    }
+}
+
+/// What the runtime offers host functions for server function calls: implemented by a tab, so
+/// the call is encoded, sent, decoded and (on a `409`) upgraded against that tab's code.
+pub trait RpcHost {
+    /// Calls server function `name` from page `page` with argument tuple `args`; resolves to
+    /// the value the stub returns (`Ok(..)` or `Err(RpcError)`), or to a message that fails
+    /// the awaiting task.
+    fn rpc_call(
+        self: Rc<Self>,
+        page: PageId,
+        name: String,
+        args: HotVal,
+    ) -> LocalFuture<Result<HotVal, String>>;
+}
+
+/// A tab as host functions see it.
+pub struct TabContext {
+    /// The tab.
+    pub tab: TabId,
+    /// Its origin (`http://127.0.0.1:8080`).
+    pub origin: String,
+    /// What the runtime shares.
+    pub shared: Rc<Shared>,
+    /// The tab's transfer counters.
+    pub stats: TransferStats,
+    /// The page whose code is running (set by the tab around each run).
+    pub page: Cell<Option<PageId>>,
+    /// The tab, for server function calls.
+    pub rpc: RefCell<Option<Weak<dyn RpcHost>>>,
+    /// Navigations page code asked for with its `Navigator`, oldest first.
+    pub navigation_requests: RefCell<Vec<String>>,
+}
+
+impl std::fmt::Debug for TabContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TabContext")
+            .field("tab", &self.tab)
+            .field("origin", &self.origin)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A backend the runtime can run tabs on: it can say which tab a run belongs to.
+pub trait TabBackend: UiBackend {
+    /// The tab of the run `ctx` is part of, if any.
+    fn tab_context(ctx: &mut Ctx<'_, Self>) -> Option<Rc<TabContext>>;
+}
+
+/// The paths of the host functions [`install`] registers (hot-ui also finds each by its last
+/// segment; see [`crate::workaround::alias_forwarders`]).
+pub fn host_function_paths() -> Vec<&'static str> {
+    let mut v: Vec<&'static str> = DOC_FNS.iter().chain(SCENE_FNS).copied().collect();
+    v.push(RPC_CALL);
+    v
+}
+
+/// The path projected stubs call.
+pub const RPC_CALL: &str = "rweb::rpc::call";
+
+const DOC_FNS: &[&str] = &[
+    "Document::new",
+    "DocBlock::heading",
+    "DocBlock::paragraph",
+    "DocBlock::text",
+    "DocBlock::quote",
+    "InlineSpan::text",
+    "InlineSpan::strong",
+    "InlineSpan::emphasis",
+    "InlineSpan::code",
+    "InlineSpan::link",
+    "CodeBlock::new",
+    "TableBlock::new",
+    "ListBlock::bulleted",
+    "ListBlock::numbered",
+    "ImageBlock::new",
+];
+
+const SCENE_FNS: &[&str] = &[
+    "Scene3dDesc::new",
+    "Camera3d::perspective",
+    "Camera3d::orthographic",
+    "Light3d::ambient",
+    "Light3d::directional",
+    "Light3d::point",
+    "Model3d::new",
+    "Color::rgb",
+    "Color::rgba",
+];
+
+/// Registers every host function, constant and method page code may reach. The one table
+/// builder; see the module documentation.
+pub fn install<B: TabBackend>(table: &mut HostTable<B>) {
+    install_doc(table);
+    install_scene(table);
+    install_caps(table);
+    table.register_fn(RPC_CALL, |mut args, ctx| {
+        if args.len() != 4 {
+            return Err("`rweb::rpc::call` takes a name, a schema, idempotence and arguments".into());
+        }
+        let tuple = data(args.pop().unwrap_or(RtVal::Data(HotVal::Unit)), "the arguments")?;
+        let name = string(&args[0], "the function name")?;
+        let tab = B::tab_context(ctx).ok_or("server functions can only be called from a tab")?;
+        let page = tab.page.get().ok_or("no page is running")?;
+        let host = tab
+            .rpc
+            .borrow()
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .ok_or("the tab is closed")?;
+        Ok(RtVal::Data(host_future(host.rpc_call(page, name, tuple))))
+    });
+}
+
+fn install_doc<B: TabBackend>(t: &mut HostTable<B>) {
+    t.register_fn("Document::new", |_, _| Ok(op(Document::new())));
+    t.register_fn("DocBlock::heading", |a, _| {
+        let level = int(arg(&a, 0)?, "the level")?.clamp(1, 6) as u8;
+        Ok(op(DocBlock::heading(level, string(arg(&a, 1)?, "the text")?)))
+    });
+    t.register_fn("DocBlock::paragraph", |a, _| {
+        Ok(op(DocBlock::paragraph(spans(arg(&a, 0)?)?)))
+    });
+    t.register_fn("DocBlock::text", |a, _| {
+        Ok(op(DocBlock::text(string(arg(&a, 0)?, "the text")?)))
+    });
+    t.register_fn("DocBlock::quote", |a, _| {
+        let blocks = list(arg(&a, 0)?, "the blocks")?
+            .iter()
+            .map(block)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(op(DocBlock::quote(blocks)))
+    });
+    t.register_const("DocBlock::Rule", HotVal::opaque(DocBlock::Rule));
+    let span_fns: [(&str, fn(String) -> InlineSpan); 4] = [
+        ("InlineSpan::text", |s| InlineSpan::text(s)),
+        ("InlineSpan::strong", |s| InlineSpan::strong(s)),
+        ("InlineSpan::emphasis", |s| InlineSpan::emphasis(s)),
+        ("InlineSpan::code", |s| InlineSpan::code(s)),
+    ];
+    for (name, f) in span_fns {
+        t.register_fn(name, move |a, _| Ok(op(f(string(arg(&a, 0)?, "the text")?))));
+    }
+    t.register_fn("InlineSpan::link", |a, _| {
+        Ok(op(InlineSpan::link(
+            string(arg(&a, 0)?, "the link target")?,
+            string(arg(&a, 1)?, "the text")?,
+        )))
+    });
+    t.register_const("InlineSpan::LineBreak", HotVal::opaque(InlineSpan::LineBreak));
+    t.register_fn("CodeBlock::new", |a, _| {
+        Ok(op(CodeBlock::new(string(arg(&a, 0)?, "the code")?)))
+    });
+    t.register_fn("TableBlock::new", |a, _| {
+        Ok(op(TableBlock::new(strings(arg(&a, 0)?, "the header")?)))
+    });
+    t.register_fn("ListBlock::bulleted", |a, _| {
+        Ok(op(ListBlock::bulleted(strings(arg(&a, 0)?, "the items")?)))
+    });
+    t.register_fn("ListBlock::numbered", |a, _| {
+        Ok(op(ListBlock::numbered(strings(arg(&a, 0)?, "the items")?)))
+    });
+    t.register_fn("ImageBlock::new", |a, _| {
+        Ok(op(ImageBlock::new(
+            string(arg(&a, 0)?, "the source")?,
+            string(arg(&a, 1)?, "the alternative text")?,
+        )))
+    });
+    for (name, value) in [
+        ("Alignment::None", Alignment::None),
+        ("Alignment::Left", Alignment::Left),
+        ("Alignment::Center", Alignment::Center),
+        ("Alignment::Right", Alignment::Right),
+    ] {
+        t.register_const(name, HotVal::opaque(value));
+    }
+
+    t.register_methods("Document", &["title", "block", "blocks"], |recv, m, a, _| {
+        let Some(doc) = recv.downcast_opaque::<Document>() else {
+            return Ok(None);
+        };
+        let doc = doc.clone();
+        Ok(Some(op(match m {
+            "title" => doc.title(string(arg(&a, 0)?, "the title")?),
+            "block" => doc.block(block(&data_ref(arg(&a, 0)?, "the block")?)?),
+            "blocks" => {
+                let blocks = list(arg(&a, 0)?, "the blocks")?
+                    .iter()
+                    .map(block)
+                    .collect::<Result<Vec<_>, _>>()?;
+                doc.blocks(blocks)
+            }
+            _ => return Ok(None),
+        })))
+    });
+    t.register_methods("CodeBlock", &["language"], |recv, m, a, _| {
+        let Some(b) = recv.downcast_opaque::<CodeBlock>() else {
+            return Ok(None);
+        };
+        match m {
+            "language" => Ok(Some(op(b
+                .clone()
+                .language(string(arg(&a, 0)?, "the language")?)))),
+            _ => Ok(None),
+        }
+    });
+    t.register_methods("TableBlock", &["align", "row", "row_spans"], |recv, m, a, _| {
+        let Some(b) = recv.downcast_opaque::<TableBlock>() else {
+            return Ok(None);
+        };
+        let b = b.clone();
+        Ok(Some(op(match m {
+            "align" => {
+                let al = list(arg(&a, 0)?, "the alignments")?
+                    .iter()
+                    .map(|v| {
+                        v.downcast_opaque::<Alignment>()
+                            .copied()
+                            .ok_or_else(|| format!("{} is not an `Alignment`", v.type_name()))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                b.align(al)
+            }
+            "row" => b.row(strings(arg(&a, 0)?, "the cells")?),
+            "row_spans" => {
+                let cells = list(arg(&a, 0)?, "the cells")?
+                    .iter()
+                    .map(|c| spans_of(c))
+                    .collect::<Result<Vec<_>, _>>()?;
+                b.row_spans(cells)
+            }
+            _ => return Ok(None),
+        })))
+    });
+    t.register_methods("ListBlock", &["item"], |recv, m, a, _| {
+        let Some(b) = recv.downcast_opaque::<ListBlock>() else {
+            return Ok(None);
+        };
+        match m {
+            "item" => {
+                let blocks = list(arg(&a, 0)?, "the blocks")?
+                    .iter()
+                    .map(block)
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(Some(op(b.clone().item(blocks))))
+            }
+            _ => Ok(None),
+        }
+    });
+    t.register_methods("ImageBlock", &["caption"], |recv, m, a, _| {
+        let Some(b) = recv.downcast_opaque::<ImageBlock>() else {
+            return Ok(None);
+        };
+        match m {
+            "caption" => Ok(Some(op(b
+                .clone()
+                .caption(string(arg(&a, 0)?, "the caption")?)))),
+            _ => Ok(None),
+        }
+    });
+}
+
+fn install_scene<B: TabBackend>(t: &mut HostTable<B>) {
+    t.register_fn("Scene3dDesc::new", |a, _| {
+        let camera = opaque::<Camera3d>(arg(&a, 0)?, "a `Camera3d`")?;
+        Ok(op(Scene3dDesc::new(camera)))
+    });
+    t.register_fn("Camera3d::perspective", |a, _| {
+        Ok(op(Camera3d::perspective(float(arg(&a, 0)?, "the field of view")?)))
+    });
+    t.register_fn("Camera3d::orthographic", |a, _| {
+        Ok(op(Camera3d::orthographic(float(arg(&a, 0)?, "the height")?)))
+    });
+    t.register_fn("Light3d::ambient", |a, _| {
+        Ok(op(Light3d::ambient(
+            opaque::<Color>(arg(&a, 0)?, "a `Color`")?,
+            float(arg(&a, 1)?, "the intensity")?,
+        )))
+    });
+    t.register_fn("Light3d::directional", |a, _| {
+        Ok(op(Light3d::directional(
+            vec3(arg(&a, 0)?)?,
+            opaque::<Color>(arg(&a, 1)?, "a `Color`")?,
+            float(arg(&a, 2)?, "the intensity")?,
+        )))
+    });
+    t.register_fn("Light3d::point", |a, _| {
+        Ok(op(Light3d::point(
+            vec3(arg(&a, 0)?)?,
+            opaque::<Color>(arg(&a, 1)?, "a `Color`")?,
+            float(arg(&a, 2)?, "the intensity")?,
+        )))
+    });
+    t.register_fn("Model3d::new", |a, _| {
+        Ok(op(Model3d::new(
+            string(arg(&a, 0)?, "the id")?,
+            string(arg(&a, 1)?, "the source")?,
+        )))
+    });
+    t.register_fn("Color::rgb", |a, _| {
+        Ok(op(Color::rgb(
+            float(arg(&a, 0)?, "red")?,
+            float(arg(&a, 1)?, "green")?,
+            float(arg(&a, 2)?, "blue")?,
+        )))
+    });
+    t.register_fn("Color::rgba", |a, _| {
+        Ok(op(Color::rgba(
+            float(arg(&a, 0)?, "red")?,
+            float(arg(&a, 1)?, "green")?,
+            float(arg(&a, 2)?, "blue")?,
+            float(arg(&a, 3)?, "alpha")?,
+        )))
+    });
+    t.register_const("Color::WHITE", HotVal::opaque(Color::WHITE));
+    t.register_const("Color::BLACK", HotVal::opaque(Color::BLACK));
+
+    t.register_methods("Scene3dDesc", &["light", "model", "background"], |recv, m, a, _| {
+        let Some(s) = recv.downcast_opaque::<Scene3dDesc>() else {
+            return Ok(None);
+        };
+        let s = s.clone();
+        Ok(Some(op(match m {
+            "light" => s.light(opaque::<Light3d>(arg(&a, 0)?, "a `Light3d`")?),
+            "model" => s.model(opaque::<Model3d>(arg(&a, 0)?, "a `Model3d`")?),
+            "background" => s.background(opaque::<Color>(arg(&a, 0)?, "a `Color`")?),
+            _ => return Ok(None),
+        })))
+    });
+    t.register_methods("Camera3d", &["eye", "target", "up"], |recv, m, a, _| {
+        let Some(c) = recv.downcast_opaque::<Camera3d>() else {
+            return Ok(None);
+        };
+        let c = c.clone();
+        Ok(Some(op(match m {
+            "eye" => c.eye(vec3(arg(&a, 0)?)?),
+            "target" => c.target(vec3(arg(&a, 0)?)?),
+            "up" => c.up(vec3(arg(&a, 0)?)?),
+            _ => return Ok(None),
+        })))
+    });
+    t.register_methods(
+        "Model3d",
+        &["translation", "rotation", "scale", "pickable", "cast_shadows"],
+        |recv, m, a, _| {
+            let Some(md) = recv.downcast_opaque::<Model3d>() else {
+                return Ok(None);
+            };
+            let md = md.clone();
+            Ok(Some(op(match m {
+                "translation" => md.translation(vec3(arg(&a, 0)?)?),
+                "rotation" => {
+                    let v = list(arg(&a, 0)?, "the rotation")?;
+                    let q: Vec<f32> = v
+                        .iter()
+                        .map(|x| x.as_float().map(|f| f as f32).ok_or("a number"))
+                        .collect::<Result<_, _>>()?;
+                    let q: [f32; 4] = q.try_into().map_err(|_| "a rotation is 4 numbers")?;
+                    md.rotation(q)
+                }
+                "scale" => md.scale(float(arg(&a, 0)?, "the scale")?),
+                "pickable" => md.pickable(boolean(arg(&a, 0)?)?),
+                "cast_shadows" => md.cast_shadows(boolean(arg(&a, 0)?)?),
+                _ => return Ok(None),
+            })))
+        },
+    );
+}
+
+/// Method names of capability values, by capability.
+pub const CAPABILITY_METHODS: &[(Capability, &[&str])] = &[
+    (Capability::OriginHttp, &["get"]),
+    (Capability::OriginKvStore, &["get", "set", "remove"]),
+    (Capability::Navigator, &["go"]),
+    (Capability::ClipboardRead, &["read"]),
+    (Capability::ClipboardWrite, &["write"]),
+    (Capability::FilePickerRead, &["pick"]),
+    (Capability::CrossOriginHttp, &["get"]),
+];
+
+fn install_caps<B: TabBackend>(t: &mut HostTable<B>) {
+    t.register_methods(
+        "CapabilityHandle",
+        &["get", "set", "remove", "go", "read", "write", "pick"],
+        |recv, m, a, ctx| {
+            let Some(handle) = recv.downcast_opaque::<CapabilityHandle>() else {
+                // A value of a page-declared type that happens to share the name.
+                return Err(CapError::NotACapability(format!("a `{}`", recv.type_name())).to_string());
+            };
+            let cap = handle.capability();
+            let known = CAPABILITY_METHODS
+                .iter()
+                .find(|(c, _)| *c == cap)
+                .is_some_and(|(_, ms)| ms.contains(&m));
+            if !known {
+                return Err(format!("unknown method `.{m}()` on `{cap}`"));
+            }
+            let tab = B::tab_context(ctx).ok_or("capabilities can only be used in a tab")?;
+            tab.shared
+                .grants
+                .borrow()
+                .check(handle, cap, &tab.origin)
+                .map_err(|e| e.to_string())?;
+            capability_call(&tab, cap, m, &a).map(|v| Some(RtVal::Data(v)))
+        },
+    );
+}
+
+/// What a capability method does, after its grant was checked.
+fn capability_call<B: UiBackend>(
+    tab: &Rc<TabContext>,
+    cap: Capability,
+    method: &str,
+    a: &[RtVal<B>],
+) -> Result<HotVal, String> {
+    let shared = tab.shared.clone();
+    match (cap, method) {
+        (Capability::OriginHttp, "get") | (Capability::CrossOriginHttp, "get") => {
+            let target = string(arg(a, 0)?, "the path")?;
+            let url = if cap == Capability::OriginHttp {
+                if !target.starts_with('/') || target.starts_with("//") {
+                    return Err(format!("`{target}` is not a path on this page's origin"));
+                }
+                format!("{}{target}", tab.origin)
+            } else {
+                if !(target.starts_with("https://") || target.starts_with("http://")) {
+                    return Err(format!("`{target}` is not an absolute http(s) URL"));
+                }
+                target
+            };
+            let stats = tab.stats.clone();
+            Ok(host_future(async move {
+                let response = shared
+                    .fetcher
+                    .fetch(Request {
+                        method: Method::Get,
+                        url,
+                        headers: Vec::new(),
+                        body: Vec::new(),
+                    })
+                    .await;
+                let out = match response {
+                    Err(e) => Err(e.0),
+                    Ok(mut r) if r.status == 200 => {
+                        match read_body(
+                            &mut r.body,
+                            shared.limits.max_rpc_response_bytes,
+                            "a response",
+                            &stats,
+                        )
+                        .await
+                        {
+                            Ok(b) => String::from_utf8(b).map_err(|_| "the body is not UTF-8".into()),
+                            Err(e) => Err(e.to_string()),
+                        }
+                    }
+                    Ok(r) => Err(format!("the server answered {}", r.status)),
+                };
+                Ok(result_val(out.map(HotVal::str).map_err(HotVal::str)))
+            }))
+        }
+        (Capability::OriginKvStore, "get") => {
+            let key = string(arg(a, 0)?, "the key")?;
+            let kv = shared.kv.borrow();
+            Ok(match kv.get(&tab.origin).and_then(|s| s.get(&key)) {
+                Some(v) => HotVal::some(HotVal::str(v)),
+                None => HotVal::none(),
+            })
+        }
+        (Capability::OriginKvStore, "set") => {
+            let key = string(arg(a, 0)?, "the key")?;
+            let value = string(arg(a, 1)?, "the value")?;
+            let mut kv = shared.kv.borrow_mut();
+            let store = kv.entry(tab.origin.clone()).or_default();
+            Ok(result_val(
+                store
+                    .set(&key, &value, shared.limits.max_kv_bytes)
+                    .map(|_| HotVal::Unit)
+                    .map_err(HotVal::str),
+            ))
+        }
+        (Capability::OriginKvStore, "remove") => {
+            let key = string(arg(a, 0)?, "the key")?;
+            if let Some(s) = shared.kv.borrow_mut().get_mut(&tab.origin) {
+                s.remove(&key);
+            }
+            Ok(HotVal::Unit)
+        }
+        (Capability::Navigator, "go") => {
+            let path = string(arg(a, 0)?, "the path")?;
+            if !path.starts_with('/') || path.starts_with("//") {
+                return Ok(result_val(Err(HotVal::str(format!(
+                    "`{path}` is not a path on this page's origin"
+                )))));
+            }
+            tab.navigation_requests.borrow_mut().push(path);
+            Ok(result_val(Ok(HotVal::Unit)))
+        }
+        (Capability::ClipboardRead, "read") => {
+            let fut = shared.embedder.clipboard_read();
+            Ok(host_future(async move {
+                Ok(result_val(fut.await.map(HotVal::str).map_err(HotVal::str)))
+            }))
+        }
+        (Capability::ClipboardWrite, "write") => {
+            let text = string(arg(a, 0)?, "the text")?;
+            Ok(result_val(
+                shared
+                    .embedder
+                    .clipboard_write(&text)
+                    .map(|_| HotVal::Unit)
+                    .map_err(HotVal::str),
+            ))
+        }
+        (Capability::FilePickerRead, "pick") => {
+            let fut = shared.embedder.pick_file();
+            Ok(host_future(async move {
+                Ok(result_val(
+                    fut.await
+                        .map(|f| match f {
+                            Some((name, text)) => HotVal::some(HotVal::tuple(vec![
+                                HotVal::str(name),
+                                HotVal::str(text),
+                            ])),
+                            None => HotVal::none(),
+                        })
+                        .map_err(HotVal::str),
+                ))
+            }))
+        }
+        _ => Err(format!("unknown method `.{method}()` on `{cap}`")),
+    }
+}
+
+/// `Ok(v)` or `Err(e)` as the interpreter represents a `Result`.
+pub fn result_val(r: Result<HotVal, HotVal>) -> HotVal {
+    let (variant, v) = match r {
+        Ok(v) => ("Ok", v),
+        Err(e) => ("Err", e),
+    };
+    HotVal::Enum {
+        ty: Rc::from("Result"),
+        variant: Rc::from(variant),
+        fields: EnumFields::Tuple(vec![v]),
+    }
+}
+
+fn op<B: UiBackend, T: Clone + 'static>(v: T) -> RtVal<B> {
+    RtVal::Data(HotVal::opaque(v))
+}
+
+fn arg<B: UiBackend>(a: &[RtVal<B>], i: usize) -> Result<&RtVal<B>, String> {
+    a.get(i).ok_or_else(|| format!("argument {} is missing", i + 1))
+}
+
+fn data<B: UiBackend>(v: RtVal<B>, what: &str) -> Result<HotVal, String> {
+    v.into_hot()
+        .map_err(|o| format!("{what} must be plain data, not {}", o.kind_name()))
+}
+
+fn data_ref<B: UiBackend>(v: &RtVal<B>, what: &str) -> Result<HotVal, String> {
+    v.as_hot()
+        .cloned()
+        .ok_or_else(|| format!("{what} must be plain data, not {}", v.kind_name()))
+}
+
+fn string<B: UiBackend>(v: &RtVal<B>, what: &str) -> Result<String, String> {
+    match v.as_hot() {
+        Some(HotVal::Str(s)) => Ok(s.to_string()),
+        Some(other) => Err(format!("{what} must be text, not {}", other.type_name())),
+        None => Err(format!("{what} must be text, not {}", v.kind_name())),
+    }
+}
+
+fn int<B: UiBackend>(v: &RtVal<B>, what: &str) -> Result<i64, String> {
+    v.as_hot()
+        .and_then(HotVal::as_int)
+        .ok_or_else(|| format!("{what} must be an integer"))
+}
+
+fn float<B: UiBackend>(v: &RtVal<B>, what: &str) -> Result<f32, String> {
+    v.as_hot()
+        .and_then(|h| h.as_float().or_else(|| h.as_int().map(|i| i as f64)))
+        .map(|f| f as f32)
+        .ok_or_else(|| format!("{what} must be a number"))
+}
+
+fn boolean<B: UiBackend>(v: &RtVal<B>) -> Result<bool, String> {
+    v.as_hot()
+        .and_then(HotVal::as_bool)
+        .ok_or_else(|| "expected a `bool`".to_owned())
+}
+
+fn vec3<B: UiBackend>(v: &RtVal<B>) -> Result<[f32; 3], String> {
+    let items = list(v, "a vector")?;
+    let f: Vec<f32> = items
+        .iter()
+        .map(|x| {
+            x.as_float()
+                .or_else(|| x.as_int().map(|i| i as f64))
+                .map(|f| f as f32)
+                .ok_or("a vector holds numbers")
+        })
+        .collect::<Result<_, _>>()?;
+    f.try_into().map_err(|_| "a vector is 3 numbers".to_owned())
+}
+
+fn list<B: UiBackend>(v: &RtVal<B>, what: &str) -> Result<Vec<HotVal>, String> {
+    match v.as_hot() {
+        Some(HotVal::List(items)) => Ok(items.to_vec()),
+        Some(HotVal::Tuple(items)) => Ok(items.to_vec()),
+        _ => Err(format!("{what} must be a list")),
+    }
+}
+
+fn strings<B: UiBackend>(v: &RtVal<B>, what: &str) -> Result<Vec<String>, String> {
+    list(v, what)?
+        .into_iter()
+        .map(|i| match i {
+            HotVal::Str(s) => Ok(s.to_string()),
+            other => Err(format!("{what} must be text, not {}", other.type_name())),
+        })
+        .collect()
+}
+
+fn opaque<T: Clone + 'static>(v: &RtVal<impl UiBackend>, what: &str) -> Result<T, String> {
+    v.as_hot()
+        .and_then(|h| h.downcast_opaque::<T>())
+        .cloned()
+        .ok_or_else(|| format!("expected {what}"))
+}
+
+fn span_of(v: &HotVal) -> Result<InlineSpan, String> {
+    match v {
+        HotVal::Str(s) => Ok(InlineSpan::text(s.to_string())),
+        other => other
+            .downcast_opaque::<InlineSpan>()
+            .cloned()
+            .ok_or_else(|| format!("{} is not an `InlineSpan`", other.type_name())),
+    }
+}
+
+fn spans_of(v: &HotVal) -> Result<Vec<InlineSpan>, String> {
+    match v {
+        HotVal::List(items) => items.iter().map(span_of).collect(),
+        other => Err(format!("{} is not a list of spans", other.type_name())),
+    }
+}
+
+fn spans<B: UiBackend>(v: &RtVal<B>) -> Result<Vec<InlineSpan>, String> {
+    list(v, "the spans")?.iter().map(span_of).collect()
+}
+
+/// A block from any value `.block(..)` accepts: a `DocBlock`, or a code, table, list or image
+/// block (what `From` converts natively; the interpreter's `.into()` keeps the value as is).
+fn block(v: &HotVal) -> Result<DocBlock, String> {
+    if let Some(b) = v.downcast_opaque::<DocBlock>() {
+        return Ok(b.clone());
+    }
+    if let Some(b) = v.downcast_opaque::<TableBlock>() {
+        return Ok(b.clone().into());
+    }
+    if let Some(b) = v.downcast_opaque::<CodeBlock>() {
+        return Ok(b.clone().into());
+    }
+    if let Some(b) = v.downcast_opaque::<ListBlock>() {
+        return Ok(b.clone().into());
+    }
+    if let Some(b) = v.downcast_opaque::<ImageBlock>() {
+        return Ok(b.clone().into());
+    }
+    Err(format!("{} is not a document block", v.type_name()))
+}

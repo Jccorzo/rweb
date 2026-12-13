@@ -1,0 +1,950 @@
+//! The network side: one trait an embedder implements to make HTTP requests, and everything the
+//! runtime does over it, treating every byte that comes back as hostile.
+//!
+//! - [`Fetcher`]: request in, status, headers and a stream of body chunks out. Embedders bring
+//!   their own (the browser's `fetch`, a native HTTP client; see the `native` feature).
+//! - [`PageStream`]: a page response decoded frame by frame as its chunks arrive, so the code
+//!   frame is compiled while the props frame is still on its way.
+//! - [`fetch_symbols`]: items a manifest names that neither the stream nor the cache has, from
+//!   the symbol endpoint, deduplicated, bounded in count and size, each verified by its hash.
+//! - [`rpc_exchange`]: one server function call over HTTP, with typed failures and the `409`
+//!   code stream decoded.
+//!
+//! A wrong hash, a malformed stream or an oversized body is an error value; nothing from a
+//! failed exchange reaches the symbol cache.
+
+use std::cell::Cell;
+use std::collections::BTreeSet;
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+
+use futures_core::Stream;
+use rweb_protocol::frame::{Compressed, StreamFlags};
+use rweb_protocol::http::{self, RequestMode};
+use rweb_protocol::payload::{CodeBundle, RouteHeader, ServerError};
+use rweb_protocol::{CacheDigest, Frame, FrameDecoder, FrameLimits, RpcName, SchemaHash, SymbolHash};
+use rweb::rpc::RpcError;
+
+use crate::limits::RuntimeLimits;
+
+/// A boxed future that need not be `Send` (the runtime is single-threaded per tab).
+pub type LocalFuture<T> = Pin<Box<dyn Future<Output = T>>>;
+
+/// A response body: chunks as they arrive.
+pub type Body = Pin<Box<dyn Stream<Item = Result<Vec<u8>, FetchError>>>>;
+
+/// A request method.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    /// `GET`.
+    Get,
+    /// `POST`.
+    Post,
+}
+
+/// An HTTP request the runtime asks its [`Fetcher`] to make.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Request {
+    /// The method.
+    pub method: Method,
+    /// The absolute URL: the origin followed by the path and query.
+    pub url: String,
+    /// Header names (lowercase) and values.
+    pub headers: Vec<(String, String)>,
+    /// The body (empty for `GET`).
+    pub body: Vec<u8>,
+}
+
+impl Request {
+    /// The value of header `name` (case-insensitive), if present.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// An HTTP response: status and headers at once, the body as a stream.
+pub struct Response {
+    /// The status code.
+    pub status: u16,
+    /// Header names and values.
+    pub headers: Vec<(String, String)>,
+    /// The body.
+    pub body: Body,
+}
+
+impl fmt::Debug for Response {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Response")
+            .field("status", &self.status)
+            .field("headers", &self.headers)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Response {
+    /// The value of header `name` (case-insensitive), if present.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// A request that did not complete: no connection, a reset, a body cut short.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FetchError(pub String);
+
+impl fmt::Display for FetchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for FetchError {}
+
+/// What the runtime makes HTTP requests with. Implementations need not be `Send`; the runtime
+/// polls the futures on the thread that owns the tab.
+pub trait Fetcher {
+    /// Sends `request`; resolves when the status and headers are in.
+    fn fetch(&self, request: Request) -> LocalFuture<Result<Response, FetchError>>;
+}
+
+/// Bytes received and requests made, for one tab (shared by every exchange it makes).
+#[derive(Clone, Debug, Default)]
+pub struct TransferStats {
+    received: Rc<Cell<u64>>,
+    requests: Rc<Cell<u64>>,
+}
+
+impl TransferStats {
+    /// Body bytes received so far.
+    pub fn bytes_received(&self) -> u64 {
+        self.received.get()
+    }
+
+    /// Requests made so far.
+    pub fn requests(&self) -> u64 {
+        self.requests.get()
+    }
+
+    fn add_bytes(&self, n: usize) {
+        self.received.set(self.received.get() + n as u64);
+    }
+
+    fn add_request(&self) {
+        self.requests.set(self.requests.get() + 1);
+    }
+}
+
+/// Why loading code or data failed. Every variant says what came back; none is a panic.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoadError {
+    /// The request did not complete.
+    Fetch(String),
+    /// The server answered with an unexpected status.
+    Status {
+        /// The status.
+        status: u16,
+        /// What was requested.
+        url: String,
+    },
+    /// The response is not a frame stream (wrong `Content-Type`).
+    NotFrames(String),
+    /// The frame stream is malformed or breaks a limit.
+    Frames(String),
+    /// A compressed payload does not decompress to its declared length.
+    Decompress(String),
+    /// An item's source does not hash to the hash it was requested or sent under.
+    HashMismatch(SymbolHash),
+    /// More items are missing than one load may fetch.
+    TooManySymbols {
+        /// How many are missing.
+        missing: usize,
+        /// The bound.
+        limit: usize,
+    },
+    /// A body is larger than its bound.
+    TooLarge {
+        /// What was being read.
+        what: &'static str,
+        /// The bound in bytes.
+        limit: usize,
+    },
+    /// An item source is not UTF-8.
+    NotUtf8(SymbolHash),
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Fetch(m) => write!(f, "the request failed: {m}"),
+            Self::Status { status, url } => write!(f, "{url} answered {status}"),
+            Self::NotFrames(ct) => write!(f, "the response is `{ct}`, not a frame stream"),
+            Self::Frames(m) => write!(f, "the frame stream is malformed: {m}"),
+            Self::Decompress(m) => write!(f, "a code frame does not decompress: {m}"),
+            Self::HashMismatch(h) => write!(f, "the source sent for item {h} does not hash to it"),
+            Self::TooManySymbols { missing, limit } => write!(
+                f,
+                "{missing} items are missing, more than the {limit} one load may fetch"
+            ),
+            Self::TooLarge { what, limit } => write!(f, "{what} is larger than {limit} bytes"),
+            Self::NotUtf8(h) => write!(f, "the source sent for item {h} is not UTF-8"),
+        }
+    }
+}
+
+impl std::error::Error for LoadError {}
+
+/// Reads the next chunk of `body`.
+pub async fn next_chunk(body: &mut Body) -> Option<Result<Vec<u8>, FetchError>> {
+    std::future::poll_fn(|cx| body.as_mut().poll_next(cx)).await
+}
+
+/// Reads all of `body`, failing past `limit` bytes.
+pub async fn read_body(
+    body: &mut Body,
+    limit: usize,
+    what: &'static str,
+    stats: &TransferStats,
+) -> Result<Vec<u8>, LoadError> {
+    let mut out = Vec::new();
+    while let Some(chunk) = next_chunk(body).await {
+        let chunk = chunk.map_err(|e| LoadError::Fetch(e.0))?;
+        stats.add_bytes(chunk.len());
+        if out.len() + chunk.len() > limit {
+            return Err(LoadError::TooLarge { what, limit });
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+/// Decompresses a zstd payload to exactly its declared length.
+pub fn decompress(c: &Compressed, limits: &FrameLimits) -> Result<Vec<u8>, LoadError> {
+    use std::io::Read;
+    let declared = c.uncompressed_len as usize;
+    if declared > limits.max_uncompressed_bytes as usize {
+        return Err(LoadError::TooLarge {
+            what: "a code frame's declared length",
+            limit: limits.max_uncompressed_bytes as usize,
+        });
+    }
+    // The window is bounded too, so a hostile frame header cannot make the decoder reserve
+    // more than the declared payload (plus the format's minimum window).
+    let window = (declared as u64).max(1 << 20);
+    let mut decoder =
+        ruzstd::decoding::StreamingDecoder::new_with_max_window_size(&c.bytes[..], window)
+            .map_err(|e| LoadError::Decompress(e.to_string()))?;
+    let mut out = Vec::with_capacity(declared.min(1 << 20));
+    let read = (&mut decoder)
+        .take(declared as u64 + 1)
+        .read_to_end(&mut out)
+        .map_err(|e| LoadError::Decompress(e.to_string()))?;
+    if read != declared {
+        return Err(LoadError::Decompress(format!(
+            "it decompressed to {}{read} bytes, not the {declared} it declared",
+            if read > declared { "more than " } else { "" }
+        )));
+    }
+    Ok(out)
+}
+
+/// The request for a page: `GET` with the frame media type, the cache digest and the mode.
+pub fn page_request(origin: &str, path: &str, digest: &CacheDigest, mode: RequestMode) -> Request {
+    Request {
+        method: Method::Get,
+        url: format!("{origin}{path}"),
+        headers: vec![
+            ("accept".into(), http::MEDIA_FRAME.into()),
+            (http::HEADER_CACHE.into(), digest.to_header()),
+            (http::HEADER_MODE.into(), mode.as_str().into()),
+        ],
+        body: Vec::new(),
+    }
+}
+
+/// One decoded unit of a page or conflict stream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StreamItem {
+    /// The route header: what the page needs.
+    Header(RouteHeader),
+    /// The code bundle, decompressed and with every item verified.
+    Code(CodeBundle),
+    /// The postcard bytes of the props.
+    Props(Vec<u8>),
+    /// Deferred code, decompressed and verified.
+    DeferredCode(CodeBundle),
+    /// The postcard bytes of a stream update.
+    Delta(Vec<u8>),
+    /// The server failed after the header (the stream ends here).
+    ServerError(ServerError),
+}
+
+/// A frame stream decoded as its chunks arrive. See the module documentation.
+pub struct PageStream {
+    body: Body,
+    decoder: FrameDecoder,
+    pending: Vec<u8>,
+    limits: FrameLimits,
+    stats: TransferStats,
+    ended: bool,
+}
+
+impl fmt::Debug for PageStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PageStream")
+            .field("pending", &self.pending.len())
+            .field("ended", &self.ended)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PageStream {
+    /// Decodes `response`, which must be a frame stream.
+    pub fn new(
+        response: Response,
+        limits: FrameLimits,
+        stats: TransferStats,
+    ) -> Result<Self, LoadError> {
+        let content_type = response.header("content-type").unwrap_or("").to_owned();
+        let media = content_type.split(';').next().unwrap_or("").trim();
+        if !media.eq_ignore_ascii_case(http::MEDIA_FRAME) {
+            return Err(LoadError::NotFrames(content_type));
+        }
+        Ok(Self {
+            body: response.body,
+            decoder: FrameDecoder::new(limits),
+            pending: Vec::new(),
+            limits,
+            stats,
+            ended: false,
+        })
+    }
+
+    /// The stream's flags, once its header is in.
+    pub fn flags(&self) -> StreamFlags {
+        self.decoder.flags()
+    }
+
+    /// The next item, `Ok(None)` at a well-formed end.
+    pub async fn next(&mut self) -> Result<Option<StreamItem>, LoadError> {
+        loop {
+            if !self.pending.is_empty() {
+                let mut input = &self.pending[..];
+                let frame = self
+                    .decoder
+                    .feed(&mut input)
+                    .map_err(|e| LoadError::Frames(e.to_string()))?;
+                let used = self.pending.len() - input.len();
+                self.pending.drain(..used);
+                if let Some(frame) = frame {
+                    return self.item(frame).map(Some);
+                }
+            }
+            if self.ended {
+                if !self.pending.is_empty() {
+                    return Err(LoadError::Frames("bytes after the last frame".into()));
+                }
+                self.decoder
+                    .finish()
+                    .map_err(|e| LoadError::Frames(e.to_string()))?;
+                return Ok(None);
+            }
+            match next_chunk(&mut self.body).await {
+                Some(Ok(chunk)) => {
+                    self.stats.add_bytes(chunk.len());
+                    self.pending.extend_from_slice(&chunk);
+                }
+                Some(Err(e)) => return Err(LoadError::Fetch(e.0)),
+                None => self.ended = true,
+            }
+        }
+    }
+
+    fn item(&self, frame: Frame) -> Result<StreamItem, LoadError> {
+        Ok(match frame {
+            Frame::RouteHeader(h) => StreamItem::Header(h),
+            Frame::CodeBundle(c) => StreamItem::Code(self.bundle(&c)?),
+            Frame::InitialProps(p) => StreamItem::Props(p),
+            Frame::DeferredCode(c) => StreamItem::DeferredCode(self.bundle(&c)?),
+            Frame::StreamDelta(d) => StreamItem::Delta(d),
+            Frame::ServerError(e) => StreamItem::ServerError(e),
+        })
+    }
+
+    fn bundle(&self, c: &Compressed) -> Result<CodeBundle, LoadError> {
+        let bytes = decompress(c, &self.limits)?;
+        CodeBundle::decode(&bytes, &self.limits).map_err(|e| LoadError::Frames(e.to_string()))
+    }
+}
+
+/// Opens the page at `path` on `origin`. A non-`200` status is an error unless the body is a
+/// frame stream (a loader failure after the code is a `SERVER_ERROR` frame in a `200`).
+pub async fn open_page(
+    fetcher: &dyn Fetcher,
+    origin: &str,
+    path: &str,
+    digest: &CacheDigest,
+    mode: RequestMode,
+    limits: &RuntimeLimits,
+    stats: &TransferStats,
+) -> Result<PageStream, LoadError> {
+    let request = page_request(origin, path, digest, mode);
+    let url = request.url.clone();
+    stats.add_request();
+    let response = fetcher
+        .fetch(request)
+        .await
+        .map_err(|e| LoadError::Fetch(e.0))?;
+    if response.status != 200 {
+        return Err(LoadError::Status {
+            status: response.status,
+            url,
+        });
+    }
+    PageStream::new(response, limits.frames, stats.clone())
+}
+
+/// Fetches the sources of `hashes` from the symbol endpoint of `origin`: deduplicated, at most
+/// `limits.max_symbol_fetches` of them, each at most `limits.max_symbol_bytes`, each verified.
+/// One failure fails the whole set (nothing is returned to be cached).
+pub async fn fetch_symbols(
+    fetcher: &dyn Fetcher,
+    origin: &str,
+    hashes: &[SymbolHash],
+    limits: &RuntimeLimits,
+    stats: &TransferStats,
+) -> Result<Vec<(SymbolHash, String)>, LoadError> {
+    let unique: BTreeSet<SymbolHash> = hashes.iter().copied().collect();
+    if unique.len() > limits.max_symbol_fetches {
+        return Err(LoadError::TooManySymbols {
+            missing: unique.len(),
+            limit: limits.max_symbol_fetches,
+        });
+    }
+    let mut out = Vec::with_capacity(unique.len());
+    for hash in unique {
+        let url = format!("{origin}{}", http::symbol_path(&hash));
+        stats.add_request();
+        let mut response = fetcher
+            .fetch(Request {
+                method: Method::Get,
+                url: url.clone(),
+                headers: Vec::new(),
+                body: Vec::new(),
+            })
+            .await
+            .map_err(|e| LoadError::Fetch(e.0))?;
+        if response.status != 200 {
+            return Err(LoadError::Status {
+                status: response.status,
+                url,
+            });
+        }
+        let bytes = read_body(
+            &mut response.body,
+            limits.max_symbol_bytes,
+            "an item source",
+            stats,
+        )
+        .await?;
+        if !hash.verifies(&bytes) {
+            return Err(LoadError::HashMismatch(hash));
+        }
+        let source = String::from_utf8(bytes).map_err(|_| LoadError::NotUtf8(hash))?;
+        out.push((hash, source));
+    }
+    Ok(out)
+}
+
+/// The code a `409` carried: the conflict stream's header and bundle.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConflictCode {
+    /// The route header (target: the function's name; no entry).
+    pub header: RouteHeader,
+    /// The bundled items (may be empty when the digest claimed them all).
+    pub bundle: CodeBundle,
+    /// The server's current schema hash, from `X-Rweb-Schema`.
+    pub current: Option<SchemaHash>,
+}
+
+/// How a server function exchange ended, when it ended with an answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RpcOutcome {
+    /// `200`: the postcard bytes of the function's `Result`.
+    Reply(Vec<u8>),
+    /// `409`: the client's code is stale; this is the new code.
+    Conflict(ConflictCode),
+}
+
+/// One server function exchange: `POST` the argument bytes with the schema hash and the cache
+/// digest, and read the answer within the response bound. Failures are typed [`RpcError`]s.
+#[allow(clippy::too_many_arguments)]
+pub async fn rpc_exchange(
+    fetcher: &dyn Fetcher,
+    origin: &str,
+    name: &RpcName,
+    schema: SchemaHash,
+    body: Vec<u8>,
+    digest: Option<&CacheDigest>,
+    limits: &RuntimeLimits,
+    stats: &TransferStats,
+) -> Result<RpcOutcome, RpcError> {
+    let mut headers = vec![
+        ("content-type".to_owned(), http::MEDIA_RPC.to_owned()),
+        (http::HEADER_SCHEMA.to_owned(), schema.to_string()),
+    ];
+    if let Some(d) = digest {
+        headers.push((http::HEADER_CACHE.to_owned(), d.to_header()));
+    }
+    stats.add_request();
+    let response = fetcher
+        .fetch(Request {
+            method: Method::Post,
+            url: format!("{origin}{}", name.rpc_path()),
+            headers,
+            body,
+        })
+        .await
+        .map_err(|e| RpcError::Transport(e.0))?;
+    let current = response
+        .header(http::HEADER_SCHEMA)
+        .and_then(|v| http::parse_schema_header(v).ok());
+    match response.status {
+        200 => {
+            let mut body = response.body;
+            let bytes = read_body(
+                &mut body,
+                limits.max_rpc_response_bytes,
+                "a server function response",
+                stats,
+            )
+            .await
+            .map_err(|e| RpcError::Transport(e.to_string()))?;
+            Ok(RpcOutcome::Reply(bytes))
+        }
+        http::STATUS_SCHEMA_CONFLICT => {
+            let mut stream = PageStream::new(response, limits.frames, stats.clone())
+                .map_err(|e| RpcError::Transport(e.to_string()))?;
+            let mut header = None;
+            let mut bundle = CodeBundle::default();
+            loop {
+                match stream.next().await {
+                    Ok(Some(StreamItem::Header(h))) => header = Some(h),
+                    Ok(Some(StreamItem::Code(b))) => bundle = b,
+                    Ok(Some(StreamItem::ServerError(e))) => {
+                        return Err(RpcError::Server {
+                            status: e.status,
+                            message: e.message,
+                        });
+                    }
+                    Ok(Some(_)) => {
+                        return Err(RpcError::Transport(
+                            "a conflict stream carried more than code".into(),
+                        ));
+                    }
+                    Ok(None) => break,
+                    Err(e) => return Err(RpcError::Transport(e.to_string())),
+                }
+            }
+            let header = header
+                .ok_or_else(|| RpcError::Transport("a conflict stream had no header".into()))?;
+            if header.target != name.as_str() || header.entry.is_some() {
+                return Err(RpcError::Transport(format!(
+                    "the conflict stream is for `{}`, not `{name}`",
+                    header.target
+                )));
+            }
+            Ok(RpcOutcome::Conflict(ConflictCode {
+                header,
+                bundle,
+                current,
+            }))
+        }
+        status => {
+            let mut body = response.body;
+            // Error bodies are short plain text; anything longer is cut, not trusted.
+            let bytes = read_body(&mut body, 4096, "an error body", stats)
+                .await
+                .unwrap_or_default();
+            Err(RpcError::Server {
+                status,
+                message: String::from_utf8_lossy(&bytes).into_owned(),
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    //! A [`Fetcher`] made of canned responses, with gates a test opens by hand.
+
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::task::{Poll, Waker};
+
+    /// A body whose chunks a test pushes in by hand.
+    #[derive(Clone, Default)]
+    pub struct Pipe(Rc<RefCell<PipeState>>);
+
+    #[derive(Default)]
+    pub struct PipeState {
+        chunks: VecDeque<Vec<u8>>,
+        closed: bool,
+        waker: Option<Waker>,
+    }
+
+    impl Pipe {
+        pub fn push(&self, bytes: &[u8]) {
+            let mut s = self.0.borrow_mut();
+            s.chunks.push_back(bytes.to_vec());
+            if let Some(w) = s.waker.take() {
+                w.wake();
+            }
+        }
+
+        pub fn close(&self) {
+            let mut s = self.0.borrow_mut();
+            s.closed = true;
+            if let Some(w) = s.waker.take() {
+                w.wake();
+            }
+        }
+
+        pub fn body(&self) -> Body {
+            let me = self.clone();
+            Box::pin(PipeBody(me))
+        }
+    }
+
+    struct PipeBody(Pipe);
+
+    impl Stream for PipeBody {
+        type Item = Result<Vec<u8>, FetchError>;
+        fn poll_next(
+            self: Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> Poll<Option<Self::Item>> {
+            let mut s = self.0.0.borrow_mut();
+            if let Some(c) = s.chunks.pop_front() {
+                return Poll::Ready(Some(Ok(c)));
+            }
+            if s.closed {
+                return Poll::Ready(None);
+            }
+            s.waker = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    }
+
+    /// A canned response.
+    pub struct Canned {
+        pub status: u16,
+        pub headers: Vec<(String, String)>,
+        pub body: Pipe,
+    }
+
+    impl Canned {
+        pub fn full(status: u16, content_type: &str, bytes: &[u8]) -> Self {
+            let body = Pipe::default();
+            body.push(bytes);
+            body.close();
+            Self {
+                status,
+                headers: vec![("content-type".into(), content_type.into())],
+                body,
+            }
+        }
+    }
+
+    /// Answers each URL from a queue of canned responses; records every request.
+    #[derive(Clone, Default)]
+    pub struct CannedFetcher {
+        pub routes: Rc<RefCell<Vec<(String, VecDeque<Canned>)>>>,
+        pub requests: Rc<RefCell<Vec<Request>>>,
+    }
+
+    impl CannedFetcher {
+        pub fn answer(&self, url: &str, response: Canned) {
+            let mut routes = self.routes.borrow_mut();
+            match routes.iter_mut().find(|(u, _)| u == url) {
+                Some((_, q)) => q.push_back(response),
+                None => routes.push((url.to_owned(), VecDeque::from([response]))),
+            }
+        }
+    }
+
+    impl Fetcher for CannedFetcher {
+        fn fetch(&self, request: Request) -> LocalFuture<Result<Response, FetchError>> {
+            self.requests.borrow_mut().push(request.clone());
+            let found = self
+                .routes
+                .borrow_mut()
+                .iter_mut()
+                .find(|(u, _)| *u == request.url)
+                .and_then(|(_, q)| q.pop_front());
+            Box::pin(async move {
+                let c = found.ok_or_else(|| FetchError(format!("no answer for {}", request.url)))?;
+                Ok(Response {
+                    status: c.status,
+                    headers: c.headers,
+                    body: c.body.body(),
+                })
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::*;
+    use super::*;
+    use rweb_protocol::FrameEncoder;
+    use rweb_protocol::payload::{BundleItem, ManifestItem, ModuleManifest};
+
+    fn block_on<F: Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(f)
+    }
+
+    fn compress(bytes: &[u8]) -> Compressed {
+        Compressed {
+            uncompressed_len: bytes.len() as u32,
+            bytes: zstd::encode_all(bytes, 3).unwrap(),
+        }
+    }
+
+    fn stream_bytes(items: &[&str], props: &[u8]) -> Vec<u8> {
+        let bundle = CodeBundle {
+            items: items.iter().map(|s| BundleItem::new(*s)).collect(),
+        };
+        let header = RouteHeader {
+            target: "/x".into(),
+            entry: None,
+            capabilities: Default::default(),
+            modules: vec![ModuleManifest {
+                name: "m".into(),
+                items: bundle
+                    .items
+                    .iter()
+                    .map(|i| ManifestItem {
+                        hash: i.hash,
+                        bundled: true,
+                    })
+                    .collect(),
+            }],
+        };
+        let mut enc = FrameEncoder::new(StreamFlags::NONE);
+        enc.push(&Frame::RouteHeader(header)).unwrap();
+        enc.push(&Frame::CodeBundle(compress(&bundle.encode())))
+            .unwrap();
+        enc.push(&Frame::InitialProps(props.to_vec())).unwrap();
+        enc.finish().unwrap()
+    }
+
+    #[test]
+    fn a_stream_decodes_byte_by_byte() {
+        let bytes = stream_bytes(&["fn a() {}"], &[1, 2, 3]);
+        let pipe = Pipe::default();
+        for b in &bytes {
+            pipe.push(&[*b]);
+        }
+        pipe.close();
+        let response = Response {
+            status: 200,
+            headers: vec![("content-type".into(), http::MEDIA_FRAME.into())],
+            body: pipe.body(),
+        };
+        let stats = TransferStats::default();
+        let mut s = PageStream::new(response, FrameLimits::DEFAULT, stats.clone()).unwrap();
+        let items = block_on(async {
+            let mut out = Vec::new();
+            while let Some(i) = s.next().await.unwrap() {
+                out.push(i);
+            }
+            out
+        });
+        assert_eq!(items.len(), 3);
+        assert!(matches!(&items[1], StreamItem::Code(b) if b.items[0].source == "fn a() {}"));
+        assert_eq!(items[2], StreamItem::Props(vec![1, 2, 3]));
+        assert_eq!(stats.bytes_received(), bytes.len() as u64);
+    }
+
+    #[test]
+    fn a_truncated_or_garbled_stream_is_an_error() {
+        let bytes = stream_bytes(&["fn a() {}"], &[1]);
+        for cut in [3, bytes.len() - 1] {
+            let r = Response {
+                status: 200,
+                headers: vec![("content-type".into(), http::MEDIA_FRAME.into())],
+                body: Canned::full(200, "", &bytes[..cut]).body.body(),
+            };
+            let mut s = PageStream::new(r, FrameLimits::DEFAULT, Default::default()).unwrap();
+            let err = block_on(async {
+                loop {
+                    match s.next().await {
+                        Ok(Some(_)) => {}
+                        Ok(None) => return None,
+                        Err(e) => return Some(e),
+                    }
+                }
+            });
+            assert!(matches!(err, Some(LoadError::Frames(_))), "cut at {cut}");
+        }
+        let mut garbled = bytes.clone();
+        garbled[0] = b'X';
+        let r = Response {
+            status: 200,
+            headers: vec![("content-type".into(), http::MEDIA_FRAME.into())],
+            body: Canned::full(200, "", &garbled).body.body(),
+        };
+        let mut s = PageStream::new(r, FrameLimits::DEFAULT, Default::default()).unwrap();
+        assert!(matches!(block_on(s.next()), Err(LoadError::Frames(_))));
+    }
+
+    #[test]
+    fn a_zstd_bomb_or_a_lying_length_is_refused() {
+        let big = vec![0u8; 4 << 20];
+        let mut c = compress(&big);
+        c.uncompressed_len = 1000;
+        assert!(matches!(
+            decompress(&c, &FrameLimits::DEFAULT),
+            Err(LoadError::Decompress(_))
+        ));
+        let mut c = compress(b"short");
+        c.uncompressed_len = 10;
+        assert!(matches!(
+            decompress(&c, &FrameLimits::DEFAULT),
+            Err(LoadError::Decompress(_))
+        ));
+        let c = compress(&big);
+        let small = FrameLimits::DEFAULT.with_max_uncompressed_bytes(1024);
+        assert!(matches!(
+            decompress(&c, &small),
+            Err(LoadError::TooLarge { .. })
+        ));
+        assert!(matches!(
+            decompress(
+                &Compressed {
+                    uncompressed_len: 4,
+                    bytes: b"nope".to_vec()
+                },
+                &FrameLimits::DEFAULT
+            ),
+            Err(LoadError::Decompress(_))
+        ));
+    }
+
+    #[test]
+    fn symbol_fetches_are_deduplicated_bounded_and_verified() {
+        let fetcher = CannedFetcher::default();
+        let good = "fn a() {}";
+        let h = SymbolHash::of(good.as_bytes());
+        let url = format!("http://o{}", http::symbol_path(&h));
+        fetcher.answer(&url, Canned::full(200, http::MEDIA_SYMBOL, good.as_bytes()));
+        let limits = RuntimeLimits::DEFAULT;
+        let stats = TransferStats::default();
+        let got = block_on(fetch_symbols(&fetcher, "http://o", &[h, h], &limits, &stats)).unwrap();
+        assert_eq!(got, vec![(h, good.to_owned())]);
+        assert_eq!(fetcher.requests.borrow().len(), 1);
+
+        fetcher.answer(&url, Canned::full(200, http::MEDIA_SYMBOL, b"fn evil() {}"));
+        assert_eq!(
+            block_on(fetch_symbols(&fetcher, "http://o", &[h], &limits, &stats)),
+            Err(LoadError::HashMismatch(h))
+        );
+
+        let many: Vec<_> = (0..3)
+            .map(|i| SymbolHash::of(format!("{i}").as_bytes()))
+            .collect();
+        assert!(matches!(
+            block_on(fetch_symbols(
+                &fetcher,
+                "http://o",
+                &many,
+                &limits.with_max_symbol_fetches(2),
+                &stats
+            )),
+            Err(LoadError::TooManySymbols { missing: 3, limit: 2 })
+        ));
+
+        fetcher.answer(&url, Canned::full(200, http::MEDIA_SYMBOL, good.as_bytes()));
+        assert!(matches!(
+            block_on(fetch_symbols(
+                &fetcher,
+                "http://o",
+                &[h],
+                &limits.with_max_symbol_bytes(4),
+                &stats
+            )),
+            Err(LoadError::TooLarge { .. })
+        ));
+    }
+
+    #[test]
+    fn rpc_failures_are_typed() {
+        let fetcher = CannedFetcher::default();
+        let name = RpcName::parse("orders::load_order").unwrap();
+        let url = format!("http://o{}", name.rpc_path());
+        let limits = RuntimeLimits::DEFAULT;
+        let stats = TransferStats::default();
+        let call = |f: &CannedFetcher| {
+            block_on(rpc_exchange(
+                f,
+                "http://o",
+                &name,
+                SchemaHash::from_u64(1),
+                vec![1],
+                None,
+                &limits,
+                &stats,
+            ))
+        };
+        fetcher.answer(&url, Canned::full(200, http::MEDIA_RPC, &[0, 1]));
+        assert_eq!(call(&fetcher), Ok(RpcOutcome::Reply(vec![0, 1])));
+        let req = fetcher.requests.borrow().last().cloned().unwrap();
+        assert_eq!(req.header(http::HEADER_SCHEMA), Some("0x0000000000000001"));
+        assert_eq!(req.header("content-type"), Some(http::MEDIA_RPC));
+
+        fetcher.answer(&url, Canned::full(500, "text/plain", b"failed"));
+        assert_eq!(
+            call(&fetcher),
+            Err(RpcError::Server {
+                status: 500,
+                message: "failed".into()
+            })
+        );
+        assert!(matches!(call(&fetcher), Err(RpcError::Transport(_))));
+
+        let big = vec![0u8; 64];
+        fetcher.answer(&url, Canned::full(200, http::MEDIA_RPC, &big));
+        let small = limits.with_max_rpc_response_bytes(16);
+        assert!(matches!(
+            block_on(rpc_exchange(
+                &fetcher,
+                "http://o",
+                &name,
+                SchemaHash::from_u64(1),
+                vec![],
+                None,
+                &small,
+                &stats
+            )),
+            Err(RpcError::Transport(_))
+        ));
+
+        // A 409 whose stream is for another function is refused.
+        let bytes = stream_bytes(&["fn a() {}"], &[]);
+        fetcher.answer(&url, Canned::full(409, http::MEDIA_FRAME, &bytes));
+        assert!(matches!(call(&fetcher), Err(RpcError::Transport(_))));
+    }
+}
