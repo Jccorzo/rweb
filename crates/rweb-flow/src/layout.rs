@@ -566,8 +566,11 @@ fn layout_table<S: Shaper + ?Sized>(
         let st = seg_style(seg, theme, env.fonts);
         let (key, s) = env.shaped(text, &st.runs, st.base);
         let c = col as usize;
-        col_min[c] = col_min[c].max(s.min_width + pad * 2);
-        col_max[c] = col_max[c].max(s.max_width + pad * 2);
+        // Lines are broken at a whole number of pixels (rounded down), so a column sized to
+        // its content takes the content's width rounded up: a cell as wide as its text would
+        // otherwise push its last character to a second line.
+        col_min[c] = col_min[c].max(s.min_width.ceil_px() + pad * 2);
+        col_max[c] = col_max[c].max(s.max_width.ceil_px() + pad * 2);
         shaped.push((k, key, s, st.paint));
     }
     let lines_total = line * (columns as i64 + 1);

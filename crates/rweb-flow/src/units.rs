@@ -45,6 +45,12 @@ impl Lu {
         self.0.div_euclid(Self::PER_PX)
     }
 
+    /// Rounded up to a whole number of pixels.
+    #[must_use]
+    pub const fn ceil_px(self) -> Lu {
+        Lu((self.0 + Self::PER_PX - 1).div_euclid(Self::PER_PX) * Self::PER_PX)
+    }
+
     /// The larger of the two.
     #[must_use]
     pub fn max(self, other: Lu) -> Lu {
@@ -183,6 +189,10 @@ mod tests {
         assert_eq!(Lu::px(f32::NAN), Lu::ZERO);
         assert_eq!(Lu(65).floor_px(), 1);
         assert_eq!(Lu(-1).floor_px(), -1);
+        assert_eq!(Lu(64).ceil_px(), Lu(64));
+        assert_eq!(Lu(65).ceil_px(), Lu(128));
+        assert_eq!(Lu(0).ceil_px(), Lu(0));
+        assert_eq!(Lu(-1).ceil_px(), Lu(0));
         assert_eq!(Lu(96).to_px(), 1.5);
         assert_eq!(Lu(100).scale(3, 2), Lu(150));
         assert_eq!(Lu(100).scale(3, 0), Lu::ZERO);

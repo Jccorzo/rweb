@@ -210,6 +210,7 @@ Nothing is on crates.io; every crate has `publish = false`.
 
 ### Fixed
 
+- A table column sized to its content holds that content on one line. Lines break at a whole number of pixels, so a cell whose text was a fraction of a pixel wider than that pushed its last character to a second line ("Orde/r").
 - `rweb-3d`: the multisampled color target used a fixed format instead of the surface's, so a
   `Bgra8UnormSrgb` surface failed with multisampling.
 - `rweb-runtime`, feature `native`: it built only when another crate turned on hyper's `server`

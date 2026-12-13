@@ -365,6 +365,41 @@ fn every_block_kind_lays_out_and_paints() {
 }
 
 #[test]
+fn a_table_that_fits_keeps_every_cell_on_one_line() {
+    // Cell texts whose widths are not whole pixels with the bundled font: a column as wide as
+    // its widest cell must still hold that cell on one line.
+    let doc = Document::new().block(
+        TableBlock::new(["Order", "Customer", "Total", "Status"])
+            .row(["#1", "Ada", "$12.50", "open"])
+            .row(["#2", "Grace", "$39.99", "closed"])
+            .row(["#42", "Barbara", "$18.47", "open"])
+            .into(),
+    );
+    let mut f = flow(doc, 800, 600);
+    let layout = f.layout(0);
+    let cells: Vec<_> = layout
+        .paras
+        .iter()
+        .filter(|p| p.segment.is_some())
+        .collect();
+    assert_eq!(cells.len(), 16);
+    assert!(
+        cells.iter().any(|p| p.shaped.max_width.0 % Lu::PER_PX != 0),
+        "the test needs a cell whose width is not a whole number of pixels"
+    );
+    for p in cells {
+        assert_eq!(
+            p.lines.lines.len(),
+            1,
+            "a cell {} wide was broken in a box {} wide",
+            p.shaped.max_width.to_px(),
+            p.width.to_px()
+        );
+        assert!(p.width >= p.shaped.max_width);
+    }
+}
+
+#[test]
 fn estimates_are_close_to_exact_heights_for_prose() {
     let doc = article(3000);
     let mut f = flow(doc.clone(), 800, 600);
