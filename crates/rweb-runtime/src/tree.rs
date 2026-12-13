@@ -387,14 +387,13 @@ impl fmt::Debug for TreeTab {
 impl TreeTab {
     pub(crate) fn new(handle: TabHandle<TreeBackend>) -> Self {
         let tab = handle.context();
-        let max_tasks = tab.shared.limits.max_tasks;
         Self {
             handle,
             window: TreeWindow,
             cx: TreeCx {
                 tab,
                 states: Rc::default(),
-                tasks: Rc::new(RefCell::new(TaskQueue::new(max_tasks))),
+                tasks: Rc::new(RefCell::new(TaskQueue::default())),
                 dirty: Rc::default(),
             },
         }

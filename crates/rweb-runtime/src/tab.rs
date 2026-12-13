@@ -440,56 +440,49 @@ pub struct HistoryEntry {
     pub page: Option<PageId>,
 }
 
-/// A task a page spawned, and what it has used.
+/// A task a page spawned.
 pub struct QueuedTask<B: TabBackend> {
     /// The page whose code spawned it.
     pub page: PageId,
     /// The task.
     pub task: HotTask<B>,
-    /// Steps taken by it and the tasks it was spawned from.
-    pub steps: u32,
 }
 
-/// Tasks a page spawned that wait for the embedder to drive them. Bounded: at most
-/// `max_tasks` alive, and a chain of tasks spawning tasks shares one step budget.
+/// Tasks a page spawned that wait for the embedder to drive them. The bounds on tasks are the
+/// engine's, checked where a task is made: at most [`hot_ui::EvalLimits::max_live_tasks`] of one
+/// page alive at once, and at most [`hot_ui::EvalLimits::max_task_chain`] tasks spawned one from
+/// another without waiting for the host (see [`crate::RuntimeLimits::eval`]).
 pub struct TaskQueue<B: TabBackend> {
     /// Tasks not started yet.
     pub spawned: Vec<QueuedTask<B>>,
     /// Tasks alive (spawned and not ended).
     pub live: usize,
-    /// While a task step runs: its page and steps, which tasks it spawns inherit.
-    pub running: Option<(PageId, u32)>,
+    /// While a task step runs: its page, which the tasks it spawns belong to.
+    pub running: Option<PageId>,
     /// The page whose run spawns (outside task steps).
     pub page: Option<PageId>,
-    max_tasks: usize,
 }
 
-impl<B: TabBackend> TaskQueue<B> {
-    /// An empty queue with at most `max_tasks` alive.
-    pub fn new(max_tasks: usize) -> Self {
+impl<B: TabBackend> Default for TaskQueue<B> {
+    fn default() -> Self {
         Self {
             spawned: Vec::new(),
             live: 0,
             running: None,
             page: None,
-            max_tasks,
         }
     }
+}
 
-    /// Queues a task `cx.spawn(..)` made; refuses past the bound.
+impl<B: TabBackend> TaskQueue<B> {
+    /// Queues a task `cx.spawn(..)` made, for the page that is running.
     pub fn push(&mut self, task: HotTask<B>) -> Result<(), String> {
-        if self.live >= self.max_tasks {
-            return Err(format!(
-                "a page may have at most {} tasks at once",
-                self.max_tasks
-            ));
-        }
-        let (page, steps) = match self.running {
-            Some(r) => r,
-            None => (self.page.ok_or("no page is running")?, 0),
+        let page = match self.running {
+            Some(page) => page,
+            None => self.page.ok_or("no page is running")?,
         };
         self.live += 1;
-        self.spawned.push(QueuedTask { page, task, steps });
+        self.spawned.push(QueuedTask { page, task });
         Ok(())
     }
 }
@@ -2160,8 +2153,7 @@ fn compile_engine(program: &Program, ctx: &Rc<TabContext>) -> Result<HotEngine, 
 }
 
 /// Drives a tab's tasks: resumes each with its awaited output until all have ended. Each step
-/// runs with the task's page set as the running page; a task past its step budget is
-/// cancelled with a diagnostic.
+/// runs with the task's page set as the running page and under the tab's evaluation limits.
 pub async fn drive_tasks<B: TabBackend>(
     handle: &TabHandle<B>,
     queue: &Rc<RefCell<TaskQueue<B>>>,
@@ -2173,7 +2165,6 @@ pub async fn drive_tasks<B: TabBackend>(
         waiting: Option<hot_ui::HostFuture>,
         input: Option<Result<HotVal, String>>,
     }
-    let max_steps = handle.context().shared.limits.max_task_steps;
     let mut running: Vec<Running<B>> = Vec::new();
     let mut failures = Vec::new();
     loop {
@@ -2195,17 +2186,9 @@ pub async fn drive_tasks<B: TabBackend>(
             }
             stepped = true;
             let r = &mut running[i];
-            r.task.steps += 1;
-            let ended = if r.task.steps > max_steps {
-                r.task.task.cancel();
-                failures.push(Diagnostic::general(
-                    "task",
-                    format!("a task chain went past {max_steps} steps and was cancelled"),
-                ));
-                true
-            } else {
+            let ended = {
                 let page = r.task.page;
-                queue.borrow_mut().running = Some((page, r.task.steps));
+                queue.borrow_mut().running = Some(page);
                 let step = {
                     let mut tab = handle.borrow_mut();
                     tab.ctx.page.set(Some(page));

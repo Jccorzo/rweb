@@ -54,7 +54,10 @@ impl Default for MemoryLimits {
 pub struct RuntimeLimits {
     /// The interpreter's bounds for one render pass, one event callback and one async step:
     /// instructions, call depth, collection and string sizes, and heap bytes (lowered further
-    /// to what the tab's hard memory bound leaves).
+    /// to what the tab's hard memory bound leaves); and its bounds on tasks, which every
+    /// backend's tasks meet where they are made: live tasks per page
+    /// ([`EvalLimits::max_live_tasks`]) and tasks spawned one from another without waiting
+    /// for the host ([`EvalLimits::max_task_chain`]).
     pub eval: EvalLimits,
     /// The frame decoder's bounds for page streams and conflict streams.
     pub frames: FrameLimits,
@@ -66,10 +69,6 @@ pub struct RuntimeLimits {
     pub max_symbol_bytes: usize,
     /// Largest server function response body (a `200` or an error body).
     pub max_rpc_response_bytes: usize,
-    /// Most tasks (`cx.spawn(..)`) alive at once in one tab.
-    pub max_tasks: usize,
-    /// Most steps one task may take (one step runs up to the next `.await`).
-    pub max_task_steps: u32,
     /// Most history entries a tab keeps.
     pub max_history: usize,
     /// Bytes of item sources an origin's symbol cache keeps.
@@ -89,20 +88,19 @@ pub struct RuntimeLimits {
 }
 
 impl RuntimeLimits {
-    /// The defaults: hot-ui's [`EvalLimits::DEFAULT`], the protocol's [`FrameLimits::DEFAULT`],
+    /// The defaults: hot-ui's [`EvalLimits::DEFAULT`] with at most 64 live tasks per page (and
+    /// its chains of at most 10,000 busy spawns), the protocol's [`FrameLimits::DEFAULT`],
     /// hot-ui's [`WireLimits::DEFAULT`], 256 symbol fetches of at most 1 MiB each, 16 MiB server
-    /// function responses, 64 tasks of at most 10,000 steps, 50 history entries, a 32 MiB symbol
-    /// cache and a 1 MiB key-value store per origin, a 64 KiB console per tab, [`MemoryLimits::DEFAULT`], 64 MiB of GPU
+    /// function responses, 50 history entries, a 32 MiB symbol cache and a 1 MiB key-value
+    /// store per origin, a 64 KiB console per tab, [`MemoryLimits::DEFAULT`], 64 MiB of GPU
     /// memory per origin and 32 MiB model files.
     pub const DEFAULT: Self = Self {
-        eval: EvalLimits::DEFAULT,
+        eval: EvalLimits::DEFAULT.with_max_live_tasks(64),
         frames: FrameLimits::DEFAULT,
         wire: WireLimits::DEFAULT,
         max_symbol_fetches: 256,
         max_symbol_bytes: 1024 * 1024,
         max_rpc_response_bytes: 16 * 1024 * 1024,
-        max_tasks: 64,
-        max_task_steps: 10_000,
         max_history: 50,
         cache_budget_bytes: 32 * 1024 * 1024,
         max_kv_bytes: 1024 * 1024,
@@ -151,20 +149,6 @@ impl RuntimeLimits {
     #[must_use]
     pub const fn with_max_rpc_response_bytes(mut self, n: usize) -> Self {
         self.max_rpc_response_bytes = n;
-        self
-    }
-
-    /// With a different bound on live tasks per tab.
-    #[must_use]
-    pub const fn with_max_tasks(mut self, n: usize) -> Self {
-        self.max_tasks = n;
-        self
-    }
-
-    /// With a different bound on steps per task.
-    #[must_use]
-    pub const fn with_max_task_steps(mut self, n: u32) -> Self {
-        self.max_task_steps = n;
         self
     }
 

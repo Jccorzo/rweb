@@ -468,6 +468,11 @@ fn a_scene_page_is_shown_by_the_scene_view_and_releases_its_gpu_memory(cx: &mut 
 /// renders again, and returns every failure the tab reported: the render's and those of
 /// handlers and tasks GPUI ran.
 fn failures_of(cx: &mut TestAppContext, source: &str) -> Vec<String> {
+    shown(cx, source).0
+}
+
+/// [`failures_of`], and the label of the element `root` at the last render.
+fn shown(cx: &mut TestAppContext, source: &str) -> (Vec<String>, Option<String>) {
     let server = Server::default();
     server.answer(
         "/t",
@@ -482,9 +487,13 @@ fn failures_of(cx: &mut TestAppContext, source: &str) -> Vec<String> {
     cx.update_window(window, |_, window, cx| window.render_frame(cx))
         .unwrap();
     cx.run_until_parked();
-    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+    let label = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.find("root").label().map(str::to_owned)
+        })
         .unwrap();
-    harness.update(cx, |h, _| {
+    let failures = harness.update(cx, |h, _| {
         let mut out = std::mem::take(&mut h.errors);
         out.extend(
             h.tab
@@ -494,7 +503,8 @@ fn failures_of(cx: &mut TestAppContext, source: &str) -> Vec<String> {
                 .map(ToString::to_string),
         );
         out
-    })
+    });
+    (failures, label)
 }
 
 /// The bridge GPUI's backend is generated from answers `cx.background_executor()` (and its
@@ -553,4 +563,50 @@ fn ambient_context_methods_are_unreachable_on_the_gpui_bridge(cx: &mut TestAppCo
             div().id(\"root\").test_support().aria_label(format!(\"{}\", n))\n\
         }";
     assert_eq!(failures_of(cx, allowed), Vec::<String>::new());
+}
+
+/// GPUI runs a page's tasks on its own executor; the bounds on them are the engine's, so they
+/// hold there too: a page that spawns tasks without end is stopped with a diagnostic in its
+/// file, and the tab keeps rendering it.
+#[gpui_kit::test]
+fn tasks_spawned_without_bound_are_stopped_on_gpui(cx: &mut TestAppContext) {
+    let page = |spawn: &str| {
+        format!(
+            "pub struct S {{ pub n: u64 }}\n\
+             pub fn again(cx: &mut App) {{ cx.spawn(async move |cx| {{ again(cx); }}).detach(); }}\n\
+             pub fn page(window: &mut Window, cx: &mut App) -> Div {{\n\
+                 let st = window.use_keyed_state(\"s\", cx, |_, _| S {{ n: 0 }});\n\
+                 let n = st.read(cx).n;\n\
+                 if n == 0 {{\n\
+                     cx.spawn(async move |cx| {{ st.update(cx, |v, cx| {{ v.n = 1; cx.notify(); }}); {spawn} }}).detach();\n\
+                 }}\n\
+                 div().id(\"root\").test_support().aria_label(format!(\"n={{}}\", n))\n\
+             }}"
+        )
+    };
+    // Each task spawns the next without waiting: the chain is cut at its bound.
+    // (The window renders twice before its tasks run, so the page starts two chains.)
+    let (failures, label) = shown(cx, &page("again(cx);"));
+    assert!(!failures.is_empty());
+    assert!(
+        failures
+            .iter()
+            .all(|f| f.contains("m.rs:2:") && f.contains("task chain (10000 tasks")),
+        "{failures:?}"
+    );
+    assert_eq!(label.as_deref(), Some("n=1"));
+
+    // A task spawns many at once: the spawn past the live bound fails.
+    let (failures, label) = shown(
+        cx,
+        &page("for _ in 0..1000 { cx.spawn(async move |cx| { }).detach(); }"),
+    );
+    assert!(!failures.is_empty());
+    assert!(
+        failures
+            .iter()
+            .all(|f| f.contains("m.rs:7:") && f.contains("at most 64 spawned tasks")),
+        "{failures:?}"
+    );
+    assert_eq!(label.as_deref(), Some("n=1"));
 }

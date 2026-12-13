@@ -542,12 +542,15 @@ fn the_heap_bound_follows_the_tab_memory_bound() {
 #[test]
 fn an_unbounded_task_chain_is_cancelled() {
     let server = Server::default();
-    let limits = RuntimeLimits::DEFAULT
-        .with_max_task_steps(50)
-        .with_max_tasks(4);
+    let limits = RuntimeLimits::DEFAULT.with_eval(
+        RuntimeLimits::DEFAULT
+            .eval
+            .with_max_task_chain(50)
+            .with_max_live_tasks(4),
+    );
     let rt = runtime(&server, Rc::new(DefaultEmbedder), limits);
     let mut t = rt.open_tree_tab(ORIGIN).unwrap();
-    // Each task spawns the next: the chain shares one step budget.
+    // Each task spawns the next without waiting for the host: the chain is cut at its bound.
     let page = "\
 pub fn again(cx: &mut App) {
     cx.spawn(async move |cx| { again(cx); }).detach();
@@ -559,9 +562,10 @@ pub fn f(window: &mut Window, cx: &mut App) -> Div {
     t.click(&view, "go").unwrap();
     let failures = run(t.run_tasks());
     assert!(
-        failures.iter().any(|d| d.message.contains("50 steps")),
+        failures.len() == 1 && failures[0].message.contains("task chain (50 tasks"),
         "{failures:?}"
     );
+    assert_eq!((failures[0].file.as_str(), failures[0].line), ("m.rs", 2));
     assert_eq!(t.live_tasks(), 0);
 
     // Too many at once: the spawn past the bound fails in the callback.
@@ -573,7 +577,7 @@ pub fn f(window: &mut Window, cx: &mut App) -> Div {
 }";
     let view = attempt(&server, &mut t, page, CapabilityMask::EMPTY);
     let err = t.click(&view, "go").unwrap_err();
-    assert!(err.message.contains("at most 4 tasks"), "{err}");
+    assert!(err.message.contains("at most 4 spawned tasks"), "{err}");
     assert!(run(t.run_tasks()).is_empty());
     still_usable(&server, &mut t);
 }
