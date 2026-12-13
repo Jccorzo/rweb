@@ -505,6 +505,9 @@ mod mac {
             true,
             "cmd-t opened a tab with GPUI's focus left in the URL bar",
         )?;
+        run.next_frame(cx).await?;
+        let typing = cx.update(|cx| run.window.read(cx).active().typing().is_text());
+        run.check(typing, "the new tab's URL bar is being edited")?;
         run.keystroke(cx, "cmd-w")?;
         run.until(cx, "back to one tab", |w, _| w.tabs().len() == 1)
             .await?;

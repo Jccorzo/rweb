@@ -465,6 +465,18 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        self.set_native_web_views(native, window, cx);
+        self
+    }
+
+    /// The same, on a window already open (see [`BrowserWindow::with_native_web_views`]);
+    /// once per window.
+    pub fn set_native_web_views(
+        &mut self,
+        native: Rc<dyn NativeWebViews>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let root = self.focus.clone();
         let handle = self.handle;
         let watch = native.clone();
@@ -501,7 +513,6 @@ impl BrowserWindow {
         self.native = Some(native);
         window.refresh();
         cx.notify();
-        self
     }
 
     /// The window's native web views, if its backend has them.

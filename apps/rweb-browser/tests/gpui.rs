@@ -14,6 +14,7 @@ mod orders;
 #[path = "../../../crates/rweb-runtime/tests/support/mod.rs"]
 mod scripted;
 
+use std::cell::{Cell, RefCell};
 use std::pin::pin;
 use std::rc::Rc;
 use std::task::Poll;
@@ -28,7 +29,7 @@ use gpui_kit::{
 use rweb_3d::gpui::Scene3dOptions;
 use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::find::FindBar;
-use rweb_browser::gpui::{BrowserWindow, FilePicker};
+use rweb_browser::gpui::{BrowserWindow, FilePicker, NativeWebViews};
 use rweb_browser::net::ThreadedFetcher;
 use rweb_browser::page::PageNode;
 use rweb_browser::tab::{LoadState, PageView};
@@ -651,6 +652,100 @@ async fn shortcuts_drive_the_chrome(cx: &mut TestAppContext) {
         h.update(cx, |w, _| w.find_bar().clone()),
         FindBar::Open { .. }
     ));
+}
+
+/// Native web views that stand for a backend's: whether one has the keyboard focus is set by
+/// the test, and the edit commands sent to them are recorded.
+#[derive(Default)]
+struct FakeWebViews {
+    focused: Cell<bool>,
+    edits: RefCell<Vec<String>>,
+}
+
+impl NativeWebViews for FakeWebViews {
+    fn attach(&self, _: &gpui_kit::Window) -> usize {
+        0
+    }
+    fn has_focus(&self) -> bool {
+        self.focused.get()
+    }
+    fn release_focus(&self) {
+        self.focused.set(false);
+    }
+    fn edit(&self, command: &str) -> bool {
+        self.edits.borrow_mut().push(command.to_owned());
+        true
+    }
+}
+
+#[gpui_kit::test]
+async fn the_keyboard_focus_never_stays_in_a_field_that_is_not_drawn(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    server.answer("/a", scripted::Answer::frames(&doc_bytes("/a", "A")));
+    go(&h, cx, "/a");
+    h.ready(cx).await;
+
+    // A new tab focuses its URL bar; closing it while typing there leaves the first tab, whose
+    // bar is not being edited: the shortcuts still work.
+    h.frame(cx, |w, cx| w.press("secondary-t", cx));
+    h.frame(cx, |w, cx| w.press("secondary-w", cx));
+    assert_eq!(h.update(cx, |w, _| w.tabs().len()), 1);
+    h.frame(cx, |w, cx| w.press("secondary-t", cx));
+    assert_eq!(
+        h.update(cx, |w, _| w.tabs().len()),
+        2,
+        "a shortcut after closing a tab from its URL bar"
+    );
+    h.frame(cx, |w, cx| w.press("secondary-w", cx));
+    assert_eq!(h.update(cx, |w, _| w.tabs().len()), 1);
+}
+
+#[gpui_kit::test]
+async fn shortcuts_reach_the_browser_while_a_web_view_has_the_keyboard_focus(
+    cx: &mut TestAppContext,
+) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    server.answer("/a", scripted::Answer::frames(&doc_bytes("/a", "A")));
+    go(&h, cx, "/a");
+    h.ready(cx).await;
+    let native = Rc::new(FakeWebViews::default());
+    let n: Rc<dyn NativeWebViews> = native.clone();
+    let view = h.view.clone();
+    cx.update_window(h.window, |_, window, cx| {
+        view.update(cx, |w, cx| w.set_native_web_views(n, window, cx))
+    })
+    .unwrap();
+
+    // GPUI's focus is in the URL bar when the web view takes the keyboard focus (a click in
+    // the page): command-T still opens a tab, and the new tab's bar is being edited.
+    h.frame(cx, |w, cx| w.press("secondary-l", cx));
+    assert!(!native.focused.get(), "the URL bar takes the focus back");
+    h.frame(cx, |_, _| {});
+    native.focused.set(true);
+    h.frame(cx, |w, cx| w.press("secondary-t", cx));
+    h.frame(cx, |_, _| {});
+    assert_eq!(h.update(cx, |w, _| w.tabs().len()), 2);
+    assert!(
+        h.update(cx, |w, _| w.active().typing().is_text()),
+        "the new tab's URL bar is being edited"
+    );
+    // The new tab hides the web view (here: by hand).
+    native.focused.set(false);
+    h.frame(cx, |w, cx| w.press("secondary-w", cx));
+    assert_eq!(h.update(cx, |w, _| w.tabs().len()), 1);
+
+    // An edit key goes on to the web view.
+    h.frame(cx, |w, cx| w.press("secondary-l", cx));
+    h.frame(cx, |_, _| {});
+    native.focused.set(true);
+    h.frame(cx, |w, cx| w.press("secondary-c", cx));
+    cx.run_until_parked();
+    assert_eq!(*native.edits.borrow(), ["Copy"]);
+    // The chrome takes the focus back on a click: the next key is the browser's own.
+    h.frame(cx, |w, cx| w.press("escape", cx));
+    assert!(!h.update(cx, |w, _| w.active().typing().is_text()));
 }
 
 #[gpui_kit::test]
