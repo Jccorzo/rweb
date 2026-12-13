@@ -9,6 +9,8 @@ members = [
     "crates/rweb-flow",
     "crates/rweb-3d",
     "examples/orders",
+    "apps/rweb-wasm-shell",
+    "tools/rweb-shell-build",
     "tests/fixture-server",
     "tests/fixture-client",
 ]
@@ -110,8 +112,13 @@ wasm-bindgen-futures = { version = "0.4.80", default-features = false, features 
 #   name (without js-sys's `unsafe-eval`).
 js-sys = { version = "0.3.107", default-features = false, features = ["std"] }
 web-sys = { version = "0.3.107", default-features = false }
+# - wasm-bindgen-cli-support: what the `wasm-bindgen` command runs, as a library, for the
+#   repository's shell build tool (no installed command needed). It must be the exact version
+#   of wasm-bindgen above: the two agree on a schema embedded in the module.
+wasm-bindgen-cli-support = { version = "=0.2.130", default-features = false }
 
-# Dev-only.
+# Dev-only (and serde_json, which hot-ui's wire format links anyway, also reads a page's boot
+# data in the wasm shell).
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 serde_json = "1.0.149"
 # Clients for the server's tests: a real HTTP/1.1 and HTTP/2 client over loopback, and tower's

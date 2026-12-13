@@ -1,0 +1,15 @@
+[package]
+name = "rweb-shell-build"
+description = "Turns the wasm shell's compiled module into the files a server serves: the module, its JavaScript glue and the loader."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+wasm-bindgen-cli-support.workspace = true
+
+[lints]
+workspace = true
