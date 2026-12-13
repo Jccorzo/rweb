@@ -32,7 +32,7 @@ starts.
 | `loader`, `glb` | none | glTF 2.0 loading for hostile input; a GLB writer for tests, benches and the example. |
 | `camera`, `bvh`, `draw` | none | The orbit camera, per-primitive BVHs, the cleaned scene, draw lists with instancing, and picking. |
 | `loading`, `view` | none | The model store (one state per source, generations for late answers) and `Viewport`, the view's whole state without a GPU. |
-| `gpu` | `wgpu` | The renderer: forward PBR, MSAA, instancing, the shader canvas, `WgpuSurface` and `ReadbackSurface`. |
+| `gpu` | `wgpu` | The renderer: forward PBR, MSAA, instancing, the shader canvas, `WgpuSurface`, `ReadbackSurface` and `PresentSurface`. |
 | `gpui` | `gpui` | `Scene3dView`, the GPUI element: input, fetching through the embedder, frames, status. |
 
 Everything without a feature builds on Rust 1.94 and for `wasm32-unknown-unknown`, with no
@@ -69,6 +69,29 @@ view, ordered on that queue. On macOS it would also need GPUI on wgpu's Metal ba
 
 GPUI images are BGRA with straight alpha, so `ReadbackSurface` swizzles and un-premultiplies
 while copying (approximate at translucent edges, since the values are sRGB-encoded).
+
+### Presenting to a canvas or window
+
+Without GPUI, a frame can go straight to a surface wgpu presents: a `<canvas>` on the web
+(`wgpu::SurfaceTarget::Canvas` or `OffscreenCanvas`), or a native window. No readback.
+`GpuContext::request_presenting(target)` creates the surface, picks an adapter that can
+present to it (WebGPU where the browser has it, WebGL 2 otherwise, on wasm32) and returns the
+context with a `PresentSurface`; `Renderer::new(ctx, account, surface.format())` then renders
+into it like any other `WgpuSurface`, and `finish` presents.
+
+`SurfacePlan::choose` decides from the surface's capabilities, without a device:
+
+- the format: `Rgba8UnormSrgb`, `Bgra8UnormSrgb`, or `Rgba8Unorm` / `Bgra8Unorm` drawn through
+  an sRGB view of the same texture (a browser's WebGPU canvas offers no sRGB formats, so the
+  shading is encoded by the view, as on every other surface);
+- premultiplied alpha where offered (the renderer's output is premultiplied), else what the
+  surface offers first;
+- `Fifo` presentation where offered.
+
+The surface's images (`PresentSurface::IMAGES`, three) are charged to the tab's account like
+any target; a resize reserves the new size before the old is released, and a resize past the
+budget is refused with nothing changed. A lost or outdated surface is configured again once;
+when no image can be acquired the frame is a `RenderError::Surface` with the reason.
 
 ## Page shaders
 
@@ -206,8 +229,11 @@ The readback's share of a 1080p frame is about 3 ms.
 
 - No shared-device presentation (above): every frame is read back and uploaded again.
 - On the web, `ReadbackSurface` waits for the mapped buffer by polling the device, which does
-  not complete on WebGPU; a web embedder needs an asynchronous readback, or a surface that
-  presents to a canvas.
+  not complete on WebGPU; use `PresentSurface` there. Nothing in the repository drives a
+  `PresentSurface` on a page yet: the wasm shell shows scene pages as their HTML
+  (`docs/WEB.md`).
+- `PresentSurface` is checked natively for its choices and builds for wasm32; it has not been
+  run against a browser's canvas.
 - No shadows (`Model3d::cast_shadows` is accepted and ignored), no image-based lighting, no
   tone mapping beyond clamping; lights are punctual and ambient.
 - The ledger's sizes are estimates of what drivers allocate.

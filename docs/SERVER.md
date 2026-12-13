@@ -166,7 +166,7 @@ retries automatically only when the response says `X-Rweb-Idempotent: true`.
 ## 5. Serving
 
 `Server` holds one immutable `AppBundle` and a `ServerConfig` (RPC body limit, argument decode
-limits, public origin, zstd level). There is no other state. `Server::router` is an axum router
+limits, public origin, zstd level, the wasm shell's files). There is no other state. `Server::router` is an axum router
 with one handler; `Server::serve` serves HTTP/1.1 and HTTP/2 (cleartext with prior knowledge,
 or behind a TLS terminator) and shuts down gracefully, finishing open responses.
 
@@ -181,6 +181,12 @@ or behind a TLS terminator) and shuts down gracefully, finishing open responses.
   its props; any other page gets a structural description of its props. HTML is semantic HTML5
   with OpenGraph tags and the boot hook; every value is escaped for its position by one module
   (`render::escape`), tested with hostile strings in each position.
+- **The wasm shell** (optional): `ServerConfig::with_shell(ShellAssets::from_dir(dir)?)` reads
+  the files the shell build writes (`boot.js`, the glue and the module; see `docs/WEB.md`) once,
+  at startup, or `ShellAssets::from_files` takes them from memory. They are served immutable
+  under `/_rweb/shell/<hash>/` (`docs/PROTOCOL.md` section 3.3), and every page with boot data
+  loads `boot.js` as a module script. Without a shell, pages carry no script but the boot data.
+  The example server takes the directory from `RWEB_SHELL_DIR`.
 - **Errors** never show internals: a loader's `4xx` shows its message, everything else is a
   generic message, and the detail goes to `tracing`.
 

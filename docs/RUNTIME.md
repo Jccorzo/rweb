@@ -8,7 +8,7 @@ and has no GPUI, tokio, threads or clocks in its core, so it builds for
 
 | Trait | What it provides | Implementations |
 |---|---|---|
-| `transport::Fetcher` | one HTTP exchange, the body as a stream of chunks | `native::NativeFetcher` (feature `native`: hyper over tokio, plain HTTP/1.1), test fetchers |
+| `transport::Fetcher` | one HTTP exchange, the body as a stream of chunks | `native::NativeFetcher` (feature `native`: hyper over tokio, plain HTTP/1.1), `web::WebFetcher` (feature `web`, wasm32 only: the browser's `fetch`), test fetchers |
 | `cache::CacheStore` | persistence for verified items | `cache::MemoryStore` |
 | `caps::Embedder` | permission decisions, the clipboard, the file picker | `caps::DefaultEmbedder` (non-elevated allowed, elevated denied, services unavailable) |
 | `bridge::TabBackend` | which tab a running call belongs to | `tree::TreeBackend` (headless), `gpui::GpuiBackend` (feature `gpui`) |
@@ -34,6 +34,19 @@ decodes the stream as it arrives:
 
 A wrong hash, a malformed stream, a non-UTF-8 item or a server error never puts anything in the
 cache that was not verified; a server error after the code keeps the verified code cached.
+
+`TabHandle::open_with_props(path, props)` starts a page from props the embedder already has:
+the boot data in the page's HTML, which the wasm shell starts from (`docs/WEB.md`). It sends
+`X-Rweb-Mode: code`, so the stream carries the route header and code but no props, and the
+load goes through the same states and navigation guard as `navigate`, with `props` decoded at
+the end exactly as a stream's props would be: props that do not decode are a props error, a
+stream that carries props anyway is a load error, and a newer navigation drops it.
+
+`web::WebFetcher` (feature `web`; on other targets the feature adds nothing) sends each request
+with the global `fetch` of the page or worker it runs in, and reads the body through the
+response's stream reader one chunk at a time, so the frame decoder sees the code before the
+loader on the server has finished. A rejected `fetch`, a failed read or a missing global is a
+`FetchError`; dropping the body cancels the reader.
 
 ## The tab state machine
 
@@ -187,7 +200,10 @@ over a fetcher: it cannot take new code, so a `409` is `RpcError::SchemaConflict
 ## Backends
 
 - `tree::TreeBackend`: a headless element tree (`TreeTab` renders, clicks by element id, runs
-  tasks). Always built; used by the tests.
+  tasks). Always built; used by the tests and by the wasm shell, which turns the tree into DOM.
+  `TreeTab::run_tasks` drives the queued tasks while borrowing the tab; `TreeTab::tasks_detached`
+  returns the same work as a future that does not, so an embedder with an event loop spawns it
+  and keeps rendering and clicking while the tasks wait on the network.
 - `gpui::GpuiBackend` (feature `gpui`, `cargo +stable` only, `gpui-kit = "=0.10.0"`): the
   backend `hot-ui`'s bridge macro generates, with the runtime's host table added once
   (`gpui::backend`). `Runtime::open_gpui_tab` ties a tab to its window. Tested headlessly with
