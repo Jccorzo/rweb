@@ -33,6 +33,9 @@ gpui-kit = { workspace = true, optional = true }
 [dev-dependencies]
 proptest.workspace = true
 
+[[test]]
+name = "gpu"
+required-features = ["wgpu"]
 
 [[bench]]
 name = "three_d"

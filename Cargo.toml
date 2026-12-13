@@ -88,8 +88,9 @@ glam = { version = "0.34.3", default-features = false, features = ["std"] }
 #   0.25 is the version GPUI links.
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 # - wgpu renders (feature `wgpu` of rweb-3d); 30 is the version GPUI's wgpu renderers link
-#   (Linux, web, and the `gpui-fast` build), so a build with both has one copy.
-wgpu = { version = "30.0.1", default-features = false, features = ["std", "wgsl", "metal", "vulkan", "dx12", "gles", "webgpu", "webgl"] }
+#   (Linux, web, and the `gpui-fast` build), so a build with both has one copy. `naga-ir`
+#   hands it the module the guard validated, so the shader that runs is the one checked.
+wgpu = { version = "30.0.1", default-features = false, features = ["std", "wgsl", "naga-ir", "metal", "vulkan", "dx12", "gles", "webgpu", "webgl"] }
 # - bytemuck: plain-data views of vertex and uniform structs for upload.
 bytemuck = { version = "1.25.2", default-features = false, features = ["derive"] }
 # - pollster blocks on wgpu's adapter and device requests in native embedders, tests and

@@ -26,3 +26,6 @@ pub mod loading;
 pub mod quota;
 pub mod view;
 pub mod wgsl_guard;
+
+#[cfg(feature = "wgpu")]
+pub mod gpu;
