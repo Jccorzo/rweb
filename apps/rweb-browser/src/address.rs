@@ -3,7 +3,7 @@
 //! The browser opens `https://` URLs, and plain `http://` only to this machine (`localhost`,
 //! `127.0.0.0/8`, `[::1]`) for development: the same rule as the runtime's navigation
 //! resolver and its native fetcher, through the same parser
-//! ([`rweb_runtime::nav::parse_url`]). Text without a scheme gets one: `http://` for a
+//! ([`rweb_protocol::url::parse_url`]). Text without a scheme gets one: `http://` for a
 //! loopback host, `https://` for any other. Every other scheme, plain HTTP to another host and
 //! malformed text are refused with a reason, never a panic.
 

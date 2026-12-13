@@ -14,6 +14,8 @@
 //! - [`http`]: header names and values, media types and negotiation, status codes and the
 //!   `/_rweb/` URL paths;
 //! - [`route`]: route patterns such as `/orders/{id}`;
+//! - [`url`]: absolute `http(s)` URLs: the one parser for origins, hosts and paths, loopback
+//!   hosts, and "same site" as far as it can be told without a public suffix list;
 //! - [`schema`], [`page`] and [`server`] (feature `syntax`, on by default): the schema hash
 //!   of a server function, and the rules for page and server function signatures and their
 //!   attributes, computed from parsed source.
@@ -41,6 +43,7 @@ pub mod route;
 pub mod schema;
 #[cfg(feature = "syntax")]
 pub mod server;
+pub mod url;
 
 pub use caps::{Capability, CapabilityMask};
 pub use cuckoo::CacheDigest;

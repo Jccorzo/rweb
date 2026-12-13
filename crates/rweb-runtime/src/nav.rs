@@ -14,10 +14,15 @@
 
 use std::fmt;
 
+/// Absolute URLs are read by the protocol crate's one parser, shared with the browser and the
+/// web fallback.
+pub use rweb_protocol::url::{ParsedUrl, is_loopback_host, parse_url};
+use rweb_protocol::url::{UrlError, check_url_text, url_error};
+
 use crate::bridge::PageId;
 
 /// The longest target accepted, in bytes.
-pub const MAX_TARGET_BYTES: usize = 8192;
+pub const MAX_TARGET_BYTES: usize = rweb_protocol::url::MAX_URL_BYTES;
 
 /// Where a navigation goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,153 +70,17 @@ impl fmt::Display for NavError {
 impl std::error::Error for NavError {}
 
 fn err(target: &str, why: &str) -> NavError {
-    let shown: String = target.chars().take(80).collect();
-    NavError(format!("`{shown}` {why}"))
+    NavError::from(url_error(target, why))
 }
 
-/// A parsed absolute URL: its origin and its path with query (the fragment dropped).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ParsedUrl {
-    /// `https` or `http`.
-    pub scheme: &'static str,
-    /// The host, lowercase (IPv6 in brackets).
-    pub host: String,
-    /// The port, when it is not the scheme's default.
-    pub port: Option<u16>,
-    /// The path and query (`/` at least).
-    pub path: String,
-}
-
-impl ParsedUrl {
-    /// `scheme://host[:port]`.
-    pub fn origin(&self) -> String {
-        match self.port {
-            Some(p) => format!("{}://{}:{p}", self.scheme, self.host),
-            None => format!("{}://{}", self.scheme, self.host),
-        }
+impl From<UrlError> for NavError {
+    fn from(e: UrlError) -> Self {
+        Self(e.0)
     }
-
-    /// Whether the host is loopback (`localhost`, `127.0.0.0/8`, `[::1]`).
-    pub fn is_loopback(&self) -> bool {
-        is_loopback_host(&self.host)
-    }
-}
-
-/// Whether `host` is `localhost`, an address in `127.0.0.0/8`, or `[::1]`.
-pub fn is_loopback_host(host: &str) -> bool {
-    if host == "localhost" || host == "[::1]" {
-        return true;
-    }
-    let parts: Vec<&str> = host.split('.').collect();
-    parts.len() == 4
-        && parts[0] == "127"
-        && parts
-            .iter()
-            .all(|p| !p.is_empty() && p.len() <= 3 && p.bytes().all(|b| b.is_ascii_digit()))
-        && parts
-            .iter()
-            .all(|p| p.parse::<u16>().is_ok_and(|n| n <= 255))
 }
 
 fn clean(target: &str) -> Result<(), NavError> {
-    if target.is_empty() {
-        return Err(err(target, "is empty"));
-    }
-    if target.len() > MAX_TARGET_BYTES {
-        return Err(err(target, "is too long"));
-    }
-    if target
-        .chars()
-        .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
-    {
-        return Err(err(
-            target,
-            "holds a space, a control character or a backslash",
-        ));
-    }
-    Ok(())
-}
-
-/// Parses an absolute `http(s)` URL strictly. Any other scheme is an error.
-pub fn parse_url(url: &str) -> Result<ParsedUrl, NavError> {
-    clean(url)?;
-    let lower = url.get(..8).unwrap_or(url).to_ascii_lowercase();
-    let (scheme, rest) = if lower.starts_with("https://") {
-        ("https", &url[8..])
-    } else if lower.starts_with("http://") {
-        ("http", &url[7..])
-    } else {
-        return Err(err(url, "is not an http(s) URL"));
-    };
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let (authority, tail) = rest.split_at(end);
-    if authority.is_empty() {
-        return Err(err(url, "has no host"));
-    }
-    if authority.contains('@') {
-        return Err(err(url, "carries a user name or password"));
-    }
-    let (host, port) = if let Some(after) = authority.strip_prefix('[') {
-        let close = after
-            .find(']')
-            .ok_or_else(|| err(url, "has an unclosed IPv6 address"))?;
-        let inside = &after[..close];
-        if inside.is_empty() || !inside.chars().all(|c| c.is_ascii_hexdigit() || c == ':') {
-            return Err(err(url, "has a malformed IPv6 address"));
-        }
-        let host = format!("[{}]", inside.to_ascii_lowercase());
-        match &after[close + 1..] {
-            "" => (host, None),
-            p => (
-                host,
-                Some(
-                    p.strip_prefix(':')
-                        .ok_or_else(|| err(url, "has text after its host"))?,
-                ),
-            ),
-        }
-    } else {
-        match authority.split_once(':') {
-            Some((h, p)) => (h.to_ascii_lowercase(), Some(p)),
-            None => (authority.to_ascii_lowercase(), None),
-        }
-    };
-    if host.is_empty()
-        || !host.starts_with('[')
-            && !host
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
-    {
-        return Err(err(url, "has a host that is not a name or an address"));
-    }
-    let port = match port {
-        None => None,
-        Some(p) => {
-            if p.is_empty() || p.len() > 5 || !p.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(err(url, "has a bad port"));
-            }
-            let n: u16 = p.parse().map_err(|_| err(url, "has a bad port"))?;
-            if n == 0 {
-                return Err(err(url, "has a bad port"));
-            }
-            let default = if scheme == "https" { 443 } else { 80 };
-            (n != default).then_some(n)
-        }
-    };
-    let tail = tail.split('#').next().unwrap_or("");
-    let path = if tail.is_empty() {
-        "/".to_owned()
-    } else if tail.starts_with('?') {
-        format!("/{tail}")
-    } else {
-        tail.to_owned()
-    };
-    Ok(ParsedUrl {
-        scheme,
-        host,
-        port,
-        path,
-    })
+    Ok(check_url_text(target)?)
 }
 
 /// Resolves `target` (a link's `href`, or what page code passed to `Navigator.go`) for a tab
@@ -348,21 +217,5 @@ mod tests {
         }
         let long = format!("/{}", "a".repeat(MAX_TARGET_BYTES));
         assert!(resolve(O, "/", &long).is_err());
-    }
-
-    #[test]
-    fn loopback_hosts() {
-        for h in ["localhost", "127.0.0.1", "127.255.0.9", "[::1]"] {
-            assert!(is_loopback_host(h), "{h}");
-        }
-        for h in [
-            "128.0.0.1",
-            "127.0.0",
-            "127.0.0.256",
-            "localhost.evil",
-            "[::2]",
-        ] {
-            assert!(!is_loopback_host(h), "{h}");
-        }
     }
 }
