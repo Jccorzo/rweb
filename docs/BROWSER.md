@@ -1,0 +1,171 @@
+# The desktop browser
+
+`apps/rweb-browser` is a desktop browser for rweb sites, on GPUI. Each browser tab drives one
+runtime tab (`Runtime::open_tree_tab`, see `RUNTIME.md`): the browser translates the runtime's
+`View<TreeElement>` itself, draws documents with `rweb-flow`'s `DocumentFlow` and scenes with
+`rweb-3d`'s `Scene3dView`, and runs page tasks on GPUI's foreground executor. Network I/O runs
+on one background thread.
+
+The crate builds in two layers:
+
+- Without features (the workspace's minimum Rust): the model. Addresses, the URL bar, history,
+  tabs, prompts and pills, find, devtools snapshots, the network thread, the command line. Its
+  tests (`tests/controller.rs` against a scripted server, `tests/example.rs` against the orders
+  example) run with plain `cargo test`.
+- Feature `gpui` (current stable Rust): the window (`rweb_browser::gpui`) and the
+  `rweb-browser` binary. Feature `gpui-test` adds the headless window tests (`tests/gpui.rs`).
+
+```sh
+cargo +stable run -p rweb-browser --features gpui -- [URL]
+cargo +stable run -p rweb-browser --features gpui -- --smoke URL
+cargo +stable test -p rweb-browser --all-features
+```
+
+## Running against the example server
+
+```sh
+RWEB_ADDR=127.0.0.1:3000 cargo run -p rweb-example-orders
+cargo +stable run -p rweb-browser --features gpui -- localhost:3000/orders
+```
+
+An address typed without a scheme gets `http://` for loopback hosts (`localhost`, `127.0.0.1`,
+`[::1]`) and `https://` for everything else.
+
+`--smoke URL` opens a window, loads the URL, draws one frame once the load settles, prints one
+line and exits:
+
+```text
+ok http://127.0.0.1:3000/orders ready 37
+error http://127.0.0.1:3000/missing http://127.0.0.1:3000/missing answered 404
+```
+
+The fields are the URL, the runtime tab's state and the milliseconds from start to the drawn
+frame. The exit status is 0 for `ok` and 1 for `error`. The frame is drawn directly rather than
+waiting for the display, which does not draw a covered or hidden window. If nothing settles in
+60 seconds the line says how far the load came.
+
+## Chrome
+
+From the top of the window:
+
+1. **Tab strip.** One entry per tab with its host and path, a close button, and `+`. Closing the
+   last tab leaves one empty tab.
+2. **Toolbar.** Back, forward, reload (stop while loading), then the URL bar, find and devtools.
+3. **URL bar.** Shows the security state (`https`, or `dev http` for plain HTTP to loopback), the
+   host in bold and the path after it. It is in one of four states, derived each time from what
+   the user is typing and how the tab's load stands, never stored:
+   - `Idle`: the page's address.
+   - `Editing { text }`: the user is typing; enter opens it, escape goes back.
+   - `Loading { progress }`: connecting, then loading code, then loading data, with a bar.
+   - `Failed { error }`: why the load failed, with Retry.
+4. **Permission prompt and pills** (see below).
+5. **Notice line.** Says the page's code was updated by its server, that a call was not retried
+   after an update, or that a version skew (a 409 from the server) reset the page's state.
+6. **Find bar**, while open.
+7. **Page area.** Documents scroll; interactive pages are laid out in the area's flow; scenes
+   fill it. While the page has failed since it last showed, the last good version stays with a
+   banner saying what failed. A page with no good version shows an error page with Try again.
+   A page whose code panicked the browser shows "The page crashed"; other tabs are unaffected.
+8. **Devtools drawer**, while open.
+
+Plain HTTP is refused off loopback, in the URL bar and in links and `Navigator.go`.
+
+### History
+
+Each tab has one history across origins (at most 100 entries). Following a link to another
+origin closes the runtime tab and opens one for the new origin; back returns across the switch.
+Back and forward within one runtime tab reuse its kept pages with no network; each entry
+remembers where its document was scrolled and restores it.
+
+A navigation started while another is in flight drops the older one: its response, however
+late, changes nothing.
+
+## Permissions
+
+Pages hold capabilities their server granted in the page head. Ordinary ones (the key-value
+store, timers) need no prompt. Elevated ones (clipboard, file picker, `Navigator`, cross-origin
+requests) ask the first time a page uses them:
+
+- The prompt is drawn by the browser in the chrome, below the URL bar and above the page area.
+  A page's elements are laid out inside the page area and clipped to it, and their styles have
+  no positioning, so a page cannot draw over the prompt or draw something that looks like it
+  in its place.
+- It names the origin and what is asked: "http://app.test wants to read your clipboard".
+- **Allow on this page** lasts until the tab leaves the page. **Allow until quit** lasts for the
+  origin until the browser exits. **Deny** fails the page's call.
+- Each granted permission shows as a pill under the URL bar. Clicking a pill revokes it at once:
+  the token the page holds stops working and its next call fails.
+- Nothing is persisted: grants live in memory.
+
+Clipboard reads and writes go through the window's clipboard; the file picker is the platform's
+open dialog (one file, at most 4 MiB, as text).
+
+## Find and copy
+
+`secondary-f` opens find for documents. Matches are counted as you type; enter (shift-enter) and the arrow
+buttons go to the next (previous) match (the first is the one nearest where you are reading).
+`secondary-c` copies the document's selection.
+
+## Devtools
+
+`secondary-alt-i` opens the drawer for the active tab. It shows only what the tab already has
+and grants the page nothing:
+
+- **Source.** The page's modules, read-only. **Edit locally** makes the editor writable;
+  **Apply here** compiles the edit and runs it in this tab only. A compile error is shown and
+  the page is left as it was. An applied edit keeps the page's state, is never sent anywhere,
+  marks the page "locally modified", and is dropped by reload.
+- **Network.** Each request and each frame received, with its time since the load began and its
+  size on the wire.
+- **Resources.** Symbol cache hits and misses (bundled and fetched) and the bytes the cache
+  saved; the tab's memory against the soft and hard limits; GPU memory for the tab and its
+  origin against the origin's budget; bytes received.
+- **Diagnostics.** The current error and the page's recent diagnostics.
+
+## Shortcuts
+
+`secondary` is command on macOS and control elsewhere.
+
+| Keys | Action |
+|---|---|
+| `secondary-t` | New tab |
+| `secondary-w` | Close tab |
+| `secondary-r` | Reload (retry after a failure) |
+| `secondary-.` | Stop |
+| `secondary-[`, `alt-left` | Back |
+| `secondary-]`, `alt-right` | Forward |
+| `secondary-l` | Focus the URL bar |
+| `secondary-f` | Find in page |
+| `secondary-alt-i` | Devtools |
+| `secondary-c` | Copy |
+| `escape` | Leave the URL bar, or close find |
+
+## Storage
+
+The only thing written to disk is the symbol cache: verified code items, per origin, under
+`v1/<partition>/` in
+
+- macOS: `~/Library/Caches/rweb`
+- Linux and others: `$XDG_CACHE_HOME/rweb`, else `~/.cache/rweb`
+- Windows: `%LOCALAPPDATA%\rweb`
+
+The partition name is derived from the origin, so one origin's items never serve another's.
+Each origin's cache is held to its budget. Grants, history and each origin's key-value store
+live in memory and end with the browser.
+
+## Limits
+
+The browser uses `RuntimeLimits::DEFAULT` (see `RUNTIME.md`). Per tab: 48 MiB soft and 96 MiB
+hard memory, 64 tasks of at most 10,000 steps, 50 runtime history entries. Per origin: a 32 MiB
+symbol cache, a 1 MiB key-value store, 64 MiB of GPU memory. Per load: 256 symbol fetches of at
+most 1 MiB, 16 MiB server function responses, 32 MiB model files. The browser adds: at most 100
+history entries per tab, interactive pages of at most 20,000 elements nested at most 128 deep
+(deeper or larger parts are replaced by a note), at most 64 queued clipboard or file requests,
+and at most 64 diagnostics kept per tab.
+
+Closing a tab closes its runtime tab: its memory is released, its prompts go, and its GPU
+account is closed, with the scene's models released as its view is dropped.
+
+## Not built
+
+Bookmarks and settings are not built.
