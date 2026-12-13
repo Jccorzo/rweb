@@ -146,3 +146,15 @@ hot-ui-test = { package = "hot-ui", version = "0.2", default-features = false, f
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_docs = "deny"
+
+# An unoptimized build redraws a 3D page at a few frames a second and scrolls a long document
+# with visible lag, so `cargo run` optimizes the dependencies (built once) and the two crates
+# that touch every pixel and glyph. The rest of the workspace stays quick to rebuild.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev.package.rweb-3d]
+opt-level = 2
+
+[profile.dev.package.rweb-flow]
+opt-level = 2

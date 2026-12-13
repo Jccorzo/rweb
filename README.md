@@ -55,7 +55,9 @@ curl -H 'Accept: text/markdown' http://127.0.0.1:3000/orders
 curl -H 'Accept: application/x-rweb-frame' http://127.0.0.1:3000/orders/1 | xxd | head
 ```
 
-Open it in the desktop browser, or in any web browser with the wasm shell:
+Open it in the desktop browser, or in any web browser with the wasm shell. The first build takes
+a while: debug builds optimize the dependencies and the two drawing crates, because an
+unoptimized browser redraws 3D pages and scrolls long documents with visible lag.
 
 ```sh
 cargo +stable run -p rweb-browser --features gpui -- localhost:3000/orders

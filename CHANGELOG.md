@@ -195,6 +195,7 @@ Nothing is on crates.io; every crate has `publish = false`.
 
 ### Changed
 
+- Debug builds optimize the dependencies and the `rweb-3d` and `rweb-flow` crates (`opt-level = 2`). An unoptimized browser spent a whole core redrawing the showroom page (about 97% against about 19% with this, measured on an Apple M5); the first debug build takes longer.
 - `rweb-runtime`: `PageOutput::Scene` holds a `Box<Scene3dDesc>`.
 - `rweb-runtime`: elevated capabilities no longer go through `Embedder::confirm_elevated` (removed):
   a page with an elevated capability always renders, and its uses answer `Err` until the user or
@@ -210,6 +211,7 @@ Nothing is on crates.io; every crate has `publish = false`.
 
 ### Fixed
 
+- The orders example's client tests no longer fail now and then: a test that cancels an order through the shared store ran beside one that compares the order list with it.
 - A table column sized to its content holds that content on one line. Lines break at a whole number of pixels, so a cell whose text was a fraction of a pixel wider than that pushed its last character to a second line ("Orde/r").
 - `rweb-3d`: the multisampled color target used a fixed format instead of the surface's, so a
   `Bgra8UnormSrgb` surface failed with multisampling.
