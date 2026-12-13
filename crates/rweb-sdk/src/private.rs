@@ -43,15 +43,19 @@ where
 /// [`RpcError::Server`] in the `4xx` range means that status (not found, forbidden ...);
 /// anything else is a `500`.
 pub fn loader_output<T, E: Display + 'static>(result: Result<T, E>) -> Result<T, LoadError> {
-    result.map_err(|e| {
-        let status = match (&e as &dyn Any).downcast_ref::<RpcError>() {
-            Some(RpcError::Server { status, .. }) if (400..500).contains(status) => *status,
-            _ => 500,
-        };
-        LoadError::Loader {
-            status,
-            message: e.to_string(),
+    result.map_err(|e| match (&e as &dyn Any).downcast_ref::<RpcError>() {
+        // A 4xx is the loader telling the reader something ("there is no order 99"): its own
+        // words are what the reader sees.
+        Some(RpcError::Server { status, message }) if (400..500).contains(status) => {
+            LoadError::Loader {
+                status: *status,
+                message: message.clone(),
+            }
         }
+        _ => LoadError::Loader {
+            status: 500,
+            message: e.to_string(),
+        },
     })
 }
 
@@ -96,4 +100,36 @@ pub async fn call_server<A: Serialize, R: RpcReturn>(
     args: A,
 ) -> R {
     crate::rpc::call_by_module_path(module_path, function, idempotent, args).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_loader_error_keeps_a_4xx_and_its_words() {
+        let missing: Result<(), RpcError> = Err(RpcError::Server {
+            status: 404,
+            message: "there is no order 99".into(),
+        });
+        match loader_output(missing) {
+            Err(LoadError::Loader { status, message }) => {
+                assert_eq!((status, message.as_str()), (404, "there is no order 99"));
+            }
+            other => panic!("{other:?}"),
+        }
+        let failed: Result<(), RpcError> = Err(RpcError::Server {
+            status: 503,
+            message: "the pool is closed".into(),
+        });
+        assert!(matches!(
+            loader_output(failed),
+            Err(LoadError::Loader { status: 500, .. })
+        ));
+        let other: Result<(), String> = Err("disk full".into());
+        assert!(matches!(
+            loader_output(other),
+            Err(LoadError::Loader { status: 500, .. })
+        ));
+    }
 }

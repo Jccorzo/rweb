@@ -22,7 +22,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
-mod base64;
+pub mod base64;
 pub mod caps;
 pub mod cuckoo;
 pub mod frame;

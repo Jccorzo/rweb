@@ -1,4 +1,5 @@
-//! Unpadded base64url (RFC 4648 §5), the header-safe text form of binary header values.
+//! Unpadded base64url (RFC 4648 §5): the header-safe text form of binary header values, and
+//! the form of binary values embedded in text (the props in an HTML page's boot data).
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
@@ -7,7 +8,8 @@ pub(crate) const fn encoded_len(n: usize) -> usize {
     (n * 8).div_ceil(6)
 }
 
-pub(crate) fn encode(bytes: &[u8]) -> String {
+/// The unpadded base64url text of `bytes`.
+pub fn encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(encoded_len(bytes.len()));
     for chunk in bytes.chunks(3) {
         let mut buf = [0u8; 3];

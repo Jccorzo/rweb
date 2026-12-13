@@ -1,0 +1,52 @@
+[package]
+name = "rweb-example-orders"
+description = "An example rweb app: a list of orders and a page per order, two server functions, a server-only helper and secrets that never reach clients."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+autobins = false
+
+[features]
+default = ["ssr"]
+# The server build. Without it, the crate is what a native client build compiles.
+ssr = ["dep:rweb-server", "dep:tokio"]
+
+[dependencies]
+rweb-sdk.workspace = true
+serde.workspace = true
+rweb-server = { workspace = true, features = ["http"], optional = true }
+tokio = { workspace = true, optional = true, features = ["rt-multi-thread", "macros", "net", "signal"] }
+
+[build-dependencies]
+rweb-server.workspace = true
+
+[dev-dependencies]
+rweb-protocol.workspace = true
+axum.workspace = true
+bytes.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+hyper = { workspace = true, features = ["client", "http1", "http2"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+http-body.workspace = true
+http-body-util.workspace = true
+tower = { workspace = true, features = ["util"] }
+hot-ui-test.workspace = true
+postcard.workspace = true
+syn.workspace = true
+prettyplease.workspace = true
+zstd.workspace = true
+
+[[bin]]
+name = "rweb-example-orders"
+path = "src/main.rs"
+required-features = ["ssr"]
+
+[[test]]
+name = "e2e"
+required-features = ["ssr"]
+
+[lints]
+workspace = true

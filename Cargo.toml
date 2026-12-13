@@ -4,6 +4,8 @@ members = [
     "crates/rweb-protocol",
     "crates/rweb-sdk",
     "crates/rweb-macros",
+    "crates/rweb-server",
+    "examples/orders",
     "tests/fixture-server",
     "tests/fixture-client",
 ]
@@ -20,6 +22,7 @@ publish = false
 rweb-protocol = { path = "crates/rweb-protocol", version = "0.1.0", default-features = false }
 rweb-macros = { path = "crates/rweb-macros", version = "0.1.0" }
 rweb-sdk = { path = "crates/rweb-sdk", version = "0.1.0" }
+rweb-server = { path = "crates/rweb-server", version = "0.1.0", default-features = false }
 
 hot-ui = { version = "0.2", default-features = false }
 blake3 = { version = "1.8", default-features = false }
@@ -29,9 +32,33 @@ syn = { version = "2.0.119", default-features = false, features = ["full", "pars
 quote = "1.0.47"
 proc-macro2 = "1.0.107"
 
+# The server. Each is the smallest piece that does its job:
+# - prettyplease prints projected items in one normalized form (the text an item hash covers);
+#   0.2 is the line that works on syn 2.
+prettyplease = "0.2.37"
+# - axum (on hyper and tokio) serves HTTP/1.1 and HTTP/2 with graceful shutdown.
+axum = { version = "0.8.9", default-features = false, features = ["http1", "http2", "tokio"] }
+tokio = { version = "1.54.2", default-features = false }
+# - http-body and bytes: the frame stream is a hand-written response body, so its states are
+#   explicit and the code frame is on the wire before the loader finishes.
+http-body = "1.1.0"
+http-body-util = "0.1.5"
+bytes = "1.12.2"
+# - zstd compresses code bundles (the frame kinds are zstd by protocol).
+zstd = { version = "0.14.5", default-features = false }
+# - tracing: where the details of a failure go that a client must not see. axum already
+#   depends on it.
+tracing = { version = "0.1.44", default-features = false, features = ["std"] }
+
 # Dev-only.
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 serde_json = "1.0.149"
+# Clients for the server's tests: a real HTTP/1.1 and HTTP/2 client over loopback, and tower's
+# `oneshot` where a socket adds nothing.
+hyper = { version = "1.13.1", default-features = false }
+hyper-util = { version = "0.1.22", default-features = false }
+tower = { version = "0.5.3", default-features = false }
+hot-ui-test = { package = "hot-ui", version = "0.2", default-features = false, features = ["vm", "wire"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
