@@ -5,7 +5,7 @@
 //! Module sources come from the network, so they are hostile: nesting is bounded before any
 //! parser recurses into it, and every refusal is a [`Diagnostic`] with a place.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 use hot_ui::types::TypeHint;
 use proc_macro2::Span;
@@ -60,9 +60,10 @@ pub struct RpcStub {
     pub schema: SchemaHash,
     /// Whether the function is idempotent (may be repeated after an update).
     pub idempotent: bool,
-    /// The argument tuple's type, with names resolved to their declaring modules.
+    /// The argument tuple's type, as written in the stub's module (the engine resolves its
+    /// names there).
     pub args: TypeHint,
-    /// The return type, with names resolved to their declaring modules.
+    /// The return type, as written in the stub's module.
     pub ret: TypeHint,
 }
 
@@ -73,7 +74,7 @@ pub struct EntryParam {
     pub name: String,
     /// What fills it.
     pub kind: PageParam,
-    /// Its type, with names resolved to their declaring modules.
+    /// Its type, as written in the page's module (the engine resolves its names there).
     pub ty: TypeHint,
 }
 
@@ -99,8 +100,6 @@ pub struct Program {
     pub uses: HashMap<String, HashMap<String, Vec<String>>>,
     /// The server function stubs, by function name.
     pub stubs: HashMap<String, RpcStub>,
-    /// Type names each module declares.
-    pub declared: HashMap<String, BTreeSet<String>>,
     signatures: HashMap<(String, String), syn::Signature>,
 }
 
@@ -131,7 +130,6 @@ impl Program {
                     program
                         .uses
                         .insert(name.clone(), collect_uses(&name, &file));
-                    program.declared.insert(name.clone(), declared_types(&file));
                     methods.insert(name.clone(), workaround::forwardable_items(&file));
                     files.push((name.clone(), file));
                 }
@@ -180,16 +178,6 @@ impl Program {
         Ok(program)
     }
 
-    /// `hint` as written in `module`, with every name resolved to its declaring module.
-    pub fn qualify(&self, module: &str, hint: &TypeHint) -> TypeHint {
-        let empty = HashMap::new();
-        let uses = self.uses.get(module).unwrap_or(&empty);
-        let declared = self.declared.get(module);
-        workaround::qualify_hint(hint, module, uses, &|n| {
-            declared.is_some_and(|d| d.contains(n))
-        })
-    }
-
     /// The page function `module::function`, read for `route`.
     pub fn entry(
         &self,
@@ -223,7 +211,7 @@ impl Program {
         let mut params = Vec::new();
         for ((name, kind), arg) in analyzed.params.into_iter().zip(sig.inputs.iter()) {
             let ty = match arg {
-                syn::FnArg::Typed(pt) => self.qualify(module, &TypeHint::from_syn(&pt.ty)),
+                syn::FnArg::Typed(pt) => TypeHint::from_syn(&pt.ty),
                 syn::FnArg::Receiver(_) => TypeHint::Unit,
             };
             params.push(EntryParam { name, kind, ty });
@@ -299,8 +287,8 @@ impl Program {
             module: module.to_owned(),
             schema,
             idempotent,
-            args: self.qualify(module, &TypeHint::Tuple(args)),
-            ret: self.qualify(module, &ret),
+            args: TypeHint::Tuple(args),
+            ret,
         }))
     }
 }
@@ -658,18 +646,6 @@ pub fn collect_uses(module: &str, file: &syn::File) -> HashMap<String, Vec<Strin
     out
 }
 
-fn declared_types(file: &syn::File) -> BTreeSet<String> {
-    file.items
-        .iter()
-        .filter_map(|i| match i {
-            syn::Item::Struct(s) => Some(s.ident.to_string()),
-            syn::Item::Enum(e) => Some(e.ident.to_string()),
-            syn::Item::Type(t) => Some(t.ident.to_string()),
-            _ => None,
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -683,7 +659,7 @@ mod tests {
     }
 
     #[test]
-    fn stubs_are_read_with_their_types_resolved() {
+    fn stubs_are_read_with_their_types_as_written() {
         let p = Program::analyze(vec![
             module("models", "pub struct Order { pub id: u64 }"),
             module(
@@ -701,15 +677,13 @@ mod tests {
             stub.args,
             TypeHint::Tuple(vec![TypeHint::UInt { bits: 64 }])
         );
+        // The engine resolves the names in the stub's module, through its imports.
+        assert_eq!(stub.module, "orders");
         assert_eq!(
             stub.ret,
             TypeHint::Result(
-                Box::new(TypeHint::Named(vec!["models".into(), "Order".into()])),
-                Box::new(TypeHint::Named(vec![
-                    "rweb".into(),
-                    "prelude".into(),
-                    "RpcError".into()
-                ]))
+                Box::new(TypeHint::Named(vec!["Order".into()])),
+                Box::new(TypeHint::Named(vec!["RpcError".into()]))
             )
         );
     }

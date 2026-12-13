@@ -635,3 +635,96 @@ fn detached_tasks_leave_the_tab_free_while_they_wait() {
     assert_eq!(status(&mut t), "cancelled 1 open=false");
     assert_eq!(t.live_tasks(), 0);
 }
+
+const SHOP: &str = "\
+use crate::models::*;
+use super::models::order::Order as Placed;
+use rweb::prelude::*;
+// item
+pub async fn load_all(id: u64) -> Result<Vec<Placed>, RpcError> {
+    ::rweb::rpc::call(\"shop::load_all\", 0x1000000000000001u64, true, (id,)).await
+}
+// item
+pub async fn load_one(id: u64) -> Result<models::order::Order, RpcError> {
+    ::rweb::rpc::call(\"shop::load_one\", 0x1000000000000002u64, true, (id,)).await
+}
+// item
+pub struct Shown { pub text: String }
+// item
+pub fn shop(order: &Order, window: &mut Window, cx: &mut App) -> Div {
+    let state = window.use_keyed_state(\"shown\", cx, |_, _| Shown { text: \"idle\".to_string() });
+    let text = state.read(cx).text.clone();
+    let id = order.id;
+    div()
+        .id(\"root\")
+        .child(div().id(\"props\").child(format!(\"{} {}\", order.id, order.customer)))
+        .child(div().id(\"status\").child(text))
+        .child(div().id(\"load\").on_click(move |_, _, cx| {
+            let st = state.clone();
+            cx.spawn(async move |cx| {
+                let all = load_all(id).await.unwrap();
+                let one = load_one(id).await.unwrap();
+                let text = format!(\"{} {} {}\", all.len(), all[1].customer, one.open);
+                st.update(cx, |v, cx| { v.text = text; cx.notify(); });
+            }).detach();
+        }))
+}";
+
+/// Types in props and in server function results are named as page code names them: through a
+/// glob of a module that re-exports a nested module's type, a renamed `super::` import, and a
+/// path through a nested module. The engine resolves each where it is written.
+#[test]
+fn types_resolve_through_globs_re_exports_renames_and_nested_modules() {
+    let server = Server::default();
+    let props = postcard::to_allocvec(&OrderV1 {
+        id: 7,
+        customer: "Ada".into(),
+        open: true,
+    })
+    .unwrap();
+    let modules = [
+        (
+            "models::order",
+            "pub struct Order { pub id: u64, pub customer: String, pub open: bool }",
+        ),
+        ("models", "pub use self::order::Order;"),
+        ("shop", SHOP),
+    ];
+    server.answer(
+        "/shop",
+        Answer::frames(
+            &PageSpec::page("/shop", ("shop", "shop"), &modules)
+                .props(props)
+                .encode()
+                .all(),
+        ),
+    );
+    let order = |id: u64, customer: &str, open: bool| OrderV1 {
+        id,
+        customer: customer.into(),
+        open,
+    };
+    server.answer(
+        &rpc_path("shop::load_all"),
+        reply(&Ok::<_, RpcError>(vec![
+            order(7, "Ada", true),
+            order(8, "Grace", false),
+        ])),
+    );
+    server.answer(
+        &rpc_path("shop::load_one"),
+        reply(&Ok::<_, RpcError>(order(7, "Ada", false))),
+    );
+    let rt = Runtime::new(
+        Rc::new(server.clone()),
+        Rc::new(DefaultEmbedder),
+        RuntimeLimits::DEFAULT,
+    );
+    let mut t = rt.open_tree_tab(ORIGIN).unwrap();
+    run(t.handle().navigate("/shop"));
+    let view = t.render();
+    assert_eq!(root(&view).find("props").expect("props").text(), "7 Ada");
+    click(&mut t, "load");
+    assert!(run(t.run_tasks()).is_empty());
+    assert_eq!(status(&mut t), "2 Grace false");
+}

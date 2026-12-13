@@ -6,7 +6,6 @@
 //!
 //! | Workaround | hot-ui 0.2.0 behaviour |
 //! |---|---|
-//! | [`qualify_hint`] | `WireType::Hint` does not follow a module's `use` imports, and cross-module paths resolve only through top-level module names (glob imports ignored) |
 //! | [`forwarders`] | a method declared in one module's `impl` block cannot be called on a value from another module, and a call that does not resolve in its own module goes to a host function with the same last path segment before other modules |
 //! | [`AMBIENT_MACROS`] | `println!`, `print!`, `eprintln!`, `eprint!` and `dbg!` write to the host's stdout and stderr even in a sandboxed engine |
 //! | [`AMBIENT_NAMES`] | the generated GPUI backend answers `cx.background_executor()` itself, whose `.timer(..)` is a host timer, with no hook to refuse it |
@@ -17,80 +16,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use hot_ui::types::TypeHint;
-
-/// The names `use rweb::prelude::*;` brings in that decoding needs, and the engine module that
-/// declares them for the interpreter (see [`crate::program::PRELUDE_SOURCE`]).
-pub const PRELUDE_TYPES: &[&str] = &["RpcError"];
-
-/// The engine module name of the interpreter's prelude declarations.
+/// The engine module of the interpreter's prelude declarations (see
+/// [`crate::program::PRELUDE_SOURCE`]): where `use rweb::prelude::*;` in page code finds them.
 pub const PRELUDE_MODULE: &str = "rweb::prelude";
-
-/// WORKAROUND (hot-ui 0.2.0: `WireType::Hint` resolves a one-segment name only in the module
-/// given, not through its `use` imports, and resolves a longer path only as `module::Name`
-/// with the module part an engine module name). Rewrites every named type in `hint`, as
-/// written in `module`, to the `engine_module::Name` path of the module that declares it:
-/// through `module`'s imports, then `module` itself, then the prelude.
-pub fn qualify_hint(
-    hint: &TypeHint,
-    module: &str,
-    uses: &HashMap<String, Vec<String>>,
-    declared_here: &dyn Fn(&str) -> bool,
-) -> TypeHint {
-    let q = |h: &TypeHint| qualify_hint(h, module, uses, declared_here);
-    match hint {
-        TypeHint::Vec(t) => TypeHint::Vec(Box::new(q(t))),
-        TypeHint::Option(t) => TypeHint::Option(Box::new(q(t))),
-        TypeHint::Box(t) => TypeHint::Box(Box::new(q(t))),
-        TypeHint::Tuple(ts) => TypeHint::Tuple(ts.iter().map(q).collect()),
-        TypeHint::Array(t, n) => TypeHint::Array(Box::new(q(t)), *n),
-        TypeHint::HashMap(k, v) => TypeHint::HashMap(Box::new(q(k)), Box::new(q(v))),
-        TypeHint::BTreeMap(k, v) => TypeHint::BTreeMap(Box::new(q(k)), Box::new(q(v))),
-        TypeHint::Result(a, b) => TypeHint::Result(Box::new(q(a)), Box::new(q(b))),
-        TypeHint::Named(segs) => TypeHint::Named(qualify_path(segs, module, uses, declared_here)),
-        other => other.clone(),
-    }
-}
-
-fn qualify_path(
-    segs: &[String],
-    module: &str,
-    uses: &HashMap<String, Vec<String>>,
-    declared_here: &dyn Fn(&str) -> bool,
-) -> Vec<String> {
-    let segs = strip_root(segs);
-    match segs {
-        [] => Vec::new(),
-        [name] => {
-            if let Some(path) = uses.get(name) {
-                return path.clone();
-            }
-            if declared_here(name) {
-                return vec![module.to_owned(), name.clone()];
-            }
-            if PRELUDE_TYPES.contains(&name.as_str()) {
-                return PRELUDE_MODULE
-                    .split("::")
-                    .map(str::to_owned)
-                    .chain([name.clone()])
-                    .collect();
-            }
-            vec![name.clone()]
-        }
-        [first, rest @ ..] => match uses.get(first) {
-            Some(path) => path.iter().chain(rest).cloned().collect(),
-            None => segs.to_vec(),
-        },
-    }
-}
-
-/// `crate::a::B` and `self::B` as `a::B` and `B`.
-pub fn strip_root(segs: &[String]) -> &[String] {
-    match segs.first().map(String::as_str) {
-        Some("crate") | Some("self") => &segs[1..],
-        _ => segs,
-    }
-}
 
 /// How a forwarded function takes its receiver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -377,41 +305,4 @@ pub const AMBIENT_NAMES: &[&str] = &["background_executor", "foreground_executor
 fn to_text(ty: &syn::Type) -> String {
     use quote::ToTokens;
     ty.to_token_stream().to_string()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hints_follow_imports_the_module_and_the_prelude() {
-        let mut uses = HashMap::new();
-        uses.insert("Order".to_owned(), vec!["models".into(), "Order".into()]);
-        let ty: syn::Type = syn::parse_str("Result<Vec<Order>, RpcError>").unwrap();
-        let hint = TypeHint::from_syn(&ty);
-        let q = qualify_hint(&hint, "orders", &uses, &|n| n == "Local");
-        assert_eq!(
-            q,
-            TypeHint::Result(
-                Box::new(TypeHint::Vec(Box::new(TypeHint::Named(vec![
-                    "models".into(),
-                    "Order".into()
-                ])))),
-                Box::new(TypeHint::Named(vec![
-                    "rweb".into(),
-                    "prelude".into(),
-                    "RpcError".into()
-                ]))
-            )
-        );
-        let local: syn::Type = syn::parse_str("Option<crate::orders::Local>").unwrap();
-        let q = qualify_hint(&TypeHint::from_syn(&local), "orders", &uses, &|_| false);
-        assert_eq!(
-            q,
-            TypeHint::Option(Box::new(TypeHint::Named(vec![
-                "orders".into(),
-                "Local".into()
-            ])))
-        );
-    }
 }
