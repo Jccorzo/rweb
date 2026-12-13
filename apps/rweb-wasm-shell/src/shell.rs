@@ -2,7 +2,7 @@
 //! runs clicks and tasks. It is generic over the [`Mount`] and the runtime's fetcher, so it
 //! runs natively in tests exactly as in the browser.
 //!
-//! Its life is one [`ShellState`], changed only in [`Shell::apply`]:
+//! Its life is one [`ShellState`], changed only in `Shell::apply`:
 //!
 //! ```text
 //! Idle ──boot──▶ Loading ──element page──▶ Interactive ◀──click / tasks──┐

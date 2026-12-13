@@ -58,9 +58,9 @@ pub(crate) fn decode_exact(text: &str, out: &mut [u8]) -> Option<()> {
     Some(())
 }
 
-/// The bytes of unpadded base64url `text`, of any length, with the strictness of
-/// [`decode_exact`]; `None` for a length no byte string encodes to (`len % 4 == 1`), padding,
-/// another alphabet, or non-zero trailing bits.
+/// The bytes of unpadded base64url `text`, of any length, read strictly so each byte string
+/// has exactly one accepted text form: `None` for a length no byte string encodes to
+/// (`len % 4 == 1`), padding, another alphabet, or non-zero trailing bits.
 pub fn decode(text: &str) -> Option<Vec<u8>> {
     if text.len() % 4 == 1 {
         return None;

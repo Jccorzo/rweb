@@ -136,10 +136,10 @@ Release build, Rust 1.100 (`+stable`), no `wasm-opt`:
 
 | File | Bytes | Brotli (`-q 11`) |
 |---|---|---|
-| `rweb_wasm_shell.wasm` (cargo's output) | 5,016,598 | |
-| `rweb_wasm_shell_bg.wasm` (after the tool) | 3,978,633 | 661,858 |
+| `rweb_wasm_shell.wasm` (cargo's output) | 5,016,591 | 776,776 |
+| `rweb_wasm_shell_bg.wasm` (after the tool) | 3,978,632 | 662,208 |
 | `rweb_wasm_shell.js` | 25,759 | 4,608 |
-| `boot.js` | 581 | |
+| `boot.js` | 581 | 292 |
 
 The module is the client runtime with everything it links: the `hot-ui` VM and the `syn`
 parser it compiles page code with, the frame decoder and zstd decoder. It has not been broken
