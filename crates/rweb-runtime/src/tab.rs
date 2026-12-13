@@ -1162,15 +1162,23 @@ fn page_args<B: TabBackend>(p: &LoadedPage, ctx: &TabContext) -> Result<Vec<RtVa
 fn route_value(text: &str, ty: &TypeHint) -> Result<HotVal, String> {
     Ok(match ty {
         TypeHint::Str => HotVal::str(text),
-        TypeHint::Int { .. } => HotVal::Int(
-            text.parse()
-                .map_err(|_| format!("`{text}` is not an integer"))?,
-        ),
-        TypeHint::UInt { .. } => {
+        TypeHint::Int { bits } => {
+            let v: i64 = text
+                .parse()
+                .map_err(|_| format!("`{text}` is not an integer"))?;
+            if (1..64).contains(bits) && !(-(1i64 << (bits - 1))..1i64 << (bits - 1)).contains(&v) {
+                return Err(format!("`{text}` does not fit in an `i{bits}`"));
+            }
+            HotVal::Int(v)
+        }
+        TypeHint::UInt { bits } => {
             let v: u64 = text
                 .parse()
                 .map_err(|_| format!("`{text}` is not an unsigned integer"))?;
-            HotVal::Int(i64::try_from(v).map_err(|_| format!("`{text}` is too large"))?)
+            if (1..64).contains(bits) && v >> bits != 0 {
+                return Err(format!("`{text}` does not fit in a `u{bits}`"));
+            }
+            HotVal::from_u64(v)
         }
         TypeHint::Bool => HotVal::Bool(
             text.parse()

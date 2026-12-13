@@ -481,3 +481,44 @@ fn soft_memory_pressure_trims_history_and_hard_pressure_fails_the_page() {
     ));
     assert!(t.handle().borrow().page_ids().is_empty());
 }
+
+#[test]
+fn route_values_hold_their_type_s_whole_range_and_nothing_more() {
+    let server = Server::default();
+    let source = "\
+use rweb::prelude::*;
+// item
+pub fn number(id: u64, small: u8) -> Document {
+    Document::new().title(format!(\"{} {} {}\", id, id - 1, small))
+}";
+    let modules = [("n", source)];
+    let rt = runtime(&server, RuntimeLimits::DEFAULT);
+    let mut t = tab(&rt);
+    for path in ["/n/18446744073709551615/255", "/n/18446744073709551615/256"] {
+        server.answer(
+            path,
+            Answer::frames(
+                &PageSpec::page("/n/{id}/{small}", ("n", "number"), &modules)
+                    .props(vec![])
+                    .encode()
+                    .all(),
+            ),
+        );
+    }
+    run(t.handle().navigate("/n/18446744073709551615/255"));
+    assert_eq!(
+        document(&t.render()).title.as_deref(),
+        Some("18446744073709551615 18446744073709551614 255")
+    );
+    run(t.handle().navigate("/n/18446744073709551615/256"));
+    match t.render() {
+        View::Page {
+            banner: Some(TabError::Props(d)),
+            ..
+        }
+        | View::Error(TabError::Props(d)) => {
+            assert!(d.message.contains("`256` does not fit in a `u8`"), "{d}")
+        }
+        other => panic!("expected a route value error, got {other:?}"),
+    }
+}
