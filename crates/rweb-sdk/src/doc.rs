@@ -24,6 +24,7 @@
 use serde::{Deserialize, Serialize};
 
 mod describe;
+pub mod markdown;
 
 /// A document: an optional title and its blocks in order.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

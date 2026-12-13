@@ -1,6 +1,12 @@
 //! Escaping, written once for every position a value can land in: HTML text, an HTML attribute
 //! value, a URL in an attribute, a string inside a JSON document inside a `<script>` element,
-//! and Markdown text, code and link targets.
+//! and Markdown text, code and link targets. The URL and Markdown escapes are the SDK's
+//! ([`rweb::doc::markdown`]), so the server and the document view share one definition.
+
+pub use rweb::doc::markdown::{
+    MARKDOWN_SPECIAL, markdown_code_block, markdown_code_span, markdown_inline, markdown_text,
+    markdown_url, safe_url,
+};
 
 /// Text content of an HTML element.
 pub fn html_text(s: &str) -> String {
@@ -35,45 +41,6 @@ pub fn html_attr(s: &str) -> String {
     out
 }
 
-/// URL schemes a link or image may use. Anything else (`javascript:`, `data:`, `vbscript:`,
-/// `file:` ...) is dropped.
-const SAFE_SCHEMES: &[&str] = &["http", "https", "mailto"];
-
-/// Characters a URL keeps as they are (RFC 3986's unreserved and reserved characters, and `%`).
-fn url_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || "-._~:/?#[]@!$&'()*+,;=%".contains(c)
-}
-
-/// A URL that is safe to follow from a page: relative, or `http:`, `https:` or `mailto:`.
-/// Control characters and whitespace are removed first (browsers ignore them inside a scheme, so
-/// `java\tscript:` is `javascript:`), and every character a URL cannot hold as is (quotes,
-/// `<`, `>`, `\`, non-ASCII ...) is percent-encoded. `None` for any other scheme.
-pub fn safe_url(url: &str) -> Option<String> {
-    let cleaned: String = url
-        .chars()
-        .filter(|c| !c.is_control() && !c.is_whitespace())
-        .collect();
-    let end = cleaned.find(['/', '?', '#']).unwrap_or(cleaned.len());
-    if let Some(colon) = cleaned[..end].find(':') {
-        let scheme = cleaned[..colon].to_ascii_lowercase();
-        if !SAFE_SCHEMES.contains(&scheme.as_str()) {
-            return None;
-        }
-    }
-    let mut out = String::with_capacity(cleaned.len());
-    for c in cleaned.chars() {
-        if url_char(c) {
-            out.push(c);
-        } else {
-            let mut buf = [0u8; 4];
-            for b in c.encode_utf8(&mut buf).bytes() {
-                out.push_str(&format!("%{b:02X}"));
-            }
-        }
-    }
-    Some(out)
-}
-
 /// A string as a JSON string literal that is also safe inside a `<script>` element: besides
 /// JSON's own escapes, `<`, `>`, `&`, U+2028 and U+2029 are written as `\uXXXX`, so the text
 /// can neither close the element nor start a comment, and parses the same everywhere.
@@ -96,104 +63,6 @@ pub fn json_string(s: &str) -> String {
     }
     out.push('"');
     out
-}
-
-/// Characters that mean something anywhere in Markdown text, escaped with a backslash wherever
-/// they appear. (`(`, `)` and `!` need no escape: a link or image needs an unescaped `]`.)
-const MARKDOWN_SPECIAL: &[char] = &['\\', '`', '*', '_', '[', ']', '<', '>', '|', '~', '&'];
-
-/// Characters that mean something at the start of a line (headings, lists, setext headings).
-const MARKDOWN_LINE_START: &[char] = &['#', '-', '+', '='];
-
-/// Plain text that may start a line in Markdown: see [`markdown_inline`].
-pub fn markdown_text(s: &str) -> String {
-    markdown_inline(s, true)
-}
-
-/// Plain text inside a Markdown block. Line breaks become spaces (a block's lines are the
-/// renderer's to decide). When the text starts a line, a leading `#`, `-`, `+` or `=` is
-/// escaped too, and so is the `.` or `)` of a leading number that would start a list (`1. `).
-pub fn markdown_inline(s: &str, line_start: bool) -> String {
-    let chars: Vec<char> = s.chars().collect();
-    let digits = chars.iter().take_while(|c| c.is_ascii_digit()).count();
-    let mut out = String::with_capacity(s.len());
-    for (i, c) in chars.iter().copied().enumerate() {
-        match c {
-            '\n' | '\r' | '\u{2028}' | '\u{2029}' => out.push(' '),
-            '\0' => out.push('\u{FFFD}'),
-            c if MARKDOWN_SPECIAL.contains(&c)
-                || (line_start && i == 0 && MARKDOWN_LINE_START.contains(&c)) =>
-            {
-                out.push('\\');
-                out.push(c);
-            }
-            '.' | ')'
-                if line_start
-                    && digits > 0
-                    && i == digits
-                    && chars.get(i + 1).is_none_or(|n| n.is_whitespace()) =>
-            {
-                out.push('\\');
-                out.push(c);
-            }
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-/// The longest run of `c` in `s`.
-fn longest_run(s: &str, c: char) -> usize {
-    let mut best = 0;
-    let mut run = 0;
-    for ch in s.chars() {
-        if ch == c {
-            run += 1;
-            best = best.max(run);
-        } else {
-            run = 0;
-        }
-    }
-    best
-}
-
-/// Inline code: delimited by one more backtick than the longest run inside, padded with spaces
-/// when it starts or ends with a backtick.
-pub fn markdown_code_span(s: &str) -> String {
-    let s: String = s
-        .chars()
-        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
-        .collect();
-    let fence = "`".repeat(longest_run(&s, '`') + 1);
-    let pad = if s.starts_with('`') || s.ends_with('`') || s.is_empty() {
-        " "
-    } else {
-        ""
-    };
-    format!("{fence}{pad}{s}{pad}{fence}")
-}
-
-/// A fenced code block: a fence longer than any backtick run inside (at least three), and an
-/// info string with only the characters a language name needs.
-pub fn markdown_code_block(language: Option<&str>, code: &str) -> String {
-    let fence = "`".repeat((longest_run(code, '`') + 1).max(3));
-    let info: String = language
-        .unwrap_or("")
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '_' | '.' | '#'))
-        .collect();
-    let mut out = format!("{fence}{info}\n{code}");
-    if !code.ends_with('\n') {
-        out.push('\n');
-    }
-    out.push_str(&fence);
-    out
-}
-
-/// A link or image target: [`safe_url`] in angle brackets (it holds no `<`, `>`, `\` or
-/// whitespace, so nothing can end the destination early).
-pub fn markdown_url(url: &str) -> Option<String> {
-    Some(format!("<{}>", safe_url(url)?))
 }
 
 #[cfg(test)]

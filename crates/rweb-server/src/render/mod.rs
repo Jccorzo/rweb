@@ -15,10 +15,9 @@ pub mod escape;
 use rweb::doc::{Alignment, DocBlock, Document, InlineSpan};
 use rweb_protocol::caps::CapabilityMask;
 
-use escape::{
-    html_attr, html_text, json_string, markdown_code_block, markdown_code_span, markdown_inline,
-    markdown_url, safe_url,
-};
+use escape::{html_attr, html_text, json_string, safe_url};
+
+pub use rweb::doc::markdown::markdown;
 
 /// What a wasm shell needs to start a page without another request.
 #[derive(Clone, Copy, Debug)]
@@ -273,168 +272,14 @@ fn html_block(block: &DocBlock, out: &mut String) {
     }
 }
 
-/// The document as Markdown. When the document has a title and no level-1 heading, the title
-/// comes first as one.
-pub fn markdown(doc: &Document) -> String {
-    let mut blocks = Vec::new();
-    let has_h1 = doc
-        .blocks
-        .iter()
-        .any(|b| matches!(b, DocBlock::Heading { level: 1, .. }));
-    if let (Some(t), false) = (&doc.title, has_h1) {
-        blocks.push(format!("# {}", markdown_inline(t, false)));
-    }
-    for block in &doc.blocks {
-        blocks.push(md_block(block));
-    }
-    let mut out = blocks
-        .into_iter()
-        .filter(|b| !b.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    out.push('\n');
-    out
-}
-
-/// Spans as Markdown; `line_start` when the first one starts a line.
-fn md_spans(spans: &[InlineSpan], mut line_start: bool) -> String {
-    let mut out = String::new();
-    for span in spans {
-        let starts = std::mem::replace(&mut line_start, false);
-        match span {
-            InlineSpan::Text(t) => out.push_str(&markdown_inline(t, starts)),
-            InlineSpan::Emphasis(s) => out.push_str(&format!("*{}*", md_spans(s, false))),
-            InlineSpan::Strong(s) => out.push_str(&format!("**{}**", md_spans(s, false))),
-            InlineSpan::Strikethrough(s) => out.push_str(&format!("~~{}~~", md_spans(s, false))),
-            InlineSpan::Code(t) => out.push_str(&markdown_code_span(t)),
-            InlineSpan::Link { href, spans } => match markdown_url(href) {
-                Some(url) => out.push_str(&format!("[{}]({url})", md_spans(spans, false))),
-                None => out.push_str(&md_spans(spans, starts)),
-            },
-            InlineSpan::LineBreak => {
-                out.push_str("\\\n");
-                line_start = true;
-            }
-        }
-    }
-    out
-}
-
-/// Table cells are one line: line breaks become spaces.
-fn md_cell(spans: &[InlineSpan]) -> String {
-    md_spans(spans, false).replace("\\\n", " ")
-}
-
-fn indent(text: &str, first: &str, rest: &str) -> String {
-    let mut out = String::new();
-    for (i, line) in text.lines().enumerate() {
-        if i > 0 {
-            out.push('\n');
-        }
-        if line.is_empty() {
-            out.push_str(rest.trim_end());
-        } else {
-            out.push_str(if i == 0 { first } else { rest });
-            out.push_str(line);
-        }
-    }
-    out
-}
-
-fn md_block(block: &DocBlock) -> String {
-    match block {
-        DocBlock::Heading { level, spans } => {
-            format!(
-                "{} {}",
-                "#".repeat((*level).clamp(1, 6).into()),
-                md_spans(spans, false).replace("\\\n", " ")
-            )
-        }
-        DocBlock::Paragraph(spans) => md_spans(spans, true),
-        DocBlock::Code(code) => markdown_code_block(code.language.as_deref(), &code.code),
-        DocBlock::Table(table) => {
-            let columns = table
-                .header
-                .len()
-                .max(table.rows.iter().map(Vec::len).max().unwrap_or(0));
-            if columns == 0 {
-                return String::new();
-            }
-            let row = |cells: &[Vec<InlineSpan>]| {
-                let mut line = String::from("|");
-                for i in 0..columns {
-                    line.push(' ');
-                    line.push_str(&cells.get(i).map(|c| md_cell(c)).unwrap_or_default());
-                    line.push_str(" |");
-                }
-                line
-            };
-            let mut lines = vec![row(&table.header)];
-            let mut rule = String::from("|");
-            for i in 0..columns {
-                rule.push_str(match table.alignments.get(i) {
-                    Some(Alignment::Left) => " :--- |",
-                    Some(Alignment::Center) => " :---: |",
-                    Some(Alignment::Right) => " ---: |",
-                    _ => " --- |",
-                });
-            }
-            lines.push(rule);
-            for r in &table.rows {
-                lines.push(row(r));
-            }
-            lines.join("\n")
-        }
-        DocBlock::List(list) => {
-            let mut items = Vec::new();
-            for (i, item) in list.items.iter().enumerate() {
-                let marker = match list.start {
-                    Some(start) => format!("{}. ", u64::from(start) + i as u64),
-                    None => "- ".to_owned(),
-                };
-                let body = item
-                    .iter()
-                    .map(md_block)
-                    .filter(|b| !b.is_empty())
-                    .collect::<Vec<_>>()
-                    .join("\n\n");
-                let pad = " ".repeat(marker.len());
-                items.push(if body.is_empty() {
-                    marker.trim_end().to_owned()
-                } else {
-                    indent(&body, &marker, &pad)
-                });
-            }
-            items.join("\n")
-        }
-        DocBlock::Quote(blocks) => {
-            let body = blocks
-                .iter()
-                .map(md_block)
-                .filter(|b| !b.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            indent(&body, "> ", "> ")
-        }
-        DocBlock::Image(image) => {
-            let mut out = match markdown_url(&image.src) {
-                Some(url) => format!("![{}]({url})", markdown_inline(&image.alt, false)),
-                None => markdown_inline(&image.alt, true),
-            };
-            if let Some(caption) = &image.caption {
-                out.push_str("\\\n");
-                out.push_str(&format!("*{}*", markdown_inline(caption, false)));
-            }
-            out
-        }
-        DocBlock::Rule => "---".to_owned(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use rweb::doc::{CodeBlock, ImageBlock, ListBlock, TableBlock};
+
+    fn md_block(block: &DocBlock) -> String {
+        rweb::doc::markdown::blocks_markdown(std::slice::from_ref(block))
+    }
 
     const EVIL: &str =
         "</script><script>alert(\"x\")</script> \u{2028} ](javascript:1) ``` | # 1. *";
