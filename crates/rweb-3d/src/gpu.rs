@@ -568,6 +568,9 @@ pub struct Renderer {
     white: (Accounted<wgpu::Texture>, wgpu::TextureView),
     models: HashMap<ContentHash, ModelGpu>,
     targets: Option<Targets>,
+    /// The sample count the targets and pipelines use: the context's, or 1 when the
+    /// multisampled targets would not fit the quota.
+    samples: u32,
     frames: u64,
 }
 
@@ -575,7 +578,7 @@ impl std::fmt::Debug for Renderer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Renderer")
             .field("adapter", &self.ctx.adapter.name)
-            .field("samples", &self.ctx.samples)
+            .field("samples", &self.samples)
             .field("models", &self.models.len())
             .field("frames", &self.frames)
             .finish_non_exhaustive()
@@ -590,6 +593,7 @@ impl Renderer {
         format: wgpu::TextureFormat,
     ) -> Result<Self, RenderError> {
         let device = ctx.device.clone();
+        let ctx_samples = ctx.samples;
         let mut alloc = QuotaAllocator::new(WgpuBackend::new(device.clone()), account);
         let uniform = |binding, visibility| wgpu::BindGroupLayoutEntry {
             binding,
@@ -710,6 +714,7 @@ impl Renderer {
             white: (white_tex, white_view),
             models: HashMap::new(),
             targets: None,
+            samples: ctx_samples,
             frames: 0,
         };
         r.build_pipelines();
@@ -727,6 +732,12 @@ impl Renderer {
     /// The account resources are charged to.
     pub fn account(&self) -> &GpuAccount {
         self.alloc.account()
+    }
+
+    /// The sample count frames are drawn with: the context's, or 1 while multisampled
+    /// targets of the current size would not fit the quota.
+    pub fn samples(&self) -> u32 {
+        self.samples
     }
 
     /// Models with a GPU copy.
@@ -791,7 +802,7 @@ impl Renderer {
                         bias: Default::default(),
                     }),
                     multisample: wgpu::MultisampleState {
-                        count: self.ctx.samples,
+                        count: self.samples,
                         mask: !0,
                         alpha_to_coverage_enabled: false,
                     },
@@ -858,7 +869,7 @@ impl Renderer {
                 bias: Default::default(),
             }),
             multisample: wgpu::MultisampleState {
-                count: self.ctx.samples,
+                count: self.samples,
                 mask: !0,
                 alpha_to_coverage_enabled: false,
             },
@@ -900,38 +911,57 @@ impl Renderer {
         {
             return Ok(());
         }
-        let samples = self.ctx.samples;
-        // New first, then the old are dropped.
+        // Targets of another size are no use: release them before charging the new ones.
+        self.targets = None;
+        let color = |samples| GpuAlloc::Texture {
+            format: TextureFormat::Rgba8UnormSrgb,
+            width,
+            height,
+            layers: 1,
+            mip_levels: 1,
+            samples,
+            usage: TextureUse::MultisampleTarget,
+        };
+        let depth = |samples| GpuAlloc::Texture {
+            format: TextureFormat::Depth32Float,
+            width,
+            height,
+            layers: 1,
+            mip_levels: 1,
+            samples,
+            usage: TextureUse::Depth,
+        };
+        // Multisampling when it fits the quota, one sample when it does not: a big view on a
+        // small budget loses its antialiasing before it is refused.
+        let mut samples = self.ctx.samples;
+        if samples > 1 {
+            let need = color(samples)
+                .bytes()
+                .zip(depth(samples).bytes())
+                .and_then(|(a, b)| a.checked_add(b));
+            let fits = need.is_some_and(|n| {
+                self.alloc
+                    .account()
+                    .would_fit(&GpuAlloc::buffer(BufferKind::Vertex, n))
+            });
+            if !fits {
+                samples = 1;
+            }
+        }
+        if samples != self.samples {
+            self.samples = samples;
+            self.pipelines.clear();
+            self.canvas = None;
+            self.build_pipelines();
+        }
         let msaa = if samples > 1 {
-            let t = self.alloc.texture(
-                GpuAlloc::Texture {
-                    format: TextureFormat::Rgba8UnormSrgb,
-                    width,
-                    height,
-                    layers: 1,
-                    mip_levels: 1,
-                    samples,
-                    usage: TextureUse::MultisampleTarget,
-                },
-                "rweb-3d msaa",
-            )?;
+            let t = self.alloc.texture(color(samples), "rweb-3d msaa")?;
             let v = t.create_view(&wgpu::TextureViewDescriptor::default());
             Some((t, v))
         } else {
             None
         };
-        let depth = self.alloc.texture(
-            GpuAlloc::Texture {
-                format: TextureFormat::Depth32Float,
-                width,
-                height,
-                layers: 1,
-                mip_levels: 1,
-                samples,
-                usage: TextureUse::Depth,
-            },
-            "rweb-3d depth",
-        )?;
+        let depth = self.alloc.texture(depth(samples), "rweb-3d depth")?;
         let dv = depth.create_view(&wgpu::TextureViewDescriptor::default());
         self.targets = Some(Targets {
             size: (width, height),
@@ -1182,8 +1212,10 @@ impl Renderer {
                 "{w} × {h} is larger than the GPU allows ({max})"
             )));
         }
-        self.targets(w, h)?;
+        // The surface first: it is needed whatever the sample count, the targets can fall
+        // back to one sample.
         surface.prepare(&mut self.alloc, w, h)?;
+        self.targets(w, h)?;
         self.upload(store)?;
         if let Some((shader, _)) = &frame.shader {
             self.canvas_pipeline(shader)?;

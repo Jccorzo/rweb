@@ -243,6 +243,33 @@ fn the_shader_canvas_draws_its_parameters_and_resizes_reuse_nothing_stale() {
 }
 
 #[test]
+fn a_view_too_big_for_multisampling_on_its_budget_drops_to_one_sample() {
+    let Some(ctx) = context() else { return };
+    if ctx.samples == 1 {
+        println!("skipping: no multisampling on this adapter");
+        return;
+    }
+    // 512 × 512: one-sample targets and the readback take about 3 MiB, four samples 8 MiB more.
+    let mut rig = Rig::new(ctx, 6 << 20, 512, 512);
+    let desc = Scene3dDesc::new(camera()).model(Model3d::new("red", "/red.glb"));
+    rig.show(&desc, &[("/red.glb", glowing_cube([1.0, 0.0, 0.0]))]);
+    let refused = rig.renderer.account().ledger().borrow().refused();
+    rig.render().unwrap();
+    assert_eq!(rig.renderer.samples(), 1);
+    assert!(near(rig.pixel(256, 256), [255, 0, 0, 255]));
+    assert_eq!(
+        rig.renderer.account().ledger().borrow().refused(),
+        refused,
+        "the fallback is not a refusal"
+    );
+    // Small enough again: multisampling comes back.
+    rig.view.resize(128, 128, 1.0);
+    rig.render().unwrap();
+    assert!(rig.renderer.samples() > 1);
+    assert!(near(rig.pixel(64, 64), [255, 0, 0, 255]));
+}
+
+#[test]
 fn without_msaa_the_scene_renders_the_same() {
     let Some(ctx) = context() else { return };
     let mut rig = Rig::new(ctx.without_msaa(), 64 << 20, 64, 64);
