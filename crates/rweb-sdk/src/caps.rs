@@ -148,7 +148,8 @@ capability! {
     OriginKvStore => OriginKvStore
 }
 capability! {
-    /// Navigating this tab, or opening a new one, to an `https://` URL.
+    /// Navigating this tab: `go(target)` takes a path on the page's origin (absolute or
+    /// relative to the page) or an `https://` URL (`http://` only to this machine).
     Navigator => Navigator
 }
 capability! {
@@ -164,8 +165,9 @@ capability! {
     FilePickerRead => FilePickerRead
 }
 capability! {
-    /// HTTP requests to one other origin, named by [`CapabilityValue::origin`]. Elevated: the
-    /// browser asks the user first.
+    /// HTTP `GET`s to other origins over `https://` (`http://` only to this machine).
+    /// Elevated: at the first request to each other origin the browser asks the user, and the
+    /// request waits for the answer.
     CrossOriginHttp => CrossOriginHttp
 }
 
