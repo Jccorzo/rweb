@@ -47,7 +47,7 @@ use crate::bridge::{PageId, RpcHost, TabBackend, TabContext, TabId};
 use crate::cache::{CacheStats, SymbolCache};
 use crate::caps::{CapError, CapabilityHandle};
 use crate::diag::Diagnostic;
-use crate::program::{PRELUDE_MODULE, PRELUDE_SOURCE, PageEntry, Program};
+use crate::program::{PageEntry, Program, sdk_modules};
 use crate::transport::{LoadError, StreamItem, fetch_symbols, open_page};
 
 /// A navigation's id: the latest one is the only one whose events count.
@@ -2129,9 +2129,11 @@ fn compile_engine(program: &Program, ctx: &Rc<TabContext>) -> Result<HotEngine, 
                 .push(stream.into(), tab.page.get(), text);
         }
     });
-    engine
-        .upsert_module(PRELUDE_MODULE, PRELUDE_SOURCE)
-        .map_err(|ds| ds.iter().map(Diagnostic::from).collect::<Vec<_>>())?;
+    for (name, source) in sdk_modules() {
+        engine
+            .upsert_module(&name, &source)
+            .map_err(|ds| ds.iter().map(Diagnostic::from).collect::<Vec<_>>())?;
+    }
     let mut errors = Vec::new();
     for m in &program.modules {
         if let Err(ds) = engine.upsert_module(&m.name, &m.source) {

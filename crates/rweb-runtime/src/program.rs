@@ -14,15 +14,25 @@ use syn::spanned::Spanned;
 
 use crate::diag::Diagnostic;
 
-/// The engine module of the interpreter's prelude declarations ([`PRELUDE_SOURCE`]): where
-/// `use rweb::prelude::*;` in page code finds them. Page modules may not be named `rweb` or
-/// `rweb::..`.
+/// The crate page code names the SDK by (`use rweb::scene::OrbitControls;`). The interpreter
+/// holds a module for it and one for each SDK module page code can use ([`sdk_modules`]), so
+/// page modules may not be named `rweb` or `rweb::..`.
+pub const SDK_CRATE: &str = "rweb";
+
+/// The crate name the interpreter's SDK modules re-export the browser's own items from. No
+/// module has this name (a page module may not take it either), so a name imported through
+/// the SDK modules stands for `rweb_sdk::<module>::<name>`, which the host answers.
+pub const HOST_CRATE: &str = "rweb_sdk";
+
+/// The engine module of the SDK's prelude: what `use rweb::prelude::*;` brings in.
 pub const PRELUDE_MODULE: &str = "rweb::prelude";
 
-/// The interpreter's declarations of the prelude types page code decodes into, as the engine
-/// module [`PRELUDE_MODULE`]. They must encode exactly as the SDK's types (a test
-/// checks each variant): `SchemaHash` is a `u64` in postcard.
-pub const PRELUDE_SOURCE: &str = "\
+/// The engine module that declares [`RPC_ERROR_SOURCE`].
+pub const RPC_MODULE: &str = "rweb::rpc";
+
+/// The interpreter's declaration of the one SDK type page code decodes into. It must encode
+/// exactly as the SDK's type (a test checks each variant): `SchemaHash` is a `u64` in postcard.
+pub const RPC_ERROR_SOURCE: &str = "\
 pub enum RpcError {
     NoTransport,
     InvalidName(String),
@@ -33,6 +43,144 @@ pub enum RpcError {
     Server { status: u16, message: String },
 }
 ";
+
+/// One SDK module as page code sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SdkModule {
+    /// The module's name under [`SDK_CRATE`] (`scene`).
+    pub name: &'static str,
+    /// The browser's own items of the module that page code can name: types whose values the
+    /// host makes, and functions the host answers.
+    pub host: &'static [&'static str],
+    /// What the interpreter declares itself in the module.
+    pub declared: &'static str,
+    /// The names of `host` and `declared` the SDK's prelude re-exports.
+    pub prelude: &'static [&'static str],
+}
+
+/// The SDK modules page code can import from, and what each holds. Everything else the SDK
+/// has (`rweb::meta`, `rweb::doc::markdown`, the runtime-only items) is for compiled code:
+/// importing it in page code fails at the import.
+pub const SDK_MODULES: &[SdkModule] = &[
+    SdkModule {
+        name: "caps",
+        host: CAPS_NAMES,
+        declared: "",
+        prelude: CAPS_NAMES,
+    },
+    SdkModule {
+        name: "doc",
+        host: DOC_NAMES,
+        declared: "pub type TableCell = Vec<InlineSpan>;\n",
+        prelude: DOC_NAMES,
+    },
+    SdkModule {
+        name: "rpc",
+        host: &["call"],
+        declared: RPC_ERROR_SOURCE,
+        prelude: &["RpcError"],
+    },
+    SdkModule {
+        name: "scene",
+        host: SCENE_NAMES,
+        declared: "",
+        prelude: SCENE_NAMES,
+    },
+    SdkModule {
+        name: "ui",
+        host: UI_NAMES,
+        declared: "",
+        prelude: UI_NAMES,
+    },
+];
+
+const CAPS_NAMES: &[&str] = &[
+    "ClipboardRead",
+    "ClipboardWrite",
+    "CrossOriginHttp",
+    "FilePickerRead",
+    "Navigator",
+    "OriginHttp",
+    "OriginKvStore",
+];
+
+const DOC_NAMES: &[&str] = &[
+    "Alignment",
+    "CodeBlock",
+    "DocBlock",
+    "Document",
+    "ImageBlock",
+    "InlineSpan",
+    "ListBlock",
+    "TableBlock",
+];
+
+const SCENE_NAMES: &[&str] = &[
+    "Camera3d",
+    "Color",
+    "Light3d",
+    "Model3d",
+    "OrbitControls",
+    "Projection",
+    "Scene3dDesc",
+    "ShaderCanvas",
+    "Transform3d",
+    "shader_canvas_3d",
+];
+
+const UI_NAMES: &[&str] = &[
+    "AnyElement",
+    "App",
+    "AppContext",
+    "AsyncApp",
+    "ClickEvent",
+    "Context",
+    "Div",
+    "Entity",
+    "IntoElement",
+    "Task",
+    "Window",
+    "div",
+    "h_flex",
+    "v_flex",
+];
+
+/// What the SDK re-exports at its root and in its prelude that is not an item of one of its
+/// modules: the attribute macros (gone from page source, though a `use` of them may remain),
+/// and the crates page code names through it for derives.
+const ROOT_SOURCE: &str = "pub use rweb_sdk::{hot_ui, page, serde, server};\n";
+const PRELUDE_EXTRA: &str = "pub use rweb_sdk::hot_ui::{HotAction, HotValue};\n\
+pub use rweb_sdk::{hot_ui, page, server};\n";
+
+/// The interpreter's SDK modules, as (module name, source): the crate root, each of
+/// [`SDK_MODULES`], and the prelude. A browser item is a re-export from [`HOST_CRATE`], so
+/// by whichever path page code imports it, it is one name; a declared item is declared once.
+pub fn sdk_modules() -> Vec<(String, String)> {
+    let mut out = vec![(SDK_CRATE.to_owned(), ROOT_SOURCE.to_owned())];
+    let mut prelude = String::new();
+    for m in SDK_MODULES {
+        let mut source = String::new();
+        if !m.host.is_empty() {
+            source.push_str(&format!(
+                "pub use {HOST_CRATE}::{}::{{{}}};\n",
+                m.name,
+                m.host.join(", ")
+            ));
+        }
+        source.push_str(m.declared);
+        out.push((format!("{SDK_CRATE}::{}", m.name), source));
+        if !m.prelude.is_empty() {
+            prelude.push_str(&format!(
+                "pub use {SDK_CRATE}::{}::{{{}}};\n",
+                m.name,
+                m.prelude.join(", ")
+            ));
+        }
+    }
+    prelude.push_str(PRELUDE_EXTRA);
+    out.push((PRELUDE_MODULE.to_owned(), prelude));
+    out
+}
 
 /// Deepest bracket nesting a module may have. The parsers recurse per level, so this bounds
 /// their stack use on hostile input.
@@ -110,13 +258,16 @@ impl Program {
         let mut errors = Vec::new();
         let mut files = Vec::new();
         for (name, source, items) in modules {
-            if name == "rweb" || name.starts_with("rweb::") {
+            if let Some(taken) = [SDK_CRATE, HOST_CRATE]
+                .into_iter()
+                .find(|c| name == *c || name.strip_prefix(c).is_some_and(|r| r.starts_with("::")))
+            {
                 errors.push(Diagnostic::at(
                     &name,
                     1,
                     1,
                     format!(
-                        "a module may not be named `{name}`: the runtime's prelude lives under `rweb`"
+                        "a module may not be named `{name}`: the runtime's SDK modules live under `{taken}`"
                     ),
                 ));
                 continue;
@@ -627,15 +778,246 @@ mod tests {
     }
 
     #[test]
-    fn a_module_may_not_take_the_prelude_name() {
+    fn a_module_may_not_take_an_sdk_crate_name() {
         let src = "pub enum RpcError { Forged }";
-        let errors = Program::analyze(vec![(
-            "rweb".to_owned(),
-            src.to_owned(),
-            vec![SymbolHash::of(src.as_bytes())],
-        )])
-        .unwrap_err();
-        assert!(errors[0].message.contains("prelude"), "{errors:?}");
+        let analyze = |name: &str| {
+            Program::analyze(vec![(
+                name.to_owned(),
+                src.to_owned(),
+                vec![SymbolHash::of(src.as_bytes())],
+            )])
+        };
+        for name in [
+            "rweb",
+            "rweb::rpc",
+            "rweb::mine",
+            "rweb_sdk",
+            "rweb_sdk::scene",
+        ] {
+            let errors = analyze(name).unwrap_err();
+            assert!(errors[0].message.contains("SDK modules"), "{errors:?}");
+        }
+        for name in ["rwebby", "rweb_sdk_extras", "pages::rweb"] {
+            assert!(analyze(name).is_ok(), "{name}");
+        }
+    }
+
+    /// The names a `use` tree brings in, each with the path before it.
+    fn use_names(
+        tree: &syn::UseTree,
+        prefix: &mut Vec<String>,
+        out: &mut Vec<(Vec<String>, String)>,
+    ) {
+        match tree {
+            syn::UseTree::Path(p) => {
+                prefix.push(p.ident.to_string());
+                use_names(&p.tree, prefix, out);
+                prefix.pop();
+            }
+            syn::UseTree::Name(n) => out.push((prefix.clone(), n.ident.to_string())),
+            syn::UseTree::Rename(r) => out.push((prefix.clone(), r.rename.to_string())),
+            syn::UseTree::Glob(_) => out.push((prefix.clone(), "*".to_owned())),
+            syn::UseTree::Group(g) => {
+                for t in &g.items {
+                    use_names(t, prefix, out);
+                }
+            }
+        }
+    }
+
+    fn is_pub(vis: &syn::Visibility) -> bool {
+        matches!(vis, syn::Visibility::Public(_))
+    }
+
+    /// The public names at the top of a module's source: its items, what it re-exports, and
+    /// the types the SDK's `capability!` macro declares.
+    fn public_names(items: &[syn::Item]) -> std::collections::BTreeSet<String> {
+        let mut out = std::collections::BTreeSet::new();
+        for item in items {
+            let (vis, name) = match item {
+                syn::Item::Struct(i) => (&i.vis, i.ident.to_string()),
+                syn::Item::Enum(i) => (&i.vis, i.ident.to_string()),
+                syn::Item::Fn(i) => (&i.vis, i.sig.ident.to_string()),
+                syn::Item::Type(i) => (&i.vis, i.ident.to_string()),
+                syn::Item::Trait(i) => (&i.vis, i.ident.to_string()),
+                syn::Item::Const(i) => (&i.vis, i.ident.to_string()),
+                syn::Item::Static(i) => (&i.vis, i.ident.to_string()),
+                syn::Item::Mod(i) => (&i.vis, i.ident.to_string()),
+                syn::Item::Use(u) => {
+                    if is_pub(&u.vis) {
+                        let mut names = Vec::new();
+                        use_names(&u.tree, &mut Vec::new(), &mut names);
+                        out.extend(names.into_iter().map(|(_, n)| n));
+                    }
+                    continue;
+                }
+                syn::Item::Macro(m) if m.mac.path.is_ident("capability") => {
+                    // `capability! { /// doc  Name => Kind }`.
+                    let name = m.mac.tokens.clone().into_iter().find_map(|t| match t {
+                        proc_macro2::TokenTree::Ident(i) => Some(i.to_string()),
+                        _ => None,
+                    });
+                    out.insert(name.expect("a capability's name"));
+                    continue;
+                }
+                _ => continue,
+            };
+            if is_pub(vis) {
+                out.insert(name);
+            }
+        }
+        out
+    }
+
+    fn sdk_source(file: &str) -> syn::File {
+        let path = format!("{}/../rweb-sdk/src/{file}", env!("CARGO_MANIFEST_DIR"));
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        syn::parse_file(&text).unwrap_or_else(|e| panic!("{path}: {e}"))
+    }
+
+    /// What the SDK has in a module that page code cannot use: importing it in page code fails
+    /// at the import. A new public SDK item goes here or into [`SDK_MODULES`].
+    const COMPILED_ONLY: &[(&str, &[&str])] = &[
+        (
+            "caps",
+            &[
+                "Capability",
+                "CapabilityMask",
+                "CapabilityValue",
+                "GrantId",
+                "__runtime_only",
+            ],
+        ),
+        ("doc", &["markdown"]),
+        (
+            "rpc",
+            &[
+                "DecodeLimits",
+                "RpcFuture",
+                "RpcRequest",
+                "RpcReturn",
+                "RpcTransport",
+                "__runtime_only_set_transport",
+            ],
+        ),
+        ("scene", &[]),
+        ("ui", &["AppInner", "LocalTask"]),
+    ];
+
+    #[test]
+    fn the_sdk_modules_hold_what_the_sdk_has() {
+        use std::collections::BTreeSet;
+        for m in SDK_MODULES {
+            let sdk = public_names(&sdk_source(&format!("{}.rs", m.name)).items);
+            let declared = public_names(&syn::parse_file(m.declared).unwrap().items);
+            let mine: BTreeSet<String> = m
+                .host
+                .iter()
+                .map(|n| (*n).to_owned())
+                .chain(declared.iter().cloned())
+                .collect();
+            assert_eq!(
+                mine.len(),
+                m.host.len() + declared.len(),
+                "`{}` names something twice",
+                m.name
+            );
+            let compiled_only: BTreeSet<String> = COMPILED_ONLY
+                .iter()
+                .find(|(name, _)| *name == m.name)
+                .unwrap_or_else(|| panic!("`{}` has no compiled-only list", m.name))
+                .1
+                .iter()
+                .map(|n| (*n).to_owned())
+                .collect();
+            assert!(
+                mine.is_disjoint(&compiled_only),
+                "`{}` both holds and withholds a name",
+                m.name
+            );
+            let all: BTreeSet<String> = mine.union(&compiled_only).cloned().collect();
+            assert_eq!(all, sdk, "the SDK's `{}` module", m.name);
+            for name in m.prelude {
+                assert!(
+                    mine.contains(*name),
+                    "`{}` has no `{name}` for the prelude",
+                    m.name
+                );
+            }
+        }
+        // The SDK's public modules are these and `meta` (the server build's).
+        let lib = sdk_source("lib.rs");
+        let modules: BTreeSet<String> = lib
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                syn::Item::Mod(m)
+                    if is_pub(&m.vis)
+                        && m.content.is_none()
+                        && !m.attrs.iter().any(|a| a.path().is_ident("doc")) =>
+                {
+                    Some(m.ident.to_string())
+                }
+                _ => None,
+            })
+            .collect();
+        let mut expected: BTreeSet<String> =
+            SDK_MODULES.iter().map(|m| m.name.to_owned()).collect();
+        expected.insert("meta".to_owned());
+        assert_eq!(modules, expected);
+    }
+
+    #[test]
+    fn the_prelude_module_brings_in_what_the_sdk_prelude_does() {
+        use std::collections::BTreeSet;
+        let names = |file: &syn::File| {
+            let mut out = Vec::new();
+            for item in &file.items {
+                if let syn::Item::Use(u) = item {
+                    assert!(is_pub(&u.vis));
+                    use_names(&u.tree, &mut Vec::new(), &mut out);
+                }
+            }
+            out
+        };
+        // The SDK's prelude: `crate::<module>::<name>`, `crate::<name>`, and `hot_ui`.
+        let lib = sdk_source("lib.rs");
+        let prelude = lib
+            .items
+            .iter()
+            .find_map(|i| match i {
+                syn::Item::Mod(m) if m.ident == "prelude" => m.content.as_ref(),
+                _ => None,
+            })
+            .expect("the SDK's prelude");
+        let sdk: BTreeSet<(Option<String>, String)> = names(&syn::File {
+            shebang: None,
+            attrs: Vec::new(),
+            items: prelude.1.clone(),
+        })
+        .into_iter()
+        .map(|(path, name)| match path.as_slice() {
+            [c, module] if c == "crate" => (Some(module.clone()), name),
+            [c] if c == "crate" => (None, name),
+            [] if name == "hot_ui" => (None, name),
+            [h] if h == "hot_ui" => (None, name),
+            other => panic!("the SDK prelude names `{}::{name}`", other.join("::")),
+        })
+        .collect();
+        // The interpreter's: `rweb::<module>::<name>` and `rweb_sdk::..` for the rest.
+        let (_, source) = sdk_modules()
+            .into_iter()
+            .find(|(name, _)| name == PRELUDE_MODULE)
+            .unwrap();
+        let mine: BTreeSet<(Option<String>, String)> = names(&syn::parse_file(&source).unwrap())
+            .into_iter()
+            .map(|(path, name)| match path.as_slice() {
+                [c, module] if c == SDK_CRATE => (Some(module.clone()), name),
+                [c, ..] if c == HOST_CRATE => (None, name),
+                other => panic!("the prelude module names `{}::{name}`", other.join("::")),
+            })
+            .collect();
+        assert_eq!(mine, sdk);
     }
 
     #[test]
@@ -643,15 +1025,17 @@ mod tests {
         use hot_ui::{CompileConfig, EvalLimits, HotEngine, WireLimits, WireType};
         use rweb::rpc::RpcError;
         let mut engine = HotEngine::with_config(EvalLimits::DEFAULT, CompileConfig::sandboxed());
-        engine
-            .upsert_module(PRELUDE_MODULE, PRELUDE_SOURCE)
-            .unwrap();
-        engine.compile_all(PRELUDE_MODULE).unwrap();
+        for (name, source) in sdk_modules() {
+            engine.upsert_module(&name, &source).unwrap();
+        }
+        for (name, _) in sdk_modules() {
+            engine.compile_all(&name).unwrap();
+        }
         let hint = TypeHint::Result(
             Box::new(TypeHint::Unit),
             Box::new(TypeHint::Named(vec![
                 "rweb".to_owned(),
-                "prelude".to_owned(),
+                "rpc".to_owned(),
                 "RpcError".to_owned(),
             ])),
         );

@@ -236,12 +236,7 @@ impl UiBackend for TreeBackend {
         _args: Vec<RtVal<Self>>,
         _ctx: &mut Ctx<'_, Self>,
     ) -> Result<Option<RtVal<Self>>, String> {
-        Ok(match path {
-            [f] if f == "div" => Some(RtVal::Node(node("div"))),
-            [f] if f == "h_flex" => Some(RtVal::Node(node("h_flex"))),
-            [f] if f == "v_flex" => Some(RtVal::Node(node("v_flex"))),
-            _ => None,
-        })
+        Ok(crate::bridge::element_constructor(path).map(|f| RtVal::Node(node(f))))
     }
 
     fn node_method(

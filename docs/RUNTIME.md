@@ -127,6 +127,8 @@ Page code reaches exactly this, and nothing else:
   `format!` and the formatting macros, `String`, `Vec`, `Option`, `Result`, maps, and the
   methods the VM implements on them. All computation; no I/O.
 - **The page's own modules**, as the server projected them.
+- **The SDK by its own paths** (see [SDK modules](#sdk-modules)): `rweb::prelude`, and
+  `rweb::{caps, doc, rpc, scene, ui}` for the names listed below.
 - **The document model**: `Document::new`; `DocBlock::{heading, paragraph, text, quote}`,
   `DocBlock::Rule`; `InlineSpan::{text, strong, emphasis, code, link}`, `InlineSpan::LineBreak`;
   `CodeBlock::new`, `TableBlock::new`, `ListBlock::{bulleted, numbered}`, `ImageBlock::new`;
@@ -158,8 +160,8 @@ Refused before anything runs, each with a diagnostic at file:line:col, by the en
 (`CompileConfig::sandboxed`): `env!`, `option_env!`, `include!`, `include_str!`,
 `include_bytes!`, `unsafe`, `extern`, raw pointers, and paths into `std::fs`, `std::process`,
 `std::env`, `std::net`, `std::io`, `std::os`, `std::thread` and `std::time` (except
-`Duration`), however they are named; and, by the runtime, a module named `rweb` or `rweb::..`
-(the runtime declares `RpcError` for page code in `rweb::prelude`).
+`Duration`), however they are named; and, by the runtime, a module named `rweb`, `rweb::..`,
+`rweb_sdk` or `rweb_sdk::..` (the runtime's SDK modules live there).
 
 The window and the app context are filtered by an allow-list
 (`bridge::context_method_allowed`, set on every engine with `HotEngine::set_context_filter`):
@@ -348,12 +350,40 @@ the embedder's. With feature `gpui`, `gpui::TabView` draws both: documents with 
 the page's own origin (`transport::asset_url`); `transport::fetch_asset` fetches it with a GET,
 accepts only `200`, and stops reading at the size limit.
 
+## SDK modules
+
+Page code names the SDK as Rust code does. The interpreter holds a module for the crate
+(`rweb`), one for each SDK module page code can use, and the prelude
+(`program::sdk_modules`, built from the one table `program::SDK_MODULES`):
+
+| Module | Names |
+| --- | --- |
+| `rweb::caps` | `ClipboardRead`, `ClipboardWrite`, `CrossOriginHttp`, `FilePickerRead`, `Navigator`, `OriginHttp`, `OriginKvStore` |
+| `rweb::doc` | `Alignment`, `CodeBlock`, `DocBlock`, `Document`, `ImageBlock`, `InlineSpan`, `ListBlock`, `TableBlock`, `TableCell` |
+| `rweb::rpc` | `RpcError`, `call` |
+| `rweb::scene` | `Camera3d`, `Color`, `Light3d`, `Model3d`, `OrbitControls`, `Projection`, `Scene3dDesc`, `ShaderCanvas`, `Transform3d`, `shader_canvas_3d` |
+| `rweb::ui` | `AnyElement`, `App`, `AppContext`, `AsyncApp`, `ClickEvent`, `Context`, `Div`, `Entity`, `IntoElement`, `Task`, `Window`, `div`, `h_flex`, `v_flex` |
+| `rweb::prelude` | what the SDK's prelude re-exports of the above, `page`, `server`, `hot_ui`, `HotAction`, `HotValue` |
+| `rweb` | the modules, `page`, `server`, `serde`, `hot_ui` |
+
+So `use rweb::prelude::*;`, `use rweb::scene::OrbitControls;`,
+`use rweb::scene::{self, Camera3d as Camera};`, `use rweb::doc::*;` and a full path
+(`rweb::doc::Document::new()`) all name the same items. Anything else under `rweb` is for
+compiled code (`rweb::meta`, `rweb::doc::markdown`, the transport and grant plumbing): an
+import of it, or of a name a module does not have, is a diagnostic at the import
+(``module `rweb::scene` has no `Document` ``).
+
+`RpcError` is declared by the interpreter, once, in `rweb::rpc`. Every other name is the
+browser's own item: its module re-exports it from `rweb_sdk::<module>::<name>`, a crate name no
+module has, and that path is what the host is asked for. A unit test compares the table with
+the SDK's source: a public item added to an SDK module must be listed there, either as a name
+page code can use or as compiled-only.
+
 ## Orbit controls
 
 Page code builds orbit controls with `OrbitControls::new()` or `OrbitControls::default()`;
 both give the same defaults. `default` is the only `default` the host has, and it answers at
-`OrbitControls::default` and `rweb::scene::OrbitControls::default` and nowhere else
+the path the SDK's `OrbitControls` stands for and nowhere else
 (`HostTable::register_fn_exact`): `default()` alone, or `default` under another type's name
 (`OriginHttp::default()`), is an unknown function. A page's own types' `default` resolve in
 the engine first.
-

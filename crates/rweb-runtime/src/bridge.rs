@@ -188,15 +188,28 @@ pub fn context_method_allowed(kind: ContextKind, method: &str) -> bool {
     }
 }
 
-/// The path projected stubs call.
-pub const RPC_CALL: &str = "rweb::rpc::call";
+/// The path of the server-call function: what `rweb::rpc::call`, which projected stubs call,
+/// stands for (see [`crate::program::sdk_modules`]). It answers at this path only.
+pub const RPC_CALL: &str = "rweb_sdk::rpc::call";
 
-/// The paths at which page code reaches the orbit controls' `default`, the only `default` the
-/// host answers: as written after the prelude import, and in full.
-pub const ORBIT_DEFAULT_PATHS: &[&str] = &[
-    "OrbitControls::default",
-    "rweb::scene::OrbitControls::default",
-];
+/// The path of the orbit controls' `default`, the only `default` the host answers, and at
+/// this path only: what `OrbitControls::default` stands for once page code has imported the
+/// type.
+pub const ORBIT_DEFAULT: &str = "rweb_sdk::scene::OrbitControls::default";
+
+/// The path `shader_canvas_3d` stands for once page code has imported it.
+pub const SHADER_CANVAS_3D: &str = "rweb_sdk::scene::shader_canvas_3d";
+
+/// The element constructors every backend answers itself.
+pub const ELEMENT_CONSTRUCTORS: &[&str] = &["div", "h_flex", "v_flex"];
+
+/// The element constructor `path` names: one of [`ELEMENT_CONSTRUCTORS`] by its last segment,
+/// whatever comes before it (`div`, `ui::div`), as the GPUI backend's own constructors
+/// answer. The engine asks a backend only for a path nothing in it names.
+pub fn element_constructor(path: &[String]) -> Option<&'static str> {
+    let name = path.last()?;
+    ELEMENT_CONSTRUCTORS.iter().copied().find(|c| c == name)
+}
 
 /// Registers every host function, constant and method page code may reach. The one table
 /// builder; see the module documentation.
@@ -204,7 +217,7 @@ pub fn install<B: TabBackend>(table: &mut HostTable<B>) {
     install_doc(table);
     install_scene(table);
     install_caps(table);
-    table.register_fn(RPC_CALL, |mut args, ctx| {
+    table.register_fn_exact(RPC_CALL, |mut args, ctx| {
         if args.len() != 4 {
             return Err(
                 "`rweb::rpc::call` takes a name, a schema, idempotence and arguments".into(),
@@ -453,18 +466,16 @@ fn install_scene<B: TabBackend>(t: &mut HostTable<B>) {
     t.register_fn("OrbitControls::new", |_, _| {
         Ok(op(OrbitControls::default()))
     });
-    // `default` answers at these paths only: a `default` registered as the other functions
-    // are would also answer a bare `default()`, the one call page code can never mean.
-    for path in ORBIT_DEFAULT_PATHS {
-        t.register_fn_exact(path, |_, _| Ok(op(OrbitControls::default())));
-    }
+    // At its own path only: a `default` registered as the other functions are would also
+    // answer a bare `default()`, the one call page code can never mean.
+    t.register_fn_exact(ORBIT_DEFAULT, |_, _| Ok(op(OrbitControls::default())));
     t.register_fn("ShaderCanvas::new", |a, _| {
         Ok(op(ShaderCanvas::new(string(
             arg(&a, 0)?,
             "the shader source",
         )?)))
     });
-    t.register_fn("rweb::scene::shader_canvas_3d", |a, _| {
+    t.register_fn_exact(SHADER_CANVAS_3D, |a, _| {
         Ok(op(shader_canvas_3d(string(
             arg(&a, 0)?,
             "the shader source",
