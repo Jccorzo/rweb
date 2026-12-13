@@ -27,6 +27,7 @@ use rweb_runtime::{DefaultEmbedder, Runtime, RuntimeLimits, TabHandle};
 use support::*;
 
 const DOC_PAGE: &str = "\
+use rweb::prelude::*;
 pub fn page() -> Document {
     Document::new()
         .title(\"Hello\")
@@ -35,6 +36,7 @@ pub fn page() -> Document {
 }";
 
 const UI_PAGE: &str = "\
+use rweb::prelude::*;
 pub async fn bump(n: u64) -> Result<u64, RpcError> {
     ::rweb::rpc::call(\"m::bump\", 0xF000000000000001u64, true, (n,)).await
 }
@@ -211,6 +213,7 @@ fn an_interactive_page_calls_a_server_function_from_a_click(cx: &mut TestAppCont
 }
 
 const LINK_PAGE: &str = "\
+use rweb::prelude::*;
 pub fn page() -> Document {
     let mut doc = Document::new().title(\"Long\");
     let mut i = 0;
