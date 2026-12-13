@@ -1,0 +1,42 @@
+//! The rweb wire protocol.
+//!
+//! Everything a browser and a server must agree on byte for byte lives here, once:
+//!
+//! - [`frame`]: the streaming frame format (`application/x-rweb-frame`), with an incremental
+//!   decoder that treats its input as hostile and an encoder that follows the same order rules;
+//! - [`payload`]: the route header (with the route manifest), the code bundle and the server
+//!   error carried in frames;
+//! - [`hash`]: item hashes ([`SymbolHash`]) and schema hashes ([`SchemaHash`]);
+//! - [`cuckoo`]: the 256-byte cache digest a client sends so the server can skip items it has;
+//! - [`caps`]: the capabilities a page can ask for, as a stable bitset;
+//! - [`http`]: header names and values, media types and negotiation, status codes and the
+//!   `/_rweb/` URL paths;
+//! - [`route`]: route patterns such as `/orders/{id}`;
+//! - [`schema`] and [`page`] (feature `syntax`, on by default): the schema hash of a server
+//!   function and the rules for a page function's signature, computed from parsed source.
+//!
+//! The byte-level description, enough to write a second implementation, is `docs/PROTOCOL.md`
+//! in the repository.
+
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+
+mod base64;
+pub mod caps;
+pub mod cuckoo;
+pub mod frame;
+pub mod hash;
+pub mod http;
+#[cfg(feature = "syntax")]
+pub mod page;
+pub mod payload;
+pub mod route;
+#[cfg(feature = "syntax")]
+pub mod schema;
+
+pub use caps::{Capability, CapabilityMask};
+pub use cuckoo::CacheDigest;
+pub use frame::{Frame, FrameDecoder, FrameEncoder, FrameError, FrameKind, FrameLimits};
+pub use hash::{SchemaHash, SymbolHash};
+pub use http::RpcName;
+pub use route::RoutePattern;

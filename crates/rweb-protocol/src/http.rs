@@ -1,0 +1,499 @@
+//! HTTP-level constants of the protocol: header names and their typed values, media types and
+//! content negotiation, status codes, and the URL paths under `/_rweb/`.
+
+use core::fmt;
+
+use crate::hash::{HashParseError, SchemaHash, SymbolHash};
+
+/// Request header on `POST` to an RPC path: the [`SchemaHash`] the calling stub was built with.
+/// Response header on a `409 Conflict` from an RPC path: the server's current hash.
+pub const HEADER_SCHEMA: &str = "x-rweb-schema";
+
+/// Request header on a page `GET` that accepts frames: the client's cache digest, a
+/// [`CacheDigest`](crate::cuckoo::CacheDigest) in its header form (base64url, no padding).
+pub const HEADER_CACHE: &str = "x-rweb-cache";
+
+/// Request header on a page `GET` that accepts frames: which frames to send ([`RequestMode`]).
+pub const HEADER_MODE: &str = "x-rweb-mode";
+
+/// The `Vary` value of every page response. The body depends on the representation (`Accept`),
+/// on the mode (`X-Rweb-Mode`) and, for sliced frame streams, on the cache digest
+/// (`X-Rweb-Cache`), so shared caches must key on all three.
+pub const VARY_PAGE: &str = "Accept, X-Rweb-Mode, X-Rweb-Cache";
+
+/// Media type of a frame stream (see [`frame`](crate::frame)).
+pub const MEDIA_FRAME: &str = "application/x-rweb-frame";
+/// `Content-Type` of the Markdown representation of a page.
+pub const MEDIA_MARKDOWN: &str = "text/markdown; charset=utf-8";
+/// `Content-Type` of the HTML representation of a page.
+pub const MEDIA_HTML: &str = "text/html; charset=utf-8";
+/// Media type of an RPC request or response body: the postcard encoding of the argument tuple,
+/// or of the function's return value.
+pub const MEDIA_RPC: &str = "application/x-rweb-rpc";
+
+/// Status of an RPC response whose request carried a schema hash the server no longer has. Its
+/// body is a code-only frame stream with the updated items.
+pub const STATUS_SCHEMA_CONFLICT: u16 = 409;
+
+/// Every path the protocol itself serves starts with this prefix; routes of an app never do.
+pub const PATH_PREFIX: &str = "/_rweb/";
+/// Prefix of the immutable item path: `/_rweb/sym/<64 lowercase hex digits>`.
+pub const SYMBOL_PATH_PREFIX: &str = "/_rweb/sym/";
+/// Prefix of the RPC path: `/_rweb/rpc/<segment>/<segment>/...` (an [`RpcName`] with `::`
+/// written as `/`).
+pub const RPC_PATH_PREFIX: &str = "/_rweb/rpc/";
+
+/// The path of the immutable, cacheable resource holding the source of one item.
+pub fn symbol_path(hash: &SymbolHash) -> String {
+    format!("{SYMBOL_PATH_PREFIX}{hash}")
+}
+
+/// The item hash named by a symbol path. Only the canonical form (lowercase hex, nothing after
+/// it) is accepted, so each item has exactly one URL for caches.
+pub fn parse_symbol_path(path: &str) -> Option<SymbolHash> {
+    let hex = path.strip_prefix(SYMBOL_PATH_PREFIX)?;
+    if hex.bytes().any(|b| b.is_ascii_uppercase()) {
+        return None;
+    }
+    hex.parse().ok()
+}
+
+/// Which representation of a page a request gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Representation {
+    /// A frame stream (`application/x-rweb-frame`), for the browser and the wasm shell.
+    Frame,
+    /// Markdown rendered from the page's data, for agents and command-line clients.
+    Markdown,
+    /// Semantic HTML, for everything else.
+    Html,
+}
+
+impl Representation {
+    /// In server preference order: when two are equally acceptable, matched by equally
+    /// specific ranges, the earlier one wins. HTML comes first so that a client which accepts
+    /// anything (`*/*`) gets the representation every client can read.
+    pub const ALL: [Representation; 3] = [Self::Html, Self::Markdown, Self::Frame];
+
+    /// The `Content-Type` of a response in this representation.
+    pub const fn content_type(self) -> &'static str {
+        match self {
+            Self::Frame => MEDIA_FRAME,
+            Self::Markdown => MEDIA_MARKDOWN,
+            Self::Html => MEDIA_HTML,
+        }
+    }
+
+    fn media_type(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Frame => ("application", "x-rweb-frame"),
+            Self::Markdown => ("text", "markdown"),
+            Self::Html => ("text", "html"),
+        }
+    }
+
+    /// Picks the representation for an `Accept` header value (`None` when the header is
+    /// absent, which accepts anything).
+    ///
+    /// Each representation gets the quality of the most specific media range that matches it
+    /// (`type/subtype` over `type/*` over `*/*`, as RFC 9110 says). The highest non-zero
+    /// quality wins; between equal qualities, the representation matched by the more specific
+    /// range wins (`text/markdown, */*` is Markdown), then the earlier one in
+    /// [`Representation::ALL`] (`*/*` is HTML). A missing header is HTML. `None` means nothing
+    /// offered is acceptable (a `406`).
+    pub fn negotiate(accept: Option<&str>) -> Option<Self> {
+        let Some(accept) = accept else {
+            return Some(Self::Html);
+        };
+        let ranges: Vec<MediaRange<'_>> = accept.split(',').filter_map(MediaRange::parse).collect();
+        let mut best: Option<(Self, (u16, u8))> = None;
+        for rep in Self::ALL {
+            let (ty, sub) = rep.media_type();
+            let Some(score) = ranges
+                .iter()
+                .filter_map(|range| range.specificity(ty, sub).map(|s| (s, range.quality)))
+                .max_by_key(|(specificity, _)| *specificity)
+                .map(|(specificity, quality)| (quality, specificity))
+            else {
+                continue;
+            };
+            if score.0 > 0 && best.is_none_or(|(_, b)| score > b) {
+                best = Some((rep, score));
+            }
+        }
+        best.map(|(rep, _)| rep)
+    }
+}
+
+/// One `type/subtype;params` element of an `Accept` header, quality in thousandths.
+struct MediaRange<'a> {
+    ty: &'a str,
+    sub: &'a str,
+    quality: u16,
+}
+
+impl<'a> MediaRange<'a> {
+    fn parse(text: &'a str) -> Option<Self> {
+        let mut parts = text.split(';');
+        let (ty, sub) = parts.next()?.trim().split_once('/')?;
+        let (ty, sub) = (ty.trim(), sub.trim());
+        if ty.is_empty() || sub.is_empty() || (ty == "*" && sub != "*") {
+            return None;
+        }
+        let mut quality = 1000;
+        for param in parts {
+            let Some((name, value)) = param.split_once('=') else {
+                continue;
+            };
+            if name.trim().eq_ignore_ascii_case("q") {
+                quality = parse_quality(value.trim())?;
+            }
+        }
+        Some(Self { ty, sub, quality })
+    }
+
+    /// How specifically this range matches `ty/sub`: 2 exact, 1 `type/*`, 0 `*/*`.
+    fn specificity(&self, ty: &str, sub: &str) -> Option<u8> {
+        if self.ty == "*" {
+            Some(0)
+        } else if !self.ty.eq_ignore_ascii_case(ty) {
+            None
+        } else if self.sub == "*" {
+            Some(1)
+        } else if self.sub.eq_ignore_ascii_case(sub) {
+            Some(2)
+        } else {
+            None
+        }
+    }
+}
+
+/// RFC 9110 `qvalue`: `0`, `1`, or up to three decimals. Anything else is invalid.
+fn parse_quality(text: &str) -> Option<u16> {
+    let (int, frac) = text.split_once('.').unwrap_or((text, ""));
+    if frac.len() > 3 || !frac.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut thousandths: u16 = 0;
+    for (i, digit) in frac.bytes().enumerate() {
+        thousandths += u16::from(digit - b'0') * [100, 10, 1][i];
+    }
+    match int {
+        "0" => Some(thousandths),
+        "1" if thousandths == 0 => Some(1000),
+        _ => None,
+    }
+}
+
+/// What a frame request asks for, read from [`HEADER_MODE`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RequestMode {
+    /// Route header, code the client lacks, and the initial props (header value `full`, or no
+    /// header).
+    #[default]
+    Full,
+    /// Route header and code only (header value `code`): the wasm shell already has the props
+    /// inline in the HTML it booted from.
+    CodeOnly,
+}
+
+impl RequestMode {
+    /// The header value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::CodeOnly => "code",
+        }
+    }
+
+    /// Reads the header value (`None` when the header is absent).
+    pub fn from_header(value: Option<&str>) -> Result<Self, HeaderValueError> {
+        match value.map(str::trim) {
+            None | Some("full") => Ok(Self::Full),
+            Some("code") => Ok(Self::CodeOnly),
+            Some(_) => Err(HeaderValueError::Mode),
+        }
+    }
+}
+
+/// A protocol header whose value could not be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HeaderValueError {
+    /// `X-Rweb-Mode` was neither `full` nor `code`.
+    Mode,
+    /// `X-Rweb-Schema` was not `0x` and 16 hex digits.
+    Schema(HashParseError),
+    /// `X-Rweb-Cache` was not 342 characters of unpadded base64url.
+    Cache,
+}
+
+impl fmt::Display for HeaderValueError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Mode => write!(f, "{HEADER_MODE} must be `full` or `code`"),
+            Self::Schema(e) => write!(f, "{HEADER_SCHEMA}: {e}"),
+            Self::Cache => write!(
+                f,
+                "{HEADER_CACHE} must be the 342-character base64url form of the cache digest"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for HeaderValueError {}
+
+/// Reads an [`HEADER_SCHEMA`] value.
+pub fn parse_schema_header(value: &str) -> Result<SchemaHash, HeaderValueError> {
+    value.trim().parse().map_err(HeaderValueError::Schema)
+}
+
+/// Why a server function name is not valid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RpcNameError {
+    /// The name, or one of its `::` segments, is empty.
+    Empty,
+    /// A segment is not a Rust identifier made of ASCII letters, digits and `_`.
+    BadSegment(String),
+    /// The name is longer than [`RpcName::MAX_LEN`] bytes.
+    TooLong,
+}
+
+impl fmt::Display for RpcNameError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => f.write_str("a server function name has an empty segment"),
+            Self::BadSegment(s) => write!(f, "`{s}` is not an ASCII Rust identifier"),
+            Self::TooLong => write!(f, "longer than {} bytes", RpcName::MAX_LEN),
+        }
+    }
+}
+
+impl std::error::Error for RpcNameError {}
+
+/// The name of a server function: its module path inside the crate and its name, joined by
+/// `::` (`orders::load_order`, or `ping` at the crate root). The crate's own name is not part
+/// of it, so renaming the crate does not change any RPC path.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RpcName(String);
+
+impl RpcName {
+    /// Longest accepted name, in bytes.
+    pub const MAX_LEN: usize = 1024;
+
+    /// Reads `a::b::name`. `r#` prefixes of raw identifiers are dropped.
+    pub fn parse(text: &str) -> Result<Self, RpcNameError> {
+        Self::from_segments(text.split("::"))
+    }
+
+    /// The name of function `fn_name` declared in the module whose `module_path!()` is
+    /// `module_path` (its first segment, the crate name, is dropped).
+    pub fn from_module_path(module_path: &str, fn_name: &str) -> Result<Self, RpcNameError> {
+        Self::from_segments(module_path.split("::").skip(1).chain([fn_name]))
+    }
+
+    fn from_segments<'a>(segments: impl Iterator<Item = &'a str>) -> Result<Self, RpcNameError> {
+        let mut out = String::new();
+        for segment in segments {
+            let segment = segment.strip_prefix("r#").unwrap_or(segment);
+            if segment.is_empty() {
+                return Err(RpcNameError::Empty);
+            }
+            if !is_ascii_ident(segment) {
+                return Err(RpcNameError::BadSegment(segment.to_owned()));
+            }
+            if !out.is_empty() {
+                out.push_str("::");
+            }
+            out.push_str(segment);
+            if out.len() > Self::MAX_LEN {
+                return Err(RpcNameError::TooLong);
+            }
+        }
+        if out.is_empty() {
+            return Err(RpcNameError::Empty);
+        }
+        Ok(Self(out))
+    }
+
+    /// The name as `a::b::name`.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The URL path of the function: [`RPC_PATH_PREFIX`] then the segments joined by `/`.
+    pub fn rpc_path(&self) -> String {
+        format!("{RPC_PATH_PREFIX}{}", self.0.replace("::", "/"))
+    }
+
+    /// The name an RPC path addresses (`None` for anything else).
+    pub fn from_rpc_path(path: &str) -> Option<Self> {
+        let rest = path.strip_prefix(RPC_PATH_PREFIX)?;
+        if rest.contains("::") || rest.starts_with("r#") || rest.contains("/r#") {
+            return None;
+        }
+        Self::from_segments(rest.split('/')).ok()
+    }
+}
+
+fn is_ascii_ident(s: &str) -> bool {
+    let mut bytes = s.bytes();
+    match bytes.next() {
+        Some(b) if b.is_ascii_alphabetic() || b == b'_' => {}
+        _ => return false,
+    }
+    s != "_" && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+impl fmt::Display for RpcName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl fmt::Debug for RpcName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "RpcName({})", self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn symbol_paths_are_canonical() {
+        let hash = SymbolHash::of(b"fn a() {}");
+        let path = symbol_path(&hash);
+        assert!(path.starts_with("/_rweb/sym/"));
+        assert_eq!(parse_symbol_path(&path), Some(hash));
+        assert_eq!(parse_symbol_path(&path.to_uppercase()), None);
+        assert_eq!(parse_symbol_path(&format!("{path}/")), None);
+        assert_eq!(parse_symbol_path("/_rweb/sym/"), None);
+        assert_eq!(parse_symbol_path("/orders/42"), None);
+    }
+
+    #[test]
+    fn rpc_names() {
+        let name = RpcName::from_module_path("my_app::pages::orders", "load_order").unwrap();
+        assert_eq!(name.as_str(), "pages::orders::load_order");
+        assert_eq!(name.rpc_path(), "/_rweb/rpc/pages/orders/load_order");
+        assert_eq!(RpcName::from_rpc_path(&name.rpc_path()), Some(name.clone()));
+        assert_eq!(RpcName::parse("pages::orders::load_order").unwrap(), name);
+        assert_eq!(
+            RpcName::from_module_path("my_app", "ping")
+                .unwrap()
+                .as_str(),
+            "ping"
+        );
+        assert_eq!(
+            RpcName::from_module_path("my_app::r#type", "r#match")
+                .unwrap()
+                .as_str(),
+            "type::match"
+        );
+        assert_eq!(RpcName::parse(""), Err(RpcNameError::Empty));
+        assert_eq!(RpcName::parse("a::::b"), Err(RpcNameError::Empty));
+        assert_eq!(
+            RpcName::parse("a::b-c"),
+            Err(RpcNameError::BadSegment("b-c".into()))
+        );
+        assert_eq!(
+            RpcName::parse("_"),
+            Err(RpcNameError::BadSegment("_".into()))
+        );
+        assert_eq!(
+            RpcName::parse(&"a".repeat(2000)),
+            Err(RpcNameError::TooLong)
+        );
+        assert_eq!(RpcName::from_rpc_path("/_rweb/rpc/a/../b"), None);
+        assert_eq!(RpcName::from_rpc_path("/_rweb/rpc/a::b"), None);
+        assert_eq!(RpcName::from_rpc_path("/_rweb/rpc/"), None);
+        assert_eq!(RpcName::from_rpc_path("/_rweb/rpc/r#a"), None);
+    }
+
+    #[test]
+    fn negotiation_follows_specificity_and_quality() {
+        use Representation::*;
+        let browser = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+        assert_eq!(Representation::negotiate(Some(browser)), Some(Html));
+        assert_eq!(
+            Representation::negotiate(Some("application/x-rweb-frame")),
+            Some(Frame)
+        );
+        assert_eq!(
+            Representation::negotiate(Some("text/markdown")),
+            Some(Markdown)
+        );
+        assert_eq!(Representation::negotiate(Some("*/*")), Some(Html));
+        assert_eq!(
+            Representation::negotiate(Some("text/markdown, */*")),
+            Some(Markdown)
+        );
+        assert_eq!(
+            Representation::negotiate(Some("text/markdown, text/html")),
+            Some(Html)
+        );
+        assert_eq!(Representation::negotiate(None), Some(Html));
+        assert_eq!(
+            Representation::negotiate(Some("text/markdown;q=0.5, text/html")),
+            Some(Html)
+        );
+        assert_eq!(
+            Representation::negotiate(Some("text/*, text/html;q=0")),
+            Some(Markdown)
+        );
+        assert_eq!(Representation::negotiate(Some("application/json")), None);
+        assert_eq!(
+            Representation::negotiate(Some("text/html;q=2, text/markdown;q=0.1")),
+            Some(Markdown),
+            "an invalid q drops its range"
+        );
+        assert_eq!(
+            Representation::negotiate(Some("Text/Markdown; charset=utf-8")),
+            Some(Markdown)
+        );
+    }
+
+    #[test]
+    fn quality_values() {
+        assert_eq!(parse_quality("0"), Some(0));
+        assert_eq!(parse_quality("1"), Some(1000));
+        assert_eq!(parse_quality("1.000"), Some(1000));
+        assert_eq!(parse_quality("0.85"), Some(850));
+        assert_eq!(parse_quality("1.5"), None);
+        assert_eq!(parse_quality("0.1234"), None);
+        assert_eq!(parse_quality("x"), None);
+    }
+
+    #[test]
+    fn mode_header() {
+        assert_eq!(RequestMode::from_header(None), Ok(RequestMode::Full));
+        assert_eq!(
+            RequestMode::from_header(Some("code")),
+            Ok(RequestMode::CodeOnly)
+        );
+        assert_eq!(
+            RequestMode::from_header(Some("full")),
+            Ok(RequestMode::Full)
+        );
+        assert_eq!(
+            RequestMode::from_header(Some("props")),
+            Err(HeaderValueError::Mode)
+        );
+        for mode in [RequestMode::Full, RequestMode::CodeOnly] {
+            assert_eq!(RequestMode::from_header(Some(mode.as_str())), Ok(mode));
+        }
+    }
+
+    #[test]
+    fn schema_header() {
+        assert_eq!(
+            parse_schema_header(" 0x8F2A19C04411B002 "),
+            Ok(SchemaHash::from_u64(0x8F2A_19C0_4411_B002))
+        );
+        assert!(matches!(
+            parse_schema_header("8F2A"),
+            Err(HeaderValueError::Schema(_))
+        ));
+    }
+}
