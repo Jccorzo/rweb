@@ -1,6 +1,6 @@
 //! The slicer: what one route (or one server stub) needs of the client source.
 //!
-//! A route's slice is the closure of its page (see [`crate::graph`] for the rules) over the
+//! A route's slice is the closure of its page (`docs/SERVER.md` gives the rules) over the
 //! client source, taken a whole top-level item at a time: reaching anything inside an item (a
 //! function in an inline module) brings the whole client item, and so everything it names. Each
 //! module of the slice lists the items the route needs in source order; a `use` declaration

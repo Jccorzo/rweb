@@ -6,7 +6,8 @@
 //!
 //! - A `#[server]` function becomes a stub whose body is one call carrying the function's name
 //!   and schema hash; the body stays on the server.
-//! - What clients see is the closure (see [`crate::graph`]) of the pages and the server stubs.
+//! - What clients see is the closure (`docs/SERVER.md` gives the rules) of the pages and the
+//!   server stubs.
 //!   Everything else is dropped: helpers only server bodies call, constants and types only they
 //!   use, loaders, statics, and anything `#[cfg]`'d out for clients.
 //! - A client item that names something clients cannot have (a static, a loader, an item or

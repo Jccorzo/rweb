@@ -44,8 +44,8 @@ fn url_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || "-._~:/?#[]@!$&'()*+,;=%".contains(c)
 }
 
-/// A URL that is safe to follow from a page: relative, or one of [`SAFE_SCHEMES`]. Control
-/// characters and whitespace are removed first (browsers ignore them inside a scheme, so
+/// A URL that is safe to follow from a page: relative, or `http:`, `https:` or `mailto:`.
+/// Control characters and whitespace are removed first (browsers ignore them inside a scheme, so
 /// `java\tscript:` is `javascript:`), and every character a URL cannot hold as is (quotes,
 /// `<`, `>`, `\`, non-ASCII ...) is percent-encoded. `None` for any other scheme.
 pub fn safe_url(url: &str) -> Option<String> {

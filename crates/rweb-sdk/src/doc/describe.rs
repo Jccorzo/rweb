@@ -55,7 +55,10 @@ impl Shape {
 }
 
 impl Document {
-    /// Describes a value: see the [module docs](self). A value that cannot be serialized is
+    /// Describes a value: a struct's plain fields become a two-column table and its nested
+    /// values sections with a heading; a list of records with the same plain fields becomes a
+    /// table with one row each, a list of plain values a bulleted list; an enum variant is its
+    /// name, followed by its fields if it has any. A value that cannot be serialized is
     /// described by the error's text.
     ///
     /// ```
