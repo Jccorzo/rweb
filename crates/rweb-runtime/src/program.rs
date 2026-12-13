@@ -5,7 +5,7 @@
 //! Module sources come from the network, so they are hostile: nesting is bounded before any
 //! parser recurses into it, and every refusal is a [`Diagnostic`] with a place.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use hot_ui::types::TypeHint;
 use proc_macro2::Span;
@@ -115,13 +115,13 @@ impl Program {
         let mut methods = HashMap::new();
         let mut files = Vec::new();
         for (name, source, items) in modules {
-            if name == workaround::PRELUDE_MODULE {
+            if name == "rweb" || name.starts_with("rweb::") {
                 errors.push(Diagnostic::at(
                     &name,
                     1,
                     1,
                     format!(
-                        "a module may not be named `{name}`: the runtime's prelude has that name"
+                        "a module may not be named `{name}`: the runtime's prelude lives under `rweb`"
                     ),
                 ));
                 continue;
@@ -392,11 +392,18 @@ pub fn item_key(source: &str) -> Option<String> {
 /// item it is a version of, in place; the rest of the new items follow; old items the update
 /// did not touch stay. A `409` sends only what the server function's stub needs, so the rest
 /// of the page's module must survive it.
+///
+/// A `use` is a version of an old `use` when it brings in at least every name the old one did;
+/// a new `use` whose every name an old `use` that stays already brings in from the same path is
+/// left out (the update pruned a group the page still needs whole), so no name is imported
+/// twice.
 pub fn merge_items(
     old: &[(SymbolHash, String)],
     new: &[(SymbolHash, String)],
 ) -> Vec<(SymbolHash, String)> {
     let new_keys: Vec<Option<String>> = new.iter().map(|(_, s)| item_key(s)).collect();
+    let new_uses: Vec<Option<BTreeMap<String, String>>> =
+        new.iter().map(|(_, s)| use_imports(s)).collect();
     let mut used = vec![false; new.len()];
     let mut out = Vec::with_capacity(old.len() + new.len());
     for (hash, source) in old {
@@ -407,12 +414,22 @@ pub fn merge_items(
             continue;
         }
         let key = item_key(source);
-        let replacement = key.as_ref().and_then(|k| {
-            new_keys
-                .iter()
-                .position(|n| n.as_ref() == Some(k))
-                .filter(|&i| !used[i])
-        });
+        let free = |i: &usize| !used[*i];
+        let replacement = key
+            .as_ref()
+            .and_then(|k| {
+                (0..new.len())
+                    .filter(free)
+                    .find(|&i| new_keys[i].as_ref() == Some(k))
+            })
+            .or_else(|| {
+                let names = use_imports(source)?;
+                (0..new.len()).filter(free).find(|&i| {
+                    new_uses[i]
+                        .as_ref()
+                        .is_some_and(|n| names.keys().all(|a| n.contains_key(a)))
+                })
+            });
         match replacement {
             Some(i) => {
                 used[i] = true;
@@ -421,12 +438,70 @@ pub fn merge_items(
             None => out.push((*hash, source.clone())),
         }
     }
+    let kept: BTreeMap<String, String> = out
+        .iter()
+        .filter_map(|(_, s)| use_imports(s))
+        .flatten()
+        .collect();
     for (i, item) in new.iter().enumerate() {
-        if !used[i] && !out.iter().any(|(h, _)| *h == item.0) {
+        let redundant = new_uses[i]
+            .as_ref()
+            .is_some_and(|n| n.iter().all(|(a, p)| kept.get(a) == Some(p)));
+        if !used[i] && !redundant && !out.iter().any(|(h, _)| *h == item.0) {
             out.push(item.clone());
         }
     }
     out
+}
+
+/// The names a `use` item brings in, each with the path it names (`Order` to
+/// `crate::models::Order`; a glob as `*crate::models` to itself); `None` for any other item.
+fn use_imports(source: &str) -> Option<BTreeMap<String, String>> {
+    fn walk(tree: &syn::UseTree, prefix: &mut Vec<String>, out: &mut BTreeMap<String, String>) {
+        let path = |prefix: &[String], last: &str| {
+            let mut p = prefix.to_vec();
+            p.push(last.to_owned());
+            p.join("::")
+        };
+        match tree {
+            syn::UseTree::Path(p) => {
+                prefix.push(p.ident.to_string());
+                walk(&p.tree, prefix, out);
+                prefix.pop();
+            }
+            syn::UseTree::Name(n) if n.ident == "self" => {
+                out.insert(
+                    prefix.last().cloned().unwrap_or_default(),
+                    prefix.join("::"),
+                );
+            }
+            syn::UseTree::Name(n) => {
+                out.insert(n.ident.to_string(), path(prefix, &n.ident.to_string()));
+            }
+            syn::UseTree::Rename(r) => {
+                out.insert(r.rename.to_string(), path(prefix, &r.ident.to_string()));
+            }
+            syn::UseTree::Glob(_) => {
+                let p = format!("*{}", prefix.join("::"));
+                out.insert(p.clone(), p);
+            }
+            syn::UseTree::Group(g) => {
+                for t in &g.items {
+                    walk(t, prefix, out);
+                }
+            }
+        }
+    }
+    if parse_module("item", source).is_err() {
+        return None;
+    }
+    let file = syn::parse_file(source).ok()?;
+    let [syn::Item::Use(u)] = file.items.as_slice() else {
+        return None;
+    };
+    let mut out = BTreeMap::new();
+    walk(&u.tree, &mut Vec::new(), &mut out);
+    Some(out)
 }
 
 /// Parses a module after bounding its nesting.
@@ -624,7 +699,11 @@ mod tests {
             stub.ret,
             TypeHint::Result(
                 Box::new(TypeHint::Named(vec!["models".into(), "Order".into()])),
-                Box::new(TypeHint::Named(vec!["rweb".into(), "RpcError".into()]))
+                Box::new(TypeHint::Named(vec![
+                    "rweb".into(),
+                    "prelude".into(),
+                    "RpcError".into()
+                ]))
             )
         );
     }
@@ -705,6 +784,38 @@ mod tests {
     }
 
     #[test]
+    fn an_update_that_prunes_a_use_group_does_not_import_twice() {
+        let item = |s: &str| (SymbolHash::of(s.as_bytes()), s.to_owned());
+        let old = vec![
+            item("use crate::models::{Order, OrderStatus, money};"),
+            item("use rweb::prelude::*;"),
+            item("use crate::db;"),
+            item("pub fn page() -> u64 { money(1) }"),
+        ];
+        // What a `409` sends for a stub that needs only two of the names.
+        let new = vec![
+            item("use crate::models::{Order, OrderStatus};"),
+            item("use rweb::prelude::*;"),
+            item("use crate::db::{self, Store};"),
+        ];
+        let merged: Vec<String> = merge_items(&old, &new)
+            .into_iter()
+            .map(|(_, s)| s)
+            .collect();
+        assert_eq!(
+            merged,
+            vec![
+                // Still everything the page imported.
+                "use crate::models::{Order, OrderStatus, money};",
+                "use rweb::prelude::*;",
+                // Brings in more than the old one: its new version.
+                "use crate::db::{self, Store};",
+                "pub fn page() -> u64 { money(1) }",
+            ]
+        );
+    }
+
+    #[test]
     fn a_module_may_not_take_the_prelude_name() {
         let src = "pub enum RpcError { Forged }";
         let errors = Program::analyze(vec![(
@@ -728,7 +839,8 @@ mod tests {
         let hint = TypeHint::Result(
             Box::new(TypeHint::Unit),
             Box::new(TypeHint::Named(vec![
-                workaround::PRELUDE_MODULE.to_owned(),
+                "rweb".to_owned(),
+                "prelude".to_owned(),
                 "RpcError".to_owned(),
             ])),
         );

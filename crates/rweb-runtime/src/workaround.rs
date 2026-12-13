@@ -32,7 +32,7 @@ pub fn schema_from_text(text: &str) -> Option<SchemaHash> {
 pub const PRELUDE_TYPES: &[&str] = &["RpcError"];
 
 /// The engine module name of the interpreter's prelude declarations.
-pub const PRELUDE_MODULE: &str = "rweb";
+pub const PRELUDE_MODULE: &str = "rweb::prelude";
 
 /// WORKAROUND (hot-ui 0.2.0: `WireType::Hint` resolves a one-segment name only in the module
 /// given, not through its `use` imports, and resolves a longer path only as `module::Name`
@@ -77,7 +77,11 @@ fn qualify_path(
                 return vec![module.to_owned(), name.clone()];
             }
             if PRELUDE_TYPES.contains(&name.as_str()) {
-                return vec![PRELUDE_MODULE.to_owned(), name.clone()];
+                return PRELUDE_MODULE
+                    .split("::")
+                    .map(str::to_owned)
+                    .chain([name.clone()])
+                    .collect();
             }
             vec![name.clone()]
         }
@@ -401,7 +405,11 @@ mod tests {
                     "models".into(),
                     "Order".into()
                 ])))),
-                Box::new(TypeHint::Named(vec!["rweb".into(), "RpcError".into()]))
+                Box::new(TypeHint::Named(vec![
+                    "rweb".into(),
+                    "prelude".into(),
+                    "RpcError".into()
+                ]))
             )
         );
         let local: syn::Type = syn::parse_str("Option<crate::orders::Local>").unwrap();

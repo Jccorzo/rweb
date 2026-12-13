@@ -154,7 +154,7 @@ Page code reaches exactly this, and nothing else:
 
 Refused before anything runs, each with a diagnostic at file:line:col: `println!`, `print!`,
 `eprintln!`, `eprint!`, `dbg!`, `env!`, `option_env!`, `include_str!`, `include_bytes!`, `unsafe`, `extern`, `cx.background_executor()` and `foreground_executor()`,
-and a module named `rweb`. Paths into `std::fs`, `std::process`, `std::env`, `std::net`,
+and a module named `rweb` or `rweb::..` (the runtime declares `RpcError` for page code in `rweb::prelude`). Paths into `std::fs`, `std::process`, `std::env`, `std::net`,
 `std::thread`, `std::time`, the clipboard, URL opening, file dialogs and quitting are not
 registered anywhere, so they fail as unknown functions or methods, by full path, through `use`,
 and through `use ... as`.
