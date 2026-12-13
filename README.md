@@ -27,9 +27,8 @@ pub fn order_page(order: &Order, net: OriginHttp, window: &mut Window, cx: &mut 
 
 ## Status
 
-**Early: the protocol, the SDK, the macros, the server, the client runtime, the document view
-and the 3D view exist; the browser applications do not yet.** Nothing is published; every
-crate has `publish = false`.
+**0.1.0, not published: every part exists and is tested on macOS; nothing is on crates.io
+(every crate has `publish = false`).** Linux, Windows and Android are not verified.
 
 | Crate | What it is | State |
 |---|---|---|
@@ -40,8 +39,9 @@ crate has `publish = false`.
 | `crates/rweb-runtime` | A browser tab without a window: transport, verified symbol cache, sandboxed engine, the tab state machine, capabilities, memory limits, live upgrade on schema changes; a headless backend, a native fetcher (feature `native`) and a GPUI backend (feature `gpui`). Its core builds for `wasm32-unknown-unknown`. See [`docs/RUNTIME.md`](docs/RUNTIME.md). | built |
 | `crates/rweb-flow` | The document view: a Fenwick-tree virtualizer with scroll anchoring, a two-tier shaping cache under one byte budget, UAX #14 line breaking with bidi, layout of every block kind, selection and copy (text and Markdown) across off-screen blocks, find with `memmem`; a pure-Rust HarfRust shaper and the `DocumentFlow` GPUI element (feature `gpui`). Its core builds for `wasm32-unknown-unknown`. See [`docs/FLOW.md`](docs/FLOW.md). | built |
 | `crates/rweb-3d` | The 3D view: a gate for page-written WGSL (parse, validate, interface, static cost bound), per-origin GPU memory quotas charged before anything is created, glTF 2.0 loading for hostile input, an orbit camera, BVH picking, a wgpu PBR renderer with MSAA and instancing (feature `wgpu`), and the `Scene3dView` GPUI element (feature `gpui`). Its core builds for `wasm32-unknown-unknown`. See [`docs/THREE_D.md`](docs/THREE_D.md). | built |
-| `apps/rweb-browser` | The desktop browser. | planned |
-| `apps/rweb-wasm-shell` | A small WebAssembly shell that runs rweb pages in ordinary browsers. | planned |
+| `apps/rweb-browser` | The desktop browser on GPUI: tabs, history across origins with scroll restore, a URL bar with security state and retry, permission prompts in the chrome with revocable grant pills, find and copy, a devtools drawer (source with local hot edit, transfers, cache, memory, GPU, diagnostics), `--smoke`. Its model builds on 1.94; the window needs feature `gpui` (stable). See [`docs/BROWSER.md`](docs/BROWSER.md). | built |
+| `apps/rweb-wasm-shell` | The WebAssembly shell that runs rweb pages in ordinary browsers: boots from the HTML's inline state, renders interactive pages to the DOM over the same runtime, fetches with `fetch`. See [`docs/WEB.md`](docs/WEB.md). | built |
+| `tools/rweb-shell-build` | Builds the shell's served files (wasm-bindgen as a library). | built |
 
 `examples/orders` is a complete app: a list page and a page per order with loaders, an
 interactive page that calls both server functions from click handlers, a 25,000-word handbook
@@ -53,6 +53,18 @@ server-only store and secrets that never reach clients. Run it with `cargo run -
 curl -H 'Accept: text/html' http://127.0.0.1:3000/orders/1
 curl -H 'Accept: text/markdown' http://127.0.0.1:3000/orders
 curl -H 'Accept: application/x-rweb-frame' http://127.0.0.1:3000/orders/1 | xxd | head
+```
+
+Open it in the desktop browser, or in any web browser with the wasm shell:
+
+```sh
+cargo +stable run -p rweb-browser --features gpui -- localhost:3000/orders
+
+cargo +stable build -p rweb-wasm-shell --target wasm32-unknown-unknown --release
+cargo run -p rweb-shell-build -- \
+    target/wasm32-unknown-unknown/release/rweb_wasm_shell.wasm target/rweb-shell
+RWEB_SHELL_DIR=target/rweb-shell cargo run -p rweb-example-orders
+# then open http://127.0.0.1:3000/orders/1/actions
 ```
 
 Its end-to-end tests run a real server on a loopback port. `tests/e2e.rs` checks the wire with
@@ -88,7 +100,8 @@ as a server build and as a client build, and test the macros' output in both.
   code.
 
 The bytes, headers and paths are specified in [`docs/PROTOCOL.md`](docs/PROTOCOL.md); what the
-server sends to clients and what it refuses is in [`docs/SERVER.md`](docs/SERVER.md).
+server sends to clients and what it refuses is in [`docs/SERVER.md`](docs/SERVER.md); the trust
+boundaries and what is not defended against are in [`docs/SECURITY.md`](docs/SECURITY.md).
 
 ## Checks
 
@@ -101,17 +114,20 @@ cargo clippy --workspace --all-targets -- -D warnings                       # 1.
 cargo test --workspace                                                      # 1.94, without GPUI
 cargo +stable clippy --workspace --all-targets --all-features -- -D warnings
 cargo +stable test --workspace --all-features
+cargo +stable test -p rweb-server --test e2e_fullstack_negotiation                # the end-to-end gate
 RUSTDOCFLAGS="-D warnings" cargo +stable doc --no-deps --workspace --all-features
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace                 # 1.94
 cargo check -p rweb-protocol -p rweb-sdk -p rweb-runtime -p rweb-flow -p rweb-3d --target wasm32-unknown-unknown
+cargo +stable build -p rweb-wasm-shell --target wasm32-unknown-unknown --release
 cargo clippy -p rweb-example-orders --no-default-features --all-targets -- -D warnings
 ```
 
 CI runs everything except the GPUI and GPU builds (`--all-features` turns on the `gpui` and
-`gpui-test` features of `rweb-runtime`, `rweb-flow` and `rweb-3d`, and `rweb-3d`'s `wgpu`).
-Run them locally:
+`gpui-test` features of `rweb-runtime`, `rweb-flow`, `rweb-3d` and `rweb-browser`, and
+`rweb-3d`'s `wgpu`). Run them locally:
 
 ```sh
+cargo +stable test -p rweb-browser --all-features
 cargo +stable test -p rweb-runtime --features gpui-test --test gpui
 cargo +stable test -p rweb-flow --features gpui-test --test gpui
 cargo +stable test -p rweb-3d --features gpui-test --test gpui
@@ -132,7 +148,18 @@ The document view's measurements (reported, never asserted) come from
 `cargo +stable bench -p rweb-flow --features gpui`; the 3D view's from
 `cargo bench -p rweb-3d --features wgpu`.
 
-Tests use no network beyond loopback, no fixed ports, no clock and no sleeps. Property tests (`proptest`) cover the frame codec
+The end-to-end gate (`crates/rweb-server/tests/e2e_fullstack_negotiation.rs`) runs the orders
+example's real server and the native client runtime over loopback: code frames before props and
+the first rendered tree (the time to it is printed, about 3–4 ms in a debug build and 1 ms in
+release on the development Mac), Markdown, semantic HTML whose inline state decodes to the same
+props, no server-only token in any client source, and a schema change while a tab is open that
+upgrades the page in place. `crates/rweb-runtime/tests/capabilities.rs` drives every capability
+method from page code through the prompts, including refusals and revocation. The browser's
+headless window tests browse the example, follow links and `Navigator.go`, go back with scroll
+restored, find in the handbook, hot edit in devtools, answer and revoke prompts, and release a
+closed tab's GPU memory.
+
+Tests use no network beyond loopback, no fixed ports, no sleeps, and no assertions on time. Property tests (`proptest`) cover the frame codec
 under arbitrary chunking and arbitrary input, the cache digest, the schema hash, the
 document view's height tree and scroll anchoring, and the glTF loader under truncated and
 mutated files.

@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 (not published)
+
+The first complete version: every crate and both applications exist and are tested on macOS.
+Nothing is on crates.io; every crate has `publish = false`.
 
 ### Added
 
@@ -156,10 +159,58 @@
 - `docs/THREE_D.md`: the presentation paths and where each is available, the shader policy
   and its limits, the quota, glTF support and limits, measurements and known gaps.
 
+- `rweb-runtime`, permissions: one grant state machine (`GrantState`: not asked, pending,
+  granted for the page, for the session or by policy, denied, revoked) in `GrantTable`, with
+  prompts (`Prompt`, `Ask`, `Answer`) queued per tab, dropped with the page that raised them, and
+  answered through `Runtime::answer_prompt`; `Runtime::revoke_grant` and `GrantTable::granted`
+  for the chrome; `Embedder::elevated_policy` and `prompts_changed`; every capability use checked
+  at the moment of use (`GrantTable::check_use`), asynchronous uses waiting for the answer;
+  `CrossOriginHttp` asks per other origin and needs `https://` (or loopback `http://`).
+- `rweb-runtime`: `nav`, one resolver for links and `Navigator.go` (paths, relative paths, https
+  URLs, loopback http; everything else refused); navigation requests recorded with the page that
+  made them and taken with `TabHandle::take_navigation_requests` (requests of a page no longer
+  shown are dropped); `TabHandle::resolve_link`.
+- `rweb-runtime`, feature `native`: TLS (rustls with platform roots), HTTP/2 with one pooled
+  connection per origin, plain HTTP only to loopback, same-origin redirects, `NativeLimits` and
+  `NativeConfig` bounding every phase in time and size.
+- `rweb-runtime`: a persistent symbol cache (`cache::disk::DiskStore`, one partition per origin
+  named by a keyed hash, files written whole, verified on load), `Runtime::with_cache_dir`,
+  `with_cache_stores`, `cache_persistence`, and per-load `CacheStats`.
+- `rweb-runtime`, feature `web`: `web::WebFetcher` over the browser's `fetch`;
+  `TabHandle::open_with_props` (a page whose props came inline in HTML);
+  `TreeTab::tasks_detached`.
+- `rweb-runtime`: `Runtime::with_clock` and a per-tab transfer log (`TransferStats::log`);
+  `TabHandle::edit_locally` for devtools.
+- `rweb-3d`: presentation to a canvas or window surface (`GpuContext::request_presenting`,
+  `PresentSurface`).
+- `rweb-server`: serving the wasm shell (`ShellAssets`, `ServerConfig::with_shell`, immutable
+  `/_rweb/shell/<hash>/` files) and referencing it from HTML.
+- `apps/rweb-wasm-shell` and `tools/rweb-shell-build`: rweb pages in ordinary browsers.
+- `apps/rweb-browser`: the desktop browser on GPUI (tabs, history across origins with scroll
+  restore, URL bar with security state and retry, prompts in the chrome with revocable pills,
+  find and copy, devtools with local hot edit, `--smoke`).
+- The end-to-end gate `crates/rweb-server/tests/e2e_fullstack_negotiation.rs`; the orders
+  example gains order 42.
+- `docs/BROWSER.md`, `docs/WEB.md`, `docs/SECURITY.md`.
+
 ### Changed
 
 - `rweb-runtime`: `PageOutput::Scene` holds a `Box<Scene3dDesc>`.
+- `rweb-runtime`: elevated capabilities no longer go through `Embedder::confirm_elevated` (removed):
+  a page with an elevated capability always renders, and its uses answer `Err` until the user or
+  the embedder's policy allows them. `GrantTable::obtain` became `mint` (per tab and page).
+- `rweb-runtime`: `TabContext::navigation_requests` holds `NavigationRequest`s; the wasm shell
+  follows only requests of the page it shows.
+- `rweb-runtime`, feature `native`: `NativeFetcher::new` takes a `NativeConfig`;
+  `NativeFetcher::default()` replaces the unit value.
 
 - The Markdown renderer and its escapes moved from `rweb-server` into `rweb::doc::markdown`,
   so the server and the document view's copy share one definition (`blocks_markdown` renders
   a list of blocks).
+
+### Fixed
+
+- `rweb-3d`: the multisampled color target used a fixed format instead of the surface's, so a
+  `Bgra8UnormSrgb` surface failed with multisampling.
+- `rweb-runtime`, feature `native`: it built only when another crate turned on hyper's `server`
+  feature.

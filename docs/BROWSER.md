@@ -82,9 +82,13 @@ late, changes nothing.
 
 ## Permissions
 
-Pages hold capabilities their server granted in the page head. Ordinary ones (the key-value
-store, timers) need no prompt. Elevated ones (clipboard, file picker, `Navigator`, cross-origin
-requests) ask the first time a page uses them:
+A page gets only the capabilities its signature declares (the route header lists them). Ordinary
+ones (requests to its own origin, its key-value store, `Navigator`) need no prompt. Elevated ones
+need the user's consent: the clipboard and the file picker are asked for when the page loads (the
+page renders meanwhile, and a use waits for the answer), and cross-origin requests are asked for
+per other origin at the first request to it ("wants to send requests to https://api.example.com").
+A second request while a prompt shows waits behind it; a prompt of a page the tab has left is
+dropped, and an answer to it is ignored.
 
 - The prompt is drawn by the browser in the chrome, below the URL bar and above the page area.
   A page's elements are laid out inside the page area and clipped to it, and their styles have
@@ -92,7 +96,7 @@ requests) ask the first time a page uses them:
   in its place.
 - It names the origin and what is asked: "http://app.test wants to read your clipboard".
 - **Allow on this page** lasts until the tab leaves the page. **Allow until quit** lasts for the
-  origin until the browser exits. **Deny** fails the page's call.
+  origin until the browser exits. **Deny** makes the page's call return an error for the rest of the page's life.
 - Each granted permission shows as a pill under the URL bar. Clicking a pill revokes it at once:
   the token the page holds stops working and its next call fails.
 - Nothing is persisted: grants live in memory.

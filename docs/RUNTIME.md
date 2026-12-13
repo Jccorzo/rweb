@@ -10,7 +10,7 @@ and has no GPUI, tokio, threads or clocks in its core, so it builds for
 |---|---|---|
 | `transport::Fetcher` | one HTTP exchange, the body as a stream of chunks | `native::NativeFetcher` (feature `native`: hyper, tokio and rustls; HTTPS over HTTP/2 or HTTP/1.1, plain HTTP to loopback only; see below), `web::WebFetcher` (feature `web`, wasm32 only: the browser's `fetch`), test fetchers |
 | `cache::CacheStore` | persistence for verified items and their order of use | `cache::MemoryStore`, `cache::disk::DiskStore` (not on wasm32) |
-| `caps::Embedder` | permission decisions, the clipboard, the file picker | `caps::DefaultEmbedder` (non-elevated allowed, elevated denied, services unavailable) |
+| `caps::Embedder` | permission decisions, the clipboard, the file picker | `caps::DefaultEmbedder` (ordinary capabilities allowed, elevated denied without a prompt, services unavailable) |
 | `bridge::TabBackend` | which tab a running call belongs to | `tree::TreeBackend` (headless), `gpui::GpuiBackend` (feature `gpui`) |
 
 Futures are plain `Future`s polled by whatever executor the embedder has; nothing in the core
@@ -140,8 +140,8 @@ Page code reaches exactly this, and nothing else:
 - **Server function stubs**: `::rweb::rpc::call(name, schema, idempotent, args)`, only as the
   projected stub body.
 - **Capability methods**, on a capability the runtime granted: `OriginHttp.get(path)` (same
-  origin), `OriginKvStore.{get, set, remove}`, `Navigator.go(path)` (same origin, recorded for
-  the embedder in `TabContext::navigation_requests`), `ClipboardRead.read()`,
+  origin), `OriginKvStore.{get, set, remove}`, `Navigator.go(target)` (a path or an https URL,
+  recorded for the embedder; see below), `ClipboardRead.read()`,
   `ClipboardWrite.write(text)`, `FilePickerRead.pick()`, `CrossOriginHttp.get(url)`.
 - **Elements and state** (the backend's): `div`, `h_flex`, `v_flex`; `.id`, `.aria_label`,
   `.child`, `.children`, `.on_click` and the style methods `p_1 p_2 p_4 px_2 py_1 gap_1 gap_2
@@ -161,24 +161,44 @@ and through `use ... as`.
 
 ## Capabilities
 
-A capability value exists in page code only as an opaque host value the runtime makes, when
-both hold:
+A capability value exists in page code only as an opaque host value (a token) the runtime makes
+when the route header asks for it (the page's signature declared the parameter). The token wraps
+the SDK's own type, made through its runtime-only constructor, around a grant in the runtime's
+`GrantTable`, minted for that page load in that tab. A struct literal, a `Default`, a
+constructor, a decoded value (from props or a server function's result) or a page type with the
+same name is never a capability; a copy of a token is the same grant.
 
-1. the route header asks for it (the page's signature declared the parameter), and
-2. the embedder allows it for the page's origin: `Embedder::decide` for ordinary capabilities,
-   the explicit `Embedder::confirm_elevated` callback for the elevated ones (`ClipboardRead`,
-   `ClipboardWrite`, `FilePickerRead`, `CrossOriginHttp`).
+A grant's life is one `GrantState` (`NotAsked`, `Pending(prompt)`, `Granted(scope)`, `Denied`,
+`Revoked`), and the table is the only place it changes (the `caps` module documentation draws
+the machine):
 
-The value wraps the SDK's own type, made through its runtime-only constructor, around a grant
-in the runtime's grant table. Grants are per origin, asked for once per origin, and revocable
-(`TabHandle::revoke`, `GrantTable::revoke_origin`). Every capability method re-checks at the
-call that the grant exists, is active, is of the kind the method needs and belongs to the
-calling tab's origin. A struct literal, a `Default`, a constructor, a decoded value (from props
-or a server function's result) or a page type with the same name is never a capability; a copy
-of a capability is the same grant, so revoking it reaches every copy.
+- Ordinary capabilities (`OriginHttp`, `OriginKvStore`, `Navigator`) are granted or not by
+  `Embedder::decide` when minted; refused, the page's render fails with a banner.
+- Elevated ones (`ClipboardRead`, `ClipboardWrite`, `FilePickerRead`, `CrossOriginHttp`) start
+  from `Embedder::elevated_policy`: allow, deny, or ask (`DefaultEmbedder` denies). Asking queues
+  a `Prompt` naming the origin and exactly what is asked (`Ask`); the embedder shows
+  `GrantTable::visible` (or `visible_for(tab)`), is told of changes through
+  `Embedder::prompts_changed`, and reports the user's `Answer` with `Runtime::answer_prompt`:
+  for this page, for the origin for the session, or deny. The clipboard and file picker prompt
+  when the page loads; `CrossOriginHttp` is a right to ask, per other origin, at the first
+  request to it.
+- Every use re-checks (`GrantTable::check_use`): the token must be the runtime's, of the method's
+  kind, of the calling tab and origin, and granted. An asynchronous use of an undecided grant
+  waits for the answer; `ClipboardWrite.write`, the one synchronous use, answers that the user is
+  being asked. A decision of the user's (denied, revoked, unanswered) is the method's `Err`
+  value; a token that is not one fails the run with a diagnostic.
+- Revocation is final for a grant: `Runtime::revoke_grant` (the user, from the chrome),
+  `TabHandle::revoke`, `GrantTable::revoke_origin`, and closing a tab (which a browser does when
+  the tab leaves the origin). A token handed out earlier fails at its next use.
+- Prompts queue (at most four per tab); a new one never replaces the visible one. When a tab shows
+  another page, the prompts of the page it left are dropped and an answer to them is ignored.
 
-`CrossOriginHttp` is granted to the page's origin; the URL it may reach is checked at each call
-to be an absolute `http(s)` URL.
+`OriginHttp.get(path)` takes a path on the page's origin. `CrossOriginHttp.get(url)` takes an
+`https://` URL (`http://` only to a loopback host). `Navigator.go(target)` takes a path
+(absolute, or relative to the page) or such a URL; requests are recorded with the page that made
+them, and `TabHandle::take_navigation_requests` hands the embedder only those of the page still
+shown, resolved by `nav::resolve` (the same resolver as `TabHandle::resolve_link` for document
+links) into a path on the origin or another origin.
 
 ## Limits
 
@@ -264,6 +284,14 @@ the same update install it once; the second finds the page already current.
 
 Compiled (native) client code calls through `transport::ServerRpc`, the SDK's `RpcTransport`
 over a fetcher: it cannot take new code, so a `409` is `RpcError::SchemaConflict`.
+
+## Devtools support
+
+`Runtime::with_clock(clock)` stamps each tab's transfer log (`TransferStats::log()`: requests and
+frames with their wire sizes, at most 256 events). `TabHandle::edit_locally(page, module,
+source)` recompiles one module of the shown page from edited text in that tab only: nothing is
+sent, a compile error leaves the tab untouched, keyed state is kept, the page is marked
+`locally_modified`, and a reload drops the edit.
 
 ## Backends
 
