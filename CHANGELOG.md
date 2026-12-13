@@ -191,6 +191,19 @@ Nothing is on crates.io; every crate has `publish = false`.
 - The end-to-end gate `crates/rweb-server/tests/e2e_fullstack_negotiation.rs`; the orders
   example gains order 42.
 - `docs/BROWSER.md`, `docs/WEB.md`, `docs/SECURITY.md`.
+- HTTP cookies for native clients. `rweb-protocol`: `cookie`, the record (`Cookie`, read only
+  by `Cookie::parse`), `Set-Cookie` parsing with the RFC 6265 storage rules and RFC 6265bis's
+  stricter ones (`Domain` matching and single-label and IP-address domains refused, `Secure`
+  only from secure requests, `SameSite=None` only with `Secure`, the `__Secure-` and `__Host-`
+  prefixes, size bounds, a 400-day expiry cap), typed refusals (`SetCookieError`), the cookie
+  date formats, request matching with `SameSite` (`SiteContext`) and the `Cookie` header;
+  no new dependency, still builds for wasm32. `rweb-runtime`, feature `native`:
+  `cookies::CookieJar` (in memory, shared across threads, an injected clock read at every
+  access, per-domain and total bounds with least-recently-used eviction, `clear`,
+  `clear_origin`) and `NativeFetcher::with_cookies`, which applies the jar at every redirect
+  hop and keeps `Cookie` and `Set-Cookie` away from the runtime. `apps/rweb-browser`: one jar
+  per process given to the network thread, and a Cookies section in devtools (no `HttpOnly`
+  values).
 
 ### Changed
 
@@ -244,6 +257,11 @@ Nothing is on crates.io; every crate has `publish = false`.
   follows only requests of the page it shows.
 - `rweb-runtime`, feature `native`: `NativeFetcher::new` takes a `NativeConfig`;
   `NativeFetcher::default()` replaces the unit value.
+- `rweb-runtime`: `transport::Request` has `credentials` (`Credentials::Include` with a
+  `SiteContext`, or `Omit`): requests to the page's own origin include cookies as same-site
+  requests, `CrossOriginHttp` requests omit them. `apps/rweb-browser`:
+  `ThreadedFetcher::native` takes the profile's `CookieJar`, and `rweb-protocol` is a normal
+  dependency of the browser (devtools read its cookie records).
 
 - The Markdown renderer and its escapes moved from `rweb-server` into `rweb::doc::markdown`,
   so the server and the document view's copy share one definition (`blocks_markdown` renders

@@ -127,6 +127,8 @@ and grants the page nothing:
 - **Diagnostics.** The current error and the page's recent diagnostics.
 - **Console.** What the page printed (`println!`, `eprintln!`, `dbg!`, ..), oldest first, with
   a count of the lines dropped to keep the tab's console within its bound.
+- **Cookies.** The cookies that go to the page's host: name, host-only or `Domain`, path,
+  `Secure`, `HttpOnly`, `SameSite` and expiry, and the value unless the cookie is `HttpOnly`.
 
 ## Shortcuts
 
@@ -156,8 +158,17 @@ The only thing written to disk is the symbol cache: verified code items, per ori
 - Windows: `%LOCALAPPDATA%\rweb`
 
 The partition name is derived from the origin, so one origin's items never serve another's.
-Each origin's cache is held to its budget. Grants, history and each origin's key-value store
-live in memory and end with the browser.
+Each origin's cache is held to its budget. Grants, history, cookies and each origin's key-value
+store live in memory and end with the browser.
+
+## Cookies
+
+The browser keeps one cookie jar for the process (its profile) and hands a clone to the
+network thread, where the runtime's native fetcher applies it to every request a page's origin
+is sent, each redirect hop included, and stores what every response sets. The window reads the
+same jar for devtools. Requests to other origins (`CrossOriginHttp`) carry no cookies. Page
+code never sees a cookie. The rules and limits are in [`RUNTIME.md`](RUNTIME.md#cookies) and
+[`SECURITY.md`](SECURITY.md#cookies).
 
 ## Limits
 
@@ -168,7 +179,8 @@ symbol cache, a 1 MiB key-value store, 64 MiB of GPU memory. Per load: 256 symbo
 most 1 MiB, 16 MiB server function responses, 32 MiB model files. The browser adds: at most 100
 history entries per tab, interactive pages of at most 20,000 elements nested at most 128 deep
 (deeper or larger parts are replaced by a note), at most 64 queued clipboard or file requests,
-and at most 64 diagnostics kept per tab.
+and at most 64 diagnostics kept per tab. The cookie jar holds at most 50 cookies per domain and 3000
+in all.
 
 Closing a tab closes its runtime tab: its memory is released, its prompts go, and its GPU
 account is closed, with the scene's models released as its view is dropped.

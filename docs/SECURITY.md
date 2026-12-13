@@ -12,6 +12,7 @@ of each mechanism are in the document named with it.
 | Capabilities | page code | the user's clipboard, files, other origins | tokens, the grant table, prompts ([`RUNTIME.md`](RUNTIME.md#capabilities), [`BROWSER.md`](BROWSER.md#permissions)) |
 | The GPU | page-written WGSL, glTF files | the driver, other tabs' memory | the shader gate, the glTF loader, per-origin quotas ([`THREE_D.md`](THREE_D.md)) |
 | The disk | symbol cache files | other origins' pages | verification on load, partitions per origin |
+| Cookies | `Set-Cookie` headers, page code | other hosts' cookies, `HttpOnly` values | the storage and matching rules, the jar outside the page's reach ([`RUNTIME.md`](RUNTIME.md#cookies)) |
 | The server's source | an app's server-only code and secrets | what clients receive | the projector, failing closed ([`SERVER.md`](SERVER.md)) |
 
 ## Page code
@@ -53,7 +54,39 @@ with memory growing only with bytes received; errors are values and stick. Code 
 content-addressed (BLAKE3) and verified against the route header before they are compiled.
 Server function responses, symbol fetches and capability requests are bounded in bytes and count.
 The native fetcher speaks TLS (rustls, platform roots) and plain HTTP only to loopback, follows
-redirects only within the origin, and bounds every phase in time and size.
+redirects only within the origin, and bounds every phase in time and size. With a cookie jar it
+applies cookies at every hop (see Cookies below).
+
+## Cookies
+
+A native client's cookies (see [`RUNTIME.md`](RUNTIME.md#cookies)) follow RFC 6265 with the
+stricter storage rules of RFC 6265bis. A `Set-Cookie` value is refused whole when:
+
+- it has no `name=value` pair or an empty name, a control character other than tab, more than
+  8 KiB in all or more than 4 KiB of name and value;
+- its `Domain` does not domain-match the request host, is a single label other than the host
+  itself (`com`; taken for a public suffix), names another host than the IP address the request
+  went to (an IP address never gets a domain cookie), or is not an ASCII host name;
+- it is `Secure` but came from an insecure request (`https`, and plain `http` to a loopback
+  host, are secure);
+- it is `SameSite=None` without `Secure`;
+- its name starts with `__Secure-` without `Secure`, or with `__Host-` without `Secure`, with a
+  `Domain`, or without `Path=/` (prefixes matched without regard to case);
+- it comes from an insecure request and would replace or shadow a `Secure` cookie of the same
+  name.
+
+A request carries a cookie only when the host matches (identical for a host-only cookie), the
+path path-matches (`/a` covers `/a/b`, not `/ab`), a `Secure` cookie goes over a secure request,
+the cookie has not expired at that moment, and `SameSite` allows the request's kind (`Strict`:
+same-site only; `Lax`, also what an absent attribute means: also cross-site top-level
+navigations with a safe method; `None`: every request). Expiry is at most 400 days away. The jar
+holds at most 50 cookies per domain and 3000 in all, evicting the least recently used. Cookies
+live in memory only.
+
+Page code never sees a cookie: no host function or capability reaches the jar, the runtime's
+requests leave it without `Cookie` and its responses arrive without `Set-Cookie`, and requests
+to other origins (`CrossOriginHttp`) carry no cookies and store none. Devtools list cookie names
+and attributes, never the value of an `HttpOnly` cookie.
 
 ## The GPU
 
@@ -92,8 +125,13 @@ and the schema is checked before the body is read.
   own page area. The origin in the URL bar is the only identity rweb vouches for.
 - **The host**: a compromised machine, driver bugs below the shader gate, or a malicious
   embedder. The embedder is trusted.
-- **Persistence**: grants and the key-value store are in memory only. The symbol cache on disk
-  holds public code (what servers sent) and is not encrypted at rest.
+- **Persistence**: grants, cookies and the key-value store are in memory only. The symbol cache
+  on disk holds public code (what servers sent) and is not encrypted at rest.
+- **Cookies across registrable domains**: without the public suffix list, a multi-label public
+  suffix (`co.uk`, `github.io`) is not recognised, so `a.co.uk` can set a cookie for `co.uk`
+  that `b.co.uk` then receives. Cookies are not separated by port or scheme, as RFC 6265 says:
+  two loopback servers on different ports share `localhost`'s cookies. Domain names are not
+  converted from Unicode (a non-ASCII `Domain` is refused).
 - **Platforms not tested**: the native fetcher, the disk cache and the browser are tested on
   macOS only; Linux, Windows and Android are not verified.
 - **The web shell** inherits the hosting browser's security model; it adds the same VM sandbox

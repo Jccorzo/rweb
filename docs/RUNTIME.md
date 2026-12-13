@@ -8,7 +8,7 @@ and has no GPUI, tokio, threads or clocks in its core, so it builds for
 
 | Trait | What it provides | Implementations |
 |---|---|---|
-| `transport::Fetcher` | one HTTP exchange, the body as a stream of chunks | `native::NativeFetcher` (feature `native`: hyper, tokio and rustls; HTTPS over HTTP/2 or HTTP/1.1, plain HTTP to loopback only; see below), `web::WebFetcher` (feature `web`, wasm32 only: the browser's `fetch`), test fetchers |
+| `transport::Fetcher` | one HTTP exchange, the body as a stream of chunks | `native::NativeFetcher` (feature `native`: hyper, tokio and rustls; HTTPS over HTTP/2 or HTTP/1.1, plain HTTP to loopback only, an optional cookie jar; see below), `web::WebFetcher` (feature `web`, wasm32 only: the browser's `fetch`), test fetchers |
 | `cache::CacheStore` | persistence for verified items and their order of use | `cache::MemoryStore`, `cache::disk::DiskStore` (not on wasm32) |
 | `caps::Embedder` | permission decisions, the clipboard, the file picker | `caps::DefaultEmbedder` (ordinary capabilities allowed, elevated denied without a prompt, services unavailable) |
 | `bridge::TabBackend` | which tab a running call belongs to | `tree::TreeBackend` (headless), `gpui::GpuiBackend` (feature `gpui`) |
@@ -320,6 +320,61 @@ followed only for `GET` and only within the origin; a redirect to another origin
 the `3xx` response, `location` included, for the embedder to decide (a top-level navigation may
 follow it by switching the tab to that origin). The runtime's own limits above still apply to
 what it reads from a body.
+
+## Cookies
+
+A native client keeps HTTP cookies in a `cookies::CookieJar` (feature `native`), which the
+native fetcher applies once it is given one (`NativeFetcher::with_cookies`). On the web the
+host browser keeps the cookies: `web::WebFetcher` sends its defaults (cookies to the page's own
+origin only), and nothing here is built for wasm32.
+
+**What is stored.** The rules are `rweb_protocol::cookie` (RFC 6265, with the stricter storage
+rules of RFC 6265bis): `Cookie::parse` reads one `Set-Cookie` value into a record (name, value,
+the host that set it, host-only or a domain, path, `Secure`, `HttpOnly`, `SameSite`, expiry,
+creation time) or refuses it with a `SetCookieError` saying why; `Cookie::matches` decides
+whether a request carries it; `cookie_header` orders and joins the matches. The jar holds the
+records in memory (nothing is written to disk) behind a lock, so clones share it across
+threads, and reads one injected clock (`CookieClock`, seconds since the Unix epoch) at every
+access: an expiry is evaluated when the jar is read, and what has expired is removed then. A
+cookie with the same name, domain field and path replaces the stored one (keeping its creation
+time); an expired one deletes it. `CookieJar::clear` and `clear_origin` remove cookies;
+`cookies_for_host` lists them without counting as a use.
+
+| Cookie limit | Default |
+|---|---|
+| cookies per domain field (`CookieLimits::max_per_domain`) | 50 |
+| cookies in the jar (`CookieLimits::max_total`) | 3000 |
+| one `Set-Cookie` value / name and value / an attribute value | 8 KiB / 4 KiB / 1 KiB |
+| expiry | at most 400 days from when it was set |
+
+Past a bound the jar evicts the least recently used cookie of the domain, then of the whole
+jar (a cookie is used when stored and when a request carries it).
+
+**Where it applies.** Every `transport::Request` says whether cookies go with it
+(`Credentials`):
+
+| Request | `credentials` |
+|---|---|
+| a navigation's frame stream (`open_page`) | `Include(SiteContext::SameSite)` |
+| a symbol fetch, an asset fetch | `Include(SiteContext::SameSite)` |
+| a server function call (`rpc_exchange`, `ServerRpc`) | `Include(SiteContext::SameSite)` |
+| `OriginHttp.get` | `Include(SiteContext::SameSite)` |
+| `CrossOriginHttp.get` | `Omit`: no cookie goes, none is stored |
+
+Every request the runtime makes with cookies goes to the tab's own origin, so it is
+same-site. The runtime does not know which site started a navigation, so a navigation a link on
+another site started carries the origin's `SameSite=Strict` cookies too. The native fetcher
+consults the jar at every hop: the hop's `Cookie` header comes from the jar for the hop's URL,
+and its `Set-Cookie` headers are stored before the redirect is followed, so a cookie a redirect
+sets goes with the next hop, and a cross-origin `3xx` comes back unfollowed with its cookies
+already stored. With a jar the fetcher owns the `Cookie` header (one a request carries is
+dropped) and removes `Set-Cookie` from every response it returns.
+
+**What page code can and cannot do.** Nothing. No host function, SDK item or capability reads
+or writes cookies, `HttpOnly` or not, and the runtime itself never holds one: requests leave it
+without a `Cookie` header, and responses reach it without `Set-Cookie`. `OriginHttp.get` returns
+the body only; like any request to the origin it carries the origin's cookies, so a server may
+choose to echo what it receives. `CrossOriginHttp.get` carries none.
 
 ## Server function calls and skew upgrade
 
