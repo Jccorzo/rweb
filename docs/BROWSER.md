@@ -102,9 +102,9 @@ open dialog (one file, at most 4 MiB, as text).
 
 ## Find and copy
 
-`secondary-f` opens find for documents. Matches are counted as you type; enter (shift-enter) and the arrow
-buttons go to the next (previous) match (the first is the one nearest where you are reading).
-`secondary-c` copies the document's selection.
+`secondary-f` opens find for documents. Matches are counted as you type; enter and shift-enter
+(or the arrow buttons) go to the next and previous match, the first being the one nearest where
+you are reading. `secondary-c` copies the document's selection.
 
 ## Devtools
 
