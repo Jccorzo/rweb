@@ -7,16 +7,20 @@ back in the Rust page with its session.
 
 `crates/rweb-webview` holds every rule of that which needs no window and no web view: the
 policy, the set of known Rust origins, the seam a backend implements, the navigation rule, the
-cookie bridge rules and the lifecycle of a window's surfaces, all plain data and pure functions
-(no I/O, no clock, no threads), tested headlessly. The browser's tab model applies them (see
-[In the browser](#in-the-browser) below). **This version has no web view backend**: in the
-desktop browser an HTML page the policy would show is a page saying that this build cannot show
-it; the tests drive the whole path with scripted surfaces.
+cookie bridge rules, the lifecycle of a window's surfaces and the hand-over of a surface to its
+window, all plain data and pure functions (no I/O, no clock, no threads), tested headlessly.
+The browser's tab model applies them (see [In the browser](#in-the-browser) below).
 
-The crate depends only on `rweb-protocol`. The runtime does not depend on it, so the runtime,
-the wasm shell and headless builds compile no web view code; `cargo tree -p rweb-runtime
---all-features` and `cargo tree -p rweb-wasm-shell` name neither this crate nor any web view
-crate.
+**One backend is built: macOS**, WebKit's `WKWebView` through [wry](https://docs.rs/wry), behind
+the crate's feature `os-webview` (see [The macOS backend](#the-macos-backend)). The windowed
+browser turns it on (`--features gpui`). On Windows and Linux, and in any build without the
+feature, an HTML page the policy would show is a page saying that this build cannot show it.
+
+Without `os-webview` the crate depends only on `rweb-protocol`; with it, on macOS only, it adds
+wry and the AppKit bindings, and on other platforms the feature adds nothing. The runtime does
+not depend on this crate, so the runtime, the wasm shell and headless builds compile no web
+view code; `cargo tree -p rweb-runtime --all-features` and `cargo tree -p rweb-wasm-shell` name
+neither this crate nor any web view crate.
 
 ## Addresses
 
@@ -166,6 +170,108 @@ navigate, show or hide, hibernate, destroy.
   kept address and scroll offset or at the new address. Reports from the old web view are stale
   and change nothing.
 
+## The hand-over
+
+A child web view is made inside its window, and `WebSurfaceFactory::create` has no window: the
+browser's model makes surfaces while it handles a navigation, far from the window. A backend
+that needs the window returns a `handover::Handover`, a surface whose state is one enum,
+`Attachment`:
+
+```text
+  Pending ──build ok──▶ Built ──close──▶ Closed
+     │    ──build failed──▶ Failed ──close──▶ Closed
+     └──────────close──────────────────────▶ Closed
+```
+
+`Handover::build` is the one move out of `Pending`, and `close` the one way to `Closed`. Every
+`WebSurface` call is defined in every state:
+
+| call | Pending | Built | Failed | Closed |
+|---|---|---|---|---|
+| navigate | the first page becomes this one | loaded (marked as the browser's) | the error | `Closed` |
+| reload | `Ok`, nothing to reload yet | reloaded (marked) | the error | `Closed` |
+| stop, back, forward | `Ok`, nothing loads yet and there is no history | the platform's answer | the error | `Closed` |
+| bounds, visibility, focus | kept for the build | applied | the error | `Closed` |
+| cookies | the cookies kept for the build | the platform's store | the error | `Closed` |
+| developer tools | kept, or `Unsupported` when not allowed | opened, or `Unsupported` | the error | `Closed` |
+
+Building applies what was kept in order: the cookies into the web view's store first, then the
+bounds and visibility, then the first page as the browser's own load (`LoadMark`), then focus
+and developer tools if asked for. If the platform refuses the web view or one of those steps,
+the surface is `Failed`, its listener hears `SurfaceEvent::Failed`, and the tab shows that the
+page could not be shown (the same outcome as a backend that refuses at once); reload tries
+again with a new surface.
+
+What the platform reports goes through `handover::Callbacks`, shared by the surface and its
+platform handlers: they stamp the generation, take the `LoadMark`, cut titles, refuse new
+windows and go silent once the surface is closed (a navigation asked after that is cancelled).
+
+## The macOS backend
+
+`os::MacWebViews` (feature `os-webview`, macOS) is the factory; its surfaces are hand-overs. The
+window builds every pending web view on its next turn with `MacWebViews::attach_pending`, given
+anything with a window handle, and `MacWebViews::on_pending` tells it one waits. Each web view is
+a child view of the window, built with wry; nothing in the crate uses `unsafe`.
+
+- **Navigations.** wry's navigation handler (WebKit's `decidePolicyForNavigationAction`) asks the
+  listener synchronously and obeys its answer.
+- **Loads, title, process.** A load is reported when the top frame commits (with the committed
+  address) and when it finishes; the title as it changes; the end of the page's content process.
+- **New windows** (`window.open`, `target="_blank"`) are always refused and reported; the tab
+  judges the address as the page going there itself.
+- **Cookies** are read and written through the web view's `WKHTTPCookieStore`. wry waits for each
+  answer by running the main run loop, so the browser calls them only from its own foreground
+  tasks, never while it draws. Reading all cookies and filtering them with the bridge's matcher
+  replaces wry's per-URL read, which matches the domain exactly and ignores the path. wry hands
+  a domain cookie over without its leading dot, so a cookie read back is taken as host-only; and
+  wry reports an unspecified `SameSite` as `None`, which is read as unspecified (`Lax`). Both
+  narrow what crosses the bridge, never widen it.
+- **Storage.** An ephemeral profile gives each web view a non-persistent data store of its own;
+  otherwise web views use the platform's default store for the program.
+- **Developer tools** open only when the surface's config allows them; the browser allows them
+  in debug builds (the HTML page's engine popover offers "Open web inspector" there).
+- **Refused or absent:** permission requests (camera, microphone and the like) are denied;
+  downloads are cancelled by WebKit (no download handler is set); back and forward swipe
+  gestures are off.
+- **Not offered:** stopping a load (`Unsupported`: wry has no call for it, and WebKit's own is
+  only reachable through `unsafe` bindings), the page's scroll offset, and a snapshot of the page.
+- **AppKit reads** for the window and its tests (`MacSurfaceRef::native_state`): whether the view
+  is hidden, its frame in the window, whether it has the keyboard focus, and the window's number.
+  `perform_menu_item` chooses an item of the application menu, so an edit command (Copy, Paste)
+  reaches whichever view has the keyboard focus.
+
+### Frames
+
+wry's navigation handler is given the address only, and WebKit asks it about navigations in
+frames inside the page as well as the top frame. Telling them apart (`targetFrame.isMainFrame`)
+would take a navigation delegate of our own, written with `unsafe` Objective-C bindings, so the
+backend reports every navigation as `Frame::Unknown`, and the rule judges it as a top-frame one
+(failing closed). For a page with frames (`<iframe>`) that means, as built:
+
+- **In every mode**, a frame whose address is a known Rust origin is cancelled and the whole tab
+  is handed back to the Rust engine at that address. A frame whose address is not `https` or
+  loopback `http` (`about:blank`, `about:srcdoc`, `data:`, `blob:`) is not loaded, and the notice
+  line says so.
+- **`UnrestrictedPublic`**: other frames on `https` (and loopback `http`) load; frames on plain
+  `http` elsewhere are not loaded (notice).
+- **`BrandedAppShell` and `EnterpriseZeroTrust`**: a frame on an allowed host loads; a frame on
+  any other host is treated as the page going there: blocked with a notice, or, where the
+  policy sends unlisted pages outside, opened in the system browser while the frame stays empty.
+- The browser's own load is marked for one top-frame navigation. WebKit asks about the top
+  frame's document before any frame inside it exists, so a frame cannot take the mark in
+  practice; a frame of the previous page that navigates between a reload and its decision could.
+
+So pages that embed frames (captchas, payment widgets) may not work as they do in a browser
+until frames can be told apart.
+
+### Per platform
+
+| platform | web view | state |
+|---|---|---|
+| macOS | WebKit (`WKWebView`) through wry | built: `os::MacWebViews` |
+| Windows | WebView2 | not built: HTML pages say this build cannot show them |
+| Linux | WebKitGTK | not built: HTML pages say this build cannot show them |
+
 ## For tests
 
 Feature `test-support` adds `scripted::ScriptedSurface`, a surface without a web view that
@@ -225,6 +331,14 @@ one place. A tab's slot holds the `SurfaceId` of its surface, never a web view.
 - **The tab list** tells the window's surfaces which tab is in front on every select, new tab
   and close: that tab's surface is shown, the others hidden (hibernated past the bound);
   closing a tab closes its surface.
+- **The window** (`apps/rweb-browser/src/gpui`) reports where the page area is on every frame
+  (`WebSurfaces::place`); web views move only when the area or the display's scale changed
+  (`Placement`). On macOS it builds pending web views on its service turn, takes the keyboard
+  focus back from a web view when its own chrome is clicked or focused, and keeps its shortcuts
+  working while a web view has the focus. The engine popover of the URL bar's badge is the one
+  overlay the window draws over the page area; while it is open, `WebSurfaces::set_overlays`
+  hides the web view, and the window's placeholder (title and address, no image of the page)
+  shows in its place. See `docs/BROWSER.md`.
 - **The command line** sets the policy for the process (`--web-policy`, `--primary-origin`,
   `--allow-html`, `--rust-only`, `--rust-origin`, `--unlisted-html`, `--web-ephemeral`; see
   `docs/BROWSER.md`), checked by `WebFallbackPolicy::new` before the window opens; the default
@@ -235,12 +349,24 @@ over real HTTP: the Rust engine through the network thread and the jar, and a te
 fetches its HTML pages with its own cookie store and follows a page's refresh after asking the
 browser.
 
+`apps/rweb-browser/tests/os_webview_window.rs` runs the same round trip in a real window with
+the real web view on macOS: the sign-in page moves on by its own JavaScript, and the test checks
+the model and what AppKit says (the view built, shown, hidden, over the page area, focused).
+It opens a window only when asked:
+
+```sh
+RWEB_WINDOW_TEST=1 cargo +stable test -p rweb-browser --features gpui --test os_webview_window
+```
+
 ## Not built yet
 
-- A web view backend: no OS web view, no placement over the page area, no overlay guard. The
-  window draws a placeholder naming the address where the web view goes.
+- Web view backends for Windows and Linux.
+- Telling frames apart on macOS (see [Frames](#frames)): it needs a navigation delegate of our
+  own, which needs `unsafe` bindings.
+- Stopping a load in the web view, its scroll offset, and a still image of the page under an
+  overlay (a placeholder shows instead).
 - A new tab for a page's request for a new window (it opens in the same tab, or outside).
-- A capture lock for managed windows, and promotion of an origin from a response header (web
-  views offer no response-header hook across platforms).
-- Telling frames apart where the platform's navigation callback does not say which frame it is
-  for: such navigations are judged as top-frame ones.
+- A capture lock for managed windows: the window toolkit has no call to keep a window out of
+  screen captures, and the native window is reachable only through a web view, so a lock would
+  start with the first HTML page. Promotion of an origin from a response header (web views
+  offer no response-header hook across platforms).

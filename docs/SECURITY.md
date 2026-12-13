@@ -13,7 +13,7 @@ of each mechanism are in the document named with it.
 | The GPU | page-written WGSL, glTF files | the driver, other tabs' memory | the shader gate, the glTF loader, per-origin quotas ([`THREE_D.md`](THREE_D.md)) |
 | The disk | symbol cache files | other origins' pages | verification on load, partitions per origin |
 | Cookies | `Set-Cookie` headers, page code | other hosts' cookies, `HttpOnly` values | the storage and matching rules, the jar outside the page's reach ([`RUNTIME.md`](RUNTIME.md#cookies)) |
-| The HTML fallback (no web view backend yet) | HTML pages, their navigations, a web view's cookie store | Rust-only origins, the Rust engine's cookie jar | the fallback policy, the navigation rule, the cookie bridge rules, the browser's tab router ([`WEBVIEW.md`](WEBVIEW.md)) |
+| The HTML fallback (web views on macOS) | HTML pages, their navigations, a web view's cookie store | Rust-only origins, the Rust engine's cookie jar | the fallback policy, the navigation rule, the cookie bridge rules, the browser's tab router ([`WEBVIEW.md`](WEBVIEW.md)) |
 | The server's source | an app's server-only code and secrets | what clients receive | the projector, failing closed ([`SERVER.md`](SERVER.md)) |
 
 ## Page code
@@ -92,10 +92,11 @@ and attributes, never the value of an `HttpOnly` cookie.
 ## The HTML fallback
 
 `rweb-webview` holds the rules for showing ordinary HTML pages in an isolated web surface,
-and the browser's tab model applies them (see [`WEBVIEW.md`](WEBVIEW.md)). No web view backend
-exists yet: in the desktop browser an HTML page the policy would show says this build cannot
-show it. The rules and the tab model are tested headlessly, the whole sign-in path over real
-HTTP with a test surface, and these are the guarantees they give:
+and the browser's tab model applies them (see [`WEBVIEW.md`](WEBVIEW.md)). On macOS the desktop
+browser shows those pages in WebKit web views; on Windows and Linux an HTML page the policy
+would show says this build cannot show it. The rules and the tab model are tested headlessly,
+the whole sign-in path over real HTTP with a test surface, and on macOS in a real window with
+the real web view; these are the guarantees they give:
 
 - **Schemes**: a web surface shows `https`, and plain `http` only to loopback. Any other scheme
   is never shown; text that is not a URL, a URL with user information and a non-ASCII host are
@@ -115,6 +116,16 @@ HTTP with a test surface, and these are the guarantees they give:
   only the Rust origin's own cookies cross, and only to that origin's own pages: a sign-in
   provider receives none. At most 50 cross at a time. An ephemeral surface deletes the
   provider's cookies after the handoff.
+- **The web view's store, as built on macOS**: a web view keeps its own cookie store, apart from
+  the Rust engine's jar: what HTML pages set stays there unless a hand-back moves it through the
+  bridge. With `--web-ephemeral` each web view has a non-persistent store of its own, gone when
+  it closes; without it, web views share WebKit's default store for the program, which persists
+  on disk between runs. The cookies the bridge reads back from WebKit lose a `Domain` attribute
+  (taken as host-only) and an unspecified `SameSite` reads as `Lax`: both narrow, never widen.
+- **What a web page may do, as built on macOS**: it cannot open a window or a tab (refused and
+  judged as its own navigation), get a permission such as the camera or microphone (refused) or
+  download a file (cancelled). Developer tools open only in debug builds. Its process is
+  WebKit's, apart from the browser's; when it ends, the tab says so.
 - **Known Rust origins** become known only by serving rweb frames or by the policy listing
   them; a response header, a link or a page cannot add one. The learned ones are bounded.
 - **Late events**: everything a surface reports carries its generation; reports from a surface
@@ -135,7 +146,10 @@ sign-in callback sent as a form `POST` cannot be handed back with its body. "Sam
 judged without a public suffix list (same scheme and host), which can only withhold a
 `SameSite=Strict` cookie, never send one a browser would withhold. Where a platform's
 navigation callback does not say which frame it is for, the navigation is judged as a
-top-frame one, which may refuse frames a browser would load.
+top-frame one, which may refuse frames a browser would load: on macOS that is every frame, so a
+frame on a known Rust origin hands the whole tab back, and in the restricted modes frames on
+unlisted hosts are not loaded (see [`WEBVIEW.md`](WEBVIEW.md#frames)). The browser does not keep
+its windows out of screen captures.
 
 ## The GPU
 

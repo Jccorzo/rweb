@@ -39,6 +39,13 @@ jobs:
       # The web fallback's scripted surface (feature `test-support`) on its own.
       - run: cargo clippy -p rweb-webview --features test-support --all-targets -- -D warnings
       - run: cargo test -p rweb-webview --features test-support
+      # The web view backend (feature `os-webview`) is macOS-only and checked locally; on this
+      # runner the feature must build and add no web view crate.
+      - run: cargo clippy -p rweb-webview --features os-webview --all-targets -- -D warnings
+      - name: no web view crate behind os-webview off macOS
+        run: |
+          cargo tree -p rweb-webview --features os-webview -e normal,build > webview-tree.txt
+          ! grep -i -E 'wry|webkit|objc2' webview-tree.txt
       # The runtime and the wasm shell compile no web view code.
       - name: no web view crate in the runtime or the wasm shell
         run: |

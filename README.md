@@ -39,8 +39,8 @@ pub fn order_page(order: &Order, net: OriginHttp, window: &mut Window, cx: &mut 
 | `crates/rweb-runtime` | A browser tab without a window: transport, verified symbol cache, sandboxed engine, the tab state machine, capabilities, memory limits, live upgrade on schema changes; a headless backend, a native fetcher with a cookie jar (feature `native`) and a GPUI backend (feature `gpui`). Its core builds for `wasm32-unknown-unknown`. See [`docs/RUNTIME.md`](docs/RUNTIME.md). | built |
 | `crates/rweb-flow` | The document view: a Fenwick-tree virtualizer with scroll anchoring, a two-tier shaping cache under one byte budget, UAX #14 line breaking with bidi, layout of every block kind, selection and copy (text and Markdown) across off-screen blocks, find with `memmem`; a pure-Rust HarfRust shaper and the `DocumentFlow` GPUI element (feature `gpui`). Its core builds for `wasm32-unknown-unknown`. See [`docs/FLOW.md`](docs/FLOW.md). | built |
 | `crates/rweb-3d` | The 3D view: a gate for page-written WGSL (parse, validate, interface, static cost bound), per-origin GPU memory quotas charged before anything is created, glTF 2.0 loading for hostile input, an orbit camera, BVH picking, a wgpu PBR renderer with MSAA and instancing (feature `wgpu`), and the `Scene3dView` GPUI element (feature `gpui`). Its core builds for `wasm32-unknown-unknown`. See [`docs/THREE_D.md`](docs/THREE_D.md). | built |
-| `crates/rweb-webview` | The rules of an HTML fallback, without a window: the origin policy (three modes, host patterns, downgrade protection), the known Rust origins, the web surface seam, the navigation rule, the cookie bridge rules and the surfaces' lifecycle. The browser's tab model applies them; no web view backend yet. See [`docs/WEBVIEW.md`](docs/WEBVIEW.md). | rules built and wired, no backend |
-| `apps/rweb-browser` | The desktop browser on GPUI: tabs, history across origins with scroll restore, a URL bar with security state and retry, permission prompts in the chrome with revocable grant pills, find and copy, a devtools drawer (source with local hot edit, transfers, cache, memory, GPU, diagnostics, console, cookies), an in-memory cookie jar per process, a tab router that sends HTML answers through the HTML fallback policy (set on the command line) and hands a sign-in back to the Rust page with its session, `--smoke`. Its model builds on 1.94; the window needs feature `gpui` (stable). See [`docs/BROWSER.md`](docs/BROWSER.md). | built |
+| `crates/rweb-webview` | The rules of an HTML fallback, without a window: the origin policy (three modes, host patterns, downgrade protection), the known Rust origins, the web surface seam, the navigation rule, the cookie bridge rules, the surfaces' lifecycle and their hand-over to a window; behind feature `os-webview`, the macOS backend on WebKit (through wry). The browser's tab model applies them. See [`docs/WEBVIEW.md`](docs/WEBVIEW.md). | built; macOS backend only |
+| `apps/rweb-browser` | The desktop browser on GPUI: tabs, history across origins with scroll restore, a URL bar with security state and retry, permission prompts in the chrome with revocable grant pills, find and copy, a devtools drawer (source with local hot edit, transfers, cache, memory, GPU, diagnostics, console, cookies), an in-memory cookie jar per process, a tab router that sends HTML answers through the HTML fallback policy (set on the command line) and hands a sign-in back to the Rust page with its session, HTML pages in WebKit web views over the page area on macOS with an engine badge in the URL bar, `--smoke`. Its model builds on 1.94; the window needs feature `gpui` (stable). See [`docs/BROWSER.md`](docs/BROWSER.md). | built |
 | `apps/rweb-wasm-shell` | The WebAssembly shell that runs rweb pages in ordinary browsers: boots from the HTML's inline state, renders interactive pages to the DOM over the same runtime, fetches with `fetch`. See [`docs/WEB.md`](docs/WEB.md). | built |
 | `tools/rweb-shell-build` | Builds the shell's served files (wasm-bindgen as a library). | built |
 
@@ -124,6 +124,7 @@ cargo check -p rweb-protocol -p rweb-sdk -p rweb-runtime -p rweb-flow -p rweb-3d
 cargo +stable build -p rweb-wasm-shell --target wasm32-unknown-unknown --release
 cargo clippy -p rweb-example-orders --no-default-features --all-targets -- -D warnings
 cargo clippy -p rweb-webview --features test-support --all-targets -- -D warnings
+cargo +stable clippy -p rweb-webview --features os-webview --all-targets -- -D warnings   # macOS backend
 cargo tree -p rweb-runtime --all-features | grep -i -E 'rweb-webview|wry|webview'   # must print nothing
 ```
 
@@ -137,6 +138,7 @@ cargo +stable test -p rweb-runtime --features gpui-test --test gpui
 cargo +stable test -p rweb-flow --features gpui-test --test gpui
 cargo +stable test -p rweb-3d --features gpui-test --test gpui
 cargo test -p rweb-3d --features wgpu --test gpu
+RWEB_WINDOW_TEST=1 cargo +stable test -p rweb-browser --features gpui --test os_webview_window   # macOS, opens a window
 ```
 
 They open headless GPUI windows: the runtime's render a document page through `TabView` and

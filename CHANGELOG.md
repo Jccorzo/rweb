@@ -250,6 +250,25 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `rweb-protocol`: `url`, the absolute URL parser (`parse_url`, `ParsedUrl`,
   `is_loopback_host`) moved from `rweb-runtime`'s `nav` module, which re-exports it, so crates
   that do not depend on the runtime read origins and hosts the same way; `ParsedUrl::same_site`.
+- `rweb-webview`: the macOS web view backend, feature `os-webview` (WebKit through wry 0.58,
+  macOS only; nothing on other platforms): `os::MacWebViews`, a factory whose surfaces wait for
+  their window and are built on the window's turn (`attach_pending`); navigations answered
+  synchronously by the navigation rule; loads with their committed address, titles, the end
+  of the content process, refused new windows and permission requests; cookies read, set and
+  deleted in each web view's own store, non-persistent for an ephemeral profile; developer tools
+  only where the config allows them; `Frame::Unknown` for every navigation (see
+  `docs/WEBVIEW.md`). `handover`, the platform-free state of a surface handed to its window
+  (`Attachment`: pending, built, failed, closed) with every call defined in every state, and
+  `Callbacks` for what a platform reports. `SurfaceEvent::Failed` (a web view that could not be
+  made), `Placement` and `SurfaceBounds::sanitized` (move a web view only when the page area or
+  the scale changed).
+- `apps/rweb-browser`: on macOS, HTML pages show in WebKit web views over the page area
+  (`WebSurfaces::place` every frame), hidden while the URL bar's engine popover is open; an
+  engine badge (`Rust` or `HTML`, `urlbar::EngineBadge`) whose popover names the engine and the
+  policy's mode and, in debug builds, opens the web inspector; an application menu (rweb,
+  File, Edit, View, History); shortcuts and edit keys keep working while a web page has the
+  keyboard focus; a web view that cannot be made shows the page as not shown. The real-window
+  test `tests/os_webview_window.rs` (macOS, `RWEB_WINDOW_TEST=1`).
 
 ### Changed
 
@@ -323,6 +342,9 @@ Nothing is on crates.io; every crate has `publish = false`.
 
 ### Fixed
 
+- `apps/rweb-browser`: the keyboard focus no longer stays in a text field that is not drawn (the
+  URL bar of a tab that closed while it was being edited), which left the shortcuts dead; a late
+  blur of the URL bar no longer ends the typing in a new tab's URL bar.
 - `rweb-runtime`/`apps/rweb-browser`: a navigation the fetcher redirected within the origin
   kept the requested path: the route values, the address, the history entry and the base its
   links resolved against were those of the page that redirected (a sign-in redirecting to

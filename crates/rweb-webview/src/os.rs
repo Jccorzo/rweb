@@ -20,7 +20,7 @@
 //!   address) and finishes; **titles** as they change; a page asking for a **new window** is
 //!   always refused and reported; the end of the **content process** is reported.
 //! - **Cookies** are read and written through the web view's `WKHTTPCookieStore`. wry waits
-//!   for each answer by running the main run loop (for up to a second), so the browser calls
+//!   for each answer by running the main run loop, so the browser calls
 //!   them only from its own foreground tasks, never while it draws. wry hands the domain over
 //!   without its leading dot, so a cookie read here is taken as host-only, and wry reports an
 //!   unspecified `SameSite` as `None`, which is read here as unspecified (`Lax`): both narrow,

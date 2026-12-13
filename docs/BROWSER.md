@@ -69,8 +69,12 @@ From the top of the window:
 1. **Tab strip.** One entry per tab with its host and path (an HTML page's own title), a close
    button, and `+`. Closing the last tab leaves one empty tab.
 2. **Toolbar.** Back, forward, reload (stop while loading), then the URL bar, find and devtools.
-3. **URL bar.** Shows the security state (`https`, or `dev http` for plain HTTP to loopback), the
-   host in bold and the path after it. It is in one of four states, derived each time from what
+3. **URL bar.** Shows which engine shows the page (a badge, `Rust` or `HTML`), the security
+   state (`https`, or `dev http` for plain HTTP to loopback), the host in bold and the path
+   after it. The badge is derived from the tab each time it is drawn. Clicking it opens a
+   popover naming the engine (`Rust page, shown by the Rust engine` or `HTML page, shown by the
+   system web view`), the fallback policy's mode and the number of known Rust origins; in a debug
+   build, an HTML page's popover offers "Open web inspector". Escape or Close closes it. It is in one of four states, derived each time from what
    the user is typing and how the tab's load stands, never stored:
    - `Idle`: the page's address.
    - `Editing { text }`: the user is typing; enter opens it, escape goes back.
@@ -87,8 +91,9 @@ From the top of the window:
    fill it. While the page has failed since it last showed, the last good version stays with a
    banner saying what failed. A page with no good version shows an error page with Try again.
    A page whose code panicked the browser shows "The page crashed"; other tabs are unaffected.
-   An HTML page shows where its web view goes, naming the address; a page that was not shown
-   names the address and why.
+   An HTML page shows in a web view placed exactly over the area (on macOS; elsewhere a page
+   saying this build cannot show it); under the web view, and while it is hidden, the area
+   names the page's title and address. A page that was not shown names the address and why.
 8. **Devtools drawer**, while open.
 
 Plain HTTP is refused off loopback, in the URL bar and in links and `Navigator.go`.
@@ -110,8 +115,9 @@ late, changes nothing, whichever engine either went to.
 Every address goes to the Rust engine first. When the server answers with an HTML page, the
 fallback policy decides: the page is shown in a web surface (an isolated web view, placed over
 the page area), opened in the system browser (the tab stays where it was), or blocked (the page
-area says why; nothing of the page is read). This version has no web view backend: a page the
-policy would show says that this build cannot show it. A redirect to another origin is
+area says why; nothing of the page is read). The web view is WebKit's on macOS, part of the
+`gpui` build; Windows and Linux builds have no web view backend yet, and there a page the policy
+would show says that this build cannot show it. A redirect to another origin is
 followed as a new navigation there, as a cross-site one when the site changes (at most 10 such
 redirects, and never round in a loop).
 
@@ -122,6 +128,26 @@ page for a new window opens in the same tab (or outside, as the policy says). Wh
 page's process ends, the tab shows it crashed; reload opens it again. Each window keeps at most
 8 hidden web views live; past that, the least recently used sleeps and is made again when its
 tab comes back. The rules are in [`WEBVIEW.md`](WEBVIEW.md#in-the-browser).
+
+On macOS:
+
+- The window tells the web views where the page area is on every frame, and moves them only
+  when the area or the display's scale changed: window resizes, the find bar, prompts and the
+  devtools drawer change the area, never cover it.
+- The only thing the window draws over the page area is the engine popover; while it is open,
+  the web view is hidden and the area shows the page's title and address instead (no image of
+  the page). Text field menus and the file dialog are windows of their own, above the web view.
+- A web view is shown only while its tab is the active one; switching tabs hides it and moves
+  the keyboard focus back to the window; closing the tab, or handing the page back to the Rust
+  engine, closes it.
+- The shortcuts work while the web page has the keyboard focus. Command keys reach the
+  browser's own key handling before the page's; the window takes them from the page when its
+  own URL bar or find field was focused before the click into the page, and sends the edit keys
+  (`secondary-c`, `-x`, `-v`, `-a`) on to the page. The application menu (rweb, File, Edit,
+  View, History) offers the same commands. A web view that cannot be made shows the page as not
+  shown, and reload tries again.
+- The web page cannot open windows (the tab judges the address instead), ask for permissions
+  (refused) or download files (cancelled).
 
 ## Permissions
 
@@ -191,7 +217,9 @@ and grants the page nothing:
 | `secondary-f` | Find in page |
 | `secondary-alt-i` | Devtools |
 | `secondary-c` | Copy |
-| `escape` | Leave the URL bar, or close find |
+| `secondary-x`, `secondary-v`, `secondary-a` | Cut, paste, select all, in a web page (macOS) |
+| `secondary-q` | Quit (macOS) |
+| `escape` | Leave the URL bar, close find, or close the engine popover |
 
 ## Storage
 
@@ -205,6 +233,11 @@ The only thing written to disk is the symbol cache: verified code items, per ori
 The partition name is derived from the origin, so one origin's items never serve another's.
 Each origin's cache is held to its budget. Grants, history, cookies and each origin's key-value
 store live in memory and end with the browser.
+
+Web views on macOS keep their own storage, apart from all of that: with `--web-ephemeral` each
+web view has a non-persistent store that ends with it; without it, web views use WebKit's
+default store for the program, which WebKit keeps on disk (cookies, caches, site data of HTML
+pages).
 
 ## Cookies
 
@@ -235,6 +268,20 @@ in all.
 Closing a tab closes its runtime tab or its web view: its memory is released, its prompts go,
 and its GPU account is closed, with the scene's models released as its view is dropped.
 
+## The window test
+
+`tests/os_webview_window.rs` runs the sign-in round trip in a real window with the real web
+view (macOS, `gpui` feature, not part of `cargo test`'s default run: it skips unless asked):
+
+```sh
+RWEB_WINDOW_TEST=1 cargo +stable test -p rweb-browser --features gpui --test os_webview_window
+```
+
+It opens a 720 by 520 window, prints one line per check, saves screenshots of the window when
+`RWEB_EVIDENCE_DIR` names a folder, closes everything and exits non-zero on the first failed
+check (or after a 120 s guard). It sends no operating-system key or mouse events: shortcuts go
+through GPUI's key dispatch and the application menu with the web view holding the focus.
+
 ## Not built
 
-Bookmarks and settings are not built.
+Bookmarks and settings are not built. Web views on Windows and Linux are not built.
