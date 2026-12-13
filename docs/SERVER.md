@@ -193,3 +193,18 @@ or behind a TLS terminator) and shuts down gracefully, finishing open responses.
 HTTP/3 is not included: it needs QUIC and TLS stacks (`quinn`, `h3`, `rustls`) that are large
 for what it would add before there is a client to use it. A server can be put behind a proxy
 that speaks HTTP/3.
+
+## 6. The end-to-end gate
+
+`crates/rweb-server/tests/e2e_fullstack_negotiation.rs` runs the example app's real server on a
+loopback port with the real client runtime (`NativeFetcher`) as its client, for `/orders/42`:
+the frame stream has its route header and code on the wire before the props, and a runtime
+tab's first rendered tree is the order's page; the Markdown is a document with the order; the
+HTML is semantic, varies on `Accept`, carries boot data with the same props as the frame stream,
+and loads the wasm shell only when one is configured; no source text a client receives (page
+streams, symbol answers, `409` updates) holds a server-only token (the store, server crates,
+secrets, lines of server function bodies); and a server updated under a running interactive
+page answers its next call with `409` and code only, after which the tab upgrades in place,
+keeps its migrated keyed state and shows the retried call's result. It prints the time to the
+first rendered tree and asserts none. The example's crate is a dev-dependency of this one, so
+`cargo test -p rweb-server` runs it.

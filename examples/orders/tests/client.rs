@@ -5,83 +5,24 @@
 //! place; a late response of an older navigation is dropped; the 3D showroom's scene is the
 //! one the page builds natively, and its models load.
 
-use std::net::SocketAddr;
-use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+mod support;
 
-use hyper::body::Incoming;
-use hyper_util::rt::TokioIo;
+use std::rc::Rc;
+
 use rweb::doc::Document;
-use rweb::meta::{
-    AppManifest, BoxFuture, HandlerError, LoadError, Loaded, PageMeta, ServerFnMeta, Wants,
-};
-use rweb::rpc::DecodeLimits;
-use rweb_example_orders::models::{Order, OrderLine, OrderList, OrderStatus, OrderSummary};
+use rweb::meta::{BoxFuture, LoadError, Loaded, PageMeta, Wants};
+use rweb_example_orders::models::{Order, OrderList, OrderStatus, OrderSummary};
 use rweb_example_orders::orders;
 use rweb_protocol::cuckoo::CacheDigest;
 use rweb_protocol::http;
 use rweb_protocol::route::RouteParams;
+use rweb_runtime::RuntimeLimits;
 use rweb_runtime::native::NativeFetcher;
 use rweb_runtime::tab::{Notice, PageOutput, View};
 use rweb_runtime::transport::{FetchError, Fetcher, LocalFuture, Request, Response};
 use rweb_runtime::tree::{TreeElement, TreeTab};
-use rweb_runtime::{DefaultEmbedder, Runtime, RuntimeLimits};
 use rweb_server::http::{Server, ServerConfig};
-use rweb_server::{AppBundle, BuildConfig, SourceFile, SourceSet};
-use serde::{Deserialize, Serialize};
-use tower::ServiceExt;
-
-/// A server on an ephemeral loopback port whose app can be swapped while it runs.
-struct Running {
-    addr: SocketAddr,
-    current: Arc<Mutex<axum::Router>>,
-}
-
-impl Running {
-    async fn start(server: Server) -> Running {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let current = Arc::new(Mutex::new(rweb_example_orders::router(&server)));
-        let shared = current.clone();
-        tokio::spawn(async move {
-            loop {
-                let Ok((stream, _)) = listener.accept().await else {
-                    return;
-                };
-                let shared = shared.clone();
-                let service = hyper::service::service_fn(move |req: hyper::Request<Incoming>| {
-                    let router = shared.lock().unwrap().clone();
-                    async move { router.oneshot(req.map(axum::body::Body::new)).await }
-                });
-                tokio::spawn(
-                    hyper::server::conn::http1::Builder::new()
-                        .serve_connection(TokioIo::new(stream), service),
-                );
-            }
-        });
-        Running { addr, current }
-    }
-
-    fn origin(&self) -> String {
-        format!("http://{}", self.addr)
-    }
-
-    /// Serves `server` from the next request on.
-    fn swap(&self, server: Server) {
-        *self.current.lock().unwrap() = rweb_example_orders::router(&server);
-    }
-}
-
-fn server() -> Server {
-    Server::new(
-        rweb_example_orders::bundle().unwrap(),
-        ServerConfig::default(),
-    )
-}
-
-fn runtime(fetcher: Rc<dyn Fetcher>) -> Runtime {
-    Runtime::new(fetcher, Rc::new(DefaultEmbedder), RuntimeLimits::DEFAULT)
-}
+use support::{NOTE, Running, load_order_v2, runtime, server, v2_server};
 
 fn document(view: &View<TreeElement>) -> Document {
     match view {
@@ -131,7 +72,7 @@ async fn pages_render_the_server_data_and_a_warm_cache_shrinks_the_transfer() {
 
     t.handle().navigate("/orders").await;
     let mut summaries = Vec::new();
-    for id in 1..=3 {
+    for id in [1, 2, 3, 42] {
         let o = order(id).await;
         summaries.push(OrderSummary {
             id: o.id,
@@ -304,69 +245,6 @@ async fn page_code_calls_both_server_functions_from_click_handlers() {
     assert!(text.contains("not open"), "{text}");
 }
 
-/// The next version's `Order`: it gained a note.
-#[derive(Serialize, Deserialize)]
-struct OrderV2 {
-    id: u64,
-    customer: String,
-    status: OrderStatus,
-    lines: Vec<OrderLine>,
-    note: String,
-}
-
-fn load_order_v2(body: Vec<u8>, limits: DecodeLimits) -> BoxFuture<Result<Vec<u8>, HandlerError>> {
-    Box::pin(async move {
-        let (id,): (u64,) = rweb::__private::decode_args(&body, limits)?;
-        let result = orders::load_order(id).await.map(|o| OrderV2 {
-            id: o.id,
-            customer: o.customer,
-            status: o.status,
-            lines: o.lines,
-            note: "Leave it at the door".to_owned(),
-        });
-        rweb::__private::encode_result(&result)
-    })
-}
-
-/// The app built from sources whose `Order` gained `note`, with a `load_order` that sends it.
-fn v2_server() -> Server {
-    let sources = rweb_example_orders::sources();
-    let files = sources.files().map(|f| {
-        if f.path == "src/models.rs" {
-            let text = f.text.replace(
-                "    /// What was ordered.\n    pub lines: Vec<OrderLine>,\n",
-                "    /// What was ordered.\n    pub lines: Vec<OrderLine>,\n    /// A note for the courier.\n    pub note: String,\n",
-            );
-            assert_ne!(text, f.text);
-            SourceFile::new(f.path.to_string(), text)
-        } else {
-            f.clone()
-        }
-    });
-    let v1 = rweb_example_orders::manifest();
-    let mut manifest = AppManifest::new();
-    for page in v1.pages() {
-        manifest = manifest.page(*page);
-    }
-    for f in v1.server_fns() {
-        manifest = manifest.server_fn(if f.function == "load_order" {
-            ServerFnMeta {
-                handler: load_order_v2,
-                ..*f
-            }
-        } else {
-            *f
-        });
-    }
-    let bundle = AppBundle::new(
-        &SourceSet::new(sources.root(), files.collect::<Vec<_>>()),
-        &BuildConfig::default(),
-        manifest,
-    )
-    .unwrap();
-    Server::new(bundle, ServerConfig::default())
-}
-
 #[tokio::test]
 async fn a_server_built_from_changed_types_upgrades_the_page_in_place() {
     let running = Running::start(server()).await;
@@ -382,7 +260,7 @@ async fn a_server_built_from_changed_types_upgrades_the_page_in_place() {
     let before = t.keyed_state(page, "actions").unwrap();
     assert!(!format!("{before:?}").contains("note"));
 
-    running.swap(v2_server());
+    running.swap(v2_server(load_order_v2));
     let (_, requests_before) = bytes(&t);
     click(&mut t, "refresh");
     assert!(t.run_tasks().await.is_empty());
@@ -396,7 +274,7 @@ async fn a_server_built_from_changed_types_upgrades_the_page_in_place() {
     assert_eq!(t.handle().borrow().state().shown(), Some(page));
     assert_eq!(status(&mut t), loaded);
     let after = format!("{:?}", t.keyed_state(page, "actions").unwrap());
-    assert!(after.contains("Leave it at the door"), "{after}");
+    assert!(after.contains(NOTE), "{after}");
     let models = t.handle().with_page(page, |tab| {
         tab.page(page)
             .unwrap()

@@ -360,7 +360,7 @@ async fn three_audiences_over_http1_and_http2() {
     );
     let md = std::str::from_utf8(&md).unwrap();
     assert!(
-        md.starts_with("# Orders\n\n3 orders.\n\n| Order | Customer | Total | Status |\n"),
+        md.starts_with("# Orders\n\n4 orders.\n\n| Order | Customer | Total | Status |\n"),
         "{md}"
     );
     assert!(md.contains("| #2 | Grace | $39.99 | closed |"), "{md}");

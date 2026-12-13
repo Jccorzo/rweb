@@ -40,10 +40,22 @@ zstd = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "sync"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "sync", "time"] }
 tower = { workspace = true, features = ["util"] }
 proptest.workspace = true
 serde_json.workspace = true
+# The end-to-end gate (`tests/e2e_fullstack_negotiation.rs`): the example app's server and the
+# client runtime over loopback. The example depends on this crate; as a dev-dependency that is
+# not a cycle, and the test links one copy of `rweb-server`.
+rweb-example-orders = { path = "../../examples/orders" }
+rweb-runtime = { workspace = true, features = ["native"] }
+axum.workspace = true
+bytes.workspace = true
+futures-core.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "server", "http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+zstd.workspace = true
 
 [lints]
 workspace = true

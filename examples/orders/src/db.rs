@@ -46,6 +46,12 @@ fn seed() -> Vec<Order> {
             status: OrderStatus::Open,
             lines: vec![line("Chalk", 12, 25), line("Eraser", 1, 199)],
         },
+        Order {
+            id: 42,
+            customer: "Barbara".to_owned(),
+            status: OrderStatus::Open,
+            lines: vec![line("Stapler", 1, 1250), line("Paper clips", 3, 199)],
+        },
     ]
 }
 
