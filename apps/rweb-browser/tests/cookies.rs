@@ -159,12 +159,15 @@ fn serve(gate: Gate) -> Served {
     Served { _rt: rt, origin }
 }
 
+/// The header lists of each request or response, in order.
+type HeaderLog = Rc<RefCell<Vec<Vec<(String, String)>>>>;
+
 /// The browser's fetcher as the runtime sees it, recording each request's headers and each
 /// response's headers on the runtime's side of the network thread.
 struct Observed {
     inner: ThreadedFetcher,
-    requests: Rc<RefCell<Vec<Vec<(String, String)>>>>,
-    responses: Rc<RefCell<Vec<Vec<(String, String)>>>>,
+    requests: HeaderLog,
+    responses: HeaderLog,
 }
 
 impl Fetcher for Observed {
@@ -292,7 +295,7 @@ fn a_session_cookie_goes_with_every_request_and_never_reaches_the_page() {
 
     // The runtime, and so page code, never holds the cookie: it sent no `Cookie` header and
     // received no `Set-Cookie` (every authenticated response set one).
-    let headers = |list: &RefCell<Vec<Vec<(String, String)>>>, name: &str| {
+    let headers = |list: &HeaderLog, name: &str| {
         list.borrow()
             .iter()
             .flatten()
