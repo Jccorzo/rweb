@@ -1,0 +1,107 @@
+//! The crate rweb apps import.
+//!
+//! The package is `rweb-sdk`; its library is called `rweb`, so an app depending on it writes
+//! `use rweb::prelude::*;`. The code `#[page]` and `#[server]` generate refers to `::rweb`, so
+//! keep that name (do not rename the dependency).
+//!
+//! An app is one crate whose source runs in two places:
+//!
+//! - the server build (the app's own `ssr` feature on) runs loaders and server functions and
+//!   serves pages, listed in an [`AppManifest`](meta::AppManifest);
+//! - the browser runs the page functions from source on the `hot-ui` bytecode VM, after the
+//!   server has projected the source so that it holds no server code: `#[server]` bodies
+//!   become [`rpc::call`]s.
+//!
+//! ```
+//! use rweb::prelude::*;
+//!
+//! #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+//! pub struct Order {
+//!     pub id: u64,
+//!     pub total_cents: u64,
+//! }
+//!
+//! /// Loads an order. In a client build this is a network call.
+//! #[server(idempotent)]
+//! pub async fn load_order(id: u64) -> Result<Order, RpcError> {
+//!     Ok(Order { id, total_cents: 4200 })
+//! }
+//!
+//! # pub struct Window; pub struct App;
+//! #[page("/orders/{id}", loader = load_order)]
+//! pub fn order_page(order: &Order, _net: OriginHttp, _window: &mut Window, _cx: &mut App) -> Document {
+//!     Document::new().block(DocBlock::heading(1, format!("Order #{}", order.id)))
+//! }
+//! ```
+//!
+//! The macros check what they can at compile time, with the error on the offending part:
+//!
+//! ```compile_fail
+//! use rweb::prelude::*;
+//! #[page("/orders/{id}/{id}")] // a parameter twice
+//! pub fn order(id: u64) {}
+//! ```
+//!
+//! ```compile_fail
+//! use rweb::prelude::*;
+//! #[page("/orders/{id}")] // `id` is neither a parameter of the page nor given to a loader
+//! pub fn order() {}
+//! ```
+//!
+//! ```compile_fail
+//! use rweb::prelude::*;
+//! #[server] // arguments are sent over the network, so they are owned
+//! pub async fn rename(name: &str) -> Result<(), RpcError> { Ok(()) }
+//! ```
+//!
+//! Modules:
+//!
+//! - [`caps`]: the capability values a page asks for in its signature;
+//! - [`doc`]: the document model (blocks, spans, code, tables);
+//! - [`scene`]: declarative 3D scenes (camera, lights, models);
+//! - [`rpc`]: how client code calls server functions;
+//! - [`meta`]: what the server build knows about pages and server functions.
+
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+
+// The macros generate `::rweb::...` paths; this makes them resolve inside this crate too.
+extern crate self as rweb;
+
+pub mod caps;
+pub mod doc;
+pub mod meta;
+pub mod rpc;
+pub mod scene;
+
+#[doc(hidden)]
+#[path = "private.rs"]
+pub mod __private;
+
+pub use rweb_macros::{manifest, page, server};
+pub use rweb_protocol as protocol;
+
+/// The `hot-ui` crate the browser runs pages on, for its derives' generated code.
+pub use hot_ui;
+/// The `serde` crate, for `#[serde(crate = "rweb::serde")]` when an app does not depend on it.
+pub use serde;
+
+/// Everything a page module usually needs.
+pub mod prelude {
+    pub use crate::caps::{
+        ClipboardRead, ClipboardWrite, CrossOriginHttp, FilePickerRead, Navigator, OriginHttp,
+        OriginKvStore,
+    };
+    pub use crate::doc::{
+        Alignment, CodeBlock, DocBlock, Document, ImageBlock, InlineSpan, ListBlock, TableBlock,
+    };
+    pub use crate::rpc::RpcError;
+    pub use crate::scene::{
+        Camera3d, Color, Light3d, Model3d, OrbitControls, Projection, Scene3dDesc, Transform3d,
+    };
+    pub use crate::{page, server};
+    /// `hot_ui` by name, so `#[derive(HotValue)]` and `#[derive(HotAction)]` expand without a
+    /// direct dependency on it.
+    pub use hot_ui;
+    pub use hot_ui::{HotAction, HotValue};
+}

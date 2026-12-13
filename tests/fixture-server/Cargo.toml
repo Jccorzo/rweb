@@ -1,0 +1,23 @@
+[package]
+name = "rweb-fixture-server"
+description = "Test fixture: the shared fixture app in its server build."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["ssr"]
+ssr = []
+
+[dependencies]
+rweb-sdk.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+postcard.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"

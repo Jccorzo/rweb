@@ -1,0 +1,21 @@
+[package]
+name = "rweb-macros"
+description = "The #[page], #[server] and manifest! macros of rweb. Use them through the rweb-sdk crate."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+rweb-protocol = { workspace = true, features = ["syntax"] }
+syn = { workspace = true, features = ["proc-macro"] }
+quote.workspace = true
+proc-macro2.workspace = true
+
+[lints]
+workspace = true

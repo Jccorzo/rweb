@@ -1,0 +1,23 @@
+[package]
+name = "rweb-fixture-client"
+description = "Test fixture: the shared fixture app in a client build."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# No `ssr` feature here on purpose, so even `--all-features` builds the client side. The cfg
+# is declared so the macros' `cfg(feature = "ssr")` is an expected one.
+
+[dependencies]
+rweb-sdk.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+postcard.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("ssr"))'] }
