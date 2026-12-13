@@ -123,7 +123,12 @@ pub struct Server {
 
 impl Server {
     pub fn answer(&self, path: &str, answer: Answer) {
-        let url = format!("{ORIGIN}{path}");
+        self.answer_url(&format!("{ORIGIN}{path}"), answer);
+    }
+
+    /// Answers an absolute URL (another origin).
+    pub fn answer_url(&self, url: &str, answer: Answer) {
+        let url = url.to_owned();
         let mut q = self.queues.borrow_mut();
         match q.iter_mut().find(|(u, _)| *u == url) {
             Some((_, v)) => v.push_back(answer),

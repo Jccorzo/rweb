@@ -30,6 +30,7 @@ pub mod gpui;
 pub mod limits;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 pub mod native;
+pub mod nav;
 pub mod program;
 pub mod tab;
 pub mod transport;
@@ -136,6 +137,19 @@ impl Runtime {
     /// The grants of every origin: to list or revoke them.
     pub fn grants(&self) -> std::cell::RefMut<'_, GrantTable> {
         self.shared.grants.borrow_mut()
+    }
+
+    /// Records the user's answer to `prompt` (see [`caps`]); a use waiting for it continues.
+    /// Returns `false` when the prompt is no longer waiting (its page was left, or it was
+    /// answered already): the answer is ignored.
+    pub fn answer_prompt(&self, prompt: caps::PromptId, answer: caps::Answer) -> bool {
+        self.shared.grants_do(|g| g.answer(prompt, answer))
+    }
+
+    /// Revokes what `ask` names for `origin` (the user's revoke from the browser's chrome):
+    /// every token carrying it stops working at its next use.
+    pub fn revoke_grant(&self, origin: &str, ask: &caps::Ask) -> bool {
+        self.shared.grants_do(|g| g.revoke_ask(origin, ask))
     }
 
     /// The same runtime, making each origin's symbol cache over the store `stores` makes for

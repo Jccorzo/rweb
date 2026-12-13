@@ -276,6 +276,9 @@ pub enum TabEvent {
     PropsReady {
         /// The navigation.
         nav: NavId,
+        /// The id the page gets (reserved with [`TabInstance::reserve_page`], so its
+        /// capability grants could name it).
+        page: PageId,
         /// The decoded props, if the page takes any.
         props: Option<HotVal>,
         /// The route values.
@@ -600,6 +603,8 @@ impl<B: TabBackend> TabInstance<B> {
             (_, TabEvent::Close) => {
                 // No new GPU memory for this tab; what its view holds is released as it drops.
                 self.ctx.gpu.close();
+                // Its grants end with it, and its prompts go.
+                self.ctx.shared.grants.borrow_mut().tab_closed(self.ctx.tab);
                 self.pages.clear();
                 self.history.clear();
                 self.cursor = None;
@@ -651,6 +656,7 @@ impl<B: TabBackend> TabInstance<B> {
                 },
                 TabEvent::PropsReady {
                     nav: n,
+                    page: id,
                     props,
                     route,
                     caps,
@@ -664,17 +670,20 @@ impl<B: TabBackend> TabInstance<B> {
                     engine,
                     cache,
                 } = *staged;
-                let page = self.keep_page(LoadedPage {
-                    path,
-                    header,
-                    program,
-                    entry,
-                    engine,
-                    props,
-                    route,
-                    caps,
-                    cache,
-                });
+                let page = self.keep_page(
+                    id,
+                    LoadedPage {
+                        path,
+                        header,
+                        program,
+                        entry,
+                        engine,
+                        props,
+                        route,
+                        caps,
+                        cache,
+                    },
+                );
                 self.record_history(page);
                 (S::Ready { page, last_good }, Applied::Yes)
             }
@@ -784,6 +793,14 @@ impl<B: TabBackend> TabInstance<B> {
         };
         self.state = next;
         if applied == Applied::Yes {
+            if !matches!(self.state, TabState::Closed) {
+                // Prompts raised by a page the tab no longer shows are dropped.
+                self.ctx
+                    .shared
+                    .grants
+                    .borrow_mut()
+                    .tab_shows(self.ctx.tab, self.state.shown());
+            }
             self.drop_unreachable_pages();
             for w in self.waiters.drain(..) {
                 w.wake();
@@ -862,9 +879,13 @@ impl<B: TabBackend> TabInstance<B> {
         self.state.nav() == Some(nav)
     }
 
-    fn keep_page(&mut self, page: LoadedPage) -> PageId {
+    /// A new page id, for the page a load is about to keep.
+    pub fn reserve_page(&mut self) -> PageId {
         self.next_page += 1;
-        let id = PageId(self.next_page);
+        PageId(self.next_page)
+    }
+
+    fn keep_page(&mut self, id: PageId, page: LoadedPage) -> PageId {
         self.cache.borrow_mut().pin(&page.program.items());
         self.pages.insert(id, page);
         id
@@ -1096,7 +1117,7 @@ fn page_args<B: TabBackend>(p: &LoadedPage, ctx: &TabContext) -> Result<Vec<RtVa
                 ctx.shared
                     .grants
                     .borrow()
-                    .check(handle, *cap, &ctx.origin)
+                    .check(handle, *cap, &ctx.origin, ctx.tab)
                     .map_err(ArgError::Cap)?;
                 RtVal::Data(HotVal::opaque(handle.clone()))
             }
@@ -1285,6 +1306,7 @@ impl<B: TabBackend> TabHandle<B> {
         match page {
             Some(page) => {
                 self.borrow_mut().apply(TabEvent::Restore { nav, page });
+                self.settle();
             }
             None => self.load(nav, path).await,
         }
@@ -1294,17 +1316,20 @@ impl<B: TabBackend> TabHandle<B> {
     /// Abandons the navigation in flight, if any: its late events are dropped.
     pub fn cancel(&self) {
         self.borrow_mut().apply(TabEvent::Cancel);
+        self.settle();
     }
 
-    /// Closes the tab.
+    /// Closes the tab: its pages, grants and prompts go, and its GPU account closes.
     pub fn close(&self) {
         self.borrow_mut().apply(TabEvent::Close);
+        self.settle();
     }
 
     async fn load(&self, nav: NavId, path: String) {
         if let Err(error) = self.load_inner(nav, &path, None).await {
             self.borrow_mut().apply(TabEvent::LoadFailed { nav, error });
         }
+        self.settle();
     }
 
     /// Loads `path` for `nav`: the full stream, or with `inline_props` only the code (the props
@@ -1459,6 +1484,8 @@ impl<B: TabBackend> TabHandle<B> {
         let mut tab = self.borrow_mut();
         let ctx = tab.ctx.clone();
         let limits = ctx.shared.limits;
+        // The id the page will have (an unused id when the event turns out stale is harmless).
+        let page = tab.reserve_page();
         let TabState::AwaitingProps { nav: n, staged, .. } = &tab.state else {
             return Ok(());
         };
@@ -1509,29 +1536,72 @@ impl<B: TabBackend> TabHandle<B> {
             .unwrap_or_default();
         let mut caps = Vec::new();
         for cap in staged.header.capabilities.iter() {
-            let id = ctx
-                .shared
-                .grants
-                .borrow_mut()
-                .obtain(&*ctx.shared.embedder, &ctx.origin, cap);
+            let id = ctx.shared.grants.borrow_mut().mint(
+                &*ctx.shared.embedder,
+                &ctx.origin,
+                ctx.tab,
+                Some(page),
+                cap,
+            );
             if let Ok(id) = id {
                 caps.push(CapabilityHandle::new(cap, id, &ctx.origin));
             }
         }
         tab.apply(TabEvent::PropsReady {
             nav,
+            page,
             props,
             route,
             caps,
         });
         tab.enforce_memory();
+        drop(tab);
+        ctx.shared.grants_do(|_| ());
         Ok(())
     }
 
-    /// Revokes `origin`'s grant of `cap` (a convenience over the runtime's grant table).
+    /// Tells the embedder about prompts that changed while the tab was borrowed.
+    fn settle(&self) {
+        self.context().shared.grants_do(|_| ());
+    }
+
+    /// Revokes the tab's origin's grants of `cap`, in every tab (a convenience over
+    /// [`crate::Runtime::revoke_grant`]).
     pub fn revoke(&self, cap: Capability) -> bool {
         let ctx = self.context();
-        ctx.shared.grants.borrow_mut().revoke(&ctx.origin, cap)
+        ctx.shared.grants_do(|g| g.revoke(&ctx.origin, cap))
+    }
+
+    /// Takes the navigations page code asked for (`Navigator.go`), resolved against the page
+    /// that asked. Requests of a page the tab no longer shows are dropped: a task of a page
+    /// the user left cannot move the tab. Refused targets are dropped too (page code got the
+    /// refusal as its call's `Err` already).
+    pub fn take_navigation_requests(&self) -> Vec<crate::nav::NavTarget> {
+        let ctx = self.context();
+        let requests: Vec<_> = ctx.navigation_requests.borrow_mut().drain(..).collect();
+        let tab = self.borrow();
+        let shown = tab.state.shown();
+        requests
+            .into_iter()
+            .filter(|r| r.page.is_some() && r.page == shown)
+            .filter_map(|r| {
+                let path = &tab.pages.get(&r.page?)?.path;
+                crate::nav::resolve(&ctx.origin, path, &r.target).ok()
+            })
+            .collect()
+    }
+
+    /// Resolves a link of the page the tab shows (a document's `href`): a path on this origin
+    /// to navigate the tab to, or another origin for the embedder.
+    pub fn resolve_link(&self, href: &str) -> Result<crate::nav::NavTarget, crate::nav::NavError> {
+        let ctx = self.context();
+        let tab = self.borrow();
+        let current = tab
+            .state
+            .shown()
+            .and_then(|p| tab.pages.get(&p))
+            .map_or("/", |p| p.path.as_str());
+        crate::nav::resolve(&ctx.origin, current, href)
     }
 
     /// Runs `page`'s event closure or any engine work with the tab's page context set.

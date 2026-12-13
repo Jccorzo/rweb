@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use rweb::rpc::RpcError;
 use rweb_protocol::{Capability, CapabilityMask, RpcName, http};
-use rweb_runtime::caps::{CapError, Decision, Embedder};
+use rweb_runtime::caps::{Ask, CapError, Embedder, Policy};
 use rweb_runtime::tab::{PageOutput, TabError, View};
 use rweb_runtime::tree::{TreeElement, TreeTab};
 use rweb_runtime::{DefaultEmbedder, Runtime, RuntimeLimits};
@@ -148,8 +148,8 @@ fn ambient_apis_are_unreachable_by_every_path() {
 
 struct AllowAll;
 impl Embedder for AllowAll {
-    fn confirm_elevated(&self, _: &str, _: Capability) -> Decision {
-        Decision::Allow
+    fn elevated_policy(&self, _: &str, _: &Ask) -> Policy {
+        Policy::Allow
     }
     fn clipboard_write(&self, _: &str) -> Result<(), String> {
         Ok(())
@@ -180,19 +180,15 @@ fn capabilities_are_granted_used_and_revoked() {
     }
     still_usable(&server, &mut t);
 
-    // Elevated capabilities need the explicit callback: denied by default.
-    let page = "pub fn f(c: ClipboardWrite) -> Document { let _ = c.write(\"x\"); Document::new().title(\"wrote\") }";
+    // Elevated capabilities need the embedder's (or the user's) consent: denied by default.
+    // The page still renders; the use answers `Err` as a value page code handles.
+    let page = "pub fn f(c: ClipboardWrite) -> Document { let t = match c.write(\"x\") { Ok(_) => \"wrote\".to_string(), Err(e) => e }; Document::new().title(t) }";
     let mask = CapabilityMask::EMPTY.with(Capability::ClipboardWrite);
     let view = attempt(&server, &mut t, page, mask);
-    assert!(matches!(
-        view,
-        View::Page {
-            banner: Some(TabError::Capability(CapError::Denied(
-                Capability::ClipboardWrite
-            ))),
-            ..
-        }
-    ));
+    assert_eq!(
+        doc_title(&view).as_deref(),
+        Some("the `ClipboardWrite` capability was not granted")
+    );
     let rt2 = runtime(&server, Rc::new(AllowAll), RuntimeLimits::DEFAULT);
     let mut t2 = rt2.open_tree_tab(ORIGIN).unwrap();
     assert_eq!(

@@ -65,8 +65,9 @@ pub struct Next {
     /// Tasks the page spawned: spawn this on the event loop and call
     /// [`Shell::tasks_finished`] with its output.
     pub tasks: Option<LocalFuture<Vec<Diagnostic>>>,
-    /// A path page code asked to navigate to (the last, if it asked more than once): a full
-    /// page load, so the new page arrives as HTML with its own boot data.
+    /// Where page code asked to navigate (the last, if it asked more than once): a path on
+    /// this origin or an absolute URL of another, already checked. A full page load, so the
+    /// new page arrives as HTML with its own boot data.
     pub navigate: Option<String>,
 }
 
@@ -201,13 +202,18 @@ impl<M: Mount> Shell<M> {
     fn next(&self) -> Next {
         let tab = self.tab.borrow();
         let tasks = (tab.queued_tasks() > 0).then(|| tab.tasks_detached());
+        // Only requests of the page still shown, resolved against it and checked (https, or
+        // http to this machine); the last one wins.
         let navigate = tab
             .handle()
-            .context()
-            .navigation_requests
-            .borrow_mut()
-            .drain(..)
-            .next_back();
+            .take_navigation_requests()
+            .pop()
+            .map(|t| match t {
+                rweb_runtime::nav::NavTarget::Path(p) => p,
+                rweb_runtime::nav::NavTarget::External { origin, path } => {
+                    format!("{origin}{path}")
+                }
+            });
         Next { tasks, navigate }
     }
 
