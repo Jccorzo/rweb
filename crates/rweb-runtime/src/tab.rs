@@ -20,6 +20,7 @@
 //!                   or an error page)                                    ▼  │ upgraded
 //!                                                                    Upgrading
 //!   any ── close ──▶ Closed
+//!   Ready / Failed ── local edit (devtools) ──▶ Ready
 //! ```
 //!
 //! A failed load, compile, render or upgrade keeps the last page that loaded and rendered (the
@@ -313,6 +314,12 @@ pub enum TabEvent {
     },
     /// The upgrade ended.
     UpgradeFinished(Result<(), TabError>),
+    /// Code edited in the browser was installed into `page`, the tab's current page (see
+    /// [`TabHandle::edit_locally`]): it shows that page again.
+    LocalEdit {
+        /// The page.
+        page: PageId,
+    },
     /// The tab is over its hard memory bound.
     OutOfMemory(TabError),
     /// The tab closes.
@@ -363,6 +370,10 @@ pub struct LoadedPage {
     pub caps: Vec<CapabilityHandle>,
     /// Where the navigation that loaded it found its code items (not changed by upgrades).
     pub cache: CacheStats,
+    /// Whether it runs code edited in this browser ([`TabHandle::edit_locally`]) rather than
+    /// the server's: until it is loaded again (a reload is a new page) or a server update
+    /// replaces its code.
+    pub locally_modified: bool,
 }
 
 impl fmt::Debug for LoadedPage {
@@ -556,6 +567,14 @@ impl<B: TabBackend> TabInstance<B> {
         (&self.history, self.cursor)
     }
 
+    /// The page of the current history entry, while the tab holds it: the page the last
+    /// navigation that loaded (or back and forward) settled on, even when the tab shows an
+    /// error or an older page with a banner.
+    pub fn current_page(&self) -> Option<PageId> {
+        let page = self.history.get(self.cursor?)?.page?;
+        self.pages.contains_key(&page).then_some(page)
+    }
+
     /// Notices not yet taken.
     pub fn take_notices(&mut self) -> Vec<Notice> {
         std::mem::take(&mut self.notices)
@@ -682,6 +701,7 @@ impl<B: TabBackend> TabInstance<B> {
                         route,
                         caps,
                         cache,
+                        locally_modified: false,
                     },
                 );
                 self.record_history(page);
@@ -776,6 +796,15 @@ impl<B: TabBackend> TabInstance<B> {
                 },
                 Applied::Yes,
             ),
+            (S::Ready { page, last_good }, TabEvent::LocalEdit { page: p }) if p == page => {
+                (S::Ready { page, last_good }, Applied::Yes)
+            }
+            // An edit may repair the page that failed (its render, or a later load).
+            (S::Failed { last_good, .. }, TabEvent::LocalEdit { page })
+                if self.current_page() == Some(page) =>
+            {
+                (S::Ready { page, last_good }, Applied::Yes)
+            }
             (_, TabEvent::OutOfMemory(error)) => {
                 self.pages.clear();
                 for e in &mut self.history {
@@ -1738,6 +1767,8 @@ impl<B: TabBackend> TabHandle<B> {
         }
         let old_items = p.program.items();
         p.program = program;
+        // The server's code replaced the page's: any local edit is gone with it.
+        p.locally_modified = false;
         let new_items = p.program.items();
         {
             let mut cache = tab.cache.borrow_mut();
@@ -1746,6 +1777,92 @@ impl<B: TabBackend> TabHandle<B> {
         }
         tab.apply(TabEvent::UpgradeFinished(Ok(())));
         Ok(UpgradeOutcome::Upgraded)
+    }
+
+    /// Replaces the text of module `module` of `page` with `source`, here only: the edited
+    /// code is never sent anywhere, the page is marked [`LoadedPage::locally_modified`], and a
+    /// reload (which loads a new page from the server) drops it. `page` must be the tab's
+    /// current page ([`TabInstance::current_page`]) and no navigation may be in flight.
+    ///
+    /// The edited program is analysed and compiled on a scratch engine first: code that does
+    /// not compile is [`TabError::Compile`] and changes nothing. Then it is installed as a new
+    /// version of the page's modules, the way a server update is ([`TabHandle::upgrade`]):
+    /// keyed state migrates at its next read, and tasks already running keep the code they
+    /// started in. The page keeps its capabilities, which came from its route header: an edit
+    /// cannot ask for more. The tab shows the page again (a failed tab included); render it
+    /// to see the result.
+    pub fn edit_locally(&self, page: PageId, module: &str, source: &str) -> Result<(), TabError> {
+        let refuse = |why: &str| TabError::Load(Diagnostic::general(module, why));
+        let ctx = self.context();
+        let (merged, header) = {
+            let tab = self.borrow();
+            let showing = match &tab.state {
+                TabState::Ready { page: p, .. } => *p == page,
+                TabState::Failed { .. } => tab.current_page() == Some(page),
+                _ => false,
+            };
+            if !showing {
+                return Err(refuse(
+                    "the page is not the one the tab shows, or a navigation is in flight",
+                ));
+            }
+            let p = tab
+                .pages
+                .get(&page)
+                .ok_or_else(|| refuse("the page is gone"))?;
+            if !p.program.modules.iter().any(|m| m.name == module) {
+                return Err(refuse("the page has no module of that name"));
+            }
+            let merged = p
+                .program
+                .modules
+                .iter()
+                .map(|m| {
+                    let text = if m.name == module {
+                        source.to_owned()
+                    } else {
+                        m.source.clone()
+                    };
+                    // The items stay those the page was loaded with: what its cache pins.
+                    (m.name.clone(), text, m.items.clone())
+                })
+                .collect::<Vec<_>>();
+            (merged, p.header.clone())
+        };
+        let program = Program::analyze(merged).map_err(TabError::Compile)?;
+        compile_engine(&program, &ctx).map_err(TabError::Compile)?;
+        let entry = match (RoutePattern::parse(&header.target), &header.entry) {
+            (Ok(route), Some(e)) => program
+                .entry(&e.module, &e.function, &route)
+                .map_err(|d| TabError::Compile(vec![d]))?,
+            _ => return Err(refuse("the page has no entry point")),
+        };
+        {
+            let mut tab = self.borrow_mut();
+            let p = tab
+                .pages
+                .get_mut(&page)
+                .ok_or_else(|| refuse("the page is gone"))?;
+            let mut errors = Vec::new();
+            for m in &program.modules {
+                let old = p.program.modules.iter().find(|o| o.name == m.name);
+                if old.is_some_and(|o| o.engine_source == m.engine_source) {
+                    continue;
+                }
+                if let Err(ds) = p.engine.upsert_module(&m.name, &m.engine_source) {
+                    errors.extend(ds.iter().map(Diagnostic::from));
+                }
+            }
+            if !errors.is_empty() {
+                return Err(TabError::Compile(errors));
+            }
+            p.entry = entry;
+            p.program = program;
+            p.locally_modified = true;
+            tab.apply(TabEvent::LocalEdit { page });
+        }
+        self.settle();
+        Ok(())
     }
 
     /// The stub of server function `name` in `page`'s code.

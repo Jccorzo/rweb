@@ -117,14 +117,69 @@ pub trait Fetcher {
     fn fetch(&self, request: Request) -> LocalFuture<Result<Response, FetchError>>;
 }
 
-/// Bytes received and requests made, for one tab (shared by every exchange it makes).
-#[derive(Clone, Debug, Default)]
+/// A clock the embedder gives the runtime ([`crate::Runtime::with_clock`]): the time since a
+/// fixed point. The core has none of its own; without one, logged events carry no time.
+pub type Clock = Rc<dyn Fn() -> std::time::Duration>;
+
+/// The most entries a tab's transfer log keeps (older ones go first).
+pub const MAX_TRANSFER_LOG: usize = 256;
+
+/// One entry of a tab's transfer log ([`TransferStats::log`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferEvent {
+    /// When it happened, by the runtime's clock (none without one).
+    pub at: Option<std::time::Duration>,
+    /// What happened.
+    pub kind: TransferKind,
+}
+
+/// What a [`TransferEvent`] records.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TransferKind {
+    /// A request was sent.
+    Request {
+        /// Its URL.
+        url: String,
+    },
+    /// A frame of a page or conflict stream arrived whole.
+    Frame {
+        /// The frame's kind (`route header`, `code`, `props`, `deferred code`, `delta`,
+        /// `server error`).
+        kind: &'static str,
+        /// The bytes it took on the wire (the stream's header included, for the first).
+        bytes: usize,
+    },
+}
+
+/// Bytes received and requests made, for one tab (shared by every exchange it makes), and a
+/// bounded log of its requests and frames.
+#[derive(Clone, Default)]
 pub struct TransferStats {
     received: Rc<Cell<u64>>,
     requests: Rc<Cell<u64>>,
+    log: Rc<std::cell::RefCell<std::collections::VecDeque<TransferEvent>>>,
+    clock: Option<Clock>,
+}
+
+impl fmt::Debug for TransferStats {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TransferStats")
+            .field("received", &self.received.get())
+            .field("requests", &self.requests.get())
+            .field("clock", &self.clock.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl TransferStats {
+    /// Empty counters whose log entries are timed by `clock`.
+    pub fn with_clock(clock: Option<Clock>) -> Self {
+        Self {
+            clock,
+            ..Self::default()
+        }
+    }
+
     /// Body bytes received so far.
     pub fn bytes_received(&self) -> u64 {
         self.received.get()
@@ -135,12 +190,29 @@ impl TransferStats {
         self.requests.get()
     }
 
+    /// The latest requests and frames, oldest first (at most [`MAX_TRANSFER_LOG`]).
+    pub fn log(&self) -> Vec<TransferEvent> {
+        self.log.borrow().iter().cloned().collect()
+    }
+
     fn add_bytes(&self, n: usize) {
         self.received.set(self.received.get() + n as u64);
     }
 
-    fn add_request(&self) {
+    fn add_request(&self, url: &str) {
         self.requests.set(self.requests.get() + 1);
+        self.record(TransferKind::Request {
+            url: url.to_owned(),
+        });
+    }
+
+    fn record(&self, kind: TransferKind) {
+        let at = self.clock.as_ref().map(|now| now());
+        let mut log = self.log.borrow_mut();
+        if log.len() >= MAX_TRANSFER_LOG {
+            log.pop_front();
+        }
+        log.push_back(TransferEvent { at, kind });
     }
 }
 
@@ -296,6 +368,8 @@ pub struct PageStream {
     limits: FrameLimits,
     stats: TransferStats,
     ended: bool,
+    /// Wire bytes of the frame being decoded so far.
+    frame_bytes: usize,
 }
 
 impl fmt::Debug for PageStream {
@@ -326,6 +400,7 @@ impl PageStream {
             limits,
             stats,
             ended: false,
+            frame_bytes: 0,
         })
     }
 
@@ -345,7 +420,12 @@ impl PageStream {
                     .map_err(|e| LoadError::Frames(e.to_string()))?;
                 let used = self.pending.len() - input.len();
                 self.pending.drain(..used);
+                self.frame_bytes += used;
                 if let Some(frame) = frame {
+                    self.stats.record(TransferKind::Frame {
+                        kind: frame_kind(&frame),
+                        bytes: std::mem::take(&mut self.frame_bytes),
+                    });
                     return self.item(frame).map(Some);
                 }
             }
@@ -386,6 +466,18 @@ impl PageStream {
     }
 }
 
+/// The name a frame has in the transfer log.
+fn frame_kind(frame: &Frame) -> &'static str {
+    match frame {
+        Frame::RouteHeader(_) => "route header",
+        Frame::CodeBundle(_) => "code",
+        Frame::InitialProps(_) => "props",
+        Frame::DeferredCode(_) => "deferred code",
+        Frame::StreamDelta(_) => "delta",
+        Frame::ServerError(_) => "server error",
+    }
+}
+
 /// Opens the page at `path` on `origin`. A non-`200` status is an error unless the body is a
 /// frame stream (a loader failure after the code is a `SERVER_ERROR` frame in a `200`).
 pub async fn open_page(
@@ -399,7 +491,7 @@ pub async fn open_page(
 ) -> Result<PageStream, LoadError> {
     let request = page_request(origin, path, digest, mode);
     let url = request.url.clone();
-    stats.add_request();
+    stats.add_request(&url);
     let response = fetcher
         .fetch(request)
         .await
@@ -443,7 +535,7 @@ pub async fn fetch_asset(
     stats: &TransferStats,
 ) -> Result<Vec<u8>, LoadError> {
     let url = asset_url(origin, src).map_err(LoadError::Fetch)?;
-    stats.add_request();
+    stats.add_request(&url);
     let mut response = fetcher
         .fetch(Request {
             method: Method::Get,
@@ -482,7 +574,7 @@ pub async fn fetch_symbols(
     let mut out = Vec::with_capacity(unique.len());
     for hash in unique {
         let url = format!("{origin}{}", http::symbol_path(&hash));
-        stats.add_request();
+        stats.add_request(&url);
         let mut response = fetcher
             .fetch(Request {
                 method: Method::Get,
@@ -639,11 +731,12 @@ pub async fn rpc_exchange(
     if let Some(d) = digest {
         headers.push((http::HEADER_CACHE.to_owned(), d.to_header()));
     }
-    stats.add_request();
+    let url = format!("{origin}{}", name.rpc_path());
+    stats.add_request(&url);
     let response = fetcher
         .fetch(Request {
             method: Method::Post,
-            url: format!("{origin}{}", name.rpc_path()),
+            url,
             headers,
             body,
         })
@@ -917,6 +1010,69 @@ mod tests {
         assert!(matches!(&items[1], StreamItem::Code(b) if b.items[0].source == "fn a() {}"));
         assert_eq!(items[2], StreamItem::Props(vec![1, 2, 3]));
         assert_eq!(stats.bytes_received(), bytes.len() as u64);
+    }
+
+    #[test]
+    fn the_log_records_each_frame_with_its_wire_bytes_and_time() {
+        let bytes = stream_bytes(&["fn a() {}"], &[1, 2, 3]);
+        let pipe = Pipe::default();
+        for chunk in bytes.chunks(7) {
+            pipe.push(chunk);
+        }
+        pipe.close();
+        let response = Response {
+            status: 200,
+            headers: vec![("content-type".into(), http::MEDIA_FRAME.into())],
+            body: pipe.body(),
+        };
+        let ticks = Rc::new(Cell::new(0u64));
+        let t = ticks.clone();
+        let clock: Clock = Rc::new(move || {
+            t.set(t.get() + 1);
+            std::time::Duration::from_millis(t.get())
+        });
+        let stats = TransferStats::with_clock(Some(clock));
+        stats.add_request("http://o/p");
+        let mut s = PageStream::new(response, FrameLimits::DEFAULT, stats.clone()).unwrap();
+        block_on(async { while s.next().await.unwrap().is_some() {} });
+        let log = stats.log();
+        assert_eq!(
+            log[0].kind,
+            TransferKind::Request {
+                url: "http://o/p".into()
+            }
+        );
+        let frames: Vec<(&str, usize)> = log[1..]
+            .iter()
+            .map(|e| match e.kind {
+                TransferKind::Frame { kind, bytes } => (kind, bytes),
+                _ => panic!("{e:?}"),
+            })
+            .collect();
+        assert_eq!(
+            frames.iter().map(|f| f.0).collect::<Vec<_>>(),
+            ["route header", "code", "props"]
+        );
+        assert!(frames.iter().all(|f| f.1 > 0));
+        let total: usize = frames.iter().map(|f| f.1).sum();
+        assert!(total <= bytes.len(), "{total} of {}", bytes.len());
+        let times: Vec<_> = log.iter().map(|e| e.at.unwrap()).collect();
+        assert!(times.windows(2).all(|w| w[0] < w[1]), "{times:?}");
+
+        // Bounded, oldest first out; without a clock, no times.
+        let stats = TransferStats::default();
+        for i in 0..MAX_TRANSFER_LOG + 3 {
+            stats.add_request(&format!("http://o/{i}"));
+        }
+        let log = stats.log();
+        assert_eq!(log.len(), MAX_TRANSFER_LOG);
+        assert_eq!(
+            log[0].kind,
+            TransferKind::Request {
+                url: "http://o/3".into()
+            }
+        );
+        assert!(log.iter().all(|e| e.at.is_none()));
     }
 
     #[test]

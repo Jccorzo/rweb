@@ -65,6 +65,7 @@ pub struct Runtime {
     caches: RefCell<HashMap<String, OriginCache>>,
     gpu: RefCell<HashMap<String, Rc<RefCell<VramLedger>>>>,
     next_tab: Cell<u64>,
+    clock: Option<transport::Clock>,
 }
 
 impl fmt::Debug for Runtime {
@@ -126,7 +127,15 @@ impl Runtime {
             caches: RefCell::new(HashMap::new()),
             gpu: RefCell::new(HashMap::new()),
             next_tab: Cell::new(0),
+            clock: None,
         }
+    }
+
+    /// The same runtime, timing the entries of each tab's transfer log
+    /// ([`transport::TransferStats::log`]) by `clock`. Set it before any tab opens.
+    pub fn with_clock(mut self, clock: transport::Clock) -> Self {
+        self.clock = Some(clock);
+        self
     }
 
     /// The bounds.
@@ -254,7 +263,7 @@ impl Runtime {
             tab: TabId(id),
             origin: origin.clone(),
             shared: self.shared.clone(),
-            stats: TransferStats::default(),
+            stats: TransferStats::with_clock(self.clock.clone()),
             page: Cell::new(None),
             rpc: RefCell::new(None),
             navigation_requests: RefCell::new(Vec::new()),
