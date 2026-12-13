@@ -209,4 +209,6 @@ accepts only `200`, and stops reading at the size limit.
 All in `crates/rweb-runtime/src/workaround.rs`, one marked place each: integer literals above
 `i64::MAX`, `WireType::Hint` and `use` imports, cross-module paths and glob imports, methods
 called across modules, host functions answering calls by their last path segment, the print
-macros in a sandboxed engine, and the GPUI backend's background executor.
+macros in a sandboxed engine, and the GPUI backend's background executor. One more lives in
+`bridge.rs`: orbit controls are built with `OrbitControls::new()` in page code, because a host
+function registered as `OrbitControls::default` would also answer every other `T::default()`.

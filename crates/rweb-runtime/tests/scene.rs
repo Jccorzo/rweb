@@ -19,7 +19,7 @@ use rweb::prelude::*;
 pub fn spin() -> Scene3dDesc {
     let camera = Camera3d::perspective(50.0)
         .eye([0.0, 2.0, 6.0])
-        .orbit(OrbitControls::default().distance(2.0, 20.0).auto_rotate(15.0));
+        .orbit(OrbitControls::new().distance(2.0, 20.0).auto_rotate(15.0));
     Scene3dDesc::new(camera)
         .light(Light3d::ambient(Color::WHITE, 0.3))
         .light(Light3d::directional([0.0, -1.0, -1.0], Color::WHITE, 2.0))
@@ -65,11 +65,9 @@ fn page_code_builds_scenes_with_orbit_controls_and_shader_canvases() {
     let view = t.render();
     let s = scene(&view);
     let expected = Scene3dDesc::new(
-        Camera3d::perspective(50.0).eye([0.0, 2.0, 6.0]).orbit(
-            OrbitControls::default()
-                .distance(2.0, 20.0)
-                .auto_rotate(15.0),
-        ),
+        Camera3d::perspective(50.0)
+            .eye([0.0, 2.0, 6.0])
+            .orbit(OrbitControls::new().distance(2.0, 20.0).auto_rotate(15.0)),
     );
     assert_eq!(s.camera, expected.camera);
     assert_eq!(s.lights.len(), 2);

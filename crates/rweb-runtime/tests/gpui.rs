@@ -340,7 +340,7 @@ const SCENE_PAGE: &str = "\
 use rweb::prelude::*;
 // item
 pub fn scene() -> Scene3dDesc {
-    let camera = Camera3d::perspective(45.0).eye([0.0, 0.0, 6.0]).orbit(OrbitControls::default());
+    let camera = Camera3d::perspective(45.0).eye([0.0, 0.0, 6.0]).orbit(OrbitControls::new());
     Scene3dDesc::new(camera)
         .light(Light3d::ambient(Color::WHITE, 1.0))
         .model(Model3d::new(\"box\", \"/models/box.glb\").pickable(true))

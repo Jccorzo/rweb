@@ -19,11 +19,7 @@ pub fn showroom_page() -> Scene3dDesc {
     let camera = Camera3d::perspective(45.0)
         .eye([0.0, 3.0, 8.0])
         .target([0.0, 0.5, 0.0])
-        .orbit(
-            OrbitControls::default()
-                .distance(3.0, 20.0)
-                .auto_rotate(8.0),
-        );
+        .orbit(OrbitControls::new().distance(3.0, 20.0).auto_rotate(8.0));
     let mut scene = Scene3dDesc::new(camera)
         .light(Light3d::ambient(Color::WHITE, 0.3))
         .light(Light3d::directional(

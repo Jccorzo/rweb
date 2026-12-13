@@ -210,6 +210,12 @@ impl Default for OrbitControls {
 }
 
 impl OrbitControls {
+    /// The defaults: distance 0.5 to 50, panning on, no auto-rotation. The same as
+    /// `OrbitControls::default()`; page code running in the browser's sandbox uses `new`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// With the camera kept between `min` and `max` from its target.
     #[must_use]
     pub fn distance(mut self, min: f32, max: f32) -> Self {

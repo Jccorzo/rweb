@@ -145,8 +145,8 @@
   - feature `gpui`: `Scene3dView`, with orbit and pinch input, click picking
     (`Scene3dEvent::Picked`), model fetching through the embedder (`ModelSource`) and a status
     overlay; headless tests under `gpui-test`; GPU tests and `benches/three_d.rs`.
-- `rweb-sdk`: `ShaderCanvas`, `Scene3dDesc::shader`, `shader_canvas_3d`, and builder methods on
-  `OrbitControls` (`distance`, `pan`, `auto_rotate`).
+- `rweb-sdk`: `ShaderCanvas`, `Scene3dDesc::shader`, `shader_canvas_3d`, and `OrbitControls::new`
+  with builder methods (`distance`, `pan`, `auto_rotate`).
 - `rweb-runtime`: a GPU memory ledger per origin (`Runtime::gpu_ledger`, `TabContext::gpu`,
   `RuntimeLimits::gpu_budget_bytes` and `max_model_bytes`, `MemoryUse::gpu`);
   `transport::asset_url` and `fetch_asset` for same-origin models; host functions for orbit

@@ -181,7 +181,7 @@ const SCENE_FNS: &[&str] = &[
     "Model3d::new",
     "Color::rgb",
     "Color::rgba",
-    "OrbitControls::default",
+    "OrbitControls::new",
     "ShaderCanvas::new",
     "rweb::scene::shader_canvas_3d",
 ];
@@ -438,7 +438,9 @@ fn install_scene<B: TabBackend>(t: &mut HostTable<B>) {
             float(arg(&a, 3)?, "alpha")?,
         )))
     });
-    t.register_fn("OrbitControls::default", |_, _| {
+    // `new`, not `default`: hot-ui also finds a function by its last segment, and a `default`
+    // alias would make every `T::default()` in page code resolve to this one.
+    t.register_fn("OrbitControls::new", |_, _| {
         Ok(op(OrbitControls::default()))
     });
     t.register_fn("ShaderCanvas::new", |a, _| {

@@ -12,7 +12,7 @@ use rweb::prelude::*;
 pub fn showroom() -> Scene3dDesc {
     let camera = Camera3d::perspective(45.0)
         .eye([0.0, 3.0, 8.0])
-        .orbit(OrbitControls::default().distance(3.0, 20.0).auto_rotate(8.0));
+        .orbit(OrbitControls::new().distance(3.0, 20.0).auto_rotate(8.0));
     Scene3dDesc::new(camera)
         .light(Light3d::directional([-0.4, -1.0, -0.6], Color::WHITE, 3.0))
         .model(Model3d::new("parcel", "/models/parcel.glb").pickable(true))
