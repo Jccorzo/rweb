@@ -11,7 +11,7 @@ use rweb_browser::tab::{BrowserTab, Finished, LoadState, NotShown, Slot, WebPhas
 use rweb_browser::urlbar::Progress;
 use rweb_runtime::tab::PageOutput;
 use rweb_webview::scripted::{Call, Pending, ScriptedFactory, ScriptedSurface};
-use rweb_webview::surface::{Frame, NavigationResponse, Scroll, SurfaceError};
+use rweb_webview::surface::{Frame, NavigationResponse, Scroll, SurfaceBounds, SurfaceError};
 use rweb_webview::{SurfaceState, UnlistedHtml, WebFallbackMode};
 use sites::{Browser, Reply, Site, block_on, settle, visit};
 
@@ -286,6 +286,47 @@ fn a_content_process_that_ends_crashes_the_tab_and_reload_recovers() {
     factory.last().unwrap().run_pending();
     assert!(tab.serve_web().is_none());
     assert!(matches!(tab.load_state(), LoadState::Ready { .. }));
+}
+
+#[test]
+fn web_views_sit_over_the_page_area_and_move_only_when_it_or_the_scale_changes() {
+    let idp = html_site("localhost");
+    let factory = ScriptedFactory::new();
+    let b = Browser::scripted(&factory);
+    let area = SurfaceBounds {
+        x: 0.0,
+        y: 90.0,
+        width: 800.0,
+        height: 600.0,
+    };
+    // Placed before any page: the first web view is made there.
+    assert!(b.web.place(area, 2.0));
+    let mut tab = b.tab();
+    let surface = open_html(&mut tab, &factory, &idp.url("/doc"));
+    assert_eq!(surface.config().bounds, area);
+    let moves = |s: &ScriptedSurface| {
+        s.calls()
+            .into_iter()
+            .filter(|c| matches!(c, Call::SetBounds(_)))
+            .count()
+    };
+    // Every frame reports the area; nothing moves while it stays.
+    for _ in 0..3 {
+        assert!(!b.web.place(area, 2.0));
+    }
+    assert_eq!(moves(&surface), 0);
+    // A resize (the devtools drawer opening, the window shrinking) moves it once.
+    let smaller = SurfaceBounds {
+        height: 300.0,
+        ..area
+    };
+    assert!(b.web.place(smaller, 2.0));
+    assert!(!b.web.place(smaller, 2.0));
+    assert_eq!(surface.calls().last(), Some(&Call::SetBounds(smaller)));
+    // The window moving to a display of another scale moves it again.
+    assert!(b.web.place(smaller, 1.0));
+    assert_eq!(moves(&surface), 2);
+    assert_eq!(b.web.bounds(), Some(smaller));
 }
 
 #[test]

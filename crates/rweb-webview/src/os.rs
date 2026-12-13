@@ -39,7 +39,8 @@
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
-use objc2_app_kit::{NSResponder, NSView};
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSApplication, NSMenu, NSResponder, NSView};
 use rweb_protocol::cookie::SameSite;
 use wry::cookie::{self, Expiration, time::OffsetDateTime};
 use wry::dpi::{LogicalPosition, LogicalSize};
@@ -141,6 +142,15 @@ pub struct NativeState {
 }
 
 impl WryView {
+    /// wry's calls that move or focus a child web view need its window (they fail hard
+    /// without one): a web view whose window went answers a typed error instead.
+    fn in_window(&self) -> Result<(), SurfaceError> {
+        match self.webview.webview().window() {
+            Some(_) => Ok(()),
+            None => Err(SurfaceError::Backend("the web view has no window".into())),
+        }
+    }
+
     /// Whether the web view is the window's first responder.
     fn is_focused(&self) -> bool {
         let view = self.webview.webview();
@@ -197,6 +207,7 @@ impl NativeView for WryView {
     }
 
     fn set_bounds(&self, bounds: SurfaceBounds) -> Result<(), SurfaceError> {
+        self.in_window()?;
         self.webview.set_bounds(rect(bounds)).map_err(backend)
     }
 
@@ -209,6 +220,7 @@ impl NativeView for WryView {
     }
 
     fn focus(&self) -> Result<(), SurfaceError> {
+        self.in_window()?;
         self.webview.focus().map_err(backend)
     }
 
@@ -433,6 +445,17 @@ impl MacWebViews {
         done
     }
 
+    /// Whether one of these web views has the window's keyboard focus.
+    pub fn has_focus(&self) -> bool {
+        self.surfaces().iter().any(|s| {
+            s.inner
+                .try_borrow()
+                .ok()
+                .and_then(|h| h.view().map(WryView::is_focused))
+                .unwrap_or(false)
+        })
+    }
+
     /// Gives the keyboard focus back to the window from whichever web view has it (the
     /// window calls it when the user clicks its own chrome, or moves focus there).
     pub fn release_focus(&self) {
@@ -445,6 +468,36 @@ impl MacWebViews {
             }
         }
     }
+}
+
+/// Chooses the application menu's item `item` in its menu `menu` (both by title), as a click
+/// on it would: AppKit sends the item's action to whichever view has the keyboard focus (an
+/// edit command such as Copy reaches the web view that has it), or to the application. `false`
+/// when there is no such item, or this is not the main thread.
+pub fn perform_menu_item(menu: &str, item: &str) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let Some(main) = NSApplication::sharedApplication(mtm).mainMenu() else {
+        return false;
+    };
+    let Some(sub) = find_item(&main, menu).and_then(|i| main.itemAtIndex(i)?.submenu()) else {
+        return false;
+    };
+    match find_item(&sub, item) {
+        Some(i) => {
+            sub.performActionForItemAtIndex(i);
+            true
+        }
+        None => false,
+    }
+}
+
+fn find_item(menu: &NSMenu, title: &str) -> Option<isize> {
+    (0..menu.numberOfItems()).find(|i| {
+        menu.itemAtIndex(*i)
+            .is_some_and(|it| it.title().to_string() == title)
+    })
 }
 
 /// A handle to a surface the factory made, for the window and for tests: its state and what

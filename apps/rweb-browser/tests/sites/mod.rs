@@ -116,6 +116,50 @@ impl Reply {
         ))
     }
 
+    /// An HTML page whose own script moves it on to `next` (`location.assign`), once the
+    /// page's `gate` path on its site answers `go`: the script asks it again until then, so
+    /// a test holds the page on screen as long as it needs to and then lets it go, with no
+    /// clock in the test. After its second animation frame it asks `<gate>?painted` once (a
+    /// page draws frames only while it is shown). What a real web view runs.
+    pub fn html_moving_on_by_script(title: &str, heading: &str, next: &str, gate: &str) -> Self {
+        Self::html(&format!(
+            "<!doctype html><html><head><title>{title}</title>\
+             <style>body{{font:16px -apple-system,sans-serif;margin:32px;color:#18181b}}\
+             .card{{border:1px solid #d4d4d8;border-radius:8px;padding:24px;max-width:360px}}\
+             </style></head>\
+             <body><div class=card><h1>{heading}</h1>\
+             <p id=state>Waiting to continue to the app.</p></div>\
+             <script>\
+             function ask() {{\
+               fetch('{gate}', {{cache: 'no-store'}})\
+                 .then(function (r) {{ return r.text(); }})\
+                 .then(function (t) {{\
+                   if (t === 'go') {{\
+                     document.getElementById('state').textContent = 'Continuing.';\
+                     location.assign('{next}');\
+                   }} else {{ setTimeout(ask, 50); }}\
+                 }}, function () {{ setTimeout(ask, 50); }});\
+             }}\
+             ask();\
+             requestAnimationFrame(function () {{ requestAnimationFrame(function () {{\
+               fetch('{gate}?painted', {{cache: 'no-store'}});\
+             }}); }});\
+             </script></body></html>"
+        ))
+    }
+
+    /// A `200` plain text answer.
+    pub fn text(text: &str) -> Self {
+        Self {
+            status: 200,
+            headers: vec![
+                ("content-type".into(), "text/plain".into()),
+                ("cache-control".into(), "no-store".into()),
+            ],
+            body: text.as_bytes().to_vec(),
+        }
+    }
+
     /// A redirect to `location`.
     pub fn redirect(status: u16, location: &str) -> Self {
         Self {
@@ -294,7 +338,9 @@ pub fn signed_in_page(target: &str, user: &str) -> Vec<u8> {
 pub struct Session { pub user: String }
 // item
 pub fn page(session: &Session) -> Document {
-    Document::new().title(format!(\"Signed in as {}\", session.user))
+    Document::new()
+        .title(format!(\"Signed in as {}\", session.user))
+        .block(DocBlock::paragraph([InlineSpan::text(format!(\"Signed in as {}\", session.user))]))
 }";
     #[derive(serde::Serialize)]
     struct Session {

@@ -121,9 +121,13 @@ web-time = "1.1.0"
 #   web view's cookie store; 0.58 is the line whose navigation handler survives a request
 #   without a URL. Its default features are the Linux engine's, which this build never uses.
 wry = { version = "0.58.2", default-features = false }
-# - objc2-app-kit: the safe AppKit reads that wry does not offer (whether the web view is
-#   hidden or has the keyboard focus, its frame, the window's number); the version wry links.
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "NSResponder", "NSView", "NSWindow"] }
+# - objc2-app-kit: the safe AppKit calls that wry does not offer: reads (whether the web view is
+#   hidden or has the keyboard focus, its frame, the window's number) and the application's menu
+#   (to send an edit command such as Copy to whichever view has the focus); the version wry
+#   links. objc2 and objc2-foundation: the main-thread marker and strings those calls take.
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder", "NSView", "NSWindow"] }
+objc2 = { version = "0.6.5", default-features = false, features = ["std"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
 
 # The web: the runtime's `web` feature and the wasm shell's entry point, wasm32 only. These are
 # the versions wgpu's WebGPU and WebGL back ends link, so a build with both has one copy:

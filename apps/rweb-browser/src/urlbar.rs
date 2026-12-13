@@ -19,7 +19,45 @@
 //! Because the bar is derived, it cannot disagree with the tab: there is no "loading" flag to
 //! forget to clear when a load is overtaken, stopped or crashes.
 
+use crate::history::Engine;
 use crate::tab::LoadState;
+
+/// The URL bar's engine badge: which engine shows the page. Derived from the tab's slot (see
+/// [`crate::tab::BrowserTab::engine_badge`]), the same slot its load state is derived from, so
+/// the badge cannot disagree with the page: there is no copy to keep in step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EngineBadge {
+    /// A Rust page: rweb frames, run by the runtime.
+    Rust,
+    /// An HTML page, in the operating system's web view.
+    Html,
+}
+
+impl EngineBadge {
+    /// The badge for a tab whose page `engine` shows, if any shows one.
+    pub fn of(engine: Option<Engine>) -> Option<Self> {
+        engine.map(|e| match e {
+            Engine::Rust => Self::Rust,
+            Engine::Web => Self::Html,
+        })
+    }
+
+    /// What the badge says.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rust => "Rust",
+            Self::Html => "HTML",
+        }
+    }
+
+    /// What it means, for its popover and screen readers.
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Rust => "Rust page, shown by the Rust engine",
+            Self::Html => "HTML page, shown by the system web view",
+        }
+    }
+}
 
 /// How far a page load has come, from the runtime tab's states.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -238,6 +276,15 @@ mod tests {
         t.apply(TypingEvent::Edit("x".into()));
         assert_eq!(t, Typing::Off);
         assert!(Progress::Fetching < Progress::Props);
+    }
+
+    #[test]
+    fn the_badge_names_the_engine_of_the_page() {
+        assert_eq!(EngineBadge::of(None), None);
+        assert_eq!(EngineBadge::of(Some(Engine::Rust)), Some(EngineBadge::Rust));
+        assert_eq!(EngineBadge::of(Some(Engine::Web)), Some(EngineBadge::Html));
+        assert_eq!(EngineBadge::Html.label(), "HTML");
+        assert!(EngineBadge::Html.description().contains("web view"));
         assert!(Progress::Code.percent() > Progress::Fetching.percent());
     }
 }

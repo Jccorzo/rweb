@@ -28,9 +28,32 @@
 //! # HTML pages
 //!
 //! A tab whose page is HTML holds a web surface of the window's [`WebSurfaces`] (see
-//! [`BrowserWindow::with_web`]). This window draws a placeholder in the page area naming the
-//! address; a backend places its web view there. Without a backend the page area says the
-//! page is HTML and this build cannot show it. A blocked page says why.
+//! [`BrowserWindow::with_web`]). The page area reports where it is on every frame
+//! ([`WebSurfaces::place`]); web views move only when it or the display's scale changed. On
+//! macOS the web views are WebKit views of this window ([`NativeWebViews`], given with
+//! [`BrowserWindow::with_native_web_views`]): the service task builds each one waiting for the
+//! window, and clicking the browser's own chrome takes the keyboard focus back from them.
+//! Under a web view the window draws a placeholder naming the page (what shows while an
+//! overlay hides it). Without a backend the page area says the page is HTML and this build
+//! cannot show it. A blocked page says why.
+//!
+//! # Overlays
+//!
+//! A web view is a native view above everything the window draws, so anything the window
+//! draws over the page area must hide it: the engine popover of the URL bar's badge is the
+//! one such overlay, and [`BrowserWindow::overlays`] counts it for
+//! [`WebSurfaces::set_overlays`]. The permission prompt, the notice line, the find bar and the
+//! devtools drawer are rows beside the page area (they make it smaller, the web view follows),
+//! and the context menus of the text fields and the file dialog are native windows, which
+//! AppKit puts above the web view itself.
+//!
+//! # Keys
+//!
+//! The browser's shortcuts are bound in the window's key context, and on macOS the same
+//! actions are in the application menu. GPUI's view sees every key with the command key
+//! before the web view does, so they work while a web view has the keyboard focus. Cut, copy,
+//! paste and select all on an HTML page go on to the menu's edit items, which AppKit sends to
+//! the web view. Keys without the command key (typing, arrows, escape) belong to the page.
 
 pub mod page;
 
@@ -44,8 +67,8 @@ use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputSt
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, ClipboardItem, Context, Entity, FocusHandle, FontWeight,
-    KeyBinding, KeyBindingContextPredicate, PathPromptOptions, SharedString, Subscription, Task,
-    TestSupportExt as _, Window, actions, div, px, rgba,
+    KeyBinding, KeyBindingContextPredicate, Keystroke, Menu, MenuItem, OsAction, PathPromptOptions,
+    SharedString, Subscription, Task, TestSupportExt as _, Window, actions, canvas, div, px, rgba,
 };
 use rweb_3d::gpui::{FetchFuture, ModelSource, Scene3dOptions, Scene3dView};
 use rweb_flow::fenwick::ScrollAlign;
@@ -57,14 +80,15 @@ use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::tab::PageOutput;
 use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{PageId, Runtime, TabContext, TabId};
+use rweb_webview::surface::SurfaceBounds;
 
 use crate::cli::SmokeOutcome;
 use crate::devtools::{Devtools, DevtoolsEvent, EditState, Snapshot, bytes_text};
 use crate::embedder::{BrowserEmbedder, ServiceRequest};
 use crate::find::{FindBar, FindEvent};
-use crate::tab::{BrowserTab, Finished, LoadState, Nav, PageView, Tasks};
+use crate::tab::{BrowserTab, Finished, LoadState, Nav, PageView, Slot, Tasks};
 use crate::tabs::Tabs;
-use crate::urlbar::{Typing, TypingEvent, UrlBar};
+use crate::urlbar::{EngineBadge, Typing, TypingEvent, UrlBar};
 use crate::web::WebSurfaces;
 
 actions!(
@@ -92,8 +116,102 @@ actions!(
         CopySelection,
         /// Closes find, or leaves the URL bar.
         Dismiss,
+        /// Cuts the selection (an HTML page's, through the menu).
+        Cut,
+        /// Pastes (into an HTML page, through the menu).
+        Paste,
+        /// Selects all (an HTML page's, through the menu).
+        SelectAll,
+        /// Shows or hides what the URL bar's engine badge says.
+        ToggleEngineInfo,
+        /// Quits the browser.
+        Quit,
     ]
 );
+
+/// The application menu: every browser action, with its shortcut. The edit items are the
+/// platform's own (on macOS AppKit sends them to whichever view has the keyboard focus, a web
+/// view included). Its titles are what [`NativeWebViews::edit`] names.
+pub fn menus() -> Vec<Menu> {
+    vec![
+        Menu::new("rweb").items([MenuItem::action("Quit rweb", Quit)]),
+        Menu::new("File").items([
+            MenuItem::action("New Tab", NewTab),
+            MenuItem::action("Close Tab", CloseTab),
+            MenuItem::separator(),
+            MenuItem::action("Open Location", FocusUrl),
+        ]),
+        Menu::new("Edit").items([
+            MenuItem::os_action("Cut", Cut, OsAction::Cut),
+            MenuItem::os_action("Copy", CopySelection, OsAction::Copy),
+            MenuItem::os_action("Paste", Paste, OsAction::Paste),
+            MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+            MenuItem::separator(),
+            MenuItem::action("Find", Find),
+        ]),
+        Menu::new("View").items([
+            MenuItem::action("Reload", Reload),
+            MenuItem::action("Stop", Stop),
+            MenuItem::separator(),
+            MenuItem::action("Page Engine", ToggleEngineInfo),
+            MenuItem::action("Developer Tools", ToggleDevtools),
+        ]),
+        Menu::new("History").items([
+            MenuItem::action("Back", Back),
+            MenuItem::action("Forward", Forward),
+        ]),
+    ]
+}
+
+/// The edit command a keystroke names (the title of its item in the Edit menu), for keys
+/// that must reach a web view.
+fn edit_command(keystroke: &Keystroke) -> Option<&'static str> {
+    let m = keystroke.modifiers;
+    if !m.platform || m.alt || m.control || m.shift {
+        return None;
+    }
+    match keystroke.key.as_str() {
+        "x" => Some("Cut"),
+        "c" => Some("Copy"),
+        "v" => Some("Paste"),
+        "a" => Some("Select All"),
+        _ => None,
+    }
+}
+
+/// A window's native web views, when its web view backend puts them in the window (macOS):
+/// what the window does with them beyond the [`WebSurfaces`] seam.
+pub trait NativeWebViews {
+    /// Builds the web view of every surface waiting for this window, as views of `window`.
+    /// Returns how many were built.
+    fn attach(&self, window: &Window) -> usize;
+    /// Whether one of them has the keyboard focus.
+    fn has_focus(&self) -> bool;
+    /// Gives the keyboard focus back to the window.
+    fn release_focus(&self);
+    /// Sends the Edit menu's item `command` (for example "Copy") to whichever view has the
+    /// keyboard focus; `false` when it could not.
+    fn edit(&self, command: &str) -> bool;
+}
+
+#[cfg(target_os = "macos")]
+impl NativeWebViews for rweb_webview::os::MacWebViews {
+    fn attach(&self, window: &Window) -> usize {
+        self.attach_pending(window).built
+    }
+
+    fn has_focus(&self) -> bool {
+        rweb_webview::os::MacWebViews::has_focus(self)
+    }
+
+    fn release_focus(&self) {
+        rweb_webview::os::MacWebViews::release_focus(self);
+    }
+
+    fn edit(&self, command: &str) -> bool {
+        rweb_webview::os::perform_menu_item("Edit", command)
+    }
+}
 
 /// The key context the window sets.
 pub const KEY_CONTEXT: &str = "Browser";
@@ -103,7 +221,7 @@ pub const KEY_CONTEXT: &str = "Browser";
 pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
     rweb_flow::gpui::init(cx);
-    let bindings: [(&str, Box<dyn gpui_kit::Action>); 13] = [
+    let bindings: [(&str, Box<dyn gpui_kit::Action>); 16] = [
         ("secondary-t", Box::new(NewTab)),
         ("secondary-w", Box::new(CloseTab)),
         ("secondary-r", Box::new(Reload)),
@@ -116,6 +234,9 @@ pub fn init(cx: &mut App) {
         ("secondary-f", Box::new(Find)),
         ("secondary-alt-i", Box::new(ToggleDevtools)),
         ("secondary-c", Box::new(CopySelection)),
+        ("secondary-x", Box::new(Cut)),
+        ("secondary-v", Box::new(Paste)),
+        ("secondary-a", Box::new(SelectAll)),
         ("escape", Box::new(Dismiss)),
     ];
     let context = KeyBindingContextPredicate::parse(KEY_CONTEXT)
@@ -126,8 +247,11 @@ pub fn init(cx: &mut App) {
         .filter_map(|(keys, action)| {
             KeyBinding::load(keys, action, context.clone(), false, None, cx).ok()
         })
+        .chain(KeyBinding::load("secondary-q", Box::new(Quit), None, false, None, cx).ok())
         .collect();
     cx.bind_keys(bindings);
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.set_menus(menus());
 }
 
 /// How the window picks files for a page's `FilePickerRead` (tests use a fake).
@@ -239,6 +363,8 @@ pub struct BrowserWindow {
     focus: FocusHandle,
     scene_options: Scene3dOptions,
     cookies: Option<CookieJar>,
+    native: Option<Rc<dyn NativeWebViews>>,
+    engine_info: bool,
     smoke: Option<Smoke>,
     handle: AnyWindowHandle,
     _service: Task<()>,
@@ -264,10 +390,19 @@ impl BrowserWindow {
             cx.subscribe_in(&editor, window, Self::on_editor_event),
         ];
         let signal = embedder.signal();
-        let service = cx.spawn(async move |this, cx| {
+        let service = cx.spawn_in(window, async move |this, cx| {
             loop {
                 signal.fired().await;
-                if this.update(cx, |w, cx| w.serve_requests(cx)).is_err() {
+                let served = this.update_in(cx, |w, window, cx| {
+                    // Web views waiting for the window are built first: a surface made while
+                    // the last turn served the tabs is in its place before what it sends is
+                    // served.
+                    if let Some(native) = w.native.clone() {
+                        native.attach(window);
+                    }
+                    w.serve_requests(cx)
+                });
+                if served.is_err() {
                     return;
                 }
             }
@@ -286,6 +421,8 @@ impl BrowserWindow {
             focus: cx.focus_handle(),
             scene_options: Scene3dOptions::default(),
             cookies: None,
+            native: None,
+            engine_info: false,
             smoke: None,
             handle: window.window_handle(),
             _service: service,
@@ -315,6 +452,132 @@ impl BrowserWindow {
     pub fn with_web(mut self, web: WebSurfaces) -> Self {
         self.tabs.set_web(Rc::new(web));
         self
+    }
+
+    /// With `native`, the web views its [`WebSurfaces`]' backend puts in this window (the same
+    /// backend's: on macOS, the [`rweb_webview::os::MacWebViews`] given to
+    /// [`WebSurfaces::with_backend`]). The window builds them on its turns, takes the keyboard
+    /// focus back from them when its chrome is used, and keeps its shortcuts working while one
+    /// has the focus.
+    pub fn with_native_web_views(
+        mut self,
+        native: Rc<dyn NativeWebViews>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let root = self.focus.clone();
+        let handle = self.handle;
+        let watch = native.clone();
+        // A web view took the keyboard focus from one of the window's text fields (a click in
+        // the page): GPUI's focus is still in that field, and the shortcuts would go there. The
+        // key goes to the window's root instead, and the edit keys on to the web view.
+        let interceptor = cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() != handle
+                || !event.keystroke.modifiers.platform
+                || root.is_focused(window)
+                || !watch.has_focus()
+            {
+                return;
+            }
+            window.focus(&root, cx);
+            cx.stop_propagation();
+            match edit_command(&event.keystroke) {
+                Some(command) => {
+                    let native = watch.clone();
+                    cx.spawn(async move |_| {
+                        native.edit(command);
+                    })
+                    .detach();
+                }
+                None => {
+                    let keystroke = event.keystroke.clone();
+                    window.defer(cx, move |window, cx| {
+                        window.dispatch_keystroke(keystroke, cx);
+                    });
+                }
+            }
+        });
+        self._subscriptions.push(interceptor);
+        self.native = Some(native);
+        window.refresh();
+        cx.notify();
+        self
+    }
+
+    /// The window's native web views, if its backend has them.
+    pub fn native_web_views(&self) -> Option<&Rc<dyn NativeWebViews>> {
+        self.native.as_ref()
+    }
+
+    /// How many overlays the window draws over the page area now (no web view shows while
+    /// one does): the engine popover. Computed from the window's state on every change, and
+    /// handed to [`WebSurfaces::set_overlays`] by [`BrowserWindow::sync_overlays`].
+    pub fn overlays(&self) -> usize {
+        usize::from(self.engine_info)
+    }
+
+    fn sync_overlays(&self) {
+        self.tabs.web().set_overlays(self.overlays());
+    }
+
+    /// Whether the engine popover is open.
+    pub fn engine_info_open(&self) -> bool {
+        self.engine_info
+    }
+
+    /// Opens or closes what the URL bar's engine badge says (an overlay over the page area).
+    pub fn toggle_engine_info(&mut self, cx: &mut Context<Self>) {
+        self.set_engine_info(!self.engine_info, cx);
+    }
+
+    fn set_engine_info(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.engine_info != open {
+            self.engine_info = open;
+            self.sync_overlays();
+            self.release_native_focus();
+        }
+        cx.notify();
+    }
+
+    /// Opens the web inspector of the active tab's HTML page (debug builds allow it).
+    pub fn open_web_inspector(&mut self, cx: &mut Context<Self>) {
+        if let Slot::Web(w) = self.tabs.active().slot() {
+            let surface = w.surface;
+            let result = self.tabs.web().with_surface(surface, |s| s.open_devtools());
+            if let Some(Err(e)) = result {
+                self.tabs
+                    .active_mut()
+                    .set_notice(format!("the web inspector did not open: {e}"));
+            }
+        }
+        self.set_engine_info(false, cx);
+    }
+
+    fn release_native_focus(&self) {
+        if let Some(native) = &self.native {
+            native.release_focus();
+        }
+    }
+
+    /// An edit key on an HTML page whose web view has the keyboard focus goes on to it (the
+    /// platform sends it through the Edit menu); `true` when it does.
+    fn edit_goes_to_web_view(&self) -> bool {
+        matches!(self.tabs.active().slot(), Slot::Web(_))
+            && self.native.as_ref().is_some_and(|n| n.has_focus())
+    }
+
+    /// The URL bar's field is drawn only while the user types in it, and the find field only
+    /// while find is open: a field that is not drawn cannot keep the keyboard focus (closing
+    /// or switching tabs while typing would leave it focused and gone, and every shortcut with
+    /// it). The focus goes back to the window's root.
+    fn keep_focus_drawn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let url_gone = !self.tabs.active().typing().is_text()
+            && gpui_kit::Focusable::focus_handle(self.url.read(cx), cx).is_focused(window);
+        let find_gone = !matches!(self.find, FindBar::Open { .. })
+            && gpui_kit::Focusable::focus_handle(self.find_input.read(cx), cx).is_focused(window);
+        if url_gone || find_gone {
+            window.focus(&self.focus, cx);
+        }
     }
 
     /// The tabs.
@@ -660,6 +923,7 @@ impl BrowserWindow {
 
     /// Opens a new tab.
     pub fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_engine_info(false, cx);
         self.tabs.new_tab();
         self.ensure_ui(window, cx);
         self.find.apply(FindEvent::Close);
@@ -669,6 +933,7 @@ impl BrowserWindow {
 
     /// Closes tab `index`: its page, runtime tab, views and tasks go.
     pub fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_engine_info(false, cx);
         self.tabs.close(index);
         self.ensure_ui(window, cx);
         self.find.apply(FindEvent::Close);
@@ -677,6 +942,7 @@ impl BrowserWindow {
 
     /// Makes tab `index` active.
     pub fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.set_engine_info(false, cx);
         if self.tabs.select(index) {
             self.find.apply(FindEvent::Close);
         }
@@ -687,6 +953,7 @@ impl BrowserWindow {
 
     /// Focuses the URL bar, starting from the page's address.
     pub fn focus_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.release_native_focus();
         let current = self
             .tabs
             .active()
@@ -725,7 +992,12 @@ impl BrowserWindow {
                 window.focus(&self.focus, cx);
             }
             InputEvent::Blur => {
-                if self.tabs.active().typing().is_text() {
+                // A blur is reported after the fact: when the bar has the focus again by now
+                // (a new tab focuses it right after a shortcut moved the focus away), it is
+                // not the user leaving the bar.
+                let refocused =
+                    gpui_kit::Focusable::focus_handle(state.read(cx), cx).is_focused(window);
+                if !refocused && self.tabs.active().typing().is_text() {
                     self.tabs.active_mut().type_event(TypingEvent::Escape);
                 }
             }
@@ -738,6 +1010,7 @@ impl BrowserWindow {
 
     /// Opens find in page (documents only).
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.release_native_focus();
         self.find.apply(FindEvent::Open);
         self.find_input.update(cx, |s, cx| s.focus(window, cx));
         cx.notify();
@@ -802,11 +1075,23 @@ impl BrowserWindow {
         }
     }
 
-    /// Copies the page's selection to the clipboard (documents).
+    /// Copies the page's selection to the clipboard (documents; an HTML page's goes through
+    /// the platform, see [`BrowserWindow::edit_key`]).
     pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        if self.edit_goes_to_web_view() {
+            cx.propagate();
+            return;
+        }
         if let Some(doc) = self.document_view().cloned() {
             doc.update(cx, |d, cx| d.copy(cx));
         }
+    }
+
+    /// Cut, paste or select all with the window's root focused: on an HTML page whose web view
+    /// has the keyboard focus the key goes on (unhandled) to the platform, whose Edit menu
+    /// sends it to the web view; a Rust page has nothing to cut or paste into here.
+    fn edit_key(&mut self, cx: &mut Context<Self>) {
+        cx.propagate();
     }
 
     // --- Devtools -------------------------------------------------------------------------
@@ -1305,6 +1590,25 @@ impl BrowserWindow {
             .bg(rgba(0xf4f4_f5ff))
             .cursor_text()
             .on_click(cx.listener(|this, _, window, cx| this.focus_url(window, cx)))
+            .children(tab.engine_badge().map(|badge| {
+                div()
+                    .id("engine-badge")
+                    .test_support()
+                    .aria_label(SharedString::from(badge.description()))
+                    .text_size(px(11.))
+                    .px(px(4.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .bg(match badge {
+                        EngineBadge::Rust => rgba(0xffed_d5ff),
+                        EngineBadge::Html => rgba(0xe0e7_ffff),
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_engine_info(cx);
+                    }))
+                    .child(badge.label())
+            }))
             .when(!security.is_empty(), |d| {
                 d.child(
                     div()
@@ -1447,6 +1751,66 @@ impl BrowserWindow {
                 .child(
                     chrome_button("find-close", "×", "Close find")
                         .on_click(cx.listener(|this, _, _, cx| this.close_find(cx))),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The engine popover: which engine shows the page and under which policy. Drawn over the
+    /// page area (an overlay: see [`BrowserWindow::overlays`]).
+    fn render_engine_info(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.engine_info {
+            return None;
+        }
+        let tab = self.tabs.active();
+        let badge = tab.engine_badge();
+        let what = badge.map_or("No page", EngineBadge::description);
+        let line = Snapshot::of(tab).engine_line();
+        let inspector =
+            cfg!(debug_assertions) && badge == Some(EngineBadge::Html) && self.native.is_some();
+        Some(
+            div()
+                .id("engine-info")
+                .test_support()
+                .aria_label(SharedString::from(format!("{what}\n{line}")))
+                .absolute()
+                .top(px(8.))
+                .left(px(8.))
+                .max_w(px(520.))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .p(px(10.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(rgba(0xd4d4_d8ff))
+                .bg(rgba(0xffff_ffff))
+                .text_size(px(12.))
+                .occlude()
+                .child(div().font_weight(FontWeight::BOLD).child(what))
+                .child(SharedString::from(line))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(6.))
+                        .when(inspector, |d| {
+                            d.child(
+                                chrome_button(
+                                    "open-web-inspector",
+                                    "Open web inspector",
+                                    "Open web inspector",
+                                )
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.open_web_inspector(cx)),
+                                ),
+                            )
+                        })
+                        .child(
+                            chrome_button("engine-info-close", "Close", "Close").on_click(
+                                cx.listener(|this, _, _, cx| this.set_engine_info(false, cx)),
+                            ),
+                        ),
                 )
                 .into_any_element(),
         )
@@ -1654,6 +2018,27 @@ fn web_placeholder(url: &str, title: Option<&str>, loading: bool) -> impl IntoEl
         )))
 }
 
+/// Reports where the page area is to the window's web surfaces on every frame (they move
+/// only when it, or the display's scale, changed).
+fn page_area_reporter(web: Rc<WebSurfaces>) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            let area = SurfaceBounds {
+                x: f64::from(bounds.origin.x),
+                y: f64::from(bounds.origin.y),
+                width: f64::from(bounds.size.width),
+                height: f64::from(bounds.size.height),
+            };
+            web.place(area, f64::from(window.scale_factor()));
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
 fn error_page(
     title: &str,
     detail: &str,
@@ -1687,7 +2072,9 @@ fn error_page(
 impl Render for BrowserWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_ui(window, cx);
+        self.keep_focus_drawn(window, cx);
         let page = self.render_page(cx);
+        let engine_info = self.render_engine_info(cx);
         let notice = self.tabs.active().notice().map(|n| {
             div()
                 .id("notice")
@@ -1737,7 +2124,18 @@ impl Render for BrowserWindow {
                 }),
             )
             .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy_selection(cx)))
+            .on_action(cx.listener(|this, _: &Cut, _, cx| this.edit_key(cx)))
+            .on_action(cx.listener(|this, _: &Paste, _, cx| this.edit_key(cx)))
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.edit_key(cx)))
+            .on_action(cx.listener(|this, _: &ToggleEngineInfo, _, cx| this.toggle_engine_info(cx)))
+            // A click anywhere the window draws is a click outside every web view (AppKit
+            // gives clicks on a web view to the web view): the keyboard focus comes back.
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.release_native_focus()))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+                if this.engine_info {
+                    this.set_engine_info(false, cx);
+                    return;
+                }
                 if this.tabs.active().typing().is_text() {
                     this.tabs.active_mut().type_event(TypingEvent::Escape);
                     window.focus(&this.focus, cx);
@@ -1755,10 +2153,13 @@ impl Render for BrowserWindow {
                 div()
                     .id("page")
                     .test_support()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .child(page),
+                    .child(page)
+                    .child(page_area_reporter(self.tabs.web().clone()))
+                    .children(engine_info),
             )
             .children(self.render_devtools(cx))
     }

@@ -75,12 +75,24 @@ fn main() {
         let first = url.clone();
         let opened = gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| {
-                // No web view backend yet: an HTML page says this build cannot show it.
                 let web = WebSurfaces::new(profile, embedder.clone());
+                // On macOS HTML pages show in WebKit views of this window; elsewhere this build
+                // has no web view and an HTML page says so.
+                #[cfg(target_os = "macos")]
+                let (web, native) = {
+                    let wake = embedder.clone();
+                    let views =
+                        rweb_webview::os::MacWebViews::new().on_pending(move || wake.wake());
+                    (web.with_backend(views.clone()), views)
+                };
                 let mut w =
                     BrowserWindow::new(runtime, embedder, Rc::new(PlatformFilePicker), window, cx)
                         .with_cookies(cookies)
                         .with_web(web);
+                #[cfg(target_os = "macos")]
+                {
+                    w = w.with_native_web_views(Rc::new(native), window, cx);
+                }
                 match (&first, smoke) {
                     (Some(u), true) => {
                         let line_url = u.clone();

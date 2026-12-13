@@ -97,7 +97,7 @@ use crate::address::Address;
 use crate::embedder::BrowserEmbedder;
 use crate::history::{Engine, History};
 use crate::page::{self, PageNode};
-use crate::urlbar::{Progress, Typing, TypingEvent, UrlBar};
+use crate::urlbar::{EngineBadge, Progress, Typing, TypingEvent, UrlBar};
 use crate::web::{Inbound, TabKey, WebProfile, WebSurfaces};
 
 /// The most diagnostics a tab keeps for devtools (the oldest go first).
@@ -490,6 +490,11 @@ impl BrowserTab {
             Slot::Web(_) => Some(Engine::Web),
             _ => None,
         }
+    }
+
+    /// The URL bar's engine badge: which engine shows the page, if one does.
+    pub fn engine_badge(&self) -> Option<EngineBadge> {
+        EngineBadge::of(self.engine())
     }
 
     /// The runtime tab, while one is open.
@@ -1219,6 +1224,12 @@ impl BrowserTab {
     /// The notice line, if any (cleared by the next navigation or [`BrowserTab::dismiss_notice`]).
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
+    }
+
+    /// Shows `text` on the notice line (the window's own messages, such as a web inspector
+    /// that did not open).
+    pub fn set_notice(&mut self, text: String) {
+        self.notice = Some(text);
     }
 
     /// Clears the notice line.

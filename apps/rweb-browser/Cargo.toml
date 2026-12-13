@@ -21,7 +21,9 @@ required-features = ["gpui"]
 default = []
 # The window: chrome, page area and devtools on GPUI, with documents in rweb-flow's
 # `DocumentFlow` and scenes in rweb-3d's `Scene3dView`. Builds on the stable toolchain only.
-gpui = ["dep:gpui-kit", "rweb-flow/gpui", "rweb-3d/gpui"]
+# On macOS it shows HTML pages in WebKit views of the window (rweb-webview's `os-webview`); on
+# other platforms that feature turns on nothing and HTML pages say this build cannot show them.
+gpui = ["dep:gpui-kit", "rweb-flow/gpui", "rweb-3d/gpui", "rweb-webview/os-webview"]
 # GPUI's headless test harness, for the `gpui` tests.
 gpui-test = ["gpui", "gpui-kit/test-support", "rweb-flow/gpui-test", "rweb-3d/gpui-test"]
 
@@ -58,3 +60,11 @@ workspace = true
 [[test]]
 name = "gpui"
 required-features = ["gpui-test"]
+
+# The sign-in round trip in a real window with the system web view (macOS). Its own `main`:
+# GPUI's application must own the main thread. It opens a window only with
+# `RWEB_WINDOW_TEST=1`, so `cargo test --all-features` builds it and it passes without one.
+[[test]]
+name = "os_webview_window"
+harness = false
+required-features = ["gpui"]

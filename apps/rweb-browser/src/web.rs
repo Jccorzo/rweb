@@ -45,8 +45,8 @@ use rweb_webview::surface::{
     SurfaceEvent, SurfaceGeneration, SurfaceListener, WebSurface, WebSurfaceFactory,
 };
 use rweb_webview::{
-    Decision, FallbackRequest, KnownRustOrigins, NavigationVerdict, Origin, PolicyError, SurfaceId,
-    SurfacePool, SurfaceState, WebFallbackMode, WebFallbackPolicy, judge_navigation,
+    Decision, FallbackRequest, KnownRustOrigins, NavigationVerdict, Origin, Placement, PolicyError,
+    SurfaceId, SurfacePool, SurfaceState, WebFallbackMode, WebFallbackPolicy, judge_navigation,
 };
 
 use crate::embedder::BrowserEmbedder;
@@ -314,7 +314,8 @@ struct Backend {
     live: BTreeMap<SurfaceId, Box<dyn WebSurface>>,
     owners: BTreeMap<SurfaceId, TabKey>,
     active: Option<TabKey>,
-    bounds: SurfaceBounds,
+    /// Where the page area is: every web view sits there.
+    placement: Placement,
     devtools: bool,
 }
 
@@ -372,7 +373,7 @@ impl WebSurfaces {
             live: BTreeMap::new(),
             owners: BTreeMap::new(),
             active: None,
-            bounds: SurfaceBounds::default(),
+            placement: Placement::default(),
             devtools: cfg!(debug_assertions),
         });
         self
@@ -497,6 +498,31 @@ impl WebSurfaces {
         let _ = self.apply(SurfaceMove::Overlays(n), Vec::new());
     }
 
+    /// The page area is at `bounds` (logical pixels from the window's top-left corner) on a
+    /// display of `scale` device pixels per logical pixel: the window reports it every frame,
+    /// and the web views move only when either changed (see [`Placement`]). Returns whether
+    /// they moved.
+    pub fn place(&self, bounds: SurfaceBounds, scale: f64) -> bool {
+        let mut guard = self.backend.borrow_mut();
+        let Some(b) = guard.as_mut() else {
+            return false;
+        };
+        let Some(bounds) = b.placement.place(bounds, scale) else {
+            return false;
+        };
+        for s in b.live.values_mut() {
+            // A web view that cannot move now is moved on the next change; its error is the
+            // backend's to report.
+            let _ = s.set_bounds(bounds);
+        }
+        true
+    }
+
+    /// Where the web views were last placed, if anywhere yet.
+    pub fn bounds(&self) -> Option<SurfaceBounds> {
+        self.backend.borrow().as_ref()?.placement.bounds()
+    }
+
     /// The generation of `id`'s web view, if it is live.
     pub fn generation(&self, id: SurfaceId) -> Option<SurfaceGeneration> {
         self.backend.borrow().as_ref()?.pool.generation(id)
@@ -608,7 +634,7 @@ impl WebSurfaces {
                         url: url.clone(),
                         scroll: *scroll,
                         visible: *visible,
-                        bounds: b.bounds,
+                        bounds: b.placement.bounds().unwrap_or_default(),
                         ephemeral: self.profile.is_ephemeral(),
                         devtools: b.devtools,
                         cookies: if t.opened == Some(*id) {
