@@ -11,7 +11,8 @@
 //! The core is generic over the hot-ui backend ([`bridge::TabBackend`]) and uses no threads,
 //! clocks or executor: loads, calls and tasks are plain futures the embedder polls. It builds
 //! for `wasm32-unknown-unknown`. [`tree`] is a headless backend; the `gpui` feature adds a
-//! GPUI one, and the `native` feature a [`transport::Fetcher`] over hyper, tokio and rustls.
+//! GPUI one, the `native` feature a [`transport::Fetcher`] over hyper, tokio and rustls, and
+//! the `web` feature (on `wasm32`) one over the browser's `fetch` (`web::WebFetcher`).
 //!
 //! `docs/RUNTIME.md` in the repository describes the tab lifecycle, the sandbox profile (all
 //! that page code reaches), the capability model, the limits and the skew upgrade.
@@ -33,6 +34,8 @@ pub mod program;
 pub mod tab;
 pub mod transport;
 pub mod tree;
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+pub mod web;
 pub mod workaround;
 
 use std::cell::{Cell, RefCell};

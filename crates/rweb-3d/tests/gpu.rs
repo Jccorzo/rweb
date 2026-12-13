@@ -348,3 +348,155 @@ fn a_lost_device_is_reported_not_panicked() {
     rig.view.device_lost(e.to_string());
     assert!(!rig.view.needs_frame());
 }
+
+/// A surface that resolves into a BGRA texture and presents nothing: what a window or canvas
+/// surface with a BGRA format looks like to the renderer.
+#[derive(Default)]
+struct BgraSurface {
+    color: Option<(rweb_3d::quota::Accounted<wgpu::Texture>, wgpu::TextureView)>,
+}
+
+impl rweb_3d::gpu::WgpuSurface for BgraSurface {
+    fn format(&self) -> wgpu::TextureFormat {
+        wgpu::TextureFormat::Bgra8UnormSrgb
+    }
+
+    fn prepare(
+        &mut self,
+        alloc: &mut rweb_3d::quota::QuotaAllocator<rweb_3d::gpu::WgpuBackend>,
+        width: u32,
+        height: u32,
+    ) -> Result<(), QuotaError> {
+        use rweb_3d::quota::{GpuAlloc, TextureFormat, TextureUse};
+        let t = alloc.texture(
+            GpuAlloc::texture_2d(
+                TextureFormat::Bgra8UnormSrgb,
+                width,
+                height,
+                TextureUse::RenderTarget,
+            ),
+            "test bgra",
+        )?;
+        let v = t.create_view(&wgpu::TextureViewDescriptor::default());
+        self.color = Some((t, v));
+        Ok(())
+    }
+
+    fn target(&self) -> Option<&wgpu::TextureView> {
+        self.color.as_ref().map(|(_, v)| v)
+    }
+
+    fn after_pass(&mut self, _encoder: &mut wgpu::CommandEncoder) {}
+
+    fn finish(&mut self, _ctx: &GpuContext) -> Result<(), RenderError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_bgra_surface_renders_with_multisampling() {
+    let Some(ctx) = context() else { return };
+    if ctx.samples == 1 {
+        println!("skipping: the adapter does not multisample");
+        return;
+    }
+    let account = GpuAccount::standalone(64 << 20);
+    let mut view = Viewport::new(account.clone(), GltfLimits::DEFAULT, ShaderPolicy::DEFAULT);
+    view.resize(32, 32, 1.0);
+    view.device_ready();
+    let mut renderer = Renderer::new(ctx, account, wgpu::TextureFormat::Bgra8UnormSrgb).unwrap();
+    let desc = Scene3dDesc::new(camera()).model(Model3d::new("red", "/red.glb"));
+    for r in view.set_scene(&desc) {
+        view.deliver(&r.src, r.generation, Ok(glowing_cube([1.0, 0.0, 0.0])));
+    }
+    while view.pump() {}
+    let frame = view.frame_input().unwrap();
+    let mut surface = BgraSurface::default();
+    // The multisampled target must have the surface's format to resolve into it.
+    renderer
+        .render(&frame, view.store_mut(), &mut surface)
+        .unwrap();
+    assert_eq!(renderer.samples(), 4);
+    assert!(renderer.context().failure().is_none());
+}
+
+#[test]
+fn a_format_the_renderer_cannot_draw_into_is_refused() {
+    let Some(ctx) = context() else { return };
+    let account = GpuAccount::standalone(64 << 20);
+    assert!(matches!(
+        Renderer::new(ctx, account, wgpu::TextureFormat::R8Unorm),
+        Err(RenderError::Surface(_))
+    ));
+}
+
+// --- Presenting to a surface (no GPU needed) ---------------------------------------------------
+
+use rweb_3d::gpu::{PresentSurface, SurfacePlan};
+
+fn caps(
+    formats: &[wgpu::TextureFormat],
+    alpha: &[wgpu::CompositeAlphaMode],
+) -> wgpu::SurfaceCapabilities {
+    wgpu::SurfaceCapabilities {
+        formats: formats.to_vec(),
+        present_modes: vec![wgpu::PresentMode::Fifo],
+        alpha_modes: alpha.to_vec(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_webgpu_canvas_is_drawn_through_an_srgb_view_premultiplied() {
+    use wgpu::TextureFormat as F;
+    // What a browser's WebGPU canvas offers: no sRGB formats, opaque or premultiplied.
+    let plan = SurfacePlan::choose(&caps(
+        &[F::Bgra8Unorm, F::Rgba8Unorm, F::Rgba16Float],
+        &[
+            wgpu::CompositeAlphaMode::Opaque,
+            wgpu::CompositeAlphaMode::PreMultiplied,
+        ],
+    ))
+    .unwrap();
+    assert_eq!(plan.surface_format, F::Rgba8Unorm);
+    assert_eq!(plan.view_format, F::Rgba8UnormSrgb);
+    assert_eq!(plan.alpha_mode, wgpu::CompositeAlphaMode::PreMultiplied);
+    assert_eq!(plan.present_mode, wgpu::PresentMode::Fifo);
+    let config = plan.config(640, 0);
+    assert_eq!(config.format, F::Rgba8Unorm);
+    assert_eq!(config.view_formats, vec![F::Rgba8UnormSrgb]);
+    assert_eq!((config.width, config.height), (640, 1), "never zero");
+    // The swap chain's images are charged in the view's format.
+    assert_eq!(
+        plan.charge(640, 480).bytes(),
+        Some(640 * 480 * 4 * u64::from(PresentSurface::IMAGES))
+    );
+}
+
+#[test]
+fn an_srgb_surface_format_is_used_as_itself() {
+    use wgpu::TextureFormat as F;
+    // A window on Metal: BGRA, sRGB first, opaque only.
+    let plan = SurfacePlan::choose(&caps(
+        &[F::Bgra8UnormSrgb, F::Bgra8Unorm, F::Rgba16Float],
+        &[wgpu::CompositeAlphaMode::Opaque],
+    ))
+    .unwrap();
+    assert_eq!(plan.surface_format, F::Bgra8UnormSrgb);
+    assert_eq!(plan.view_format, F::Bgra8UnormSrgb);
+    assert!(plan.config(8, 8).view_formats.is_empty());
+    assert_eq!(plan.alpha_mode, wgpu::CompositeAlphaMode::Opaque);
+}
+
+#[test]
+fn a_surface_without_a_usable_format_has_no_plan() {
+    use wgpu::TextureFormat as F;
+    let err = SurfacePlan::choose(&caps(&[], &[wgpu::CompositeAlphaMode::Opaque])).unwrap_err();
+    assert!(err.contains("cannot present"), "{err}");
+    let err = SurfacePlan::choose(&caps(
+        &[F::Rgba16Float],
+        &[wgpu::CompositeAlphaMode::Opaque],
+    ))
+    .unwrap_err();
+    assert!(err.contains("no 8-bit"), "{err}");
+}

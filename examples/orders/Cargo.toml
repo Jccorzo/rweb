@@ -55,5 +55,9 @@ required-features = ["ssr"]
 name = "client"
 required-features = ["ssr"]
 
+[[test]]
+name = "shell"
+required-features = ["ssr"]
+
 [lints]
 workspace = true

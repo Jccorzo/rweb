@@ -63,6 +63,8 @@ Every path the protocol serves starts with `/_rweb/`. Routes of an app may not s
   `405` with `Allow: GET, HEAD`.
 - `POST /_rweb/rpc/<segment>/<segment>/...`: a server function (section 7), its name's `::`
   written as `/`.
+- `GET /_rweb/shell/<hash>/<name>` (and `HEAD`): a file of the wasm shell, when the server is
+  configured with one (section 3.3).
 - Any other path under `/_rweb/`, and `/_rweb` itself, is `404`.
 
 ### 3.1 Page responses
@@ -108,6 +110,36 @@ The body ends with the boot hook, which lets a wasm shell start the page without
 `props` is the same postcard bytes as the frame stream's props, as unpadded base64url. Strings
 in the JSON escape `<`, `>`, `&`, U+2028 and U+2029 as `\uXXXX`, so no value can close the
 element. The shell then requests the code with `X-Rweb-Mode: code`.
+
+When the server has a wasm shell (section 3.3), the head of every page with boot data also
+loads it, after the `alternate` link:
+
+```html
+<link rel="modulepreload" href="/_rweb/shell/<hash>/rweb_wasm_shell.js">
+<link rel="preload" href="/_rweb/shell/<hash>/rweb_wasm_shell_bg.wasm" as="fetch" type="application/wasm" crossorigin>
+<script type="module" src="/_rweb/shell/<hash>/boot.js"></script>
+```
+
+one `modulepreload` per other script and one `preload` per module of the shell, then the entry
+`boot.js`. Module scripts run after the document is parsed, so the boot data is there when the
+shell starts. Error pages have no boot data and load nothing. Without a shell the page has no
+script but its boot data; with one, the page's HTML is still complete without scripting.
+
+### 3.3 The wasm shell's files
+
+`GET /_rweb/shell/<hash>/<name>` serves one file of the shell the server was configured with.
+`<hash>` is the BLAKE3 hash, 64 lowercase hex digits, of the whole set: for each file in name
+order, its name's length (u64, little-endian), its name, its length (u64, little-endian) and
+its bytes. One hash names every file, so the files load each other by relative URLs and a page
+never mixes two builds. Names are ASCII letters, digits, `_`, `-` and `.`, end in `.js` or
+`.wasm`, and one of them is `boot.js`.
+
+The response is `200` with `Content-Type: text/javascript; charset=utf-8` or
+`application/wasm`, `Cache-Control: public, max-age=31536000, immutable`, `ETag: "<BLAKE3 hash
+of the file>"` and `X-Content-Type-Options: nosniff`; a request whose `If-None-Match` lists that
+tag (or `*`) gets `304` with no body. Another hash (an older build), a name not in the set, any
+other spelling (uppercase hex, a trailing slash, `.` or `..` segments, percent escapes) and a
+server without a shell are `404`. Other methods are `405` with `Allow: GET, HEAD`.
 
 ## 4. Frame streams
 

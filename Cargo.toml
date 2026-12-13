@@ -9,6 +9,8 @@ members = [
     "crates/rweb-flow",
     "crates/rweb-3d",
     "examples/orders",
+    "apps/rweb-wasm-shell",
+    "tools/rweb-shell-build",
     "tests/fixture-server",
     "tests/fixture-client",
 ]
@@ -110,7 +112,24 @@ pollster = "0.4.0"
 # - web-time: the `Instant` GPUI's clock returns (the 3D view's frame times), native and web.
 web-time = "1.1.0"
 
-# Dev-only.
+# The web: the runtime's `web` feature and the wasm shell's entry point, wasm32 only. These are
+# the versions wgpu's WebGPU and WebGL back ends link, so a build with both has one copy:
+# - wasm-bindgen: calls between Rust and JavaScript (generated glue, no hand-written `unsafe`).
+wasm-bindgen = { version = "0.2.130", default-features = false, features = ["std"] }
+# - wasm-bindgen-futures: a JavaScript promise as a future, and futures run on the page's
+#   event loop.
+wasm-bindgen-futures = { version = "0.4.80", default-features = false, features = ["std"] }
+# - js-sys and web-sys: the JavaScript and browser APIs, each web-sys interface turned on by
+#   name (without js-sys's `unsafe-eval`).
+js-sys = { version = "0.3.107", default-features = false, features = ["std"] }
+web-sys = { version = "0.3.107", default-features = false }
+# - wasm-bindgen-cli-support: what the `wasm-bindgen` command runs, as a library, for the
+#   repository's shell build tool (no installed command needed). It must be the exact version
+#   of wasm-bindgen above: the two agree on a schema embedded in the module.
+wasm-bindgen-cli-support = { version = "=0.2.130", default-features = false }
+
+# Dev-only (and serde_json, which hot-ui's wire format links anyway, also reads a page's boot
+# data in the wasm shell).
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 serde_json = "1.0.149"
 # Clients for the server's tests: a real HTTP/1.1 and HTTP/2 client over loopback, and tower's

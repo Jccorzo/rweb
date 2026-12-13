@@ -7,10 +7,14 @@
 //!   the same models uploads nothing), render targets; every buffer and texture is created
 //!   through the quota ([`QuotaAllocator`]), so a scene over budget is refused before anything
 //!   is created on the GPU.
-//! - [`WgpuSurface`]: where a frame is resolved and how it reaches the screen. One
-//!   implementation is provided, [`ReadbackSurface`]: the frame is rendered offscreen, read
-//!   back, and painted by the embedder as an image. A shared-device surface (rendering into a
-//!   texture the window's compositor samples directly) needs a hook GPUI does not offer; see
+//! - [`WgpuSurface`]: where a frame is resolved and how it reaches the screen. Two
+//!   implementations are provided. [`ReadbackSurface`]: the frame is rendered offscreen, read
+//!   back, and painted by the embedder as an image (what the GPUI view uses; it waits for the
+//!   mapped buffer by polling the device, so it does not work on WebGPU, where that wait never
+//!   completes). [`PresentSurface`]: the frame is rendered into a `wgpu::Surface` (a web
+//!   canvas, or a window) and presented, with no copy; [`GpuContext::request_presenting`]
+//!   makes both, the adapter chosen for that surface. A shared-device surface (rendering into
+//!   a texture the window's compositor samples directly) needs a hook GPUI does not offer; see
 //!   `docs/THREE_D.md`.
 //!
 //! Output is sRGB-correct: shading is linear, base color and emissive textures are decoded
@@ -29,7 +33,7 @@ use crate::loader::{AlphaMode, ContentHash, ImageState, Material, ModelData, Ver
 use crate::loading::ModelStore;
 use crate::quota::{
     Accounted, BufferKind, GpuAccount, GpuAlloc, GpuBackend, QuotaAllocator, QuotaError,
-    TextureFormat, TextureUse,
+    Reservation, TextureFormat, TextureUse,
 };
 use crate::view::FrameInput;
 use crate::wgsl_guard::{GuardedShader, ShaderUniforms};
@@ -83,12 +87,57 @@ impl GpuContext {
     /// Asks for an adapter and a device (any backend wgpu was built with, high performance
     /// preferred). Fails with a reason when there is none.
     pub async fn request() -> Result<Self, String> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let instance = instance().await;
+        Self::on(&instance, None, wgpu::TextureFormat::Rgba8UnormSrgb)
+            .await
+            .map(|(ctx, _)| ctx)
+    }
+
+    /// A device for presenting to `target` (on the web a canvas:
+    /// `wgpu::SurfaceTarget::Canvas` or `OffscreenCanvas`), and the [`PresentSurface`] over it.
+    /// The surface is made first and the adapter is one that can present to it (on WebGL the
+    /// canvas's own context). On the web, WebGPU is used where the browser has it, WebGL 2
+    /// otherwise. Fails with a reason when there is no such adapter or the surface supports no
+    /// format the renderer can draw into.
+    pub async fn request_presenting(
+        target: impl Into<wgpu::SurfaceTarget<'static>>,
+    ) -> Result<(Self, PresentSurface), String> {
+        let instance = instance().await;
+        let surface = instance
+            .create_surface(target)
+            .map_err(|e| format!("no surface: {e}"))?;
+        // The format the renderer draws into decides the multisampling support; the adapter
+        // is not known yet, so it is asked again once it is.
+        let probe = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let (mut ctx, adapter) = Self::on(&instance, Some(&surface), probe).await?;
+        let plan = SurfacePlan::choose(&surface.get_capabilities(&adapter))?;
+        if plan.view_format != probe {
+            ctx.samples = msaa_samples(&adapter, plan.view_format);
+        }
+        let present = PresentSurface {
+            surface,
+            device: ctx.device.clone(),
+            plan,
+            size: (0, 0),
+            charge: None,
+            frame: None,
+            unavailable: None,
+            frames: 0,
+        };
+        Ok((ctx, present))
+    }
+
+    /// An adapter compatible with `surface` (if any) on `instance`, and its device.
+    async fn on(
+        instance: &wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+        color: wgpu::TextureFormat,
+    ) -> Result<(Self, wgpu::Adapter), String> {
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 force_fallback_adapter: false,
-                compatible_surface: None,
+                compatible_surface: surface,
                 apply_limit_buckets: false,
             })
             .await
@@ -118,26 +167,17 @@ impl GpuContext {
                 f.get_or_insert_with(|| e.to_string());
             }
         }));
-        let msaa = |format| {
-            adapter
-                .get_texture_format_features(format)
-                .flags
-                .sample_count_supported(4)
-        };
-        let samples = if msaa(wgpu::TextureFormat::Rgba8UnormSrgb)
-            && msaa(wgpu::TextureFormat::Depth32Float)
-        {
-            4
-        } else {
-            1
-        };
-        Ok(Self {
-            device,
-            queue,
-            adapter: adapter.get_info(),
-            samples,
-            failure,
-        })
+        let samples = msaa_samples(&adapter, color);
+        Ok((
+            Self {
+                device,
+                queue,
+                adapter: adapter.get_info(),
+                samples,
+                failure,
+            },
+            adapter,
+        ))
     }
 
     /// [`GpuContext::request`], blocking (not on the web, where the browser's event loop must
@@ -160,6 +200,35 @@ impl GpuContext {
     }
 }
 
+/// A wgpu instance with every back end wgpu was built with. On the web, WebGPU only where the
+/// browser has it (otherwise WebGL 2): a WebGPU instance without WebGPU finds no adapter.
+async fn instance() -> wgpu::Instance {
+    let desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    #[cfg(target_arch = "wasm32")]
+    {
+        wgpu::util::new_instance_with_webgpu_detection(desc).await
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        wgpu::Instance::new(desc)
+    }
+}
+
+/// 4 when the adapter can multisample `color` and the depth format four times, else 1.
+fn msaa_samples(adapter: &wgpu::Adapter, color: wgpu::TextureFormat) -> u32 {
+    let msaa = |format| {
+        adapter
+            .get_texture_format_features(format)
+            .flags
+            .sample_count_supported(4)
+    };
+    if msaa(color) && msaa(wgpu::TextureFormat::Depth32Float) {
+        4
+    } else {
+        1
+    }
+}
+
 /// Creates wgpu resources for the quota allocator.
 #[derive(Debug)]
 pub struct WgpuBackend {
@@ -171,6 +240,18 @@ impl WgpuBackend {
     pub fn new(device: wgpu::Device) -> Self {
         Self { device }
     }
+}
+
+/// The quota's name for a color format the renderer can draw into, if it has one.
+fn quota_format(f: wgpu::TextureFormat) -> Option<TextureFormat> {
+    Some(match f {
+        wgpu::TextureFormat::Rgba8Unorm => TextureFormat::Rgba8Unorm,
+        wgpu::TextureFormat::Rgba8UnormSrgb => TextureFormat::Rgba8UnormSrgb,
+        wgpu::TextureFormat::Bgra8Unorm => TextureFormat::Bgra8Unorm,
+        wgpu::TextureFormat::Bgra8UnormSrgb => TextureFormat::Bgra8UnormSrgb,
+        wgpu::TextureFormat::Rgba16Float => TextureFormat::Rgba16Float,
+        _ => return None,
+    })
 }
 
 fn wgpu_format(f: TextureFormat) -> wgpu::TextureFormat {
@@ -276,6 +357,12 @@ pub trait WgpuSurface {
 
     /// After the frame was submitted: makes it available to whoever presents it.
     fn finish(&mut self, ctx: &GpuContext) -> Result<(), RenderError>;
+
+    /// Why [`WgpuSurface::target`] has no view after [`WgpuSurface::prepare`], when the surface
+    /// knows (a presented surface that was lost, say).
+    fn unavailable(&self) -> Option<String> {
+        None
+    }
 }
 
 /// The surface that works everywhere: frames are rendered offscreen and read back into
@@ -438,6 +525,261 @@ impl WgpuSurface for ReadbackSurface {
     }
 }
 
+/// How a [`PresentSurface`] is configured, chosen once from the surface's capabilities.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SurfacePlan {
+    /// The format of the surface's textures.
+    pub surface_format: wgpu::TextureFormat,
+    /// The format frames are drawn through: always sRGB, so shading stays linear. It is
+    /// `surface_format` itself when that is sRGB, else its sRGB view (a WebGPU canvas offers only
+    /// `rgba8unorm` and `bgra8unorm`, and takes their sRGB views).
+    pub view_format: wgpu::TextureFormat,
+    /// Premultiplied when the surface composites it (frames are drawn premultiplied), else
+    /// what the surface offers.
+    pub alpha_mode: wgpu::CompositeAlphaMode,
+    /// `Fifo` (vsync, always available) when offered, else the surface's first mode.
+    pub present_mode: wgpu::PresentMode,
+}
+
+impl SurfacePlan {
+    /// The formats a surface may have, in order of preference, with the view each is drawn
+    /// through: RGBA first (the renderer's own targets are RGBA), sRGB formats as themselves.
+    const FORMATS: [(wgpu::TextureFormat, wgpu::TextureFormat); 4] = [
+        (
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        ),
+        (
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+        ),
+        (
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        ),
+        (
+            wgpu::TextureFormat::Bgra8Unorm,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+        ),
+    ];
+
+    /// The plan for a surface with `caps`, or why there is none (the surface cannot present
+    /// with this adapter, or offers no 8-bit RGBA or BGRA format).
+    pub fn choose(caps: &wgpu::SurfaceCapabilities) -> Result<Self, String> {
+        if caps.formats.is_empty() {
+            return Err("the surface cannot present with this GPU adapter".into());
+        }
+        let (surface_format, view_format) = Self::FORMATS
+            .into_iter()
+            .find(|(f, _)| caps.formats.contains(f))
+            .ok_or_else(|| {
+                format!(
+                    "the surface offers no 8-bit RGBA or BGRA format ({:?})",
+                    caps.formats
+                )
+            })?;
+        let alpha_mode = if caps
+            .alpha_modes
+            .contains(&wgpu::CompositeAlphaMode::PreMultiplied)
+        {
+            wgpu::CompositeAlphaMode::PreMultiplied
+        } else {
+            caps.alpha_modes
+                .first()
+                .copied()
+                .unwrap_or(wgpu::CompositeAlphaMode::Auto)
+        };
+        let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Fifo) {
+            wgpu::PresentMode::Fifo
+        } else {
+            caps.present_modes
+                .first()
+                .copied()
+                .unwrap_or(wgpu::PresentMode::AutoVsync)
+        };
+        Ok(Self {
+            surface_format,
+            view_format,
+            alpha_mode,
+            present_mode,
+        })
+    }
+
+    /// The configuration for `width` × `height` (both at least 1).
+    pub fn config(&self, width: u32, height: u32) -> wgpu::SurfaceConfiguration {
+        wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: self.surface_format,
+            color_space: wgpu::SurfaceColorSpace::Auto,
+            width: width.max(1),
+            height: height.max(1),
+            present_mode: self.present_mode,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: self.alpha_mode,
+            view_formats: if self.view_format == self.surface_format {
+                Vec::new()
+            } else {
+                vec![self.view_format]
+            },
+        }
+    }
+
+    /// What the surface's textures at `width` × `height` are charged to the quota: as many
+    /// as [`PresentSurface::IMAGES`] (the swap chain's images, which the compositor holds).
+    pub fn charge(&self, width: u32, height: u32) -> GpuAlloc {
+        GpuAlloc::Texture {
+            format: quota_format(self.view_format).unwrap_or(TextureFormat::Rgba8UnormSrgb),
+            width,
+            height,
+            layers: PresentSurface::IMAGES,
+            mip_levels: 1,
+            samples: 1,
+            usage: TextureUse::RenderTarget,
+        }
+    }
+}
+
+/// Frames drawn into a `wgpu::Surface` and presented, with no copy: on the web a canvas, so
+/// the 3D view works where [`ReadbackSurface`] cannot (WebGPU never completes its wait). Made
+/// with its device by [`GpuContext::request_presenting`].
+///
+/// [`WgpuSurface::prepare`] configures the surface when the size changes (the swap chain's
+/// images are charged to the quota first, and a refusal configures nothing) and acquires the
+/// next texture; [`WgpuSurface::finish`] presents it. A surface that is outdated is
+/// configured again once; one that is lost, timed out or occluded draws nothing, and
+/// [`WgpuSurface::unavailable`] says why (a lost surface needs a new one from its target).
+pub struct PresentSurface {
+    surface: wgpu::Surface<'static>,
+    device: wgpu::Device,
+    plan: SurfacePlan,
+    size: (u32, u32),
+    charge: Option<Reservation>,
+    frame: Option<(wgpu::SurfaceTexture, wgpu::TextureView)>,
+    unavailable: Option<String>,
+    frames: u64,
+}
+
+impl std::fmt::Debug for PresentSurface {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PresentSurface")
+            .field("plan", &self.plan)
+            .field("size", &self.size)
+            .field("frames", &self.frames)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PresentSurface {
+    /// The swap chain images charged per surface: the frame being drawn and the two the
+    /// configuration lets the compositor hold.
+    pub const IMAGES: u32 = 3;
+
+    /// How it is configured.
+    pub fn plan(&self) -> SurfacePlan {
+        self.plan
+    }
+
+    /// The configured size (zero before the first frame).
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// Frames presented so far.
+    pub fn frames(&self) -> u64 {
+        self.frames
+    }
+
+    fn configure(&mut self) {
+        self.surface
+            .configure(&self.device, &self.plan.config(self.size.0, self.size.1));
+    }
+
+    /// The next texture, configuring the surface again once if it is outdated.
+    fn acquire(&mut self) -> Result<wgpu::SurfaceTexture, String> {
+        for retry in [true, false] {
+            match self.surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(t)
+                | wgpu::CurrentSurfaceTexture::Suboptimal(t) => return Ok(t),
+                wgpu::CurrentSurfaceTexture::Outdated if retry => self.configure(),
+                wgpu::CurrentSurfaceTexture::Outdated => {
+                    return Err("the surface stays outdated after configuring it".into());
+                }
+                wgpu::CurrentSurfaceTexture::Lost => {
+                    return Err("the surface was lost; it needs a new one".into());
+                }
+                wgpu::CurrentSurfaceTexture::Timeout => {
+                    return Err("the surface timed out; the frame was skipped".into());
+                }
+                wgpu::CurrentSurfaceTexture::Occluded => {
+                    return Err("the surface is not visible; the frame was skipped".into());
+                }
+                wgpu::CurrentSurfaceTexture::Validation => {
+                    return Err("the surface refused the frame (a validation error)".into());
+                }
+            }
+        }
+        Err("the surface has no texture".into())
+    }
+}
+
+impl WgpuSurface for PresentSurface {
+    fn format(&self) -> wgpu::TextureFormat {
+        self.plan.view_format
+    }
+
+    fn prepare(
+        &mut self,
+        alloc: &mut QuotaAllocator<WgpuBackend>,
+        width: u32,
+        height: u32,
+    ) -> Result<(), QuotaError> {
+        // A texture of the last frame that was not presented must go before configuring.
+        self.frame = None;
+        self.unavailable = None;
+        if self.size != (width, height) || self.charge.is_none() {
+            // New first, then the old is released: the quota sees both for a moment.
+            let charge = alloc.account().reserve(self.plan.charge(width, height))?;
+            self.size = (width, height);
+            self.configure();
+            self.charge = Some(charge);
+        }
+        match self.acquire() {
+            Ok(texture) => {
+                let view = texture.texture.create_view(&wgpu::TextureViewDescriptor {
+                    format: Some(self.plan.view_format),
+                    ..Default::default()
+                });
+                self.frame = Some((texture, view));
+            }
+            Err(why) => self.unavailable = Some(why),
+        }
+        Ok(())
+    }
+
+    fn target(&self) -> Option<&wgpu::TextureView> {
+        self.frame.as_ref().map(|(_, v)| v)
+    }
+
+    fn after_pass(&mut self, _encoder: &mut wgpu::CommandEncoder) {}
+
+    fn finish(&mut self, ctx: &GpuContext) -> Result<(), RenderError> {
+        let Some((texture, _)) = self.frame.take() else {
+            return Err(RenderError::Surface(
+                self.unavailable
+                    .clone()
+                    .unwrap_or_else(|| "no frame to present".into()),
+            ));
+        };
+        ctx.queue.present(texture);
+        self.frames += 1;
+        Ok(())
+    }
+
+    fn unavailable(&self) -> Option<String> {
+        self.unavailable.clone()
+    }
+}
+
 // --- GPU data layouts --------------------------------------------------------------------------
 
 #[repr(C)]
@@ -553,6 +895,8 @@ pub struct Renderer {
     ctx: GpuContext,
     alloc: QuotaAllocator<WgpuBackend>,
     format: wgpu::TextureFormat,
+    /// `format` as the quota names it (the multisampled target has the surface's format).
+    color_format: TextureFormat,
     frame_layout: wgpu::BindGroupLayout,
     material_layout: wgpu::BindGroupLayout,
     canvas_layout: wgpu::BindGroupLayout,
@@ -586,12 +930,16 @@ impl std::fmt::Debug for Renderer {
 }
 
 impl Renderer {
-    /// A renderer on `ctx`, resolving into `format`, charging `account`.
+    /// A renderer on `ctx`, resolving into `format` (an 8-bit RGBA or BGRA format, or
+    /// `Rgba16Float`; another is a [`RenderError::Surface`]), charging `account`.
     pub fn new(
         ctx: GpuContext,
         account: GpuAccount,
         format: wgpu::TextureFormat,
     ) -> Result<Self, RenderError> {
+        let color_format = quota_format(format).ok_or_else(|| {
+            RenderError::Surface(format!("the renderer cannot draw into {format:?}"))
+        })?;
         let device = ctx.device.clone();
         let ctx_samples = ctx.samples;
         let mut alloc = QuotaAllocator::new(WgpuBackend::new(device.clone()), account);
@@ -700,6 +1048,7 @@ impl Renderer {
             ctx,
             alloc,
             format,
+            color_format,
             frame_layout,
             material_layout,
             canvas_layout,
@@ -913,8 +1262,9 @@ impl Renderer {
         }
         // Targets of another size are no use: release them before charging the new ones.
         self.targets = None;
+        let color_format = self.color_format;
         let color = |samples| GpuAlloc::Texture {
-            format: TextureFormat::Rgba8UnormSrgb,
+            format: color_format,
             width,
             height,
             layers: 1,
@@ -1236,7 +1586,11 @@ impl Renderer {
             });
         {
             let Some(target) = surface.target() else {
-                return Err(RenderError::Surface("the surface has no target".into()));
+                return Err(RenderError::Surface(
+                    surface
+                        .unavailable()
+                        .unwrap_or_else(|| "the surface has no target".into()),
+                ));
             };
             let Some(targets) = &self.targets else {
                 return Ok(());

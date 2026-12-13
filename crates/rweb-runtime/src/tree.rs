@@ -471,6 +471,31 @@ impl TreeTab {
         drive_tasks(&self.handle, &queue, Some(&mut self.window), &mut self.cx).await
     }
 
+    /// Drives the tasks queued now (and those they spawn) like [`TreeTab::run_tasks`], as a
+    /// future that does not borrow the tab: an embedder with an event loop (a wasm shell)
+    /// spawns it and keeps rendering and clicking while the tasks wait on the network. Each
+    /// call drives the tasks queued at its first poll; tasks spawned later by a click need
+    /// another call. Read [`TreeTab::needs_render`] when it resolves.
+    pub fn tasks_detached(&self) -> crate::transport::LocalFuture<Vec<Diagnostic>> {
+        let handle = self.handle.clone();
+        let mut cx = TreeCx {
+            tab: self.cx.tab.clone(),
+            states: self.cx.states.clone(),
+            tasks: self.cx.tasks.clone(),
+            dirty: self.cx.dirty.clone(),
+        };
+        Box::pin(async move {
+            let queue = cx.tasks.clone();
+            let mut window = TreeWindow;
+            drive_tasks(&handle, &queue, Some(&mut window), &mut cx).await
+        })
+    }
+
+    /// Tasks spawned and not yet taken by a driver.
+    pub fn queued_tasks(&self) -> usize {
+        self.cx.tasks.borrow().spawned.len()
+    }
+
     /// Tasks alive.
     pub fn live_tasks(&self) -> usize {
         self.cx.tasks.borrow().live

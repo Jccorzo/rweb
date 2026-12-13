@@ -36,7 +36,7 @@ use rweb_protocol::frame::{Compressed, Frame, FrameEncoder, MAX_FRAME_BYTES, Str
 use rweb_protocol::http::{
     CACHE_IMMUTABLE, HEADER_CACHE, HEADER_IDEMPOTENT, HEADER_MODE, HEADER_SCHEMA, MEDIA_FRAME,
     MEDIA_RPC, MEDIA_SYMBOL, PATH_PREFIX, RPC_PATH_PREFIX, Representation, RequestMode, RpcName,
-    SYMBOL_PATH_PREFIX, VARY_PAGE, parse_schema_header, parse_symbol_path,
+    SHELL_PATH_PREFIX, SYMBOL_PATH_PREFIX, VARY_PAGE, parse_schema_header, parse_symbol_path,
 };
 use rweb_protocol::payload::{
     BundleItem, CodeBundle, EntryPoint, ManifestItem, ModuleManifest, RouteHeader, ServerError,
@@ -46,6 +46,7 @@ use tokio::task::JoinHandle;
 
 use crate::build::{AppBundle, BoundRoute, BoundRpc};
 use crate::render::{self, Boot, HtmlPage};
+use crate::shell::ShellAssets;
 use crate::slicer::Slice;
 
 /// Limits and options of a [`Server`].
@@ -61,6 +62,9 @@ pub struct ServerConfig {
     pub public_origin: Option<String>,
     /// The zstd level of code bundles. Default: 3.
     pub zstd_level: i32,
+    /// The wasm shell: served under `/_rweb/shell/<hash>/`, and loaded by every page's HTML.
+    /// Without it (the default) pages have no script but their boot data.
+    pub shell: Option<ShellAssets>,
 }
 
 impl Default for ServerConfig {
@@ -70,6 +74,7 @@ impl Default for ServerConfig {
             decode_limits: DecodeLimits::DEFAULT,
             public_origin: None,
             zstd_level: 3,
+            shell: None,
         }
     }
 }
@@ -93,6 +98,13 @@ impl ServerConfig {
     #[must_use]
     pub fn with_public_origin(mut self, origin: impl Into<String>) -> Self {
         self.public_origin = Some(origin.into());
+        self
+    }
+
+    /// With the wasm shell's files (read once, at startup: [`ShellAssets::from_dir`]).
+    #[must_use]
+    pub fn with_shell(mut self, shell: ShellAssets) -> Self {
+        self.shell = Some(shell);
         self
     }
 }
@@ -150,6 +162,8 @@ async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
         symbol(&app, &parts, &path)
     } else if path.starts_with(RPC_PATH_PREFIX) {
         rpc(&app, &parts, body, &path).await
+    } else if path.starts_with(SHELL_PATH_PREFIX) {
+        shell(&app, &parts, &path)
     } else if path.starts_with(PATH_PREFIX) || path == "/_rweb" {
         plain(StatusCode::NOT_FOUND, "not found")
     } else {
@@ -217,6 +231,43 @@ fn symbol(app: &App, req: &Parts, path: &str) -> Response {
     set(res.headers_mut(), "cache-control", CACHE_IMMUTABLE);
     set(res.headers_mut(), "etag", &etag);
     res
+}
+
+// ----- the wasm shell -----
+
+/// A file of the configured shell: immutable (its path names the set's hash), with its own
+/// entity tag. No shell, another hash or another name is `404`.
+fn shell(app: &App, req: &Parts, path: &str) -> Response {
+    if req.method != Method::GET && req.method != Method::HEAD {
+        let mut res = plain(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
+        set(res.headers_mut(), "allow", "GET, HEAD");
+        return res;
+    }
+    let Some(file) = app.config.shell.as_ref().and_then(|s| s.lookup(path)) else {
+        return plain(StatusCode::NOT_FOUND, "not found");
+    };
+    let mut res = if if_none_match(req, file.etag()) {
+        let mut res = Response::new(Body::empty());
+        *res.status_mut() = StatusCode::NOT_MODIFIED;
+        res
+    } else {
+        let mut res = Response::new(Body::from(Bytes::from_owner(file.bytes().clone())));
+        set(res.headers_mut(), "content-type", file.content_type());
+        res
+    };
+    set(res.headers_mut(), "cache-control", CACHE_IMMUTABLE);
+    set(res.headers_mut(), "etag", file.etag());
+    set(res.headers_mut(), "x-content-type-options", "nosniff");
+    res
+}
+
+/// Whether the request's `If-None-Match` lists `etag` (or is `*`).
+fn if_none_match(req: &Parts, etag: &str) -> bool {
+    req.headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|v| v.split(',').any(|t| t.trim() == etag || t.trim() == "*"))
 }
 
 // ----- pages -----
@@ -291,6 +342,7 @@ fn failure(repr: Representation, path: &str, f: &PageFailure) -> Response {
                         path,
                         origin: None,
                         boot: None,
+                        shell: None,
                     },
                 ))
             } else {
@@ -436,6 +488,7 @@ async fn document_page(
                     capabilities: route.meta.capabilities,
                     props: &loaded.props,
                 }),
+                shell: app.config.shell.as_ref(),
             },
         )
     } else {

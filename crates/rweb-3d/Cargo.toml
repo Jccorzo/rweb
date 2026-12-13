@@ -27,9 +27,12 @@ serde_json.workspace = true
 blake3.workspace = true
 wgpu = { workspace = true, optional = true }
 bytemuck = { workspace = true, optional = true }
-pollster = { workspace = true, optional = true }
 gpui-kit = { workspace = true, optional = true }
 web-time = { workspace = true, optional = true }
+
+# Blocking on the device request is for native embedders only (the web's event loop must run).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pollster = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true

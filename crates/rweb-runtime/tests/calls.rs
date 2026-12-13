@@ -583,3 +583,38 @@ fn compiled_client_code_calls_through_the_runtime_transport() {
     assert_eq!(rpc.schema_of(&name), Some(current));
     rweb::rpc::__runtime_only_set_transport(previous);
 }
+
+#[test]
+fn detached_tasks_leave_the_tab_free_while_they_wait() {
+    let server = Server::default();
+    let (_rt, mut t) = setup(&server);
+    let (answer, pipe) = Answer::fed();
+    let answer = Answer {
+        status: 200,
+        headers: vec![("content-type".into(), http::MEDIA_RPC.into())],
+        body: answer.body,
+    };
+    server.answer(&rpc_path("orders::cancel_order"), answer);
+    click(&mut t, "cancel");
+    assert_eq!(t.queued_tasks(), 1);
+    let mut tasks = t.tasks_detached();
+    assert!(poll_once(&mut tasks).is_none());
+    assert_eq!(t.queued_tasks(), 0);
+    // While the call waits, the tab renders and takes clicks (the busy guard holds).
+    assert_eq!(status(&mut t), "idle");
+    click(&mut t, "cancel");
+    assert_eq!(t.queued_tasks(), 0);
+    pipe.push(
+        &postcard::to_allocvec(&Ok::<_, RpcError>(OrderV1 {
+            id: 1,
+            customer: "Ada".into(),
+            open: false,
+        }))
+        .unwrap(),
+    );
+    pipe.close();
+    assert_eq!(poll_once(&mut tasks), Some(vec![]));
+    assert!(t.needs_render());
+    assert_eq!(status(&mut t), "cancelled 1 open=false");
+    assert_eq!(t.live_tasks(), 0);
+}

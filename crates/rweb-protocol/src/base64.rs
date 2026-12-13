@@ -1,5 +1,6 @@
 //! Unpadded base64url (RFC 4648 §5): the header-safe text form of binary header values, and
-//! the form of binary values embedded in text (the props in an HTML page's boot data).
+//! the form of binary values embedded in text (the props in an HTML page's boot data, which
+//! the wasm shell reads back with [`decode`]).
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
@@ -57,6 +58,18 @@ pub(crate) fn decode_exact(text: &str, out: &mut [u8]) -> Option<()> {
     Some(())
 }
 
+/// The bytes of unpadded base64url `text`, of any length, read strictly so each byte string
+/// has exactly one accepted text form: `None` for a length no byte string encodes to
+/// (`len % 4 == 1`), padding, another alphabet, or non-zero trailing bits.
+pub fn decode(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = vec![0u8; text.len() / 4 * 3 + (text.len() % 4).saturating_sub(1)];
+    decode_exact(text, &mut out)?;
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -74,6 +87,7 @@ mod tests {
             (&[0xfb, 0xff], "-_8"),
         ] {
             assert_eq!(encode(raw), text);
+            assert_eq!(decode(text).as_deref(), Some(raw));
             let mut out = vec![0u8; raw.len()];
             decode_exact(text, &mut out).unwrap();
             assert_eq!(out, raw);
@@ -90,5 +104,8 @@ mod tests {
         );
         assert!(decode_exact("Z+", &mut out).is_none(), "standard alphabet");
         assert!(decode_exact("Zm8", &mut out).is_none(), "length");
+        for bad in ["Z", "Zm9vY", "Zg==", "Zh", "Z+", "Zm9v Yg", "Zm9vYg\n"] {
+            assert_eq!(decode(bad), None, "{bad:?}");
+        }
     }
 }
