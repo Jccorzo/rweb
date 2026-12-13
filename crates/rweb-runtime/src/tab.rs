@@ -379,7 +379,7 @@ pub enum PageOutput<E> {
     /// A document (the SDK value the page built).
     Document(Document),
     /// A 3D scene description.
-    Scene(Scene3dDesc),
+    Scene(Box<Scene3dDesc>),
     /// A backend element.
     Element(E),
 }
@@ -1033,7 +1033,7 @@ impl<B: TabBackend> TabInstance<B> {
                 return Ok(PageOutput::Document(doc.clone()));
             }
             if let Some(scene) = h.downcast_opaque::<Scene3dDesc>() {
-                return Ok(PageOutput::Scene(scene.clone()));
+                return Ok(PageOutput::Scene(Box::new(scene.clone())));
             }
         }
         if p.entry.renders_document {
