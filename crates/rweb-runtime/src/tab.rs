@@ -1224,6 +1224,22 @@ impl<B: TabBackend> TabHandle<B> {
         self.load(nav, path.to_owned()).await;
     }
 
+    /// Starts the page at `path` (a new history entry) from props the embedder already has:
+    /// the boot data of the page's HTML, which a wasm shell starts from. Only the code is
+    /// requested (`X-Rweb-Mode: code`); the load goes through the same states and navigation
+    /// guard as [`TabHandle::navigate`], and `props` are decoded against the page's props type
+    /// exactly as a stream's props would be (props that do not decode are
+    /// [`TabError::Props`]). Resolves when this navigation has loaded, failed, or been
+    /// overtaken by a newer one.
+    pub async fn open_with_props(&self, path: &str, props: Vec<u8>) {
+        let nav = self
+            .borrow_mut()
+            .begin(path.to_owned(), HistoryTarget::Push);
+        if let Err(error) = self.load_inner(nav, path, Some(&props)).await {
+            self.borrow_mut().apply(TabEvent::LoadFailed { nav, error });
+        }
+    }
+
     /// Loads the current entry again.
     pub async fn reload(&self) {
         let path = {
@@ -1281,12 +1297,19 @@ impl<B: TabBackend> TabHandle<B> {
     }
 
     async fn load(&self, nav: NavId, path: String) {
-        if let Err(error) = self.load_inner(nav, &path).await {
+        if let Err(error) = self.load_inner(nav, &path, None).await {
             self.borrow_mut().apply(TabEvent::LoadFailed { nav, error });
         }
     }
 
-    async fn load_inner(&self, nav: NavId, path: &str) -> Result<(), TabError> {
+    /// Loads `path` for `nav`: the full stream, or with `inline_props` only the code (the props
+    /// are those bytes).
+    async fn load_inner(
+        &self,
+        nav: NavId,
+        path: &str,
+        inline_props: Option<&[u8]>,
+    ) -> Result<(), TabError> {
         let (ctx, digest) = {
             let tab = self.borrow();
             let digest = tab.cache.borrow().digest();
@@ -1300,7 +1323,11 @@ impl<B: TabBackend> TabHandle<B> {
             &ctx.origin,
             path,
             &digest,
-            RequestMode::Full,
+            if inline_props.is_some() {
+                RequestMode::CodeOnly
+            } else {
+                RequestMode::Full
+            },
             &limits,
             &ctx.stats,
         )
@@ -1348,6 +1375,11 @@ impl<B: TabBackend> TabHandle<B> {
                         let _ = cache.insert(item.hash, &item.source);
                     }
                 }
+                Some(StreamItem::Props(_)) if inline_props.is_some() => {
+                    return Err(load_err(LoadError::Frames(
+                        "props in the answer to a code-only request".into(),
+                    )));
+                }
                 Some(StreamItem::Props(bytes)) => {
                     if !compiled {
                         return Err(load_err(LoadError::Frames("props before the code".into())));
@@ -1363,7 +1395,7 @@ impl<B: TabBackend> TabHandle<B> {
                 }
                 None => {
                     if compiled {
-                        return self.finish(nav, None);
+                        return self.finish(nav, inline_props);
                     }
                     return Err(load_err(LoadError::Frames(
                         "the stream ended before the code".into(),

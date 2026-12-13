@@ -6489,6 +6489,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "js-sys",
  "postcard",
  "proc-macro2",
  "quote",
@@ -6500,6 +6501,9 @@ dependencies = [
  "serde",
  "syn 2.0.119",
  "tokio",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
  "zstd",
 ]
 
