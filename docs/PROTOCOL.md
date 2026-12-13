@@ -351,8 +351,8 @@ this order, each failure ending the request:
 | the function runs and its result encodes | `500`, a generic message (a panic too) |
 
 Error bodies are short plain text; they never carry the function's error detail, which goes to
-the server's log. A client stub carries its schema hash as the string `"0x..."` (section 8's
-text form).
+the server's log. A client stub carries its schema hash as a `u64` literal (`0x8F2A19C04411B002u64`);
+the header carries section 8's text form.
 
 ## 8. The schema hash
 

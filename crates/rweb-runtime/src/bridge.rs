@@ -443,8 +443,11 @@ fn install_scene<B: TabBackend>(t: &mut HostTable<B>) {
             float(arg(&a, 3)?, "alpha")?,
         )))
     });
-    // `new`, not `default`: hot-ui also finds a function by its last segment, and a `default`
-    // alias would make every `T::default()` in page code resolve to this one.
+    // `new`, not `default`: the host answers a path nothing in the engine names by its
+    // registered path, then by its last segment, so a host `OrbitControls::default` would
+    // answer `T::default()` for every `T` the page does not declare (`OriginHttp::default()`
+    // would make orbit controls instead of failing; `ambient_apis_are_unreachable_by_every_path`
+    // fails if one is registered). Page types' own `default` resolve in the engine first.
     t.register_fn("OrbitControls::new", |_, _| {
         Ok(op(OrbitControls::default()))
     });

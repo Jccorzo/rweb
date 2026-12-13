@@ -62,8 +62,7 @@ Nothing is on crates.io; every crate has `publish = false`.
   asked, its document); `LoadError::Loader` with the loader's status (a loader's
   `RpcError::Server` with a `4xx` keeps its status and message); `HandlerError`;
   `rpc::DecodeLimits` (depth and value count) for server function arguments;
-  `RpcError::InvalidSchema` (`rpc::call` takes the schema hash as its `"0x..."` text, since the
-  VM cannot hold a `u64` literal above `i64::MAX`); `Document::describe`.
+  `Document::describe`.
 - `rweb-runtime`, the client runtime (core generic over the `hot-ui` backend trait, no GPUI,
   tokio, threads or clocks; builds for `wasm32-unknown-unknown`):
   - transport: the `Fetcher` trait, page requests with the cache digest, incremental decoding,
@@ -196,6 +195,32 @@ Nothing is on crates.io; every crate has `publish = false`.
 ### Changed
 
 - Debug builds optimize the dependencies and the `rweb-3d` and `rweb-flow` crates (`opt-level = 2`). An unoptimized browser spent a whole core redrawing the showroom page (about 97% against about 19% with this, measured on an Apple M5); the first debug build takes longer.
+- `hot-ui` 0.2.1 (from 0.2.0), and the runtime's workarounds for 0.2.0 are gone:
+  - `rpc::call` takes the schema hash as a `u64`, and projected stubs write it as a `u64`
+    literal; `RpcError::InvalidSchema` is removed (the `RpcError` fingerprint is now 3).
+  - Type hints resolve where they are written (through `use`, globs, renames and nested
+    modules) and calls across a page's modules reach its own items: the runtime no longer
+    rewrites hints or generates forwarders. The prelude's engine module is `rweb::prelude`, and
+    a page module may not be named `rweb` or `rweb::..`. An update merged on a `409` replaces
+    the `use` items it covers instead of importing a name twice.
+  - Printing goes to a bounded per-tab console (`console::Console`, `TabContext::console`,
+    `RuntimeLimits::max_console_bytes`, 64 KiB) instead of being refused; the browser's
+    devtools drawer shows it.
+  - Context methods are refused by the engine through an allow-list
+    (`bridge::context_method_allowed`: `notify`, `spawn`, `update`, `use_keyed_state`) instead
+    of a scan of page sources for two names; it holds for aliases, tasks and state updates and
+    on the GPUI backend.
+  - Tasks are bounded by the engine on every backend, GPUI's included: 64 live tasks per page
+    and chains of 10,000 tasks spawned without waiting, both in `RuntimeLimits::eval`.
+    `RuntimeLimits::max_tasks`, `max_task_steps`, `with_max_tasks` and `with_max_task_steps`
+    are removed, and `TaskQueue::new` became `TaskQueue::default`. A loop paced by the host is
+    no longer cut after 10,000 steps.
+  - `TabInstance::take_page_errors` returns the failures of handlers and tasks a backend ran
+    itself.
+  - Route values of a `u64` field accept the whole range, and every integer field refuses a
+    value that does not fit its width.
+  - The `workaround` module is removed.
+
 - `rweb-runtime`: `PageOutput::Scene` holds a `Box<Scene3dDesc>`.
 - `rweb-runtime`: elevated capabilities no longer go through `Embedder::confirm_elevated` (removed):
   a page with an elevated capability always renders, and its uses answer `Err` until the user or

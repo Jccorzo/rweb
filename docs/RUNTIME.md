@@ -148,16 +148,38 @@ Page code reaches exactly this, and nothing else:
   gap_4 flex flex_col flex_row flex_1 size_full w_full h_full items_center justify_between
   justify_center text_sm text_lg text_xl font_bold border_1 rounded_md cursor_pointer` and
   `bg text_color border_color` (with a color); `window.use_keyed_state(key, cx, init)`,
-  `Entity.read`/`update`, `cx.notify()`, `cx.spawn(async move |cx| ..).detach()`. The SDK's
-  `rweb::ui` has the same names natively, so an interactive page's source compiles in the app
-  crate.
+  `Entity.read`/`update`, `cx.notify()`, `cx.spawn(async move |cx| ..).detach()`,
+  `cx.update(..)` in a task. The SDK's `rweb::ui` has the same names natively, so an
+  interactive page's source compiles in the app crate.
+- **Output**: `println!`, `print!`, `eprintln!`, `eprint!` and `dbg!` write to the tab's
+  console (below), never to the host's stdout or stderr.
 
-Refused before anything runs, each with a diagnostic at file:line:col: `println!`, `print!`,
-`eprintln!`, `eprint!`, `dbg!`, `env!`, `option_env!`, `include_str!`, `include_bytes!`, `unsafe`, `extern`, `cx.background_executor()` and `foreground_executor()`,
-and a module named `rweb` or `rweb::..` (the runtime declares `RpcError` for page code in `rweb::prelude`). Paths into `std::fs`, `std::process`, `std::env`, `std::net`,
-`std::thread`, `std::time`, the clipboard, URL opening, file dialogs and quitting are not
-registered anywhere, so they fail as unknown functions or methods, by full path, through `use`,
-and through `use ... as`.
+Refused before anything runs, each with a diagnostic at file:line:col, by the engine's sandbox
+(`CompileConfig::sandboxed`): `env!`, `option_env!`, `include!`, `include_str!`,
+`include_bytes!`, `unsafe`, `extern`, raw pointers, and paths into `std::fs`, `std::process`,
+`std::env`, `std::net`, `std::io`, `std::os`, `std::thread` and `std::time` (except
+`Duration`), however they are named; and, by the runtime, a module named `rweb` or `rweb::..`
+(the runtime declares `RpcError` for page code in `rweb::prelude`).
+
+The window and the app context are filtered by an allow-list
+(`bridge::context_method_allowed`, set on every engine with `HotEngine::set_context_filter`):
+page code may call `cx.notify()`, `cx.spawn(..)`, `cx.update(..)` and
+`window.use_keyed_state(..)`, and any other method on a context fails where it is called,
+whichever backend would answer it (GPUI's answers `cx.background_executor()`, the clipboard,
+URL opening and more). The filter holds for every value that is a context: an alias, the async
+context of a task, the context a state update passes. A path call such as
+`App::background_executor(cx)` is not a method on a context; nothing answers it, so it fails as
+an unknown function. The clipboard, URL opening, file dialogs and quitting are not registered
+as functions anywhere either.
+
+## Console
+
+What page code prints goes to its tab's `console::Console` (`TabContext::console`), with the
+stream and the page that printed it. The console holds at most
+`RuntimeLimits::max_console_bytes` (64 KiB, each line counted with 32 bytes of overhead): the
+oldest lines go first and are counted (`Console::dropped`), and a line longer than the whole
+bound is cut. A page that prints without end spends its evaluation budget and never more
+memory than that. The browser's devtools drawer shows it.
 
 ## Capabilities
 
@@ -212,8 +234,9 @@ diagnostic with a location; the tab and the runtime stay usable.
 | collection length | 16 384 items |
 | string length | 256 KiB |
 | VM heap per run | the smaller of 64 MiB and what the tab's hard memory bound leaves (at least 64 KiB) |
-| tasks alive per tab | 64 |
-| steps per task chain (a task and the tasks it spawns) | 10 000 |
+| tasks alive per page (`EvalLimits::max_live_tasks`) | 64 |
+| tasks spawned one from another without waiting for the host (`EvalLimits::max_task_chain`) | 10 000 |
+| console per tab | 64 KiB |
 | symbol fetches per load / size of one item | 256 / 1 MiB |
 | server function response | 16 MiB |
 | key-value store per origin | 1 MiB |
@@ -223,6 +246,14 @@ diagnostic with a location; the tab and the runtime stay usable.
 | frame stream and wire decoding | `FrameLimits::DEFAULT`, `WireLimits::DEFAULT` |
 | GPU memory per origin (all its tabs' 3D views) | 64 MiB |
 | one 3D model file | 32 MiB |
+
+The task bounds are the engine's (`RuntimeLimits::eval`), checked at the `spawn` on every
+backend, GPUI's executor included: a spawn past either is a diagnostic in the page's file, the
+task that made it fails, and the tab keeps rendering. A chain counts only tasks that spawn their
+successor without waiting; a task that waits on the network or a capability before spawning
+again starts a new chain, so a loop paced by the host is bounded by its evaluation limits per
+step, not by a step count. The live bound is per page: a tab's pages kept in history may each
+have tasks of their own alive.
 
 Tab memory counts the code and props of every page the tab keeps, its history and its share of
 the symbol cache. Over the soft bound the tab drops the pages of history entries it is not
@@ -270,7 +301,8 @@ request or a server status is the function's `Err(RpcError::..)`, never a failed
 On `409` the response carries the code the function's stub needs. The runtime installs it into
 the calling page as a new version of its modules: each item the update sends replaces the item
 of the same module that declares the same name, new items are added, and every other item stays
-(the update holds only what the stub needs, not the whole page). The new code is compiled on a
+(the update holds only what the stub needs, not the whole page). A `use` item of the update
+replaces the module's `use` items whose names it covers, so no name is imported twice. The new code is compiled on a
 scratch engine first; if it does not compile, the old code stays live and the tab shows the
 diagnostic. Keyed state migrates through the engine's type registry at its next read: added
 fields take their defaults, removed fields are dropped, and a value that cannot migrate is reset
@@ -291,7 +323,8 @@ over a fetcher: it cannot take new code, so a `409` is `RpcError::SchemaConflict
 frames with their wire sizes, at most 256 events). `TabHandle::edit_locally(page, module,
 source)` recompiles one module of the shown page from edited text in that tab only: nothing is
 sent, a compile error leaves the tab untouched, keyed state is kept, the page is marked
-`locally_modified`, and a reload drops the edit.
+`locally_modified`, and a reload drops the edit. `TabContext::console` holds what the tab's
+pages printed (see Console above).
 
 ## Backends
 
@@ -303,9 +336,8 @@ sent, a compile error leaves the tab untouched, keyed state is kept, the page is
 - `gpui::GpuiBackend` (feature `gpui`, `cargo +stable` only, `gpui-kit = "=0.10.0"`): the
   backend `hot-ui`'s bridge macro generates, with the runtime's host table added once
   (`gpui::backend`). `Runtime::open_gpui_tab` ties a tab to its window. Tested headlessly with
-  feature `gpui-test`. Known gap: the generated backend runs spawned tasks without the
-  runtime's task count and step-chain bounds (each step still runs under the evaluation
-  limits).
+  feature `gpui-test`. GPUI runs the tasks on its executor; failures of handlers and tasks are
+  read with `TabInstance::take_page_errors`.
 
 Every backend gets the same host table from one builder (`bridge::install`). Document and scene
 pages produce the SDK's `Document` and `Scene3dDesc` values on every backend; drawing them is
@@ -316,11 +348,11 @@ the embedder's. With feature `gpui`, `gpui::TabView` draws both: documents with 
 the page's own origin (`transport::asset_url`); `transport::fetch_asset` fetches it with a GET,
 accepts only `200`, and stops reading at the size limit.
 
-## hot-ui 0.2.0 workarounds
+## Orbit controls
 
-All in `crates/rweb-runtime/src/workaround.rs`, one marked place each: integer literals above
-`i64::MAX`, `WireType::Hint` and `use` imports, cross-module paths and glob imports, methods
-called across modules, host functions answering calls by their last path segment, the print
-macros in a sandboxed engine, and the GPUI backend's background executor. One more lives in
-`bridge.rs`: orbit controls are built with `OrbitControls::new()` in page code, because a host
-function registered as `OrbitControls::default` would also answer every other `T::default()`.
+Page code builds orbit controls with `OrbitControls::new()`, not `OrbitControls::default()`.
+The host answers a path nothing in the engine names by its registered path, then by its last
+segment, so a host function registered as `OrbitControls::default` would also answer
+`T::default()` for every type a page does not declare: `OriginHttp::default()` would make
+orbit controls instead of failing. A page's own types' `default` resolve in the engine first.
+

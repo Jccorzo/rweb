@@ -18,11 +18,14 @@ of each mechanism are in the document named with it.
 
 A page is Rust source compiled to bytecode on hot-ui's VM. It reaches nothing but what the
 runtime registers: elements, keyed state, tasks, server function stubs, and methods on capability
-tokens. Files, processes, the environment, threads, clocks, sockets, the clipboard, URL opening
-and file dialogs are not registered under any path, so naming them fails with a located
-diagnostic; `unsafe`, `extern`, printing macros and `include_*!`/`env!` are refused before
-anything runs. Evaluation steps, recursion depth, heap, tasks and task chains are bounded on
-every run, and each tab's memory has a soft and a hard bound: a page over them gets an error
+tokens. The engine's sandbox refuses `unsafe`, `extern`, `include_*!`/`env!` and paths into
+files, processes, the environment, threads, clocks, sockets and standard input and output before
+anything runs. The window and app context answer only an allow-list of methods (`notify`,
+`spawn`, `update`, `use_keyed_state`), checked by the engine at every call on any value that is
+a context, so whatever else a backend offers (executors, timers, the clipboard, URL opening,
+file dialogs) stays out of reach. Printing goes to the tab's console, bounded in bytes, never to
+the host's output. Evaluation steps, recursion depth, heap, live tasks and busy task chains are
+bounded on every run and every backend, and each tab's memory has a soft and a hard bound: a page over them gets an error
 page in its own tab, never a crashed browser (the desktop browser also catches a panic in a
 tab's page code and shows it as that tab's error).
 

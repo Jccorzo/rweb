@@ -158,8 +158,8 @@ server-only has a hash the server knows.
 
 The build step computes each server function's schema hash once, from the projected client
 source (so it covers exactly the types clients encode), with
-`rweb_protocol::schema::schema_hash`. The same value is written into the client stub (as the
-string `"0x..."`) and kept in the server's table. A request whose `X-Rweb-Schema` differs gets
+`rweb_protocol::schema::schema_hash`. The same value is written into the client stub (as a
+`u64` literal) and kept in the server's table. A request whose `X-Rweb-Schema` differs gets
 `409` and the code-only stream for that function's stub, before the body is read. The client
 retries automatically only when the response says `X-Rweb-Idempotent: true`.
 

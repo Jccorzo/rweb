@@ -125,6 +125,8 @@ and grants the page nothing:
   saved; the tab's memory against the soft and hard limits; GPU memory for the tab and its
   origin against the origin's budget; bytes received.
 - **Diagnostics.** The current error and the page's recent diagnostics.
+- **Console.** What the page printed (`println!`, `eprintln!`, `dbg!`, ..), oldest first, with
+  a count of the lines dropped to keep the tab's console within its bound.
 
 ## Shortcuts
 
@@ -160,7 +162,8 @@ live in memory and end with the browser.
 ## Limits
 
 The browser uses `RuntimeLimits::DEFAULT` (see `RUNTIME.md`). Per tab: 48 MiB soft and 96 MiB
-hard memory, 64 tasks of at most 10,000 steps, 50 runtime history entries. Per origin: a 32 MiB
+hard memory, 64 live tasks per page and chains of at most 10,000 tasks spawned without waiting,
+a 64 KiB console, 50 runtime history entries. Per origin: a 32 MiB
 symbol cache, a 1 MiB key-value store, 64 MiB of GPU memory. Per load: 256 symbol fetches of at
 most 1 MiB, 16 MiB server function responses, 32 MiB model files. The browser adds: at most 100
 history entries per tab, interactive pages of at most 20,000 elements nested at most 128 deep
