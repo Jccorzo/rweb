@@ -67,6 +67,8 @@ pub struct Scene3dDesc {
     pub models: Vec<Model3d>,
     /// The clear color; `None` is transparent, showing the page behind.
     pub background: Option<Color>,
+    /// A fragment shader drawn over the whole surface behind the models.
+    pub shader: Option<ShaderCanvas>,
 }
 
 impl Scene3dDesc {
@@ -77,6 +79,7 @@ impl Scene3dDesc {
             lights: Vec::new(),
             models: Vec::new(),
             background: None,
+            shader: None,
         }
     }
 
@@ -98,6 +101,63 @@ impl Scene3dDesc {
     #[must_use]
     pub fn background(mut self, color: Color) -> Self {
         self.background = Some(color);
+        self
+    }
+
+    /// With a shader canvas behind the models.
+    #[must_use]
+    pub fn shader(mut self, canvas: ShaderCanvas) -> Self {
+        self.shader = Some(canvas);
+        self
+    }
+}
+
+/// A scene that is only a shader canvas: an orthographic camera, no lights, no models.
+pub fn shader_canvas_3d(source: impl Into<String>) -> Scene3dDesc {
+    Scene3dDesc::new(Camera3d::orthographic(2.0)).shader(ShaderCanvas::new(source))
+}
+
+/// A WGSL fragment shader over the whole surface.
+///
+/// The source is one `@fragment` function; the browser declares its only input, the uniform
+/// block `rweb` (`resolution`, `pointer`, `time`, `frame`, `pointer_down`, and `params`, the
+/// four values set here), and checks the shader before it reaches a GPU: see the 3D view's
+/// documentation for the interface and the limits.
+///
+/// ```
+/// use rweb::scene::{ShaderCanvas, shader_canvas_3d};
+///
+/// let scene = shader_canvas_3d(
+///     "@fragment fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
+///          return vec4<f32>(uv, rweb.params[0].x, 1.0);
+///      }",
+/// );
+/// let canvas = scene.shader.unwrap().param(0, [0.5, 0.0, 0.0, 0.0]);
+/// assert_eq!(canvas.params[0][0], 0.5);
+/// ```
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ShaderCanvas {
+    /// The WGSL source.
+    pub source: String,
+    /// Four values the shader reads as `rweb.params`.
+    pub params: [[f32; 4]; 4],
+}
+
+impl ShaderCanvas {
+    /// A canvas running `source`, its parameters zero.
+    pub fn new(source: impl Into<String>) -> Self {
+        Self {
+            source: source.into(),
+            params: [[0.0; 4]; 4],
+        }
+    }
+
+    /// With parameter `index` (0 to 3) set to `value`; other indices change nothing.
+    #[must_use]
+    pub fn param(mut self, index: usize, value: [f32; 4]) -> Self {
+        if let Some(p) = self.params.get_mut(index) {
+            *p = value;
+        }
         self
     }
 }
@@ -398,7 +458,8 @@ mod tests {
                     .scale(2.0)
                     .rotation([0.0, 1.0, 0.0, 0.0]),
             )
-            .background(Color::BLACK);
+            .background(Color::BLACK)
+            .shader(ShaderCanvas::new("@fragment fn main() {}").param(3, [1.0; 4]));
         let bytes = postcard::to_allocvec(&scene).unwrap();
         assert_eq!(postcard::from_bytes::<Scene3dDesc>(&bytes).unwrap(), scene);
         let json = serde_json::to_string(&scene).unwrap();

@@ -1,0 +1,42 @@
+[package]
+name = "rweb-3d"
+description = "The rweb 3D view: a guard for untrusted WGSL, GPU memory quotas, glTF models, an orbit camera, picking, a wgpu renderer and a GPUI element."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+# The wgpu renderer: forward PBR with MSAA, the shader canvas, offscreen frames read back.
+wgpu = ["dep:wgpu", "dep:bytemuck", "dep:pollster"]
+# The `Scene3dView` GPUI element (implies `wgpu`). Builds on the stable toolchain only.
+gpui = ["wgpu", "dep:gpui-kit"]
+# GPUI's headless test harness, for the `gpui` tests.
+gpui-test = ["gpui", "gpui-kit/test-support"]
+
+[dependencies]
+rweb-sdk.workspace = true
+naga.workspace = true
+glam.workspace = true
+gltf.workspace = true
+image.workspace = true
+serde_json.workspace = true
+blake3.workspace = true
+wgpu = { workspace = true, optional = true }
+bytemuck = { workspace = true, optional = true }
+pollster = { workspace = true, optional = true }
+gpui-kit = { workspace = true, optional = true }
+
+[dev-dependencies]
+proptest.workspace = true
+
+
+[[bench]]
+name = "three_d"
+harness = false
+
+[lints]
+workspace = true

@@ -58,7 +58,7 @@
 //!
 //! - [`caps`]: the capability values a page asks for in its signature;
 //! - [`doc`]: the document model (blocks, spans, code, tables);
-//! - [`scene`]: declarative 3D scenes (camera, lights, models);
+//! - [`scene`]: declarative 3D scenes (camera, lights, models, a shader canvas);
 //! - [`ui`]: interactive elements and keyed state, as page source is written against them;
 //! - [`rpc`]: how client code calls server functions;
 //! - [`meta`]: what the server build knows about pages and server functions.
@@ -100,7 +100,8 @@ pub mod prelude {
     };
     pub use crate::rpc::RpcError;
     pub use crate::scene::{
-        Camera3d, Color, Light3d, Model3d, OrbitControls, Projection, Scene3dDesc, Transform3d,
+        Camera3d, Color, Light3d, Model3d, OrbitControls, Projection, Scene3dDesc, ShaderCanvas,
+        Transform3d, shader_canvas_3d,
     };
     pub use crate::ui::{
         AnyElement, App, AppContext, AsyncApp, ClickEvent, Context, Div, Entity, IntoElement, Task,

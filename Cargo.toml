@@ -7,6 +7,7 @@ members = [
     "crates/rweb-server",
     "crates/rweb-runtime",
     "crates/rweb-flow",
+    "crates/rweb-3d",
     "examples/orders",
     "tests/fixture-server",
     "tests/fixture-client",
@@ -27,6 +28,7 @@ rweb-sdk = { path = "crates/rweb-sdk", version = "0.1.0" }
 rweb-server = { path = "crates/rweb-server", version = "0.1.0", default-features = false }
 rweb-runtime = { path = "crates/rweb-runtime", version = "0.1.0", default-features = false }
 rweb-flow = { path = "crates/rweb-flow", version = "0.1.0", default-features = false }
+rweb-3d = { path = "crates/rweb-3d", version = "0.1.0", default-features = false }
 
 hot-ui = { version = "0.2", default-features = false }
 blake3 = { version = "1.8", default-features = false }
@@ -75,6 +77,27 @@ icu_segmenter = { version = "2.4.0", default-features = false, features = ["comp
 unicode-bidi = { version = "0.3.18", default-features = false, features = ["std", "hardcoded-data"] }
 # - memchr: `memmem` substring search for find.
 memchr = { version = "2.8.4", default-features = false, features = ["std"] }
+
+# The 3D view. The core builds for wasm32-unknown-unknown:
+# - naga parses and validates untrusted WGSL; 30 is the version wgpu 30 (below) links, so the
+#   guard and the renderer use one copy.
+naga = { version = "30.0.2", default-features = false, features = ["wgsl-in"] }
+# - glam: vectors, matrices and quaternions for cameras, transforms and picking.
+glam = { version = "0.34.3", default-features = false, features = ["std"] }
+# - gltf: the glTF 2.0 document model with index validation; buffers and accessors are read
+#   by rweb-3d itself with checked bounds, and URIs are never resolved (no `import`).
+gltf = { version = "1.4.1", default-features = false }
+# - image decodes PNG and JPEG textures (pure Rust) and builds GPUI's `RenderImage` frames;
+#   0.25 is the version GPUI links.
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+# - wgpu renders (feature `wgpu` of rweb-3d); 30 is the version GPUI's wgpu renderers link
+#   (Linux, web, and the `gpui-fast` build), so a build with both has one copy.
+wgpu = { version = "30.0.1", default-features = false, features = ["std", "wgsl", "metal", "vulkan", "dx12", "gles", "webgpu", "webgl"] }
+# - bytemuck: plain-data views of vertex and uniform structs for upload.
+bytemuck = { version = "1.25.2", default-features = false, features = ["derive"] }
+# - pollster blocks on wgpu's adapter and device requests in native embedders, tests and
+#   benches (no executor otherwise).
+pollster = "0.4.0"
 
 # Dev-only.
 proptest = { version = "1.12", default-features = false, features = ["std"] }
