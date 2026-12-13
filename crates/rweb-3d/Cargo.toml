@@ -13,7 +13,7 @@ default = []
 # The wgpu renderer: forward PBR with MSAA, the shader canvas, offscreen frames read back.
 wgpu = ["dep:wgpu", "dep:bytemuck", "dep:pollster"]
 # The `Scene3dView` GPUI element (implies `wgpu`). Builds on the stable toolchain only.
-gpui = ["wgpu", "dep:gpui-kit"]
+gpui = ["wgpu", "dep:gpui-kit", "dep:web-time"]
 # GPUI's headless test harness, for the `gpui` tests.
 gpui-test = ["gpui", "gpui-kit/test-support"]
 
@@ -29,6 +29,7 @@ wgpu = { workspace = true, optional = true }
 bytemuck = { workspace = true, optional = true }
 pollster = { workspace = true, optional = true }
 gpui-kit = { workspace = true, optional = true }
+web-time = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true
@@ -36,6 +37,10 @@ proptest.workspace = true
 [[test]]
 name = "gpu"
 required-features = ["wgpu"]
+
+[[test]]
+name = "gpui"
+required-features = ["gpui-test"]
 
 [[bench]]
 name = "three_d"

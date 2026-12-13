@@ -96,6 +96,8 @@ bytemuck = { version = "1.25.2", default-features = false, features = ["derive"]
 # - pollster blocks on wgpu's adapter and device requests in native embedders, tests and
 #   benches (no executor otherwise).
 pollster = "0.4.0"
+# - web-time: the `Instant` GPUI's clock returns (the 3D view's frame times), native and web.
+web-time = "1.1.0"
 
 # Dev-only.
 proptest = { version = "1.12", default-features = false, features = ["std"] }

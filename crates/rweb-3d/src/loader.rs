@@ -1265,8 +1265,8 @@ pub fn load(
 /// Vertex normals from the faces around each vertex (area-weighted).
 fn smooth_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<Vec3> {
     let mut acc = vec![Vec3::ZERO; positions.len()];
-    for t in indices.chunks_exact(3) {
-        let [a, b, c] = [t[0], t[1], t[2]].map(|i| Vec3::from(positions[i as usize]));
+    for t in indices.as_chunks::<3>().0 {
+        let [a, b, c] = t.map(|i| Vec3::from(positions[i as usize]));
         let n = (b - a).cross(c - a);
         if n.is_finite() {
             for &i in t {

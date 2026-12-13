@@ -279,8 +279,8 @@ pub trait WgpuSurface {
 }
 
 /// The surface that works everywhere: frames are rendered offscreen and read back into
-/// [`ReadbackSurface::pixels`] (BGRA, 8 bits per channel, sRGB, top row first, alpha
-/// premultiplied), for the embedder to paint as an image. The readback buffer and pixel
+/// [`ReadbackSurface::pixels`] (BGRA, 8 bits per channel, sRGB, top row first, straight
+/// alpha, as GPUI's images are), for the embedder to paint as an image. The readback buffer and pixel
 /// vector are reused between frames of the same size.
 #[derive(Debug, Default)]
 pub struct ReadbackSurface {
@@ -413,8 +413,22 @@ impl WgpuSurface for ReadbackSurface {
             for y in 0..h as usize {
                 let src = &data[y * self.padded_row as usize..][..row];
                 let dst = &mut self.pixels[y * row..][..row];
-                for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-                    d.copy_from_slice(&[s[2], s[1], s[0], s[3]]);
+                for (d, s) in dst
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(src.as_chunks::<4>().0)
+                {
+                    let a = s[3];
+                    // Rendered premultiplied; images are straight alpha.
+                    let un = |c: u8| match a {
+                        0 => 0,
+                        255 => c,
+                        _ => {
+                            ((u16::from(c) * 255 + u16::from(a) / 2) / u16::from(a)).min(255) as u8
+                        }
+                    };
+                    d.copy_from_slice(&[un(s[2]), un(s[1]), un(s[0]), a]);
                 }
             }
         }

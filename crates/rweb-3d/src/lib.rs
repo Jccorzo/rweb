@@ -29,3 +29,6 @@ pub mod wgsl_guard;
 
 #[cfg(feature = "wgpu")]
 pub mod gpu;
+
+#[cfg(feature = "gpui")]
+pub mod gpui;
