@@ -126,8 +126,39 @@
 - `examples/orders`: `/handbook`, a generated page of about 25,000 words.
 - `docs/FLOW.md`: the virtualizer and anchoring rule, the cache tiers, the shapers,
   selection, copy and find semantics, and known limits.
+- `rweb-3d`, the 3D view:
+  - `wgsl_guard`: the gate for page-written WGSL: bounded text scan, naga parse and validation
+    (on a large-stack thread natively, panics caught), a fixed interface (one fragment entry
+    point, one uniform block `rweb`), and a policy with a static per-invocation cost bound
+    (constant-bound `for` loops only); diagnostics with line and column;
+  - `quota`: `VramLedger` per origin, `GpuAccount` per tab, `Reservation`s released on drop,
+    `QuotaAllocator` (every GPU object is charged before it is created), `FakeGpu` for tests;
+  - `loader`: glTF 2.0 (`.glb`, `.gltf` with `data:` URIs) for hostile input with its own
+    checked document model, `GltfLimits`, PNG and JPEG images decoded one at a time under
+    bounds; `glb`: a GLB writer with a cube and a sphere;
+  - `camera` (orbit camera with easing, pan, zoom, auto-rotate), `bvh` and `draw` (clean
+    scenes, instanced draw lists, picking), `loading` (`ModelStore`, generations for late
+    answers) and `view` (`Viewport`: one state for device, targets, shader and models);
+  - feature `wgpu`: `GpuContext`, `Renderer` (forward PBR with metallic-roughness, normal,
+    occlusion and emissive textures, MSAA dropping to one sample when it would not fit the
+    quota, instancing, the shader canvas) and `ReadbackSurface` behind `WgpuSurface`;
+  - feature `gpui`: `Scene3dView`, with orbit and pinch input, click picking
+    (`Scene3dEvent::Picked`), model fetching through the embedder (`ModelSource`) and a status
+    overlay; headless tests under `gpui-test`; GPU tests and `benches/three_d.rs`.
+- `rweb-sdk`: `ShaderCanvas`, `Scene3dDesc::shader`, `shader_canvas_3d`, and builder methods on
+  `OrbitControls` (`distance`, `pan`, `auto_rotate`).
+- `rweb-runtime`: a GPU memory ledger per origin (`Runtime::gpu_ledger`, `TabContext::gpu`,
+  `RuntimeLimits::gpu_budget_bytes` and `max_model_bytes`, `MemoryUse::gpu`);
+  `transport::asset_url` and `fetch_asset` for same-origin models; host functions for orbit
+  controls and shader canvases; feature `gpui` shows scene pages in `TabView` through
+  `Scene3dView` and emits `TabViewEvent::ScenePicked`.
+- `examples/orders`: `/showroom`, a 3D page with models the server generates at start.
+- `docs/THREE_D.md`: the presentation paths and where each is available, the shader policy
+  and its limits, the quota, glTF support and limits, measurements and known gaps.
 
 ### Changed
+
+- `rweb-runtime`: `PageOutput::Scene` holds a `Box<Scene3dDesc>`.
 
 - The Markdown renderer and its escapes moved from `rweb-server` into `rweb::doc::markdown`,
   so the server and the document view's copy share one definition (`blocks_markdown` renders

@@ -145,11 +145,20 @@ diagnostic with a location; the tab and the runtime stay usable.
 | symbol cache per origin | 32 MiB (least recently used unpinned items go first) |
 | tab memory, soft / hard | 48 MiB / 96 MiB |
 | frame stream and wire decoding | `FrameLimits::DEFAULT`, `WireLimits::DEFAULT` |
+| GPU memory per origin (all its tabs' 3D views) | 64 MiB |
+| one 3D model file | 32 MiB |
 
 Tab memory counts the code and props of every page the tab keeps, its history and its share of
 the symbol cache. Over the soft bound the tab drops the pages of history entries it is not
 showing (back loads them again), then trims the cache; over the hard bound the page fails with
 an out-of-memory error page.
+
+GPU memory is a separate class. The runtime keeps one `rweb_3d::quota::VramLedger` per origin
+(`Runtime::gpu_ledger`) and gives each tab an account on it (`TabContext::gpu`); the 3D view
+charges every model, image, buffer and texture to it before creating them, and a refusal is
+shown in the view, not an error page. `MemoryUse::gpu` reports a tab's bytes; they are not
+part of the soft and hard bounds above. Closing a tab closes its account. See
+[`THREE_D.md`](THREE_D.md).
 
 ## Server function calls and skew upgrade
 
@@ -188,7 +197,12 @@ over a fetcher: it cannot take new code, so a `409` is `RpcError::SchemaConflict
 
 Every backend gets the same host table from one builder (`bridge::install`). Document and scene
 pages produce the SDK's `Document` and `Scene3dDesc` values on every backend; drawing them is
-the embedder's.
+the embedder's. With feature `gpui`, `gpui::TabView` draws both: documents with `rweb-flow`'s
+`DocumentFlow`, scenes with `rweb-3d`'s `Scene3dView` (options through
+`TabView::with_scene_options`), which fetches models through the tab's transport and emits
+`TabViewEvent::ScenePicked` for clicks on pickable models. A model's source must be a path on
+the page's own origin (`transport::asset_url`); `transport::fetch_asset` fetches it with a GET,
+accepts only `200`, and stops reading at the size limit.
 
 ## hot-ui 0.2.0 workarounds
 

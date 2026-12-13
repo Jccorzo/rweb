@@ -23,14 +23,15 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
-      # Without `--all-features`: that would build the GPUI backend, which is checked locally.
+      # Without `--all-features`: that would build the GPUI backend and the 3D view's GPU
+      # renderer, which are checked locally.
       # The example's tests turn on the runtime's `native` feature.
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo doc --no-deps --workspace
         env:
           RUSTDOCFLAGS: -D warnings
-      - run: cargo check -p rweb-protocol -p rweb-sdk -p rweb-runtime -p rweb-flow --target wasm32-unknown-unknown
+      - run: cargo check -p rweb-protocol -p rweb-sdk -p rweb-runtime -p rweb-flow -p rweb-3d --target wasm32-unknown-unknown
       - run: cargo clippy -p rweb-example-orders --no-default-features --all-targets -- -D warnings
 
   msrv:
