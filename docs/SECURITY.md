@@ -13,6 +13,7 @@ of each mechanism are in the document named with it.
 | The GPU | page-written WGSL, glTF files | the driver, other tabs' memory | the shader gate, the glTF loader, per-origin quotas ([`THREE_D.md`](THREE_D.md)) |
 | The disk | symbol cache files | other origins' pages | verification on load, partitions per origin |
 | Cookies | `Set-Cookie` headers, page code | other hosts' cookies, `HttpOnly` values | the storage and matching rules, the jar outside the page's reach ([`RUNTIME.md`](RUNTIME.md#cookies)) |
+| The HTML fallback (rules only, not wired yet) | HTML pages, their navigations, a web view's cookie store | Rust-only origins, the Rust engine's cookie jar | the fallback policy, the navigation rule, the cookie bridge rules ([`WEBVIEW.md`](WEBVIEW.md)) |
 | The server's source | an app's server-only code and secrets | what clients receive | the projector, failing closed ([`SERVER.md`](SERVER.md)) |
 
 ## Page code
@@ -87,6 +88,43 @@ Page code never sees a cookie: no host function or capability reaches the jar, t
 requests leave it without `Cookie` and its responses arrive without `Set-Cookie`, and requests
 to other origins (`CrossOriginHttp`) carry no cookies and store none. Devtools list cookie names
 and attributes, never the value of an `HttpOnly` cookie.
+
+## The HTML fallback
+
+`rweb-webview` holds the rules for showing ordinary HTML pages in an isolated web surface
+(see [`WEBVIEW.md`](WEBVIEW.md)). No web view backend exists yet and the browser does not use
+them; they are tested headlessly, and these are the guarantees they are built to give:
+
+- **Schemes**: a web surface shows `https`, and plain `http` only to loopback. Any other scheme
+  is never shown; text that is not a URL, a URL with user information and a non-ASCII host are
+  refused.
+- **Downgrade protection**: in the two restricted modes, an address that is Rust-only (the
+  application's primary origin, a host matching a strict pattern, an origin listed as native)
+  answering with HTML is blocked as `UnexpectedHtmlDowngrade`, whoever started the navigation,
+  and is not opened in the system browser either. A web surface's navigation to such an address
+  is handed to the Rust engine, and a frame inside an HTML page never loads one. Host matching
+  compares labels case-insensitively and ignores one trailing dot, so a look-alike
+  (`evilcorp.internal` against `*.corp.internal`) or a trailing dot does not step around it.
+- **Allow-lists**: in the restricted modes, other HTML is shown only on listed hosts. A policy
+  in which a host is both Rust-only and allowed as HTML is refused when it is built.
+- **Isolation**: a web surface shares nothing with the Rust engine but cookies, and only
+  through the bridge rules. Going back to the Rust engine, only the surface's cookies that apply
+  to the handed-back URL cross, each read again by the jar's storage rules; going to a surface,
+  only the Rust origin's own cookies cross, and only to that origin's own pages: a sign-in
+  provider receives none. At most 50 cross at a time. An ephemeral surface deletes the
+  provider's cookies after the handoff.
+- **Known Rust origins** become known only by serving rweb frames or by the policy listing
+  them; a response header, a link or a page cannot add one. The learned ones are bounded.
+- **Late events**: everything a surface reports carries its generation; reports from a surface
+  the browser has replaced are dropped.
+
+Not defended against: a web surface runs the page's scripts under the platform web view's own
+security model, which rweb does not add to. A navigation callback sees only the address, so a
+sign-in callback sent as a form `POST` cannot be handed back with its body. "Same site" is
+judged without a public suffix list (same scheme and host), which can only withhold a
+`SameSite=Strict` cookie, never send one a browser would withhold. Where a platform's
+navigation callback does not say which frame it is for, the navigation is judged as a
+top-frame one, which may refuse frames a browser would load.
 
 ## The GPU
 

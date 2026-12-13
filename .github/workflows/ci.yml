@@ -36,6 +36,15 @@ jobs:
       # The wasm shell, with the runtime's `fetch` fetcher (`web` feature), as it ships.
       - run: cargo build -p rweb-wasm-shell --target wasm32-unknown-unknown --release
       - run: cargo clippy -p rweb-example-orders --no-default-features --all-targets -- -D warnings
+      # The web fallback's scripted surface (feature `test-support`) on its own.
+      - run: cargo clippy -p rweb-webview --features test-support --all-targets -- -D warnings
+      - run: cargo test -p rweb-webview --features test-support
+      # The runtime and the wasm shell compile no web view code.
+      - name: no web view crate in the runtime or the wasm shell
+        run: |
+          cargo tree -p rweb-runtime --all-features -e normal,build > runtime-tree.txt
+          cargo tree -p rweb-wasm-shell --target wasm32-unknown-unknown -e normal,build > shell-tree.txt
+          ! grep -i -E 'rweb-webview|wry|webkit|webview|servo' runtime-tree.txt shell-tree.txt
 
   msrv:
     name: MSRV (1.94)

@@ -204,9 +204,27 @@ Nothing is on crates.io; every crate has `publish = false`.
   hop and keeps `Cookie` and `Set-Cookie` away from the runtime. `apps/rweb-browser`: one jar
   per process given to the network thread, and a Cookies section in devtools (no `HttpOnly`
   values).
+- `rweb-webview`, the rules of an HTML fallback without a window or a web view (no backend yet,
+  and the browser does not use it yet): `WebFallbackPolicy` with three modes
+  (`UnrestrictedPublic`, `BrandedAppShell`, `EnterpriseZeroTrust`), validated host patterns
+  (exact or `*.domain`), downgrade protection for Rust-only addresses and one decision
+  function; `KnownRustOrigins` (policy-listed origins and a bounded set of origins that served
+  frames); the engine seam (`WebSurface`, `WebSurfaceFactory`, `SurfaceListener`,
+  `SurfaceEvent` with generations, `LoadMark`); `judge_navigation`, the rule every backend's
+  navigation handler applies (go ahead, hand back to the Rust engine, open in the system
+  browser, block); `cookie_bridge`, which cookies may cross between a web surface and the jar
+  in both directions, re-validated by the storage rules; `SurfacePool`, the live, hibernated
+  and closed surfaces of a window with visibility computed from the active tab and the overlay
+  count; and, behind `test-support`, `ScriptedSurface`. `docs/WEBVIEW.md`.
+- `rweb-protocol`: `url`, the absolute URL parser (`parse_url`, `ParsedUrl`,
+  `is_loopback_host`) moved from `rweb-runtime`'s `nav` module, which re-exports it, so crates
+  that do not depend on the runtime read origins and hosts the same way; `ParsedUrl::same_site`.
 
 ### Changed
 
+- `rweb-protocol`/`rweb-runtime`: an IPv6 host is kept in its canonical form
+  (`http://[0:0::1]/` is `http://[::1]/`, a loopback address), and a bracketed host that is not
+  an IPv6 address is refused when a URL is parsed.
 - Debug builds optimize the dependencies and the `rweb-3d` and `rweb-flow` crates (`opt-level = 2`). An unoptimized browser spent a whole core redrawing the showroom page (about 97% against about 19% with this, measured on an Apple M5); the first debug build takes longer.
 - `hot-ui` 0.2.4 (from 0.2.3), which lets an embedder decide what guest code reaches outside
   the engine (`HotEngine::set_outside_filter`). Every engine of a tab now has one profile
