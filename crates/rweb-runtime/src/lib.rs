@@ -2,7 +2,8 @@
 //!
 //! A [`Runtime`] holds what its tabs share: the network ([`transport::Fetcher`]), the embedder
 //! ([`caps::Embedder`]: permission decisions and the clipboard and file picker), the grants,
-//! a symbol cache per origin ([`cache::SymbolCache`]) and a key-value store per origin. Each
+//! a symbol cache per origin ([`cache::SymbolCache`], in memory or over a store such as
+//! [`Runtime::with_cache_dir`]'s files) and a key-value store per origin. Each
 //! tab ([`tab::TabHandle`]) loads one page at a time over the frame protocol into its own
 //! sandboxed hot-ui engine, compiling a page's code as soon as its code frame is complete,
 //! while the props are still on their way.
@@ -40,7 +41,7 @@ use std::fmt;
 use std::rc::Rc;
 
 pub use bridge::{PageId, TabBackend, TabContext, TabId};
-pub use cache::SymbolCache;
+pub use cache::{CacheStats, SymbolCache};
 pub use caps::{DefaultEmbedder, Embedder};
 pub use diag::Diagnostic;
 pub use limits::{MemoryLimits, RuntimeLimits};
@@ -48,6 +49,7 @@ pub use tab::{TabHandle, TabState, View};
 pub use transport::Fetcher;
 
 use crate::bridge::Shared;
+use crate::cache::StoreFactory;
 use crate::caps::GrantTable;
 use crate::transport::TransferStats;
 use rweb_3d::quota::{OwnerId, VramLedger};
@@ -55,7 +57,8 @@ use rweb_3d::quota::{OwnerId, VramLedger};
 /// What every tab shares. See the crate documentation.
 pub struct Runtime {
     shared: Rc<Shared>,
-    caches: RefCell<HashMap<String, Rc<RefCell<SymbolCache>>>>,
+    stores: Option<StoreFactory>,
+    caches: RefCell<HashMap<String, OriginCache>>,
     gpu: RefCell<HashMap<String, Rc<RefCell<VramLedger>>>>,
     next_tab: Cell<u64>,
 }
@@ -66,6 +69,26 @@ impl fmt::Debug for Runtime {
             .field("shared", &self.shared)
             .finish_non_exhaustive()
     }
+}
+
+/// One origin's symbol cache and how it keeps its items.
+struct OriginCache {
+    cache: Rc<RefCell<SymbolCache>>,
+    persistence: CachePersistence,
+}
+
+/// How an origin's symbol cache keeps its items: see [`Runtime::cache_persistence`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CachePersistence {
+    /// In memory only, because the runtime has no store factory (the default).
+    Memory,
+    /// Over the store the runtime's factory made for the origin.
+    Persistent,
+    /// In memory only, because the factory could not make the origin's store: why, for the
+    /// embedder to show.
+    Unavailable(String),
+    /// The cache the embedder gave [`Runtime::set_cache`].
+    Supplied,
 }
 
 /// An origin that is not `http://host[:port]` or `https://host[:port]`.
@@ -95,6 +118,7 @@ impl Runtime {
                 grants: RefCell::new(GrantTable::new()),
                 kv: RefCell::new(HashMap::new()),
             }),
+            stores: None,
             caches: RefCell::new(HashMap::new()),
             gpu: RefCell::new(HashMap::new()),
             next_tab: Cell::new(0),
@@ -111,17 +135,72 @@ impl Runtime {
         self.shared.grants.borrow_mut()
     }
 
-    /// The symbol cache of `origin`, made empty (in memory) on first use.
+    /// The same runtime, making each origin's symbol cache over the store `stores` makes for
+    /// it (called once per origin, at the cache's first use). Where it fails, that origin's
+    /// cache is kept in memory and [`Runtime::cache_persistence`] says why. Set it before any
+    /// tab opens: caches already made keep their store.
+    pub fn with_cache_stores(mut self, stores: StoreFactory) -> Self {
+        self.stores = Some(stores);
+        self
+    }
+
+    /// The same runtime, keeping every origin's symbol cache on disk under `root`, each in its
+    /// own partition (see [`cache::disk`]): a browser passes its platform cache directory.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn with_cache_dir(self, root: impl Into<std::path::PathBuf>) -> Self {
+        let root = root.into();
+        let max_item = self.shared.limits.cache_budget_bytes;
+        self.with_cache_stores(Box::new(move |origin| {
+            cache::disk::DiskStore::open(&root, origin)
+                .map(|store| -> Box<dyn cache::CacheStore> {
+                    Box::new(store.with_max_item_bytes(max_item))
+                })
+                .map_err(|e| {
+                    format!(
+                        "the symbol cache directory {} cannot be used: {e}",
+                        root.display()
+                    )
+                })
+        }))
+    }
+
+    /// The symbol cache of `origin`, made on first use: over the store the runtime's factory
+    /// makes for it (loaded from it), else empty in memory.
     pub fn cache(&self, origin: &str) -> Rc<RefCell<SymbolCache>> {
         self.caches
             .borrow_mut()
             .entry(origin.to_owned())
-            .or_insert_with(|| {
-                Rc::new(RefCell::new(SymbolCache::new(
-                    self.shared.limits.cache_budget_bytes,
-                )))
-            })
+            .or_insert_with(|| self.make_cache(origin))
+            .cache
             .clone()
+    }
+
+    /// How `origin`'s symbol cache keeps its items, once it is made (by [`Runtime::cache`] or
+    /// the origin's first tab).
+    pub fn cache_persistence(&self, origin: &str) -> Option<CachePersistence> {
+        self.caches
+            .borrow()
+            .get(origin)
+            .map(|c| c.persistence.clone())
+    }
+
+    fn make_cache(&self, origin: &str) -> OriginCache {
+        let budget = self.shared.limits.cache_budget_bytes;
+        let (cache, persistence) = match self.stores.as_ref().map(|make| make(origin)) {
+            None => (SymbolCache::new(budget), CachePersistence::Memory),
+            Some(Ok(store)) => (
+                SymbolCache::with_store(budget, store),
+                CachePersistence::Persistent,
+            ),
+            Some(Err(reason)) => (
+                SymbolCache::new(budget),
+                CachePersistence::Unavailable(reason),
+            ),
+        };
+        OriginCache {
+            cache: Rc::new(RefCell::new(cache)),
+            persistence,
+        }
     }
 
     /// `origin`'s GPU memory ledger: what its tabs hold, against
@@ -136,9 +215,13 @@ impl Runtime {
 
     /// Uses `cache` (over a persistent store, say) for `origin` from now on.
     pub fn set_cache(&self, origin: &str, cache: SymbolCache) {
-        self.caches
-            .borrow_mut()
-            .insert(origin.to_owned(), Rc::new(RefCell::new(cache)));
+        self.caches.borrow_mut().insert(
+            origin.to_owned(),
+            OriginCache {
+                cache: Rc::new(RefCell::new(cache)),
+                persistence: CachePersistence::Supplied,
+            },
+        );
     }
 
     /// A new tab for `origin`, rendering with `backend`.

@@ -40,6 +40,8 @@ proc-macro2 = { workspace = true, features = ["span-locations"] }
 ruzstd.workspace = true
 futures-core.workspace = true
 rweb-3d.workspace = true
+# Partition names of the disk cache (a key derivation of the origin).
+blake3.workspace = true
 
 hyper = { workspace = true, features = ["client", "http1", "http2"], optional = true }
 hyper-util = { workspace = true, features = ["tokio"], optional = true }

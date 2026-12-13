@@ -9,7 +9,7 @@ and has no GPUI, tokio, threads or clocks in its core, so it builds for
 | Trait | What it provides | Implementations |
 |---|---|---|
 | `transport::Fetcher` | one HTTP exchange, the body as a stream of chunks | `native::NativeFetcher` (feature `native`: hyper, tokio and rustls; HTTPS over HTTP/2 or HTTP/1.1, plain HTTP to loopback only; see below), test fetchers |
-| `cache::CacheStore` | persistence for verified items | `cache::MemoryStore` |
+| `cache::CacheStore` | persistence for verified items and their order of use | `cache::MemoryStore`, `cache::disk::DiskStore` (not on wasm32) |
 | `caps::Embedder` | permission decisions, the clipboard, the file picker | `caps::DefaultEmbedder` (non-elevated allowed, elevated denied, services unavailable) |
 | `bridge::TabBackend` | which tab a running call belongs to | `tree::TreeBackend` (headless), `gpui::GpuiBackend` (feature `gpui`) |
 
@@ -34,6 +34,49 @@ decodes the stream as it arrives:
 
 A wrong hash, a malformed stream, a non-UTF-8 item or a server error never puts anything in the
 cache that was not verified; a server error after the code keeps the verified code cached.
+
+Each loaded page records where its code items came from (`LoadedPage::cache`, a
+`cache::CacheStats`): items the cache held (`hits`, and their source bytes `hit_bytes`), items
+the stream bundled and items fetched from `/_rweb/sym/`, each distinct item counted once.
+
+## The symbol cache
+
+The runtime keeps one `SymbolCache` per origin (`Runtime::cache`), made at the origin's first
+use. `SymbolCache::insert` is the only way in and verifies every item's hash; the cache digest
+of a request is built from what the cache holds, most recently used first. The cache alone
+decides eviction: least recently used unpinned items go when an insert passes the budget or
+tab memory pressure trims it, and the items of a live page are pinned.
+
+By default the caches live in memory. `Runtime::with_cache_dir(root)` keeps them on disk
+(`Runtime::with_cache_stores` takes any `cache::StoreFactory`); `Runtime::cache_persistence`
+says, per origin, whether its cache is in memory, persistent, set by the embedder, or in memory
+because its directory could not be created or read (with the reason, for the embedder to
+show). The store on disk (`cache::disk::DiskStore`):
+
+- **Layout**: `<root>/v1/<partition>/<hh>/<hash>`, one file per item holding exactly its UTF-8
+  source, named by its 64-hex hash and fanned out by the hash's first two digits. `v1` names
+  the layout, so a later one never misreads it. Other files are ignored.
+- **Reads** check the size first (nothing over the cache budget is read), then that the bytes
+  are UTF-8 and hash to the name. A corrupt, truncated, oversized, non-UTF-8 or misnamed file is
+  a miss and is removed; a directory or link in its place is a miss and left alone. No file on
+  disk makes the runtime fail or panic. The cache verifies every loaded item again.
+- **Writes** go to a temporary file in the same directory, renamed over the name: a reader sees
+  a whole file or none. Temporary files a crash left are removed when they are a minute old.
+- **The order of use** is each file's modification time: set when the item is written and on
+  every use, from the system clock made strictly increasing within a process. A cache over the
+  store loads its items least recently used first, so its order in memory is the order on
+  disk; whatever the cache evicts, the store removes. The store never decides what to keep.
+- **The budget**: each process keeps at most the budget per origin. Two processes sharing the
+  directory may leave up to the sum of theirs on disk; the next cache opened over the partition
+  loads it oldest first and evicts back to the budget as it loads, by the same decision.
+- **Two processes** are safe: writers of the same item write the same bytes, a file the other
+  process removed is a miss (and is written again at this process's next use of the item, if
+  it still holds it), and there is no shared mutable file, so no lock and no lost update.
+- **Partitions**: each origin's cache reads and writes only its own partition, so the digest
+  sent to an origin is built from that origin's items alone and cannot tell it what other sites
+  the user visited; an item two origins use is fetched and stored once per origin. The
+  partition name is 32 hex digits of a BLAKE3 key derivation of the origin under a fixed
+  context, so the directory does not show the origins in clear text.
 
 ## The tab state machine
 
@@ -142,7 +185,7 @@ diagnostic with a location; the tab and the runtime stay usable.
 | server function response | 16 MiB |
 | key-value store per origin | 1 MiB |
 | history entries | 50 |
-| symbol cache per origin | 32 MiB (least recently used unpinned items go first) |
+| symbol cache per origin | 32 MiB, in memory and per process on disk (least recently used unpinned items go first) |
 | tab memory, soft / hard | 48 MiB / 96 MiB |
 | frame stream and wire decoding | `FrameLimits::DEFAULT`, `WireLimits::DEFAULT` |
 | GPU memory per origin (all its tabs' 3D views) | 64 MiB |

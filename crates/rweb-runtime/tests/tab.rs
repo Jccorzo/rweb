@@ -366,6 +366,30 @@ fn items_the_cache_lacks_come_from_the_symbol_endpoint_and_are_verified() {
     let mut t = tab(&rt);
     run(t.handle().navigate("/orders/4"));
     assert_eq!(document(&t.render()), &expected(&order(4)));
+    // Where the items came from, for the developer tools.
+    let stats = {
+        let tab = t.handle().borrow();
+        tab.page(tab.state().shown().unwrap()).unwrap().cache
+    };
+    assert_eq!(stats.fetched, items_of(MODELS).len());
+    assert_eq!(stats.bundled, items_of(PAGES).len());
+    assert_eq!((stats.hits, stats.hit_bytes), (0, 0));
+
+    // Again in the same tab: every item is in the cache now.
+    server.answer("/orders/4", Answer::frames(&spec.encode().all()));
+    run(t.handle().navigate("/orders/4"));
+    assert_eq!(document(&t.render()), &expected(&order(4)));
+    let stats = {
+        let tab = t.handle().borrow();
+        tab.page(tab.state().shown().unwrap()).unwrap().cache
+    };
+    assert_eq!(stats.hits, items_of(MODELS).len());
+    assert_eq!(stats.bundled, items_of(PAGES).len());
+    assert_eq!(stats.fetched, 0);
+    assert_eq!(
+        stats.hit_bytes,
+        items_of(MODELS).iter().map(String::len).sum::<usize>()
+    );
 
     // A server that sends the wrong source for a hash: the load fails, nothing is cached.
     let rt = runtime(&server, RuntimeLimits::DEFAULT);

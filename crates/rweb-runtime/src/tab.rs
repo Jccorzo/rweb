@@ -27,7 +27,7 @@
 //! page.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::rc::{Rc, Weak};
 use std::task::Waker;
@@ -43,7 +43,7 @@ use rweb_protocol::{Capability, RoutePattern, SymbolHash};
 
 use crate::arena::{self, MemoryUse, Pressure};
 use crate::bridge::{PageId, RpcHost, TabBackend, TabContext, TabId};
-use crate::cache::SymbolCache;
+use crate::cache::{CacheStats, SymbolCache};
 use crate::caps::{CapError, CapabilityHandle};
 use crate::diag::Diagnostic;
 use crate::program::{PRELUDE_SOURCE, PageEntry, Program};
@@ -119,6 +119,7 @@ pub struct Staged {
     program: Program,
     entry: PageEntry,
     engine: HotEngine,
+    cache: CacheStats,
 }
 
 impl fmt::Debug for Staged {
@@ -357,6 +358,8 @@ pub struct LoadedPage {
     pub route: Vec<(String, String)>,
     /// The capabilities it asked for and was granted.
     pub caps: Vec<CapabilityHandle>,
+    /// Where the navigation that loaded it found its code items (not changed by upgrades).
+    pub cache: CacheStats,
 }
 
 impl fmt::Debug for LoadedPage {
@@ -659,6 +662,7 @@ impl<B: TabBackend> TabInstance<B> {
                     program,
                     entry,
                     engine,
+                    cache,
                 } = *staged;
                 let page = self.keep_page(LoadedPage {
                     path,
@@ -669,6 +673,7 @@ impl<B: TabBackend> TabInstance<B> {
                     props,
                     route,
                     caps,
+                    cache,
                 });
                 self.record_history(page);
                 (S::Ready { page, last_good }, Applied::Yes)
@@ -1382,7 +1387,7 @@ impl<B: TabBackend> TabHandle<B> {
         bundle: &CodeBundle,
     ) -> Result<(), TabError> {
         let ctx = self.context();
-        let modules = assemble(self, &ctx, &header.modules, bundle)
+        let (modules, cache_stats) = assemble(self, &ctx, &header.modules, bundle)
             .await
             .map_err(|e| TabError::Load(Diagnostic::general(path, e.to_string())))?;
         if !self.borrow().is_current(nav) {
@@ -1411,6 +1416,7 @@ impl<B: TabBackend> TabHandle<B> {
             program,
             entry,
             engine,
+            cache: cache_stats,
         });
         self.borrow_mut().apply(TabEvent::Compiled { nav, staged });
         Ok(())
@@ -1515,7 +1521,7 @@ impl<B: TabBackend> TabHandle<B> {
         bundle: &CodeBundle,
     ) -> Result<UpgradeOutcome, TabError> {
         let ctx = self.context();
-        let modules = assemble(self, &ctx, &header.modules, bundle)
+        let (modules, _) = assemble(self, &ctx, &header.modules, bundle)
             .await
             .map_err(|e| TabError::Load(Diagnostic::general(&header.target, e.to_string())))?;
         let merged = {
@@ -1801,14 +1807,14 @@ impl<B: TabBackend> TabHandle<B> {
 }
 
 /// The module sources of `manifests`: from the bundle, the cache, and the symbol endpoint, in
-/// that order. Bundle and fetched items go into the cache (verified there); an item the cache
-/// refuses (too large) is still used for this load.
+/// that order, with where each distinct item came from. Bundle and fetched items go into the
+/// cache (verified there); an item the cache refuses (too large) is still used for this load.
 async fn assemble<B: TabBackend>(
     handle: &TabHandle<B>,
     ctx: &TabContext,
     manifests: &[ModuleManifest],
     bundle: &CodeBundle,
-) -> Result<Vec<(String, String, Vec<SymbolHash>)>, LoadError> {
+) -> Result<(Vec<(String, String, Vec<SymbolHash>)>, CacheStats), LoadError> {
     let cache = handle.borrow().cache.clone();
     {
         let mut c = cache.borrow_mut();
@@ -1816,19 +1822,28 @@ async fn assemble<B: TabBackend>(
             let _ = c.insert(item.hash, &item.source);
         }
     }
-    let mut extra: BTreeMap<SymbolHash, String> = BTreeMap::new();
-    let lookup = |h: &SymbolHash, extra: &BTreeMap<SymbolHash, String>| -> Option<String> {
-        bundle
-            .source_of(h)
-            .map(str::to_owned)
-            .or_else(|| extra.get(h).cloned())
-            .or_else(|| cache.borrow_mut().get(h).map(|s| s.to_string()))
-    };
-    let missing: Vec<SymbolHash> = manifests
+    let mut stats = CacheStats::default();
+    let mut sources: BTreeMap<SymbolHash, String> = BTreeMap::new();
+    let mut seen: BTreeSet<SymbolHash> = BTreeSet::new();
+    let mut missing: Vec<SymbolHash> = Vec::new();
+    for h in manifests
         .iter()
         .flat_map(|m| m.items.iter().map(|i| i.hash))
-        .filter(|h| lookup(h, &extra).is_none())
-        .collect();
+    {
+        if !seen.insert(h) {
+            continue;
+        }
+        if let Some(s) = bundle.source_of(&h) {
+            stats.bundled += 1;
+            sources.insert(h, s.to_owned());
+        } else if let Some(s) = cache.borrow_mut().get(&h) {
+            stats.hits += 1;
+            stats.hit_bytes += s.len();
+            sources.insert(h, s.to_string());
+        } else {
+            missing.push(h);
+        }
+    }
     if !missing.is_empty() {
         let fetched = fetch_symbols(
             &*ctx.shared.fetcher,
@@ -1841,23 +1856,14 @@ async fn assemble<B: TabBackend>(
         let mut c = cache.borrow_mut();
         for (h, s) in fetched {
             let _ = c.insert(h, &s);
-            extra.insert(h, s);
+            stats.fetched += 1;
+            sources.insert(h, s);
         }
     }
     let mut out = Vec::new();
     for m in manifests {
-        let sources: Vec<(SymbolHash, String)> = m
-            .items
-            .iter()
-            .map(|i| (i.hash, lookup(&i.hash, &extra).unwrap_or_default()))
-            .collect();
         let source = m
-            .assemble(|h| {
-                sources
-                    .iter()
-                    .find(|(x, _)| x == h)
-                    .map(|(_, s)| s.as_str())
-            })
+            .assemble(|h| sources.get(h).map(String::as_str))
             .map_err(|missing| LoadError::Frames(missing.to_string()))?;
         out.push((
             m.name.clone(),
@@ -1865,7 +1871,7 @@ async fn assemble<B: TabBackend>(
             m.items.iter().map(|i| i.hash).collect(),
         ));
     }
-    Ok(out)
+    Ok((out, stats))
 }
 
 /// A sandboxed engine with the prelude and `program`'s modules, every function compiled.
