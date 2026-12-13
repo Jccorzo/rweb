@@ -40,22 +40,74 @@ three (the last only for frame streams, whose code part depends on the client's 
 | Header | On | Value |
 |---|---|---|
 | `X-Rweb-Mode` | page `GET` with the frame media type | `full` (or absent): route header, missing code, props. `code`: route header and code only; the stream has the `CODE_ONLY` flag. Anything else is a `400`. |
-| `X-Rweb-Cache` | page `GET` with the frame media type | The cache digest (section 6) as exactly 342 characters of unpadded base64url (RFC 4648 section 5, alphabet `A-Z a-z 0-9 - _`). Padding, other alphabets, other lengths and non-zero trailing bits are refused. Leading and trailing whitespace is ignored. |
+| `X-Rweb-Cache` | page `GET` with the frame media type; RPC `POST` (optional, used only for a `409`'s code) | The cache digest (section 6) as exactly 342 characters of unpadded base64url (RFC 4648 section 5, alphabet `A-Z a-z 0-9 - _`). Padding, other alphabets, other lengths and non-zero trailing bits are refused (`400`). Leading and trailing whitespace is ignored. |
 | `X-Rweb-Schema` | RPC `POST` | The schema hash (section 8) the calling code was built with: `0x` then exactly 16 hex digits. Written in uppercase; read in either case. |
 
-Header names are case-insensitive; the crate's constants are lowercase (`x-rweb-mode`,
-`x-rweb-cache`, `x-rweb-schema`).
+Each of these headers appears at most once; a repeated one, or one that is not visible ASCII,
+is a `400`. Header names are case-insensitive; the crate's constants are lowercase
+(`x-rweb-mode`, `x-rweb-cache`, `x-rweb-schema`, and the response header
+`x-rweb-idempotent`).
 
 ## 3. Paths
 
 Every path the protocol serves starts with `/_rweb/`. Routes of an app may not start with
 `/_rweb/` or be `/_rweb`.
 
-- `GET /_rweb/sym/<hash>`: the source text of one item (section 5), `<hash>` as 64 lowercase hex
-  digits. The response is immutable and cacheable forever. Uppercase hex, a trailing slash or
-  anything after the hash is not this path, so every item has exactly one URL.
+- `GET /_rweb/sym/<hash>` (and `HEAD`): the source text of one item (section 5), `<hash>` as 64
+  lowercase hex digits. Uppercase hex, a trailing slash or anything after the hash is not this
+  path, so every item has exactly one URL. The response is `200` with
+  `Content-Type: text/plain; charset=utf-8`, `Cache-Control: public, max-age=31536000,
+  immutable` and `ETag: "<hash>"`; a request whose `If-None-Match` lists that tag (or `*`) gets
+  `304` with no body. A hash the server has no client item for is `404`: the endpoint serves
+  only items some client of the app can receive, never anything server-only. Other methods are
+  `405` with `Allow: GET, HEAD`.
 - `POST /_rweb/rpc/<segment>/<segment>/...`: a server function (section 7), its name's `::`
   written as `/`.
+- Any other path under `/_rweb/`, and `/_rweb` itself, is `404`.
+
+### 3.1 Page responses
+
+A page accepts `GET` and `HEAD`; another method is `405` with `Allow: GET, HEAD`. The checks run
+in this order, and each failure is answered in the negotiated representation (an HTML or
+Markdown error page, or a frame stream holding only a `SERVER_ERROR` frame with the status):
+
+1. `Accept` (section 1): none of the three is `406` (a plain-text body).
+2. The method.
+3. The route: no pattern matches, `404`. When several patterns match, the most specific wins:
+   segment by segment, a literal before a parameter before a catch-all.
+4. The captured values are percent-decoded (`%XX`, UTF-8): a bad escape or bytes that are not
+   UTF-8 are `400`.
+5. For the frame stream, `X-Rweb-Mode` and `X-Rweb-Cache` (section 2): `400`.
+6. The loader runs. A loader that fails with a `4xx` (a missing record is `404`; a route value
+   its parameter type does not parse is `404`) is shown with its own message; any other failure,
+   or a panic, is `500` with a generic message (the detail goes to the server's log).
+
+A frame stream's status and headers are sent before the loader finishes (section 4.3: the code
+goes first), so a loader failure after that point is not a status but a `SERVER_ERROR` frame
+after the code. `HEAD` gets the status and headers of a `GET` and no body; for the frame stream
+it does not run the loader.
+
+HTML, Markdown and the frame stream's props come from the same loader result: a page has one
+content, whoever asks.
+
+### 3.2 The HTML representation
+
+Semantic HTML5: `<main><article>` holding the page's document (headings, paragraphs, `pre/code`,
+tables with `text-align`, lists, `blockquote`, `figure`/`img`/`figcaption`, `hr`); `<title>`,
+`og:title`, `og:type`, `description` and `og:description` from the document; `og:url` and a
+canonical link only when the server is configured with its public origin; and
+`<link rel="alternate" type="text/markdown">` to the same URL. Every value is escaped for its
+position; URLs other than relative, `http:`, `https:` and `mailto:` are dropped.
+
+The body ends with the boot hook, which lets a wasm shell start the page without another request:
+
+```html
+<script type="application/json" id="rweb-boot">{"route":"/orders/{id}","entry":{"module":"orders","function":"order_detail"},"capabilities":0,"props":"<base64url>"}</script>
+```
+
+`props` is the same postcard bytes as the frame stream's props, as unpadded base64url. Strings
+in the JSON escape `<`, `>`, `&`, U+2028 and U+2029 as `\uXXXX`, so no value can close the
+element. The shell then requests the code with `X-Rweb-Mode: code`.
 
 ## 4. Frame streams
 
@@ -152,6 +204,8 @@ An item marked bundled is carried by this stream's code bundle; any other item t
 from its cache, or fetches from `/_rweb/sym/<hash>` when it does not have it.
 
 The source of a module is every item's source in manifest order, each followed by one `\n`.
+A module name is the module's path in the crate (`orders`, `pages::orders`); the crate root is
+`crate`.
 
 ### 4.5 Code bundle (after decompression)
 
@@ -172,12 +226,23 @@ u16               status, with HTTP meanings (500, 404, 503 ...)
 [u8]              the rest of the payload: a UTF-8 message for the developer console
 ```
 
+The reference server sends it for a page that does not exist or whose request is bad (then it is
+the only frame, with the same HTTP status), and for a loader that fails after the code went out
+(then it follows the code, and the HTTP status was already `200`).
+
 ## 5. Items and their hashes
 
-The server splits a page module's projected source into top-level items (structs, enums,
-consts, impls, functions), each printed in a normalized form. An item's hash is the plain,
-unkeyed BLAKE3 hash of its source's UTF-8 bytes (32 bytes; 64 lowercase hex digits in text). A
-client verifies every item it receives, from a bundle or from `/_rweb/sym/`, against its hash.
+The server splits a module's projected source into top-level items (`use` declarations, structs,
+enums, type aliases, consts, traits, impls, functions, and inline modules as one item), each
+printed in a normalized form: the syntax tree printed again, so no comment survives, with
+documentation and attributes clients do not need removed. An item's hash is the plain, unkeyed
+BLAKE3 hash of its source's UTF-8 bytes (32 bytes; 64 lowercase hex digits in text). A client
+verifies every item it receives, from a bundle or from `/_rweb/sym/`, against its hash.
+
+A route's modules hold only the items its page reaches (see `docs/SERVER.md`), so two
+routes may list different items for the same module name; the client assembles each route's
+modules from that route's header. A `use` item lists only the names the route's items use, so
+its text, and its hash, may differ between routes.
 
 ## 6. The cache digest
 
@@ -229,11 +294,31 @@ X-Rweb-Schema: 0x8F2A19C04411B002
 The success response (`200`, `Content-Type: application/x-rweb-rpc`) is the postcard encoding
 of the function's return value, a `Result<T, E>`; a function's own error is an `Err` inside a
 `200`. When the request's schema hash is not the server's current one, the server answers `409
-Conflict` with `X-Rweb-Schema` set to its current hash and a code-only frame stream
-(`Content-Type: application/x-rweb-frame`) whose route header names the function and lists the
-modules to rebuild, with the changed items bundled. The client loads that code and retries the
-call by itself only if the function is declared idempotent; otherwise it tells the user the page
-was updated.
+Conflict` with a code-only frame stream (`Content-Type: application/x-rweb-frame`, flag
+`CODE_ONLY`) whose route header has the function's name as its target, no entry point, no
+capabilities, and the modules the function's client stub needs, with every item the request's
+optional `X-Rweb-Cache` digest does not claim bundled. The client loads that code and retries the
+call by itself only if the function is idempotent; otherwise it tells the user the page was
+updated.
+
+Every response for a function that exists carries `X-Rweb-Schema` (the server's current hash)
+and `X-Rweb-Idempotent` (`true` or `false`, as the function is declared). The server checks, in
+this order, each failure ending the request:
+
+| Check | Failure |
+|---|---|
+| method is `POST` | `405`, `Allow: POST` |
+| the path names a function of the app | `404` |
+| `Content-Type` is `application/x-rweb-rpc` (parameters ignored) | `415` |
+| `X-Rweb-Schema` is present, once, and well formed | `400` |
+| the schema hash is current (before any of the body is read) | `409` with the code above |
+| the body is within the server's limit (1 MiB by default), by `Content-Length` and as it streams | `413` |
+| the body decodes as the argument tuple, within depth and value-count limits, with no bytes left over | `400`, a generic message |
+| the function runs and its result encodes | `500`, a generic message (a panic too) |
+
+Error bodies are short plain text; they never carry the function's error detail, which goes to
+the server's log. A client stub carries its schema hash as the string `"0x..."` (section 8's
+text form).
 
 ## 8. The schema hash
 
@@ -315,4 +400,5 @@ No empty segments, no trailing `/` except the root pattern, no parameter mixed w
 in a segment, no parameter name twice, nothing under `/_rweb/`. Matching is case-sensitive and
 exact: `{name}` matches one non-empty segment, `{*name}` one or more non-empty segments joined
 by `/`, and a path with a trailing slash or an empty segment matches nothing. Captured values
-are the raw path text, still percent-encoded.
+are the raw path text, still percent-encoded; the server percent-decodes them before a loader
+sees them (section 3.1).

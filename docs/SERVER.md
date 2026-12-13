@@ -1,0 +1,189 @@
+# The rweb server
+
+`crates/rweb-server` turns an app's Rust sources into what clients receive and serves it. This
+document gives its rules in prose; [`PROTOCOL.md`](PROTOCOL.md) gives the bytes and headers.
+
+## 1. Using it
+
+An app crate has an `ssr` feature (the server build) and a build script:
+
+```toml
+[features]
+default = ["ssr"]
+ssr = ["dep:rweb-server", "dep:tokio"]
+
+[dependencies]
+rweb-sdk = "..."
+rweb-server = { version = "...", optional = true }
+
+[build-dependencies]
+rweb-server = { version = "...", default-features = false }
+```
+
+```rust,ignore
+// build.rs
+fn main() {
+    if let Err(e) = rweb_server::build::prepare("src/lib.rs") {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
+}
+```
+
+```rust,ignore
+// src/lib.rs (server build)
+#[cfg(feature = "ssr")]
+pub fn bundle() -> Result<rweb_server::AppBundle, rweb_server::BuildError> {
+    rweb_server::AppBundle::new(
+        &rweb_server::sources!(),
+        &rweb_server::BuildConfig::default(),
+        rweb::manifest! { pages: [orders::order_list], server_fns: [orders::load_order] },
+    )
+}
+
+// src/main.rs
+let server = rweb_server::http::Server::new(bundle()?, ServerConfig::default());
+server.serve(tokio::net::TcpListener::bind(addr).await?, shutdown).await?;
+```
+
+`examples/orders` is a complete app.
+
+### Build at startup from embedded sources
+
+`prepare` runs the whole client build in the build script, so any problem fails `cargo build`
+with its file, line and column, and then embeds the source files (`include_str!`) into the
+binary. At startup, `AppBundle::new` runs the same build again on the embedded text and binds it
+to the binary's `manifest!`. The alternative, generating the client source and tables as Rust
+code in `OUT_DIR`, was not chosen:
+
+- there is one code path, the same in the build script, at startup and in tests (which build
+  from in-memory sources, and build a changed version of an app to test schema skew);
+- the symbol endpoint needs every item's text at run time anyway;
+- only the binary has the registrations (loader and handler function pointers), so binding
+  happens at startup whatever is generated;
+- the build is deterministic, so the startup result equals what the build script checked.
+
+The cost is the build's time at startup (milliseconds for the example) and the source files in
+the binary. Server-only files (a module `#[cfg(feature = "ssr")]`'d out) are not embedded.
+
+### Stages
+
+A build moves through explicit stages, and a failure names the stage and every problem found:
+load (follow `mod` declarations from the root), parse, project, check `manifest!`, slice, bind.
+`ClientBuild` is the result of the first five, `AppBundle` of all six. Both are immutable; there
+is no half-built bundle, since a failed stage returns an error and nothing else.
+
+Binding checks the binary's registrations against the source in both directions: every page and
+server function `manifest!` lists must be one the source declares, with the same route,
+capabilities, loader presence and idempotency, and every page and server function clients can
+see must be listed.
+
+## 2. Projection: what clients see
+
+The projector reads the app's modules and produces the client source. It fails closed: when it
+cannot tell whether something is meant for clients, the build stops.
+
+- **`#[server]` functions become stubs.** The signature is kept (minus `mut` on parameters);
+  the body becomes one call, `::rweb::rpc::call("orders::load_order", "0x8F2A19C04411B002",
+  true, (id,)).await`, carrying the name, the schema hash and whether the function is
+  idempotent. The body never leaves the server.
+- **Only what pages and stubs reach is kept** (section 3). Helpers that only server bodies use,
+  their constants, loaders, statics and server-only imports are dropped.
+- **`#[cfg]` is evaluated for clients**: `feature = "ssr"` is false, `test` is false,
+  `all`/`any`/`not` combine; any other predicate (`unix`, `target_os`, another feature) is an
+  error, because the client is not built for the server's target. `cfg_attr` is expanded the
+  same way.
+- **Comments never reach clients.** The client source is printed from the syntax tree, which
+  holds no `//` comments; doc comments are removed.
+- **Attributes**: `derive`, `serde`, `default` and `repr` are kept on items, `serde` and
+  `default` on fields and variants. Documentation and hints (`inline`, `must_use`, lint levels,
+  `rustfmt::`, `clippy::` ...) are removed. Any other attribute is an error.
+
+### What the projector refuses
+
+Each is a diagnostic at the file, line and column, naming both sides where there are two:
+
+| Refused | Why |
+|---|---|
+| A client item naming a static, a loader, an item or module `#[cfg]`'d out, a server-only crate, or `std::{env, fs, process, net, os}` | Clients would get a name they cannot resolve, or the item is server code reaching into the client. The error names the client item and what it names. |
+| `include!`, `include_str!`, `include_bytes!`, `env!`, `option_env!` in client code | They read the server's files and environment at compile time. |
+| Any other macro in client code that is not a standard expression macro (`format!`, `vec!`, `assert!`, `matches!`, `write!`, `panic!` ...) | The projector cannot see what an unknown macro expands to. |
+| Item macros, `macro_rules!`, `extern crate`, `extern` blocks, unions, trait aliases anywhere not `#[cfg]`'d out | It cannot see what they define. Put server-only ones behind `#[cfg(feature = "ssr")]`. |
+| A `#[server]` function that is not `async`, is generic, `unsafe` or has an ABI, takes `self`, a pattern, a reference or an `impl Trait` as a parameter, or does not return a concrete `Result` | Stubs need a plain call with owned arguments; the macro refuses the same signatures (one shared definition). |
+| A `#[cfg]` it cannot decide (`unix`, `feature = "other"`) on anything clients might see, and a `#[cfg]` on fields, variants or expressions | Clients are not built for the server's target or features. |
+| A `cfg_attr` whose server-only side changes `serde`, `repr` or a `Serialize`/`Deserialize` derive | Server and client would encode differently. |
+| `#[path = ..]` on a module, a module file that does not exist | The layout must be the standard one so the build can find every file. |
+| `manifest!` that misses a page or server function, lists one twice, or names something that is not one | The binary and the source must agree. |
+
+Server-only crates are configurable with `BuildConfig`; the default list holds common database,
+HTTP server, crypto and cloud crates (`sqlx`, `diesel`, `tokio`, `axum`, `reqwest`, `ring`,
+`aws_sdk_*` ...). External types used in server function signatures are registered with a
+fingerprint in `BuildConfig` too.
+
+## 3. Reachability and slicing
+
+One item graph serves both the projector (what may clients see at all) and the slicer (what does
+one route need). Its rules:
+
+- An item reaches every item a path in it resolves to: paths in types, expressions, patterns,
+  struct literals, bounds, `derive` lists, `#[serde(with = "..")]`, and paths and `{name}`
+  arguments in macro invocations. Paths resolve as `rustc` resolves them: `crate::`, `self::`,
+  `super::`, `use` (with renames and globs of the crate's own modules), and inline modules.
+- A path through an enum variant or associated item (`OrderStatus::Open`, `Order::new`)
+  reaches the type.
+- A server function reaches only its signature's types.
+- An `impl` block is reached when every item of the crate its self type names is reached; when
+  its self type names nothing of the crate (a blanket impl), when an item of the crate in its
+  header is reached. An `impl` whose header names anything server-only is server code.
+- Method calls reach nothing by themselves: the value's type was already reached through a path
+  or signature, and following bare method names would pull in methods of unrelated types.
+- A one-segment name of a local binding (parameter, `let`, pattern, generic) is soft: it reaches
+  a same-named item of the module when there is one (so constants in patterns work) but never
+  counts as naming a server-only item.
+- The rules are conservative: when in doubt an item is kept, never dropped. Keeping too much
+  costs bytes; dropping too little is caught by the leak check; dropping too much would break a
+  page, which the end-to-end tests compile on the VM to rule out.
+
+A route's slice is the closure of its page; a server function's slice is the closure of its stub
+(what a client rebuilds after a `409`). The slice is taken a whole top-level item at a time:
+reaching a function in an inline module brings the whole module item. Each module lists its
+items in source order, and a `use` item keeps only the bindings the slice needs. Every item is
+printed in one normalized form (`prettyplease`) and named by the BLAKE3 hash of that text;
+manifests are deterministic (modules by name, items in source order).
+
+The symbol endpoint serves exactly the items of the client source and of the slices. Nothing
+server-only has a hash the server knows.
+
+## 4. Schema hashes
+
+The build step computes each server function's schema hash once, from the projected client
+source (so it covers exactly the types clients encode), with
+`rweb_protocol::schema::schema_hash`. The same value is written into the client stub (as the
+string `"0x..."`) and kept in the server's table. A request whose `X-Rweb-Schema` differs gets
+`409` and the code-only stream for that function's stub, before the body is read. The client
+retries automatically only when the response says `X-Rweb-Idempotent: true`.
+
+## 5. Serving
+
+`Server` holds one immutable `AppBundle` and a `ServerConfig` (RPC body limit, argument decode
+limits, public origin, zstd level). There is no other state. `Server::router` is an axum router
+with one handler; `Server::serve` serves HTTP/1.1 and HTTP/2 (cleartext with prior knowledge,
+or behind a TLS terminator) and shuts down gracefully, finishing open responses.
+
+- **Negotiation**: one URL per page, `Representation::negotiate` on `Accept`, `Vary` on every
+  page response.
+- **Frame streams**: the loader starts first, then the route header and the code (zstd, with the
+  exact uncompressed length declared) are written while it runs; the props follow when it
+  finishes, or a `SERVER_ERROR` frame if it fails or panics. A client that goes away aborts the
+  loader. With `X-Rweb-Cache`, items the digest claims are listed but not bundled.
+- **HTML and Markdown** come from the document the page renders for the same loader result as
+  the frame stream's props. A page whose function renders a `Document` is called natively with
+  its props; any other page gets a structural description of its props. HTML is semantic HTML5
+  with OpenGraph tags and the boot hook; every value is escaped for its position by one module
+  (`render::escape`), tested with hostile strings in each position.
+- **Errors** never show internals: a loader's `4xx` shows its message, everything else is a
+  generic message, and the detail goes to `tracing`.
+
+HTTP/3 is not included: it needs QUIC and TLS stacks (`quinn`, `h3`, `rustls`) that are large
+for what it would add before there is a client to use it. A server can be put behind a proxy
+that speaks HTTP/3.

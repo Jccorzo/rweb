@@ -447,7 +447,7 @@ fn panicking_load(_: RouteParams, _: Wants) -> BoxFuture<Result<Loaded, LoadErro
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn code_is_on_the_wire_before_the_loader_finishes() {
+async fn code_is_on_the_wire_before_the_loader_finishes_and_shutdown_waits_for_it() {
     let held = PageMeta {
         load: held_load,
         ..detail_page()
@@ -480,6 +480,8 @@ async fn code_is_on_the_wire_before_the_loader_finishes() {
         "[RouteHeader, CodeBundle]",
         "route header and code arrive while the loader waits"
     );
+    // Shutting down now must still let this response finish.
+    running.stop.send(()).unwrap();
     RELEASE.notify_one();
     let mut props = None;
     while let Some(chunk) = body.frame().await {
@@ -499,7 +501,8 @@ async fn code_is_on_the_wire_before_the_loader_finishes() {
     );
     let order: Order = postcard::from_bytes(&props.unwrap()).unwrap();
     assert_eq!(order.customer, "Grace");
-    running.shut_down().await;
+    drop(h1);
+    running.task.await.unwrap().unwrap();
 }
 
 #[tokio::test]
