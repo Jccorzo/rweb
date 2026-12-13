@@ -432,9 +432,17 @@ impl BrowserTab {
                 None => h.navigate(&path).await,
             }
         });
+        // Started here, not at the window's first poll: the runtime tab is fetching (or back
+        // on a kept page) when this returns, so what the tab shows never lags the user's
+        // action. The window's executor polls it again (with its own waker) from here on.
+        let mut future: LocalFuture<Result<(), String>> = Box::pin(Guarded(future));
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        if let Poll::Ready(result) = future.as_mut().poll(&mut cx) {
+            future = Box::pin(std::future::ready(result));
+        }
         Nav {
             generation,
-            future: Box::pin(Guarded(future)),
+            future,
             handle: Some(handle),
         }
     }

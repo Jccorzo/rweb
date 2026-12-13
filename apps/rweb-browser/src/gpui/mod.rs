@@ -267,6 +267,7 @@ impl BrowserWindow {
             _subscriptions: subscriptions,
         };
         w.ensure_ui(window, cx);
+        window.focus(&w.focus, cx);
         w
     }
 
@@ -284,6 +285,24 @@ impl BrowserWindow {
     /// The active tab.
     pub fn active(&self) -> &BrowserTab {
         self.tabs.active()
+    }
+
+    /// The active tab, to change (tests, embedders).
+    pub fn active_mut(&mut self) -> &mut BrowserTab {
+        self.tabs.active_mut()
+    }
+
+    /// Opens `path` on `origin` in the active tab, bypassing the URL bar's parsing (an
+    /// embedder that already holds an [`crate::address::Address`]'s parts).
+    pub fn open_address(&mut self, origin: &str, path: &str, cx: &mut Context<Self>) {
+        let id = self.active_id();
+        self.before_leaving(id, cx);
+        let nav = self.tabs.active_mut().open(crate::address::Address {
+            origin: origin.to_owned(),
+            path: path.to_owned(),
+        });
+        self.run_nav(id, nav, cx);
+        cx.notify();
     }
 
     /// The find bar.
@@ -401,6 +420,18 @@ impl BrowserWindow {
             self.run_nav(id, nav, cx);
         }
         cx.notify();
+    }
+
+    /// Follows a link of the active tab's document (what clicking it does).
+    pub fn click_link(&mut self, href: &str, cx: &mut Context<Self>) {
+        let id = self.active_id();
+        self.follow_link(id, href, cx);
+    }
+
+    /// Clicks element `element` of the active tab's interactive page.
+    pub fn click_active_page(&mut self, element: &str, cx: &mut Context<Self>) {
+        let id = self.active_id();
+        self.click_page(id, element, cx);
     }
 
     fn follow_link(&mut self, id: u64, href: &str, cx: &mut Context<Self>) {
@@ -1153,9 +1184,12 @@ impl BrowserWindow {
                         .gap(px(6.))
                         .text_size(px(11.))
                         .text_color(rgba(0xb0_20_20_ff))
-                        .max_w(px(360.))
-                        .overflow_hidden()
-                        .child(SharedString::from(error.clone()))
+                        .child(
+                            div()
+                                .max_w(px(360.))
+                                .overflow_hidden()
+                                .child(SharedString::from(error.clone())),
+                        )
                         .when(retry, |d| {
                             d.child(
                                 chrome_button("retry", "Retry", "Retry")
@@ -1477,9 +1511,14 @@ fn finish_smoke(url: &str, outcome: &SmokeOutcome) -> ! {
     std::process::exit(outcome.status())
 }
 
-fn chrome_button(id: &str, text: &str, label: &str) -> gpui_kit::Stateful<gpui_kit::Div> {
+fn chrome_button(
+    id: &str,
+    text: &str,
+    label: &str,
+) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement {
     div()
         .id(SharedString::from(id.to_owned()))
+        .test_support()
         .aria_label(SharedString::from(label.to_owned()))
         .px(px(8.))
         .py(px(2.))
@@ -1599,6 +1638,7 @@ impl Render for BrowserWindow {
                 .child(
                     div()
                         .id("page")
+                        .test_support()
                         .flex_1()
                         .min_h_0()
                         .overflow_hidden()

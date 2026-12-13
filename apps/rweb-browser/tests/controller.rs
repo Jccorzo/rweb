@@ -201,10 +201,13 @@ fn open_an_address_and_see_the_page() {
     assert_eq!(s.tab.title(), "New tab");
     serve_doc(&s.server, "/a", "Page A", &[]);
     let nav = s.tab.open(at(ORIGIN, "/a"));
-    assert_eq!(
-        s.tab.load_state(),
-        LoadState::Blank,
-        "nothing happens until the window runs it"
+    assert!(
+        matches!(
+            s.tab.load_state(),
+            LoadState::Ready { .. } | LoadState::Loading { .. }
+        ),
+        "the load starts at once, before the window runs it: {:?}",
+        s.tab.load_state()
     );
     drive(&mut s.tab, nav);
     assert_eq!(

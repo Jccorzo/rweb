@@ -1,1 +1,653 @@
-//! placeholder
+//! The browser window, headless: against the orders example's server on a loopback port
+//! (over the browser's network thread) and against the runtime's scripted server. Runs with
+//! `cargo +stable test -p rweb-browser --all-features`.
+//!
+//! Waits are on the window's notifications, each with a guard that fails with a message
+//! (never reached when the code works).
+
+#![cfg(feature = "gpui-test")]
+
+#[allow(dead_code)]
+#[path = "../../../examples/orders/tests/support/mod.rs"]
+mod orders;
+
+#[allow(dead_code)]
+#[path = "../../../crates/rweb-runtime/tests/support/mod.rs"]
+mod scripted;
+
+use std::pin::pin;
+use std::rc::Rc;
+use std::task::Poll;
+use std::time::Duration;
+
+use futures_core::Stream;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Bounds, ClipboardItem, Context, Entity, Point,
+    TestAppContext, WindowBounds, WindowOptions, px, size,
+};
+use rweb_3d::gpui::Scene3dOptions;
+use rweb_browser::embedder::BrowserEmbedder;
+use rweb_browser::find::FindBar;
+use rweb_browser::gpui::{BrowserWindow, FilePicker};
+use rweb_browser::net::ThreadedFetcher;
+use rweb_browser::page::PageNode;
+use rweb_browser::tab::{LoadState, PageView};
+use rweb_protocol::{Capability, CapabilityMask};
+use rweb_runtime::native::NativeConfig;
+use rweb_runtime::tab::PageOutput;
+use rweb_runtime::transport::{Fetcher, LocalFuture};
+use rweb_runtime::{Runtime, RuntimeLimits};
+
+/// A picker that is never asked in these tests.
+struct NoPicker;
+
+impl FilePicker for NoPicker {
+    fn pick(&self, _: &mut gpui_kit::App) -> LocalFuture<Result<Option<(String, String)>, String>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+struct Harness {
+    window: AnyWindowHandle,
+    view: Entity<BrowserWindow>,
+    runtime: Rc<Runtime>,
+}
+
+fn open(cx: &mut TestAppContext, fetcher: Rc<dyn Fetcher>) -> Harness {
+    cx.executor().allow_parking();
+    let embedder = Rc::new(BrowserEmbedder::new());
+    let runtime = Rc::new(rweb_browser::runtime(
+        fetcher,
+        embedder.clone(),
+        RuntimeLimits::DEFAULT,
+        None,
+    ));
+    let rt = runtime.clone();
+    let window = cx.update(move |cx| {
+        rweb_browser::gpui::init(cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: Point::default(),
+                size: size(px(1000.), px(700.)),
+            })),
+            ..Default::default()
+        };
+        gpui_kit::open_window(options, cx, move |window, cx| {
+            cx.new(|cx| {
+                BrowserWindow::new(rt, embedder, Rc::new(NoPicker), window, cx).with_scene_options(
+                    Scene3dOptions {
+                        gpu: false,
+                        ..Scene3dOptions::default()
+                    },
+                )
+            })
+        })
+        .expect("the window opens")
+    });
+    let (window, view) = window;
+    Harness {
+        window,
+        view,
+        runtime,
+    }
+}
+
+impl Harness {
+    fn update<R>(
+        &self,
+        cx: &mut TestAppContext,
+        f: impl FnOnce(&mut BrowserWindow, &mut Context<BrowserWindow>) -> R,
+    ) -> R {
+        self.view.update(cx, f)
+    }
+
+    /// Draws a frame and runs `f` on the window.
+    fn frame<R>(
+        &self,
+        cx: &mut TestAppContext,
+        f: impl FnOnce(&mut gpui_kit::Window, &mut gpui_kit::App) -> R,
+    ) -> R {
+        cx.update_window(self.window, |_, window, cx| {
+            window.render_frame(cx);
+            f(window, cx)
+        })
+        .expect("the window is open")
+    }
+
+    /// Waits until `pred` holds, checking at each notification of the window's view (and
+    /// drawing a frame, which starts page tasks). Fails after a guard of 30 s.
+    async fn until(
+        &self,
+        cx: &mut TestAppContext,
+        what: &str,
+        pred: impl FnMut(&mut BrowserWindow, &mut Context<BrowserWindow>) -> bool,
+    ) {
+        let view = self.view.clone();
+        self.until_notified(cx, &view, what, pred).await;
+    }
+
+    /// [`Harness::until`], waking at each notification of `entity`.
+    async fn until_notified<T: 'static>(
+        &self,
+        cx: &mut TestAppContext,
+        entity: &Entity<T>,
+        what: &str,
+        mut pred: impl FnMut(&mut BrowserWindow, &mut Context<BrowserWindow>) -> bool,
+    ) {
+        let mut notes = pin!(cx.notifications(entity));
+        let mut guard = pin!(cx.executor().timer(Duration::from_secs(30)));
+        loop {
+            self.frame(cx, |_, _| ());
+            if self.view.update(cx, &mut pred) {
+                return;
+            }
+            let woke = std::future::poll_fn(|c| {
+                if notes.as_mut().poll_next(c).is_ready() {
+                    return Poll::Ready(true);
+                }
+                guard.as_mut().poll(c).map(|_| false)
+            })
+            .await;
+            assert!(woke, "deadlock guard: waited 30 s for {what}");
+        }
+    }
+
+    async fn ready(&self, cx: &mut TestAppContext) {
+        self.until(cx, "the page to load", |w, _| {
+            matches!(
+                w.active().load_state(),
+                LoadState::Ready { .. } | LoadState::Failed { .. } | LoadState::Crashed { .. }
+            )
+        })
+        .await;
+        let state = self.update(cx, |w, _| w.active().load_state());
+        assert!(matches!(state, LoadState::Ready { .. }), "{state:?}");
+    }
+
+    fn document_title(&self, cx: &mut TestAppContext) -> String {
+        self.update(cx, |w, cx| {
+            w.document_view()
+                .expect("a document view")
+                .read(cx)
+                .document()
+                .title
+                .clone()
+                .unwrap_or_default()
+        })
+    }
+}
+
+fn serve_example() -> (tokio::runtime::Runtime, String) {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let running = rt.block_on(orders::Running::start(orders::server()));
+    let origin = running.origin();
+    (rt, origin)
+}
+
+fn network() -> Rc<dyn Fetcher> {
+    Rc::new(ThreadedFetcher::native(NativeConfig::default()).unwrap())
+}
+
+#[gpui_kit::test]
+async fn browse_find_devtools_and_hot_edit_against_the_example(cx: &mut TestAppContext) {
+    let (_server, origin) = serve_example();
+    let h = open(cx, network());
+
+    // An order: a document, its address in the bar with the origin, loopback http.
+    h.update(cx, |w, cx| w.submit(&format!("{origin}/orders/1"), cx));
+    h.ready(cx).await;
+    assert!(h.document_title(cx).contains("Order #1"));
+    h.frame(cx, |w, _| {
+        assert_eq!(w.find("url").label(), Some(&*format!("{origin}/orders/1")));
+        assert_eq!(w.find("security").label(), Some("dev http"));
+    });
+
+    // The handbook, scrolled down; a link from it, then back: the place is restored.
+    h.update(cx, |w, cx| w.submit(&format!("{origin}/handbook"), cx));
+    h.ready(cx).await;
+    h.frame(cx, |_, _| ());
+    let anchor = h.update(cx, |w, cx| {
+        let doc = w.document_view().unwrap().clone();
+        doc.update(cx, |d, cx| {
+            d.scroll_by(rweb_flow::units::Lu::whole_px(6000), cx)
+        });
+        doc.read(cx).flow().anchor()
+    });
+    let (viewport, content) = h.update(cx, |w, cx| {
+        let f = w.document_view().unwrap().read(cx);
+        (f.flow().viewport_height(), f.flow().content_height())
+    });
+    assert!(
+        anchor.block > 0,
+        "{anchor:?} viewport {viewport:?} content {content:?}"
+    );
+    h.update(cx, |w, cx| w.click_link("/orders/2", cx));
+    h.ready(cx).await;
+    assert!(h.document_title(cx).contains("Order #2"));
+    h.update(cx, |w, cx| w.back(cx));
+    h.ready(cx).await;
+    h.frame(cx, |_, _| ());
+    let restored = h.update(cx, |w, cx| {
+        w.document_view().unwrap().read(cx).flow().anchor()
+    });
+    assert_eq!(restored.block, anchor.block, "{restored:?} vs {anchor:?}");
+    h.update(cx, |w, cx| w.forward(cx));
+    h.ready(cx).await;
+    h.frame(cx, |_, _| ());
+    let top = h.update(cx, |w, cx| {
+        w.document_view().unwrap().read(cx).flow().anchor()
+    });
+    assert_eq!(
+        top.block, 0,
+        "a page that was not scrolled starts at the top"
+    );
+    h.update(cx, |w, cx| w.back(cx));
+    h.ready(cx).await;
+
+    // Find in the handbook: a count, then the next match.
+    h.update(cx, |w, cx| w.find_text("order", cx));
+    // The first match is the one at the reader's place (the restored scroll), not the top.
+    let (matches, current) = h.update(cx, |w, _| match w.find_bar() {
+        FindBar::Open { summary, .. } => (summary.matches, summary.current),
+        FindBar::Closed => panic!("find is open"),
+    });
+    let current = current.expect("a current match");
+    assert!(matches > 1, "{matches}");
+    h.frame(cx, |w, cx| w.click("find-next", cx));
+    let label = h.update(cx, |w, _| w.find_bar().label());
+    assert_eq!(
+        label,
+        format!("{} of {matches}", (current + 1) % matches + 1)
+    );
+    h.frame(cx, |w, cx| {
+        assert_eq!(w.find("find-count").label(), Some(&*label));
+        w.click("find-close", cx);
+    });
+    assert_eq!(h.update(cx, |w, _| w.find_bar().clone()), FindBar::Closed);
+
+    // Devtools: the page's source, the frames received, the cache.
+    h.update(cx, |w, cx| w.submit(&format!("{origin}/orders/3"), cx));
+    h.ready(cx).await;
+    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    let source = h.update(cx, |w, cx| w.editor().read(cx).value().to_string());
+    assert!(source.contains("fn "), "{source}");
+    h.frame(cx, |w, _| {
+        let network = w.find("devtools-network").label().unwrap_or("").to_owned();
+        assert!(network.contains("/orders/3"), "{network}");
+        assert!(
+            network.contains(" code ") || network.contains(" props "),
+            "{network}"
+        );
+        let stats = w.find("devtools-stats").label().unwrap_or("").to_owned();
+        assert!(
+            stats.contains("symbols:") && stats.contains("gpu:"),
+            "{stats}"
+        );
+    });
+
+    // Hot edit: the page's code changes here, the page shows it, reload drops it.
+    let title_text = "Order #";
+    let module = h.update(cx, |w, _| {
+        let s = rweb_browser::devtools::Snapshot::of(w.active());
+        s.modules
+            .iter()
+            .position(|m| m.source.contains(title_text))
+            .expect("the module that titles orders")
+    });
+    cx.update_window(h.window, |_, window, cx| {
+        h.view
+            .update(cx, |w, cx| w.select_module(module, window, cx))
+    })
+    .unwrap();
+    h.frame(cx, |w, cx| w.click("devtools-edit", cx));
+    let edited = h
+        .update(cx, |w, cx| w.editor().read(cx).value().to_string())
+        .replace(title_text, "Edited order #");
+    cx.update_window(h.window, |_, window, cx| {
+        h.view
+            .update(cx, |w, cx| w.set_edit_text(&edited, window, cx))
+    })
+    .unwrap();
+    h.frame(cx, |w, cx| w.click("devtools-apply", cx));
+    h.frame(cx, |_, _| ());
+    assert!(
+        h.document_title(cx).contains("Edited order #3"),
+        "{}",
+        h.document_title(cx)
+    );
+    h.frame(cx, |w, _| {
+        assert_eq!(
+            w.find("devtools-modified").label(),
+            Some("locally modified")
+        );
+    });
+    h.update(cx, |w, cx| w.reload(cx));
+    h.ready(cx).await;
+    h.frame(cx, |_, _| ());
+    assert!(h.document_title(cx).contains("Order #3"));
+    assert!(!h.document_title(cx).contains("Edited"));
+
+    // The interactive actions page: a real click in the page area runs its task.
+    h.update(cx, |w, cx| {
+        w.submit(&format!("{origin}/orders/1/actions"), cx)
+    });
+    h.ready(cx).await;
+    assert_eq!(h.update(cx, |w, _| status(w)), "Order #1");
+    h.frame(cx, |w, cx| w.within("page").click("refresh", cx));
+    h.until(cx, "the refresh to finish", |w, _| status(w) != "Order #1")
+        .await;
+    let text = h.update(cx, |w, _| status(w));
+    assert!(text.contains("for $"), "{text}");
+}
+
+/// The text of the active page's `status` element.
+fn status(w: &mut BrowserWindow) -> String {
+    match w.active_mut().render() {
+        PageView::Page {
+            output: PageOutput::Element(root),
+            ..
+        } => root
+            .find("status")
+            .map(|b| PageNode::Box(b.clone()).text())
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+#[gpui_kit::test]
+async fn closing_a_scene_tab_releases_its_gpu_memory(cx: &mut TestAppContext) {
+    let (_server, origin) = serve_example();
+    let h = open(cx, network());
+    h.update(cx, |w, cx| w.submit(&format!("{origin}/showroom"), cx));
+    h.ready(cx).await;
+    let ledger = h.runtime.gpu_ledger(&origin);
+    h.frame(cx, |_, _| ());
+    let scene = h
+        .update(cx, |w, _| w.scene_view().cloned())
+        .expect("a scene view");
+    h.until_notified(cx, &scene, "the showroom's models to load", |_, _| {
+        ledger.borrow().used() > 0
+    })
+    .await;
+    assert!(ledger.borrow().used() > 0);
+    drop(scene);
+    let index = h.update(cx, |w, _| w.tabs().active_index());
+    cx.update_window(h.window, |_, window, cx| {
+        h.view.update(cx, |w, cx| w.close_tab(index, window, cx))
+    })
+    .unwrap();
+    h.frame(cx, |_, _| ());
+    assert_eq!(
+        ledger.borrow().used(),
+        0,
+        "the scene's models went with the tab"
+    );
+    assert_eq!(h.update(cx, |w, _| w.tabs().len()), 1);
+}
+
+// --- Against the scripted server ------------------------------------------------------------
+
+const ORIGIN: &str = scripted::ORIGIN;
+
+fn address(path: &str) -> String {
+    format!("{ORIGIN}{path}")
+}
+
+/// Opens `path` on the scripted origin (plain http off loopback, which the URL bar refuses:
+/// tests reach it through the tab directly).
+fn go(h: &Harness, cx: &mut TestAppContext, path: &str) {
+    h.update(cx, |w, cx| w.open_address(ORIGIN, path, cx));
+}
+
+fn doc_bytes(path: &str, title: &str) -> Vec<u8> {
+    let source = format!(
+        "pub fn page() -> Document {{ Document::new().title(\"{title}\").block(DocBlock::heading(1, \"{title}\")) }}"
+    );
+    scripted::PageSpec::page(path, ("m", "page"), &[("m", &source)])
+        .props(vec![])
+        .encode()
+        .all()
+}
+
+fn cap_page(cap: &str, id: &str, body: &str) -> String {
+    format!(
+        "\
+pub struct Status {{ pub text: String }}
+pub fn f(c: {cap}, window: &mut Window, cx: &mut App) -> Div {{
+    let state = window.use_keyed_state(\"status\", cx, |_, _| Status {{ text: \"idle\".to_string() }});
+    let st = state.clone();
+    div().id(\"root\")
+        .child(div().id(\"status\").aria_label(state.read(cx).text.clone()).child(state.read(cx).text.clone()))
+        .child(div().id(\"{id}\").child(\"{id}\").on_click(move |_, _, cx| {{
+            let st = st.clone();
+            let c = c.clone();
+            cx.spawn(async move |cx| {{
+                let text: String = {{ {body} }};
+                st.update(cx, |v, cx| {{ v.text = text; cx.notify(); }});
+            }}).detach();
+        }}))
+}}"
+    )
+}
+
+fn serve_cap(server: &scripted::Server, path: &str, cap: Capability, source: &str) {
+    server.answer(
+        path,
+        scripted::Answer::frames(
+            &scripted::PageSpec::page(path, ("m", "f"), &[("m", source)])
+                .caps(CapabilityMask::EMPTY.with(cap))
+                .props(vec![])
+                .encode()
+                .all(),
+        ),
+    );
+}
+
+fn page_status(h: &Harness, cx: &mut TestAppContext) -> String {
+    h.frame(cx, |w, _| {
+        w.within("page")
+            .find("status")
+            .label()
+            .unwrap_or_default()
+            .to_owned()
+    })
+}
+
+#[gpui_kit::test]
+async fn a_failed_page_shows_why_and_retry_recovers(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    server.answer("/x", scripted::Answer::full(500, "text/plain", b"down"));
+    go(&h, cx, "/x");
+    h.until(cx, "the failure", |w, _| {
+        matches!(w.active().load_state(), LoadState::Failed { .. })
+    })
+    .await;
+    h.frame(cx, |w, _| {
+        let error = w.find("url-error").label().unwrap_or("").to_owned();
+        assert!(error.contains("500") || error.contains("down"), "{error}");
+        assert!(w.try_find("page-error").is_some());
+    });
+    server.answer("/x", scripted::Answer::frames(&doc_bytes("/x", "Back up")));
+    h.frame(cx, |w, cx| w.click("retry", cx));
+    h.ready(cx).await;
+    assert_eq!(h.document_title(cx), "Back up");
+    h.frame(cx, |w, _| assert!(w.try_find("url-error").is_none()));
+}
+
+#[gpui_kit::test]
+async fn a_slow_response_after_another_navigation_is_dropped(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let (answer, pipe) = scripted::Answer::fed();
+    server.answer("/slow", answer);
+    server.answer(
+        "/fast",
+        scripted::Answer::frames(&doc_bytes("/fast", "Fast")),
+    );
+    go(&h, cx, "/slow");
+    cx.run_until_parked();
+    h.frame(cx, |w, _| {
+        assert_eq!(w.find("url-progress").label(), Some("connecting"));
+    });
+    go(&h, cx, "/fast");
+    h.ready(cx).await;
+    pipe.push(&doc_bytes("/slow", "Slow"));
+    pipe.close();
+    cx.run_until_parked();
+    h.frame(cx, |_, _| ());
+    assert_eq!(h.document_title(cx), "Fast");
+    let url = h.update(cx, |w, _| w.active().address().map(|a| a.url()));
+    assert_eq!(url.as_deref(), Some(&*address("/fast")));
+}
+
+#[gpui_kit::test]
+async fn prompts_sit_in_the_chrome_and_pills_revoke(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let read = "match c.read().await { Ok(t) => t, Err(e) => format!(\"err: {}\", e) }";
+    let source = cap_page("ClipboardRead", "read", read);
+    serve_cap(&server, "/p", Capability::ClipboardRead, &source);
+    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("from the clipboard".into())));
+    go(&h, cx, "/p");
+    h.ready(cx).await;
+
+    // The prompt names the origin and the ask, above the page area.
+    h.frame(cx, |w, _| {
+        let prompt = w.find("prompt");
+        assert_eq!(
+            prompt.label(),
+            Some("http://app.test wants to read your clipboard")
+        );
+        let page = w.find("page");
+        assert!(prompt.bounds().bottom() <= page.bounds().top());
+    });
+
+    // Denied: the page gets an error.
+    h.frame(cx, |w, cx| w.click("prompt-deny", cx));
+    h.frame(cx, |w, _| assert!(w.try_find("prompt").is_none()));
+    h.frame(cx, |w, cx| w.within("page").click("read", cx));
+    h.until(cx, "the denied read", |w, _| status(w).starts_with("err"))
+        .await;
+    assert_eq!(
+        page_status(&h, cx),
+        "err: the `ClipboardRead` capability was not granted"
+    );
+
+    // Asked again on the next load; allowed until quit, the read comes from the window's
+    // clipboard.
+    serve_cap(&server, "/p", Capability::ClipboardRead, &source);
+    h.update(cx, |w, cx| w.reload(cx));
+    h.ready(cx).await;
+    h.frame(cx, |w, cx| w.click("prompt-allow-session", cx));
+    h.frame(cx, |w, cx| w.within("page").click("read", cx));
+    h.until(cx, "the clipboard read", |w, _| status(w) != "idle")
+        .await;
+    assert_eq!(page_status(&h, cx), "from the clipboard");
+
+    // The pill revokes; the token the page holds stops working.
+    h.frame(cx, |w, cx| {
+        assert!(
+            w.find("pill-0")
+                .label()
+                .unwrap_or("")
+                .contains("read your clipboard")
+        );
+        w.click("pill-0", cx);
+    });
+    h.frame(cx, |w, _| assert!(w.try_find("pill-0").is_none()));
+    h.frame(cx, |w, cx| w.within("page").click("read", cx));
+    h.until(cx, "the revoked read", |w, _| status(w).starts_with("err"))
+        .await;
+    assert_eq!(
+        page_status(&h, cx),
+        "err: the `ClipboardRead` capability was revoked"
+    );
+}
+
+#[gpui_kit::test]
+async fn navigator_go_moves_the_tab_to_another_origin(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    let go_body = "match c.go(\"http://localhost:4000/elsewhere\") { Ok(_) => \"asked\".to_string(), Err(e) => e }";
+    serve_cap(
+        &server,
+        "/nav",
+        Capability::Navigator,
+        &cap_page("Navigator", "go", go_body),
+    );
+    server.answer_url(
+        "http://localhost:4000/elsewhere",
+        scripted::Answer::frames(&doc_bytes("/elsewhere", "Elsewhere")),
+    );
+    go(&h, cx, "/nav");
+    h.ready(cx).await;
+    let first = h.update(cx, |w, _| {
+        w.active().runtime_tab().unwrap().handle().context().tab
+    });
+    h.frame(cx, |w, cx| w.within("page").click("go", cx));
+    h.until(cx, "the other origin's page", |w, _| {
+        w.active().address().map(|a| a.origin.as_str()) == Some("http://localhost:4000")
+            && matches!(w.active().load_state(), LoadState::Ready { .. })
+    })
+    .await;
+    h.frame(cx, |_, _| ());
+    assert_eq!(h.document_title(cx), "Elsewhere");
+    let second = h.update(cx, |w, _| {
+        w.active().runtime_tab().unwrap().handle().context().tab
+    });
+    assert_ne!(first, second, "a new runtime tab for the new origin");
+    h.frame(cx, |w, _| {
+        assert_eq!(
+            w.find("url").label(),
+            Some("http://localhost:4000/elsewhere")
+        );
+    });
+}
+
+#[gpui_kit::test]
+async fn shortcuts_drive_the_chrome(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    server.answer("/a", scripted::Answer::frames(&doc_bytes("/a", "A")));
+    go(&h, cx, "/a");
+    h.ready(cx).await;
+
+    h.frame(cx, |w, cx| w.press("secondary-t", cx));
+    assert_eq!(h.update(cx, |w, _| w.tabs().len()), 2);
+    // The new tab starts in the URL bar; escape leaves it.
+    let typing = h.update(cx, |w, _| w.active().typing().is_text());
+    assert!(typing, "a new tab focuses the URL bar");
+    h.frame(cx, |w, cx| w.press("escape", cx));
+    assert!(!h.update(cx, |w, _| w.active().typing().is_text()));
+    h.frame(cx, |w, cx| w.press("secondary-w", cx));
+    assert_eq!(h.update(cx, |w, _| w.tabs().len()), 1);
+    assert_eq!(h.document_title(cx), "A");
+
+    h.frame(cx, |w, cx| w.press("secondary-l", cx));
+    let bar = h.update(cx, |w, _| w.active().url_bar());
+    assert_eq!(
+        bar,
+        rweb_browser::urlbar::UrlBar::Editing {
+            text: address("/a")
+        }
+    );
+    h.frame(cx, |w, cx| w.press("escape", cx));
+
+    h.frame(cx, |w, cx| w.press("secondary-alt-i", cx));
+    assert!(h.update(cx, |w, _| w.devtools().is_open()));
+    h.frame(cx, |w, _| assert!(w.try_find("devtools-network").is_some()));
+    h.frame(cx, |w, cx| w.press("secondary-alt-i", cx));
+    assert!(!h.update(cx, |w, _| w.devtools().is_open()));
+
+    h.frame(cx, |w, cx| w.press("secondary-f", cx));
+    assert!(matches!(
+        h.update(cx, |w, _| w.find_bar().clone()),
+        FindBar::Open { .. }
+    ));
+}
