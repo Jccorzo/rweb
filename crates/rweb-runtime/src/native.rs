@@ -1094,7 +1094,9 @@ fn timed_out(url: impl fmt::Display, phase: Phase, after: Duration) -> FetchErro
 
 /// A request that failed after it was handed to hyper.
 fn request_failed(url: &Target, limits: &NativeLimits, e: &hyper::Error) -> FetchError {
-    if e.is_parse_too_large() {
+    // `hyper::Error::is_parse_too_large` exists only with hyper's `server` feature, which
+    // this crate does not need; its message is stable ("message head is too large").
+    if e.is_parse() && e.to_string().contains("too large") {
         return FetchError(format!(
             "`{url}`: the response head is larger than {} bytes or has more than {} header \
              fields",

@@ -653,6 +653,7 @@ async fn the_head_bounds_are_enforced_on_http1_and_http2() {
             .await
             .unwrap_err();
         assert!(err.0.contains(&format!("{base}{path}")), "{err}");
+        assert!(err.0.contains("the response head is larger than"), "{err}");
         // Within the defaults, both are fine.
         let r = NativeFetcher::default()
             .fetch(get(format!("{base}{path}")))
