@@ -111,10 +111,13 @@ impl Answer {
     }
 }
 
+/// Each path with its queue of answers.
+type Queues = Vec<(String, VecDeque<Answer>)>;
+
 /// Answers each URL from its queue; a URL with a sticky answer repeats it. Records requests.
 #[derive(Clone, Default)]
 pub struct Server {
-    queues: Rc<RefCell<Vec<(String, VecDeque<Answer>)>>>,
+    queues: Rc<RefCell<Queues>>,
     pub requests: Rc<RefCell<Vec<Request>>>,
 }
 

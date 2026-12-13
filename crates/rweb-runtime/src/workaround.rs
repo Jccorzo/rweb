@@ -11,6 +11,10 @@
 //! | [`forwarders`] | a method declared in one module's `impl` block cannot be called on a value from another module, and a call that does not resolve in its own module goes to a host function with the same last path segment before other modules |
 //! | [`AMBIENT_MACROS`] | `println!`, `print!`, `eprintln!`, `eprint!` and `dbg!` write to the host's stdout and stderr even in a sandboxed engine |
 //! | [`AMBIENT_NAMES`] | the generated GPUI backend answers `cx.background_executor()` itself, whose `.timer(..)` is a host timer, with no hook to refuse it |
+//!
+//! Not worked around: the generated GPUI backend runs a spawned task on GPUI's executor with no
+//! step budget and no task count, and a backend cannot replace its `spawn`. Each step still runs
+//! under the evaluation limits; the runtime's task bounds hold on the headless backend only.
 
 use std::collections::{BTreeMap, HashMap};
 

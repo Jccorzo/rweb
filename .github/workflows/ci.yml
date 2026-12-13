@@ -23,12 +23,14 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-      - run: cargo test --workspace --all-features
-      - run: cargo doc --no-deps --workspace --all-features
+      # Without `--all-features`: that would build the GPUI backend, which is checked locally.
+      # The example's tests turn on the runtime's `native` feature.
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      - run: cargo doc --no-deps --workspace
         env:
           RUSTDOCFLAGS: -D warnings
-      - run: cargo check -p rweb-protocol -p rweb-sdk --target wasm32-unknown-unknown
+      - run: cargo check -p rweb-protocol -p rweb-sdk -p rweb-runtime --target wasm32-unknown-unknown
       - run: cargo clippy -p rweb-example-orders --no-default-features --all-targets -- -D warnings
 
   msrv:
@@ -37,5 +39,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.94
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --workspace --all-targets --all-features
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace

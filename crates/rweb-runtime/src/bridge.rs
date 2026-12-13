@@ -139,7 +139,7 @@ pub trait TabBackend: UiBackend {
 }
 
 /// The paths of the host functions [`install`] registers (hot-ui also finds each by its last
-/// segment; see [`crate::workaround::alias_forwarders`]).
+/// segment; see [`crate::workaround::forwarders`]).
 pub fn host_function_paths() -> Vec<&'static str> {
     let mut v: Vec<&'static str> = DOC_FNS.iter().chain(SCENE_FNS).copied().collect();
     v.push(RPC_CALL);
@@ -231,7 +231,8 @@ fn install_doc<B: TabBackend>(t: &mut HostTable<B>) {
         Ok(op(DocBlock::quote(blocks)))
     });
     t.register_const("DocBlock::Rule", HotVal::opaque(DocBlock::Rule));
-    let span_fns: [(&str, fn(String) -> InlineSpan); 4] = [
+    type SpanFn = fn(String) -> InlineSpan;
+    let span_fns: [(&str, SpanFn); 4] = [
         ("InlineSpan::text", |s| InlineSpan::text(s)),
         ("InlineSpan::strong", |s| InlineSpan::strong(s)),
         ("InlineSpan::emphasis", |s| InlineSpan::emphasis(s)),
@@ -336,7 +337,7 @@ fn install_doc<B: TabBackend>(t: &mut HostTable<B>) {
                 "row_spans" => {
                     let cells = list(arg(&a, 0)?, "the cells")?
                         .iter()
-                        .map(|c| spans_of(c))
+                        .map(spans_of)
                         .collect::<Result<Vec<_>, _>>()?;
                     b.row_spans(cells)
                 }
@@ -453,7 +454,7 @@ fn install_scene<B: TabBackend>(t: &mut HostTable<B>) {
         let Some(c) = recv.downcast_opaque::<Camera3d>() else {
             return Ok(None);
         };
-        let c = c.clone();
+        let c = *c;
         Ok(Some(op(match m {
             "eye" => c.eye(vec3(arg(&a, 0)?)?),
             "target" => c.target(vec3(arg(&a, 0)?)?),

@@ -526,3 +526,60 @@ fn keyed_state_of_an_incompatible_type_is_reset_with_a_diagnostic() {
     assert_eq!(reset.file, "actions.rs");
     assert!(reset.message.contains("status"), "{reset}");
 }
+
+#[test]
+fn compiled_client_code_calls_through_the_runtime_transport() {
+    use rweb_runtime::transport::ServerRpc;
+    let server = Server::default();
+    let name = RpcName::parse("orders::load_order").unwrap();
+    let schema: rweb_protocol::SchemaHash = S1.parse().unwrap();
+    let rpc = Rc::new(
+        ServerRpc::new(Rc::new(server.clone()), ORIGIN, RuntimeLimits::DEFAULT)
+            .with_schema(&name, schema),
+    );
+    let previous = ServerRpc::install(rpc.clone());
+    server.answer(
+        &rpc_path("orders::load_order"),
+        reply(&Ok::<_, RpcError>(OrderV1 {
+            id: 1,
+            customer: "Ada".into(),
+            open: true,
+        })),
+    );
+    #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq)]
+    struct Order {
+        id: u64,
+        customer: String,
+        open: bool,
+    }
+    let got: Result<Order, RpcError> =
+        run(rweb::rpc::call("orders::load_order", S1, true, (1u64,)));
+    assert_eq!(
+        got,
+        Ok(Order {
+            id: 1,
+            customer: "Ada".into(),
+            open: true
+        })
+    );
+    let req = server.requests.borrow().last().cloned().unwrap();
+    assert_eq!(req.header(http::HEADER_SCHEMA), Some(S1));
+
+    // A conflict is an error for compiled code, and teaches the transport the new schema.
+    server.answer(
+        &rpc_path("orders::load_order"),
+        conflict("orders::load_order", MODELS_V2, &actions(S1B, S2B), S1B),
+    );
+    let got: Result<Order, RpcError> =
+        run(rweb::rpc::call("orders::load_order", S1, true, (1u64,)));
+    let current: rweb_protocol::SchemaHash = S1B.parse().unwrap();
+    assert_eq!(
+        got,
+        Err(RpcError::SchemaConflict {
+            current: Some(current)
+        })
+    );
+    use rweb::rpc::RpcTransport as _;
+    assert_eq!(rpc.schema_of(&name), Some(current));
+    rweb::rpc::__runtime_only_set_transport(previous);
+}

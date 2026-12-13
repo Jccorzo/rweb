@@ -115,6 +115,17 @@ impl Program {
         let mut methods = HashMap::new();
         let mut files = Vec::new();
         for (name, source, items) in modules {
+            if name == workaround::PRELUDE_MODULE {
+                errors.push(Diagnostic::at(
+                    &name,
+                    1,
+                    1,
+                    format!(
+                        "a module may not be named `{name}`: the runtime's prelude has that name"
+                    ),
+                ));
+                continue;
+            }
             match parse_module(&name, &source) {
                 Ok(file) => {
                     errors.extend(vet(&name, &file));
@@ -691,5 +702,17 @@ mod tests {
             Some("impl Clone for State")
         );
         assert_eq!(item_key("not rust"), None);
+    }
+
+    #[test]
+    fn a_module_may_not_take_the_prelude_name() {
+        let src = "pub enum RpcError { Forged }";
+        let errors = Program::analyze(vec![(
+            "rweb".to_owned(),
+            src.to_owned(),
+            vec![SymbolHash::of(src.as_bytes())],
+        )])
+        .unwrap_err();
+        assert!(errors[0].message.contains("prelude"), "{errors:?}");
     }
 }

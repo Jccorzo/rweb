@@ -1,0 +1,198 @@
+# The client runtime
+
+`crates/rweb-runtime` is a browser tab without a window: it fetches a page's frame stream,
+assembles and verifies its code, compiles it on a sandboxed `hot-ui` engine, decodes its props,
+runs it, and carries its server function calls. It is generic over the `hot-ui` backend trait
+and has no GPUI, tokio, threads or clocks in its core, so it builds for
+`wasm32-unknown-unknown`. Everything outside the computation comes in through small traits:
+
+| Trait | What it provides | Implementations |
+|---|---|---|
+| `transport::Fetcher` | one HTTP exchange, the body as a stream of chunks | `native::NativeFetcher` (feature `native`: hyper over tokio, plain HTTP/1.1), test fetchers |
+| `cache::CacheStore` | persistence for verified items | `cache::MemoryStore` |
+| `caps::Embedder` | permission decisions, the clipboard, the file picker | `caps::DefaultEmbedder` (non-elevated allowed, elevated denied, services unavailable) |
+| `bridge::TabBackend` | which tab a running call belongs to | `tree::TreeBackend` (headless), `gpui::GpuiBackend` (feature `gpui`) |
+
+Futures are plain `Future`s polled by whatever executor the embedder has; nothing in the core
+spawns.
+
+## Loading a page
+
+`TabHandle::navigate(path)` sends `GET path` with `Accept: application/x-rweb-frame`,
+`X-Rweb-Mode: full` and the cache digest of the origin's symbol cache in `X-Rweb-Cache`, then
+decodes the stream as it arrives:
+
+1. The route header. If the stream bundles no code, compilation starts at once.
+2. The code bundle: decompressed with a pure-Rust zstd decoder to exactly its declared length,
+   each item checked against its hash, inserted into the cache. Every item the header lists that
+   neither the bundle nor the cache holds is fetched from `/_rweb/sym/<hash>` (deduplicated, at
+   most `max_symbol_fetches` items of at most `max_symbol_bytes` each, each verified and UTF-8).
+   The modules are assembled in manifest order and compiled while the props are still on their
+   way.
+3. The props, decoded against the page's props type; route values converted to their parameter
+   types; capabilities obtained (see below).
+
+A wrong hash, a malformed stream, a non-UTF-8 item or a server error never puts anything in the
+cache that was not verified; a server error after the code keeps the verified code cached.
+
+## The tab state machine
+
+One enum (`tab::TabState`) and one transition function (`TabInstance::apply`), the only place
+the state changes. Every navigation gets a new `NavId`; an event from any other navigation is
+dropped, so a late response of an older navigation never replaces a newer page.
+
+```text
+             Navigate                Header              Compiled
+  (any) ─────────────────▶ Fetching ────────▶ Compiling ─────────▶ AwaitingProps
+                              │                   │                     │ PropsReady
+                              │ LoadFailed / Cancel                     ▼
+                              └──────────────────┴──────────▶ Failed / Ready ◀── Restore (back, forward)
+                                                                        │  ▲
+                                         RenderStarted                  ▼  │ RenderFinished(Ok)
+                                                                    Rendering
+                                                                        │ RenderFinished(Err)
+                                                                        ▼
+                                                                      Failed
+          Ready / Failed(with a page) ── UpgradeStarted ──▶ Upgrading ── UpgradeFinished ──▶ Ready / Failed
+          (any) ── OutOfMemory ──▶ Failed (no page)          (any) ── Close ──▶ Closed (drops every event)
+```
+
+Every state but `Idle` and `Closed` carries the last page that rendered (`last_good`). A failed
+load, compile or render shows that page with a banner and the diagnostic; a failure with no
+earlier page is an error page. `Cancel` returns to the last good page. History keeps at most
+`max_history` entries; back and forward restore a kept page without a request, or load it again
+if memory pressure dropped it.
+
+## The sandbox profile
+
+Page code reaches exactly this, and nothing else:
+
+- **The language as the VM runs it**: values, control flow, closures, `async`/`.await`,
+  `format!` and the formatting macros, `String`, `Vec`, `Option`, `Result`, maps, and the
+  methods the VM implements on them. All computation; no I/O.
+- **The page's own modules**, as the server projected them.
+- **The document model**: `Document::new`; `DocBlock::{heading, paragraph, text, quote}`,
+  `DocBlock::Rule`; `InlineSpan::{text, strong, emphasis, code, link}`, `InlineSpan::LineBreak`;
+  `CodeBlock::new`, `TableBlock::new`, `ListBlock::{bulleted, numbered}`, `ImageBlock::new`;
+  `Alignment::{None, Left, Center, Right}`; methods `Document.{title, block, blocks}`,
+  `CodeBlock.language`, `TableBlock.{align, row, row_spans}`, `ListBlock.item`,
+  `ImageBlock.caption`; `.into()` from a block kind to `DocBlock`.
+- **The 3D scene description**: `Scene3dDesc::new`, `Camera3d::{perspective, orthographic}`,
+  `Light3d::{ambient, directional, point}`, `Model3d::new`, `Color::{rgb, rgba}`,
+  `Color::{WHITE, BLACK}`; methods `Scene3dDesc.{light, model, background}`,
+  `Camera3d.{eye, target, up}`, `Model3d.{translation, rotation, scale, pickable, cast_shadows}`.
+- **Server function stubs**: `::rweb::rpc::call(name, schema, idempotent, args)`, only as the
+  projected stub body.
+- **Capability methods**, on a capability the runtime granted: `OriginHttp.get(path)` (same
+  origin), `OriginKvStore.{get, set, remove}`, `Navigator.go(path)` (same origin, recorded for
+  the embedder in `TabContext::navigation_requests`), `ClipboardRead.read()`,
+  `ClipboardWrite.write(text)`, `FilePickerRead.pick()`, `CrossOriginHttp.get(url)`.
+- **Elements and state** (the backend's): `div`, `h_flex`, `v_flex`; `.id`, `.aria_label`,
+  `.child`, `.children`, `.on_click` and the style methods `p_1 p_2 p_4 px_2 py_1 gap_1 gap_2
+  gap_4 flex flex_col flex_row flex_1 size_full w_full h_full items_center justify_between
+  justify_center text_sm text_lg text_xl font_bold border_1 rounded_md cursor_pointer` and
+  `bg text_color border_color` (with a color); `window.use_keyed_state(key, cx, init)`,
+  `Entity.read`/`update`, `cx.notify()`, `cx.spawn(async move |cx| ..).detach()`. The SDK's
+  `rweb::ui` has the same names natively, so an interactive page's source compiles in the app
+  crate.
+
+Refused before anything runs, each with a diagnostic at file:line:col: `println!`, `print!`,
+`eprintln!`, `eprint!`, `dbg!`, `env!`, `option_env!`, `include_str!`, `include_bytes!`, `unsafe`, `extern`, `cx.background_executor()` and `foreground_executor()`,
+and a module named `rweb`. Paths into `std::fs`, `std::process`, `std::env`, `std::net`,
+`std::thread`, `std::time`, the clipboard, URL opening, file dialogs and quitting are not
+registered anywhere, so they fail as unknown functions or methods, by full path, through `use`,
+and through `use ... as`.
+
+## Capabilities
+
+A capability value exists in page code only as an opaque host value the runtime makes, when
+both hold:
+
+1. the route header asks for it (the page's signature declared the parameter), and
+2. the embedder allows it for the page's origin: `Embedder::decide` for ordinary capabilities,
+   the explicit `Embedder::confirm_elevated` callback for the elevated ones (`ClipboardRead`,
+   `ClipboardWrite`, `FilePickerRead`, `CrossOriginHttp`).
+
+The value wraps the SDK's own type, made through its runtime-only constructor, around a grant
+in the runtime's grant table. Grants are per origin, asked for once per origin, and revocable
+(`TabHandle::revoke`, `GrantTable::revoke_origin`). Every capability method re-checks at the
+call that the grant exists, is active, is of the kind the method needs and belongs to the
+calling tab's origin. A struct literal, a `Default`, a constructor, a decoded value (from props
+or a server function's result) or a page type with the same name is never a capability; a copy
+of a capability is the same grant, so revoking it reaches every copy.
+
+`CrossOriginHttp` is granted to the page's origin; the URL it may reach is checked at each call
+to be an absolute `http(s)` URL.
+
+## Limits
+
+Always on, configurable through `RuntimeLimits` (`with_*` builders). Every limit hit is a
+diagnostic with a location; the tab and the runtime stay usable.
+
+| Limit | Default |
+|---|---|
+| operations per render / per event callback | 100 000 / 250 000 |
+| call depth | 64 |
+| collection length | 16 384 items |
+| string length | 256 KiB |
+| VM heap per run | the smaller of 64 MiB and what the tab's hard memory bound leaves (at least 64 KiB) |
+| tasks alive per tab | 64 |
+| steps per task chain (a task and the tasks it spawns) | 10 000 |
+| symbol fetches per load / size of one item | 256 / 1 MiB |
+| server function response | 16 MiB |
+| key-value store per origin | 1 MiB |
+| history entries | 50 |
+| symbol cache per origin | 32 MiB (least recently used unpinned items go first) |
+| tab memory, soft / hard | 48 MiB / 96 MiB |
+| frame stream and wire decoding | `FrameLimits::DEFAULT`, `WireLimits::DEFAULT` |
+
+Tab memory counts the code and props of every page the tab keeps, its history and its share of
+the symbol cache. Over the soft bound the tab drops the pages of history entries it is not
+showing (back loads them again), then trims the cache; over the hard bound the page fails with
+an out-of-memory error page.
+
+## Server function calls and skew upgrade
+
+A call from page code is encoded against the stub's argument types, sent with its schema hash
+and the cache digest, and decoded against its return type. A transport failure, a refused
+request or a server status is the function's `Err(RpcError::..)`, never a failed task.
+
+On `409` the response carries the code the function's stub needs. The runtime installs it into
+the calling page as a new version of its modules: each item the update sends replaces the item
+of the same module that declares the same name, new items are added, and every other item stays
+(the update holds only what the stub needs, not the whole page). The new code is compiled on a
+scratch engine first; if it does not compile, the old code stays live and the tab shows the
+diagnostic. Keyed state migrates through the engine's type registry at its next read: added
+fields take their defaults, removed fields are dropped, and a value that cannot migrate is reset
+to its initializer with a `Notice::StateReset` diagnostic. A call already in flight keeps the
+code version it started in.
+
+Then, if the function is idempotent, the call is sent again with the new schema; otherwise it
+resolves to `Err(RpcError::SchemaConflict { current })` and the tab records
+`Notice::UpdatedNotRetried`. An installed update records `Notice::Updated`. Two calls that get
+the same update install it once; the second finds the page already current.
+
+Compiled (native) client code calls through `transport::ServerRpc`, the SDK's `RpcTransport`
+over a fetcher: it cannot take new code, so a `409` is `RpcError::SchemaConflict`.
+
+## Backends
+
+- `tree::TreeBackend`: a headless element tree (`TreeTab` renders, clicks by element id, runs
+  tasks). Always built; used by the tests.
+- `gpui::GpuiBackend` (feature `gpui`, `cargo +stable` only, `gpui-kit = "=0.10.0"`): the
+  backend `hot-ui`'s bridge macro generates, with the runtime's host table added once
+  (`gpui::backend`). `Runtime::open_gpui_tab` ties a tab to its window. Tested headlessly with
+  feature `gpui-test`. Known gap: the generated backend runs spawned tasks without the
+  runtime's task count and step-chain bounds (each step still runs under the evaluation
+  limits).
+
+Every backend gets the same host table from one builder (`bridge::install`). Document and scene
+pages produce the SDK's `Document` and `Scene3dDesc` values on every backend; drawing them is
+the embedder's.
+
+## hot-ui 0.2.0 workarounds
+
+All in `crates/rweb-runtime/src/workaround.rs`, one marked place each: integer literals above
+`i64::MAX`, `WireType::Hint` and `use` imports, cross-module paths and glob imports, methods
+called across modules, host functions answering calls by their last path segment, the print
+macros in a sandboxed engine, and the GPUI backend's background executor.

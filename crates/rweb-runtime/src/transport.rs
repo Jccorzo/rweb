@@ -476,6 +476,91 @@ pub struct ConflictCode {
     pub current: Option<SchemaHash>,
 }
 
+/// The SDK's [`RpcTransport`](rweb::rpc::RpcTransport) over a [`Fetcher`], for compiled
+/// (native) client code: [`rweb::rpc::call`] and compiled stubs reach the server through it once
+/// it is installed for the thread with [`ServerRpc::install`].
+///
+/// Compiled code cannot take new code, so a `409` is the error
+/// [`RpcError::SchemaConflict`] with the server's current schema, which the transport also
+/// records for [`schema_of`](rweb::rpc::RpcTransport::schema_of). Interpreted pages do not use
+/// this: their calls go through their tab, which upgrades them.
+pub struct ServerRpc {
+    fetcher: Rc<dyn Fetcher>,
+    origin: String,
+    limits: RuntimeLimits,
+    stats: TransferStats,
+    schemas: Rc<std::cell::RefCell<std::collections::HashMap<String, SchemaHash>>>,
+}
+
+impl ServerRpc {
+    /// Calls to `origin` through `fetcher`, within `limits`.
+    pub fn new(fetcher: Rc<dyn Fetcher>, origin: impl Into<String>, limits: RuntimeLimits) -> Self {
+        ServerRpc {
+            fetcher,
+            origin: origin.into(),
+            limits,
+            stats: TransferStats::default(),
+            schemas: Default::default(),
+        }
+    }
+
+    /// Records the schema hash of server function `name`, as the build step knows it.
+    pub fn with_schema(self, name: &RpcName, schema: SchemaHash) -> Self {
+        self.schemas.borrow_mut().insert(name.to_string(), schema);
+        self
+    }
+
+    /// What the calls received.
+    pub fn stats(&self) -> &TransferStats {
+        &self.stats
+    }
+
+    /// Installs `this` as the thread's transport; returns the one it replaced.
+    pub fn install(this: Rc<ServerRpc>) -> Option<Rc<dyn rweb::rpc::RpcTransport>> {
+        rweb::rpc::__runtime_only_set_transport(Some(this))
+    }
+}
+
+impl rweb::rpc::RpcTransport for ServerRpc {
+    fn schema_of(&self, name: &RpcName) -> Option<SchemaHash> {
+        self.schemas.borrow().get(&name.to_string()).copied()
+    }
+
+    fn send(&self, request: rweb::rpc::RpcRequest) -> rweb::rpc::RpcFuture {
+        let fetcher = self.fetcher.clone();
+        let origin = self.origin.clone();
+        let limits = self.limits;
+        let stats = self.stats.clone();
+        let schemas = self.schemas.clone();
+        Box::pin(async move {
+            let outcome = rpc_exchange(
+                &*fetcher,
+                &origin,
+                &request.name,
+                request.schema,
+                request.body,
+                None,
+                &limits,
+                &stats,
+            )
+            .await?;
+            match outcome {
+                RpcOutcome::Reply(bytes) => Ok(bytes),
+                RpcOutcome::Conflict(code) => {
+                    if let Some(current) = code.current {
+                        schemas
+                            .borrow_mut()
+                            .insert(request.name.to_string(), current);
+                    }
+                    Err(RpcError::SchemaConflict {
+                        current: code.current,
+                    })
+                }
+            }
+        })
+    }
+}
+
 /// How a server function exchange ended, when it ended with an answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RpcOutcome {
@@ -666,10 +751,13 @@ pub(crate) mod test_support {
         }
     }
 
+    /// Each URL with its queue of answers.
+    pub type Routes = Vec<(String, VecDeque<Canned>)>;
+
     /// Answers each URL from a queue of canned responses; records every request.
     #[derive(Clone, Default)]
     pub struct CannedFetcher {
-        pub routes: Rc<RefCell<Vec<(String, VecDeque<Canned>)>>>,
+        pub routes: Rc<RefCell<Routes>>,
         pub requests: Rc<RefCell<Vec<Request>>>,
     }
 

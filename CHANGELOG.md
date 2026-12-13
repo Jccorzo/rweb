@@ -61,6 +61,37 @@
   `rpc::DecodeLimits` (depth and value count) for server function arguments;
   `RpcError::InvalidSchema` (`rpc::call` takes the schema hash as its `"0x..."` text, since the
   VM cannot hold a `u64` literal above `i64::MAX`); `Document::describe`.
+- `rweb-runtime`, the client runtime (core generic over the `hot-ui` backend trait, no GPUI,
+  tokio, threads or clocks; builds for `wasm32-unknown-unknown`):
+  - transport: the `Fetcher` trait, page requests with the cache digest, incremental decoding,
+    compilation as soon as the code is in while the props are on their way, verified and
+    bounded symbol fetches, server function exchanges with typed errors;
+  - the symbol cache: content-addressed, verified on insert and on load from a `CacheStore`,
+    byte budget with least-recently-used eviction of unpinned items, the digest built from it;
+  - tabs: one state enum and one transition function, a navigation generation that drops late
+    responses, history with back, forward, reload and cancel, failures that keep the last good
+    page with a banner, an error page for a failed first load;
+  - the sandbox: one host table builder shared by every backend, ambient APIs refused with
+    located diagnostics, evaluation limits always on, bounded tasks and task chains;
+  - capabilities: granted only for what the route header asks and the embedder allows, elevated
+    ones only through an explicit callback, per origin, revocable, re-checked at every use;
+  - per-tab memory accounting with a soft bound (drop history pages, trim the cache) and a hard
+    bound (out-of-memory error page);
+  - skew upgrade on `409`: the update's items merged into the page's modules, compiled on a
+    scratch engine first, keyed state migrated through the type registry, idempotent calls
+    repeated, others resolved to `SchemaConflict` with a notice;
+  - `tree::TreeBackend`, a headless backend; `transport::ServerRpc`, the SDK's `RpcTransport`
+    for compiled client code; feature `native`: `native::NativeFetcher` (hyper over tokio);
+    feature `gpui`: `gpui::GpuiBackend` from `hot-ui`'s bridge macro on `gpui-kit` 0.10.0
+    (`cargo +stable` only), with a headless test under feature `gpui-test`.
+- `rweb-sdk`: `ui`, the element types interactive pages are written against (`div`, `h_flex`,
+  `v_flex`, `Div`, `Window::use_keyed_state`, `Entity`, `App::spawn`, `Task`, `Context::notify`),
+  in the prelude, so an interactive page's source compiles natively.
+- `examples/orders`: an interactive page (`/orders/{id}/actions`) that calls both server
+  functions from click handlers, with a busy guard on the one that is not idempotent; client
+  tests that run the runtime against the server over loopback.
+- `docs/RUNTIME.md`: the runtime's state machine, sandbox profile, capability model, limits and
+  skew upgrade.
 - `docs/PROTOCOL.md`: the protocol, byte by byte; page, symbol and RPC responses and status
   codes, the HTML boot hook, `X-Rweb-Idempotent`.
 - `docs/SERVER.md`: projection, slicing, negotiation, schema skew, and what the projector

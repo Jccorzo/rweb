@@ -297,9 +297,11 @@ of the function's return value, a `Result<T, E>`; a function's own error is an `
 Conflict` with a code-only frame stream (`Content-Type: application/x-rweb-frame`, flag
 `CODE_ONLY`) whose route header has the function's name as its target, no entry point, no
 capabilities, and the modules the function's client stub needs, with every item the request's
-optional `X-Rweb-Cache` digest does not claim bundled. The client loads that code and retries the
-call by itself only if the function is idempotent; otherwise it tells the user the page was
-updated.
+optional `X-Rweb-Cache` digest does not claim bundled. The modules of a `409` are partial: they
+hold what the stub needs, not the whole page, so the client merges them into the calling page's
+modules of the same names (an item replaces the item that declares the same name; items the
+response does not mention stay). The client loads that code and retries the call by itself only
+if the function is idempotent; otherwise it tells the user the page was updated.
 
 Every response for a function that exists carries `X-Rweb-Schema` (the server's current hash)
 and `X-Rweb-Idempotent` (`true` or `false`, as the function is declared). The server checks, in

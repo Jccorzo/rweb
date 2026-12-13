@@ -971,7 +971,7 @@ impl<B: TabBackend> TabInstance<B> {
             Err(error) => {
                 self.apply(TabEvent::RenderFinished(Err(error.clone())));
                 match self.state.shown() {
-                    Some(old) => match self.run_page(old, window.as_deref_mut(), cx) {
+                    Some(old) => match self.run_page(old, window, cx) {
                         Ok(output) => View::Page {
                             page: old,
                             output,
