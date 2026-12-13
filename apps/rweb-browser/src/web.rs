@@ -427,26 +427,24 @@ impl WebSurfaces {
         scroll: Scroll,
         cookies: Vec<WebCookie>,
     ) -> Result<SurfaceId, WebError> {
+        let show = self
+            .backend
+            .borrow()
+            .as_ref()
+            .ok_or(WebError::NoBackend)?
+            .active
+            == Some(key);
         let t = self.apply(
             SurfaceMove::Open {
                 url: url.to_owned(),
                 scroll,
+                show,
             },
             cookies,
         )?;
-        let Some(id) = t.opened else {
-            return Err(WebError::NoBackend);
-        };
-        let front = {
-            let mut guard = self.backend.borrow_mut();
-            let Some(b) = guard.as_mut() else {
-                return Err(WebError::NoBackend);
-            };
+        let id = t.opened.ok_or(WebError::NoBackend)?;
+        if let Some(b) = self.backend.borrow_mut().as_mut() {
             b.owners.insert(id, key);
-            b.active == Some(key)
-        };
-        if front {
-            self.apply(SurfaceMove::Show(id), Vec::new())?;
         }
         Ok(id)
     }

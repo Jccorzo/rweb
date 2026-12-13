@@ -65,13 +65,16 @@ pub enum SurfaceState {
 /// A move of the pool.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SurfaceMove {
-    /// A new surface at `url`, live and not shown yet.
+    /// A new surface at `url`, live; the one shown when `show` (its tab is in front), so it
+    /// is made visible and never counts as a hidden one.
     Open {
         /// The first page.
         url: String,
         /// Where to scroll it once loaded (zero for the top; a page the history comes back
         /// to is put where it was).
         scroll: Scroll,
+        /// Whether it is the one shown.
+        show: bool,
     },
     /// Its tab became the one shown (any other surface is no longer shown).
     Show(SurfaceId),
@@ -305,7 +308,7 @@ impl SurfacePool {
         let mut transition = Transition::default();
         let effects = &mut transition.effects;
         match mv {
-            SurfaceMove::Open { url, scroll } => {
+            SurfaceMove::Open { url, scroll, show } => {
                 check_url(&url)?;
                 let id = SurfaceId(self.next_id);
                 self.next_id += 1;
@@ -324,6 +327,9 @@ impl SurfacePool {
                     },
                 );
                 transition.opened = Some(id);
+                if show {
+                    self.shown = Some(id);
+                }
             }
             SurfaceMove::Show(id) => {
                 self.held(id)?;
@@ -574,6 +580,7 @@ mod tests {
             .apply(SurfaceMove::Open {
                 url: url.into(),
                 scroll: Scroll::default(),
+                show: false,
             })
             .unwrap();
         (t.opened.unwrap(), t.effects)
@@ -605,17 +612,47 @@ mod tests {
             .apply(SurfaceMove::Open {
                 url: "https://a.test/doc".into(),
                 scroll,
+                show: false,
             })
             .unwrap();
         let id = t.opened.unwrap();
         assert!(matches!(
             &t.effects[..],
-            [Effect::Create { scroll: s, .. }] if *s == scroll
+            [Effect::Create { scroll: s, visible: false, .. }] if *s == scroll
         ));
         assert!(matches!(
             pool.state(id),
             SurfaceState::Live { scroll: s, .. } if s == scroll
         ));
+    }
+
+    #[test]
+    fn a_surface_opened_shown_is_made_visible_and_pushes_no_hidden_one_out() {
+        let mut pool = SurfacePool::new(1);
+        let (a, _) = open(&mut pool, "https://a.test/");
+        pool.apply(SurfaceMove::Show(a)).unwrap();
+        let (b, _) = open(&mut pool, "https://b.test/");
+        pool.apply(SurfaceMove::Show(b)).unwrap();
+        // `a` is the one hidden surface the cap keeps. A surface opened shown takes the
+        // place of `b`, which is then the one hidden: `a` sleeps, not before.
+        let t = pool
+            .apply(SurfaceMove::Open {
+                url: "https://c.test/".into(),
+                scroll: Scroll::default(),
+                show: true,
+            })
+            .unwrap();
+        let c = t.opened.unwrap();
+        assert!(pool.is_visible(c));
+        assert!(matches!(
+            t.effects
+                .iter()
+                .find(|e| matches!(e, Effect::Create { .. })),
+            Some(Effect::Create { visible: true, .. })
+        ));
+        assert!(matches!(pool.state(a), SurfaceState::Hibernated { .. }));
+        assert!(matches!(pool.state(b), SurfaceState::Live { .. }));
+        assert!(!pool.is_visible(b));
     }
 
     #[test]
@@ -1008,7 +1045,8 @@ mod tests {
         assert_eq!(
             pool.apply(SurfaceMove::Open {
                 url: long.clone(),
-                scroll: Scroll::default()
+                scroll: Scroll::default(),
+                show: false,
             }),
             Err(MoveError::UrlTooLong)
         );

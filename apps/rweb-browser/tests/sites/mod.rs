@@ -310,3 +310,130 @@ pub fn page(session: &Session) -> Document {
         .encode()
         .all()
 }
+
+// --- A browser over these sites -------------------------------------------------------------
+
+use std::rc::Rc;
+
+use rweb_browser::embedder::{BrowserEmbedder, ServiceRequest};
+use rweb_browser::net::ThreadedFetcher;
+use rweb_browser::tab::{BrowserTab, Finished, LoadState, Nav};
+use rweb_browser::tabs::Tabs;
+use rweb_browser::web::{SurfaceMaker, WebProfile, WebSurfaces};
+use rweb_runtime::cookies::CookieJar;
+use rweb_runtime::native::NativeConfig;
+use rweb_runtime::{Runtime, RuntimeLimits};
+use rweb_webview::WebFallbackMode;
+use rweb_webview::scripted::ScriptedFactory;
+
+/// What a browser window holds for its tabs, over real HTTP: the profile's jar (applied by
+/// the network thread), one embedder, the web profile and the window's surfaces.
+pub struct Browser {
+    /// The profile's cookies.
+    pub jar: CookieJar,
+    /// The embedder (queues addresses for the system browser).
+    pub embedder: Rc<BrowserEmbedder>,
+    /// The policy and the known Rust origins.
+    pub profile: Rc<WebProfile>,
+    /// The window's surfaces.
+    pub web: Rc<WebSurfaces>,
+    /// The runtime.
+    pub runtime: Rc<Runtime>,
+}
+
+impl Browser {
+    /// The unrestricted policy with scripted surfaces made by `factory`.
+    pub fn scripted(factory: &ScriptedFactory) -> Self {
+        Self::new(
+            WebFallbackMode::UnrestrictedPublic,
+            &[],
+            Some(factory.clone()),
+            8,
+            false,
+        )
+    }
+
+    /// A browser under `mode` (with `native` origins known from the start), making surfaces
+    /// with `maker` (none: no web view), keeping at most `cap` hidden surfaces live.
+    pub fn new(
+        mode: WebFallbackMode,
+        native: &[&str],
+        maker: Option<impl SurfaceMaker + 'static>,
+        cap: usize,
+        ephemeral: bool,
+    ) -> Self {
+        let jar = CookieJar::default();
+        let embedder = Rc::new(BrowserEmbedder::new());
+        let fetcher = ThreadedFetcher::native(NativeConfig::default(), jar.clone()).unwrap();
+        let runtime = Rc::new(rweb_browser::runtime(
+            Rc::new(fetcher),
+            embedder.clone(),
+            RuntimeLimits::DEFAULT,
+            None,
+        ));
+        let profile = Rc::new(
+            WebProfile::new(mode, native, jar.clone())
+                .unwrap()
+                .ephemeral(ephemeral),
+        );
+        let mut web = WebSurfaces::new(profile.clone(), embedder.clone());
+        if let Some(maker) = maker {
+            web = web.with_backend_and_cap(maker, cap);
+        }
+        Self {
+            jar,
+            embedder,
+            profile,
+            web: Rc::new(web),
+            runtime,
+        }
+    }
+
+    /// A tab, in front.
+    pub fn tab(&self) -> BrowserTab {
+        let tab = BrowserTab::with_web(self.runtime.clone(), self.web.clone());
+        self.web.set_active(Some(tab.web_key()));
+        tab
+    }
+
+    /// A tab list.
+    pub fn tabs(&self) -> Tabs {
+        Tabs::with_web(self.runtime.clone(), self.web.clone())
+    }
+
+    /// The addresses queued for the system browser since the last call.
+    pub fn opened_outside(&self) -> Vec<String> {
+        self.embedder
+            .take_requests()
+            .into_iter()
+            .filter_map(|r| match r {
+                ServiceRequest::OpenExternally(url) => Some(url),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// Runs `nav` and every navigation it continues as (redirects to other origins, the page to
+/// go back to) to the end; how many ran. Panics if one was overtaken.
+pub fn settle(tab: &mut BrowserTab, nav: Nav) -> usize {
+    let mut next = Some(nav);
+    let mut ran = 0;
+    while let Some(nav) = next.take() {
+        ran += 1;
+        let result = block_on(nav.future);
+        match tab.finished(nav.generation, result) {
+            Finished::Overtaken => panic!("an overtaken navigation"),
+            Finished::Taken => {}
+            Finished::Continue(n) => next = Some(n),
+        }
+    }
+    ran
+}
+
+/// Starts a navigation with `f`, settles it, and returns the load state.
+pub fn visit(tab: &mut BrowserTab, f: impl FnOnce(&mut BrowserTab) -> Option<Nav>) -> LoadState {
+    let nav = f(tab).expect("a navigation");
+    settle(tab, nav);
+    tab.load_state()
+}
