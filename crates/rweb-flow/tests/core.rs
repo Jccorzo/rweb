@@ -1,0 +1,746 @@
+//! The core without a window: heights and anchoring, shaping and line breaking with the bundled
+//! font, layout of every block kind, selection and copy, find, and document updates.
+
+use proptest::prelude::*;
+use rweb::doc::{CodeBlock, DocBlock, Document, ImageBlock, InlineSpan, ListBlock, TableBlock};
+use rweb_flow::fenwick::{HeightTree, ScrollAnchor, Virtualizer};
+use rweb_flow::find::{CaseMode, FindMatch, FindOptions, Finder, search};
+use rweb_flow::flat::DocIndex;
+use rweb_flow::flow::{BlockHeight, Flow, Painter};
+use rweb_flow::paragraph::{Glyph, StyleRun, break_paragraph, shape_paragraph};
+use rweb_flow::selection::{DocPos, Granularity, SelectionRange, copy_markdown, copy_text};
+use rweb_flow::shaper::{BreakParams, Shaper, TextStyle};
+use rweb_flow::testing::{article, harfrust_shaper, word_count};
+use rweb_flow::theme::{Color, Theme};
+use rweb_flow::units::{Lu, Rect};
+
+// --- Heights ---------------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+enum Op {
+    Set(usize, i64),
+    Splice(usize, usize, Vec<i64>),
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        (any::<usize>(), 0i64..5000).prop_map(|(i, h)| Op::Set(i, h)),
+        (
+            any::<usize>(),
+            0usize..4,
+            prop::collection::vec(0i64..5000, 0..5)
+        )
+            .prop_map(|(i, n, h)| Op::Splice(i, n, h)),
+    ]
+}
+
+fn naive_find(h: &[i64], y: i64) -> Option<(usize, i64)> {
+    if h.is_empty() {
+        return None;
+    }
+    if y < 0 {
+        return Some((0, y));
+    }
+    let mut top = 0;
+    for (i, &x) in h.iter().enumerate() {
+        if y < top + x {
+            return Some((i, y - top));
+        }
+        top += x;
+    }
+    let last = h.len() - 1;
+    Some((last, y - (top - h[last])))
+}
+
+proptest! {
+    #[test]
+    fn the_tree_matches_a_plain_list(
+        heights in prop::collection::vec(0i64..5000, 0..200),
+        ops in prop::collection::vec(op(), 0..40),
+        probes in prop::collection::vec(-100i64..1_200_000, 1..30),
+    ) {
+        let mut model = heights.clone();
+        let mut tree = HeightTree::from_heights(heights.iter().map(|h| Lu(*h)));
+        for op in ops {
+            match op {
+                Op::Set(i, h) if !model.is_empty() => {
+                    let i = i % model.len();
+                    model[i] = h;
+                    tree.set(i, Lu(h));
+                }
+                Op::Set(..) => {}
+                Op::Splice(i, n, h) => {
+                    let start = if model.is_empty() { 0 } else { i % (model.len() + 1) };
+                    let end = (start + n).min(model.len());
+                    model.splice(start..end, h.iter().copied());
+                    tree.splice(start..end, h.iter().map(|h| Lu(*h)));
+                }
+            }
+            prop_assert_eq!(tree.len(), model.len());
+            prop_assert_eq!(tree.total().0, model.iter().sum::<i64>());
+        }
+        for b in 0..=model.len() {
+            prop_assert_eq!(tree.prefix_sum(b).0, model[..b].iter().sum::<i64>());
+        }
+        for y in probes {
+            prop_assert_eq!(tree.find_block_at_offset(Lu(y)).map(|(b, o)| (b, o.0)), naive_find(&model, y));
+        }
+    }
+
+    /// Changing the height of a block above the anchor never moves what the reader sees: the
+    /// anchor stays, and the pixel offset moves by exactly the change.
+    #[test]
+    fn heights_above_the_anchor_do_not_move_the_content(
+        heights in prop::collection::vec(1i64..5000, 2..100),
+        at in any::<usize>(),
+        changes in prop::collection::vec((any::<usize>(), 1i64..5000), 1..20),
+    ) {
+        let mut v = Virtualizer::new(heights.iter().map(|h| Lu(*h)));
+        v.set_viewport_height(Lu(100));
+        let total: i64 = heights.iter().sum();
+        v.scroll_to(Lu((at % total as usize) as i64));
+        for (i, h) in changes {
+            let anchor = v.anchor();
+            if anchor.block == 0 {
+                break;
+            }
+            let i = i % anchor.block;
+            let old = v.tree().height(i);
+            let before = v.scroll_offset();
+            let moved = v.set_height(i, Lu(h));
+            if v.scroll_offset() < v.max_scroll() || before + (Lu(h) - old) <= v.max_scroll() {
+                prop_assert_eq!(v.anchor(), anchor);
+                prop_assert_eq!(moved, Lu(h) - old);
+            }
+        }
+    }
+}
+
+#[test]
+fn an_anchor_follows_its_block_through_splices() {
+    let mut v = Virtualizer::new([Lu(100); 10]);
+    v.set_viewport_height(Lu(50));
+    v.set_anchor(ScrollAnchor {
+        block: 6,
+        offset: Lu(30),
+    });
+    v.splice(1..3, [Lu(10); 5]);
+    assert_eq!(
+        v.anchor(),
+        ScrollAnchor {
+            block: 9,
+            offset: Lu(30)
+        }
+    );
+    v.splice(0..0, [Lu(7)]);
+    assert_eq!(v.anchor().block, 10);
+}
+
+// --- Shaping and line breaking ----------------------------------------------------------------
+
+fn style(s: &mut impl Shaper, size: Lu) -> TextStyle {
+    let theme = Theme::default();
+    TextStyle {
+        font: s.resolve_font(&theme.body_font),
+        size,
+    }
+}
+
+fn advance(s: &mut impl Shaper, st: TextStyle) -> i64 {
+    let p = shape_paragraph(s, "a", &[StyleRun { len: 1, style: st }], st);
+    i64::from(p.glyphs[0].advance)
+}
+
+fn lines_of(text: &str, width_chars: i64) -> Vec<String> {
+    let mut s = harfrust_shaper();
+    let st = style(&mut s, Lu::whole_px(16));
+    let adv = advance(&mut s, st);
+    let p = shape_paragraph(
+        &mut s,
+        text,
+        &[StyleRun {
+            len: text.len() as u32,
+            style: st,
+        }],
+        st,
+    );
+    // Room for `width_chars` advances and a little less than one more.
+    let width = Lu(adv * width_chars + adv / 2);
+    let l = break_paragraph(&p, BreakParams::wrap(width, Lu::whole_px(32), 150));
+    l.lines
+        .iter()
+        .map(|l| text[l.bytes.start as usize..l.bytes.end as usize].to_owned())
+        .collect()
+}
+
+#[test]
+fn the_bundled_font_is_monospaced_and_shapes() {
+    let mut s = harfrust_shaper();
+    let st = style(&mut s, Lu::whole_px(16));
+    // Fira Mono: 600 units of 1000 per em, so 9.6 px at 16 px.
+    assert!((advance(&mut s, st) - Lu::px(9.6).0).abs() <= 1);
+    let m = s.metrics(st.font, st.size);
+    assert!(m.ascent > Lu::ZERO && m.descent > Lu::ZERO);
+}
+
+#[test]
+fn lines_break_at_spaces_and_spaces_hang() {
+    assert_eq!(lines_of("aaaa bbbb cccc", 10), ["aaaa bbbb ", "cccc"]);
+    assert_eq!(lines_of("aaaa bbbb cccc", 9), ["aaaa bbbb ", "cccc"]);
+    assert_eq!(lines_of("aaaa bbbb cccc", 8), ["aaaa ", "bbbb ", "cccc"]);
+    // A run of spaces at the end of a line hangs, however long.
+    assert_eq!(lines_of("aaaa          bb", 6), ["aaaa          ", "bb"]);
+}
+
+#[test]
+fn mandatory_breaks_end_lines() {
+    // A line's bytes end before its break.
+    assert_eq!(
+        lines_of("ab\ncd\r\nef\u{2029}g", 40),
+        ["ab", "cd", "ef", "g"]
+    );
+    assert_eq!(lines_of("ab\n\ncd", 40), ["ab", "", "cd"]);
+}
+
+#[test]
+fn long_words_break_at_graphemes() {
+    assert_eq!(lines_of("abcdefghijkl", 5), ["abcde", "fghij", "kl"]);
+    // A combining sequence stays whole: "e\u{301}" is one grapheme.
+    let l = lines_of("abcde\u{301}fgh", 4);
+    assert_eq!(l, ["abcd", "e\u{301}fgh"]);
+}
+
+#[test]
+fn hyphens_and_punctuation_follow_uax14() {
+    assert_eq!(lines_of("well-known fact", 6), ["well-", "known ", "fact"]);
+}
+
+#[test]
+fn tabs_advance_to_the_next_stop() {
+    let mut s = harfrust_shaper();
+    let st = style(&mut s, Lu::whole_px(16));
+    let text = "a\tb";
+    let p = shape_paragraph(&mut s, text, &[StyleRun { len: 3, style: st }], st);
+    let l = break_paragraph(&p, BreakParams::no_wrap(Lu::whole_px(32), 150));
+    // "b" starts at the first stop after "a".
+    let b = l.lines[0].glyphs.start as usize + 2;
+    assert_eq!(l.x[b], Lu::whole_px(32).0 as i32);
+}
+
+#[test]
+fn right_to_left_text_keeps_its_bytes() {
+    let mut s = harfrust_shaper();
+    let st = style(&mut s, Lu::whole_px(16));
+    let text = "abc \u{5D0}\u{5D1}\u{5D2} def";
+    let p = shape_paragraph(
+        &mut s,
+        text,
+        &[StyleRun {
+            len: text.len() as u32,
+            style: st,
+        }],
+        st,
+    );
+    // Every byte of the text is covered by exactly one cluster, in logical order.
+    let mut clusters: Vec<u32> = p.glyphs.iter().map(|g| g.cluster).collect();
+    clusters.dedup();
+    let mut sorted = clusters.clone();
+    sorted.sort_unstable();
+    assert_eq!(clusters, sorted);
+    let l = break_paragraph(&p, BreakParams::no_wrap(Lu::whole_px(32), 150));
+    // The Hebrew run is drawn right to left: its first letter is right of its last.
+    let g = |c: u32| p.glyphs.iter().position(|g| g.cluster == c).unwrap();
+    assert!(l.x[g(4)] > l.x[g(8)]);
+    assert!(l.x[g(0)] < l.x[g(4)]);
+    assert!(l.x[g(8)] < l.x[g(text.len() as u32 - 3)]);
+}
+
+#[test]
+fn style_runs_shape_at_their_own_size() {
+    let mut s = harfrust_shaper();
+    let small = style(&mut s, Lu::whole_px(10));
+    let big = style(&mut s, Lu::whole_px(20));
+    let runs = [
+        StyleRun {
+            len: 2,
+            style: small,
+        },
+        StyleRun { len: 2, style: big },
+    ];
+    let p = shape_paragraph(&mut s, "aabb", &runs, small);
+    assert_eq!(p.glyphs[0].advance * 2, p.glyphs[2].advance);
+    let l = break_paragraph(&p, BreakParams::no_wrap(Lu::whole_px(32), 150));
+    // The line is as tall as its biggest text.
+    assert!(l.height >= Lu::whole_px(30));
+}
+
+// --- Layout and the flow ------------------------------------------------------------------------
+
+fn every_kind() -> Document {
+    Document::new()
+        .block(DocBlock::heading(1, "Title"))
+        .block(DocBlock::paragraph([
+            InlineSpan::text("Some "),
+            InlineSpan::strong("bold"),
+            InlineSpan::text(" and "),
+            InlineSpan::link("https://example.com/a", "a link"),
+            InlineSpan::text(" and "),
+            InlineSpan::code("code"),
+            InlineSpan::text("."),
+        ]))
+        .block(
+            ListBlock::numbered(["one", "two"])
+                .item([
+                    DocBlock::text("three"),
+                    ListBlock::bulleted(["nested"]).into(),
+                ])
+                .into(),
+        )
+        .block(DocBlock::quote([
+            DocBlock::text("quoted"),
+            DocBlock::text("twice"),
+        ]))
+        .block(CodeBlock::new("fn main() {\n\tprintln!(\"hi\");\n}").into())
+        .block(
+            TableBlock::new(["Item", "Qty"])
+                .row(["Card", "2"])
+                .row(["Theme", "10"])
+                .into(),
+        )
+        .block(DocBlock::Image(
+            ImageBlock::new("https://example.com/i.png", "a picture").caption("its caption"),
+        ))
+        .block(DocBlock::Rule)
+        .block(DocBlock::text("end"))
+}
+
+#[derive(Default)]
+struct Recorder {
+    quads: Vec<(Rect, Color)>,
+    glyphs: usize,
+    images: Vec<String>,
+}
+
+impl Painter for Recorder {
+    fn quad(&mut self, rect: Rect, color: Color) {
+        self.quads.push((rect, color));
+    }
+    fn glyph(&mut self, _x: Lu, _baseline: Lu, _glyph: &Glyph, _size: Lu, _color: Color) {
+        self.glyphs += 1;
+    }
+    fn image(&mut self, _rect: Rect, src: &str) {
+        self.images.push(src.to_owned());
+    }
+}
+
+fn flow(doc: Document, w: i64, h: i64) -> Flow<rweb_flow::shaper::HarfRustShaper> {
+    let mut f = Flow::new(harfrust_shaper(), Theme::default());
+    f.set_viewport(Lu::whole_px(w), Lu::whole_px(h));
+    f.set_document(doc);
+    f.prepare();
+    f
+}
+
+#[test]
+fn every_block_kind_lays_out_and_paints() {
+    let f = flow(every_kind(), 800, 2000);
+    let mut r = Recorder::default();
+    let stats = f.paint(&mut r);
+    assert_eq!(stats.blocks, 9);
+    assert!(r.glyphs > 80);
+    assert_eq!(r.images, ["https://example.com/i.png"]);
+    let theme = Theme::default();
+    for color in [
+        theme.colors.code_background,
+        theme.colors.quote_bar,
+        theme.colors.table_header,
+        theme.colors.rule,
+        theme.colors.image_placeholder,
+    ] {
+        assert!(r.quads.iter().any(|(_, c)| *c == color), "{color:?}");
+    }
+    for b in 0..9 {
+        assert_eq!(f.block_height_state(b), Some(BlockHeight::Exact));
+    }
+}
+
+#[test]
+fn estimates_are_close_to_exact_heights_for_prose() {
+    let doc = article(3000);
+    let mut f = flow(doc.clone(), 800, 600);
+    let estimated: Vec<Lu> = f.virtualizer().tree().heights().collect();
+    for b in 0..f.block_count() {
+        f.layout(b);
+    }
+    let exact: Vec<Lu> = f.virtualizer().tree().heights().collect();
+    let total_e: i64 = estimated.iter().map(|h| h.0).sum();
+    let total_x: i64 = exact.iter().map(|h| h.0).sum();
+    let ratio = total_e as f64 / total_x as f64;
+    assert!((0.6..1.6).contains(&ratio), "estimate/exact = {ratio}");
+}
+
+#[test]
+fn the_article_has_the_size_asked_for() {
+    let n = word_count(&article(25_000));
+    assert!((25_000..27_000).contains(&n), "{n}");
+}
+
+#[test]
+fn scrolling_far_keeps_layouts_bounded() {
+    let mut f = flow(article(25_000), 800, 600);
+    let first = f.stats();
+    let mut most = 0;
+    for _ in 0..200 {
+        f.scroll_by(Lu::whole_px(900));
+        f.prepare();
+        most = most.max(f.stats().retained_layouts);
+    }
+    assert_eq!(
+        f.scroll_offset(),
+        f.virtualizer().max_scroll(),
+        "scrolled to the end"
+    );
+    assert!(f.content_height() > Lu::whole_px(50_000));
+    assert!(most < 60, "{most} layouts retained");
+    assert!(f.stats().blocks_laid_out > first.blocks_laid_out);
+}
+
+#[test]
+fn a_width_change_reuses_shaping() {
+    let mut f = flow(article(3000), 800, 600);
+    let before = f.stats().cache;
+    f.set_viewport(Lu::whole_px(500), Lu::whole_px(600));
+    f.prepare();
+    let after = f.stats().cache;
+    assert_eq!(
+        after.shaped_misses, before.shaped_misses,
+        "no paragraph shaped again"
+    );
+    assert!(after.shaped_hits > before.shaped_hits);
+    assert!(
+        after.lines_misses > before.lines_misses,
+        "lines broken again at the new width"
+    );
+}
+
+#[test]
+fn the_cache_stays_within_its_budget() {
+    let mut f = flow(article(25_000), 800, 600);
+    f.cache_mut().set_budget(256 << 10);
+    for _ in 0..300 {
+        f.scroll_by(Lu::whole_px(700));
+        f.prepare();
+        assert!(f.stats().cache.bytes <= 256 << 10);
+    }
+    assert!(f.stats().cache.evictions > 0);
+}
+
+#[test]
+fn replacing_the_document_lays_out_only_the_changed_block() {
+    let doc = every_kind();
+    let mut f = flow(doc.clone(), 800, 2000);
+    let laid = f.stats().blocks_laid_out;
+    let misses = f.stats().cache.shaped_misses;
+    let mut changed = doc.clone();
+    changed.blocks[3] = DocBlock::quote([DocBlock::text("quoted"), DocBlock::text("three times")]);
+    let update = f.set_document(changed);
+    assert_eq!(update.replaced, 3..4);
+    assert_eq!(update.inserted, 1);
+    f.prepare();
+    assert_eq!(f.stats().blocks_laid_out, laid + 1);
+    // Only the changed paragraph is shaped again.
+    assert_eq!(f.stats().cache.shaped_misses, misses + 1);
+    // The same document again changes nothing.
+    let same = f.document().clone();
+    assert_eq!(f.set_document(same).replaced, 0..0);
+}
+
+#[test]
+fn an_image_size_changes_its_block_height() {
+    let mut f = flow(every_kind(), 800, 2000);
+    let before = f.virtualizer().tree().height(6);
+    f.set_image_size(
+        "https://example.com/i.png",
+        Lu::whole_px(400),
+        Lu::whole_px(600),
+    );
+    f.prepare();
+    let after = f.virtualizer().tree().height(6);
+    assert!(
+        after > before + Lu::whole_px(300),
+        "{before:?} -> {after:?}"
+    );
+}
+
+// --- Selection and copy -------------------------------------------------------------------------
+
+#[test]
+fn copy_spans_blocks_that_were_never_laid_out() {
+    let doc = article(25_000);
+    let mut f = flow(doc.clone(), 800, 600);
+    let last = f.block_count() - 1;
+    assert_eq!(f.block_height_state(last), Some(BlockHeight::Estimated));
+    f.begin_selection(DocPos::new(1, 0), Granularity::Character);
+    f.extend_selection(DocPos::new(last, 4));
+    let text = f.selected_text();
+    let index = DocIndex::new(&doc.blocks);
+    assert!(text.starts_with(&index.blocks[1].text));
+    assert!(text.ends_with(&index.blocks[last].text[..4]));
+    // Every block in between is there, separated by blank lines.
+    let with_text = index.blocks[1..=last]
+        .iter()
+        .filter(|b| !b.text.is_empty())
+        .count();
+    assert_eq!(text.split("\n\n").count(), with_text);
+    let md = f.selected_markdown();
+    assert!(md.starts_with("## Section 1"));
+    assert!(md.contains("](<https://example.com/"));
+    assert!(md.contains("| Item | Quantity | Notes |"));
+}
+
+#[test]
+fn copy_clips_the_end_blocks_and_keeps_structure() {
+    let doc = every_kind();
+    let index = DocIndex::new(&doc.blocks);
+    // From "bold" in the paragraph to "tw" of the list's second item.
+    let p = &index.blocks[1].text;
+    let start = DocPos::new(1, p.find("bold").unwrap() as u32);
+    let end = DocPos::new(2, index.blocks[2].text.find("two").unwrap() as u32 + 2);
+    let r = SelectionRange::new(end, start);
+    assert_eq!(copy_text(&index, r), "bold and a link and code.\n\none\ntw");
+    assert_eq!(
+        copy_markdown(&doc, &index, r),
+        "**bold** and [a link](<https://example.com/a>) and `code`.\n\n1. one\n2. tw"
+    );
+}
+
+#[test]
+fn copying_table_cells_uses_tabs_and_keeps_the_header() {
+    let doc = every_kind();
+    let index = DocIndex::new(&doc.blocks);
+    let t = &index.blocks[5].text;
+    let r = SelectionRange::new(
+        DocPos::new(5, t.find("Card").unwrap() as u32),
+        DocPos::new(5, t.len() as u32),
+    );
+    assert_eq!(copy_text(&index, r), "Card\t2\nTheme\t10");
+    assert_eq!(
+        copy_markdown(&doc, &index, r),
+        "| Item | Qty |\n| --- | --- |\n| Card | 2 |\n| Theme | 10 |"
+    );
+}
+
+#[test]
+fn word_and_paragraph_selection_extend_by_whole_units() {
+    let mut f = flow(every_kind(), 800, 2000);
+    let p = f.index().blocks[1].text.clone();
+    f.begin_selection(DocPos::new(1, 1), Granularity::Word);
+    assert_eq!(f.selected_text(), "Some");
+    f.extend_selection(DocPos::new(1, p.find("link").unwrap() as u32 + 1));
+    assert_eq!(f.selected_text(), "Some bold and a link");
+    f.begin_selection(DocPos::new(2, 5), Granularity::Paragraph);
+    assert_eq!(f.selected_text(), "two");
+    f.select_all();
+    assert!(f.selected_text().starts_with("Title\n\nSome bold"));
+    assert!(f.selected_text().ends_with("end"));
+}
+
+#[test]
+fn hit_testing_finds_text_and_links() {
+    let mut f = flow(every_kind(), 800, 2000);
+    let p = f.index().blocks[1].text.clone();
+    let at = p.find("link").unwrap() as u32;
+    let rects = f.range_rects(SelectionRange::new(
+        DocPos::new(1, at),
+        DocPos::new(1, at + 4),
+    ));
+    assert_eq!(rects.len(), 1);
+    let r = rects[0];
+    let x = r.x + f.column_x() + r.w / 2;
+    let y = r.y + r.h / 2 - f.scroll_offset();
+    let hit = f.hit_test(x, y).unwrap();
+    assert_eq!(hit.link.as_deref(), Some("https://example.com/a"));
+    assert_eq!(hit.pos.block, 1);
+    assert!((at..at + 4).contains(&hit.pos.offset));
+    // Left of the text: the start of the line, no link.
+    let hit = f.hit_test(Lu::ZERO, y).unwrap();
+    assert_eq!(hit.pos, DocPos::new(1, 0));
+    assert_eq!(hit.link, None);
+}
+
+#[test]
+fn positions_snap_to_graphemes() {
+    let doc = Document::new().block(DocBlock::text("ae\u{301}b"));
+    let mut f = flow(doc, 800, 600);
+    f.begin_selection(DocPos::new(0, 2), Granularity::Character);
+    assert_eq!(f.selection().range().unwrap().anchor, DocPos::new(0, 1));
+}
+
+// --- Find ---------------------------------------------------------------------------------------
+
+fn found(doc: &Document, q: &str, case: CaseMode) -> Vec<(usize, std::ops::Range<u32>)> {
+    let index = DocIndex::new(&doc.blocks);
+    let mut finder = Finder::new();
+    let t = finder.begin(q, FindOptions { case }, 1).unwrap();
+    let r = search(&index, &t);
+    finder.apply(r, 0).unwrap();
+    finder
+        .matches()
+        .iter()
+        .map(|m| (m.block, m.range.clone()))
+        .collect()
+}
+
+#[test]
+fn find_reports_overlapping_matches() {
+    let doc = Document::new().block(DocBlock::text("aaaa"));
+    assert_eq!(
+        found(&doc, "aa", CaseMode::Sensitive),
+        [(0, 0..2), (0, 1..3), (0, 2..4)]
+    );
+}
+
+#[test]
+fn find_matches_across_style_runs() {
+    let doc = Document::new().block(DocBlock::paragraph([
+        InlineSpan::text("ord"),
+        InlineSpan::strong("er"),
+        InlineSpan::link("/x", " total"),
+    ]));
+    assert_eq!(found(&doc, "order tot", CaseMode::Sensitive), [(0, 0..9)]);
+}
+
+#[test]
+fn find_case_modes() {
+    let doc = Document::new().block(DocBlock::text("Straße STRASSE Ärger ärger İx"));
+    assert_eq!(found(&doc, "strasse", CaseMode::Sensitive), []);
+    assert_eq!(found(&doc, "strasse", CaseMode::AsciiInsensitive).len(), 1);
+    // ASCII-insensitive leaves non-ASCII letters alone.
+    assert_eq!(found(&doc, "ärger", CaseMode::AsciiInsensitive).len(), 1);
+    assert_eq!(found(&doc, "ärger", CaseMode::UnicodeInsensitive).len(), 2);
+    // Lowercasing, not folding: "ß" is not "ss".
+    assert_eq!(
+        found(&doc, "strasse", CaseMode::UnicodeInsensitive).len(),
+        1
+    );
+    // Matches map back to the original bytes: "İ" lowercases to two characters.
+    let text = "Straße STRASSE Ärger ärger İx";
+    let i = text.find('İ').unwrap() as u32;
+    assert_eq!(
+        found(&doc, "i\u{307}x", CaseMode::UnicodeInsensitive),
+        [(0, i..i + 3)]
+    );
+    // A match may not end inside the expansion of one character.
+    assert_eq!(found(&doc, "i", CaseMode::UnicodeInsensitive), []);
+}
+
+#[test]
+fn find_handles_multibyte_text() {
+    let doc = Document::new().block(DocBlock::text("日本語の日本"));
+    assert_eq!(
+        found(&doc, "日本", CaseMode::Sensitive),
+        [(0, 0..6), (0, 12..18)]
+    );
+}
+
+#[test]
+fn a_growing_query_refines_the_previous_matches() {
+    let doc = article(5000);
+    let index = DocIndex::new(&doc.blocks);
+    for case in [
+        CaseMode::Sensitive,
+        CaseMode::AsciiInsensitive,
+        CaseMode::UnicodeInsensitive,
+    ] {
+        let mut finder = Finder::new();
+        let o = FindOptions { case };
+        let mut query = String::new();
+        for c in "the order".chars() {
+            query.push(c);
+            let t = finder.begin(&query, o, 1).unwrap();
+            let refined = t.refine.is_some();
+            let r = search(&index, &t);
+            assert_eq!(r.refined, refined);
+            finder.apply(r, 0).unwrap();
+            let full = search(&index, &Finder::new().begin(&query, o, 1).unwrap());
+            assert_eq!(
+                finder.matches(),
+                full.matches.as_slice(),
+                "{query:?} {case:?}"
+            );
+        }
+        assert!(!finder.matches().is_empty());
+    }
+}
+
+#[test]
+fn stale_find_results_are_dropped() {
+    let doc = Document::new().block(DocBlock::text("card theme card"));
+    let index = DocIndex::new(&doc.blocks);
+    let mut finder = Finder::new();
+    let slow = finder.begin("card", FindOptions::default(), 1).unwrap();
+    let fast = finder.begin("theme", FindOptions::default(), 1).unwrap();
+    let fast_r = search(&index, &fast);
+    let slow_r = search(&index, &slow);
+    finder.apply(fast_r, 0).unwrap();
+    assert!(finder.apply(slow_r, 0).is_err());
+    assert_eq!(
+        finder.matches(),
+        [FindMatch {
+            block: 0,
+            range: 5..10
+        }]
+    );
+    // A cleared query drops results too.
+    let t = finder.begin("card", FindOptions::default(), 1).unwrap();
+    finder.clear();
+    assert!(finder.apply(search(&index, &t), 0).is_err());
+}
+
+#[test]
+fn find_results_for_an_older_document_are_dropped() {
+    let mut f = flow(every_kind(), 800, 600);
+    let t = f.begin_find("quoted", FindOptions::default()).unwrap();
+    let r = search(f.index(), &t);
+    let mut doc = f.document().clone();
+    doc.blocks.remove(0);
+    f.set_document(doc);
+    assert!(f.apply_find(r).is_err());
+}
+
+#[test]
+fn find_jumps_to_far_matches_and_wraps() {
+    let mut doc = article(25_000);
+    doc.blocks
+        .push(DocBlock::text("a unique needle at the end"));
+    let mut f = flow(doc, 800, 600);
+    let s = f.find("unique needle", FindOptions::default());
+    assert_eq!(s.matches, 1);
+    assert_eq!(s.current, Some(0));
+    let last = f.block_count() - 1;
+    assert!(f.visible_blocks().contains(&last));
+    assert_eq!(f.block_height_state(last), Some(BlockHeight::Exact));
+    f.prepare();
+    let theme = Theme::default();
+    let mut r = Recorder::default();
+    f.paint(&mut r);
+    assert!(r.quads.iter().any(|(_, c)| *c == theme.colors.find_current));
+    assert_eq!(f.find_next().current, Some(0));
+
+    let n = f
+        .find(
+            "order",
+            FindOptions {
+                case: CaseMode::AsciiInsensitive,
+            },
+        )
+        .matches;
+    assert!(n > 10);
+    let first = f.find_summary().current.unwrap();
+    assert_eq!(f.find_previous().current, Some((first + n - 1) % n));
+    // A new document re-runs the query.
+    let mut doc = f.document().clone();
+    doc.blocks.push(DocBlock::text("one more order"));
+    f.set_document(doc);
+    assert_eq!(f.find_summary().matches, n + 1);
+}

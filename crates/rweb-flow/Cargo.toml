@@ -1,0 +1,39 @@
+[package]
+name = "rweb-flow"
+description = "The rweb document view: lays out, virtualizes, selects and searches long documents, with a GPUI element."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+# The bundled test font is in the source tree only; nothing outside `testing` reads it.
+include = ["src/**", "tests/**", "benches/**", "fonts/**", "Cargo.toml"]
+
+[features]
+default = ["harfrust"]
+# The pure-Rust shaper over HarfRust: headless layout, tests and benches.
+harfrust = ["dep:harfrust"]
+# The `DocumentFlow` GPUI element and the shaper over GPUI's text system. Builds on the
+# stable toolchain only.
+gpui = ["dep:gpui-kit"]
+# GPUI's headless test harness, for the `gpui` tests.
+gpui-test = ["gpui", "gpui-kit/test-support"]
+# Test and bench helpers: the bundled font (Fira Mono, SIL OFL 1.1) and a generated article.
+testing = ["harfrust"]
+
+[dependencies]
+rweb-sdk.workspace = true
+blake3.workspace = true
+harfrust = { workspace = true, optional = true }
+icu_segmenter.workspace = true
+unicode-bidi.workspace = true
+memchr.workspace = true
+gpui-kit = { workspace = true, optional = true }
+
+[dev-dependencies]
+rweb-flow = { path = ".", features = ["testing"] }
+proptest.workspace = true
+
+[lints]
+workspace = true

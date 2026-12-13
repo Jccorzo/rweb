@@ -1,0 +1,955 @@
+//! [`Flow`]: the document view's retained state without a window. It owns the document, its
+//! text index, the virtualizer, the layouts of the blocks near the viewport, the shaping cache,
+//! the selection and the find state, and decides every transition between them. The GPUI
+//! element is a thin layer that turns events into calls on a `Flow` and paints what
+//! [`Flow::paint`] hands its [`Painter`].
+//!
+//! # Laziness
+//!
+//! Every block starts with an estimated height ([`crate::layout::estimate_block`]). Before a
+//! frame, [`Flow::prepare`] lays out exactly the blocks in the viewport and an overscan margin
+//! around it, replacing their estimates (the scroll anchor keeps what the reader sees still),
+//! repeats until the set is stable, and drops the retained layouts of blocks far from the
+//! viewport. Their exact heights stay; only the paint data goes. Anything that needs a block's
+//! geometry off screen (hit testing during a drag, jumping to a find match, selection
+//! rectangles) lays it out on demand.
+//!
+//! # Document updates
+//!
+//! [`Flow::set_document`] compares block content hashes: the common prefix and suffix are kept
+//! with their text index, their exact heights and their retained layouts; only the blocks in
+//! between are flattened and estimated again (and laid out when they come into view).
+//! Shaping is cached by content, so even a re-laid-out block whose paragraphs did not change
+//! reuses its shaping. The scroll anchor follows its block (see [`Virtualizer::splice`]); a
+//! document with no block in common with the previous one starts at the top. The selection is
+//! kept when it is outside the replaced blocks (cleared otherwise), and an active find query is
+//! run again on the new document.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use rweb::doc::Document;
+
+use crate::fenwick::{ScrollAlign, ScrollAnchor, Virtualizer};
+use crate::find::{FindMatch, FindOptions, FindResults, FindTicket, Finder, Stale, search};
+use crate::flat::{BlockHash, DocIndex, FlatBlock, SegmentKind};
+use crate::layout::{
+    BlockLayout, Fonts, ImageSizes, LayoutEnv, ParaBox, estimate_block, layout_block,
+};
+use crate::paragraph::Glyph;
+use crate::selection::{DocPos, Granularity, Selection, SelectionRange, copy_markdown, copy_text};
+use crate::shaper::{CacheStats, ShapeCache, Shaper};
+use crate::theme::{Color, Theme};
+use crate::units::{Lu, Rect};
+
+/// Receives what to paint, in viewport coordinates (origin at the view's top-left).
+pub trait Painter {
+    /// A filled rectangle.
+    fn quad(&mut self, rect: Rect, color: Color);
+    /// A glyph with its pen position on the baseline.
+    #[allow(clippy::too_many_arguments)]
+    fn glyph(&mut self, x: Lu, baseline: Lu, glyph: &Glyph, size: Lu, color: Color);
+    /// An image's box (painted over its placeholder when the painter has its pixels).
+    fn image(&mut self, rect: Rect, src: &str);
+}
+
+/// Whether a block's height is an estimate or exact at the current column width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockHeight {
+    /// Estimated from text lengths.
+    Estimated,
+    /// Measured by laying the block out.
+    Exact,
+}
+
+/// Counters and sizes, for tests and reports.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FlowStats {
+    /// Blocks laid out since the flow was made (each call of the block layout).
+    pub blocks_laid_out: u64,
+    /// Layouts retained now.
+    pub retained_layouts: usize,
+    /// Bytes those layouts hold besides the shaping they share with the cache.
+    pub retained_bytes: usize,
+    /// Blocks whose height is exact.
+    pub exact_blocks: usize,
+    /// Bytes of the text index.
+    pub index_bytes: usize,
+    /// The shaping cache.
+    pub cache: CacheStats,
+}
+
+/// What [`Flow::paint`] painted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PaintStats {
+    /// Blocks.
+    pub blocks: usize,
+    /// Lines.
+    pub lines: usize,
+    /// Glyphs.
+    pub glyphs: usize,
+    /// Rectangles.
+    pub quads: usize,
+}
+
+/// What [`Flow::set_document`] changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentUpdate {
+    /// The old blocks that were replaced.
+    pub replaced: core::ops::Range<usize>,
+    /// How many new blocks took their place.
+    pub inserted: usize,
+}
+
+/// A point resolved to the document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hit {
+    /// The position.
+    pub pos: DocPos,
+    /// The link under the point, if the point is on a link's text.
+    pub link: Option<String>,
+}
+
+/// A summary of the find state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FindSummary {
+    /// How many matches.
+    pub matches: usize,
+    /// The current one.
+    pub current: Option<usize>,
+}
+
+/// The document view's state. See the module documentation.
+pub struct Flow<S: Shaper> {
+    shaper: S,
+    theme: Theme,
+    fonts: Fonts,
+    cache: ShapeCache,
+    document: Document,
+    index: DocIndex,
+    generation: u64,
+    heights: Vec<BlockHeight>,
+    virt: Virtualizer,
+    layouts: HashMap<usize, Arc<BlockLayout>>,
+    viewport_width: Lu,
+    column: Lu,
+    images: ImageSizes,
+    selection: Selection,
+    finder: Finder,
+    laid_out: u64,
+}
+
+impl<S: Shaper> core::fmt::Debug for Flow<S> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Flow")
+            .field("shaper", &self.shaper.name())
+            .field("blocks", &self.index.len())
+            .field("anchor", &self.virt.anchor())
+            .field("selection", &self.selection)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<S: Shaper> Flow<S> {
+    /// An empty view over `shaper` with `theme`.
+    pub fn new(mut shaper: S, theme: Theme) -> Self {
+        let fonts = Fonts::resolve(&mut shaper, &theme);
+        let mut cache = ShapeCache::default();
+        cache.check_generation(shaper.generation());
+        Self {
+            shaper,
+            theme,
+            fonts,
+            cache,
+            document: Document::default(),
+            index: DocIndex::default(),
+            generation: 0,
+            heights: Vec::new(),
+            virt: Virtualizer::default(),
+            layouts: HashMap::new(),
+            viewport_width: Lu::ZERO,
+            column: Lu::whole_px(1),
+            images: ImageSizes::new(),
+            selection: Selection::None,
+            finder: Finder::new(),
+            laid_out: 0,
+        }
+    }
+
+    /// The shaper.
+    pub fn shaper(&self) -> &S {
+        &self.shaper
+    }
+
+    /// The shaper, to add fonts (a changed [`Shaper::generation`] drops cached shaping and
+    /// lays out again).
+    pub fn shaper_mut(&mut self) -> &mut S {
+        &mut self.shaper
+    }
+
+    /// The theme.
+    pub fn theme(&self) -> &Theme {
+        &self.theme
+    }
+
+    /// Changes the theme: fonts resolved again, every block estimated again.
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.theme = theme;
+        self.fonts = Fonts::resolve(&mut self.shaper, &self.theme);
+        let w = self.viewport_width;
+        self.viewport_width = Lu(-1);
+        self.set_viewport_width(w);
+        self.reestimate_all();
+    }
+
+    /// The document.
+    pub fn document(&self) -> &Document {
+        &self.document
+    }
+
+    /// Its text index.
+    pub fn index(&self) -> &DocIndex {
+        &self.index
+    }
+
+    /// Changes with every new document.
+    pub fn document_generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The number of blocks.
+    pub fn block_count(&self) -> usize {
+        self.index.len()
+    }
+
+    /// The virtualizer (heights and the scroll anchor).
+    pub fn virtualizer(&self) -> &Virtualizer {
+        &self.virt
+    }
+
+    /// Whether each block's height is exact.
+    pub fn block_height_state(&self, block: usize) -> Option<BlockHeight> {
+        self.heights.get(block).copied()
+    }
+
+    /// The column width text is laid out at.
+    pub fn column_width(&self) -> Lu {
+        self.column
+    }
+
+    /// The column's left edge in the viewport.
+    pub fn column_x(&self) -> Lu {
+        ((self.viewport_width - self.column) / 2)
+            .max(self.theme.page_padding.min(self.viewport_width / 2))
+    }
+
+    /// Counters and sizes.
+    pub fn stats(&self) -> FlowStats {
+        FlowStats {
+            blocks_laid_out: self.laid_out,
+            retained_layouts: self.layouts.len(),
+            retained_bytes: self.layouts.values().map(|l| l.heap_bytes()).sum(),
+            exact_blocks: self
+                .heights
+                .iter()
+                .filter(|h| **h == BlockHeight::Exact)
+                .count(),
+            index_bytes: self.index.heap_bytes(),
+            cache: self.cache.stats(),
+        }
+    }
+
+    /// The shaping cache (to change its budget).
+    pub fn cache_mut(&mut self) -> &mut ShapeCache {
+        &mut self.cache
+    }
+
+    // --- Document -----------------------------------------------------------------------
+
+    /// Shows `doc`. See the module documentation.
+    pub fn set_document(&mut self, doc: Document) -> DocumentUpdate {
+        if doc == self.document && self.generation > 0 {
+            return DocumentUpdate {
+                replaced: 0..0,
+                inserted: 0,
+            };
+        }
+        let old_hashes: Vec<BlockHash> = self.index.blocks.iter().map(|b| b.hash).collect();
+        let new_hashes: Vec<BlockHash> = doc.blocks.iter().map(BlockHash::of).collect();
+        let prefix = old_hashes
+            .iter()
+            .zip(&new_hashes)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let max_suffix = old_hashes.len().min(new_hashes.len()) - prefix;
+        let suffix = old_hashes
+            .iter()
+            .rev()
+            .zip(new_hashes.iter().rev())
+            .take(max_suffix)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let old = prefix..old_hashes.len() - suffix;
+        let new = prefix..new_hashes.len() - suffix;
+        let flats: Vec<Arc<FlatBlock>> = doc.blocks[new.clone()]
+            .iter()
+            .map(|b| Arc::new(FlatBlock::new(b)))
+            .collect();
+        let estimates: Vec<Lu> = flats
+            .iter()
+            .map(|f| estimate_block(f, &self.theme, self.column, &self.images))
+            .collect();
+        self.index.blocks.splice(old.clone(), flats);
+        self.heights.splice(
+            old.clone(),
+            core::iter::repeat_n(BlockHeight::Estimated, new.len()),
+        );
+        self.virt.splice(old.clone(), estimates);
+        // Retained layouts: drop the replaced, shift the ones after.
+        let layouts = core::mem::take(&mut self.layouts);
+        for (b, l) in layouts {
+            if b < old.start {
+                self.layouts.insert(b, l);
+            } else if b >= old.end {
+                self.layouts.insert(b - old.len() + new.len(), l);
+            }
+        }
+        if prefix == 0 && suffix == 0 {
+            // Nothing in common: a different document, read from the top.
+            self.virt.scroll_to(Lu::ZERO);
+        }
+        self.selection.remap(old.clone(), new.len());
+        self.document = doc;
+        self.generation += 1;
+        if let Some((q, o)) = self.finder.query().map(|(q, o)| (q.to_owned(), o)) {
+            self.find(&q, o);
+        }
+        DocumentUpdate {
+            replaced: old,
+            inserted: new.len(),
+        }
+    }
+
+    /// Records the size of the image at `src` (from its pixels): blocks showing it are
+    /// estimated again at that size and laid out when visible, with the scroll anchor kept.
+    pub fn set_image_size(&mut self, src: &str, width: Lu, height: Lu) {
+        if self.images.get(src) == Some(&(width, height)) {
+            return;
+        }
+        self.images.insert(src.to_owned(), (width, height));
+        for b in 0..self.index.len() {
+            let shows = self.index.blocks[b].segments.iter().any(|s| {
+                matches!(s.kind, SegmentKind::ImageAlt { src: i } if self.index.blocks[b].links[i as usize] == src)
+            });
+            if shows {
+                self.layouts.remove(&b);
+                self.heights[b] = BlockHeight::Estimated;
+                let h = estimate_block(
+                    &self.index.blocks[b],
+                    &self.theme,
+                    self.column,
+                    &self.images,
+                );
+                self.virt.set_height(b, h);
+            }
+        }
+    }
+
+    // --- Viewport and scrolling ----------------------------------------------------------
+
+    /// Sets the viewport's size. A new column width estimates every block again (keeping the
+    /// anchor block and the anchor's relative position in it) and drops retained layouts;
+    /// shaping is reused from tier 1 of the cache.
+    pub fn set_viewport(&mut self, width: Lu, height: Lu) {
+        self.set_viewport_width(width);
+        self.virt.set_viewport_height(height);
+    }
+
+    fn set_viewport_width(&mut self, width: Lu) {
+        if width == self.viewport_width {
+            return;
+        }
+        self.viewport_width = width;
+        let pad = self.theme.page_padding.min(width / 2);
+        let mut column = (width - pad * 2).max(Lu::whole_px(1));
+        if let Some(max) = self.theme.max_content_width {
+            column = column.min(max);
+        }
+        if column != self.column {
+            self.column = column;
+            self.reestimate_all();
+        }
+    }
+
+    fn reestimate_all(&mut self) {
+        let anchor = self.virt.anchor();
+        let old_h = if self.virt.is_empty() {
+            Lu::ZERO
+        } else {
+            self.virt.tree().height(anchor.block)
+        };
+        let estimates: Vec<Lu> = self
+            .index
+            .blocks
+            .iter()
+            .map(|f| estimate_block(f, &self.theme, self.column, &self.images))
+            .collect();
+        let viewport = self.virt.viewport_height();
+        self.virt = Virtualizer::new(estimates);
+        self.virt.set_viewport_height(viewport);
+        self.heights = vec![BlockHeight::Estimated; self.index.len()];
+        self.layouts.clear();
+        if !self.virt.is_empty() {
+            let new_h = self
+                .virt
+                .tree()
+                .height(anchor.block.min(self.virt.len() - 1));
+            self.virt.set_anchor(ScrollAnchor {
+                block: anchor.block,
+                offset: anchor.offset.scale(new_h.0, old_h.0.max(1)),
+            });
+        }
+    }
+
+    /// The scroll offset (derived from the anchor).
+    pub fn scroll_offset(&self) -> Lu {
+        self.virt.scroll_offset()
+    }
+
+    /// The scroll anchor.
+    pub fn anchor(&self) -> ScrollAnchor {
+        self.virt.anchor()
+    }
+
+    /// Scrolls by `dy` (positive moves the content up).
+    pub fn scroll_by(&mut self, dy: Lu) {
+        self.virt.scroll_by(dy);
+    }
+
+    /// Scrolls to offset `y`.
+    pub fn scroll_to(&mut self, y: Lu) {
+        self.virt.scroll_to(y);
+    }
+
+    /// The viewport's height.
+    pub fn viewport_height(&self) -> Lu {
+        self.virt.viewport_height()
+    }
+
+    /// The height of the content.
+    pub fn content_height(&self) -> Lu {
+        self.virt.content_height()
+    }
+
+    /// One line's scroll distance (the body line height).
+    pub fn line_step(&self) -> Lu {
+        self.theme.line_height(self.theme.body_size)
+    }
+
+    fn overscan(&self) -> Lu {
+        (self.virt.viewport_height() / 2).max(Lu::whole_px(200))
+    }
+
+    /// The blocks in the viewport.
+    pub fn visible_blocks(&self) -> core::ops::Range<usize> {
+        self.virt.visible_blocks(Lu::ZERO)
+    }
+
+    /// Lays out the blocks in and near the viewport and drops far ones. See the module
+    /// documentation.
+    pub fn prepare(&mut self) {
+        self.cache_generation();
+        let overscan = self.overscan();
+        // Each pass lays out at least one more block, so this ends.
+        loop {
+            let range = self.virt.visible_blocks(overscan);
+            let missing: Vec<usize> = range.filter(|b| !self.layouts.contains_key(b)).collect();
+            if missing.is_empty() {
+                break;
+            }
+            for b in missing {
+                self.layout(b);
+            }
+        }
+        let keep = self.virt.visible_blocks(overscan * 3);
+        self.layouts.retain(|b, _| keep.contains(b));
+    }
+
+    fn cache_generation(&mut self) {
+        let g = self.shaper.generation();
+        let before = self.cache.stats().invalidations;
+        self.cache.check_generation(g);
+        if self.cache.stats().invalidations != before {
+            self.fonts = Fonts::resolve(&mut self.shaper, &self.theme);
+            self.reestimate_all();
+        }
+    }
+
+    /// The layout of `block`, laid out now if it is not retained (its exact height replaces
+    /// the estimate, anchored).
+    pub fn layout(&mut self, block: usize) -> Arc<BlockLayout> {
+        if let Some(l) = self.layouts.get(&block) {
+            return l.clone();
+        }
+        let mut env = LayoutEnv {
+            shaper: &mut self.shaper,
+            cache: &mut self.cache,
+            theme: &self.theme,
+            fonts: &self.fonts,
+            images: &self.images,
+        };
+        let l = Arc::new(layout_block(
+            &mut env,
+            &self.index.blocks[block],
+            self.column,
+        ));
+        self.laid_out += 1;
+        self.virt.set_height(block, l.height);
+        self.heights[block] = BlockHeight::Exact;
+        self.layouts.insert(block, l.clone());
+        l
+    }
+
+    // --- Painting -----------------------------------------------------------------------
+
+    /// Paints the viewport: the retained layouts of the visible blocks (call
+    /// [`Flow::prepare`] first), highlights, text, decorations, images and a scrollbar thumb.
+    pub fn paint(&self, painter: &mut dyn Painter) -> PaintStats {
+        let mut stats = PaintStats::default();
+        let vh = self.virt.viewport_height();
+        let scroll = self.virt.scroll_offset();
+        let cx = self.column_x();
+        let selection = self.selection.non_empty();
+        let matches = self.finder.matches();
+        let current = self.finder.current();
+        for b in self.visible_blocks() {
+            let Some(layout) = self.layouts.get(&b) else {
+                continue;
+            };
+            stats.blocks += 1;
+            let top = self.virt.block_top(b) - scroll;
+            let mut quad = |r: Rect, c: Color, stats: &mut PaintStats| {
+                stats.quads += 1;
+                painter.quad(r.offset(cx, top), c);
+            };
+            for (r, c) in &layout.quads {
+                quad(*r, *c, &mut stats);
+            }
+            // Find highlights, then the selection, behind the text.
+            let first = matches.partition_point(|m| m.block < b);
+            for (i, m) in matches[first..]
+                .iter()
+                .enumerate()
+                .take_while(|(_, m)| m.block == b)
+            {
+                let color = if current == Some(first + i) {
+                    self.theme.colors.find_current
+                } else {
+                    self.theme.colors.find_match
+                };
+                for r in block_rects(layout, m.range.clone()) {
+                    quad(r, color, &mut stats);
+                }
+            }
+            if let Some(sel) = selection {
+                let len = self.index.blocks[b].text.len() as u32;
+                if let Some(r) = sel.block_range(b, len) {
+                    for r in block_rects(layout, r) {
+                        quad(r, self.theme.colors.selection, &mut stats);
+                    }
+                }
+            }
+            for p in &layout.paras {
+                paint_para(p, cx, top, vh, painter, &mut stats);
+            }
+            for (r, src) in &layout.images {
+                painter.image(r.offset(cx, top), src);
+            }
+        }
+        // The scrollbar thumb.
+        let content = self.virt.content_height();
+        if content > vh && vh > Lu::ZERO {
+            let h = vh.scale(vh.0, content.0).max(Lu::whole_px(24)).min(vh);
+            let y = (vh - h).scale(scroll.0, self.virt.max_scroll().0.max(1));
+            let w = Lu::whole_px(6);
+            painter.quad(
+                Rect::new(self.viewport_width - w - Lu::whole_px(2), y, w, h),
+                self.theme.colors.scrollbar,
+            );
+            stats.quads += 1;
+        }
+        stats
+    }
+
+    /// The flattened text of the blocks in the viewport (for accessibility).
+    pub fn visible_text(&self) -> Vec<(usize, &str)> {
+        self.visible_blocks()
+            .map(|b| (b, self.index.blocks[b].text.as_str()))
+            .collect()
+    }
+
+    // --- Hit testing --------------------------------------------------------------------
+
+    /// The document position under viewport point (`x`, `y`), laying out the block there if
+    /// needed. `None` for an empty document.
+    pub fn hit_test(&mut self, x: Lu, y: Lu) -> Option<Hit> {
+        if self.index.is_empty() {
+            return None;
+        }
+        let content_y = (y + self.virt.scroll_offset())
+            .clamp(Lu::ZERO, (self.virt.content_height() - Lu(1)).max(Lu::ZERO));
+        let (block, _) = self.virt.tree().find_block_at_offset(content_y)?;
+        let layout = self.layout(block);
+        let local_y = content_y - self.virt.block_top(block);
+        let local_x = x - self.column_x();
+        let best = layout
+            .paras
+            .iter()
+            .filter(|p| p.segment.is_some())
+            .min_by_key(|p| {
+                let dy = if local_y < p.y {
+                    p.y - local_y
+                } else if local_y >= p.y + p.height() {
+                    local_y - (p.y + p.height()) + Lu(1)
+                } else {
+                    Lu::ZERO
+                };
+                let dx = if local_x < p.x {
+                    p.x - local_x
+                } else if local_x > p.x + p.width {
+                    local_x - (p.x + p.width)
+                } else {
+                    Lu::ZERO
+                };
+                (dy, dx)
+            });
+        let Some(p) = best else {
+            return Some(Hit {
+                pos: DocPos::new(block, 0),
+                link: None,
+            });
+        };
+        let line = p.lines.line_at_y(local_y - p.y);
+        let lx = local_x - p.x - p.line_x(line);
+        let off = p.lines.offset_at_x(&p.shaped, line, lx);
+        let flat = &self.index.blocks[block];
+        let pos = DocPos::new(block, flat.snap(p.base + off));
+        let on_text = p.lines.lines.get(line).is_some_and(|l| {
+            let ly = local_y - p.y;
+            ly >= l.top && ly < l.top + l.height && lx >= Lu::ZERO && lx < l.width
+        });
+        // The link under the point: the glyph's own offset, not the nearest caret position.
+        let link = on_text
+            .then(|| {
+                let l = &p.lines.lines[line];
+                (l.glyphs.start as usize..l.glyphs.end as usize)
+                    .find(|&i| {
+                        let gx = Lu(i64::from(p.lines.x[i]));
+                        lx >= gx && lx < gx + Lu(i64::from(p.lines.advance[i]))
+                    })
+                    .and_then(|i| flat.link_at(p.base + p.shaped.glyphs[i].cluster))
+                    .map(str::to_owned)
+            })
+            .flatten();
+        Some(Hit { pos, link })
+    }
+
+    /// Rectangles covering `range` in content coordinates (x from the column's left), laying
+    /// out blocks as needed.
+    pub fn range_rects(&mut self, range: SelectionRange) -> Vec<Rect> {
+        let mut out = Vec::new();
+        let (s, e) = (range.start(), range.end());
+        for b in s.block..=e.block.min(self.index.len().saturating_sub(1)) {
+            let len = self.index.blocks[b].text.len() as u32;
+            let Some(r) = range.block_range(b, len) else {
+                continue;
+            };
+            let layout = self.layout(b);
+            let top = self.virt.block_top(b);
+            out.extend(
+                block_rects(&layout, r)
+                    .into_iter()
+                    .map(|x| x.offset(Lu::ZERO, top)),
+            );
+        }
+        out
+    }
+
+    // --- Selection and copy -------------------------------------------------------------
+
+    /// The selection.
+    pub fn selection(&self) -> &Selection {
+        &self.selection
+    }
+
+    /// Starts a selection at `pos`.
+    pub fn begin_selection(&mut self, pos: DocPos, granularity: Granularity) {
+        self.selection.begin(&self.index, pos, granularity);
+    }
+
+    /// Extends the selection to `pos`.
+    pub fn extend_selection(&mut self, pos: DocPos) {
+        self.selection.extend_to(&self.index, pos);
+    }
+
+    /// Selects everything.
+    pub fn select_all(&mut self) {
+        self.selection.select_all(&self.index);
+    }
+
+    /// Clears the selection.
+    pub fn clear_selection(&mut self) {
+        self.selection.clear();
+    }
+
+    /// The selection as plain text (empty when nothing is selected).
+    pub fn selected_text(&self) -> String {
+        self.selection
+            .non_empty()
+            .map(|r| copy_text(&self.index, r))
+            .unwrap_or_default()
+    }
+
+    /// The selection as Markdown (empty when nothing is selected).
+    pub fn selected_markdown(&self) -> String {
+        self.selection
+            .non_empty()
+            .map(|r| copy_markdown(&self.document, &self.index, r))
+            .unwrap_or_default()
+    }
+
+    // --- Find ---------------------------------------------------------------------------
+
+    /// The find state.
+    pub fn finder(&self) -> &Finder {
+        &self.finder
+    }
+
+    /// Starts a query for a caller that searches elsewhere ([`crate::find::search`] on
+    /// [`Flow::index`]) and hands the results to [`Flow::apply_find`].
+    pub fn begin_find(&mut self, query: &str, options: FindOptions) -> Option<FindTicket> {
+        self.finder.begin(query, options, self.generation)
+    }
+
+    /// Takes search results; results for an older ticket or document are [`Stale`]. The
+    /// current match is the first from the top of the viewport, scrolled into view.
+    pub fn apply_find(&mut self, results: FindResults) -> Result<FindSummary, Stale> {
+        if results.document != self.generation {
+            return Err(Stale);
+        }
+        let from = self.virt.anchor().block;
+        self.finder.apply(results, from)?;
+        self.scroll_to_current_match();
+        Ok(self.find_summary())
+    }
+
+    /// Searches for `query` now and jumps to the first match from the top of the viewport.
+    pub fn find(&mut self, query: &str, options: FindOptions) -> FindSummary {
+        match self.begin_find(query, options) {
+            Some(ticket) => {
+                let results = search(&self.index, &ticket);
+                self.apply_find(results).unwrap_or_default()
+            }
+            None => FindSummary::default(),
+        }
+    }
+
+    /// The next match (wrapping), scrolled into view.
+    pub fn find_next(&mut self) -> FindSummary {
+        self.finder.step(true);
+        self.scroll_to_current_match();
+        self.find_summary()
+    }
+
+    /// The previous match (wrapping), scrolled into view.
+    pub fn find_previous(&mut self) -> FindSummary {
+        self.finder.step(false);
+        self.scroll_to_current_match();
+        self.find_summary()
+    }
+
+    /// Clears the query.
+    pub fn clear_find(&mut self) {
+        self.finder.clear();
+    }
+
+    /// The match count and the current match.
+    pub fn find_summary(&self) -> FindSummary {
+        FindSummary {
+            matches: self.finder.matches().len(),
+            current: self.finder.current(),
+        }
+    }
+
+    /// The current match.
+    pub fn current_match(&self) -> Option<&FindMatch> {
+        self.finder
+            .current()
+            .and_then(|c| self.finder.matches().get(c))
+    }
+
+    fn scroll_to_current_match(&mut self) {
+        let Some(m) = self.current_match().cloned() else {
+            return;
+        };
+        let layout = self.layout(m.block);
+        let (y, h) = layout
+            .paras
+            .iter()
+            .filter(|p| p.segment.is_some())
+            .find(|p| {
+                let seg = p.base..p.base + p.shaped.text_len;
+                seg.contains(&m.range.start) || seg.end == m.range.start
+            })
+            .map_or((Lu::ZERO, layout.height), |p| {
+                let l = &p.lines.lines[p.lines.line_of_offset(m.range.start - p.base)];
+                (p.y + l.top, l.height)
+            });
+        self.reveal(m.block, y, h, ScrollAlign::Center);
+    }
+
+    /// Scrolls so that `height` at `y` in `block` is in view, aligned by `align`. Blocks that
+    /// come into view between the anchor and the target are laid out and the scroll repeated
+    /// until nothing in the viewport is an estimate, so the target lands where asked even when
+    /// the estimates above it were off.
+    pub fn reveal(&mut self, block: usize, y: Lu, height: Lu, align: ScrollAlign) {
+        if self.index.is_empty() {
+            return;
+        }
+        // Each pass lays out at least one more block, so this ends; the viewport holds few.
+        loop {
+            self.virt.scroll_into_view(block, y, height, align);
+            let missing: Vec<usize> = self
+                .virt
+                .visible_blocks(Lu::ZERO)
+                .filter(|b| self.heights[*b] == BlockHeight::Estimated)
+                .collect();
+            if missing.is_empty() {
+                break;
+            }
+            for b in missing {
+                self.layout(b);
+            }
+        }
+    }
+}
+
+/// Rectangles (block coordinates) covering bytes `range` of a block's text.
+fn block_rects(layout: &BlockLayout, range: core::ops::Range<u32>) -> Vec<Rect> {
+    let mut out = Vec::new();
+    for p in &layout.paras {
+        if p.segment.is_none() {
+            continue;
+        }
+        let seg = p.base..p.base + p.shaped.text_len;
+        let a = range.start.max(seg.start);
+        let b = range.end.min(seg.end);
+        if a > b || (a == b && !(seg.is_empty() && range.contains(&seg.start))) {
+            continue;
+        }
+        let (a, b) = (a - p.base, b - p.base);
+        for (li, l) in p.lines.lines.iter().enumerate() {
+            if l.bytes.end < a || l.bytes.start > b || (l.bytes.start == b && b != a) {
+                continue;
+            }
+            let lx = p.x + p.line_x(li);
+            let ranges = p.lines.x_ranges(&p.shaped, li, a..b);
+            if ranges.is_empty() {
+                if l.glyphs.is_empty()
+                    && a <= l.bytes.start
+                    && b >= l.bytes.end
+                    && range.end > p.base + l.bytes.end
+                {
+                    // An empty line inside the range: a sliver, so it shows as selected.
+                    out.push(Rect::new(lx, p.y + l.top, l.height / 4, l.height));
+                }
+                continue;
+            }
+            for (x0, x1) in ranges {
+                out.push(Rect::new(lx + x0, p.y + l.top, x1 - x0, l.height));
+            }
+        }
+    }
+    out
+}
+
+fn paint_para(
+    p: &ParaBox,
+    cx: Lu,
+    top: Lu,
+    vh: Lu,
+    painter: &mut dyn Painter,
+    stats: &mut PaintStats,
+) {
+    let clip = p.clip.map(|c| c.offset(cx, top));
+    for (li, l) in p.lines.lines.iter().enumerate() {
+        let ly = top + p.y + l.top;
+        if ly + l.height <= Lu::ZERO || ly >= vh {
+            continue;
+        }
+        stats.lines += 1;
+        let lx = cx + p.x + p.line_x(li);
+        let baseline = ly + l.baseline;
+        // Inline code backgrounds and decorations, per paint run on this line.
+        let mut at = l.bytes.start;
+        for run in &p.paint {
+            if run.end <= at || at >= l.bytes.end {
+                if at >= l.bytes.end {
+                    break;
+                }
+                continue;
+            }
+            let end = run.end.min(l.bytes.end);
+            if run.background.is_some() || run.underline || run.strike {
+                for (x0, x1) in p.lines.x_ranges(&p.shaped, li, at..end) {
+                    if let Some(bg) = run.background {
+                        painter.quad(Rect::new(lx + x0, ly, x1 - x0, l.height), bg);
+                        stats.quads += 1;
+                    }
+                    let thick = Lu(64);
+                    if run.underline {
+                        painter.quad(
+                            Rect::new(lx + x0, baseline + Lu(128), x1 - x0, thick),
+                            run.color,
+                        );
+                        stats.quads += 1;
+                    }
+                    if run.strike {
+                        painter.quad(
+                            Rect::new(lx + x0, baseline - l.baseline / 3, x1 - x0, thick),
+                            run.color,
+                        );
+                        stats.quads += 1;
+                    }
+                }
+            }
+            at = end;
+        }
+        for i in l.glyphs.start as usize..l.glyphs.end as usize {
+            let g = &p.shaped.glyphs[i];
+            let x = lx + Lu(i64::from(p.lines.x[i]));
+            if let Some(c) = clip
+                && (x < c.x || x + Lu(i64::from(p.lines.advance[i])) > c.right())
+            {
+                continue;
+            }
+            let color = p
+                .paint_at(g.cluster)
+                .map_or(Color(0x0000_00FF), |r| r.color);
+            let size = p.shaped.styles[g.style as usize].style.size;
+            painter.glyph(
+                x + Lu(i64::from(g.x_offset)),
+                baseline - Lu(i64::from(g.y_offset)),
+                g,
+                size,
+                color,
+            );
+            stats.glyphs += 1;
+        }
+    }
+}
+
+/// Re-exported for the element: a granularity from a click count.
+pub fn granularity_for_clicks(count: usize) -> Granularity {
+    Granularity::from_clicks(count)
+}
