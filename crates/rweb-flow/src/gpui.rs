@@ -58,8 +58,15 @@ pub struct GpuiShaper {
 impl GpuiShaper {
     /// A shaper over `window`'s text system.
     pub fn new(window: &Window) -> Self {
+        Self::from_text_system(window.text_system().clone())
+    }
+
+    /// A shaper over a text system outside a window (benches, offscreen layout). GPUI's own
+    /// line cache in it only drops old lines when a window finishes a frame, so a long-lived
+    /// shaper should be the window's.
+    pub fn from_text_system(text: Rc<WindowTextSystem>) -> Self {
         Self {
-            text: window.text_system().clone(),
+            text,
             fonts: Vec::new(),
             keys: HashMap::new(),
         }

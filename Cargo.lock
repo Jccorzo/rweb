@@ -6467,6 +6467,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "ruzstd",
+ "rweb-flow",
  "rweb-protocol",
  "rweb-sdk",
  "serde",

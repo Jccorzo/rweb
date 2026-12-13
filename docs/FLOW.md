@@ -1,0 +1,262 @@
+# The document view (`rweb-flow`)
+
+`rweb-flow` shows a `rweb::doc::Document` of any length: it lays out only what is near the
+viewport, keeps the reader's place while estimates turn into exact heights, selects across
+blocks that were never on screen, copies as plain text or Markdown, and finds text in the whole
+document in well under a millisecond.
+
+It has two layers:
+
+- **The core** (`Flow<S: Shaper>`), with no window and no clock. It owns the document, its text
+  index, the virtualizer, the retained layouts, the shaping cache, the selection and the find
+  state, and decides every transition between them. It paints through a `Painter` trait. It
+  builds on Rust 1.94 and for `wasm32-unknown-unknown`.
+- **The GPUI element** (feature `gpui`, stable toolchain): the `DocumentFlow` entity, which
+  turns input into calls on a `Flow<GpuiShaper>` and paints with GPUI. The runtime's
+  `rweb_runtime::gpui::TabView` uses it for every document page.
+
+## Units
+
+All geometry is in `Lu`, integer sixty-fourths of a pixel. Sums of heights are exact, so a
+prefix sum never drifts and two runs of the same layout agree to the bit.
+
+## The virtualizer and the anchoring rule
+
+Block heights live in a Fenwick tree (`fenwick::HeightTree`): O(N) build from estimates,
+O(log N) point update when a block gets its exact height, O(log N) `prefix_sum` (a block's top)
+and O(log N) `find_block_at_offset` by binary descent (one pass down from the highest power of
+two). A document edit replaces a range of blocks: equal-length ranges are point updates; a
+changed count splices the heights and rebuilds the tree in O(N) (about a quarter of a
+millisecond at 100,000 blocks), once per edit.
+
+**The scroll position is an anchor: the block at the top of the viewport and the offset into
+it.** That is its only representation; the pixel offset is derived. Consequences:
+
+- A block above the anchor changing height (an estimate replaced by the exact height, an image
+  that learned its size) leaves the anchor alone, so the content the reader sees does not move;
+  the derived pixel offset moves by the difference.
+- If the anchor block itself shrinks under the anchor offset, the anchor is renormalized from
+  the previous pixel offset.
+- After every change the position is clamped to `0..=content - viewport`.
+- Splices: an anchor after the replaced range follows its block; an anchor inside it moves to
+  the replacement's first block keeping its offset; a view at the very top stays at the top (as
+  CSS scroll anchoring does), so content inserted at the start is shown, not skipped; a
+  document with no block in common with the previous one starts at the top.
+- A width change re-estimates every block and keeps the anchor block, scaling the offset into
+  it by the block's new height over its old one.
+
+## Laziness
+
+Every block starts with an estimate from its text length (`theme.estimate_char_width_percent`
+of the font size per byte, wrapped at the column width; fixed parts such as padding, table
+rows and image placeholders are computed exactly). `Flow::prepare`, called before each frame,
+lays out the blocks in the viewport plus an overscan of half a viewport (at least 200 px) on
+each side, replacing their estimates (anchored), and repeats until the set is stable. Layouts
+of blocks more than three overscans away are dropped; their exact heights stay.
+
+Anything that needs geometry off screen lays the block out on demand: hit testing during a
+drag, selection rectangles, and jumps. `Flow::reveal` (used by find) scrolls to a target and
+lays out the blocks that come into view, repeating until none of them is an estimate, so the
+target lands where asked even when the estimates above it were off.
+
+## Document updates
+
+`Flow::set_document` compares block content hashes (BLAKE3 over each block's value). The
+common prefix and suffix keep their text index, exact heights and retained layouts; only the
+blocks in between are flattened, estimated and (when visible) laid out again. Since shaping is
+cached by paragraph content, a re-laid-out block reuses the shaping of its unchanged
+paragraphs. The selection survives when it is outside the replaced blocks and is cleared
+otherwise; an active find query runs again on the new document. Setting the same document
+again does nothing.
+
+## The shaping cache
+
+`shaper::ShapeCache` holds two tiers in one least-recently-used list under one byte budget
+(16 MiB by default, `set_budget` to change):
+
+| Tier | Key | Value | Missed when |
+|---|---|---|---|
+| 1 | `ParaKey`: BLAKE3-128 of the paragraph text and of every style run (byte length, font key, size in Lu) and the base style | `ShapedParagraph`: glyphs (id, font, cluster, advance, offsets, style, bidi level, break/grapheme/space/tab/emoji flags), hard lines, style metrics, intrinsic min/max widths | the text, a font, a size or a weight changes |
+| 2 | `(ParaKey, BreakParams)`: column width in whole pixels (or no wrap), tab width, line height percent | `ParagraphLines`: lines (bytes, glyphs, top, baseline, height, width) and each glyph's x | the width, tab stops or line height change |
+
+A resize misses tier 2 and hits tier 1: only line breaking runs again (the tests check this
+through the cache counters). Invalidation:
+
+- Content and theme changes reach the keys, so stale entries are never hit; they age out.
+- A shaper whose fonts change bumps `Shaper::generation`; the next `prepare` clears the cache,
+  resolves the theme's fonts again and re-estimates the document.
+
+Accounting: each entry is charged its vectors' capacities, its own size, and its share of the
+hash table (key and slot, plus a control byte, over a 7/8 load factor) and of the recency index.
+Eviction happens in one place (`insert`), oldest first, never evicting the entry being inserted.
+Retained block layouts share their paragraphs with the cache through `Arc`, so a paragraph on
+screen is counted once (in the cache) even if the cache evicted it.
+
+The spec's tier-1 key was `(blake3_u64, font_id, size_q4, weight)`: a single style per
+paragraph. Paragraphs here have inline style runs (bold, code, links), so the whole run list is
+hashed into the key instead, with sizes in 1/64 px and weights folded into the resolved font.
+
+## Shapers
+
+`Shaper` resolves the theme's fonts, reports metrics, and shapes one run of one style and one
+direction; everything else (splitting, bidi, breaking, positioning) is shared.
+
+| | `HarfRustShaper` (default feature `harfrust`) | `GpuiShaper` (feature `gpui`) |
+|---|---|---|
+| Engine | HarfRust 0.16 (pure Rust port of HarfBuzz) | GPUI's platform text system (Core Text on macOS) |
+| Fonts | only those added with `add_font` (bytes); closest family, then italic, then weight | the system's, by family name, with GPUI's fallback for missing glyphs |
+| Scripts | full OpenType shaping (ligatures, kerning, marks, Arabic joining, Indic reordering) for any script the font covers | whatever the platform shapes |
+| Emoji | as glyphs of the registered font, no color | color emoji, painted with `paint_emoji` |
+| Used by | tests, benches, headless and wasm32 builds | the element |
+
+The bundled test font is Fira Mono Medium (SIL Open Font License 1.1,
+`crates/rweb-flow/fonts/`), used only by tests and benches (feature `testing`). It is
+monospaced, so expected line breaks follow from one advance.
+
+## Line breaking and text
+
+- Break opportunities are UAX #14 from `icu_segmenter` with the rule-based data only:
+  Thai, Lao, Khmer and Myanmar get no dictionary breaks, only the grapheme fallback below.
+- Mandatory breaks: `\n`, `\r`, `\r\n` (one break), VT, FF, NEL, U+2028, U+2029. A line's
+  byte range ends before its break.
+- White space at the end of a line hangs. A word longer than the line breaks at the last
+  grapheme cluster boundary (UAX #29) that fits, at least one grapheme per line.
+- Tabs advance to the next multiple of `theme.tab_width` from the paragraph's left edge.
+- Bidi: when a paragraph contains right-to-left characters, UAX #9 levels come from
+  `unicode-bidi` with the base direction from the first strong character. Runs are split by
+  level, shaped in their direction, stored in logical order, and reordered per line (rule L2).
+  Bytes are never reordered or lost; selection and find work on logical byte ranges and
+  highlight their visual pieces. Alignment flips for right-to-left paragraphs.
+- Lines take CSS-like half leading: each line is as tall as `size × line height` of its
+  largest style, or its ascent plus descent if larger.
+- Inline text is shown as written: newlines in text and `LineBreak` spans are hard breaks, and
+  white space is not collapsed.
+
+## The text of a document
+
+Each block flattens to one string (`flat::FlatBlock`): its leaf texts (paragraphs, headings,
+list items, table cells in row-major order with the header as row 0, code, an image's
+description and caption) joined by one `\n` each, with the structure kept beside it in
+segments (kind, containers, list marker, inline runs with style and link). A rule has no text.
+A position is `DocPos { block, offset }`, a byte offset into that string, always on a grapheme
+cluster boundary (positions are snapped when made).
+
+## Selection and copy
+
+- `SelectionRange { anchor, focus }`: where it started and where it was extended to. Start and
+  end are derived (`min`/`max`), never stored.
+- `Selection` is the one state value: `None`, or `Active { range, granularity, unit }`.
+  Granularity comes from the click count: characters, words (UAX #29 word boundaries within a
+  segment), paragraphs (a segment: a paragraph, list item or table cell). Dragging extends by
+  whole units and always keeps the first unit selected.
+- Copy walks the model, not the screen, so blocks that were never laid out copy the same:
+  - plain text: blocks separated by a blank line, segments by a newline, table cells in a row
+    by a tab, no list markers;
+  - Markdown: each block cut to the selected range (containers kept, list numbering continued
+    from the first kept item, a table's header kept whole when only body rows are selected, an
+    image or rule kept whole) and rendered by the SDK's Markdown renderer, the same code the
+    server uses.
+- Drag autoscroll is `selection::autoscroll_delta(pointer_y, height, ticks, params)`, a pure
+  function: no scroll away from the edges, faster the further into or past an edge zone,
+  capped per tick. The element calls it once per frame.
+
+## Find
+
+- `memchr::memmem` over each block's raw UTF-8, in document order. All occurrences are
+  reported, overlapping ones included ("aa" occurs three times in "aaaa"). A match never spans
+  two blocks; it may span style runs, and segments of one block when the query contains the
+  `\n` between them.
+- Case modes:
+  - `Sensitive`: the same bytes.
+  - `AsciiInsensitive`: the same bytes after mapping `A`..`Z` to `a`..`z`; every other byte must
+    be identical (so `Ä` does not match `ä`).
+  - `UnicodeInsensitive`: the same characters after replacing each character of both sides by
+    its full Unicode lowercase mapping (`char::to_lowercase`). This is lowercasing, not case
+    folding: `ß` does not match `ss`, final `ς` does not match `σ`. A match must start and end
+    on character boundaries of the original text (a query cannot match half of the two
+    characters `İ` lowercases to).
+  The folded copies of a block's text are made on first use and kept with the index.
+- State: `Finder` holds `Idle`, `Pending { ticket, shown }` (the previous matches stay
+  highlighted), or `Ready { query, options, document, matches, current }`. Each query bumps a
+  generation; `search(index, ticket)` is a pure function that can run anywhere; `apply` takes
+  only the newest ticket's results for the current document and reports anything else as
+  `Stale`. A query that extends the previous one (same mode, same document) only re-checks the
+  previous match starts.
+- Next and previous wrap; a new query's current match is the first at or after the block at
+  the top of the view; jumping centers the match (`Flow::reveal`). Matches are highlighted with
+  the theme's `find_match` and `find_current` colors.
+
+## The GPUI element
+
+- `rweb_flow::gpui::init(cx)` binds, in the `DocumentFlow` key context: arrows, page up/down,
+  space and shift-space, home/end (and `secondary-up`/`secondary-down`) to scroll;
+  `secondary-c` to copy text, `secondary-shift-c` to copy Markdown, `secondary-a` to select
+  all, `escape` to clear the selection; `secondary-g`/`enter` and
+  `secondary-shift-g`/`shift-enter` for the next and previous match. `secondary` is the command
+  key on macOS.
+- Mouse: click, double click (word), triple click (paragraph), shift-click extends; the wheel
+  scrolls; the cursor is an I-beam over text and a hand over links.
+- Pointer state is one enum, `DragState`: `Idle`, `PressedLink { href, origin }` (a release is
+  a click; moving four pixels turns it into a selection), `Selecting { pointer }`. The element
+  captures the pointer while a button is held.
+- A link click emits `DocumentFlowEvent::LinkClicked { href }`. The view never navigates;
+  `TabView` re-emits it as `TabViewEvent::LinkClicked`, and the embedder decides.
+- Find: `DocumentFlow::find`, `find_next`, `find_previous`, `clear_find` and the matching
+  actions; each emits `DocumentFlowEvent::FindUpdated(FindSummary { matches, current })` for a
+  find bar.
+- Images are never fetched by the view. Until the embedder calls `set_image(src, image)`, an
+  image is a placeholder box of `theme.image_placeholder_height` with its description; after,
+  it is painted at its size (scaled down to the column), and the block's height is updated
+  under the anchoring rule.
+- Theming: `Theme` is a plain input struct (fonts, sizes, spacing, widths, wrap mode for code,
+  and every color); `DocumentFlow::with_theme` and `set_theme`.
+- Accessibility: the element has the `Document` role, with one synthetic `Paragraph` node per
+  visible block carrying its text.
+
+## Known limits
+
+- Tables: no column or row spans; column widths come from each column's narrowest and widest
+  content, and a column narrower than its longest word overflows and is clipped.
+- Code blocks wrap softly by default; with `CodeWrap::None` long lines are clipped (there is no
+  horizontal scrolling).
+- No hyphenation, justification, vertical text, or dictionary line breaking for Southeast Asian
+  scripts. Bidi follows UAX #9 levels from the paragraph's first strong character; explicit
+  direction controls work, but there is no per-block direction attribute in the model.
+- No keyboard caret or keyboard selection extension.
+- `HarfRustShaper` has no font fallback: characters missing from the registered fonts show the
+  font's missing glyph.
+- Estimates are only estimates: the scrollbar thumb and the content height settle as blocks
+  are laid out (the anchor keeps the view still while they do).
+- The accessibility tree exposes the visible blocks' text, not links or headings as their own
+  roles.
+
+## Measurements
+
+From `cargo bench -p rweb-flow` (and `cargo +stable bench -p rweb-flow --features gpui` for
+GPUI's text system), on the development machine (Apple silicon, macOS, release build). They
+are reported, never asserted.
+
+| Measurement | HarfRust shaper | GPUI (Core Text) | Target |
+|---|---|---|---|
+| `find_block_at_offset`, 100,000 blocks | 41 to 54 ns | (same code) | < 200 ns |
+| `prefix_sum` / point update, 100,000 blocks | 9 to 12 ns / 13 to 34 ns | | |
+| Splice that changes the block count (rebuild) | 0.25 ms | | |
+| Find, 25,000 words, case-sensitive or ASCII-insensitive | 26 to 32 us | | < 0.5 ms |
+| Find, Unicode-insensitive: first query / later | 1.2 to 1.35 ms / 28 to 31 us | | < 0.5 ms |
+| Find while typing (refinement), per keystroke | 28 to 33 us | | |
+| Cold first screen (index, estimates, visible layout) | 1.9 to 2.1 ms | 32 ms (includes loading the system fonts) | |
+| Cold layout of all 449 blocks | 10 to 13 ms | 90 ms | |
+| Warm first screen after a width change | 0.21 ms | 0.12 ms | |
+| Warm re-layout of all blocks after a width change (no tier-1 miss) | 2.9 to 3.1 ms | 3.7 ms | |
+| Steady scroll, 8 px a frame, prepare and paint calls, mean / worst frame | 13 to 15 us / 0.4 to 4.6 ms | 18 us / 2.2 ms | |
+| Same, as a share of one core | 0.09% at 60 Hz, 0.18% at 120 Hz | 0.11% / 0.21% | < 8% |
+| Shaping cache after scrolling the whole document | 6.5 MiB, no evictions | 6.5 MiB | 16 MiB budget |
+| Retained layouts / text index after that | 11 blocks, 6 KiB / 462 KiB | 12 blocks, 7 KiB / 462 KiB | |
+
+The scroll figures cover the view's own work per frame (anchoring, laying out blocks as they
+enter, and walking the glyphs and rectangles to paint, about 1,700 to 2,000 items a frame);
+they do not include GPUI building its scene or the GPU drawing it. The scroll starts with an
+empty cache, so the worst frame is one where a block is shaped for the first time. The
+Unicode-insensitive mode lowercases every block's text on its first query (kept afterwards),
+which is what misses the target on that first query. The machine was shared with other builds,
+so the ranges are from two runs.

@@ -96,3 +96,39 @@
   codes, the HTML boot hook, `X-Rweb-Idempotent`.
 - `docs/SERVER.md`: projection, slicing, negotiation, schema skew, and what the projector
   refuses.
+- `rweb-flow`, the document view:
+  - `fenwick`: block heights in a Fenwick tree in 1/64 px (O(N) build, O(log N) update,
+    prefix sum and `find_block_at_offset` by binary descent, splices), and a virtualizer whose
+    scroll state is only an anchor block and offset;
+  - `shaper`: the `Shaper` trait, `HarfRustShaper` (pure Rust, feature `harfrust`, default), and
+    `ShapeCache`, two tiers (paragraph content and styles; plus the quantized width) in one
+    least-recently-used list under a 16 MiB byte budget;
+  - `paragraph`: UAX #14 line breaking (`icu_segmenter`), mandatory breaks, grapheme fallback
+    for long words, tabs, hanging white space, UAX #9 levels and reordering (`unicode-bidi`),
+    inline style runs;
+  - `layout`: every `DocBlock` kind, laid out lazily near the viewport, estimated elsewhere,
+    from a `Theme` input struct;
+  - `selection`: `DocPos` on grapheme boundaries, `SelectionRange` with derived ordering,
+    character/word/paragraph granularity, copy as plain text and Markdown from the model,
+    autoscroll as a pure function;
+  - `find`: `memchr::memmem` search with three documented case modes, overlapping matches,
+    refinement as the query grows, and a generation guard;
+  - `flow::Flow`, the state that ties them together, with block-hash diffing on document
+    updates;
+  - feature `gpui`: `GpuiShaper` over GPUI's text system and the `DocumentFlow` element
+    (input, drag autoscroll per frame, clipboard, find actions, link events, images supplied by
+    the embedder, accessibility text for the visible blocks), with headless tests under
+    `gpui-test`;
+  - feature `testing`: the bundled Fira Mono font (SIL OFL 1.1) and a generated article for
+    tests and benches; `benches/flow.rs`.
+- `rweb-runtime`: feature `gpui` shows document pages with `rweb-flow`'s `DocumentFlow` through
+  `gpui::TabView`, which re-emits link clicks as `TabViewEvent::LinkClicked`.
+- `examples/orders`: `/handbook`, a generated page of about 25,000 words.
+- `docs/FLOW.md`: the virtualizer and anchoring rule, the cache tiers, the shapers,
+  selection, copy and find semantics, and known limits.
+
+### Changed
+
+- The Markdown renderer and its escapes moved from `rweb-server` into `rweb::doc::markdown`,
+  so the server and the document view's copy share one definition (`blocks_markdown` renders
+  a list of blocks).

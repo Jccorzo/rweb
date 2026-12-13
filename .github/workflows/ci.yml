@@ -30,7 +30,7 @@ jobs:
       - run: cargo doc --no-deps --workspace
         env:
           RUSTDOCFLAGS: -D warnings
-      - run: cargo check -p rweb-protocol -p rweb-sdk -p rweb-runtime --target wasm32-unknown-unknown
+      - run: cargo check -p rweb-protocol -p rweb-sdk -p rweb-runtime -p rweb-flow --target wasm32-unknown-unknown
       - run: cargo clippy -p rweb-example-orders --no-default-features --all-targets -- -D warnings
 
   msrv:

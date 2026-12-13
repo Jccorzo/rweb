@@ -27,8 +27,8 @@ pub fn order_page(order: &Order, net: OriginHttp, window: &mut Window, cx: &mut 
 
 ## Status
 
-**Early: the protocol, the SDK, the macros, the server and the client runtime exist; the
-browser applications and the document and 3D views do not yet.** Nothing is published; every
+**Early: the protocol, the SDK, the macros, the server, the client runtime and the document
+view exist; the browser applications and the 3D view do not yet.** Nothing is published; every
 crate has `publish = false`.
 
 | Crate | What it is | State |
@@ -38,14 +38,15 @@ crate has `publish = false`.
 | `crates/rweb-macros` | The proc macros behind `#[page]`, `#[server]` and `manifest!`. | built |
 | `crates/rweb-server` | The server: source projector (fails closed at file:line:col), item slicer, build step with the one schema computation, an axum server (HTTP/1.1 and HTTP/2) with negotiation, frame streams that send code before the loader finishes, HTML and Markdown rendering, symbol and RPC endpoints. See [`docs/SERVER.md`](docs/SERVER.md). | built |
 | `crates/rweb-runtime` | A browser tab without a window: transport, verified symbol cache, sandboxed engine, the tab state machine, capabilities, memory limits, live upgrade on schema changes; a headless backend, a native fetcher (feature `native`) and a GPUI backend (feature `gpui`). Its core builds for `wasm32-unknown-unknown`. See [`docs/RUNTIME.md`](docs/RUNTIME.md). | built |
-| `crates/rweb-flow` | The document view: virtualized long documents, shaping cache, selection, find. | planned |
+| `crates/rweb-flow` | The document view: a Fenwick-tree virtualizer with scroll anchoring, a two-tier shaping cache under one byte budget, UAX #14 line breaking with bidi, layout of every block kind, selection and copy (text and Markdown) across off-screen blocks, find with `memmem`; a pure-Rust HarfRust shaper and the `DocumentFlow` GPUI element (feature `gpui`). Its core builds for `wasm32-unknown-unknown`. See [`docs/FLOW.md`](docs/FLOW.md). | built |
 | `crates/rweb-3d` | The 3D view: glTF models, orbit camera, picking, WGSL checks and GPU memory quotas. | planned |
 | `apps/rweb-browser` | The desktop browser. | planned |
 | `apps/rweb-wasm-shell` | A small WebAssembly shell that runs rweb pages in ordinary browsers. | planned |
 
 `examples/orders` is a complete app: a list page and a page per order with loaders, an
-interactive page that calls both server functions from click handlers, two server functions
-(one idempotent), shared types, a server-only store and secrets that never reach clients. Run it with `cargo run -p rweb-example-orders` and ask for one URL three ways:
+interactive page that calls both server functions from click handlers, a 25,000-word handbook
+(`/handbook`) for the document view, two server functions (one idempotent), shared types, a
+server-only store and secrets that never reach clients. Run it with `cargo run -p rweb-example-orders` and ask for one URL three ways:
 
 ```sh
 curl -H 'Accept: text/html' http://127.0.0.1:3000/orders/1
@@ -100,22 +101,31 @@ cargo test --workspace                                                      # 1.
 cargo +stable clippy --workspace --all-targets --all-features -- -D warnings
 cargo +stable test --workspace --all-features
 RUSTDOCFLAGS="-D warnings" cargo +stable doc --no-deps --workspace --all-features
-cargo check -p rweb-protocol -p rweb-sdk -p rweb-runtime --target wasm32-unknown-unknown
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace                 # 1.94
+cargo check -p rweb-protocol -p rweb-sdk -p rweb-runtime -p rweb-flow --target wasm32-unknown-unknown
 cargo clippy -p rweb-example-orders --no-default-features --all-targets -- -D warnings
 ```
 
-CI runs everything except the GPUI build (`--all-features` turns on `rweb-runtime`'s `gpui`
-and `gpui-test` features). Run the GPUI tests locally:
+CI runs everything except the GPUI build (`--all-features` turns on the `gpui` and
+`gpui-test` features of `rweb-runtime` and `rweb-flow`). Run the GPUI tests locally:
 
 ```sh
 cargo +stable test -p rweb-runtime --features gpui-test --test gpui
+cargo +stable test -p rweb-flow --features gpui-test --test gpui
 ```
 
-They open a headless GPUI window, render a document page and an interactive page through
-`GpuiBackend`, click it, and check that its server function call went through.
+They open headless GPUI windows: the runtime's render a document page through `TabView` and
+`DocumentFlow` and an interactive page through `GpuiBackend`, click them, and check the link
+event and the server function call; the document view's lay out and scroll a long document,
+resize, drag-select and copy, find a far match, click a link, and replace one block.
+
+The document view's measurements (reported, never asserted) come from
+`cargo bench -p rweb-flow`, and with GPUI's text system from
+`cargo +stable bench -p rweb-flow --features gpui`.
 
 Tests use no network beyond loopback, no fixed ports, no clock and no sleeps. Property tests (`proptest`) cover the frame codec
-under arbitrary chunking and arbitrary input, the cache digest, and the schema hash.
+under arbitrary chunking and arbitrary input, the cache digest, the schema hash, and the
+document view's height tree and scroll anchoring.
 
 ## License
 
