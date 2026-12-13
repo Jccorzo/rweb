@@ -1,1 +1,1611 @@
-//! The window, on GPUI.
+//! The browser window on GPUI (feature `gpui`).
+//!
+//! [`BrowserWindow`] is the window's root view. It holds the tabs' model ([`Tabs`]) and, per
+//! tab, what draws its page: a `DocumentFlow` for documents (kept for the tab's life, so the
+//! reader's place survives re-renders), a `Scene3dView` while the page shows a scene, and the
+//! tasks that run its navigation and its page tasks on GPUI's foreground executor.
+//!
+//! # Layout
+//!
+//! From the top: the tab strip; the toolbar (back, forward, reload or stop, the security
+//! state, the URL bar with the origin in bold, find and devtools); the permission prompt and
+//! the granted-permission pills; the notice line; the find bar; the page area; the devtools
+//! drawer. The chrome is drawn by the browser only. The page area comes after it and clips
+//! what the page draws, and a page's styles have no positioning, so a page cannot draw over
+//! the chrome or imitate a prompt there.
+//!
+//! # Runs and redraws
+//!
+//! A navigation runs as one task per tab; starting another drops (cancels) it. While it runs
+//! it redraws on every state change of the runtime tab (fetching, code, props). When it ends,
+//! [`BrowserTab::finished`] decides whether it still counts. Page tasks run as detached tasks
+//! and report to [`BrowserTab::tasks_done`]. The embedder's requests (clipboard, file picker)
+//! and prompt changes wake one service task, which answers them with the window's services.
+
+pub mod page;
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::rc::Rc;
+use std::task::Poll;
+use std::time::{Duration, Instant};
+
+use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, FontWeight, KeyBinding,
+    KeyBindingContextPredicate, PathPromptOptions, SharedString, Subscription, Task,
+    TestSupportExt as _, Window, actions, div, px, rgba,
+};
+use rweb_3d::gpui::{FetchFuture, ModelSource, Scene3dOptions, Scene3dView};
+use rweb_flow::fenwick::ScrollAlign;
+use rweb_flow::flow::FindSummary;
+use rweb_flow::gpui::{DocumentFlow, DocumentFlowEvent};
+use rweb_flow::units::Lu;
+use rweb_runtime::caps::Answer;
+use rweb_runtime::tab::PageOutput;
+use rweb_runtime::transport::LocalFuture;
+use rweb_runtime::{PageId, Runtime, TabContext, TabId};
+
+use crate::cli::SmokeOutcome;
+use crate::devtools::{Devtools, DevtoolsEvent, EditState, Snapshot, bytes_text};
+use crate::embedder::{BrowserEmbedder, ServiceRequest};
+use crate::find::{FindBar, FindEvent};
+use crate::tab::{BrowserTab, LoadState, Nav, PageView, Tasks};
+use crate::tabs::Tabs;
+use crate::urlbar::{Typing, TypingEvent, UrlBar};
+
+actions!(
+    rweb_browser,
+    [
+        /// Opens a new tab.
+        NewTab,
+        /// Closes the active tab.
+        CloseTab,
+        /// Reloads the page.
+        Reload,
+        /// Stops the load.
+        Stop,
+        /// Goes back.
+        Back,
+        /// Goes forward.
+        Forward,
+        /// Focuses the URL bar.
+        FocusUrl,
+        /// Opens find in page.
+        Find,
+        /// Shows or hides devtools.
+        ToggleDevtools,
+        /// Copies the page's selection.
+        CopySelection,
+        /// Closes find, or leaves the URL bar.
+        Dismiss,
+    ]
+);
+
+/// The key context the window sets.
+pub const KEY_CONTEXT: &str = "Browser";
+
+/// Binds the browser's keys (and the document view's), and initializes GPUI Kit. `secondary`
+/// is the command key on macOS and control elsewhere.
+pub fn init(cx: &mut App) {
+    gpui_kit::init(cx);
+    rweb_flow::gpui::init(cx);
+    let bindings: [(&str, Box<dyn gpui_kit::Action>); 13] = [
+        ("secondary-t", Box::new(NewTab)),
+        ("secondary-w", Box::new(CloseTab)),
+        ("secondary-r", Box::new(Reload)),
+        ("secondary-.", Box::new(Stop)),
+        ("secondary-[", Box::new(Back)),
+        ("secondary-]", Box::new(Forward)),
+        ("alt-left", Box::new(Back)),
+        ("alt-right", Box::new(Forward)),
+        ("secondary-l", Box::new(FocusUrl)),
+        ("secondary-f", Box::new(Find)),
+        ("secondary-alt-i", Box::new(ToggleDevtools)),
+        ("secondary-c", Box::new(CopySelection)),
+        ("escape", Box::new(Dismiss)),
+    ];
+    let context = KeyBindingContextPredicate::parse(KEY_CONTEXT)
+        .ok()
+        .map(Rc::new);
+    let bindings: Vec<KeyBinding> = bindings
+        .into_iter()
+        .filter_map(|(keys, action)| {
+            KeyBinding::load(keys, action, context.clone(), false, None, cx).ok()
+        })
+        .collect();
+    cx.bind_keys(bindings);
+}
+
+/// How the window picks files for a page's `FilePickerRead` (tests use a fake).
+pub trait FilePicker {
+    /// Lets the user pick a file: its name and text, or `None` when they cancel.
+    fn pick(&self, cx: &mut App) -> LocalFuture<Result<Option<(String, String)>, String>>;
+}
+
+/// The most bytes of a picked file handed to a page.
+pub const MAX_PICKED_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// The platform's open-file dialog.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PlatformFilePicker;
+
+impl FilePicker for PlatformFilePicker {
+    fn pick(&self, cx: &mut App) -> LocalFuture<Result<Option<(String, String)>, String>> {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        Box::pin(async move {
+            let paths = rx
+                .await
+                .map_err(|_| "the file dialog closed".to_owned())?
+                .map_err(|e| e.to_string())?;
+            let Some(path) = paths.and_then(|p| p.into_iter().next()) else {
+                return Ok(None);
+            };
+            let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
+            if meta.len() > MAX_PICKED_FILE_BYTES {
+                return Err(format!(
+                    "the file is larger than {}",
+                    bytes_text(MAX_PICKED_FILE_BYTES)
+                ));
+            }
+            let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            Ok(Some((name, text)))
+        })
+    }
+}
+
+/// Model bytes for a tab's scene: from the page's origin, through the runtime's fetcher and
+/// limits, counted in the tab's transfer log.
+struct TabModels(Rc<TabContext>);
+
+impl ModelSource for TabModels {
+    fn fetch(&self, src: &str) -> FetchFuture {
+        let ctx = self.0.clone();
+        let src = src.to_owned();
+        Box::pin(async move {
+            let shared = ctx.shared.clone();
+            rweb_runtime::transport::fetch_asset(
+                &*shared.fetcher,
+                &ctx.origin,
+                &src,
+                shared.limits.max_model_bytes,
+                &ctx.stats,
+            )
+            .await
+            .map_err(|e| e.to_string())
+        })
+    }
+}
+
+/// What draws one tab's page, and the tasks running for it.
+struct TabUi {
+    document: Entity<DocumentFlow>,
+    scene: Option<(TabId, Entity<Scene3dView>)>,
+    shown: Option<(TabId, PageId)>,
+    nav: Option<Task<()>>,
+    _subscription: Subscription,
+}
+
+/// A smoke run in progress: the window reports the first frame drawn once the load settles.
+struct Smoke {
+    url: String,
+    started: Instant,
+    reported: bool,
+}
+
+/// The browser window's root view. See the module documentation.
+pub struct BrowserWindow {
+    tabs: Tabs,
+    ui: HashMap<u64, TabUi>,
+    embedder: Rc<BrowserEmbedder>,
+    picker: Rc<dyn FilePicker>,
+    url: Entity<InputState>,
+    find_input: Entity<InputState>,
+    editor: Entity<EditorState>,
+    find: FindBar,
+    devtools: Devtools,
+    devtools_module: usize,
+    focus: FocusHandle,
+    scene_options: Scene3dOptions,
+    smoke: Option<Smoke>,
+    _service: Task<()>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl BrowserWindow {
+    /// A window over `runtime`, whose embedder must be `embedder`, picking files with
+    /// `picker`. Call [`init`] once first.
+    pub fn new(
+        runtime: Rc<Runtime>,
+        embedder: Rc<BrowserEmbedder>,
+        picker: Rc<dyn FilePicker>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let url = cx.new(|cx| InputState::new(window, cx).placeholder("Search or type an address"));
+        let find_input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in page"));
+        let editor = cx.new(|cx| EditorState::new(window, cx));
+        let subscriptions = vec![
+            cx.subscribe_in(&url, window, Self::on_url_event),
+            cx.subscribe_in(&find_input, window, Self::on_find_event),
+            cx.subscribe_in(&editor, window, Self::on_editor_event),
+        ];
+        let signal = embedder.signal();
+        let service = cx.spawn(async move |this, cx| {
+            loop {
+                signal.fired().await;
+                if this.update(cx, |w, cx| w.serve_requests(cx)).is_err() {
+                    return;
+                }
+            }
+        });
+        let mut w = Self {
+            tabs: Tabs::new(runtime),
+            ui: HashMap::new(),
+            embedder,
+            picker,
+            url,
+            find_input,
+            editor,
+            find: FindBar::Closed,
+            devtools: Devtools::Closed,
+            devtools_module: 0,
+            focus: cx.focus_handle(),
+            scene_options: Scene3dOptions::default(),
+            smoke: None,
+            _service: service,
+            _subscriptions: subscriptions,
+        };
+        w.ensure_ui(window, cx);
+        w
+    }
+
+    /// With different options for scene pages (tests turn the GPU off).
+    pub fn with_scene_options(mut self, options: Scene3dOptions) -> Self {
+        self.scene_options = options;
+        self
+    }
+
+    /// The tabs.
+    pub fn tabs(&self) -> &Tabs {
+        &self.tabs
+    }
+
+    /// The active tab.
+    pub fn active(&self) -> &BrowserTab {
+        self.tabs.active()
+    }
+
+    /// The find bar.
+    pub fn find_bar(&self) -> &FindBar {
+        &self.find
+    }
+
+    /// The devtools drawer.
+    pub fn devtools(&self) -> &Devtools {
+        &self.devtools
+    }
+
+    /// The active tab's document view.
+    pub fn document_view(&self) -> Option<&Entity<DocumentFlow>> {
+        let id = self.tabs.id(self.tabs.active_index())?;
+        self.ui.get(&id).map(|u| &u.document)
+    }
+
+    /// The active tab's scene view, while it shows a scene.
+    pub fn scene_view(&self) -> Option<&Entity<Scene3dView>> {
+        let id = self.tabs.id(self.tabs.active_index())?;
+        self.ui.get(&id)?.scene.as_ref().map(|(_, s)| s)
+    }
+
+    /// The devtools code editor.
+    pub fn editor(&self) -> &Entity<EditorState> {
+        &self.editor
+    }
+
+    fn active_id(&self) -> u64 {
+        self.tabs.id(self.tabs.active_index()).unwrap_or(0)
+    }
+
+    fn ensure_ui(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for i in 0..self.tabs.len() {
+            let Some(id) = self.tabs.id(i) else { continue };
+            if self.ui.contains_key(&id) {
+                continue;
+            }
+            let document = cx.new(|cx| DocumentFlow::new(window, cx));
+            let subscription = cx.subscribe(
+                &document,
+                move |this, _, ev: &DocumentFlowEvent, cx| match ev {
+                    DocumentFlowEvent::LinkClicked { href } => this.follow_link(id, href, cx),
+                    DocumentFlowEvent::FindUpdated(s) => {
+                        this.find.apply(FindEvent::Summary(*s));
+                        cx.notify();
+                    }
+                    DocumentFlowEvent::SelectionChanged => {}
+                },
+            );
+            self.ui.insert(
+                id,
+                TabUi {
+                    document,
+                    scene: None,
+                    shown: None,
+                    nav: None,
+                    _subscription: subscription,
+                },
+            );
+        }
+        let live: Vec<u64> = (0..self.tabs.len())
+            .filter_map(|i| self.tabs.id(i))
+            .collect();
+        self.ui.retain(|id, _| live.contains(id));
+    }
+
+    // --- Navigation ------------------------------------------------------------------------
+
+    /// Opens what was typed in the active tab (as the URL bar's enter does).
+    pub fn submit(&mut self, text: &str, cx: &mut Context<Self>) {
+        let id = self.active_id();
+        self.before_leaving(id, cx);
+        let nav = self.tabs.active_mut().submit(text);
+        if let Some(nav) = nav {
+            self.run_nav(id, nav, cx);
+        }
+        cx.notify();
+    }
+
+    /// Goes back in the active tab.
+    pub fn back(&mut self, cx: &mut Context<Self>) {
+        self.navigate_with(cx, BrowserTab::back);
+    }
+
+    /// Goes forward in the active tab.
+    pub fn forward(&mut self, cx: &mut Context<Self>) {
+        self.navigate_with(cx, BrowserTab::forward);
+    }
+
+    /// Reloads (or retries) the active tab.
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.navigate_with(cx, BrowserTab::reload);
+    }
+
+    /// Stops the active tab's load.
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        let id = self.active_id();
+        self.tabs.active_mut().stop();
+        if let Some(ui) = self.ui.get_mut(&id) {
+            ui.nav = None;
+        }
+        cx.notify();
+    }
+
+    fn navigate_with(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut BrowserTab) -> Option<Nav>,
+    ) {
+        let id = self.active_id();
+        self.before_leaving(id, cx);
+        if let Some(nav) = f(self.tabs.active_mut()) {
+            self.run_nav(id, nav, cx);
+        }
+        cx.notify();
+    }
+
+    fn follow_link(&mut self, id: u64, href: &str, cx: &mut Context<Self>) {
+        let Some(index) = self.tabs.index_of(id) else {
+            return;
+        };
+        self.before_leaving(id, cx);
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        if let Ok(nav) = tab.follow_link(href) {
+            self.run_nav(id, nav, cx);
+        }
+        cx.notify();
+    }
+
+    /// Records where the tab's document is scrolled to before it navigates away.
+    fn before_leaving(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(ui) = self.ui.get(&id) else { return };
+        let Some((_, page)) = ui.shown else { return };
+        let anchor = ui.document.read(cx).flow().anchor();
+        let Some(index) = self.tabs.index_of(id) else {
+            return;
+        };
+        if let Some(tab) = self.tabs.get_mut(index) {
+            tab.note_scroll(page, anchor);
+        }
+        self.find.apply(FindEvent::Close);
+    }
+
+    fn run_nav(&mut self, id: u64, mut nav: Nav, cx: &mut Context<Self>) {
+        let generation = nav.generation;
+        let mut future = std::mem::replace(&mut nav.future, Box::pin(async { Ok(()) }));
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                let mut changed = Box::pin(nav.changed());
+                let done = std::future::poll_fn(|cx| {
+                    if let Poll::Ready(r) = future.as_mut().poll(cx) {
+                        return Poll::Ready(Some(r));
+                    }
+                    match changed.as_mut().poll(cx) {
+                        Poll::Ready(()) => Poll::Ready(None),
+                        Poll::Pending => Poll::Pending,
+                    }
+                })
+                .await;
+                let finished = done.is_some();
+                let gone = this
+                    .update(cx, |w, cx| match done {
+                        Some(result) => w.nav_done(id, generation, result, cx),
+                        None => cx.notify(),
+                    })
+                    .is_err();
+                if gone || finished {
+                    return;
+                }
+            }
+        });
+        if let Some(ui) = self.ui.get_mut(&id) {
+            ui.nav = Some(task);
+        }
+    }
+
+    fn nav_done(
+        &mut self,
+        id: u64,
+        generation: u64,
+        result: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(index) = self.tabs.index_of(id)
+            && let Some(tab) = self.tabs.get_mut(index)
+        {
+            tab.finished(generation, result);
+        }
+        cx.notify();
+    }
+
+    // --- Page events and tasks ---------------------------------------------------------------
+
+    /// Clicks element `element` of the page of tab `id` (what a click in the page area does).
+    pub fn click_page(&mut self, id: u64, element: &str, cx: &mut Context<Self>) {
+        let Some(index) = self.tabs.index_of(id) else {
+            return;
+        };
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        if let Ok(tasks) = tab.click(element) {
+            self.run_tasks(id, tasks, cx);
+        }
+        let nav = self
+            .tabs
+            .get_mut(index)
+            .and_then(BrowserTab::take_page_navigation);
+        if let Some(nav) = nav {
+            self.before_leaving(id, cx);
+            self.run_nav(id, nav, cx);
+        }
+        cx.notify();
+    }
+
+    fn run_tasks(&mut self, id: u64, tasks: Tasks, cx: &mut Context<Self>) {
+        let Tasks { tab, future } = tasks;
+        cx.spawn(async move |this, cx| {
+            let result = future.await;
+            let _ = this.update(cx, |w, cx| w.tasks_done(id, tab, result, cx));
+        })
+        .detach();
+    }
+
+    fn tasks_done(
+        &mut self,
+        id: u64,
+        runtime_tab: Option<TabId>,
+        result: Result<Vec<rweb_runtime::Diagnostic>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.tabs.index_of(id) else {
+            return;
+        };
+        let nav = self
+            .tabs
+            .get_mut(index)
+            .and_then(|t| t.tasks_done(runtime_tab, result));
+        if let Some(nav) = nav {
+            self.before_leaving(id, cx);
+            self.run_nav(id, nav, cx);
+        }
+        cx.notify();
+    }
+
+    // --- The embedder's requests -------------------------------------------------------------
+
+    fn serve_requests(&mut self, cx: &mut Context<Self>) {
+        for request in self.embedder.take_requests() {
+            match request {
+                ServiceRequest::ClipboardRead(tx) => {
+                    let text = cx
+                        .read_from_clipboard()
+                        .and_then(|c| c.text())
+                        .ok_or_else(|| "the clipboard has no text".to_owned());
+                    let _ = tx.send(text);
+                }
+                ServiceRequest::ClipboardWrite(text) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+                ServiceRequest::PickFile(tx) => {
+                    let pick = self.picker.pick(cx);
+                    cx.spawn(async move |_, _| {
+                        let _ = tx.send(pick.await);
+                    })
+                    .detach();
+                }
+            }
+        }
+        // Prompts changed, or a request was queued: draw again.
+        cx.notify();
+    }
+
+    /// Answers the permission prompt the active tab shows.
+    pub fn answer_prompt(&mut self, answer: Answer, cx: &mut Context<Self>) {
+        if let Some(prompt) = self.tabs.active().prompt() {
+            // `false`: the prompt went meanwhile (its page was left); nothing to do.
+            let _ = self.tabs.runtime().answer_prompt(prompt.id, answer);
+        }
+        cx.notify();
+    }
+
+    /// Revokes the active tab's granted permission pill `index`.
+    pub fn revoke_pill(&mut self, index: usize, cx: &mut Context<Self>) {
+        let grants = self.tabs.active().grants();
+        if let Some((ask, _)) = grants.get(index) {
+            self.tabs.active().revoke(ask);
+        }
+        cx.notify();
+    }
+
+    // --- Tabs ---------------------------------------------------------------------------------
+
+    /// Opens a new tab.
+    pub fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tabs.new_tab();
+        self.ensure_ui(window, cx);
+        self.find.apply(FindEvent::Close);
+        self.focus_url(window, cx);
+        cx.notify();
+    }
+
+    /// Closes tab `index`: its page, runtime tab, views and tasks go.
+    pub fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.tabs.close(index);
+        self.ensure_ui(window, cx);
+        self.find.apply(FindEvent::Close);
+        cx.notify();
+    }
+
+    /// Makes tab `index` active.
+    pub fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.tabs.select(index) {
+            self.find.apply(FindEvent::Close);
+        }
+        cx.notify();
+    }
+
+    // --- URL bar --------------------------------------------------------------------------
+
+    /// Focuses the URL bar, starting from the page's address.
+    pub fn focus_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self
+            .tabs
+            .active()
+            .address()
+            .map(|a| a.url())
+            .unwrap_or_default();
+        self.tabs.active_mut().type_event(TypingEvent::Focus {
+            current: current.clone(),
+        });
+        let text = match self.tabs.active().typing() {
+            Typing::Text { text } => text.clone(),
+            _ => current,
+        };
+        self.url.update(cx, |s, cx| {
+            s.set_value(text, window, cx);
+            s.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn on_url_event(
+        &mut self,
+        state: &Entity<InputState>,
+        ev: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ev {
+            InputEvent::Change => {
+                let text = state.read(cx).value().to_string();
+                self.tabs.active_mut().type_event(TypingEvent::Edit(text));
+            }
+            InputEvent::PressEnter { .. } => {
+                let text = state.read(cx).value().to_string();
+                self.submit(&text, cx);
+                window.focus(&self.focus, cx);
+            }
+            InputEvent::Blur => {
+                if self.tabs.active().typing().is_text() {
+                    self.tabs.active_mut().type_event(TypingEvent::Escape);
+                }
+            }
+            InputEvent::Focus => {}
+        }
+        cx.notify();
+    }
+
+    // --- Find -----------------------------------------------------------------------------
+
+    /// Opens find in page (documents only).
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find.apply(FindEvent::Open);
+        self.find_input.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Searches the active document for `query`.
+    pub fn find_text(&mut self, query: &str, cx: &mut Context<Self>) {
+        self.find.apply(FindEvent::Open);
+        self.find.apply(FindEvent::Query(query.to_owned()));
+        if let Some(doc) = self.document_view().cloned() {
+            let summary = doc.update(cx, |d, cx| {
+                if query.is_empty() {
+                    d.clear_find(cx);
+                    FindSummary::default()
+                } else {
+                    d.find(query, Default::default(), cx)
+                }
+            });
+            self.find.apply(FindEvent::Summary(summary));
+        }
+        cx.notify();
+    }
+
+    /// Goes to the next (`forward`) or previous match.
+    pub fn find_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if let Some(doc) = self.document_view().cloned() {
+            let s = doc.update(cx, |d, cx| {
+                if forward {
+                    d.find_next(cx)
+                } else {
+                    d.find_previous(cx)
+                }
+            });
+            self.find.apply(FindEvent::Summary(s));
+        }
+        cx.notify();
+    }
+
+    /// Closes find.
+    pub fn close_find(&mut self, cx: &mut Context<Self>) {
+        self.find.apply(FindEvent::Close);
+        if let Some(doc) = self.document_view().cloned() {
+            doc.update(cx, |d, cx| d.clear_find(cx));
+        }
+        cx.notify();
+    }
+
+    fn on_find_event(
+        &mut self,
+        state: &Entity<InputState>,
+        ev: &InputEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ev {
+            InputEvent::Change => {
+                let q = state.read(cx).value().to_string();
+                self.find_text(&q, cx);
+            }
+            InputEvent::PressEnter { shift, .. } => self.find_step(!shift, cx),
+            _ => {}
+        }
+    }
+
+    /// Copies the page's selection to the clipboard (documents).
+    pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        if let Some(doc) = self.document_view().cloned() {
+            doc.update(cx, |d, cx| d.copy(cx));
+        }
+    }
+
+    // --- Devtools -------------------------------------------------------------------------
+
+    /// Shows or hides devtools.
+    pub fn toggle_devtools(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.devtools.apply(DevtoolsEvent::Toggle);
+        self.devtools_module = 0;
+        self.show_module_source(window, cx);
+        cx.notify();
+    }
+
+    /// Shows module `index` of the page's code in the editor.
+    pub fn select_module(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.devtools_module = index;
+        self.devtools.apply(DevtoolsEvent::Cancel);
+        self.show_module_source(window, cx);
+        cx.notify();
+    }
+
+    fn show_module_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let snapshot = Snapshot::of(self.tabs.active());
+        let text = snapshot
+            .modules
+            .get(self.devtools_module)
+            .map(|m| m.source.clone())
+            .unwrap_or_default();
+        self.editor
+            .update(cx, |e, cx| e.set_value(text, window, cx));
+    }
+
+    /// Starts editing the shown module.
+    pub fn edit_source(&mut self, cx: &mut Context<Self>) {
+        let snapshot = Snapshot::of(self.tabs.active());
+        if let Some(m) = snapshot.modules.get(self.devtools_module) {
+            let text = self.editor.read(cx).value().to_string();
+            self.devtools.apply(DevtoolsEvent::Edit {
+                module: m.name.clone(),
+                text,
+            });
+        }
+        cx.notify();
+    }
+
+    /// Replaces the edited text (what typing in the editor does).
+    pub fn set_edit_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |e, cx| e.set_value(text.to_owned(), window, cx));
+        self.devtools.apply(DevtoolsEvent::Change(text.to_owned()));
+        cx.notify();
+    }
+
+    /// Runs the edited code in the page, here only.
+    pub fn apply_edit(&mut self, cx: &mut Context<Self>) {
+        if let Some((module, text)) = self.devtools.editing() {
+            let (module, text) = (module.to_owned(), text.to_owned());
+            match self.tabs.active_mut().edit_locally(&module, &text) {
+                Ok(()) => self.devtools.apply(DevtoolsEvent::Applied),
+                Err(e) => self.devtools.apply(DevtoolsEvent::Rejected(e.to_string())),
+            }
+        }
+        cx.notify();
+    }
+
+    /// Leaves the editor, keeping the page as it is.
+    pub fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.devtools.apply(DevtoolsEvent::Cancel);
+        self.show_module_source(window, cx);
+        cx.notify();
+    }
+
+    fn on_editor_event(
+        &mut self,
+        state: &Entity<EditorState>,
+        ev: &InputEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let InputEvent::Change = ev
+            && self.devtools.editing().is_some()
+        {
+            let text = state.read(cx).value().to_string();
+            self.devtools.apply(DevtoolsEvent::Change(text));
+            cx.notify();
+        }
+    }
+
+    // --- Smoke ----------------------------------------------------------------------------
+
+    /// Loads `url` in the active tab and, once the load settles and a frame is drawn, prints
+    /// the smoke line and exits the process. A guard ends the run after `guard`.
+    pub fn smoke(&mut self, url: &str, guard: Duration, cx: &mut Context<Self>) {
+        self.smoke = Some(Smoke {
+            url: url.to_owned(),
+            started: Instant::now(),
+            reported: false,
+        });
+        self.submit(url, cx);
+        if self.tabs.active().address().is_none() {
+            let error = match self.tabs.active().url_bar() {
+                UrlBar::Failed { error } => error,
+                other => format!("{other:?}"),
+            };
+            finish_smoke(url, &SmokeOutcome::Failed(error));
+        }
+        let url = url.to_owned();
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(guard).await;
+            finish_smoke(
+                &url,
+                &SmokeOutcome::Failed(format!("no frame after {}s", guard.as_secs())),
+            );
+        })
+        .detach();
+    }
+
+    fn check_smoke(&mut self, window: &mut Window) {
+        let Some(smoke) = &mut self.smoke else { return };
+        if smoke.reported {
+            return;
+        }
+        let state = self.tabs.active().load_state();
+        let outcome = match &state {
+            LoadState::Loading { .. } | LoadState::Blank => return,
+            LoadState::Ready { .. } => None,
+            LoadState::Failed { error, .. } => Some(SmokeOutcome::Failed(error.to_string())),
+            LoadState::Crashed { reason, .. } => Some(SmokeOutcome::Failed(reason.clone())),
+        };
+        smoke.reported = true;
+        let url = smoke.url.clone();
+        let started = smoke.started;
+        let runtime_state = self
+            .tabs
+            .active()
+            .runtime_tab()
+            .map_or("none", |t| t.handle().state_name())
+            .to_owned();
+        window.on_next_frame(move |_, _| {
+            let outcome = outcome.unwrap_or(SmokeOutcome::Drawn {
+                state: runtime_state,
+                elapsed: started.elapsed(),
+            });
+            finish_smoke(&url, &outcome);
+        });
+    }
+
+    // --- Rendering ------------------------------------------------------------------------
+
+    fn render_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let id = self.active_id();
+        let index = self.tabs.active_index();
+        let view = self.tabs.active_mut().render();
+        let runtime_ctx = self
+            .tabs
+            .active()
+            .runtime_tab()
+            .map(|t| t.handle().context());
+        let queued = self
+            .tabs
+            .active()
+            .runtime_tab()
+            .is_some_and(|t| t.queued_tasks() > 0);
+        if queued {
+            let tasks = self.tabs.active().tasks();
+            self.run_tasks(id, tasks, cx);
+        }
+        let restore = self
+            .tabs
+            .get_mut(index)
+            .and_then(BrowserTab::take_scroll_restore);
+        let Some(ui) = self.ui.get_mut(&id) else {
+            return div().into_any_element();
+        };
+        let (page, output, banner) = match view {
+            PageView::Blank => {
+                ui.scene = None;
+                ui.shown = None;
+                return blank_page().into_any_element();
+            }
+            PageView::Error(e) => {
+                ui.scene = None;
+                ui.shown = None;
+                return error_page("The page could not be shown", &e.to_string(), true, cx)
+                    .into_any_element();
+            }
+            PageView::Crashed(reason) => {
+                ui.scene = None;
+                ui.shown = None;
+                return error_page("The page crashed", &reason, true, cx).into_any_element();
+            }
+            PageView::Page {
+                page,
+                output,
+                banner,
+            } => (page, output, banner),
+        };
+        let runtime_tab = runtime_ctx.as_ref().map(|c| c.tab);
+        let shown = runtime_tab.map(|t| (t, page));
+        let new_page = ui.shown != shown;
+        ui.shown = shown;
+        if !matches!(output, PageOutput::Scene(_)) {
+            // Its models and frames go with the view.
+            ui.scene = None;
+        }
+        let body = match output {
+            PageOutput::Document(doc) => {
+                let document = ui.document.clone();
+                document.update(cx, |d, cx| {
+                    d.set_document(doc, cx);
+                    if new_page {
+                        match restore {
+                            Some(anchor) => d.flow_mut().reveal(
+                                anchor.block,
+                                anchor.offset,
+                                Lu::ZERO,
+                                ScrollAlign::Top,
+                            ),
+                            None => d.flow_mut().scroll_to(Lu::ZERO),
+                        }
+                    }
+                });
+                document.into_any_element()
+            }
+            PageOutput::Scene(desc) => {
+                let tab_id = runtime_tab.unwrap_or(TabId(0));
+                let scene = match &ui.scene {
+                    Some((t, s)) if *t == tab_id => s.clone(),
+                    _ => {
+                        let Some(ctx) = runtime_ctx.clone() else {
+                            return div().into_any_element();
+                        };
+                        let mut options = self.scene_options;
+                        options.limits = options
+                            .limits
+                            .with_max_file_bytes(ctx.shared.limits.max_model_bytes);
+                        let account = ctx.gpu.clone();
+                        let source: Rc<dyn ModelSource> = Rc::new(TabModels(ctx));
+                        let view = cx.new(|_| Scene3dView::new(account, source, options));
+                        ui.scene = Some((tab_id, view.clone()));
+                        view
+                    }
+                };
+                scene.update(cx, |s, cx| s.set_scene(&desc, cx));
+                scene.into_any_element()
+            }
+            PageOutput::Element(root) => div()
+                .p(px(8.))
+                .child(page::element(&root, id, cx))
+                .into_any_element(),
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .children(banner.map(|b| {
+                div()
+                    .id("page-banner")
+                    .test_support()
+                    .aria_label(SharedString::from(b.to_string()))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .bg(rgba(0xfff3_cdff))
+                    .text_size(px(12.))
+                    .child(format!("Showing the last good version. {b}"))
+            }))
+            .child(div().flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+
+    fn render_tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let active = self.tabs.active_index();
+        let tabs: Vec<AnyElement> = self
+            .tabs
+            .all()
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let title = t.title();
+                div()
+                    .id(SharedString::from(format!("tab-{i}")))
+                    .test_support()
+                    .aria_label(SharedString::from(title.clone()))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(10.))
+                    .py(px(4.))
+                    .max_w(px(220.))
+                    .rounded(px(6.))
+                    .when(i == active, |d| d.bg(rgba(0xffff_ffff)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_tab(i, cx)))
+                    .child(div().overflow_hidden().text_size(px(12.)).child(title))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("tab-close-{i}")))
+                            .test_support()
+                            .aria_label("Close tab")
+                            .text_size(px(12.))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_tab(i, window, cx)
+                            }))
+                            .child("×"),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.))
+            .px(px(6.))
+            .py(px(4.))
+            .bg(rgba(0xe4e4_e7ff))
+            .children(tabs)
+            .child(
+                chrome_button("new-tab", "+", "New tab")
+                    .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
+            )
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tab = self.tabs.active();
+        let bar = tab.url_bar();
+        let loading = matches!(bar, UrlBar::Loading { .. })
+            || matches!(tab.load_state(), LoadState::Loading { .. });
+        let mut row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.))
+            .px(px(8.))
+            .py(px(6.))
+            .child(
+                chrome_button("back", "‹", "Back")
+                    .when(!tab.history().can_go_back(), |d| d.opacity(0.4))
+                    .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
+            )
+            .child(
+                chrome_button("forward", "›", "Forward")
+                    .when(!tab.history().can_go_forward(), |d| d.opacity(0.4))
+                    .on_click(cx.listener(|this, _, _, cx| this.forward(cx))),
+            );
+        row = if loading {
+            row.child(
+                chrome_button("stop", "✕", "Stop")
+                    .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+            )
+        } else {
+            row.child(
+                chrome_button("reload", "↻", "Reload")
+                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+            )
+        };
+        row.child(self.render_url_bar(&bar, cx))
+            .child(
+                chrome_button("find", "Find", "Find in page")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_find(window, cx))),
+            )
+            .child(
+                chrome_button("devtools-toggle", "Devtools", "Devtools")
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_devtools(window, cx))),
+            )
+    }
+
+    fn render_url_bar(&self, bar: &UrlBar, cx: &mut Context<Self>) -> AnyElement {
+        let tab = self.tabs.active();
+        let typing = tab.typing().clone();
+        if let UrlBar::Editing { .. } = bar {
+            return div()
+                .id("url-editing")
+                .flex_1()
+                .child(Input::new(&self.url))
+                .into_any_element();
+        }
+        let (security, host, path, full) = match tab.address() {
+            Some(a) => (
+                a.security().label(),
+                a.host().to_owned(),
+                a.path.clone(),
+                a.url(),
+            ),
+            None => ("", String::new(), String::new(), String::new()),
+        };
+        let status: Option<AnyElement> = match bar {
+            UrlBar::Loading { progress } => Some(
+                div()
+                    .id("url-progress")
+                    .test_support()
+                    .aria_label(SharedString::from(progress.label()))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(11.))
+                    .child(
+                        div().w(px(40.)).h(px(4.)).bg(rgba(0xd4d4_d8ff)).child(
+                            div()
+                                .h_full()
+                                .w(px(f32::from(progress.percent()) * 0.4))
+                                .bg(rgba(0x2563_ebff)),
+                        ),
+                    )
+                    .child(progress.label())
+                    .into_any_element(),
+            ),
+            UrlBar::Failed { error } => {
+                let retry = bar.offers_retry(&typing);
+                Some(
+                    div()
+                        .id("url-error")
+                        .test_support()
+                        .aria_label(SharedString::from(error.clone()))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(px(11.))
+                        .text_color(rgba(0xb0_20_20_ff))
+                        .max_w(px(360.))
+                        .overflow_hidden()
+                        .child(SharedString::from(error.clone()))
+                        .when(retry, |d| {
+                            d.child(
+                                chrome_button("retry", "Retry", "Retry")
+                                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                            )
+                        })
+                        .into_any_element(),
+                )
+            }
+            UrlBar::Idle | UrlBar::Editing { .. } => None,
+        };
+        div()
+            .id("url")
+            .test_support()
+            .aria_label(SharedString::from(full))
+            .flex_1()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .bg(rgba(0xf4f4_f5ff))
+            .cursor_text()
+            .on_click(cx.listener(|this, _, window, cx| this.focus_url(window, cx)))
+            .when(!security.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id("security")
+                        .test_support()
+                        .aria_label(security)
+                        .text_size(px(11.))
+                        .px(px(4.))
+                        .rounded(px(4.))
+                        .bg(if security == "https" {
+                            rgba(0xdcfc_e7ff)
+                        } else {
+                            rgba(0xfef3_c7ff)
+                        })
+                        .child(security),
+                )
+            })
+            .child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .child(SharedString::from(host)),
+            )
+            .child(
+                div()
+                    .text_color(rgba(0x7171_7aff))
+                    .overflow_hidden()
+                    .child(SharedString::from(path)),
+            )
+            .children(status)
+            .into_any_element()
+    }
+
+    fn render_permissions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let tab = self.tabs.active();
+        let prompt = tab.prompt();
+        let grants = tab.grants();
+        if prompt.is_none() && grants.is_empty() {
+            return None;
+        }
+        let mut col = div().flex().flex_col().gap(px(4.)).px(px(8.)).pb(px(6.));
+        if let Some(p) = prompt {
+            let text = p.to_string();
+            col = col.child(
+                div()
+                    .id("prompt")
+                    .test_support()
+                    .aria_label(SharedString::from(text.clone()))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .p(px(8.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(rgba(0x2563_ebff))
+                    .bg(rgba(0xeff6_ffff))
+                    .child(div().flex_1().child(SharedString::from(text)))
+                    .child(
+                        chrome_button(
+                            "prompt-allow-page",
+                            "Allow on this page",
+                            "Allow on this page",
+                        )
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.answer_prompt(Answer::AllowPage, cx)),
+                        ),
+                    )
+                    .child(
+                        chrome_button(
+                            "prompt-allow-session",
+                            "Allow until quit",
+                            "Allow until quit",
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.answer_prompt(Answer::AllowSession, cx)
+                        })),
+                    )
+                    .child(chrome_button("prompt-deny", "Deny", "Deny").on_click(
+                        cx.listener(|this, _, _, cx| this.answer_prompt(Answer::Deny, cx)),
+                    )),
+            );
+        }
+        if !grants.is_empty() {
+            let pills: Vec<AnyElement> = grants
+                .iter()
+                .enumerate()
+                .map(|(i, (ask, scope))| {
+                    let label = format!("Can {ask} ({scope:?}) — revoke");
+                    div()
+                        .id(SharedString::from(format!("pill-{i}")))
+                        .test_support()
+                        .aria_label(SharedString::from(label.clone()))
+                        .px(px(8.))
+                        .py(px(2.))
+                        .rounded(px(10.))
+                        .bg(rgba(0xe0e7_ffff))
+                        .text_size(px(11.))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| this.revoke_pill(i, cx)))
+                        .child(SharedString::from(label))
+                        .into_any_element()
+                })
+                .collect();
+            col = col.child(div().flex().flex_row().gap(px(6.)).children(pills));
+        }
+        Some(col.into_any_element())
+    }
+
+    fn render_find(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !matches!(self.find, FindBar::Open { .. }) {
+            return None;
+        }
+        Some(
+            div()
+                .id("find-bar")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .px(px(8.))
+                .py(px(4.))
+                .bg(rgba(0xf4f4_f5ff))
+                .child(div().w(px(240.)).child(Input::new(&self.find_input)))
+                .child(
+                    div()
+                        .id("find-count")
+                        .test_support()
+                        .aria_label(SharedString::from(self.find.label()))
+                        .text_size(px(12.))
+                        .child(self.find.label()),
+                )
+                .child(
+                    chrome_button("find-previous", "↑", "Previous match")
+                        .on_click(cx.listener(|this, _, _, cx| this.find_step(false, cx))),
+                )
+                .child(
+                    chrome_button("find-next", "↓", "Next match")
+                        .on_click(cx.listener(|this, _, _, cx| this.find_step(true, cx))),
+                )
+                .child(
+                    chrome_button("find-close", "×", "Close find")
+                        .on_click(cx.listener(|this, _, _, cx| this.close_find(cx))),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_devtools(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Devtools::Open(edit) = &self.devtools else {
+            return None;
+        };
+        let s = Snapshot::of(self.tabs.active());
+        let editing = !matches!(edit, EditState::Viewing);
+        let modules: Vec<AnyElement> = s
+            .modules
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                chrome_button(&format!("devtools-module-{i}"), &m.name, &m.name)
+                    .when(i == self.devtools_module, |d| {
+                        d.font_weight(FontWeight::BOLD)
+                    })
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.select_module(i, window, cx)),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let mut actions = div().flex().flex_row().gap(px(6.)).items_center();
+        if editing {
+            actions = actions
+                .child(
+                    chrome_button("devtools-apply", "Apply here", "Apply here")
+                        .on_click(cx.listener(|this, _, _, cx| this.apply_edit(cx))),
+                )
+                .child(
+                    chrome_button("devtools-cancel", "Cancel", "Cancel")
+                        .on_click(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx))),
+                );
+        } else if !s.modules.is_empty() {
+            actions = actions.child(
+                chrome_button("devtools-edit", "Edit locally", "Edit locally")
+                    .on_click(cx.listener(|this, _, _, cx| this.edit_source(cx))),
+            );
+        }
+        if s.locally_modified {
+            actions = actions.child(
+                div()
+                    .id("devtools-modified")
+                    .test_support()
+                    .aria_label("locally modified")
+                    .text_color(rgba(0xb4_53_09_ff))
+                    .text_size(px(11.))
+                    .child("locally modified: reload to drop the edit"),
+            );
+        }
+        if let EditState::Rejected { error, .. } = edit {
+            actions = actions.child(
+                div()
+                    .id("devtools-error")
+                    .test_support()
+                    .aria_label(SharedString::from(error.clone()))
+                    .text_color(rgba(0xb0_20_20_ff))
+                    .text_size(px(11.))
+                    .child(SharedString::from(error.clone())),
+            );
+        }
+        let stats = vec![
+            format!(
+                "symbols: {} cached, {} over the network ({} bundled, {} fetched), {} from cache",
+                s.cache.hits,
+                s.cache.misses(),
+                s.cache.bundled,
+                s.cache.fetched,
+                bytes_text(s.cache.hit_bytes as u64)
+            ),
+            format!(
+                "memory: {} of {} (soft) / {} (hard)",
+                bytes_text(s.memory.0 as u64),
+                bytes_text(s.memory.1 as u64),
+                bytes_text(s.memory.2 as u64)
+            ),
+            format!(
+                "gpu: {} for this tab, {} for the origin, budget {}",
+                bytes_text(s.gpu.0),
+                bytes_text(s.gpu.1),
+                bytes_text(s.gpu.2)
+            ),
+            format!("received: {}", bytes_text(s.bytes_received)),
+        ];
+        let mut diagnostics: Vec<String> = s.error.iter().cloned().collect();
+        diagnostics.extend(s.diagnostics.iter().map(|d| d.to_string()));
+        let lines = |id: &'static str, label: &'static str, items: Vec<String>| {
+            div()
+                .id(id)
+                .test_support()
+                .aria_label(SharedString::from(items.join("\n")))
+                .flex()
+                .flex_col()
+                .text_size(px(11.))
+                .child(div().font_weight(FontWeight::BOLD).child(label))
+                .children(
+                    items
+                        .into_iter()
+                        .map(|l| div().child(SharedString::from(l))),
+                )
+        };
+        Some(
+            div()
+                .id("devtools")
+                .h(px(300.))
+                .flex()
+                .flex_row()
+                .gap(px(8.))
+                .p(px(8.))
+                .border_t_1()
+                .border_color(rgba(0xd4d4_d8ff))
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(div().flex().flex_row().gap(px(4.)).children(modules))
+                        .child(actions)
+                        .child(
+                            div()
+                                .id("devtools-source")
+                                .flex_1()
+                                .min_h_0()
+                                .child(Editor::new(&self.editor).readonly(!editing)),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("devtools-panels")
+                        .w(px(360.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .overflow_y_scroll()
+                        .child(lines("devtools-network", "Network", s.transfer_lines()))
+                        .child(lines("devtools-stats", "Resources", stats))
+                        .child(lines("devtools-diagnostics", "Diagnostics", diagnostics)),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+fn finish_smoke(url: &str, outcome: &SmokeOutcome) -> ! {
+    println!("{}", outcome.line(url));
+    std::process::exit(outcome.status())
+}
+
+fn chrome_button(id: &str, text: &str, label: &str) -> gpui_kit::Stateful<gpui_kit::Div> {
+    div()
+        .id(SharedString::from(id.to_owned()))
+        .aria_label(SharedString::from(label.to_owned()))
+        .px(px(8.))
+        .py(px(2.))
+        .rounded(px(4.))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgba(0xd4d4_d8ff)))
+        .child(SharedString::from(text.to_owned()))
+}
+
+fn blank_page() -> impl IntoElement {
+    div()
+        .id("page-blank")
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(rgba(0x7171_7aff))
+        .child("Type an address above.")
+}
+
+fn error_page(
+    title: &str,
+    detail: &str,
+    retry: bool,
+    cx: &mut Context<BrowserWindow>,
+) -> impl IntoElement {
+    div()
+        .id("page-error")
+        .test_support()
+        .aria_label(SharedString::from(format!("{title}: {detail}")))
+        .size_full()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .p(px(24.))
+        .child(
+            div()
+                .text_size(px(18.))
+                .font_weight(FontWeight::BOLD)
+                .child(SharedString::from(title.to_owned())),
+        )
+        .child(SharedString::from(detail.to_owned()))
+        .when(retry, |d| {
+            d.child(
+                chrome_button("page-retry", "Try again", "Try again")
+                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+            )
+        })
+}
+
+impl Render for BrowserWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_ui(window, cx);
+        let page = self.render_page(cx);
+        let notice = self.tabs.active().notice().map(|n| {
+            div()
+                .id("notice")
+                .test_support()
+                .aria_label(SharedString::from(n.to_owned()))
+                .flex()
+                .flex_row()
+                .gap(px(8.))
+                .px(px(8.))
+                .py(px(4.))
+                .bg(rgba(0xecfd_f5ff))
+                .text_size(px(12.))
+                .child(div().flex_1().child(SharedString::from(n.to_owned())))
+                .child(
+                    chrome_button("notice-dismiss", "×", "Dismiss").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.tabs.active_mut().dismiss_notice();
+                            cx.notify();
+                        },
+                    )),
+                )
+        });
+        let root =
+            div()
+                .id("browser")
+                .key_context(KEY_CONTEXT)
+                .track_focus(&self.focus)
+                .size_full()
+                .flex()
+                .flex_col()
+                .bg(rgba(0xffff_ffff))
+                .text_color(rgba(0x1818_1bff))
+                .text_size(px(14.))
+                .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
+                .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                    let i = this.tabs.active_index();
+                    this.close_tab(i, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &Reload, _, cx| this.reload(cx)))
+                .on_action(cx.listener(|this, _: &Stop, _, cx| this.stop(cx)))
+                .on_action(cx.listener(|this, _: &Back, _, cx| this.back(cx)))
+                .on_action(cx.listener(|this, _: &Forward, _, cx| this.forward(cx)))
+                .on_action(cx.listener(|this, _: &FocusUrl, window, cx| this.focus_url(window, cx)))
+                .on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(window, cx)))
+                .on_action(cx.listener(|this, _: &ToggleDevtools, window, cx| {
+                    this.toggle_devtools(window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy_selection(cx)))
+                .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+                    if this.tabs.active().typing().is_text() {
+                        this.tabs.active_mut().type_event(TypingEvent::Escape);
+                        window.focus(&this.focus, cx);
+                    } else {
+                        this.close_find(cx);
+                    }
+                    cx.notify();
+                }))
+                .child(self.render_tab_strip(cx))
+                .child(self.render_toolbar(cx))
+                .children(self.render_permissions(cx))
+                .children(notice)
+                .children(self.render_find(cx))
+                .child(
+                    div()
+                        .id("page")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(page),
+                )
+                .children(self.render_devtools(cx));
+        self.check_smoke(window);
+        root
+    }
+}

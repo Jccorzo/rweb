@@ -151,10 +151,7 @@ fn browse_the_orders_example() {
     // Devtools saw the requests and the frames.
     let snapshot = rweb_browser::devtools::Snapshot::of(&tab);
     let lines = snapshot.transfer_lines();
-    assert!(
-        lines.iter().any(|l| l.contains("/handbook")),
-        "{lines:#?}"
-    );
+    assert!(lines.iter().any(|l| l.contains("/handbook")), "{lines:#?}");
     assert!(lines.iter().any(|l| l.contains(" props ")), "{lines:#?}");
     assert!(snapshot.cache.hits + snapshot.cache.misses() > 0);
 }

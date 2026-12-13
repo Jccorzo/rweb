@@ -140,6 +140,11 @@ pub enum TypingEvent {
 }
 
 impl Typing {
+    /// Whether the user is typing.
+    pub fn is_text(&self) -> bool {
+        matches!(self, Self::Text { .. })
+    }
+
     /// The transition function: the only place the bar's own state changes.
     pub fn apply(&mut self, event: TypingEvent) {
         use TypingEvent as E;

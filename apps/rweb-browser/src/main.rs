@@ -1,1 +1,98 @@
-fn main() {}
+//! The rweb desktop browser. See `docs/BROWSER.md`.
+
+#![forbid(unsafe_code)]
+
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui_kit::{AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
+use rweb_browser::cli::{Command, SmokeOutcome, USAGE, cache_dir};
+use rweb_browser::embedder::BrowserEmbedder;
+use rweb_browser::gpui::{BrowserWindow, PlatformFilePicker};
+use rweb_browser::net::ThreadedFetcher;
+use rweb_runtime::RuntimeLimits;
+use rweb_runtime::native::NativeConfig;
+
+/// How long the smoke run waits for its frame.
+const SMOKE_GUARD: Duration = Duration::from_secs(60);
+
+fn main() {
+    let command = match Command::parse(std::env::args().skip(1)) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}\n{USAGE}");
+            std::process::exit(2);
+        }
+    };
+    let (url, smoke) = match command {
+        Command::Help => {
+            println!("{USAGE}");
+            return;
+        }
+        Command::Window { url } => (url, false),
+        Command::Smoke { url } => (Some(url), true),
+    };
+    let fetcher = match ThreadedFetcher::native(NativeConfig::default()) {
+        Ok(f) => f,
+        Err(e) => {
+            let message = format!("the network thread did not start: {e}");
+            match (&url, smoke) {
+                (Some(u), true) => println!("{}", SmokeOutcome::Failed(message).line(u)),
+                _ => eprintln!("{message}"),
+            }
+            std::process::exit(1);
+        }
+    };
+    gpui_kit::application().run(move |cx| {
+        rweb_browser::gpui::init(cx);
+        let embedder = Rc::new(BrowserEmbedder::new());
+        let runtime = Rc::new(rweb_browser::runtime(
+            Rc::new(fetcher),
+            embedder.clone(),
+            RuntimeLimits::DEFAULT,
+            cache_dir(),
+        ));
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(1100.), px(800.)),
+                cx,
+            ))),
+            ..Default::default()
+        };
+        let first = url.clone();
+        let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+            cx.new(|cx| {
+                let mut w =
+                    BrowserWindow::new(runtime, embedder, Rc::new(PlatformFilePicker), window, cx);
+                match (&first, smoke) {
+                    (Some(u), true) => w.smoke(u, SMOKE_GUARD, cx),
+                    (Some(u), false) => w.submit(u, cx),
+                    (None, _) => {}
+                }
+                w
+            })
+        });
+        if let Err(e) = opened {
+            match (&url, smoke) {
+                (Some(u), true) => {
+                    println!(
+                        "{}",
+                        SmokeOutcome::Failed(format!("the window did not open: {e}")).line(u)
+                    );
+                    std::process::exit(1);
+                }
+                _ => {
+                    eprintln!("the window did not open: {e}");
+                    cx.quit();
+                }
+            }
+        }
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+    });
+}
