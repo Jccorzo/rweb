@@ -12,7 +12,7 @@
 //! - [`view`]: a view's whole state, and when it needs a frame;
 //! - [`glb`]: a small `.glb` writer for models built in code.
 //!
-//! The `wgpu` feature adds the renderer ([`gpu`]); the `gpui` feature adds the GPUI element
+//! The `wgpu` feature adds the renderer (`gpu`); the `gpui` feature adds the GPUI element
 //! (`gpui::Scene3dView`). See `docs/THREE_D.md` in the repository for the design.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
