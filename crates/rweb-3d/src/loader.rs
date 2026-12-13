@@ -9,13 +9,13 @@
 //! 2. the JSON, **before** it is deserialized, with a scan that allocates nothing: size,
 //!    nesting depth, the total number of values, and the length of every top-level array
 //!    (nodes, meshes, accessors, ...), so deserializing allocates a bounded amount;
-//! 3. the document, with the `gltf` crate's index validation;
-//! 4. everything rweb reads, by itself, with checked bounds: buffers (lengths, `data:`
-//!    URIs), buffer views and accessors (offset, stride, count, component type and size,
+//! 3. everything rweb reads, by itself, with checked bounds: every index (nodes, meshes,
+//!    accessors, views, buffers, materials, textures, images, samplers), buffers (lengths,
+//!    `data:` URIs), buffer views and accessors (offset, stride, count, component type and size,
 //!    within the view and the buffer), index values (below the vertex count), vertex and
 //!    triangle counts, the node graph (every node at most one parent, no cycles, depth
 //!    bounded), mesh instances;
-//! 5. images when they are decoded ([`decode_image`]): format sniffed (PNG or JPEG only),
+//! 4. images when they are decoded ([`decode_image`]): format sniffed (PNG or JPEG only),
 //!    dimensions read from the header and bounded before any pixel is decoded, the decoder's
 //!    allocation bounded, and a panic inside a decoder caught.
 //!
@@ -36,10 +36,6 @@ use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use glam::{Mat4, Vec3};
-use gltf::Document;
-use gltf::accessor::{DataType, Dimensions};
-use gltf::mesh::Mode;
-use gltf::mesh::Semantic;
 
 use crate::bvh::{Aabb, Bvh};
 use crate::quota::{
@@ -262,8 +258,8 @@ pub struct Material {
 }
 
 impl Default for Material {
-    /// glTF's default material: white, fully rough dielectric... with metallic 1 as the spec
-    /// says for an absent factor (rweb uses 0 for primitives without a material).
+    /// What a primitive without a material is drawn with: white, fully rough, not metallic
+    /// (glTF's own default is metallic; a plain grey-white surface reads better).
     fn default() -> Self {
         Self {
             base_color: [1.0; 4],
@@ -649,51 +645,281 @@ fn base64_decode(s: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+// --- The document ------------------------------------------------------------------------------
+
+/// The parts of a glTF document rweb reads. Unknown fields are ignored; every index is a plain
+/// number checked where it is used.
+mod doc {
+    use std::collections::BTreeMap;
+
+    use serde::Deserialize;
+
+    #[derive(Debug, Default, Deserialize)]
+    #[serde(default, rename_all = "camelCase")]
+    pub struct Root {
+        pub asset: Asset,
+        pub extensions_required: Vec<String>,
+        pub scene: Option<usize>,
+        pub scenes: Vec<Scene>,
+        pub nodes: Vec<Node>,
+        pub meshes: Vec<Mesh>,
+        pub accessors: Vec<Accessor>,
+        pub buffer_views: Vec<BufferView>,
+        pub buffers: Vec<Buffer>,
+        pub materials: Vec<Material>,
+        pub textures: Vec<Texture>,
+        pub images: Vec<Image>,
+        pub samplers: Vec<Sampler>,
+    }
+
+    #[derive(Debug, Default, Deserialize)]
+    #[serde(default)]
+    pub struct Asset {
+        pub version: String,
+    }
+
+    #[derive(Debug, Default, Deserialize)]
+    #[serde(default)]
+    pub struct Scene {
+        pub nodes: Vec<usize>,
+    }
+
+    #[derive(Debug, Default, Deserialize)]
+    #[serde(default)]
+    pub struct Node {
+        pub children: Vec<usize>,
+        pub mesh: Option<usize>,
+        pub matrix: Option<[f32; 16]>,
+        pub translation: Option<[f32; 3]>,
+        pub rotation: Option<[f32; 4]>,
+        pub scale: Option<[f32; 3]>,
+    }
+
+    #[derive(Debug, Default, Deserialize)]
+    #[serde(default)]
+    pub struct Mesh {
+        pub primitives: Vec<Primitive>,
+    }
+
+    #[derive(Debug, Default, Deserialize)]
+    #[serde(default)]
+    pub struct Primitive {
+        pub attributes: BTreeMap<String, usize>,
+        pub indices: Option<usize>,
+        pub material: Option<usize>,
+        pub mode: Option<u32>,
+    }
+
+    #[derive(Debug, Default, Deserialize)]
+    #[serde(default, rename_all = "camelCase")]
+    pub struct Accessor {
+        pub buffer_view: Option<usize>,
+        pub byte_offset: usize,
+        pub component_type: u32,
+        pub normalized: bool,
+        pub count: usize,
+        #[serde(rename = "type")]
+        pub kind: String,
+        pub sparse: Option<serde::de::IgnoredAny>,
+    }
+
+    #[derive(Debug, Default, Deserialize)]
+    #[serde(default, rename_all = "camelCase")]
+    pub struct BufferView {
+        pub buffer: usize,
+        pub byte_offset: usize,
+        pub byte_length: usize,
+        pub byte_stride: Option<usize>,
+    }
+
+    #[derive(Debug, Default, Deserialize)]
+    #[serde(default, rename_all = "camelCase")]
+    pub struct Buffer {
+        pub byte_length: usize,
+        pub uri: Option<String>,
+    }
+
+    #[derive(Debug, Default, Deserialize)]
+    #[serde(default, rename_all = "camelCase")]
+    pub struct Material {
+        pub pbr_metallic_roughness: Pbr,
+        pub normal_texture: Option<TextureInfo>,
+        pub occlusion_texture: Option<TextureInfo>,
+        pub emissive_texture: Option<TextureInfo>,
+        pub emissive_factor: Option<[f32; 3]>,
+        pub alpha_mode: Option<String>,
+        pub alpha_cutoff: Option<f32>,
+        pub double_sided: bool,
+    }
+
+    #[derive(Debug, Default, Deserialize)]
+    #[serde(default, rename_all = "camelCase")]
+    pub struct Pbr {
+        pub base_color_factor: Option<[f32; 4]>,
+        pub base_color_texture: Option<TextureInfo>,
+        pub metallic_factor: Option<f32>,
+        pub roughness_factor: Option<f32>,
+        pub metallic_roughness_texture: Option<TextureInfo>,
+    }
+
+    /// A texture reference; `scale` is the normal map's, `strength` the occlusion map's.
+    #[derive(Debug, Default, Deserialize)]
+    #[serde(default, rename_all = "camelCase")]
+    pub struct TextureInfo {
+        pub index: usize,
+        pub tex_coord: u32,
+        pub scale: Option<f32>,
+        pub strength: Option<f32>,
+    }
+
+    #[derive(Debug, Default, Deserialize)]
+    #[serde(default)]
+    pub struct Texture {
+        pub source: Option<usize>,
+        pub sampler: Option<usize>,
+    }
+
+    #[derive(Debug, Default, Deserialize)]
+    #[serde(default, rename_all = "camelCase")]
+    pub struct Image {
+        pub uri: Option<String>,
+        pub buffer_view: Option<usize>,
+    }
+
+    #[derive(Debug, Default, Deserialize)]
+    #[serde(default, rename_all = "camelCase")]
+    pub struct Sampler {
+        pub mag_filter: Option<u32>,
+        pub min_filter: Option<u32>,
+        pub wrap_s: Option<u32>,
+        pub wrap_t: Option<u32>,
+    }
+}
+
+/// `list[i]`, or an error naming what was missing.
+fn at<'a, T>(list: &'a [T], i: usize, what: &str) -> Result<&'a T, LoadError> {
+    list.get(i)
+        .ok_or_else(|| malformed(format!("{what} {i} does not exist")))
+}
+
 // --- Accessors ---------------------------------------------------------------------------------
 
-/// Reads accessor `a` as `count` items of `dims` floats, applying normalization.
-fn read_floats(
-    a: &gltf::Accessor<'_>,
-    buffers: &[Vec<u8>],
-    dims: Dimensions,
+/// Component type sizes, by glTF's codes.
+fn component_size(code: u32) -> Option<usize> {
+    match code {
+        5120 | 5121 => Some(1),
+        5122 | 5123 => Some(2),
+        5125 | 5126 => Some(4),
+        _ => None,
+    }
+}
+
+fn components(kind: &str) -> Option<usize> {
+    match kind {
+        "SCALAR" => Some(1),
+        "VEC2" => Some(2),
+        "VEC3" => Some(3),
+        "VEC4" | "MAT2" => Some(4),
+        "MAT3" => Some(9),
+        "MAT4" => Some(16),
+        _ => None,
+    }
+}
+
+/// The bytes accessor `index` covers (from its first element) and its stride, after checking
+/// every bound, and its component type code.
+fn accessor_bytes<'b>(
+    root: &doc::Root,
+    buffers: &'b [Vec<u8>],
+    index: usize,
+    want_components: usize,
     max_count: usize,
-) -> Result<Vec<[f32; 4]>, LoadError> {
-    if a.dimensions() != dims {
+) -> Result<(&'b [u8], usize, u32, usize), LoadError> {
+    let a = at(&root.accessors, index, "accessor")?;
+    if a.sparse.is_some() {
+        return Err(LoadError::Unsupported("sparse accessors".into()));
+    }
+    let n = components(&a.kind)
+        .ok_or_else(|| malformed(format!("accessor {index} has type `{}`", a.kind)))?;
+    if n != want_components {
         return Err(malformed(format!(
-            "accessor {} has {:?} components; {:?} expected",
-            a.index(),
-            a.dimensions(),
-            dims
+            "accessor {index} has {n} components; {want_components} expected"
         )));
     }
-    let n = dims.multiplicity();
-    let comp = a.data_type().size();
-    let norm = a.normalized();
-    match (a.data_type(), norm) {
-        (DataType::F32, _)
-        | (DataType::U8 | DataType::U16 | DataType::I8 | DataType::I16, true) => {}
-        _ => {
-            return Err(malformed(format!(
-                "accessor {} has an unsupported component type",
-                a.index()
-            )));
-        }
+    let comp = component_size(a.component_type).ok_or_else(|| {
+        malformed(format!(
+            "accessor {index} has component type {}",
+            a.component_type
+        ))
+    })?;
+    let elem = n * comp;
+    let count = a.count;
+    if count > max_count {
+        return Err(limit(format!("accessor {index} has {count} elements")));
     }
-    let (bytes, stride) = accessor_bytes(a, buffers, n * comp, max_count)?;
-    let mut out = Vec::with_capacity(a.count());
-    for i in 0..a.count() {
-        let base = i * stride;
-        let mut v = [0.0f32; 4];
-        for (k, slot) in v.iter_mut().enumerate().take(n) {
-            let at = base + k * comp;
-            let b = &bytes[at..at + comp];
-            *slot = match a.data_type() {
-                DataType::F32 => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
-                DataType::U8 => f32::from(b[0]) / 255.0,
-                DataType::I8 => (f32::from(b[0] as i8) / 127.0).max(-1.0),
-                DataType::U16 => f32::from(u16::from_le_bytes([b[0], b[1]])) / 65535.0,
-                DataType::I16 => (f32::from(i16::from_le_bytes([b[0], b[1]])) / 32767.0).max(-1.0),
-                DataType::U32 => 0.0,
+    let view_index = a
+        .buffer_view
+        .ok_or_else(|| LoadError::Unsupported(format!("accessor {index} has no buffer view")))?;
+    let view = at(&root.buffer_views, view_index, "buffer view")?;
+    let buf = buffers
+        .get(view.buffer)
+        .ok_or_else(|| malformed(format!("buffer {} does not exist", view.buffer)))?;
+    let stride = view.byte_stride.unwrap_or(elem);
+    if stride < elem || stride > 252 {
+        return Err(malformed(format!(
+            "accessor {index} has stride {stride} for {elem}-byte elements"
+        )));
+    }
+    let view_end = view
+        .byte_offset
+        .checked_add(view.byte_length)
+        .filter(|e| *e <= buf.len())
+        .ok_or_else(|| malformed(format!("buffer view {view_index} runs past its buffer")))?;
+    if count == 0 {
+        return Ok((&[], stride, a.component_type, n));
+    }
+    let span = (count - 1)
+        .checked_mul(stride)
+        .and_then(|x| x.checked_add(elem))
+        .ok_or_else(|| malformed("accessor size overflows"))?;
+    let start = view.byte_offset.checked_add(a.byte_offset);
+    let end = start.and_then(|s| s.checked_add(span));
+    match (start, end) {
+        (Some(s), Some(e)) if e <= view_end => Ok((&buf[s..e], stride, a.component_type, n)),
+        _ => Err(malformed(format!(
+            "accessor {index} runs past its buffer view"
+        ))),
+    }
+}
+
+/// Reads accessor `index` as `N`-component floats, applying normalization.
+fn read_floats<const N: usize>(
+    root: &doc::Root,
+    buffers: &[Vec<u8>],
+    index: usize,
+    max_count: usize,
+) -> Result<Vec<[f32; N]>, LoadError> {
+    let (bytes, stride, ty, _) = accessor_bytes(root, buffers, index, N, max_count)?;
+    let normalized = root.accessors[index].normalized;
+    if ty != 5126 && !(normalized && matches!(ty, 5120..=5123)) {
+        return Err(malformed(format!(
+            "accessor {index} has an unsupported component type"
+        )));
+    }
+    let comp = component_size(ty).unwrap_or(4);
+    let count = root.accessors[index].count;
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let mut v = [0.0f32; N];
+        for (k, slot) in v.iter_mut().enumerate() {
+            let p = i * stride + k * comp;
+            let b = &bytes[p..p + comp];
+            *slot = match ty {
+                5126 => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+                5121 => f32::from(b[0]) / 255.0,
+                5120 => (f32::from(b[0] as i8) / 127.0).max(-1.0),
+                5123 => f32::from(u16::from_le_bytes([b[0], b[1]])) / 65535.0,
+                _ => (f32::from(i16::from_le_bytes([b[0], b[1]])) / 32767.0).max(-1.0),
             };
         }
         out.push(v);
@@ -701,78 +927,23 @@ fn read_floats(
     Ok(out)
 }
 
-/// The bytes an accessor covers (from its first element), and its stride, after checking
-/// every bound.
-fn accessor_bytes<'b>(
-    a: &gltf::Accessor<'_>,
-    buffers: &'b [Vec<u8>],
-    elem: usize,
-    max_count: usize,
-) -> Result<(&'b [u8], usize), LoadError> {
-    if a.sparse().is_some() {
-        return Err(LoadError::Unsupported("sparse accessors".into()));
-    }
-    let count = a.count();
-    if count > max_count {
-        return Err(limit(format!(
-            "accessor {} has {count} elements",
-            a.index()
-        )));
-    }
-    let view = a.view().ok_or_else(|| {
-        LoadError::Unsupported(format!("accessor {} has no buffer view", a.index()))
-    })?;
-    let buf = buffers
-        .get(view.buffer().index())
-        .ok_or_else(|| malformed("a buffer view names a missing buffer"))?;
-    let stride = view.stride().unwrap_or(elem);
-    if stride < elem || stride > 252 {
-        return Err(malformed(format!(
-            "accessor {} has stride {stride}",
-            a.index()
-        )));
-    }
-    let view_start = view.offset();
-    let view_end = view_start
-        .checked_add(view.length())
-        .filter(|e| *e <= buf.len())
-        .ok_or_else(|| malformed(format!("buffer view {} runs past its buffer", view.index())))?;
-    if count == 0 {
-        return Ok((&[], stride));
-    }
-    let needed = (count - 1)
-        .checked_mul(stride)
-        .and_then(|x| x.checked_add(elem))
-        .and_then(|x| x.checked_add(a.offset()))
-        .ok_or_else(|| malformed("accessor size overflows"))?;
-    if needed > view_end - view_start {
-        return Err(malformed(format!(
-            "accessor {} runs past its buffer view",
-            a.index()
-        )));
-    }
-    let start = view_start + a.offset();
-    Ok((&buf[start..start + needed - a.offset()], stride))
-}
-
 fn read_indices(
-    a: &gltf::Accessor<'_>,
+    root: &doc::Root,
     buffers: &[Vec<u8>],
+    index: usize,
     vertex_count: usize,
     max_count: usize,
 ) -> Result<Vec<u32>, LoadError> {
-    if a.dimensions() != Dimensions::Scalar {
-        return Err(malformed("indices must be scalars"));
-    }
-    let comp = match a.data_type() {
-        DataType::U8 => 1,
-        DataType::U16 => 2,
-        DataType::U32 => 4,
+    let (bytes, stride, ty, _) = accessor_bytes(root, buffers, index, 1, max_count)?;
+    let comp = match ty {
+        5121 => 1,
+        5123 => 2,
+        5125 => 4,
         _ => return Err(malformed("indices must be unsigned integers")),
     };
-    let (bytes, stride) = accessor_bytes(a, buffers, comp, max_count)?;
-    let mut out = Vec::with_capacity(a.count());
-    for i in 0..a.count() {
+    let count = root.accessors[index].count;
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
         let b = &bytes[i * stride..i * stride + comp];
         let v = match comp {
             1 => u32::from(b[0]),
@@ -813,153 +984,173 @@ pub fn load(
         (bytes, None)
     };
     scan_json(json, limits)?;
-    let root = gltf::json::deserialize::from_slice::<gltf::json::Root>(json)
-        .map_err(|e| malformed(format!("JSON: {e}")))?;
-    let doc = Document::from_json(root).map_err(|e| malformed(format!("{e}")))?;
+    let root: doc::Root =
+        serde_json::from_slice(json).map_err(|e| malformed(format!("JSON: {e}")))?;
+    if !root.asset.version.starts_with("2.") {
+        return Err(LoadError::Unsupported(format!(
+            "glTF version `{}` (2.x is supported)",
+            root.asset.version
+        )));
+    }
+    if let Some(ext) = root.extensions_required.first() {
+        return Err(LoadError::Unsupported(format!(
+            "the required extension `{ext}`"
+        )));
+    }
 
     // Counts the scan could not see.
-    let primitives: usize = doc.meshes().map(|m| m.primitives().len()).sum();
+    let primitives: usize = root.meshes.iter().map(|m| m.primitives.len()).sum();
     if primitives > limits.max_primitives {
         return Err(limit(format!("{primitives} primitives")));
     }
 
     // Buffers.
-    let mut buffers: Vec<Vec<u8>> = Vec::with_capacity(doc.buffers().len());
-    for b in doc.buffers() {
-        let data = match b.source() {
-            gltf::buffer::Source::Bin => bin
+    let mut buffers: Vec<Vec<u8>> = Vec::with_capacity(root.buffers.len());
+    for (i, b) in root.buffers.iter().enumerate() {
+        let data = match &b.uri {
+            None => bin
                 .ok_or_else(|| malformed("a buffer refers to a missing BIN chunk"))?
                 .to_vec(),
-            gltf::buffer::Source::Uri(uri) => data_uri(uri, limits.max_file_bytes)?,
+            Some(uri) => data_uri(uri, limits.max_file_bytes)?,
         };
-        if data.len() < b.length() {
+        if data.len() < b.byte_length {
             return Err(malformed(format!(
-                "buffer {} has {} bytes; it says {}",
-                b.index(),
+                "buffer {i} has {} bytes; it says {}",
                 data.len(),
-                b.length()
+                b.byte_length
             )));
         }
         buffers.push(data);
     }
 
     // Images: encoded bytes, decoded later.
-    let mut images = Vec::with_capacity(doc.images().len());
-    for img in doc.images() {
-        let bytes = match img.source() {
-            gltf::image::Source::View { view, .. } => {
+    let mut images = Vec::with_capacity(root.images.len());
+    for img in &root.images {
+        let bytes = match (&img.buffer_view, &img.uri) {
+            (Some(v), _) => {
+                let view = at(&root.buffer_views, *v, "buffer view")?;
                 let buf = buffers
-                    .get(view.buffer().index())
-                    .ok_or_else(|| malformed("an image names a missing buffer"))?;
+                    .get(view.buffer)
+                    .ok_or_else(|| malformed(format!("buffer {} does not exist", view.buffer)))?;
                 let end = view
-                    .offset()
-                    .checked_add(view.length())
+                    .byte_offset
+                    .checked_add(view.byte_length)
                     .filter(|e| *e <= buf.len())
                     .ok_or_else(|| malformed("an image's buffer view runs past its buffer"))?;
-                buf[view.offset()..end].to_vec()
+                buf[view.byte_offset..end].to_vec()
             }
-            gltf::image::Source::Uri { uri, .. } => data_uri(uri, limits.max_file_bytes)?,
+            (None, Some(uri)) => data_uri(uri, limits.max_file_bytes)?,
+            (None, None) => return Err(malformed("an image with neither a URI nor a buffer view")),
         };
         images.push(ImageState::Pending { bytes });
     }
 
-    let texture_ref = |t: gltf::Texture<'_>| -> TextureRef {
-        let s = t.sampler();
-        let wrap = |w: gltf::texture::WrappingMode| match w {
-            gltf::texture::WrappingMode::Repeat => 0,
-            gltf::texture::WrappingMode::MirroredRepeat => 1,
-            gltf::texture::WrappingMode::ClampToEdge => 2,
+    let texture_ref = |info: &Option<doc::TextureInfo>| -> Result<Option<TextureRef>, LoadError> {
+        let Some(info) = info else {
+            return Ok(None);
         };
-        TextureRef {
-            image: t.source().index(),
+        let t = at(&root.textures, info.index, "texture")?;
+        let Some(source) = t.source else {
+            return Ok(None);
+        };
+        if source >= root.images.len() {
+            return Err(malformed(format!("image {source} does not exist")));
+        }
+        if info.tex_coord != 0 {
+            // Only the first coordinate set is read: the material uses its factors.
+            return Ok(None);
+        }
+        let s = match t.sampler {
+            Some(i) => Some(at(&root.samplers, i, "sampler")?),
+            None => None,
+        };
+        let wrap = |w: Option<u32>| match w {
+            Some(33648) => 1,
+            Some(33071) => 2,
+            _ => 0,
+        };
+        Ok(Some(TextureRef {
+            image: source,
             sampler: SamplerDesc {
-                wrap_u: wrap(s.wrap_s()),
-                wrap_v: wrap(s.wrap_t()),
-                mag_nearest: s.mag_filter() == Some(gltf::texture::MagFilter::Nearest),
-                min_nearest: matches!(
-                    s.min_filter(),
-                    Some(
-                        gltf::texture::MinFilter::Nearest
-                            | gltf::texture::MinFilter::NearestMipmapNearest
-                            | gltf::texture::MinFilter::NearestMipmapLinear
-                    )
-                ),
+                wrap_u: wrap(s.and_then(|s| s.wrap_s)),
+                wrap_v: wrap(s.and_then(|s| s.wrap_t)),
+                mag_nearest: s.and_then(|s| s.mag_filter) == Some(9728),
+                min_nearest: matches!(s.and_then(|s| s.min_filter), Some(9728 | 9984 | 9986)),
             },
-        }
+        }))
     };
-    let clamp01 = |x: f32| {
-        if x.is_finite() {
-            x.clamp(0.0, 1.0)
-        } else {
-            0.0
-        }
+    let unit = |x: Option<f32>, default: f32| match x {
+        Some(x) if x.is_finite() => x.clamp(0.0, 1.0),
+        _ => default,
     };
-    let materials = doc
-        .materials()
-        .map(|m| {
-            let pbr = m.pbr_metallic_roughness();
-            let bc = pbr.base_color_factor();
-            let em = m.emissive_factor();
-            Material {
-                base_color: bc.map(clamp01),
-                base_color_texture: pbr.base_color_texture().map(|i| texture_ref(i.texture())),
-                metallic: clamp01(pbr.metallic_factor()),
-                roughness: clamp01(pbr.roughness_factor()),
-                metallic_roughness_texture: pbr
-                    .metallic_roughness_texture()
-                    .map(|i| texture_ref(i.texture())),
-                normal_texture: m.normal_texture().map(|n| {
-                    let s = n.scale();
-                    (
-                        texture_ref(n.texture()),
-                        if s.is_finite() {
-                            s.clamp(-10.0, 10.0)
-                        } else {
-                            1.0
-                        },
-                    )
-                }),
-                occlusion_texture: m
-                    .occlusion_texture()
-                    .map(|o| (texture_ref(o.texture()), clamp01(o.strength()))),
-                emissive: em.map(|x| {
-                    if x.is_finite() {
-                        x.clamp(0.0, 1000.0)
+    let mut materials = Vec::with_capacity(root.materials.len());
+    for m in &root.materials {
+        let pbr = &m.pbr_metallic_roughness;
+        let bc = pbr.base_color_factor.unwrap_or([1.0; 4]);
+        let em = m.emissive_factor.unwrap_or([0.0; 3]);
+        materials.push(Material {
+            base_color: bc.map(|x| unit(Some(x), 0.0)),
+            base_color_texture: texture_ref(&pbr.base_color_texture)?,
+            metallic: unit(pbr.metallic_factor, 1.0),
+            roughness: unit(pbr.roughness_factor, 1.0),
+            metallic_roughness_texture: texture_ref(&pbr.metallic_roughness_texture)?,
+            normal_texture: texture_ref(&m.normal_texture)?.map(|t| {
+                let s = m
+                    .normal_texture
+                    .as_ref()
+                    .and_then(|n| n.scale)
+                    .unwrap_or(1.0);
+                (
+                    t,
+                    if s.is_finite() {
+                        s.clamp(-10.0, 10.0)
                     } else {
-                        0.0
-                    }
-                }),
-                emissive_texture: m.emissive_texture().map(|i| texture_ref(i.texture())),
-                alpha: match m.alpha_mode() {
-                    gltf::material::AlphaMode::Opaque => AlphaMode::Opaque,
-                    gltf::material::AlphaMode::Mask => {
-                        AlphaMode::Mask(clamp01(m.alpha_cutoff().unwrap_or(0.5)))
-                    }
-                    gltf::material::AlphaMode::Blend => AlphaMode::Blend,
-                },
-                double_sided: m.double_sided(),
-            }
-        })
-        .collect();
+                        1.0
+                    },
+                )
+            }),
+            occlusion_texture: texture_ref(&m.occlusion_texture)?.map(|t| {
+                let s = m.occlusion_texture.as_ref().and_then(|o| o.strength);
+                (t, unit(s, 1.0))
+            }),
+            emissive: em.map(|x| {
+                if x.is_finite() {
+                    x.clamp(0.0, 1000.0)
+                } else {
+                    0.0
+                }
+            }),
+            emissive_texture: texture_ref(&m.emissive_texture)?,
+            alpha: match m.alpha_mode.as_deref() {
+                Some("MASK") => AlphaMode::Mask(unit(m.alpha_cutoff, 0.5)),
+                Some("BLEND") => AlphaMode::Blend,
+                _ => AlphaMode::Opaque,
+            },
+            double_sided: m.double_sided,
+        });
+    }
 
     // Meshes.
     let mut total_vertices = 0usize;
     let mut total_triangles = 0usize;
-    let mut meshes = Vec::with_capacity(doc.meshes().len());
-    for mesh in doc.meshes() {
+    let mut meshes = Vec::with_capacity(root.meshes.len());
+    for mesh in &root.meshes {
         let mut out = Mesh::default();
-        for prim in mesh.primitives() {
-            if prim.mode() != Mode::Triangles {
+        for prim in &mesh.primitives {
+            // 4 is TRIANGLES, the default; other modes are not drawn.
+            if prim.mode.unwrap_or(4) != 4 {
                 continue;
             }
-            let Some(pos) = prim.get(&Semantic::Positions) else {
+            let Some(&pos) = prim.attributes.get("POSITION") else {
                 continue;
             };
+            if let Some(m) = prim.material
+                && m >= materials.len()
+            {
+                return Err(malformed(format!("material {m} does not exist")));
+            }
             let positions: Vec<[f32; 3]> =
-                read_floats(&pos, &buffers, Dimensions::Vec3, limits.max_vertices)?
-                    .into_iter()
-                    .map(|v| [v[0], v[1], v[2]])
-                    .collect();
+                read_floats::<3>(&root, &buffers, pos, limits.max_vertices)?;
             if positions.iter().flatten().any(|x| !x.is_finite()) {
                 return Err(malformed("a position that is not a finite number"));
             }
@@ -971,11 +1162,12 @@ pub fn load(
                     limits.max_total_vertices
                 )));
             }
-            let indices = match prim.indices() {
-                Some(a) => read_indices(&a, &buffers, n, limits.max_vertices.saturating_mul(3))?,
+            let mut indices = match prim.indices {
+                Some(a) => {
+                    read_indices(&root, &buffers, a, n, limits.max_vertices.saturating_mul(3))?
+                }
                 None => (0..n as u32).collect(),
             };
-            let mut indices = indices;
             indices.truncate(indices.len() / 3 * 3);
             total_triangles += indices.len() / 3;
             if total_triangles > limits.max_total_triangles {
@@ -984,15 +1176,15 @@ pub fn load(
                     limits.max_total_triangles
                 )));
             }
-            let normals = match prim.get(&Semantic::Normals) {
-                Some(a) => {
-                    let ns = read_floats(&a, &buffers, Dimensions::Vec3, limits.max_vertices)?;
+            let normals = match prim.attributes.get("NORMAL") {
+                Some(&a) => {
+                    let ns = read_floats::<3>(&root, &buffers, a, limits.max_vertices)?;
                     if ns.len() != n {
                         return Err(malformed("normals and positions differ in count"));
                     }
                     ns.into_iter()
                         .map(|v| {
-                            let v = Vec3::new(v[0], v[1], v[2]);
+                            let v = Vec3::from(v);
                             if v.is_finite() {
                                 v.normalize_or(Vec3::Y)
                             } else {
@@ -1003,9 +1195,9 @@ pub fn load(
                 }
                 None => smooth_normals(&positions, &indices),
             };
-            let uvs = match prim.get(&Semantic::TexCoords(0)) {
-                Some(a) => {
-                    let t = read_floats(&a, &buffers, Dimensions::Vec2, limits.max_vertices)?;
+            let uvs = match prim.attributes.get("TEXCOORD_0") {
+                Some(&a) => {
+                    let t = read_floats::<2>(&root, &buffers, a, limits.max_vertices)?;
                     if t.len() != n {
                         return Err(malformed(
                             "texture coordinates and positions differ in count",
@@ -1014,7 +1206,7 @@ pub fn load(
                     t.into_iter()
                         .map(|v| {
                             if v[0].is_finite() && v[1].is_finite() {
-                                [v[0], v[1]]
+                                v
                             } else {
                                 [0.0; 2]
                             }
@@ -1044,7 +1236,7 @@ pub fn load(
                 positions,
                 indices,
                 vertices: Some(vertices),
-                material: prim.material().index(),
+                material: prim.material,
                 bvh,
                 bounds,
                 reserved: Some((vb, ib)),
@@ -1053,7 +1245,7 @@ pub fn load(
         meshes.push(out);
     }
 
-    let instances = mesh_instances(&doc, limits)?;
+    let instances = mesh_instances(&root, limits)?;
     let mut bounds = Aabb::EMPTY;
     for inst in &instances {
         for p in &meshes[inst.mesh].primitives {
@@ -1085,23 +1277,46 @@ fn smooth_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<Vec3> {
     acc.into_iter().map(|n| n.normalize_or(Vec3::Y)).collect()
 }
 
+/// A node's local matrix: its `matrix`, or translation × rotation × scale.
+fn local_matrix(node: &doc::Node) -> Mat4 {
+    if let Some(m) = node.matrix {
+        return Mat4::from_cols_array(&m);
+    }
+    let t = Vec3::from(node.translation.unwrap_or([0.0; 3]));
+    let r = glam::Quat::from_array(node.rotation.unwrap_or([0.0, 0.0, 0.0, 1.0]));
+    let r = if r.is_finite() && r.length_squared() > 1e-12 {
+        r.normalize()
+    } else {
+        glam::Quat::IDENTITY
+    };
+    let s = Vec3::from(node.scale.unwrap_or([1.0; 3]));
+    Mat4::from_scale_rotation_translation(s, r, t)
+}
+
 /// Every mesh instance reachable from the scene's roots, with the node graph checked: each
 /// node has at most one parent, there are no cycles, depth and instance count are bounded.
-fn mesh_instances(doc: &Document, limits: &GltfLimits) -> Result<Vec<MeshInstance>, LoadError> {
-    let n = doc.nodes().len();
+fn mesh_instances(root: &doc::Root, limits: &GltfLimits) -> Result<Vec<MeshInstance>, LoadError> {
+    let n = root.nodes.len();
     let mut parent: Vec<Option<usize>> = vec![None; n];
-    for node in doc.nodes() {
-        for child in node.children() {
-            let c = child.index();
-            if c == node.index() || parent[c].is_some() {
+    for (i, node) in root.nodes.iter().enumerate() {
+        if let Some(m) = node.mesh
+            && m >= root.meshes.len()
+        {
+            return Err(malformed(format!("mesh {m} does not exist")));
+        }
+        for &c in &node.children {
+            if c >= n {
+                return Err(malformed(format!("node {c} does not exist")));
+            }
+            if c == i || parent[c].is_some() {
                 return Err(malformed(format!(
                     "node {c} has more than one parent (the node graph must be a forest)"
                 )));
             }
-            parent[c] = Some(node.index());
+            parent[c] = Some(i);
         }
     }
-    // A cycle shows as a node whose chain of parents does not end within `n` steps.
+    // With one parent each, a cycle is a chain of parents that does not end within `n` steps.
     for start in 0..n {
         let mut at = start;
         let mut steps = 0;
@@ -1113,11 +1328,19 @@ fn mesh_instances(doc: &Document, limits: &GltfLimits) -> Result<Vec<MeshInstanc
             }
         }
     }
-    let roots: Vec<usize> = match doc.default_scene().or_else(|| doc.scenes().next()) {
-        Some(s) => s.nodes().map(|n| n.index()).collect(),
+    let scene = match root.scene {
+        Some(s) => Some(at(&root.scenes, s, "scene")?),
+        None => root.scenes.first(),
+    };
+    let roots: Vec<usize> = match scene {
+        Some(s) => {
+            if let Some(&bad) = s.nodes.iter().find(|i| **i >= n) {
+                return Err(malformed(format!("node {bad} does not exist")));
+            }
+            s.nodes.clone()
+        }
         None => (0..n).filter(|i| parent[*i].is_none()).collect(),
     };
-    let nodes: Vec<gltf::Node<'_>> = doc.nodes().collect();
     let mut out = Vec::new();
     // Explicit stack: (node, parent matrix, depth).
     let mut stack: Vec<(usize, Mat4, usize)> = roots
@@ -1137,13 +1360,12 @@ fn mesh_instances(doc: &Document, limits: &GltfLimits) -> Result<Vec<MeshInstanc
             // A scene listing a node twice, or a root that is also a child.
             continue;
         }
-        let node = &nodes[i];
-        let local = Mat4::from_cols_array_2d(&node.transform().matrix());
-        let world = m * local;
-        if let Some(mesh) = node.mesh() {
+        let node = &root.nodes[i];
+        let world = m * local_matrix(node);
+        if let Some(mesh) = node.mesh {
             if world.is_finite() {
                 out.push(MeshInstance {
-                    mesh: mesh.index(),
+                    mesh,
                     matrix: world,
                 });
             }
@@ -1154,8 +1376,8 @@ fn mesh_instances(doc: &Document, limits: &GltfLimits) -> Result<Vec<MeshInstanc
                 )));
             }
         }
-        for c in node.children() {
-            stack.push((c.index(), world, depth + 1));
+        for &c in &node.children {
+            stack.push((c, world, depth + 1));
         }
     }
     Ok(out)

@@ -340,8 +340,10 @@ fn uniform_reads(module: &Module) -> (bool, bool) {
                     ptr = true;
                 }
                 Expression::AccessIndex { base, index } if is_rweb(f, base) => match index {
-                    4 | 5 => time = true,
-                    1 | 6 => ptr = true,
+                    // `time`, `frame`.
+                    2 | 3 => time = true,
+                    // `pointer`, `pointer_down`.
+                    1 | 4 => ptr = true,
                     _ => {}
                 },
                 _ => {}
