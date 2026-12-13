@@ -17,7 +17,7 @@
 //! - fetch images themselves and hand the pixels over with [`DocumentFlow::set_image`].
 //!
 //! Dragging a selection past the top or bottom edge scrolls by
-//! [`autoscroll_delta`](crate::selection::autoscroll_delta) once per frame while the pointer
+//! [`autoscroll_delta`] once per frame while the pointer
 //! stays there; each frame requests the next, so the speed is per frame, not per timer.
 
 use std::collections::HashMap;

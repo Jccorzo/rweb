@@ -392,3 +392,39 @@ impl ClickAtPoint for Window {
         }
     }
 }
+
+#[gpui_kit::test]
+fn keys_scroll_select_and_copy_markdown(cx: &mut TestAppContext) {
+    let (handle, view) = open(cx, article(5_000));
+    let offset = |cx: &mut TestAppContext| view.read_with(cx, |v, _| v.flow().scroll_offset());
+    cx.update_window(any(handle), |_, window, cx| window.press("pagedown", cx))
+        .unwrap();
+    let paged = offset(cx);
+    assert!(paged > Lu::whole_px(400), "{paged:?}");
+    cx.update_window(any(handle), |_, window, cx| window.press("down", cx))
+        .unwrap();
+    assert!(offset(cx) > paged);
+    cx.update_window(any(handle), |_, window, cx| window.press("end", cx))
+        .unwrap();
+    assert_eq!(
+        offset(cx),
+        view.read_with(cx, |v, _| v.flow().virtualizer().max_scroll())
+    );
+    cx.update_window(any(handle), |_, window, cx| window.press("home", cx))
+        .unwrap();
+    assert_eq!(offset(cx), Lu::ZERO);
+    cx.update_window(any(handle), |_, window, cx| {
+        window.press("secondary-a", cx);
+        window.press("secondary-shift-c", cx);
+    })
+    .unwrap();
+    let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert!(
+        copied.starts_with("# A long article\n\n## Section 1"),
+        "{}",
+        &copied[..80]
+    );
+    cx.update_window(any(handle), |_, window, cx| window.press("escape", cx))
+        .unwrap();
+    assert!(view.read_with(cx, |v, _| v.flow().selection().range().is_none()));
+}

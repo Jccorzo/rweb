@@ -7,8 +7,8 @@
 //! so server function calls made from that window's handlers and tasks reach that tab.
 //!
 //! Document and scene pages come out of [`TabInstance::render`](crate::tab::TabInstance::render)
-//! as [`PageOutput::Document`](crate::tab::PageOutput::Document) and
-//! [`PageOutput::Scene`](crate::tab::PageOutput::Scene), the same values on every backend.
+//! as [`PageOutput::Document`] and
+//! [`PageOutput::Scene`], the same values on every backend.
 //! [`TabView`] is a ready-made GPUI view of a tab: interactive pages as their elements,
 //! documents in a retained [`DocumentFlow`] (so scrolling, selection and find survive
 //! re-renders, and an updated document re-lays out only the blocks that changed), scenes as a

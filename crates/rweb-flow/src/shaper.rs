@@ -29,7 +29,7 @@
 //! A resize misses tier 2 and hits tier 1: only line breaking is redone. Theme changes reach the
 //! keys (fonts and sizes are in the tier-1 key, line height and tabs in the tier-2 one); a change
 //! of the shaper's fonts ([`Shaper::generation`]) clears the cache. Eviction is decided in one
-//! place ([`ShapeCache::insert`]), and each entry is charged what it holds: its vectors'
+//! place (the cache's private `insert`), and each entry is charged what it holds: its vectors'
 //! capacities, its own size and its share of the map and the recency index.
 
 use std::collections::{BTreeMap, HashMap};
