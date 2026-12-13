@@ -241,6 +241,7 @@ Nothing is on crates.io; every crate has `publish = false`.
 
 ### Fixed
 
+- `rweb-flow`: `Flow::range_rects` on a document without blocks returns no rectangles; it read a block that was not there and panicked. A range that starts past the last block is empty too.
 - The orders example's client tests no longer fail now and then: a test that cancels an order through the shared store ran beside one that compares the order list with it.
 - A table column sized to its content holds that content on one line. Lines break at a whole number of pixels, so a cell whose text was a fraction of a pixel wider than that pushed its last character to a second line ("Orde/r").
 - `rweb-3d`: the multisampled color target used a fixed format instead of the surface's, so a

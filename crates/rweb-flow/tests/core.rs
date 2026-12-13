@@ -580,6 +580,29 @@ fn word_and_paragraph_selection_extend_by_whole_units() {
     assert!(f.selected_text().ends_with("end"));
 }
 
+/// A document without blocks has nothing to select: asking for a range's rectangles (as
+/// painting a selection does) answers with none instead of reading a block that is not there.
+#[test]
+fn an_empty_document_has_no_selection_rectangles() {
+    let mut f = flow(Document::new(), 800, 600);
+    assert_eq!(f.index().blocks.len(), 0);
+    for range in [
+        SelectionRange::new(DocPos::default(), DocPos::default()),
+        SelectionRange::new(DocPos::new(0, 0), DocPos::new(3, 7)),
+        SelectionRange::new(DocPos::new(2, 1), DocPos::new(5, 0)),
+    ] {
+        assert!(f.range_rects(range).is_empty());
+    }
+    // And a range past the last block of a document that has some stops at the last block.
+    let mut f = flow(Document::new().block(DocBlock::text("one")), 800, 600);
+    let rects = f.range_rects(SelectionRange::new(DocPos::new(0, 0), DocPos::new(9, 4)));
+    assert_eq!(rects.len(), 1);
+    assert!(
+        f.range_rects(SelectionRange::new(DocPos::new(4, 0), DocPos::new(9, 4)))
+            .is_empty()
+    );
+}
+
 #[test]
 fn hit_testing_finds_text_and_links() {
     let mut f = flow(every_kind(), 800, 2000);

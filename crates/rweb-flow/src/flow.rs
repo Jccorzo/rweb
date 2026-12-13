@@ -659,7 +659,8 @@ impl<S: Shaper> Flow<S> {
     pub fn range_rects(&mut self, range: SelectionRange) -> Vec<Rect> {
         let mut out = Vec::new();
         let (s, e) = (range.start(), range.end());
-        for b in s.block..=e.block.min(self.index.len().saturating_sub(1)) {
+        // Up to the last block there is: none in a document without blocks.
+        for b in s.block..self.index.len().min(e.block.saturating_add(1)) {
             let len = self.index.blocks[b].text.len() as u32;
             let Some(r) = range.block_range(b, len) else {
                 continue;
