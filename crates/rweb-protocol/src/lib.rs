@@ -9,6 +9,8 @@
 //! - [`hash`]: item hashes ([`SymbolHash`]) and schema hashes ([`SchemaHash`]);
 //! - [`cuckoo`]: the 256-byte cache digest a client sends so the server can skip items it has;
 //! - [`caps`]: the capabilities a page can ask for, as a stable bitset;
+//! - [`cookie`]: HTTP cookies (RFC 6265): the cookie record, `Set-Cookie` parsing with the
+//!   storage rules, request matching with `SameSite`, and the `Cookie` header;
 //! - [`http`]: header names and values, media types and negotiation, status codes and the
 //!   `/_rweb/` URL paths;
 //! - [`route`]: route patterns such as `/orders/{id}`;
@@ -24,6 +26,7 @@
 
 pub mod base64;
 pub mod caps;
+pub mod cookie;
 pub mod cuckoo;
 pub mod frame;
 pub mod hash;
