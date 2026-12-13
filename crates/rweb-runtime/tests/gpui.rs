@@ -471,18 +471,24 @@ fn a_scene_page_is_shown_by_the_scene_view_and_releases_its_gpu_memory(cx: &mut 
 /// renders again, and returns every failure the tab reported: the render's and those of
 /// handlers and tasks GPUI ran.
 fn failures_of(cx: &mut TestAppContext, source: &str) -> Vec<String> {
-    run_page(cx, source, false).0
+    run_page(cx, source, false, false).0
+}
+
+/// [`shown`], with a click on the element `go` between the two renders.
+fn shown_after_click(cx: &mut TestAppContext, source: &str) -> (Vec<String>, Option<String>) {
+    run_page(cx, source, true, true)
 }
 
 /// [`failures_of`], and the label of the element `root` at the last render.
 fn shown(cx: &mut TestAppContext, source: &str) -> (Vec<String>, Option<String>) {
-    run_page(cx, source, true)
+    run_page(cx, source, true, false)
 }
 
 fn run_page(
     cx: &mut TestAppContext,
     source: &str,
     read_root: bool,
+    click: bool,
 ) -> (Vec<String>, Option<String>) {
     let server = Server::default();
     server.answer(
@@ -498,6 +504,14 @@ fn run_page(
     cx.update_window(window, |_, window, cx| window.render_frame(cx))
         .unwrap();
     cx.run_until_parked();
+    if click {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("go", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
     let label = cx
         .update_window(window, |_, window, cx| {
             window.render_frame(cx);
@@ -578,6 +592,154 @@ fn ambient_context_methods_are_unreachable_on_the_gpui_bridge(cx: &mut TestAppCo
             div().id(\"root\").test_support().aria_label(format!(\"{}\", n))\n\
         }";
     assert_eq!(failures_of(cx, allowed), Vec::<String>::new());
+}
+
+/// The bridge GPUI's backend is generated from answers far more than the sandbox profile:
+/// every style, hover and active styles, mouse, key and scroll handlers, roles, lengths,
+/// durations, and (with the kit's extensions, in these test builds) the kit's widgets. The
+/// tab's engines let page code reach the profile and nothing else, here as on the tree
+/// backend.
+#[gpui_kit::test]
+fn page_code_reaches_only_the_profile_on_the_gpui_bridge(cx: &mut TestAppContext) {
+    let page = |body: &str| {
+        format!(
+            "use rweb::prelude::*;\n\
+             pub fn page(window: &mut Window, cx: &mut App) -> Div {{ {body}; div() }}"
+        )
+    };
+    let attempts = [
+        // Element methods outside the profile.
+        "let _ = div().occlude()",
+        "let _ = div().hover(|s| s)",
+        "let _ = div().id(\"a\").active(|s| s)",
+        "let _ = div().on_mouse_down(MouseButton::Left, |_, _, _| {})",
+        "let _ = div().on_mouse_up(MouseButton::Left, |_, _, _| {})",
+        "let _ = div().capture_any_mouse_down(|_, _, _| {})",
+        "let _ = div().on_key_down(|_, _, _| {})",
+        "let _ = div().id(\"a\").on_hover(|_, _, _| {})",
+        "let _ = div().id(\"a\").overflow_y_scroll()",
+        "let _ = div().id(\"a\").aria_selected(true)",
+        "let _ = div().id(\"a\").role(Role::Button)",
+        // Styles outside the profile.
+        "let _ = div().absolute()",
+        "let _ = div().opacity(0.5)",
+        "let _ = div().text_2xl()",
+        "let _ = div().overflow_hidden()",
+        "let _ = div().w(px(10.0))",
+        "let _ = div().font_weight(FontWeight::BOLD)",
+        // In a chain of allowed styles, where the engine may fold them into one batch.
+        "let _ = div().flex().flex_col().absolute().gap_2().p_2()",
+        // The bridge's own functions and values.
+        "let _ = px(1.0)",
+        "let _ = rems(1.0)",
+        "let _ = relative(0.5)",
+        "let _ = Duration::from_secs(1)",
+        "let _ = Duration::from_millis(1)",
+        "let _ = SharedString::from(\"x\")",
+        "let _ = ElementId::from(\"x\")",
+        // The kit's widgets and wrappers.
+        "let _ = Button::new(\"b\")",
+        "let _ = Badge::new()",
+        "let _ = Label::new(\"l\")",
+        "let _ = div().id(\"a\").tooltip(|_, _| div())",
+        // Other ways to the same items: inside the engine's own combinators, as path calls,
+        // under a qualifier, through a function value, and in a pattern.
+        "let _ = div().when(true, |d| d.occlude())",
+        "let _ = div().map(|d| d.absolute())",
+        "let _ = div().when_some(Some(1), |d, _| d.opacity(0.5))",
+        "let _ = Div::occlude(div())",
+        "let _ = Styled::absolute(div())",
+        "let _ = gpui::px(1.0)",
+        "let _ = ui::px(1.0)",
+        "let _ = rweb::ui::px(1.0)",
+        "let f = px; let _ = f(1.0)",
+        "let _ = [1.0].iter().map(|n| px(*n)).collect::<Vec<_>>()",
+        // From a task.
+        "cx.spawn(async move |cx| { let _ = px(1.0); }).detach()",
+    ];
+    let mut reached = Vec::new();
+    for body in attempts {
+        let failures = failures_of(cx, &page(body));
+        if !failures.iter().any(|f| f.contains("m.rs")) {
+            reached.push(body);
+        }
+    }
+    assert!(
+        reached.is_empty(),
+        "outside the profile, yet answered: {reached:#?}"
+    );
+
+    // From a click handler, when it runs.
+    let in_handler = |body: &str| {
+        format!(
+            "use rweb::prelude::*;\n\
+             pub fn page(window: &mut Window, cx: &mut App) -> Div {{\n\
+                 div().id(\"root\").test_support().aria_label(\"r\").child(\n\
+                     div().id(\"go\").test_support().aria_label(\"go\").child(\"Go\").on_click(|_, _, _| {{ {body}; }}))\n\
+             }}"
+        )
+    };
+    for body in [
+        "let _ = div().occlude()",
+        "let _ = px(1.0)",
+        "let _ = Button::new(\"b\")",
+    ] {
+        let (failures, _) = shown_after_click(cx, &in_handler(body));
+        assert!(
+            failures.iter().any(|f| f.contains("m.rs")),
+            "{body}: {failures:?}"
+        );
+    }
+
+    // The bridge's values: a path to one names nothing, so it reads as any unknown
+    // capitalized path does (a plain variant), not as the bridge's value.
+    let mut value = |path: &str| {
+        let page = format!(
+            "use rweb::prelude::*;\n\
+             pub fn page(window: &mut Window, cx: &mut App) -> Div {{\n\
+                 div().id(\"root\").test_support().aria_label(format!(\"{{:?}}\", {path}))\n\
+             }}"
+        );
+        let (failures, label) = shown(cx, &page);
+        assert_eq!(failures, Vec::<String>::new(), "{path}");
+        label.unwrap_or_default()
+    };
+    for (ty, member) in [
+        ("FontWeight", "BOLD"),
+        ("MouseButton", "Left"),
+        ("Role", "Button"),
+    ] {
+        let unknown = value(&format!("Nowhere::{member}"));
+        assert_eq!(
+            value(&format!("{ty}::{member}")),
+            unknown.replace("Nowhere", ty),
+            "{ty}::{member}"
+        );
+    }
+
+    // The profile itself: the constructors, the listed element methods and styles, keyed
+    // state, and a click handler.
+    let allowed = "use rweb::prelude::*;\n\
+        pub struct S { pub n: u64 }\n\
+        pub fn page(window: &mut Window, cx: &mut App) -> Div {\n\
+            let st = window.use_keyed_state(\"s\", cx, |_, _| S { n: 0 });\n\
+            let n = st.read(cx).n;\n\
+            let st2 = st.clone();\n\
+            v_flex().id(\"root\").test_support().aria_label(format!(\"{}\", n))\n\
+                .p_1().p_2().p_4().px_2().py_1().gap_1().gap_2().gap_4()\n\
+                .flex().flex_col().flex_row().flex_1().size_full().w_full().h_full()\n\
+                .items_center().justify_between().justify_center()\n\
+                .text_sm().text_lg().text_xl().font_bold().border_1().rounded_md().cursor_pointer()\n\
+                .child(h_flex().child(\"text\"))\n\
+                .children([div().child(\"a\"), div().child(\"b\")])\n\
+                .child(div().id(\"go\").test_support().aria_label(\"go\").child(\"Go\")\n\
+                    .on_click(move |_, _, cx| { st2.update(cx, |v, cx| { v.n += 1; cx.notify(); }); }))\n\
+        }";
+    assert_eq!(shown(cx, allowed), (Vec::new(), Some("0".to_owned())));
+    assert_eq!(
+        shown_after_click(cx, allowed),
+        (Vec::new(), Some("1".to_owned()))
+    );
 }
 
 /// GPUI runs a page's tasks on its own executor; the bounds on them are the engine's, so they

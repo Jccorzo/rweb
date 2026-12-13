@@ -22,36 +22,7 @@ use crate::diag::Diagnostic;
 use crate::tab::{TabHandle, TaskQueue, View, drive_tasks};
 
 /// Style methods recorded by name (with their arguments): what the tree keeps of styling.
-pub const STYLE_METHODS: &[&str] = &[
-    "p_1",
-    "p_2",
-    "p_4",
-    "px_2",
-    "py_1",
-    "gap_1",
-    "gap_2",
-    "gap_4",
-    "flex",
-    "flex_col",
-    "flex_row",
-    "flex_1",
-    "size_full",
-    "w_full",
-    "h_full",
-    "items_center",
-    "justify_between",
-    "justify_center",
-    "text_sm",
-    "text_lg",
-    "text_xl",
-    "font_bold",
-    "border_1",
-    "rounded_md",
-    "bg",
-    "text_color",
-    "border_color",
-    "cursor_pointer",
-];
+pub use crate::bridge::STYLE_METHODS;
 
 /// An element under construction.
 #[derive(Clone)]
@@ -355,7 +326,7 @@ impl UiBackend for TreeBackend {
     }
 
     fn known_methods(&self) -> Vec<&'static str> {
-        let mut v = vec!["id", "aria_label", "child", "children", "on_click"];
+        let mut v = crate::bridge::ELEMENT_METHODS.to_vec();
         v.extend_from_slice(STYLE_METHODS);
         v
     }

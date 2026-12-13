@@ -195,6 +195,16 @@ Nothing is on crates.io; every crate has `publish = false`.
 ### Changed
 
 - Debug builds optimize the dependencies and the `rweb-3d` and `rweb-flow` crates (`opt-level = 2`). An unoptimized browser spent a whole core redrawing the showroom page (about 97% against about 19% with this, measured on an Apple M5); the first debug build takes longer.
+- `hot-ui` 0.2.4 (from 0.2.3), which lets an embedder decide what guest code reaches outside
+  the engine (`HotEngine::set_outside_filter`). Every engine of a tab now has one profile
+  (`bridge::outside_item_allowed`): the host items `bridge::install` registers, the methods in
+  `bridge::HOST_METHODS`, the element constructors, and the element methods in
+  `bridge::ELEMENT_METHODS` and `bridge::STYLE_METHODS` (moved from `tree`, which re-exports
+  it). Before, the tree backend answered only that, but the GPUI backend answered everything
+  its bridge has: every style, hover and active styles, mouse, key and scroll handlers, roles,
+  `px`, `rems`, `Duration::from_secs`, `FontWeight::BOLD`, and, in `gpui-test` builds, the
+  widget kit's constructors and methods. Page code now reaches the same profile on both; in
+  `gpui-test` builds, `.test_support()` is the one addition.
 - `hot-ui` 0.2.3 (from 0.2.2), which lets a module pass on a name it re-exports from outside the engine. Page code now names the SDK as Rust code does: `use rweb::scene::OrbitControls;`, `use rweb::doc::{Document as Page, DocBlock};`, `use rweb::ui::*;`, `use rweb::rpc::RpcError;` and full paths (`rweb::doc::Document::new()`) work beside `use rweb::prelude::*;`, where before only the prelude glob did.
   - The interpreter holds a module for `rweb`, for each of `rweb::{caps, doc, rpc, scene, ui}` and for `rweb::prelude`, built from one table (`program::SDK_MODULES`, `program::sdk_modules`); unit tests compare the table with the SDK's source. `RpcError` is declared once, in `rweb::rpc`. An import of a name an SDK module does not have, or of a compiled-only part of the SDK, is a diagnostic at the import.
   - The browser's own items stand for `rweb_sdk::<module>::<name>`, and the host answers each function and constant at that path only (`bridge::host_path`, registered with `register_fn_exact` and `register_const_exact`). So an item answers under its own module's path and no other: `rweb::scene::Document::new()`, `other::Document::new()`, a bare `new()` and `Document::new()` in a module that imports nothing are all errors, where before any qualifier ending in the item's name reached it. A page module may not be named `rweb_sdk` or `rweb_sdk::..` either.

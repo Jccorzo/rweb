@@ -2115,12 +2115,14 @@ async fn assemble<B: TabBackend>(
 }
 
 /// A sandboxed engine with the prelude and `program`'s modules, every function compiled. Its
-/// code reaches only the allowed context methods ([`crate::bridge::context_method_allowed`]);
+/// code reaches only the allowed context methods ([`crate::bridge::context_method_allowed`])
+/// and, outside the interpreter, only the profile ([`crate::bridge::outside_item_allowed`]);
 /// what it prints goes to the tab's console (set before any module is upserted: hot-ui
 /// refuses the print macros in a sandboxed engine without a sink).
 fn compile_engine(program: &Program, ctx: &Rc<TabContext>) -> Result<HotEngine, Vec<Diagnostic>> {
     let mut engine = HotEngine::with_config(ctx.shared.limits.eval, CompileConfig::sandboxed());
     engine.set_context_filter(crate::bridge::context_method_allowed);
+    engine.set_outside_filter(crate::bridge::outside_item_allowed);
     let tab = Rc::downgrade(ctx);
     engine.set_output(move |stream, text| {
         if let Some(tab) = tab.upgrade() {

@@ -39,8 +39,9 @@ use crate::{BadOrigin, Runtime};
 #[allow(missing_docs, unreachable_pub, clippy::all)]
 mod bound {
     hot_ui::bind_gpui!(gpui_kit);
-    // The kit's widgets, for `.test_support()` in headless tests only: they are not part of
-    // the sandbox profile.
+    // The kit's bindings, in headless test builds only, for `.test_support()`: the one name of
+    // theirs the profile lets through there (`bridge::outside_item_allowed`). Page code
+    // reaches none of the kit's widgets.
     #[cfg(feature = "gpui-test")]
     hot_ui::bind_gpui_kit!(gpui_kit);
 }

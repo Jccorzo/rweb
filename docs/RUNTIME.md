@@ -137,8 +137,10 @@ Page code reaches exactly this, and nothing else:
   `ImageBlock.caption`; `.into()` from a block kind to `DocBlock`.
 - **The 3D scene description**: `Scene3dDesc::new`, `Camera3d::{perspective, orthographic}`,
   `Light3d::{ambient, directional, point}`, `Model3d::new`, `Color::{rgb, rgba}`,
-  `Color::{WHITE, BLACK}`; methods `Scene3dDesc.{light, model, background}`,
-  `Camera3d.{eye, target, up}`, `Model3d.{translation, rotation, scale, pickable, cast_shadows}`.
+  `Color::{WHITE, BLACK}`, `OrbitControls::{new, default}`, `ShaderCanvas::new`,
+  `shader_canvas_3d`; methods `Scene3dDesc.{light, model, background, shader}`,
+  `Camera3d.{eye, target, up, orbit}`, `OrbitControls.{distance, pan, auto_rotate}`,
+  `ShaderCanvas.param`, `Model3d.{translation, rotation, scale, pickable, cast_shadows}`.
 - **Server function stubs**: `::rweb::rpc::call(name, schema, idempotent, args)`, only as the
   projected stub body.
 - **Capability methods**, on a capability the runtime granted: `OriginHttp.get(path)` (same
@@ -173,6 +175,31 @@ context of a task, the context a state update passes. A path call such as
 `App::background_executor(cx)` is not a method on a context; nothing answers it, so it fails as
 an unknown function. The clipboard, URL opening, file dialogs and quitting are not registered
 as functions anywhere either.
+
+Everything else outside the interpreter is filtered by a second allow-list
+(`bridge::outside_item_allowed`, set on every engine with `HotEngine::set_outside_filter`), so
+the profile above is the same on every backend, whatever the backend and its host table would
+answer:
+
+- host functions and constants: the ones `bridge::install` registers, each at its
+  `rweb_sdk::<module>::<item>` path;
+- methods on host values: `bridge::HOST_METHODS` (the document and scene builders, the
+  capability methods);
+- backend functions: `div`, `h_flex`, `v_flex` (`bridge::ELEMENT_CONSTRUCTORS`);
+- element methods: `bridge::ELEMENT_METHODS` and `bridge::STYLE_METHODS`.
+
+Any other function, value, method, field or operator of a backend is absent to page code: it
+fails where it is used, with the diagnostic an unknown name gets, in a render, a handler and a
+task alike. GPUI's bridge answers a great deal more (every style, hover and active styles,
+mouse, key and scroll handlers, roles, `px`, `rems`, `Duration::from_secs`, `FontWeight::BOLD`),
+and a host table can hold a widget kit's constructors and methods; page code reaches none of
+it. A capitalized path to such a value (`FontWeight::BOLD`) reads as any unknown capitalized
+path does, a plain variant, never as the backend's value. The headless test builds (feature
+`gpui-test`) add one element method, `.test_support()`, which makes an element findable by
+GPUI's test harness.
+
+On the GPUI backend the color styles (`bg`, `text_color`, `border_color`) take a GPUI color,
+and nothing in the profile makes one: they are usable on the tree backend only, for now.
 
 ## Console
 

@@ -11,14 +11,20 @@
 //! - server function calls (`::rweb::rpc::call`, which projected stubs make);
 //! - the methods of capability values, each re-checking its grant at the call.
 //!
-//! It also holds the allow-list of `window` and `cx` methods ([`context_method_allowed`]):
-//! every engine the runtime makes refuses any other, whatever the backend would answer.
+//! It also holds the two allow-lists every engine the runtime makes is given, so that what page
+//! code reaches does not depend on what a backend would answer: the `window` and `cx` methods
+//! ([`context_method_allowed`]), and everything else outside the interpreter
+//! ([`outside_item_allowed`]): the items [`install`] registers, the element constructors
+//! ([`ELEMENT_CONSTRUCTORS`]) and the element methods ([`ELEMENT_METHODS`],
+//! [`STYLE_METHODS`]).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
-use hot_ui::{ContextKind, Ctx, EnumFields, HostTable, HotVal, RtVal, UiBackend, host_future};
+use hot_ui::{
+    ContextKind, Ctx, EnumFields, HostTable, HotVal, OutsideItem, RtVal, UiBackend, host_future,
+};
 use rweb::doc::{
     Alignment, CodeBlock, DocBlock, Document, ImageBlock, InlineSpan, ListBlock, TableBlock,
 };
@@ -230,6 +236,142 @@ pub fn element_constructor(path: &[String]) -> Option<&'static str> {
     ELEMENT_CONSTRUCTORS.iter().copied().find(|c| c == name)
 }
 
+/// The element methods page code may call, besides the styles ([`STYLE_METHODS`]).
+pub const ELEMENT_METHODS: &[&str] = &["id", "aria_label", "child", "children", "on_click"];
+
+/// The style methods page code may call on an element. `bg`, `text_color` and `border_color`
+/// take a color.
+pub const STYLE_METHODS: &[&str] = &[
+    "p_1",
+    "p_2",
+    "p_4",
+    "px_2",
+    "py_1",
+    "gap_1",
+    "gap_2",
+    "gap_4",
+    "flex",
+    "flex_col",
+    "flex_row",
+    "flex_1",
+    "size_full",
+    "w_full",
+    "h_full",
+    "items_center",
+    "justify_between",
+    "justify_center",
+    "text_sm",
+    "text_lg",
+    "text_xl",
+    "font_bold",
+    "border_1",
+    "rounded_md",
+    "bg",
+    "text_color",
+    "border_color",
+    "cursor_pointer",
+];
+
+/// The element methods of headless test builds only: `.test_support()`, which makes an
+/// element findable by the GPUI test harness.
+#[cfg(feature = "gpui-test")]
+const TEST_ELEMENT_METHODS: &[&str] = &["test_support"];
+#[cfg(not(feature = "gpui-test"))]
+const TEST_ELEMENT_METHODS: &[&str] = &[];
+
+/// The methods the host answers on its own values, by the value's type: the builders of the
+/// document model and of the scene description, and the methods of a capability (each checked
+/// against the capability's own list, [`CAPABILITY_METHODS`], and its grant at the call).
+pub const HOST_METHODS: &[(&str, &[&str])] = &[
+    ("Document", &["title", "block", "blocks"]),
+    ("CodeBlock", &["language"]),
+    ("TableBlock", &["align", "row", "row_spans"]),
+    ("ListBlock", &["item"]),
+    ("ImageBlock", &["caption"]),
+    ("Scene3dDesc", &["light", "model", "background", "shader"]),
+    ("Camera3d", &["eye", "target", "up", "orbit"]),
+    ("OrbitControls", &["distance", "pan", "auto_rotate"]),
+    ("ShaderCanvas", &["param"]),
+    (
+        "Model3d",
+        &[
+            "translation",
+            "rotation",
+            "scale",
+            "pickable",
+            "cast_shadows",
+        ],
+    ),
+    (
+        "CapabilityHandle",
+        &["get", "set", "remove", "go", "read", "write", "pick"],
+    ),
+];
+
+/// The methods of [`HOST_METHODS`] for `type_name`.
+fn host_methods(type_name: &str) -> Option<&'static [&'static str]> {
+    HOST_METHODS
+        .iter()
+        .find(|(t, _)| *t == type_name)
+        .map(|(_, methods)| *methods)
+}
+
+/// Registers the methods [`HOST_METHODS`] lists for `type_name`.
+fn sdk_methods<B: TabBackend>(
+    t: &mut HostTable<B>,
+    type_name: &'static str,
+    f: impl Fn(&HotVal, &str, Vec<RtVal<B>>, &mut Ctx<'_, B>) -> Result<Option<RtVal<B>>, String>
+    + 'static,
+) {
+    let methods = host_methods(type_name)
+        .unwrap_or_else(|| panic!("`{type_name}` is not in the host method table"));
+    t.register_methods(type_name, methods, f);
+}
+
+/// Whether page code may reach `item`, something outside the interpreter that a backend or
+/// its host table would answer: the filter every engine of a tab has. It is the sandbox
+/// profile's one definition, the same on every backend:
+///
+/// - host functions and constants: the ones [`install`] registers, all under [`host_path`];
+/// - host methods: [`HOST_METHODS`];
+/// - backend functions: the element constructors ([`element_constructor`]);
+/// - element methods: [`ELEMENT_METHODS`] and [`STYLE_METHODS`].
+///
+/// Nothing else: no other function, value, method, field or operator of the backend (GPUI's
+/// bridge has styles, mouse, key and scroll handlers, lengths, durations and more) and nothing
+/// else a host table holds (a widget kit's constructors and methods).
+pub fn outside_item_allowed(item: OutsideItem<'_>) -> bool {
+    let ours = |path: &[String]| {
+        path.len() > 1
+            && path
+                .first()
+                .is_some_and(|c| c == crate::program::HOST_CRATE)
+    };
+    match item {
+        OutsideItem::Function {
+            path,
+            host_table: true,
+        }
+        | OutsideItem::Value {
+            path,
+            host_table: true,
+        } => ours(path),
+        OutsideItem::Function {
+            path,
+            host_table: false,
+        } => element_constructor(path).is_some(),
+        OutsideItem::ElementMethod(method) => {
+            ELEMENT_METHODS.contains(&method)
+                || STYLE_METHODS.contains(&method)
+                || TEST_ELEMENT_METHODS.contains(&method)
+        }
+        OutsideItem::HostMethod { type_name, method } => {
+            host_methods(type_name).is_some_and(|methods| methods.contains(&method))
+        }
+        _ => false,
+    }
+}
+
 /// Registers every host function, constant and method page code may reach. The one table
 /// builder; see the module documentation.
 pub fn install<B: TabBackend>(table: &mut HostTable<B>) {
@@ -333,29 +475,25 @@ fn install_doc<B: TabBackend>(t: &mut HostTable<B>) {
         sdk_const(t, "doc", name, HotVal::opaque(value));
     }
 
-    t.register_methods(
-        "Document",
-        &["title", "block", "blocks"],
-        |recv, m, a, _| {
-            let Some(doc) = recv.downcast_opaque::<Document>() else {
-                return Ok(None);
-            };
-            let doc = doc.clone();
-            Ok(Some(op(match m {
-                "title" => doc.title(string(arg(&a, 0)?, "the title")?),
-                "block" => doc.block(block(&data_ref(arg(&a, 0)?, "the block")?)?),
-                "blocks" => {
-                    let blocks = list(arg(&a, 0)?, "the blocks")?
-                        .iter()
-                        .map(block)
-                        .collect::<Result<Vec<_>, _>>()?;
-                    doc.blocks(blocks)
-                }
-                _ => return Ok(None),
-            })))
-        },
-    );
-    t.register_methods("CodeBlock", &["language"], |recv, m, a, _| {
+    sdk_methods(t, "Document", |recv, m, a, _| {
+        let Some(doc) = recv.downcast_opaque::<Document>() else {
+            return Ok(None);
+        };
+        let doc = doc.clone();
+        Ok(Some(op(match m {
+            "title" => doc.title(string(arg(&a, 0)?, "the title")?),
+            "block" => doc.block(block(&data_ref(arg(&a, 0)?, "the block")?)?),
+            "blocks" => {
+                let blocks = list(arg(&a, 0)?, "the blocks")?
+                    .iter()
+                    .map(block)
+                    .collect::<Result<Vec<_>, _>>()?;
+                doc.blocks(blocks)
+            }
+            _ => return Ok(None),
+        })))
+    });
+    sdk_methods(t, "CodeBlock", |recv, m, a, _| {
         let Some(b) = recv.downcast_opaque::<CodeBlock>() else {
             return Ok(None);
         };
@@ -366,39 +504,35 @@ fn install_doc<B: TabBackend>(t: &mut HostTable<B>) {
             _ => Ok(None),
         }
     });
-    t.register_methods(
-        "TableBlock",
-        &["align", "row", "row_spans"],
-        |recv, m, a, _| {
-            let Some(b) = recv.downcast_opaque::<TableBlock>() else {
-                return Ok(None);
-            };
-            let b = b.clone();
-            Ok(Some(op(match m {
-                "align" => {
-                    let al = list(arg(&a, 0)?, "the alignments")?
-                        .iter()
-                        .map(|v| {
-                            v.downcast_opaque::<Alignment>()
-                                .copied()
-                                .ok_or_else(|| format!("{} is not an `Alignment`", v.type_name()))
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
-                    b.align(al)
-                }
-                "row" => b.row(strings(arg(&a, 0)?, "the cells")?),
-                "row_spans" => {
-                    let cells = list(arg(&a, 0)?, "the cells")?
-                        .iter()
-                        .map(spans_of)
-                        .collect::<Result<Vec<_>, _>>()?;
-                    b.row_spans(cells)
-                }
-                _ => return Ok(None),
-            })))
-        },
-    );
-    t.register_methods("ListBlock", &["item"], |recv, m, a, _| {
+    sdk_methods(t, "TableBlock", |recv, m, a, _| {
+        let Some(b) = recv.downcast_opaque::<TableBlock>() else {
+            return Ok(None);
+        };
+        let b = b.clone();
+        Ok(Some(op(match m {
+            "align" => {
+                let al = list(arg(&a, 0)?, "the alignments")?
+                    .iter()
+                    .map(|v| {
+                        v.downcast_opaque::<Alignment>()
+                            .copied()
+                            .ok_or_else(|| format!("{} is not an `Alignment`", v.type_name()))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                b.align(al)
+            }
+            "row" => b.row(strings(arg(&a, 0)?, "the cells")?),
+            "row_spans" => {
+                let cells = list(arg(&a, 0)?, "the cells")?
+                    .iter()
+                    .map(spans_of)
+                    .collect::<Result<Vec<_>, _>>()?;
+                b.row_spans(cells)
+            }
+            _ => return Ok(None),
+        })))
+    });
+    sdk_methods(t, "ListBlock", |recv, m, a, _| {
         let Some(b) = recv.downcast_opaque::<ListBlock>() else {
             return Ok(None);
         };
@@ -413,7 +547,7 @@ fn install_doc<B: TabBackend>(t: &mut HostTable<B>) {
             _ => Ok(None),
         }
     });
-    t.register_methods("ImageBlock", &["caption"], |recv, m, a, _| {
+    sdk_methods(t, "ImageBlock", |recv, m, a, _| {
         let Some(b) = recv.downcast_opaque::<ImageBlock>() else {
             return Ok(None);
         };
@@ -505,60 +639,48 @@ fn install_scene<B: TabBackend>(t: &mut HostTable<B>) {
     sdk_const(t, "scene", "Color::WHITE", HotVal::opaque(Color::WHITE));
     sdk_const(t, "scene", "Color::BLACK", HotVal::opaque(Color::BLACK));
 
-    t.register_methods(
-        "Scene3dDesc",
-        &["light", "model", "background", "shader"],
-        |recv, m, a, _| {
-            let Some(s) = recv.downcast_opaque::<Scene3dDesc>() else {
-                return Ok(None);
-            };
-            let s = s.clone();
-            Ok(Some(op(match m {
-                "light" => s.light(opaque::<Light3d>(arg(&a, 0)?, "a `Light3d`")?),
-                "model" => s.model(opaque::<Model3d>(arg(&a, 0)?, "a `Model3d`")?),
-                "background" => s.background(opaque::<Color>(arg(&a, 0)?, "a `Color`")?),
-                "shader" => s.shader(opaque::<ShaderCanvas>(arg(&a, 0)?, "a `ShaderCanvas`")?),
-                _ => return Ok(None),
-            })))
-        },
-    );
-    t.register_methods(
-        "Camera3d",
-        &["eye", "target", "up", "orbit"],
-        |recv, m, a, _| {
-            let Some(c) = recv.downcast_opaque::<Camera3d>() else {
-                return Ok(None);
-            };
-            let c = *c;
-            Ok(Some(op(match m {
-                "eye" => c.eye(vec3(arg(&a, 0)?)?),
-                "target" => c.target(vec3(arg(&a, 0)?)?),
-                "up" => c.up(vec3(arg(&a, 0)?)?),
-                "orbit" => c.orbit(opaque::<OrbitControls>(arg(&a, 0)?, "`OrbitControls`")?),
-                _ => return Ok(None),
-            })))
-        },
-    );
-    t.register_methods(
-        "OrbitControls",
-        &["distance", "pan", "auto_rotate"],
-        |recv, m, a, _| {
-            let Some(o) = recv.downcast_opaque::<OrbitControls>() else {
-                return Ok(None);
-            };
-            let o = *o;
-            Ok(Some(op(match m {
-                "distance" => o.distance(
-                    float(arg(&a, 0)?, "the closest distance")?,
-                    float(arg(&a, 1)?, "the farthest distance")?,
-                ),
-                "pan" => o.pan(boolean(arg(&a, 0)?)?),
-                "auto_rotate" => o.auto_rotate(float(arg(&a, 0)?, "the rotation speed")?),
-                _ => return Ok(None),
-            })))
-        },
-    );
-    t.register_methods("ShaderCanvas", &["param"], |recv, m, a, _| {
+    sdk_methods(t, "Scene3dDesc", |recv, m, a, _| {
+        let Some(s) = recv.downcast_opaque::<Scene3dDesc>() else {
+            return Ok(None);
+        };
+        let s = s.clone();
+        Ok(Some(op(match m {
+            "light" => s.light(opaque::<Light3d>(arg(&a, 0)?, "a `Light3d`")?),
+            "model" => s.model(opaque::<Model3d>(arg(&a, 0)?, "a `Model3d`")?),
+            "background" => s.background(opaque::<Color>(arg(&a, 0)?, "a `Color`")?),
+            "shader" => s.shader(opaque::<ShaderCanvas>(arg(&a, 0)?, "a `ShaderCanvas`")?),
+            _ => return Ok(None),
+        })))
+    });
+    sdk_methods(t, "Camera3d", |recv, m, a, _| {
+        let Some(c) = recv.downcast_opaque::<Camera3d>() else {
+            return Ok(None);
+        };
+        let c = *c;
+        Ok(Some(op(match m {
+            "eye" => c.eye(vec3(arg(&a, 0)?)?),
+            "target" => c.target(vec3(arg(&a, 0)?)?),
+            "up" => c.up(vec3(arg(&a, 0)?)?),
+            "orbit" => c.orbit(opaque::<OrbitControls>(arg(&a, 0)?, "`OrbitControls`")?),
+            _ => return Ok(None),
+        })))
+    });
+    sdk_methods(t, "OrbitControls", |recv, m, a, _| {
+        let Some(o) = recv.downcast_opaque::<OrbitControls>() else {
+            return Ok(None);
+        };
+        let o = *o;
+        Ok(Some(op(match m {
+            "distance" => o.distance(
+                float(arg(&a, 0)?, "the closest distance")?,
+                float(arg(&a, 1)?, "the farthest distance")?,
+            ),
+            "pan" => o.pan(boolean(arg(&a, 0)?)?),
+            "auto_rotate" => o.auto_rotate(float(arg(&a, 0)?, "the rotation speed")?),
+            _ => return Ok(None),
+        })))
+    });
+    sdk_methods(t, "ShaderCanvas", |recv, m, a, _| {
         let Some(c) = recv.downcast_opaque::<ShaderCanvas>() else {
             return Ok(None);
         };
@@ -583,38 +705,28 @@ fn install_scene<B: TabBackend>(t: &mut HostTable<B>) {
         let value: [f32; 4] = f.try_into().map_err(|_| "a parameter is 4 numbers")?;
         Ok(Some(op(c.clone().param(index, value))))
     });
-    t.register_methods(
-        "Model3d",
-        &[
-            "translation",
-            "rotation",
-            "scale",
-            "pickable",
-            "cast_shadows",
-        ],
-        |recv, m, a, _| {
-            let Some(md) = recv.downcast_opaque::<Model3d>() else {
-                return Ok(None);
-            };
-            let md = md.clone();
-            Ok(Some(op(match m {
-                "translation" => md.translation(vec3(arg(&a, 0)?)?),
-                "rotation" => {
-                    let v = list(arg(&a, 0)?, "the rotation")?;
-                    let q: Vec<f32> = v
-                        .iter()
-                        .map(|x| x.as_float().map(|f| f as f32).ok_or("a number"))
-                        .collect::<Result<_, _>>()?;
-                    let q: [f32; 4] = q.try_into().map_err(|_| "a rotation is 4 numbers")?;
-                    md.rotation(q)
-                }
-                "scale" => md.scale(float(arg(&a, 0)?, "the scale")?),
-                "pickable" => md.pickable(boolean(arg(&a, 0)?)?),
-                "cast_shadows" => md.cast_shadows(boolean(arg(&a, 0)?)?),
-                _ => return Ok(None),
-            })))
-        },
-    );
+    sdk_methods(t, "Model3d", |recv, m, a, _| {
+        let Some(md) = recv.downcast_opaque::<Model3d>() else {
+            return Ok(None);
+        };
+        let md = md.clone();
+        Ok(Some(op(match m {
+            "translation" => md.translation(vec3(arg(&a, 0)?)?),
+            "rotation" => {
+                let v = list(arg(&a, 0)?, "the rotation")?;
+                let q: Vec<f32> = v
+                    .iter()
+                    .map(|x| x.as_float().map(|f| f as f32).ok_or("a number"))
+                    .collect::<Result<_, _>>()?;
+                let q: [f32; 4] = q.try_into().map_err(|_| "a rotation is 4 numbers")?;
+                md.rotation(q)
+            }
+            "scale" => md.scale(float(arg(&a, 0)?, "the scale")?),
+            "pickable" => md.pickable(boolean(arg(&a, 0)?)?),
+            "cast_shadows" => md.cast_shadows(boolean(arg(&a, 0)?)?),
+            _ => return Ok(None),
+        })))
+    });
 }
 
 /// Method names of capability values, by capability.
@@ -629,103 +741,95 @@ pub const CAPABILITY_METHODS: &[(Capability, &[&str])] = &[
 ];
 
 fn install_caps<B: TabBackend>(t: &mut HostTable<B>) {
-    t.register_methods(
-        "CapabilityHandle",
-        &["get", "set", "remove", "go", "read", "write", "pick"],
-        |recv, m, a, ctx| {
-            let Some(handle) = recv.downcast_opaque::<CapabilityHandle>() else {
-                // A value of a page-declared type that happens to share the name.
-                return Err(
-                    CapError::NotACapability(format!("a `{}`", recv.type_name())).to_string(),
-                );
-            };
-            let cap = handle.capability();
-            let known = CAPABILITY_METHODS
-                .iter()
-                .find(|(c, _)| *c == cap)
-                .is_some_and(|(_, ms)| ms.contains(&m));
-            if !known {
-                return Err(format!("unknown method `.{m}()` on `{cap}`"));
+    sdk_methods(t, "CapabilityHandle", |recv, m, a, ctx| {
+        let Some(handle) = recv.downcast_opaque::<CapabilityHandle>() else {
+            // A value of a page-declared type that happens to share the name.
+            return Err(CapError::NotACapability(format!("a `{}`", recv.type_name())).to_string());
+        };
+        let cap = handle.capability();
+        let known = CAPABILITY_METHODS
+            .iter()
+            .find(|(c, _)| *c == cap)
+            .is_some_and(|(_, ms)| ms.contains(&m));
+        if !known {
+            return Err(format!("unknown method `.{m}()` on `{cap}`"));
+        }
+        let tab = B::tab_context(ctx).ok_or("capabilities can only be used in a tab")?;
+        let op = CapOp::parse(cap, m, &a)?;
+        // A request that is malformed (a URL that is not an allowed origin) fails as a
+        // value before anything is asked.
+        let target = match op.target() {
+            Ok(t) => t,
+            Err(e) => {
+                let err = result_val(Err(HotVal::str(e)));
+                return Ok(Some(RtVal::Data(host_future(async move { Ok(err) }))));
             }
-            let tab = B::tab_context(ctx).ok_or("capabilities can only be used in a tab")?;
-            let op = CapOp::parse(cap, m, &a)?;
-            // A request that is malformed (a URL that is not an allowed origin) fails as a
-            // value before anything is asked.
-            let target = match op.target() {
-                Ok(t) => t,
-                Err(e) => {
-                    let err = result_val(Err(HotVal::str(e)));
-                    return Ok(Some(RtVal::Data(host_future(async move { Ok(err) }))));
+        };
+        let shared = tab.shared.clone();
+        let check = shared.grants_do(|g| {
+            g.check_use(
+                &*shared.embedder,
+                handle,
+                cap,
+                &tab.origin,
+                tab.tab,
+                target.as_deref(),
+            )
+        });
+        let out = match check {
+            Use::Allowed => op.run(&tab),
+            Use::Refused(e) => refused(cap, e).map(|m| {
+                let err = result_val(Err(HotVal::str(m)));
+                if op.is_async() {
+                    host_future(async move { Ok(err) })
+                } else {
+                    err
                 }
-            };
-            let shared = tab.shared.clone();
-            let check = shared.grants_do(|g| {
-                g.check_use(
-                    &*shared.embedder,
-                    handle,
-                    cap,
-                    &tab.origin,
-                    tab.tab,
-                    target.as_deref(),
-                )
-            });
-            let out = match check {
-                Use::Allowed => op.run(&tab),
-                Use::Refused(e) => refused(cap, e).map(|m| {
-                    let err = result_val(Err(HotVal::str(m)));
-                    if op.is_async() {
-                        host_future(async move { Ok(err) })
-                    } else {
-                        err
+            }),
+            Use::Wait { prompt, grant } => {
+                if !op.is_async() {
+                    // `ClipboardWrite.write` returns at once: it cannot wait for the user.
+                    return Ok(Some(RtVal::Data(result_val(Err(HotVal::str(
+                        CapError::Pending(cap).to_string(),
+                    ))))));
+                }
+                let handle = handle.clone();
+                let tab = tab.clone();
+                Ok(host_future(async move {
+                    let answered = std::future::poll_fn(|cx| {
+                        tab.shared
+                            .grants
+                            .borrow_mut()
+                            .poll_answer(prompt, grant, cx)
+                    })
+                    .await;
+                    if let Err(e) = answered {
+                        return refused(cap, e).map(|m| result_val(Err(HotVal::str(m))));
                     }
-                }),
-                Use::Wait { prompt, grant } => {
-                    if !op.is_async() {
-                        // `ClipboardWrite.write` returns at once: it cannot wait for the user.
-                        return Ok(Some(RtVal::Data(result_val(Err(HotVal::str(
+                    // Checked again at the use: it may have been revoked meanwhile.
+                    let shared = tab.shared.clone();
+                    let again = shared.grants_do(|g| {
+                        g.check_use(
+                            &*shared.embedder,
+                            &handle,
+                            cap,
+                            &tab.origin,
+                            tab.tab,
+                            target.as_deref(),
+                        )
+                    });
+                    match again {
+                        Use::Allowed => op.run_async(&tab).await,
+                        Use::Refused(e) => refused(cap, e).map(|m| result_val(Err(HotVal::str(m)))),
+                        Use::Wait { .. } => Ok(result_val(Err(HotVal::str(
                             CapError::Pending(cap).to_string(),
-                        ))))));
+                        )))),
                     }
-                    let handle = handle.clone();
-                    let tab = tab.clone();
-                    Ok(host_future(async move {
-                        let answered = std::future::poll_fn(|cx| {
-                            tab.shared
-                                .grants
-                                .borrow_mut()
-                                .poll_answer(prompt, grant, cx)
-                        })
-                        .await;
-                        if let Err(e) = answered {
-                            return refused(cap, e).map(|m| result_val(Err(HotVal::str(m))));
-                        }
-                        // Checked again at the use: it may have been revoked meanwhile.
-                        let shared = tab.shared.clone();
-                        let again = shared.grants_do(|g| {
-                            g.check_use(
-                                &*shared.embedder,
-                                &handle,
-                                cap,
-                                &tab.origin,
-                                tab.tab,
-                                target.as_deref(),
-                            )
-                        });
-                        match again {
-                            Use::Allowed => op.run_async(&tab).await,
-                            Use::Refused(e) => {
-                                refused(cap, e).map(|m| result_val(Err(HotVal::str(m))))
-                            }
-                            Use::Wait { .. } => Ok(result_val(Err(HotVal::str(
-                                CapError::Pending(cap).to_string(),
-                            )))),
-                        }
-                    }))
-                }
-            };
-            out.map(|v| Some(RtVal::Data(v)))
-        },
-    );
+                }))
+            }
+        };
+        out.map(|v| Some(RtVal::Data(v)))
+    });
 }
 
 /// How a refusal reaches page code: a token that is not one, or of another kind, tab or
@@ -1073,4 +1177,117 @@ fn block(v: &HotVal) -> Result<DocBlock, String> {
         return Ok(b.clone().into());
     }
     Err(format!("{} is not a document block", v.type_name()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tree::TreeBackend;
+
+    fn segments(path: &str) -> Vec<String> {
+        path.split("::").map(str::to_owned).collect()
+    }
+
+    /// What [`install`] registers and what the profile allows are the same set: a function
+    /// registered outside [`host_path`], or a method outside [`HOST_METHODS`], would be in the
+    /// table and refused to every page.
+    #[test]
+    fn the_profile_allows_what_the_table_holds_and_no_other_host_item() {
+        let backend = TreeBackend::new();
+        let table = backend.host();
+        let functions = table.function_names();
+        assert!(!functions.is_empty());
+        for path in &functions {
+            assert!(
+                outside_item_allowed(OutsideItem::Function {
+                    path: &segments(path),
+                    host_table: true,
+                }),
+                "`{path}` is registered and not in the profile"
+            );
+        }
+        let mut listed: Vec<&str> = HOST_METHODS
+            .iter()
+            .flat_map(|(_, methods)| methods.iter().copied())
+            .collect();
+        listed.sort_unstable();
+        listed.dedup();
+        let mut registered = table.method_names().to_vec();
+        registered.sort_unstable();
+        registered.dedup();
+        assert_eq!(registered, listed);
+
+        // A host table can hold more than the runtime's items (a widget kit's, on the GPUI
+        // backend): none of it is in the profile.
+        for path in [
+            "Button::new",
+            "kit::Button::new",
+            "rweb_sdk",
+            "rweb::doc::Document::new",
+        ] {
+            for host_table in [true, false] {
+                assert!(
+                    !outside_item_allowed(OutsideItem::Function {
+                        path: &segments(path),
+                        host_table,
+                    }),
+                    "{path}"
+                );
+                assert!(
+                    !outside_item_allowed(OutsideItem::Value {
+                        path: &segments(path),
+                        host_table,
+                    }),
+                    "{path}"
+                );
+            }
+        }
+        assert!(!outside_item_allowed(OutsideItem::HostMethod {
+            type_name: "Button",
+            method: "label",
+        }));
+        assert!(!outside_item_allowed(OutsideItem::HostMethod {
+            type_name: "Document",
+            method: "language",
+        }));
+        assert!(!outside_item_allowed(OutsideItem::ValueMethod {
+            type_name: "Pixels",
+            method: "as_f32",
+        }));
+        assert!(!outside_item_allowed(OutsideItem::Field {
+            type_name: "ClickEvent",
+            field: "position",
+        }));
+    }
+
+    /// The element methods the profile allows are the ones the tree backend answers, so a page
+    /// that renders on one backend renders on the other.
+    #[test]
+    fn the_profile_allows_the_element_methods_the_tree_backend_answers() {
+        let backend = TreeBackend::new();
+        let known = backend.known_methods();
+        assert!(known.len() > ELEMENT_METHODS.len());
+        for method in &known {
+            assert!(
+                outside_item_allowed(OutsideItem::ElementMethod(method)),
+                "{method}"
+            );
+        }
+        for method in ["hover", "occlude", "on_mouse_down", "absolute", "tooltip"] {
+            assert!(!known.contains(&method));
+            assert!(!outside_item_allowed(OutsideItem::ElementMethod(method)));
+        }
+        for constructor in ELEMENT_CONSTRUCTORS {
+            assert!(outside_item_allowed(OutsideItem::Function {
+                path: &segments(constructor),
+                host_table: false,
+            }));
+        }
+        for function in ["px", "rems", "Duration::from_secs", "SharedString::from"] {
+            assert!(!outside_item_allowed(OutsideItem::Function {
+                path: &segments(function),
+                host_table: false,
+            }));
+        }
+    }
 }
