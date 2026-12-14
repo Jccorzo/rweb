@@ -521,8 +521,8 @@ impl BrowserWindow {
     }
 
     /// How many overlays the window draws over the page area now (no web view shows while
-    /// one does): the engine popover. Computed from the window's state on every change, and
-    /// handed to [`WebSurfaces::set_overlays`] by [`BrowserWindow::sync_overlays`].
+    /// one does): the engine popover. Computed from the window's state, and handed to
+    /// [`WebSurfaces::set_overlays`] whenever it changes.
     pub fn overlays(&self) -> usize {
         usize::from(self.engine_info)
     }
@@ -1087,7 +1087,7 @@ impl BrowserWindow {
     }
 
     /// Copies the page's selection to the clipboard (documents; an HTML page's goes through
-    /// the platform, see [`BrowserWindow::edit_key`]).
+    /// the platform: the key goes on to the web view that has the keyboard focus).
     pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
         if self.edit_goes_to_web_view() {
             cx.propagate();

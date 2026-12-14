@@ -1,6 +1,6 @@
 //! A web surface whose web view is built later, when a window is at hand.
 //!
-//! An OS web view is a child of a window, and [`WebSurfaceFactory::create`] has no window to
+//! An OS web view is a child of a window, and [`WebSurfaceFactory::create`](crate::surface::WebSurfaceFactory::create) has no window to
 //! give it: the browser's model makes surfaces while it handles a navigation, far from the
 //! window. A backend that needs one hands the surface over explicitly. [`Handover`] is that
 //! surface: it starts [`Attachment::Pending`], holding everything the browser asked of it,
