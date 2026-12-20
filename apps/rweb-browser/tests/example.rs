@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::net::ThreadedFetcher;
-use rweb_browser::page::PageNode;
+use rweb_browser::page::PageFrame;
 use rweb_browser::tab::{BrowserTab, LoadState, Nav, PageView};
 use rweb_runtime::RuntimeLimits;
 use rweb_runtime::cookies::CookieJar;
@@ -93,7 +93,7 @@ fn document_title(tab: &mut BrowserTab) -> String {
     }
 }
 
-fn element(tab: &mut BrowserTab) -> PageNode {
+fn element(tab: &mut BrowserTab) -> PageFrame {
     match tab.render() {
         PageView::Page {
             output: PageOutput::Element(root),
@@ -132,7 +132,7 @@ fn browse_the_orders_example() {
     for id in ["status", "refresh", "cancel"] {
         assert!(root.find(id).is_some(), "{id} in {root:?}");
     }
-    assert!(root.find("refresh").unwrap().clickable);
+    assert!(root.find("refresh").unwrap().clickable());
 
     // Back to the list, then the handbook, the long document.
     let nav = tab.back();

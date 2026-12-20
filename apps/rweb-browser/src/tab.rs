@@ -86,8 +86,10 @@ use rweb_runtime::caps::{Ask, GrantScope, Prompt};
 use rweb_runtime::nav::{NavTarget, parse_url};
 use rweb_runtime::tab::{Notice, PageOutput, TabError, TabState, View};
 use rweb_runtime::transport::LocalFuture;
-use rweb_runtime::tree::{TreeElement, TreeTab};
+use rweb_runtime::tree::TreeTab;
+use rweb_runtime::view::{Shown, ViewReader};
 use rweb_runtime::{Diagnostic, PageId, Runtime, TabId};
+use rweb_view::{Event, NodeId, encode_events};
 use rweb_webview::surface::{Frame, NavigationRequest, SurfaceEvent};
 use rweb_webview::{
     BlockReason, Decision, FallbackRequest, Initiator, NavigationVerdict, RequestKind, SurfaceId,
@@ -96,7 +98,7 @@ use rweb_webview::{
 use crate::address::Address;
 use crate::embedder::BrowserEmbedder;
 use crate::history::{Engine, History};
-use crate::page::{self, PageNode};
+use crate::page::PageFrame;
 use crate::urlbar::{EngineBadge, Progress, Typing, TypingEvent, UrlBar};
 use crate::web::{Inbound, TabKey, WebProfile, WebSurfaces};
 
@@ -245,7 +247,7 @@ impl LoadState {
     }
 }
 
-/// What the page area shows, translated from the runtime's view.
+/// What the page area shows, from the runtime's view.
 #[derive(Debug)]
 pub enum PageView {
     /// Nothing.
@@ -254,8 +256,8 @@ pub enum PageView {
     Page {
         /// The page.
         page: PageId,
-        /// What it built: a document, a scene, or an element tree as [`PageNode`]s.
-        output: PageOutput<PageNode>,
+        /// What it built: a document, a scene, or an element page's tree as last applied.
+        output: PageOutput<PageFrame>,
         /// What failed since it rendered, if anything.
         banner: Option<TabError>,
     },
@@ -408,7 +410,11 @@ pub struct BrowserTab {
     generation: u64,
     started: Option<(u64, Start)>,
     typing: Typing,
-    view: Option<View<TreeElement>>,
+    /// An interactive page's tree, as its batches built it.
+    reader: ViewReader,
+    /// Why the last render of an interactive page could not be drawn, until one can (or the
+    /// tab goes elsewhere).
+    frame_error: Option<TabError>,
     scroll_restore: Option<ScrollAnchor>,
     notice: Option<String>,
     diagnostics: Vec<Diagnostic>,
@@ -445,7 +451,8 @@ impl BrowserTab {
             generation: 0,
             started: None,
             typing: Typing::Off,
-            view: None,
+            reader: ViewReader::default(),
+            frame_error: None,
             scroll_restore: None,
             notice: None,
             diagnostics: Vec::new(),
@@ -586,7 +593,14 @@ impl BrowserTab {
                 progress: Progress::Props,
             },
             TabState::Ready { .. } | TabState::Rendering { .. } | TabState::Upgrading { .. } => {
-                LoadState::Ready { address }
+                match &self.frame_error {
+                    Some(error) => LoadState::Failed {
+                        address,
+                        error: error.clone(),
+                        last_good: !self.reader.tree().is_empty(),
+                    },
+                    None => LoadState::Ready { address },
+                }
             }
             TabState::Failed { error, last_good } => LoadState::Failed {
                 address,
@@ -747,6 +761,7 @@ impl BrowserTab {
         self.generation += 1;
         self.typing.apply(TypingEvent::Navigated);
         self.notice = None;
+        self.frame_error = None;
         if how == How::Push {
             self.history.push(address.clone());
         }
@@ -1274,7 +1289,7 @@ impl BrowserTab {
                     loading: w.phase != WebPhase::Loaded,
                 };
             }
-            Slot::Open(t) => catch_unwind(AssertUnwindSafe(|| t.render())),
+            Slot::Open(t) => catch_unwind(AssertUnwindSafe(|| t.render_view())),
         };
         let view = match result {
             Ok(v) => v,
@@ -1283,25 +1298,92 @@ impl BrowserTab {
                 return self.render();
             }
         };
-        let out = match &view {
-            View::Blank => PageView::Blank,
-            View::Error(e) => PageView::Error(e.clone()),
+        let (page, output, banner) = match view {
+            View::Blank => {
+                self.not_interactive();
+                return PageView::Blank;
+            }
+            View::Error(e) => {
+                self.not_interactive();
+                return PageView::Error(e);
+            }
             View::Page {
                 page,
                 output,
                 banner,
-            } => PageView::Page {
-                page: *page,
-                output: match output {
-                    PageOutput::Document(d) => PageOutput::Document(d.clone()),
-                    PageOutput::Scene(s) => PageOutput::Scene(s.clone()),
-                    PageOutput::Element(e) => PageOutput::Element(page::translate(e)),
-                },
-                banner: banner.clone(),
-            },
+            } => (page, output, banner),
         };
-        self.view = Some(view);
-        out
+        let produced = match output {
+            PageOutput::Document(d) => {
+                self.not_interactive();
+                return PageView::Page {
+                    page,
+                    output: PageOutput::Document(d),
+                    banner,
+                };
+            }
+            PageOutput::Scene(s) => {
+                self.not_interactive();
+                return PageView::Page {
+                    page,
+                    output: PageOutput::Scene(s),
+                    banner,
+                };
+            }
+            PageOutput::Element(produced) => produced,
+        };
+        self.show_frame(page, produced, banner)
+    }
+
+    /// Applies an interactive page's render to the tab's tree: the one place that decides what
+    /// shows when a render cannot be drawn. A refused batch never changes what is shown: the
+    /// last good frame of the same page stays, with a banner saying why; a page with no good
+    /// frame shows the error page.
+    fn show_frame(
+        &mut self,
+        page: PageId,
+        produced: Result<rweb_runtime::view::ViewBatch, Diagnostic>,
+        banner: Option<TabError>,
+    ) -> PageView {
+        let (error, refused) = match self.reader.show(page, produced.as_ref()) {
+            Shown::Drawn(_) => {
+                self.frame_error = None;
+                return PageView::Page {
+                    page,
+                    output: PageOutput::Element(PageFrame::new(self.reader.tree().clone())),
+                    banner,
+                };
+            }
+            Shown::Kept { error, refused } | Shown::Failed { error, refused } => (error, refused),
+        };
+        if refused && let Slot::Open(t) = &mut self.slot {
+            // The tree no longer follows the producer: the next render is a whole frame, whose
+            // nodes that stay keep the ids the frame shown has.
+            t.resync_view();
+        }
+        let error = TabError::Render(error);
+        self.frame_error = Some(error.clone());
+        if self.reader.page() == Some(page) {
+            PageView::Page {
+                page,
+                output: PageOutput::Element(PageFrame::new(self.reader.tree().clone())),
+                banner: Some(error),
+            }
+        } else {
+            PageView::Error(error)
+        }
+    }
+
+    /// Sets the limits an interactive page's batches are applied with (by default the view
+    /// format's, [`rweb_view::Limits::DEFAULT`]). A render past them is not drawn.
+    pub fn set_view_limits(&mut self, limits: rweb_view::Limits) {
+        self.reader.set_limits(limits);
+    }
+
+    /// What shows is not an interactive page: its tree goes.
+    fn not_interactive(&mut self) {
+        self.reader.clear();
+        self.frame_error = None;
     }
 
     /// Whether the page asked to be drawn again (state changed in an event or task).
@@ -1309,18 +1391,41 @@ impl BrowserTab {
         self.runtime_tab().is_some_and(TreeTab::needs_render)
     }
 
-    /// Clicks the element `id` of the page last rendered; the tasks it spawned, as a future
-    /// for the window to drive (then call [`BrowserTab::tasks_done`]).
+    /// The node of the box with id `id` (`.id(..)`) in the page last drawn, the first in
+    /// document order.
+    pub fn page_node(&self, id: &str) -> Option<NodeId> {
+        self.reader
+            .tree()
+            .walk()
+            .find(|(_, n, _)| n.props().key() == Some(id))
+            .map(|(node, _, _)| node)
+    }
+
+    /// Clicks the element with id `id` of the page last drawn ([`BrowserTab::click_node`]).
     pub fn click(&mut self, id: &str) -> Result<Tasks, Diagnostic> {
-        let view = self
-            .view
-            .take()
-            .ok_or_else(|| Diagnostic::general("view", "the page has not rendered"))?;
+        if self.reader.tree().is_empty() {
+            return Err(Diagnostic::general("view", "the page has not rendered"));
+        }
+        match self.page_node(id) {
+            Some(node) => self.click_node(node),
+            None => {
+                let d = Diagnostic::general("view", format!("no element has id `{id}`"));
+                self.diagnose([d.clone()]);
+                Err(d)
+            }
+        }
+    }
+
+    /// Clicks node `node` of the page last drawn: the click goes to the page as event bytes;
+    /// the tasks it spawned, as a future for the window to drive (then call
+    /// [`BrowserTab::tasks_done`]). A node no longer in the page, or one without a handler, is
+    /// a diagnostic and runs nothing.
+    pub fn click_node(&mut self, node: NodeId) -> Result<Tasks, Diagnostic> {
         let Slot::Open(t) = &mut self.slot else {
             return Err(Diagnostic::general("view", "no page is open"));
         };
-        let result = catch_unwind(AssertUnwindSafe(|| t.click(&view, id)));
-        self.view = Some(view);
+        let events = encode_events(&[Event::Click { node }]);
+        let result = catch_unwind(AssertUnwindSafe(|| t.dispatch_events(&events)));
         match result {
             Ok(Ok(())) => Ok(self.tasks()),
             Ok(Err(d)) => {
@@ -1433,7 +1538,7 @@ impl BrowserTab {
     /// Closes what the slot holds (the runtime tab, or the web surface); the caller sets the
     /// slot next.
     fn close_slot(&mut self) {
-        self.view = None;
+        self.not_interactive();
         match &self.slot {
             Slot::Open(t) => t.handle().close(),
             Slot::Web(w) => self.web.close(w.surface),

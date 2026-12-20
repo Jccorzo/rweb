@@ -6917,6 +6917,7 @@ dependencies = [
  "rweb-runtime",
  "rweb-sdk",
  "rweb-server",
+ "rweb-view",
  "rweb-webview",
  "serde",
  "tokio",

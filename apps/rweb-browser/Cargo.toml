@@ -29,6 +29,8 @@ gpui-test = ["gpui", "gpui-kit/test-support", "rweb-flow/gpui-test", "rweb-3d/gp
 
 [dependencies]
 rweb-runtime = { workspace = true, features = ["native"] }
+# The retained tree an interactive page's view batches build, which the window draws.
+rweb-view.workspace = true
 rweb-protocol.workspace = true
 rweb-sdk.workspace = true
 rweb-flow.workspace = true

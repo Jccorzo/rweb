@@ -24,7 +24,7 @@ use hyper_util::rt::TokioIo;
 use rweb_browser::devtools::Snapshot;
 use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::net::ThreadedFetcher;
-use rweb_browser::page::PageNode;
+use rweb_browser::page::PageFrame;
 use rweb_browser::tab::{BrowserTab, LoadState, Nav, PageView};
 use rweb_protocol::http;
 use rweb_runtime::cookies::CookieJar;
@@ -191,7 +191,7 @@ fn drive(tab: &mut BrowserTab, nav: Option<Nav>) {
     assert!(matches!(state, LoadState::Ready { .. }), "{state:?}");
 }
 
-fn element(tab: &mut BrowserTab) -> PageNode {
+fn element(tab: &mut BrowserTab) -> PageFrame {
     match tab.render() {
         PageView::Page {
             output: PageOutput::Element(root),
@@ -203,9 +203,7 @@ fn element(tab: &mut BrowserTab) -> PageNode {
 }
 
 fn status(tab: &mut BrowserTab) -> String {
-    element(tab).find("status").expect("a status").children[0]
-        .clone()
-        .text()
+    element(tab).find("status").expect("a status").text()
 }
 
 fn runtime(fetcher: Rc<dyn Fetcher>) -> Rc<Runtime> {

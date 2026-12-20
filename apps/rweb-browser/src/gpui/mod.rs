@@ -738,10 +738,17 @@ impl BrowserWindow {
         self.follow_link(id, href, cx);
     }
 
-    /// Clicks element `element` of the active tab's interactive page.
+    /// Clicks the element with id `element` of the active tab's interactive page.
     pub fn click_active_page(&mut self, element: &str, cx: &mut Context<Self>) {
         let id = self.active_id();
-        self.click_page(id, element, cx);
+        let Some(index) = self.tabs.index_of(id) else {
+            return;
+        };
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        let clicked = tab.click(element);
+        self.after_page_click(id, index, clicked, cx);
     }
 
     fn follow_link(&mut self, id: u64, href: &str, cx: &mut Context<Self>) {
@@ -824,15 +831,26 @@ impl BrowserWindow {
 
     // --- Page events and tasks ---------------------------------------------------------------
 
-    /// Clicks element `element` of the page of tab `id` (what a click in the page area does).
-    pub fn click_page(&mut self, id: u64, element: &str, cx: &mut Context<Self>) {
+    /// Clicks node `node` of the page of tab `id` (what a click in the page area does).
+    pub fn click_page(&mut self, id: u64, node: rweb_view::NodeId, cx: &mut Context<Self>) {
         let Some(index) = self.tabs.index_of(id) else {
             return;
         };
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
-        if let Ok(tasks) = tab.click(element) {
+        let clicked = tab.click_node(node);
+        self.after_page_click(id, index, clicked, cx);
+    }
+
+    fn after_page_click(
+        &mut self,
+        id: u64,
+        index: usize,
+        clicked: Result<Tasks, rweb_runtime::Diagnostic>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Ok(tasks) = clicked {
             self.run_tasks(id, tasks, cx);
         }
         let nav = self
@@ -1411,9 +1429,9 @@ impl BrowserWindow {
                 scene.update(cx, |s, cx| s.set_scene(&desc, cx));
                 scene.into_any_element()
             }
-            PageOutput::Element(root) => div()
+            PageOutput::Element(frame) => div()
                 .p(px(8.))
-                .child(page::element(&root, id, cx))
+                .child(page::element(&frame, id, cx))
                 .into_any_element(),
         };
         div()

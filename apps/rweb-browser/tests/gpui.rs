@@ -31,7 +31,6 @@ use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::find::FindBar;
 use rweb_browser::gpui::{BrowserWindow, FilePicker, NativeWebViews};
 use rweb_browser::net::ThreadedFetcher;
-use rweb_browser::page::PageNode;
 use rweb_browser::tab::{LoadState, PageView};
 use rweb_protocol::{Capability, CapabilityMask};
 use rweb_runtime::cookies::CookieJar;
@@ -352,10 +351,7 @@ fn status(w: &mut BrowserWindow) -> String {
         PageView::Page {
             output: PageOutput::Element(root),
             ..
-        } => root
-            .find("status")
-            .map(|b| PageNode::Box(b.clone()).text())
-            .unwrap_or_default(),
+        } => root.find("status").map(|b| b.text()).unwrap_or_default(),
         _ => String::new(),
     }
 }

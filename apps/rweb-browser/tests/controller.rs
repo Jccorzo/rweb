@@ -166,20 +166,8 @@ fn status(tab: &mut BrowserTab) -> String {
         PageView::Page {
             output: PageOutput::Element(root),
             ..
-        } => root.find("status").expect("status").children[0]
-            .clone()
-            .into_text(),
+        } => root.find("status").expect("status").text(),
         other => panic!("not an element page: {other:?}"),
-    }
-}
-
-trait IntoText {
-    fn into_text(self) -> String;
-}
-
-impl IntoText for rweb_browser::page::PageNode {
-    fn into_text(self) -> String {
-        self.text()
     }
 }
 
