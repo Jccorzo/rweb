@@ -10,7 +10,8 @@
 //!
 //! The core is generic over the hot-ui backend ([`bridge::TabBackend`]) and uses no threads,
 //! clocks or executor: loads, calls and tasks are plain futures the embedder polls. It builds
-//! for `wasm32-unknown-unknown`. [`tree`] is a headless backend; the `gpui` feature adds a
+//! for `wasm32-unknown-unknown`. [`tree`] is a headless backend, whose element pages a drawing
+//! side reads as the view format ([`view`]); the `gpui` feature adds a
 //! GPUI one, the `native` feature a [`transport::Fetcher`] over hyper, tokio and rustls with an
 //! in-memory cookie jar (`cookies::CookieJar`), and the `web` feature (on `wasm32`) one over the
 //! browser's `fetch` (`web::WebFetcher`), where the browser keeps the cookies.
@@ -39,6 +40,7 @@ pub mod program;
 pub mod tab;
 pub mod transport;
 pub mod tree;
+pub mod view;
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
 pub mod web;
 

@@ -6,11 +6,27 @@
 //! for [`TreeTab::run_tasks`]. It has no window or app-context methods of its own: what the
 //! interpreter answers itself (`use_keyed_state`, `notify`, `spawn`) is all page code reaches
 //! there. [`TreeTab`] is a tab on it with a window and context, for tests and headless use.
+//!
+//! A [`TreeTab`] also produces what a drawing side reads: each render of an element page
+//! becomes a batch of the view format ([`TreeTab::render_view`], `docs/VIEW.md`), and clicks
+//! come back by node id ([`TreeTab::click_node`], [`TreeTab::dispatch_events`]). Which page
+//! instance the producer belongs to is one state, changed in one place
+//! (`TreeTab::produce`):
+//!
+//! ```text
+//!   Idle ──element render of page P──▶ Page(P)        (a snapshot)
+//!   Page(P) ──element render of P──▶ Page(P)          (a patch)
+//!   Page(P) ──element render of Q──▶ Page(Q)          (a new producer: a snapshot)
+//!   any ──a render that is not an element page──▶ Idle
+//!   Page(P) ──restart_view──▶ Page(P)                 (a new producer: a snapshot)
+//! ```
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
+
+use rweb_view::{Event, Limits, NodeId, Producer, Tree, decode_events};
 
 use hot_ui::{
     Ctx, HostTable, HotClosure, HotDiagnostic, HotTask, HotVal, LocalStateHandle, RtVal, UiBackend,
@@ -19,7 +35,8 @@ use hot_ui::{
 
 use crate::bridge::{self, PageId, TabBackend, TabContext};
 use crate::diag::Diagnostic;
-use crate::tab::{TabHandle, TaskQueue, View, drive_tasks};
+use crate::tab::{PageOutput, TabHandle, TaskQueue, View, drive_tasks};
+use crate::view::{Handler, ViewBatch, describe_with_handlers};
 
 /// Style methods recorded by name (with their arguments): what the tree keeps of styling.
 pub use crate::bridge::STYLE_METHODS;
@@ -336,12 +353,35 @@ impl UiBackend for TreeBackend {
     }
 }
 
+/// The view producer of the page instance a [`TreeTab`] last rendered as an element page. See
+/// the module documentation; `TreeTab::produce`, `TreeTab::restart_view` and `TreeTab::end_view`
+/// are the only places it changes.
+enum Producing {
+    /// No element page rendered since the last render that was not one.
+    Idle,
+    /// Producing for one page instance.
+    Page(PageProducer),
+}
+
+/// A producer for one page instance, and the click handlers of the tree it last produced.
+struct PageProducer {
+    page: PageId,
+    instance: u64,
+    /// The sequence number its next batch gets.
+    seq: u64,
+    producer: Producer,
+    handlers: HashMap<NodeId, Handler>,
+}
+
 /// A tab on the [`TreeBackend`], with its window and app context: navigate, render, click and
 /// run tasks without a toolkit.
 pub struct TreeTab {
     handle: TabHandle<TreeBackend>,
     window: TreeWindow,
     cx: TreeCx,
+    producing: Producing,
+    next_instance: u64,
+    limits: Limits,
 }
 
 impl fmt::Debug for TreeTab {
@@ -362,6 +402,9 @@ impl TreeTab {
                 tasks: Rc::new(RefCell::new(TaskQueue::default())),
                 dirty: Rc::default(),
             },
+            producing: Producing::Idle,
+            next_instance: 1,
+            limits: Limits::DEFAULT,
         }
     }
 
@@ -370,8 +413,45 @@ impl TreeTab {
         &self.handle
     }
 
-    /// Renders what the tab shows.
+    /// Renders what the tab shows. An element page's render is also produced as a view batch
+    /// (for its click handlers), which this does not return: a drawing side calls
+    /// [`TreeTab::render_view`] instead, and never both.
     pub fn render(&mut self) -> View<TreeElement> {
+        let view = self.render_elements();
+        let _ = self.produced(&view);
+        view
+    }
+
+    /// Renders what the tab shows, an element page as a batch of the view format for a reader
+    /// to apply ([`crate::view::ViewReader::show`]): a snapshot for the first render of a page
+    /// instance, a patch after. `Err` when the render cannot be turned into a frame (past a
+    /// bound, see [`crate::view::describe`]); nothing changes then, and the next render goes on
+    /// from the last batch produced.
+    pub fn render_view(&mut self) -> View<Result<ViewBatch, Diagnostic>> {
+        let view = self.render_elements();
+        let produced = self.produced(&view);
+        match view {
+            View::Blank => View::Blank,
+            View::Error(e) => View::Error(e),
+            View::Page {
+                page,
+                output,
+                banner,
+            } => View::Page {
+                page,
+                output: match output {
+                    PageOutput::Document(d) => PageOutput::Document(d),
+                    PageOutput::Scene(s) => PageOutput::Scene(s),
+                    PageOutput::Element(_) => PageOutput::Element(produced.unwrap_or_else(|| {
+                        Err(Diagnostic::general("view", "the page produced nothing"))
+                    })),
+                },
+                banner,
+            },
+        }
+    }
+
+    fn render_elements(&mut self) -> View<TreeElement> {
         self.cx.dirty.set(false);
         let page = self.handle.borrow().state().shown();
         self.cx.tasks.borrow_mut().page = page;
@@ -383,39 +463,160 @@ impl TreeTab {
         view
     }
 
+    /// Feeds `view` to the producer: the batch of an element page, or `None` (and the producer
+    /// ends) for anything else.
+    fn produced(&mut self, view: &View<TreeElement>) -> Option<Result<ViewBatch, Diagnostic>> {
+        match view {
+            View::Page {
+                page,
+                output: PageOutput::Element(root),
+                ..
+            } => Some(self.produce(*page, root)),
+            _ => {
+                self.end_view();
+                None
+            }
+        }
+    }
+
+    /// The batch for a render of page `page`: the one place the producer moves to another page
+    /// instance (see the module documentation).
+    fn produce(&mut self, page: PageId, root: &TreeElement) -> Result<ViewBatch, Diagnostic> {
+        if !matches!(&self.producing, Producing::Page(p) if p.page == page) {
+            self.producing = Producing::Page(self.new_producer(page));
+        }
+        let Producing::Page(p) = &mut self.producing else {
+            return Err(Diagnostic::general("view", "no producer"));
+        };
+        let (desc, handlers) = describe_with_handlers(root, &self.limits)?;
+        let produced = p
+            .producer
+            .render(&desc)
+            .map_err(|e| Diagnostic::general("view", format!("the page cannot be drawn: {e}")))?;
+        // The tree now is the description, node for node in document order.
+        p.handlers = p
+            .producer
+            .tree()
+            .walk()
+            .zip(handlers)
+            .filter_map(|((id, _, _), h)| h.map(|h| (id, h)))
+            .collect();
+        let batch = ViewBatch {
+            instance: p.instance,
+            seq: p.seq,
+            kind: produced.kind,
+            bytes: produced.encode(),
+        };
+        p.seq += 1;
+        Ok(batch)
+    }
+
+    fn new_producer(&mut self, page: PageId) -> PageProducer {
+        let instance = self.next_instance;
+        self.next_instance += 1;
+        PageProducer {
+            page,
+            instance,
+            seq: 0,
+            producer: Producer::new(self.limits),
+            handlers: HashMap::new(),
+        }
+    }
+
+    /// The reader refused a batch and no longer follows the producer: the next render of the
+    /// same page is a snapshot again, from a new producer instance (node ids are not reused).
+    pub fn restart_view(&mut self) {
+        let instance = self.next_instance;
+        if let Producing::Page(p) = &mut self.producing {
+            self.next_instance += 1;
+            p.producer.restart();
+            p.instance = instance;
+            p.seq = 0;
+            p.handlers.clear();
+        }
+    }
+
+    fn end_view(&mut self) {
+        self.producing = Producing::Idle;
+    }
+
+    /// The page and tree the producer last produced, while an element page shows: what a reader
+    /// that applied every batch holds.
+    pub fn view_tree(&self) -> Option<(PageId, &Tree)> {
+        match &self.producing {
+            Producing::Page(p) => Some((p.page, p.producer.tree())),
+            Producing::Idle => None,
+        }
+    }
+
     /// Whether page code asked for a render (`cx.notify()` in a state update) since the last.
     pub fn needs_render(&self) -> bool {
         self.cx.dirty.get()
     }
 
-    /// Clicks the element with id `id` in `view`: runs its click handler as one callback.
+    /// Clicks the element with id `id` in `view`: resolves the id to its node in the tree last
+    /// produced (the first in document order) and runs [`TreeTab::click_node`].
     pub fn click(&mut self, view: &View<TreeElement>, id: &str) -> Result<(), Diagnostic> {
-        let View::Page {
-            page,
-            output: crate::tab::PageOutput::Element(root),
-            ..
-        } = view
-        else {
-            return Err(Diagnostic::general(
-                "view",
-                "no interactive page is showing",
-            ));
+        let shown = match view {
+            View::Page {
+                page,
+                output: PageOutput::Element(_),
+                ..
+            } => Some(*page),
+            _ => None,
         };
-        let Some(node) = root.find(id) else {
+        let p = match &self.producing {
+            Producing::Page(p) if Some(p.page) == shown => p,
+            _ => {
+                return Err(Diagnostic::general(
+                    "view",
+                    "no interactive page is showing",
+                ));
+            }
+        };
+        let Some(node) = p
+            .producer
+            .tree()
+            .walk()
+            .find(|(_, n, _)| n.props().key() == Some(id))
+            .map(|(node, _, _)| node)
+        else {
             return Err(Diagnostic::general(
                 "view",
                 format!("no element has id `{id}`"),
             ));
         };
-        let Some(handler) = node.on_click.clone() else {
+        if !p.handlers.contains_key(&node) {
             return Err(Diagnostic::general(
                 "view",
                 format!("`{id}` has no click handler"),
             ));
+        }
+        self.click_node(node)
+    }
+
+    /// Clicks node `node` of the tree last produced: runs its click handler as one callback. A
+    /// node that is not in that tree (a click that raced a render) or has no handler is a
+    /// diagnostic, and runs nothing.
+    pub fn click_node(&mut self, node: NodeId) -> Result<(), Diagnostic> {
+        let Producing::Page(p) = &self.producing else {
+            return Err(Diagnostic::general(
+                "view",
+                "no interactive page is showing",
+            ));
         };
+        let Some(handler) = p.handlers.get(&node).cloned() else {
+            let message = if p.producer.tree().get(node).is_some() {
+                format!("node {node} has no click handler")
+            } else {
+                format!("node {node} is not in the page (it changed since)")
+            };
+            return Err(Diagnostic::general("view", message));
+        };
+        let page = p.page;
         let backend = self.handle.borrow().backend().clone();
-        self.handle.with_page(*page, |_| ());
-        self.cx.tasks.borrow_mut().page = Some(*page);
+        self.handle.with_page(page, |_| ());
+        self.cx.tasks.borrow_mut().page = Some(page);
         let result = invoke_event_closure(
             &backend,
             &handler,
@@ -427,6 +628,21 @@ impl TreeTab {
         result
             .map(|_| ())
             .map_err(|m| Diagnostic::general("event", m))
+    }
+
+    /// Runs the events in `bytes` (the view format's events, [`rweb_view::encode_events`]) in
+    /// order, as a reader sends them: a click goes to [`TreeTab::click_node`]; an event this
+    /// version does not know is ignored. Stops at the first that fails.
+    pub fn dispatch_events(&mut self, bytes: &[u8]) -> Result<(), Diagnostic> {
+        let events = decode_events(bytes, &self.limits)
+            .map_err(|e| Diagnostic::general("event", format!("the events do not decode: {e}")))?;
+        for event in events {
+            match event {
+                Event::Click { node } => self.click_node(node)?,
+                Event::Unknown { .. } => {}
+            }
+        }
+        Ok(())
     }
 
     /// Drives every queued task to its end (awaiting what they await); returns the

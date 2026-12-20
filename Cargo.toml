@@ -36,6 +36,7 @@ rweb-runtime = { path = "crates/rweb-runtime", version = "0.1.0", default-featur
 rweb-flow = { path = "crates/rweb-flow", version = "0.1.0", default-features = false }
 rweb-3d = { path = "crates/rweb-3d", version = "0.1.0", default-features = false }
 rweb-webview = { path = "crates/rweb-webview", version = "0.1.0" }
+rweb-view = { path = "crates/rweb-view", version = "0.1.0" }
 
 hot-ui = { version = "0.2.4", default-features = false }
 blake3 = { version = "1.8", default-features = false }

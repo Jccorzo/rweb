@@ -7030,6 +7030,7 @@ dependencies = [
  "rweb-flow",
  "rweb-protocol",
  "rweb-sdk",
+ "rweb-view",
  "serde",
  "syn 2.0.119",
  "tokio",
