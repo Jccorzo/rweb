@@ -114,7 +114,11 @@ fn warm_up(
             settings.guard,
             &Counts::default,
         )?;
-        if let Some(failure) = smoked.failure {
+        let refused = smoked.seen.iter().find_map(|s| match &s.line {
+            SmokeLine::Error { reason, .. } => Some(reason.clone()),
+            SmokeLine::Ok { .. } => None,
+        });
+        if let Some(failure) = smoked.failure.or(refused) {
             return Err(Error::new(format!(
                 "the rweb browser's first run failed: {failure}"
             )));

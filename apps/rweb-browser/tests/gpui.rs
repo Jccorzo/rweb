@@ -797,11 +797,9 @@ async fn a_smoke_run_reports_once_after_drawing_the_settled_page(cx: &mut TestAp
         matches!(&drawn[..], [SmokeLine { outcome: SmokeOutcome::Drawn { state, .. }, next: SmokeNext::Exit(0), .. }] if state == "ready"),
         "{drawn:?}"
     );
+    // The line names the URL as it was given.
     let line = drawn[0].text();
-    assert!(
-        line.starts_with("ok http://localhost:4000/a ready "),
-        "{line}"
-    );
+    assert!(line.starts_with("ok localhost:4000/a ready "), "{line}");
 }
 
 #[gpui_kit::test]
@@ -833,11 +831,11 @@ async fn a_smoke_run_over_several_urls_loads_each_in_turn_in_one_tab(cx: &mut Te
     let lines = lines.borrow().clone();
     let texts: Vec<String> = lines.iter().map(SmokeLine::text).collect();
     assert!(
-        texts[0].starts_with("ok http://localhost:4000/a ready "),
+        texts[0].starts_with("ok localhost:4000/a ready "),
         "{texts:?}"
     );
     assert!(
-        texts[1].starts_with("ok http://localhost:4000/b ready "),
+        texts[1].starts_with("ok localhost:4000/b ready "),
         "{texts:?}"
     );
     assert!(
