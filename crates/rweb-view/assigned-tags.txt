@@ -1,0 +1,50 @@
+# Every tag the view format's vocabulary has ever assigned: kind, name, number, type.
+#
+# Append only. A test checks that every line here still exists in vocabulary.json with the
+# same number and type, and that every tag in vocabulary.json is here, so a tag is added by
+# appending a line and is never reused, renumbered or retyped.
+#
+# Operations and commands share one number space; enumerated values are numbered per enum.
+operation create 2 id,element,fallback
+operation set 4 id,properties
+operation clear 6 id,tags
+operation text 8 id,string
+operation insert 10 parent,index,child
+operation remove 12 id
+operation root 14 id
+element box 1 children
+element text 2 text
+value unit.px 0 -
+value flow.block 0 -
+value flow.row 1 -
+value flow.column 2 -
+value align.center 0 -
+value justify.between 0 -
+value justify.center 1 -
+value cursor.pointer 0 -
+value role.button 0 -
+value role.alert 1 -
+property key 1 string
+property label 3 string
+property role 5 enum:role
+property clickable 7 bool
+property flow 9 enum:flow
+property padding_top 11 length
+property padding_right 13 length
+property padding_bottom 15 length
+property padding_left 17 length
+property gap 19 length
+property grow 21 bool
+property full_width 23 bool
+property full_height 25 bool
+property align 27 enum:align
+property justify 29 enum:justify
+property text_size 31 length
+property bold 33 bool
+property border_width 35 length
+property corner_radius 37 length
+property cursor 39 enum:cursor
+property background 41 color
+property text_color 43 color
+property border_color 45 color
+event click 1 none

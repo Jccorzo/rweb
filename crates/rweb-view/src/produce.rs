@@ -1,0 +1,472 @@
+//! The producer side: a whole tree described each render, without ids, turned into the batch
+//! that changes the last render into it.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use crate::error::{Error, ErrorKind};
+use crate::limits::Limits;
+use crate::op::{NodeId, Op, PropEntry, encode};
+use crate::tree::{NodeContent, NodeKind, Tree, push_node_ops};
+use crate::value::{Content, Props};
+use crate::vocab::Element;
+
+/// A node as a producer describes it: what it is, its properties, and its children or text.
+/// No ids: the [`Producer`] assigns them. The `key` property is the author's id for the node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Desc {
+    /// What it is.
+    pub kind: NodeKind,
+    /// Its properties.
+    pub props: Props,
+    /// Its children or text; must be what `kind` holds ([`NodeKind::content`]).
+    pub content: DescContent,
+}
+
+/// A described node's children or text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DescContent {
+    /// Ordered children.
+    Children(Vec<Desc>),
+    /// Text.
+    Text(String),
+}
+
+impl Desc {
+    /// A box with `props` and `children`.
+    pub fn boxed(props: Props, children: Vec<Desc>) -> Self {
+        Self {
+            kind: NodeKind::Known(Element::Box),
+            props,
+            content: DescContent::Children(children),
+        }
+    }
+
+    /// A text node.
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            kind: NodeKind::Known(Element::Text),
+            props: Props::new(),
+            content: DescContent::Text(text.into()),
+        }
+    }
+
+    /// The author's id for the node (its `key` property).
+    pub fn key(&self) -> Option<&str> {
+        self.props.key()
+    }
+
+    /// Its children (none for a text node).
+    pub fn children(&self) -> &[Desc] {
+        match &self.content {
+            DescContent::Children(c) => c,
+            DescContent::Text(_) => &[],
+        }
+    }
+
+    /// The description of `tree` (built without recursion), or `None` for an empty tree.
+    pub fn of_tree(tree: &Tree) -> Option<Self> {
+        let order: Vec<_> = tree.walk().collect();
+        let mut built: BTreeMap<NodeId, Desc> = BTreeMap::new();
+        for (id, node, _) in order.into_iter().rev() {
+            let content = match node.content() {
+                NodeContent::Text(t) => DescContent::Text(t.clone()),
+                NodeContent::Children(children) => {
+                    DescContent::Children(children.iter().filter_map(|c| built.remove(c)).collect())
+                }
+            };
+            built.insert(
+                id,
+                Desc {
+                    kind: node.kind(),
+                    props: node.props().clone(),
+                    content,
+                },
+            );
+        }
+        tree.root().and_then(|r| built.remove(&r))
+    }
+}
+
+/// Whether a batch builds a tree from empty or changes the last one. Said by whatever carries
+/// the batch, never by the batch's bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BatchKind {
+    /// Applied to an empty tree ([`Tree::apply_snapshot`]).
+    Snapshot,
+    /// Applied to the last tree ([`Tree::apply_patch`]).
+    Patch,
+}
+
+/// What a render produced.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Produced {
+    /// A snapshot (the first render) or a patch.
+    pub kind: BatchKind,
+    /// The operations.
+    pub ops: Vec<Op>,
+}
+
+impl Produced {
+    /// Whether it changes nothing (a patch for an unchanged tree).
+    pub fn is_empty(&self) -> bool {
+        self.ops.is_empty()
+    }
+
+    /// Its bytes.
+    pub fn encode(&self) -> Vec<u8> {
+        encode(&self.ops)
+    }
+}
+
+/// Why a render produced nothing. The producer is as it was before the render.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProduceError {
+    /// A described node's content is not what its element holds (children for a text
+    /// element, text for a box).
+    ContentMismatch,
+    /// The batch would break a bound or a rule a reader enforces.
+    Refused(Error),
+    /// Every id was used.
+    IdsExhausted,
+}
+
+impl fmt::Display for ProduceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ContentMismatch => f.write_str("a node's content does not match its element"),
+            Self::Refused(e) => write!(f, "a reader would refuse the batch: {}", e.kind),
+            Self::IdsExhausted => f.write_str("every node id was used"),
+        }
+    }
+}
+
+impl std::error::Error for ProduceError {}
+
+/// A producer's state: the last tree it sent and the next id. See `docs/VIEW.md` for how
+/// nodes are matched between renders.
+#[derive(Clone, Debug)]
+pub struct Producer {
+    tree: Tree,
+    next_id: u64,
+    limits: Limits,
+}
+
+impl Producer {
+    /// A producer that has sent nothing, whose batches keep within `limits`.
+    pub fn new(limits: Limits) -> Self {
+        Self {
+            tree: Tree::new(),
+            next_id: 1,
+            limits,
+        }
+    }
+
+    /// The tree as its last batch left it: what a reader that applied every batch holds.
+    pub fn tree(&self) -> &Tree {
+        &self.tree
+    }
+
+    /// The batch that turns the last tree into `desc`: a snapshot the first time (and after
+    /// a failed first render), a patch after. An unchanged tree gives an empty patch. On error
+    /// nothing changes.
+    pub fn render(&mut self, desc: &Desc) -> Result<Produced, ProduceError> {
+        check(desc, &self.limits)?;
+        let mut next = self.next_id;
+        let kind = if self.tree.root().is_none() {
+            BatchKind::Snapshot
+        } else {
+            BatchKind::Patch
+        };
+        let ops = diff(&self.tree, desc, &mut next)?;
+        let applied = match kind {
+            BatchKind::Snapshot => self.tree.apply_snapshot_ops(&ops, &self.limits),
+            BatchKind::Patch => self.tree.apply_patch_ops(&ops, &self.limits),
+        };
+        applied.map_err(ProduceError::Refused)?;
+        self.next_id = next;
+        Ok(Produced { kind, ops })
+    }
+}
+
+/// Checks the shape of `desc` and bounds the work on it: content that matches each element,
+/// and no more nodes than a tree may hold.
+fn check(desc: &Desc, limits: &Limits) -> Result<(), ProduceError> {
+    let mut stack = vec![desc];
+    let mut nodes = 0usize;
+    while let Some(d) = stack.pop() {
+        nodes += 1;
+        if nodes > limits.max_nodes {
+            return Err(ProduceError::Refused(Error {
+                offset: 0,
+                kind: ErrorKind::TooManyNodes {
+                    nodes,
+                    limit: limits.max_nodes,
+                },
+            }));
+        }
+        match (&d.content, d.kind.content()) {
+            (DescContent::Children(c), Content::Children) => stack.extend(c.iter()),
+            (DescContent::Text(_), Content::Text) => {}
+            _ => return Err(ProduceError::ContentMismatch),
+        }
+    }
+    Ok(())
+}
+
+fn alloc(next: &mut u64) -> Result<NodeId, ProduceError> {
+    let id = u32::try_from(*next)
+        .ok()
+        .and_then(NodeId::new)
+        .ok_or(ProduceError::IdsExhausted)?;
+    *next += 1;
+    Ok(id)
+}
+
+/// Where a new subtree goes.
+#[derive(Clone, Copy)]
+enum Attach {
+    Root,
+    Under(NodeId, u32),
+}
+
+/// Appends the operations that create `desc` with fresh ids (in document order) and attach it.
+fn create(
+    ops: &mut Vec<Op>,
+    desc: &Desc,
+    attach: Attach,
+    next: &mut u64,
+) -> Result<NodeId, ProduceError> {
+    let mut first = None;
+    let mut stack = vec![(desc, attach)];
+    while let Some((d, at)) = stack.pop() {
+        let id = alloc(next)?;
+        first.get_or_insert(id);
+        let text = match &d.content {
+            DescContent::Text(t) => Some(t.as_str()),
+            DescContent::Children(_) => None,
+        };
+        push_node_ops(ops, id, d.kind, &d.props, text);
+        ops.push(match at {
+            Attach::Root => Op::Root { id },
+            Attach::Under(parent, index) => Op::Insert {
+                parent,
+                index,
+                child: id,
+            },
+        });
+        for (i, c) in d.children().iter().enumerate().rev() {
+            stack.push((c, Attach::Under(id, index_u32(i))));
+        }
+    }
+    first.ok_or(ProduceError::ContentMismatch)
+}
+
+fn index_u32(i: usize) -> u32 {
+    u32::try_from(i).unwrap_or(u32::MAX)
+}
+
+/// Whether node `kind`/`props` of the last tree is the same node as `desc`: the same element
+/// and the same key (or both without one).
+fn same(kind: NodeKind, props: &Props, desc: &Desc) -> bool {
+    kind == desc.kind && props.key() == desc.key()
+}
+
+/// The operations that turn `tree` into `desc`.
+fn diff(tree: &Tree, desc: &Desc, next: &mut u64) -> Result<Vec<Op>, ProduceError> {
+    let mut ops = Vec::new();
+    let mut work: Vec<(NodeId, &Desc)> = Vec::new();
+    match tree.root().and_then(|r| tree.get(r).map(|n| (r, n))) {
+        None => {
+            create(&mut ops, desc, Attach::Root, next)?;
+        }
+        Some((r, node)) if same(node.kind(), node.props(), desc) => work.push((r, desc)),
+        Some((r, _)) => {
+            ops.push(Op::Remove { id: r });
+            create(&mut ops, desc, Attach::Root, next)?;
+        }
+    }
+    while let Some((id, d)) = work.pop() {
+        let Some(node) = tree.get(id) else {
+            continue;
+        };
+        diff_props(&mut ops, id, node.props(), &d.props);
+        match (node.content(), &d.content) {
+            (NodeContent::Text(old), DescContent::Text(new)) => {
+                if old != new {
+                    ops.push(Op::Text {
+                        id,
+                        text: new.clone(),
+                    });
+                }
+            }
+            (NodeContent::Children(old), DescContent::Children(new)) => {
+                let matched = diff_children(&mut ops, tree, id, old, new, next)?;
+                for (i, m) in matched.iter().enumerate().rev() {
+                    if let Some(old_id) = m {
+                        work.push((*old_id, &new[i]));
+                    }
+                }
+            }
+            _ => return Err(ProduceError::ContentMismatch),
+        }
+    }
+    Ok(ops)
+}
+
+fn diff_props(ops: &mut Vec<Op>, id: NodeId, old: &Props, new: &Props) {
+    let set: Vec<PropEntry> = new
+        .iter()
+        .filter(|(p, v)| old.get(*p) != Some(*v))
+        .map(|(p, v)| PropEntry::Value(p, v.clone()))
+        .collect();
+    let clear: Vec<u32> = old
+        .iter()
+        .filter(|(p, _)| new.get(*p).is_none())
+        .map(|(p, _)| p.tag())
+        .collect();
+    if !set.is_empty() {
+        ops.push(Op::Set { id, props: set });
+    }
+    if !clear.is_empty() {
+        ops.push(Op::Clear { id, tags: clear });
+    }
+}
+
+/// Matches the new children to the old, appends the operations that arrange them, and returns
+/// each new child's matched old id.
+fn diff_children(
+    ops: &mut Vec<Op>,
+    tree: &Tree,
+    parent: NodeId,
+    old: &[NodeId],
+    new: &[Desc],
+    next: &mut u64,
+) -> Result<Vec<Option<NodeId>>, ProduceError> {
+    let info: Vec<(NodeKind, Option<&str>)> = old
+        .iter()
+        .map(|id| {
+            tree.get(*id)
+                .map_or((NodeKind::Known(Element::Box), None), |n| {
+                    (n.kind(), n.props().key())
+                })
+        })
+        .collect();
+    let mut used = vec![false; old.len()];
+    let mut keyed: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    let mut unkeyed: Vec<usize> = Vec::new();
+    for (i, (_, key)) in info.iter().enumerate() {
+        match key {
+            Some(k) => keyed.entry(k).or_default().push(i),
+            None => unkeyed.push(i),
+        }
+    }
+    // Each new child's old index: by key among siblings, else the k-th unkeyed new child
+    // with the k-th unkeyed old child, when the elements match.
+    let mut matched: Vec<Option<usize>> = Vec::with_capacity(new.len());
+    let mut nth_unkeyed = 0;
+    for d in new {
+        let m = match d.key() {
+            Some(k) => keyed.get(k).and_then(|candidates| {
+                candidates
+                    .iter()
+                    .copied()
+                    .find(|&i| !used[i] && info[i].0 == d.kind)
+            }),
+            None => {
+                let m = unkeyed
+                    .get(nth_unkeyed)
+                    .copied()
+                    .filter(|&i| !used[i] && info[i].0 == d.kind);
+                nth_unkeyed += 1;
+                m
+            }
+        };
+        if let Some(i) = m {
+            used[i] = true;
+        }
+        matched.push(m);
+    }
+    for (i, id) in old.iter().enumerate() {
+        if !used[i] {
+            ops.push(Op::Remove { id: *id });
+        }
+    }
+    // The matched children that keep their place: the longest run in increasing old order.
+    let stays = longest_increasing(&matched);
+    let mut cur: Vec<NodeId> = old
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| used[*i])
+        .map(|(_, id)| *id)
+        .collect();
+    // The index in `cur` of the last child placed.
+    let mut prev: Option<usize> = None;
+    let mut out = Vec::with_capacity(new.len());
+    for (i, d) in new.iter().enumerate() {
+        let after = prev.map_or(0, |p| p + 1);
+        match matched[i] {
+            Some(o) if stays[o] => {
+                let id = old[o];
+                let at = cur[after..]
+                    .iter()
+                    .position(|x| *x == id)
+                    .map_or(after, |p| after + p);
+                prev = Some(at);
+                out.push(Some(id));
+            }
+            Some(o) => {
+                let id = old[o];
+                let from = cur.iter().position(|x| *x == id).unwrap_or(0);
+                cur.remove(from);
+                let mut at = after;
+                if let Some(p) = prev.filter(|p| from <= *p) {
+                    at = p;
+                }
+                cur.insert(at, id);
+                ops.push(Op::Insert {
+                    parent,
+                    index: index_u32(at),
+                    child: id,
+                });
+                prev = Some(at);
+                out.push(Some(id));
+            }
+            None => {
+                let id = create(ops, d, Attach::Under(parent, index_u32(after)), next)?;
+                cur.insert(after, id);
+                prev = Some(after);
+                out.push(None);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// For each old index, whether it is in the longest strictly increasing run of the matched
+/// old indices, taken in new order (the children that need not move).
+fn longest_increasing(matched: &[Option<usize>]) -> Vec<bool> {
+    let seq: Vec<usize> = matched.iter().flatten().copied().collect();
+    let len = seq.iter().copied().max().map_or(0, |m| m + 1);
+    let mut stays = vec![false; len];
+    // tails[k]: index in `seq` of the smallest tail of a run of length k + 1.
+    let mut tails: Vec<usize> = Vec::new();
+    let mut prev: Vec<Option<usize>> = vec![None; seq.len()];
+    for (i, &v) in seq.iter().enumerate() {
+        let k = tails.partition_point(|&t| seq[t] < v);
+        if k > 0 {
+            prev[i] = Some(tails[k - 1]);
+        }
+        if k == tails.len() {
+            tails.push(i);
+        } else {
+            tails[k] = i;
+        }
+    }
+    let mut at = tails.last().copied();
+    while let Some(i) = at {
+        stays[seq[i]] = true;
+        at = prev[i];
+    }
+    stays
+}

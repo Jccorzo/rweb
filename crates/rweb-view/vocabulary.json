@@ -1,0 +1,109 @@
+{
+  "about": "The vocabulary of the rweb view format: every record tag, element, property, enumerated value, event and command. docs/VIEW.md describes the format. The Rust tables (src/vocab.rs) and the vocabulary section of docs/VIEW.md are generated from this file; assigned-tags.txt records every tag ever assigned, and a tag is never reused or retyped. A record tag (operation, property, event, command) is skippable when its lowest bit is 1.",
+  "level": 1,
+  "operations": [
+    { "name": "create", "tag": 2, "level": 1, "payload": "id element fallback",
+      "doc": "Creates a detached node: its id, its element tag and a fallback element tag (0 for none)." },
+    { "name": "set", "tag": 4, "level": 1, "payload": "id properties",
+      "doc": "Sets properties of a node: its id, then property records in ascending tag order." },
+    { "name": "clear", "tag": 6, "level": 1, "payload": "id tags",
+      "doc": "Clears properties of a node: its id, then property tags in ascending order." },
+    { "name": "text", "tag": 8, "level": 1, "payload": "id string",
+      "doc": "Sets the text of a text node: its id, then the text (the rest of the payload)." },
+    { "name": "insert", "tag": 10, "level": 1, "payload": "parent index child",
+      "doc": "Inserts a node as a child at an index, moving it if it already has a parent." },
+    { "name": "remove", "tag": 12, "level": 1, "payload": "id",
+      "doc": "Removes a node and its whole subtree." },
+    { "name": "root", "tag": 14, "level": 1, "payload": "id",
+      "doc": "Makes a node without a parent the root." }
+  ],
+  "elements": [
+    { "name": "box", "tag": 1, "level": 1, "content": "children",
+      "doc": "A box: lays out its children in its flow." },
+    { "name": "text", "tag": 2, "level": 1, "content": "text",
+      "doc": "A string, drawn as text (never markup)." }
+  ],
+  "enums": [
+    { "name": "unit", "level": 1, "doc": "The unit of a length.",
+      "values": [
+        { "name": "px", "value": 0, "level": 1, "doc": "Pixels." }
+      ] },
+    { "name": "flow", "level": 1, "doc": "How a box lays out its children.",
+      "values": [
+        { "name": "block", "value": 0, "level": 1, "doc": "One after another, top to bottom." },
+        { "name": "row", "value": 1, "level": 1, "doc": "A flex row." },
+        { "name": "column", "value": 2, "level": 1, "doc": "A flex column." }
+      ] },
+    { "name": "align", "level": 1, "doc": "Where a flex box places its children on the cross axis.",
+      "values": [
+        { "name": "center", "value": 0, "level": 1, "doc": "Centered." }
+      ] },
+    { "name": "justify", "level": 1, "doc": "How a flex box spreads its children along the main axis.",
+      "values": [
+        { "name": "between", "value": 0, "level": 1, "doc": "The free space between the children." },
+        { "name": "center", "value": 1, "level": 1, "doc": "The children centered." }
+      ] },
+    { "name": "cursor", "level": 1, "doc": "The pointer shape over a node.",
+      "values": [
+        { "name": "pointer", "value": 0, "level": 1, "doc": "A pointing hand." }
+      ] },
+    { "name": "role", "level": 1, "doc": "What a node is, for assistive technology.",
+      "values": [
+        { "name": "button", "value": 0, "level": 1, "doc": "Something that acts when activated." },
+        { "name": "alert", "value": 1, "level": 1, "doc": "A message that needs attention, such as a failure shown in place." }
+      ] }
+  ],
+  "properties": [
+    { "name": "key", "tag": 1, "level": 1, "type": "string",
+      "doc": "The author's id for the node; a producer matches nodes between renders by it." },
+    { "name": "label", "tag": 3, "level": 1, "type": "string",
+      "doc": "The accessible label." },
+    { "name": "role", "tag": 5, "level": 1, "type": "enum:role",
+      "doc": "The accessible role." },
+    { "name": "clickable", "tag": 7, "level": 1, "type": "bool",
+      "doc": "Whether a click on the node is sent to the page as a click event." },
+    { "name": "flow", "tag": 9, "level": 1, "type": "enum:flow",
+      "doc": "How the children are laid out (block when absent)." },
+    { "name": "padding_top", "tag": 11, "level": 1, "type": "length",
+      "doc": "Space inside the top edge." },
+    { "name": "padding_right", "tag": 13, "level": 1, "type": "length",
+      "doc": "Space inside the right edge." },
+    { "name": "padding_bottom", "tag": 15, "level": 1, "type": "length",
+      "doc": "Space inside the bottom edge." },
+    { "name": "padding_left", "tag": 17, "level": 1, "type": "length",
+      "doc": "Space inside the left edge." },
+    { "name": "gap", "tag": 19, "level": 1, "type": "length",
+      "doc": "Space between the children of a flex box." },
+    { "name": "grow", "tag": 21, "level": 1, "type": "bool",
+      "doc": "Grows and shrinks from a zero basis to share the parent's free space." },
+    { "name": "full_width", "tag": 23, "level": 1, "type": "bool",
+      "doc": "As wide as the parent's content box." },
+    { "name": "full_height", "tag": 25, "level": 1, "type": "bool",
+      "doc": "As tall as the parent's content box." },
+    { "name": "align", "tag": 27, "level": 1, "type": "enum:align",
+      "doc": "Cross-axis placement of the children." },
+    { "name": "justify", "tag": 29, "level": 1, "type": "enum:justify",
+      "doc": "Main-axis spreading of the children." },
+    { "name": "text_size", "tag": 31, "level": 1, "type": "length",
+      "doc": "The size of text in the node and its descendants." },
+    { "name": "bold", "tag": 33, "level": 1, "type": "bool",
+      "doc": "Bold text in the node and its descendants." },
+    { "name": "border_width", "tag": 35, "level": 1, "type": "length",
+      "doc": "A solid border of this width on every side." },
+    { "name": "corner_radius", "tag": 37, "level": 1, "type": "length",
+      "doc": "The radius of the corners." },
+    { "name": "cursor", "tag": 39, "level": 1, "type": "enum:cursor",
+      "doc": "The pointer shape over the node." },
+    { "name": "background", "tag": 41, "level": 1, "type": "color",
+      "doc": "The background color." },
+    { "name": "text_color", "tag": 43, "level": 1, "type": "color",
+      "doc": "The color of text in the node and its descendants." },
+    { "name": "border_color", "tag": 45, "level": 1, "type": "color",
+      "doc": "The border color." }
+  ],
+  "events": [
+    { "name": "click", "tag": 1, "level": 1, "payload": "none",
+      "doc": "The node was clicked or activated." }
+  ],
+  "commands": []
+}

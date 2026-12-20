@@ -1,0 +1,43 @@
+//! The bounds every reader and producer applies. They are always on.
+
+/// Bounds on what a batch can carry and what a tree can hold.
+///
+/// One value is passed to every decode, apply and render. A batch that would break any of them
+/// is refused whole; nothing is truncated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// The deepest a tree may be, counting the root as one level.
+    pub max_depth: usize,
+    /// The most nodes a tree may hold.
+    pub max_nodes: usize,
+    /// The longest text of one text node, in bytes.
+    pub max_text_bytes: usize,
+    /// The longest value of one string property, in bytes.
+    pub max_value_bytes: usize,
+    /// The most bytes of text and string values in a whole tree.
+    pub max_tree_bytes: usize,
+    /// The most records (operations, or events) in one batch.
+    pub max_ops: usize,
+    /// The most bytes in one batch.
+    pub max_batch_bytes: usize,
+}
+
+impl Limits {
+    /// The defaults: the browser's bounds on an interactive page today (128 levels, 20,000
+    /// nodes), batches up to the protocol's frame cap (16 MiB), and string bounds that fit them.
+    pub const DEFAULT: Self = Self {
+        max_depth: 128,
+        max_nodes: 20_000,
+        max_text_bytes: 1024 * 1024,
+        max_value_bytes: 16 * 1024,
+        max_tree_bytes: 16 * 1024 * 1024,
+        max_ops: 128 * 1024,
+        max_batch_bytes: 16 * 1024 * 1024,
+    };
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}

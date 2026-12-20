@@ -1,0 +1,46 @@
+//! The rweb view format: a UI tree as bytes, defined once.
+//!
+//! A producer describes its whole UI each render; a reader keeps the tree. Between them go
+//! batches of operations: a snapshot builds the tree from empty, a patch changes it by node
+//! id. Events go the other way. Every reader treats its input as hostile: lengths are checked
+//! before anything is allocated, limits are always on, a batch is applied whole or not at
+//! all, and nothing recurses on the input's depth.
+//!
+//! - [`vocab`]: the vocabulary (elements, properties, enumerated values, record tags),
+//!   generated from the crate's `vocabulary.json`;
+//! - [`Op`], [`encode`], [`decode`]: batches as bytes, and their line-based text form
+//!   ([`parse_ops`]);
+//! - [`Tree`]: the retained tree, [`Tree::apply_snapshot`] and [`Tree::apply_patch`], the
+//!   canonical snapshot ([`Tree::snapshot`]) and text dump ([`Tree::dump`]);
+//! - [`Producer`]: turns a described tree ([`Desc`]) into a snapshot, then patches;
+//! - [`Event`], [`encode_events`], [`decode_events`]: events;
+//! - [`style::box_props`]: today's box kinds and style methods as properties;
+//! - [`Limits`] and [`Error`].
+//!
+//! Nothing in rweb produces or consumes the format yet. The byte-level description, enough to
+//! write an encoder in another language, is `docs/VIEW.md` in the repository, with the
+//! conformance vectors in the crate's `vectors/` folder.
+
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+
+mod error;
+mod event;
+mod limits;
+mod op;
+mod produce;
+pub mod style;
+mod tree;
+mod value;
+#[rustfmt::skip]
+pub mod vocab;
+mod wire;
+
+pub use error::{Error, ErrorKind};
+pub use event::{Event, decode_events, encode_events};
+pub use limits::Limits;
+pub use op::{NodeId, Op, PropEntry, TextError, decode, encode, parse_ops};
+pub use produce::{BatchKind, Desc, DescContent, ProduceError, Produced, Producer};
+pub use tree::{Node, NodeContent, NodeKind, Tree, Walk};
+pub use value::{Color, Content, Length, Props, WrongType};
+pub use vocab::{Element, Prop, Value, ValueType};

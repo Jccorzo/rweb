@@ -7090,6 +7090,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rweb-view"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde_json",
+]
+
+[[package]]
 name = "rweb-wasm-shell"
 version = "0.1.0"
 dependencies = [

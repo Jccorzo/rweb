@@ -1,0 +1,718 @@
+//! Batches: operations as records, their encoder, the bounded decoder, and a line-based text
+//! form (what the conformance vectors are written in).
+
+use std::fmt;
+use std::num::NonZeroU32;
+
+use crate::error::{Error, ErrorKind};
+use crate::limits::Limits;
+use crate::value::{read_hex, read_value, read_value_text, value_len, write_hex, write_value};
+use crate::vocab::{Element, Prop, Value, op};
+use crate::wire::{Reader, len_u32, put_uleb, skippable, uleb_len};
+
+/// A node's id: non-zero, chosen by the producer, unique in a page instance and never reused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NodeId(NonZeroU32);
+
+impl NodeId {
+    /// The id `id`, if it is not zero.
+    pub const fn new(id: u32) -> Option<Self> {
+        match NonZeroU32::new(id) {
+            Some(n) => Some(Self(n)),
+            None => None,
+        }
+    }
+
+    /// Its number.
+    pub const fn get(self) -> u32 {
+        self.0.get()
+    }
+}
+
+impl fmt::Display for NodeId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// One property record of a [`Op::Set`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PropEntry {
+    /// A known property and its value.
+    Value(Prop, Value),
+    /// A property this reader does not know (skippable, so it is ignored), or a known property
+    /// whose value names an enumerated value or unit this reader does not know (so the property
+    /// is cleared): kept as bytes.
+    Raw {
+        /// The property tag.
+        tag: u32,
+        /// The value's bytes.
+        payload: Vec<u8>,
+    },
+}
+
+impl PropEntry {
+    /// Its property tag.
+    pub fn tag(&self) -> u32 {
+        match self {
+            Self::Value(p, _) => p.tag(),
+            Self::Raw { tag, .. } => *tag,
+        }
+    }
+
+    fn payload_len(&self) -> usize {
+        match self {
+            Self::Value(_, v) => value_len(v),
+            Self::Raw { payload, .. } => payload.len(),
+        }
+    }
+}
+
+/// One operation of a batch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Op {
+    /// Creates a detached node.
+    Create {
+        /// The new node's id.
+        id: NodeId,
+        /// Its element tag (not zero).
+        element: u32,
+        /// The element tag to draw instead when the reader does not know `element`; 0 for none.
+        fallback: u32,
+    },
+    /// Sets properties, in ascending tag order.
+    Set {
+        /// The node.
+        id: NodeId,
+        /// The properties.
+        props: Vec<PropEntry>,
+    },
+    /// Clears properties, in ascending tag order.
+    Clear {
+        /// The node.
+        id: NodeId,
+        /// The property tags.
+        tags: Vec<u32>,
+    },
+    /// Sets the text of a text node.
+    Text {
+        /// The node.
+        id: NodeId,
+        /// The text.
+        text: String,
+    },
+    /// Inserts `child` into `parent` at `index`, first taking it from its parent if it has one
+    /// (`index` counts the children after that).
+    Insert {
+        /// The parent.
+        parent: NodeId,
+        /// Where among its children.
+        index: u32,
+        /// The child.
+        child: NodeId,
+    },
+    /// Removes a node and its subtree.
+    Remove {
+        /// The node.
+        id: NodeId,
+    },
+    /// Makes a node without a parent the root.
+    Root {
+        /// The node.
+        id: NodeId,
+    },
+    /// A record this reader does not know whose tag says it may be skipped: kept, and ignored
+    /// when applied.
+    Unknown {
+        /// Its tag (odd).
+        tag: u32,
+        /// Its payload.
+        payload: Vec<u8>,
+    },
+}
+
+impl Op {
+    /// Creates node `id` of a known element, with no fallback.
+    pub fn create(id: NodeId, element: Element) -> Self {
+        Self::Create {
+            id,
+            element: element.tag(),
+            fallback: 0,
+        }
+    }
+
+    /// Its record tag.
+    pub fn tag(&self) -> u32 {
+        match self {
+            Self::Create { .. } => op::CREATE,
+            Self::Set { .. } => op::SET,
+            Self::Clear { .. } => op::CLEAR,
+            Self::Text { .. } => op::TEXT,
+            Self::Insert { .. } => op::INSERT,
+            Self::Remove { .. } => op::REMOVE,
+            Self::Root { .. } => op::ROOT,
+            Self::Unknown { tag, .. } => *tag,
+        }
+    }
+
+    fn payload_len(&self) -> usize {
+        let id = |id: &NodeId| uleb_len(id.get());
+        match self {
+            Self::Create {
+                id: n,
+                element,
+                fallback,
+            } => id(n) + uleb_len(*element) + uleb_len(*fallback),
+            Self::Set { id: n, props } => {
+                id(n)
+                    + props
+                        .iter()
+                        .map(|p| {
+                            let len = p.payload_len();
+                            uleb_len(p.tag()) + uleb_len(len_u32(len)) + len
+                        })
+                        .sum::<usize>()
+            }
+            Self::Clear { id: n, tags } => id(n) + tags.iter().map(|t| uleb_len(*t)).sum::<usize>(),
+            Self::Text { id: n, text } => id(n) + text.len(),
+            Self::Insert {
+                parent,
+                index,
+                child,
+            } => id(parent) + uleb_len(*index) + id(child),
+            Self::Remove { id: n } | Self::Root { id: n } => id(n),
+            Self::Unknown { payload, .. } => payload.len(),
+        }
+    }
+
+    /// How many bytes its record takes.
+    pub fn encoded_len(&self) -> usize {
+        let len = self.payload_len();
+        uleb_len(self.tag()) + uleb_len(len_u32(len)) + len
+    }
+
+    /// Appends its record to `out`.
+    pub fn encode_into(&self, out: &mut Vec<u8>) {
+        put_uleb(out, self.tag());
+        put_uleb(out, len_u32(self.payload_len()));
+        match self {
+            Self::Create {
+                id,
+                element,
+                fallback,
+            } => {
+                put_uleb(out, id.get());
+                put_uleb(out, *element);
+                put_uleb(out, *fallback);
+            }
+            Self::Set { id, props } => {
+                put_uleb(out, id.get());
+                for p in props {
+                    put_uleb(out, p.tag());
+                    put_uleb(out, len_u32(p.payload_len()));
+                    match p {
+                        PropEntry::Value(_, v) => crate::value::put_value(out, v),
+                        PropEntry::Raw { payload, .. } => out.extend_from_slice(payload),
+                    }
+                }
+            }
+            Self::Clear { id, tags } => {
+                put_uleb(out, id.get());
+                for t in tags {
+                    put_uleb(out, *t);
+                }
+            }
+            Self::Text { id, text } => {
+                put_uleb(out, id.get());
+                out.extend_from_slice(text.as_bytes());
+            }
+            Self::Insert {
+                parent,
+                index,
+                child,
+            } => {
+                put_uleb(out, parent.get());
+                put_uleb(out, *index);
+                put_uleb(out, child.get());
+            }
+            Self::Remove { id } | Self::Root { id } => put_uleb(out, id.get()),
+            Self::Unknown { payload, .. } => out.extend_from_slice(payload),
+        }
+    }
+}
+
+/// The bytes of `ops`, in order.
+pub fn encode(ops: &[Op]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(ops.iter().map(Op::encoded_len).sum());
+    for op in ops {
+        op.encode_into(&mut out);
+    }
+    out
+}
+
+/// The operations in `bytes`, checked against `limits` before anything is allocated for them.
+pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Vec<Op>, Error> {
+    Ok(decode_located(bytes, limits)?
+        .into_iter()
+        .map(|(_, op)| op)
+        .collect())
+}
+
+/// Each operation with the offset of its record.
+pub(crate) fn decode_located(bytes: &[u8], limits: &Limits) -> Result<Vec<(usize, Op)>, Error> {
+    if bytes.len() > limits.max_batch_bytes {
+        return Err(Error {
+            offset: 0,
+            kind: ErrorKind::BatchTooLarge {
+                bytes: bytes.len(),
+                limit: limits.max_batch_bytes,
+            },
+        });
+    }
+    let mut r = Reader::new(bytes, 0);
+    let mut out = Vec::new();
+    while !r.is_empty() {
+        if out.len() >= limits.max_ops {
+            return Err(r.error(ErrorKind::TooManyOps {
+                limit: limits.max_ops,
+            }));
+        }
+        let rec = r.record()?;
+        out.push((rec.offset, read_op(rec.tag, rec.payload, limits)?));
+    }
+    Ok(out)
+}
+
+fn id(r: &mut Reader<'_>) -> Result<NodeId, Error> {
+    let at = r.offset();
+    let v = r.uleb()?;
+    NodeId::new(v).ok_or(Error {
+        offset: at,
+        kind: ErrorKind::ZeroId,
+    })
+}
+
+fn end(r: &Reader<'_>) -> Result<(), Error> {
+    if r.is_empty() {
+        Ok(())
+    } else {
+        Err(r.error(ErrorKind::TrailingBytes))
+    }
+}
+
+fn read_op(tag: u32, mut r: Reader<'_>, limits: &Limits) -> Result<Op, Error> {
+    let op = match tag {
+        op::CREATE => {
+            let id = id(&mut r)?;
+            let at = r.offset();
+            let element = r.uleb()?;
+            if element == 0 {
+                return Err(Error {
+                    offset: at,
+                    kind: ErrorKind::ZeroElement,
+                });
+            }
+            let fallback = r.uleb()?;
+            Op::Create {
+                id,
+                element,
+                fallback,
+            }
+        }
+        op::SET => {
+            let id = id(&mut r)?;
+            let mut props = Vec::new();
+            let mut last = None;
+            while !r.is_empty() {
+                let rec = r.record()?;
+                if last.is_some_and(|l| rec.tag <= l) {
+                    return Err(Error {
+                        offset: rec.offset,
+                        kind: ErrorKind::PropertiesOutOfOrder { tag: rec.tag },
+                    });
+                }
+                last = Some(rec.tag);
+                let mut payload = rec.payload;
+                props.push(match Prop::from_tag(rec.tag) {
+                    Some(prop) => match read_value(prop, payload, limits)? {
+                        Some(v) => PropEntry::Value(prop, v),
+                        None => PropEntry::Raw {
+                            tag: rec.tag,
+                            payload: payload.rest().to_vec(),
+                        },
+                    },
+                    None if skippable(rec.tag) => PropEntry::Raw {
+                        tag: rec.tag,
+                        payload: payload.rest().to_vec(),
+                    },
+                    None => {
+                        return Err(Error {
+                            offset: rec.offset,
+                            kind: ErrorKind::UnknownProperty { tag: rec.tag },
+                        });
+                    }
+                });
+            }
+            Op::Set { id, props }
+        }
+        op::CLEAR => {
+            let id = id(&mut r)?;
+            let mut tags = Vec::new();
+            let mut last = None;
+            while !r.is_empty() {
+                let at = r.offset();
+                let t = r.uleb()?;
+                if last.is_some_and(|l| t <= l) {
+                    return Err(Error {
+                        offset: at,
+                        kind: ErrorKind::PropertiesOutOfOrder { tag: t },
+                    });
+                }
+                last = Some(t);
+                if Prop::from_tag(t).is_none() && !skippable(t) {
+                    return Err(Error {
+                        offset: at,
+                        kind: ErrorKind::UnknownProperty { tag: t },
+                    });
+                }
+                tags.push(t);
+            }
+            Op::Clear { id, tags }
+        }
+        op::TEXT => {
+            let id = id(&mut r)?;
+            let at = r.offset();
+            let bytes = r.rest();
+            if bytes.len() > limits.max_text_bytes {
+                return Err(Error {
+                    offset: at,
+                    kind: ErrorKind::TextTooLong {
+                        bytes: bytes.len(),
+                        limit: limits.max_text_bytes,
+                    },
+                });
+            }
+            let text = std::str::from_utf8(bytes).map_err(|_| Error {
+                offset: at,
+                kind: ErrorKind::InvalidUtf8,
+            })?;
+            Op::Text {
+                id,
+                text: text.to_owned(),
+            }
+        }
+        op::INSERT => {
+            let parent = id(&mut r)?;
+            let index = r.uleb()?;
+            let child = id(&mut r)?;
+            Op::Insert {
+                parent,
+                index,
+                child,
+            }
+        }
+        op::REMOVE => Op::Remove { id: id(&mut r)? },
+        op::ROOT => Op::Root { id: id(&mut r)? },
+        tag if skippable(tag) => Op::Unknown {
+            tag,
+            payload: r.rest().to_vec(),
+        },
+        tag => {
+            return Err(Error {
+                offset: r.offset(),
+                kind: ErrorKind::UnknownRecord { tag },
+            });
+        }
+    };
+    end(&r)?;
+    Ok(op)
+}
+
+// ---- text -----------------------------------------------------------------------------------
+
+/// A line of the text form that does not parse.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextError {
+    /// The line, counted from 1.
+    pub line: usize,
+    /// What is wrong.
+    pub message: String,
+}
+
+impl fmt::Display for TextError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "line {}: {}", self.line, self.message)
+    }
+}
+
+impl std::error::Error for TextError {}
+
+/// An element tag as text: its name, or `?tag`.
+pub(crate) fn element_text(tag: u32) -> String {
+    Element::from_tag(tag).map_or_else(|| format!("?{tag}"), |e| e.name().to_owned())
+}
+
+fn prop_text(tag: u32) -> String {
+    Prop::from_tag(tag).map_or_else(|| format!("?{tag}"), |p| p.name().to_owned())
+}
+
+/// Writes a property entry as `name=value`.
+pub(crate) fn write_entry(out: &mut String, p: &PropEntry) {
+    out.push_str(&prop_text(p.tag()));
+    out.push('=');
+    match p {
+        PropEntry::Value(_, v) => write_value(out, v),
+        PropEntry::Raw { payload, .. } => write_hex(out, payload),
+    }
+}
+
+impl fmt::Display for Op {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let out = match self {
+            Self::Create {
+                id,
+                element,
+                fallback,
+            } => {
+                let mut out = format!("create {id} {}", element_text(*element));
+                if *fallback != 0 {
+                    out.push_str(" fallback=");
+                    out.push_str(&element_text(*fallback));
+                }
+                out
+            }
+            Self::Set { id, props } => {
+                let mut out = format!("set {id}");
+                for p in props {
+                    out.push(' ');
+                    write_entry(&mut out, p);
+                }
+                out
+            }
+            Self::Clear { id, tags } => {
+                let mut out = format!("clear {id}");
+                for t in tags {
+                    out.push(' ');
+                    out.push_str(&prop_text(*t));
+                }
+                out
+            }
+            Self::Text { id, text } => {
+                let mut out = format!("text {id} ");
+                crate::value::write_quoted(&mut out, text);
+                out
+            }
+            Self::Insert {
+                parent,
+                index,
+                child,
+            } => format!("insert {parent} {index} {child}"),
+            Self::Remove { id } => format!("remove {id}"),
+            Self::Root { id } => format!("root {id}"),
+            Self::Unknown { tag, payload } => {
+                let mut out = format!("?{tag} ");
+                write_hex(&mut out, payload);
+                out
+            }
+        };
+        f.write_str(&out)
+    }
+}
+
+/// Splits a line into tokens at spaces outside double quotes.
+pub(crate) fn tokens(line: &str) -> Option<Vec<&str>> {
+    let mut out = Vec::new();
+    let mut start = None;
+    let mut quoted = false;
+    let mut escaped = false;
+    for (i, c) in line.char_indices() {
+        if quoted {
+            match (escaped, c) {
+                (true, _) => escaped = false,
+                (false, '\\') => escaped = true,
+                (false, '"') => quoted = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            ' ' | '\t' => {
+                if let Some(s) = start.take() {
+                    out.push(&line[s..i]);
+                }
+            }
+            c => {
+                if start.is_none() {
+                    start = Some(i);
+                }
+                if c == '"' {
+                    quoted = true;
+                }
+            }
+        }
+    }
+    if quoted {
+        return None;
+    }
+    if let Some(s) = start {
+        out.push(&line[s..]);
+    }
+    Some(out)
+}
+
+/// A tag written as a name (looked up with `by_name`) or as `?tag` for a tag `by_name`'s
+/// table does not hold. A known tag must be written by name, so each has one spelling.
+pub(crate) fn parse_tag(
+    token: &str,
+    by_name: impl Fn(&str) -> Option<u32>,
+    known: impl Fn(u32) -> bool,
+) -> Option<u32> {
+    match token.strip_prefix('?') {
+        Some(n) => {
+            let t: u32 = n.parse().ok()?;
+            (t != 0 && t.to_string() == n && !known(t)).then_some(t)
+        }
+        None => by_name(token),
+    }
+}
+
+fn parse_id(token: &str) -> Option<NodeId> {
+    let n: u32 = token.parse().ok()?;
+    (n.to_string() == token).then_some(())?;
+    NodeId::new(n)
+}
+
+fn parse_element(token: &str) -> Option<u32> {
+    parse_tag(
+        token,
+        |n| Element::from_name(n).map(Element::tag),
+        |t| Element::from_tag(t).is_some(),
+    )
+}
+
+fn parse_prop(token: &str) -> Option<u32> {
+    parse_tag(
+        token,
+        |n| Prop::from_name(n).map(Prop::tag),
+        |t| Prop::from_tag(t).is_some(),
+    )
+}
+
+/// A property entry written as `name=value`, or `name=x"…"` / `?tag=x"…"` for raw bytes.
+pub(crate) fn parse_entry(token: &str) -> Option<PropEntry> {
+    let (name, value) = token.split_once('=')?;
+    let tag = parse_prop(name)?;
+    if let Some(payload) = read_hex(value) {
+        return Some(PropEntry::Raw { tag, payload });
+    }
+    let prop = Prop::from_tag(tag)?;
+    Some(PropEntry::Value(prop, read_value_text(prop, value)?))
+}
+
+impl Op {
+    /// The operation written as `line` in the text form `Display` writes.
+    pub fn parse(line: &str) -> Result<Self, String> {
+        let toks = tokens(line).ok_or("an unterminated string")?;
+        let bad = || format!("cannot read `{line}`");
+        let (&first, rest) = toks.split_first().ok_or("an empty line")?;
+        let arg = |i: usize| rest.get(i).copied().ok_or_else(bad);
+        let n_args = |n: usize| {
+            if rest.len() == n { Ok(()) } else { Err(bad()) }
+        };
+        let op = match first {
+            "create" => {
+                let id = parse_id(arg(0)?).ok_or_else(bad)?;
+                let element = parse_element(arg(1)?).ok_or_else(bad)?;
+                let fallback = match rest.get(2) {
+                    None => 0,
+                    Some(t) => {
+                        n_args(3)?;
+                        parse_element(t.strip_prefix("fallback=").ok_or_else(bad)?)
+                            .ok_or_else(bad)?
+                    }
+                };
+                Self::Create {
+                    id,
+                    element,
+                    fallback,
+                }
+            }
+            "set" => Self::Set {
+                id: parse_id(arg(0)?).ok_or_else(bad)?,
+                props: rest[1..]
+                    .iter()
+                    .map(|t| parse_entry(t).ok_or_else(bad))
+                    .collect::<Result<_, _>>()?,
+            },
+            "clear" => Self::Clear {
+                id: parse_id(arg(0)?).ok_or_else(bad)?,
+                tags: rest[1..]
+                    .iter()
+                    .map(|t| parse_prop(t).ok_or_else(bad))
+                    .collect::<Result<_, _>>()?,
+            },
+            "text" => {
+                n_args(2)?;
+                Self::Text {
+                    id: parse_id(arg(0)?).ok_or_else(bad)?,
+                    text: crate::value::read_quoted(arg(1)?).ok_or_else(bad)?,
+                }
+            }
+            "insert" => {
+                n_args(3)?;
+                let index: u32 = arg(1)?.parse().map_err(|_| bad())?;
+                if index.to_string() != arg(1)? {
+                    return Err(bad());
+                }
+                Self::Insert {
+                    parent: parse_id(arg(0)?).ok_or_else(bad)?,
+                    index,
+                    child: parse_id(arg(2)?).ok_or_else(bad)?,
+                }
+            }
+            "remove" => {
+                n_args(1)?;
+                Self::Remove {
+                    id: parse_id(arg(0)?).ok_or_else(bad)?,
+                }
+            }
+            "root" => {
+                n_args(1)?;
+                Self::Root {
+                    id: parse_id(arg(0)?).ok_or_else(bad)?,
+                }
+            }
+            unknown => {
+                n_args(1)?;
+                let tag = parse_tag(unknown, |_| None, |t| is_op_tag(t)).ok_or_else(bad)?;
+                Self::Unknown {
+                    tag,
+                    payload: read_hex(arg(0)?).ok_or_else(bad)?,
+                }
+            }
+        };
+        Ok(op)
+    }
+}
+
+fn is_op_tag(t: u32) -> bool {
+    matches!(
+        t,
+        op::CREATE | op::SET | op::CLEAR | op::TEXT | op::INSERT | op::REMOVE | op::ROOT
+    )
+}
+
+/// The operations written in `text`, one per line; blank lines and lines starting with `#`
+/// are left out.
+pub fn parse_ops(text: &str) -> Result<Vec<Op>, TextError> {
+    text.lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+        .map(|(i, l)| {
+            Op::parse(l.trim()).map_err(|message| TextError {
+                line: i + 1,
+                message,
+            })
+        })
+        .collect()
+}
