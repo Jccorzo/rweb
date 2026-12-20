@@ -60,6 +60,7 @@
 //! - [`doc`]: the document model (blocks, spans, code, tables);
 //! - [`scene`]: declarative 3D scenes (camera, lights, models, a shader canvas);
 //! - [`ui`]: interactive elements and keyed state, as page source is written against them;
+//! - [`view`]: a natively compiled interactive page as the view format, clicked by node id;
 //! - [`rpc`]: how client code calls server functions;
 //! - [`meta`]: what the server build knows about pages and server functions.
 
@@ -76,6 +77,7 @@ pub mod meta;
 pub mod rpc;
 pub mod scene;
 pub mod ui;
+pub mod view;
 
 #[doc(hidden)]
 #[path = "private.rs"]

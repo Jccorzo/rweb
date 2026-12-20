@@ -18,6 +18,8 @@ rweb-macros.workspace = true
 hot-ui.workspace = true
 serde.workspace = true
 postcard.workspace = true
+# Natively compiled interactive pages as the view format, the same batches the runtime produces.
+rweb-view.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

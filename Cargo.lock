@@ -6942,6 +6942,7 @@ dependencies = [
  "rweb-runtime",
  "rweb-sdk",
  "rweb-server",
+ "rweb-view",
  "serde",
  "syn 2.0.119",
  "tokio",
@@ -7049,6 +7050,7 @@ dependencies = [
  "postcard",
  "rweb-macros",
  "rweb-protocol",
+ "rweb-view",
  "serde",
  "serde_json",
 ]

@@ -277,7 +277,7 @@ impl Window {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ClickEvent;
 
-type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+pub(crate) type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// A box: children, an id, a label, a click handler and styles.
 #[derive(Clone, Default)]
@@ -467,6 +467,11 @@ impl Div {
                 AnyElement::Text(t) => t.clone(),
             })
             .collect()
+    }
+
+    /// Its click handler.
+    pub(crate) fn handler(&self) -> Option<&ClickHandler> {
+        self.on_click.as_ref()
     }
 
     /// Runs its click handler; whether it had one.

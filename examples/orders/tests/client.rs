@@ -3,7 +3,8 @@
 //! a digest false positive is repaired from the symbol endpoint; page code calls both server
 //! functions from click handlers; a server built from changed types upgrades the page in
 //! place; a late response of an older navigation is dropped; the 3D showroom's scene is the
-//! one the page builds natively, and its models load.
+//! one the page builds natively, and its models load; the actions page compiled natively and
+//! run interpreted produce the same view batches.
 
 mod support;
 
@@ -11,6 +12,8 @@ use std::rc::Rc;
 
 use rweb::doc::Document;
 use rweb::meta::{BoxFuture, LoadError, Loaded, PageMeta, Wants};
+use rweb::ui::{App, Window};
+use rweb::view::NativeView;
 use rweb_example_orders::models::{Order, OrderList, OrderStatus, OrderSummary};
 use rweb_example_orders::orders;
 use rweb_protocol::cuckoo::CacheDigest;
@@ -21,7 +24,9 @@ use rweb_runtime::native::NativeFetcher;
 use rweb_runtime::tab::{Notice, PageOutput, View};
 use rweb_runtime::transport::{FetchError, Fetcher, LocalFuture, Request, Response};
 use rweb_runtime::tree::{TreeElement, TreeTab};
+use rweb_runtime::view::{ViewBatch, ViewReader};
 use rweb_server::http::{Server, ServerConfig};
+use rweb_view::{BatchKind, Limits, NodeId, Tree};
 use support::{NOTE, Running, load_order_v2, runtime, server, v2_server};
 
 /// The example's order store is one per process, and these tests run at once: a test that
@@ -384,4 +389,83 @@ async fn the_showroom_scene_renders_in_the_client_and_its_models_load() {
         );
         assert_eq!(model.triangle_count(), 12);
     }
+}
+
+fn view_batch(view: View<Result<ViewBatch, rweb_runtime::Diagnostic>>) -> ViewBatch {
+    match view {
+        View::Page {
+            output: PageOutput::Element(Ok(b)),
+            banner: None,
+            ..
+        } => b,
+        other => panic!("not a clean element page: {other:?}"),
+    }
+}
+
+fn view_node(tree: &Tree, key: &str) -> NodeId {
+    tree.walk()
+        .find(|(_, n, _)| n.props().key() == Some(key))
+        .map(|(id, _, _)| id)
+        .unwrap_or_else(|| panic!("no `{key}` in\n{}", tree.dump()))
+}
+
+#[tokio::test]
+async fn the_actions_page_gives_the_same_batches_natively_and_interpreted() {
+    let _store = STORE.lock().await;
+    let running = Running::start(server()).await;
+    let rt = runtime(Rc::new(NativeFetcher::default()));
+    let mut t = rt.open_tree_tab(&running.origin()).unwrap();
+    t.handle().navigate("/orders/1/actions").await;
+
+    // Interpreted, through bytes into a reader, as a drawing side sees it.
+    let mut reader = ViewReader::default();
+    let first = view_batch(t.render_view());
+    assert_eq!(first.kind, BatchKind::Snapshot);
+    let page = t.view_tree().unwrap().0;
+    reader.show(page, Ok(&first));
+
+    // Natively.
+    let (mut window, mut cx) = (Window::new(), App::new());
+    let mut native = NativeView::new(Limits::DEFAULT);
+    let produced = native
+        .render(&orders::order_actions(1, &mut window, &mut cx))
+        .unwrap();
+    assert_eq!(produced.kind, BatchKind::Snapshot);
+    assert_eq!(
+        produced.encode(),
+        first.bytes,
+        "the first frames differ:\nnative\n{}\ninterpreted\n{}",
+        native.tree().dump(),
+        reader.tree().dump()
+    );
+
+    // The same click on both: a refresh, which loads the order and shows it.
+    let refresh = view_node(reader.tree(), "refresh");
+    assert_eq!(view_node(native.tree(), "refresh"), refresh);
+    t.click_node(refresh).unwrap();
+    assert!(t.run_tasks().await.is_empty());
+    let patch = view_batch(t.render_view());
+    assert_eq!(patch.kind, BatchKind::Patch);
+    reader.show(page, Ok(&patch));
+
+    native.click(refresh, &mut window, &mut cx).unwrap();
+    for task in cx.take_spawned() {
+        task.await;
+    }
+    let native_patch = native
+        .render(&orders::order_actions(1, &mut window, &mut cx))
+        .unwrap();
+    assert_eq!(native_patch.encode(), patch.bytes, "the patches differ");
+    assert_eq!(
+        native.tree().snapshot(),
+        reader.tree().snapshot(),
+        "the trees differ:\nnative\n{}\ninterpreted\n{}",
+        native.tree().dump(),
+        reader.tree().dump()
+    );
+    assert!(
+        reader.tree().dump().contains("Ada"),
+        "{}",
+        reader.tree().dump()
+    );
 }

@@ -37,6 +37,8 @@ http-body-util.workspace = true
 tower = { workspace = true, features = ["util"] }
 hot-ui-test.workspace = true
 rweb-runtime = { workspace = true, features = ["native"] }
+# Compares the view batches of the page compiled natively and run interpreted.
+rweb-view.workspace = true
 postcard.workspace = true
 syn.workspace = true
 prettyplease.workspace = true
