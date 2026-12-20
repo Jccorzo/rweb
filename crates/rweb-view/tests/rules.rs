@@ -283,7 +283,7 @@ fn unknown_records_are_skipped_only_when_their_tag_says_so() {
     assert_eq!(
         e,
         Error {
-            offset: 2,
+            offset: 0,
             kind: ErrorKind::UnknownRecord { tag: 32 }
         }
     );

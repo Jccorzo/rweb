@@ -1,0 +1,8 @@
+{
+  "about": "Events, as records of the same form as a batch's: a click, a click on a node whose id takes two bytes, and a skippable event this reader does not know (its tag, its node and the rest of its payload).",
+  "events": [
+    { "event": "click", "node": 2, "rest": "", "bytes": "010102" },
+    { "event": "click", "node": 300, "rest": "", "bytes": "0102ac02" },
+    { "event": "?3", "node": 5, "rest": "abcd", "bytes": "030305abcd" }
+  ]
+}

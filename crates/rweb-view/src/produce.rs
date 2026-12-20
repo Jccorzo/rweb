@@ -1,7 +1,7 @@
 //! The producer side: a whole tree described each render, without ids, turned into the batch
 //! that changes the last render into it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use crate::error::{Error, ErrorKind};
@@ -67,7 +67,7 @@ impl Desc {
     /// The description of `tree` (built without recursion), or `None` for an empty tree.
     pub fn of_tree(tree: &Tree) -> Option<Self> {
         let order: Vec<_> = tree.walk().collect();
-        let mut built: BTreeMap<NodeId, Desc> = BTreeMap::new();
+        let mut built: HashMap<NodeId, Desc> = HashMap::new();
         for (id, node, _) in order.into_iter().rev() {
             let content = match node.content() {
                 NodeContent::Text(t) => DescContent::Text(t.clone()),
@@ -343,6 +343,15 @@ fn diff_children(
     new: &[Desc],
     next: &mut u64,
 ) -> Result<Vec<Option<NodeId>>, ProduceError> {
+    // The usual case: the same children in the same order.
+    if old.len() == new.len()
+        && old
+            .iter()
+            .zip(new)
+            .all(|(id, d)| tree.get(*id).is_some_and(|n| same(n.kind(), n.props(), d)))
+    {
+        return Ok(old.iter().map(|id| Some(*id)).collect());
+    }
     let info: Vec<(NodeKind, Option<&str>)> = old
         .iter()
         .map(|id| {

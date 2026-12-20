@@ -1,7 +1,7 @@
 //! The retained tree a reader keeps, and how a batch changes it: decoded and validated whole,
 //! then applied, or refused with the tree exactly as it was.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::error::{Error, ErrorKind};
 use crate::limits::Limits;
@@ -146,7 +146,7 @@ impl Node {
 /// refused batch leaves it exactly as it was.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Tree {
-    nodes: BTreeMap<NodeId, Node>,
+    nodes: HashMap<NodeId, Node>,
     root: Option<NodeId>,
     /// Bytes of text and string values in all nodes.
     bytes: usize,
@@ -154,9 +154,9 @@ pub struct Tree {
 
 impl Tree {
     /// An empty tree.
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
-            nodes: BTreeMap::new(),
+            nodes: HashMap::new(),
             root: None,
             bytes: 0,
         }
@@ -260,12 +260,12 @@ impl Tree {
         limits: &Limits,
     ) -> Result<(), Error> {
         let mut batch = Batch {
-            backup: (!fresh).then(BTreeMap::new),
+            backup: (!fresh).then(HashMap::new),
             root_before: self.root,
             bytes_before: self.bytes,
             tree: self,
             limits,
-            gone: BTreeSet::new(),
+            gone: HashSet::new(),
             detached: BTreeSet::new(),
             placed: Vec::new(),
         };
@@ -417,11 +417,11 @@ struct Batch<'t> {
     limits: &'t Limits,
     /// The state before the batch of every node it touched (`None`: it did not exist). Not
     /// kept for a snapshot, whose tree is dropped on refusal.
-    backup: Option<BTreeMap<NodeId, Option<Node>>>,
+    backup: Option<HashMap<NodeId, Option<Node>>>,
     root_before: Option<NodeId>,
     bytes_before: usize,
     /// Ids removed in this batch: they may not be created again.
-    gone: BTreeSet<NodeId>,
+    gone: HashSet<NodeId>,
     /// Live nodes without a parent that are not the root. Empty before the batch (every node
     /// is reachable then), so only nodes the batch touched can be here.
     detached: BTreeSet<NodeId>,
@@ -433,9 +433,9 @@ impl Batch<'_> {
     /// Keeps the state of `id` before its first change in this batch.
     fn touch(&mut self, id: NodeId) {
         if let Some(backup) = &mut self.backup {
-            if !backup.contains_key(&id) {
-                backup.insert(id, self.tree.nodes.get(&id).cloned());
-            }
+            backup
+                .entry(id)
+                .or_insert_with(|| self.tree.nodes.get(&id).cloned());
         }
     }
 
@@ -509,13 +509,13 @@ impl Batch<'_> {
                             if v.ty() != prop.ty() {
                                 return Err(ErrorKind::BadValue { prop: *prop });
                             }
-                            if let crate::vocab::Value::String(s) = v {
-                                if s.len() > self.limits.max_value_bytes {
-                                    return Err(ErrorKind::ValueTooLong {
-                                        bytes: s.len(),
-                                        limit: self.limits.max_value_bytes,
-                                    });
-                                }
+                            if let crate::vocab::Value::String(s) = v
+                                && s.len() > self.limits.max_value_bytes
+                            {
+                                return Err(ErrorKind::ValueTooLong {
+                                    bytes: s.len(),
+                                    limit: self.limits.max_value_bytes,
+                                });
                             }
                         }
                         PropEntry::Raw { tag, .. } => {
@@ -732,7 +732,7 @@ impl Batch<'_> {
             return Ok(());
         }
         // Otherwise each placed subtree, each node looked at once.
-        let mut seen = BTreeSet::new();
+        let mut seen = HashSet::new();
         for &p in &self.placed {
             if seen.contains(&p) || !self.tree.nodes.contains_key(&p) {
                 continue;

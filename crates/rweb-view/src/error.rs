@@ -148,6 +148,43 @@ pub enum ErrorKind {
     Unattached(NodeId),
 }
 
+impl ErrorKind {
+    /// Its name in `docs/VIEW.md` and in the conformance vectors.
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::UnexpectedEnd => "unexpected_end",
+            Self::OverlongInteger => "overlong_integer",
+            Self::IntegerTooLarge => "integer_too_large",
+            Self::LengthPastEnd { .. } => "length_past_end",
+            Self::TrailingBytes => "trailing_bytes",
+            Self::InvalidUtf8 => "invalid_utf8",
+            Self::BadValue { .. } => "bad_value",
+            Self::UnknownRecord { .. } => "unknown_record",
+            Self::UnknownProperty { .. } => "unknown_property",
+            Self::PropertiesOutOfOrder { .. } => "properties_out_of_order",
+            Self::ZeroId => "zero_id",
+            Self::ZeroElement => "zero_element",
+            Self::BatchTooLarge { .. } => "batch_too_large",
+            Self::TooManyOps { .. } => "too_many_ops",
+            Self::TextTooLong { .. } => "text_too_long",
+            Self::ValueTooLong { .. } => "value_too_long",
+            Self::TooManyNodes { .. } => "too_many_nodes",
+            Self::TooDeep { .. } => "too_deep",
+            Self::TreeTooLarge { .. } => "tree_too_large",
+            Self::IdInUse(_) => "id_in_use",
+            Self::IdReused(_) => "id_reused",
+            Self::NoSuchNode(_) => "no_such_node",
+            Self::NotText(_) => "not_text",
+            Self::NotContainer(_) => "not_container",
+            Self::Cycle { .. } => "cycle",
+            Self::RootAsChild(_) => "root_as_child",
+            Self::HasParent(_) => "has_parent",
+            Self::IndexOutOfRange { .. } => "index_out_of_range",
+            Self::Unattached(_) => "unattached",
+        }
+    }
+}
+
 impl fmt::Display for ErrorKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

@@ -1,0 +1,363 @@
+{
+  "about": "Batches a reader refuses, each with the byte offset and the error code; the tree stays as it was. The last step shows the tree still takes patches.",
+  "steps": [
+    {
+      "name": "a small tree",
+      "kind": "snapshot",
+      "canonical": true,
+      "records": [
+        ["create 1 box", "0203010100"],
+        ["set 1 key=\"list\" flow=column gap=4px", "04110101046c69737409010213050000008040"],
+        ["root 1", "0e0101"],
+        ["create 2 text", "0203020200"],
+        ["text 2 \"first\"", "0806026669727374"],
+        ["insert 1 0 2", "0a03010002"],
+        ["create 3 box", "0203030100"],
+        ["set 3 key=\"row\" flow=row", "0409030103726f77090101"],
+        ["insert 1 1 3", "0a03010103"],
+        ["create 4 text", "0203040200"],
+        ["text 4 \"second\"", "0807047365636f6e64"],
+        ["insert 3 0 4", "0a03030004"]
+      ],
+      "dump": [
+        "1 box key=\"list\" flow=column gap=4px",
+        "  2 text \"first\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "a record tag that may not be skipped",
+      "kind": "patch",
+      "bytes": "2000",
+      "error": { "offset": 0, "code": "unknown_record" },
+      "dump": [
+        "1 box key=\"list\" flow=column gap=4px",
+        "  2 text \"first\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "a property tag that may not be skipped",
+      "kind": "patch",
+      "bytes": "040401300100",
+      "error": { "offset": 3, "code": "unknown_property" },
+      "dump": [
+        "1 box key=\"list\" flow=column gap=4px",
+        "  2 text \"first\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "an integer in a longer form than it needs",
+      "kind": "patch",
+      "bytes": "0c028300",
+      "error": { "offset": 2, "code": "overlong_integer" },
+      "dump": [
+        "1 box key=\"list\" flow=column gap=4px",
+        "  2 text \"first\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "an integer past 32 bits",
+      "kind": "patch",
+      "bytes": "0c05ffffffff7f",
+      "error": { "offset": 2, "code": "integer_too_large" },
+      "dump": [
+        "1 box key=\"list\" flow=column gap=4px",
+        "  2 text \"first\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "a length past the end",
+      "kind": "patch",
+      "bytes": "0c0903",
+      "error": { "offset": 1, "code": "length_past_end" },
+      "dump": [
+        "1 box key=\"list\" flow=column gap=4px",
+        "  2 text \"first\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "bytes that end inside a record",
+      "kind": "patch",
+      "bytes": "0c",
+      "error": { "offset": 1, "code": "unexpected_end" },
+      "dump": [
+        "1 box key=\"list\" flow=column gap=4px",
+        "  2 text \"first\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "bytes left over in a fixed payload",
+      "kind": "patch",
+      "bytes": "0c020300",
+      "error": { "offset": 3, "code": "trailing_bytes" },
+      "dump": [
+        "1 box key=\"list\" flow=column gap=4px",
+        "  2 text \"first\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "text that is not UTF-8",
+      "kind": "patch",
+      "bytes": "08020280",
+      "error": { "offset": 3, "code": "invalid_utf8" },
+      "dump": [
+        "1 box key=\"list\" flow=column gap=4px",
+        "  2 text \"first\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "a bool that is not 0 or 1",
+      "kind": "patch",
+      "bytes": "040401150102",
+      "error": { "offset": 5, "code": "bad_value" },
+      "dump": [
+        "1 box key=\"list\" flow=column gap=4px",
+        "  2 text \"first\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "a negative zero length",
+      "kind": "patch",
+      "bytes": "04080113050000000080",
+      "error": { "offset": 5, "code": "bad_value" },
+      "dump": [
+        "1 box key=\"list\" flow=column gap=4px",
+        "  2 text \"first\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "properties out of ascending order",
+      "kind": "patch",
+      "records": [
+        ["set 1 gap=8px flow=row", "040b0113050000000041090101"]
+      ],
+      "error": { "offset": 10, "code": "properties_out_of_order" },
+      "dump": [
+        "1 box key=\"list\" flow=column gap=4px",
+        "  2 text \"first\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "a zero id",
+      "kind": "patch",
+      "bytes": "0c0100",
+      "error": { "offset": 2, "code": "zero_id" },
+      "dump": [
+        "1 box key=\"list\" flow=column gap=4px",
+        "  2 text \"first\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "a zero element tag",
+      "kind": "patch",
+      "bytes": "0203090000",
+      "error": { "offset": 3, "code": "zero_element" },
+      "dump": [
+        "1 box key=\"list\" flow=column gap=4px",
+        "  2 text \"first\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "a create of an existing id",
+      "kind": "patch",
+      "records": [
+        ["create 1 box", "0203010100"]
+      ],
+      "error": { "offset": 0, "code": "id_in_use" },
+      "dump": [
+        "1 box key=\"list\" flow=column gap=4px",
+        "  2 text \"first\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "an id used twice in one batch",
+      "kind": "patch",
+      "records": [
+        ["remove 4", "0c0104"],
+        ["create 4 text", "0203040200"],
+        ["insert 3 0 4", "0a03030004"]
+      ],
+      "error": { "offset": 3, "code": "id_reused" },
+      "dump": [
+        "1 box key=\"list\" flow=column gap=4px",
+        "  2 text \"first\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "a node that does not exist",
+      "kind": "patch",
+      "records": [
+        ["remove 99", "0c0163"]
+      ],
+      "error": { "offset": 0, "code": "no_such_node" },
+      "dump": [
+        "1 box key=\"list\" flow=column gap=4px",
+        "  2 text \"first\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "text on a box",
+      "kind": "patch",
+      "records": [
+        ["text 1 \"x\"", "08020178"]
+      ],
+      "error": { "offset": 0, "code": "not_text" },
+      "dump": [
+        "1 box key=\"list\" flow=column gap=4px",
+        "  2 text \"first\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "a child under a text node",
+      "kind": "patch",
+      "records": [
+        ["insert 2 0 4", "0a03020004"]
+      ],
+      "error": { "offset": 0, "code": "not_container" },
+      "dump": [
+        "1 box key=\"list\" flow=column gap=4px",
+        "  2 text \"first\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "a node under its own descendant",
+      "kind": "patch",
+      "records": [
+        ["create 9 box", "0203090100"],
+        ["insert 3 0 9", "0a03030009"],
+        ["insert 9 0 3", "0a03090003"]
+      ],
+      "error": { "offset": 10, "code": "cycle" },
+      "dump": [
+        "1 box key=\"list\" flow=column gap=4px",
+        "  2 text \"first\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "the root as a child",
+      "kind": "patch",
+      "records": [
+        ["insert 3 0 1", "0a03030001"]
+      ],
+      "error": { "offset": 0, "code": "root_as_child" },
+      "dump": [
+        "1 box key=\"list\" flow=column gap=4px",
+        "  2 text \"first\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "a root that has a parent",
+      "kind": "patch",
+      "records": [
+        ["root 3", "0e0103"]
+      ],
+      "error": { "offset": 0, "code": "has_parent" },
+      "dump": [
+        "1 box key=\"list\" flow=column gap=4px",
+        "  2 text \"first\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "an index past the children",
+      "kind": "patch",
+      "records": [
+        ["create 9 text", "0203090200"],
+        ["insert 1 3 9", "0a03010309"]
+      ],
+      "error": { "offset": 5, "code": "index_out_of_range" },
+      "dump": [
+        "1 box key=\"list\" flow=column gap=4px",
+        "  2 text \"first\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "a node left outside the tree",
+      "kind": "patch",
+      "records": [
+        ["create 9 box", "0203090100"]
+      ],
+      "error": { "offset": 5, "code": "unattached" },
+      "dump": [
+        "1 box key=\"list\" flow=column gap=4px",
+        "  2 text \"first\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "a refusal after valid changes undoes them all",
+      "kind": "patch",
+      "records": [
+        ["set 1 bold=true", "040401210101"],
+        ["text 2 \"changed\"", "0808026368616e676564"],
+        ["remove 3", "0c0103"],
+        ["create 9 box", "0203090100"]
+      ],
+      "error": { "offset": 24, "code": "unattached" },
+      "dump": [
+        "1 box key=\"list\" flow=column gap=4px",
+        "  2 text \"first\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "the tree still takes patches",
+      "kind": "patch",
+      "records": [
+        ["text 2 \"still here\"", "080b027374696c6c2068657265"]
+      ],
+      "dump": [
+        "1 box key=\"list\" flow=column gap=4px",
+        "  2 text \"still here\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    }
+  ]
+}

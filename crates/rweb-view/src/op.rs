@@ -278,7 +278,14 @@ pub(crate) fn decode_located(bytes: &[u8], limits: &Limits) -> Result<Vec<(usize
             }));
         }
         let rec = r.record()?;
-        out.push((rec.offset, read_op(rec.tag, rec.payload, limits)?));
+        let op = read_op(rec.tag, rec.payload, limits).map_err(|mut e| {
+            // An unknown record is refused at its tag.
+            if matches!(e.kind, ErrorKind::UnknownRecord { .. }) {
+                e.offset = rec.offset;
+            }
+            e
+        })?;
+        out.push((rec.offset, op));
     }
     Ok(out)
 }
@@ -684,7 +691,7 @@ impl Op {
             }
             unknown => {
                 n_args(1)?;
-                let tag = parse_tag(unknown, |_| None, |t| is_op_tag(t)).ok_or_else(bad)?;
+                let tag = parse_tag(unknown, |_| None, is_op_tag).ok_or_else(bad)?;
                 Self::Unknown {
                     tag,
                     payload: read_hex(arg(0)?).ok_or_else(bad)?,

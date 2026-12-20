@@ -1,0 +1,38 @@
+{
+  "about": "A snapshot with both elements, every property, every value type and every enumerated value, in the canonical order.",
+  "steps": [
+    {
+      "name": "every value",
+      "kind": "snapshot",
+      "canonical": true,
+      "records": [
+        ["create 1 box", "0203010100"],
+        ["set 1 key=\"app\" label=\"Orders\" role=alert flow=column padding_top=8px padding_right=16px padding_bottom=8px padding_left=16px gap=4px full_width=true full_height=true background=#ffffffff", "044301010361707003064f72646572730501010901020b0500000000410d0500000080410f05000000004111050000008041130500000080401701011901012904ffffffff"],
+        ["root 1", "0e0101"],
+        ["create 2 box", "0203020100"],
+        ["set 2 key=\"go\" role=button clickable=true flow=row grow=true align=center justify=between text_size=14px bold=true border_width=1px corner_radius=6px cursor=pointer text_color=#333333ff border_color=#aabbccff", "043e020102676f0501000701010901011501011b01001d01001f0500000060412101012305000000803f2505000000c0402701002b04333333ff2d04aabbccff"],
+        ["insert 1 0 2", "0a03010002"],
+        ["create 3 text", "0203030200"],
+        ["text 3 \"Go \\\"now\\\"\\n\\u{1b} é 😀\"", "081303476f20226e6f77220a1b20c3a920f09f9880"],
+        ["insert 2 0 3", "0a03020003"],
+        ["create 4 box", "0203040100"],
+        ["set 4 clickable=false flow=block padding_top=0.5px justify=center bold=false background=#11223344", "041a040701000901000b05000000003f1d0101210100290411223344"],
+        ["insert 1 1 4", "0a03010104"],
+        ["create 5 text", "0203050200"],
+        ["insert 4 0 5", "0a03040005"],
+        ["create 300 text", "0204ac020200"],
+        ["set 300 label=\"a long id\"", "040dac02030961206c6f6e67206964"],
+        ["text 300 \"three hundred\"", "080fac0274687265652068756e64726564"],
+        ["insert 1 2 300", "0a040102ac02"]
+      ],
+      "dump": [
+        "1 box key=\"app\" label=\"Orders\" role=alert flow=column padding_top=8px padding_right=16px padding_bottom=8px padding_left=16px gap=4px full_width=true full_height=true background=#ffffffff",
+        "  2 box key=\"go\" role=button clickable=true flow=row grow=true align=center justify=between text_size=14px bold=true border_width=1px corner_radius=6px cursor=pointer text_color=#333333ff border_color=#aabbccff",
+        "    3 text \"Go \\\"now\\\"\\n\\u{1b} é 😀\"",
+        "  4 box clickable=false flow=block padding_top=0.5px justify=center bold=false background=#11223344",
+        "    5 text \"\"",
+        "  300 text label=\"a long id\" \"three hundred\""
+      ]
+    }
+  ]
+}

@@ -1,0 +1,176 @@
+{
+  "about": "What a reader does with what it does not know: a skippable record, skippable properties, values from a later vocabulary (the property is cleared), and unknown elements with and without a fallback.",
+  "steps": [
+    {
+      "name": "a small tree",
+      "kind": "snapshot",
+      "canonical": true,
+      "records": [
+        ["create 1 box", "0203010100"],
+        ["set 1 key=\"list\" flow=column gap=4px", "04110101046c69737409010213050000008040"],
+        ["root 1", "0e0101"],
+        ["create 2 text", "0203020200"],
+        ["text 2 \"first\"", "0806026669727374"],
+        ["insert 1 0 2", "0a03010002"],
+        ["create 3 box", "0203030100"],
+        ["set 3 key=\"row\" flow=row", "0409030103726f77090101"],
+        ["insert 1 1 3", "0a03010103"],
+        ["create 4 text", "0203040200"],
+        ["text 4 \"second\"", "0807047365636f6e64"],
+        ["insert 3 0 4", "0a03030004"]
+      ],
+      "dump": [
+        "1 box key=\"list\" flow=column gap=4px",
+        "  2 text \"first\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "a skippable unknown record is ignored",
+      "kind": "patch",
+      "records": [
+        ["?33 x\"0102\"", "21020102"],
+        ["set 1 bold=true", "040401210101"]
+      ],
+      "dump": [
+        "1 box key=\"list\" flow=column gap=4px bold=true",
+        "  2 text \"first\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "a skippable unknown property is ignored",
+      "kind": "patch",
+      "records": [
+        ["set 1 gap=8px ?47=x\"00ff\"", "040c01130500000000412f0200ff"]
+      ],
+      "dump": [
+        "1 box key=\"list\" flow=column gap=8px bold=true",
+        "  2 text \"first\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "clearing a skippable unknown property",
+      "kind": "patch",
+      "records": [
+        ["clear 1 gap ?47", "060301132f"]
+      ],
+      "dump": [
+        "1 box key=\"list\" flow=column bold=true",
+        "  2 text \"first\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "an enumerated value from a later vocabulary clears the property",
+      "kind": "patch",
+      "records": [
+        ["set 3 flow=x\"07\"", "040403090107"]
+      ],
+      "dump": [
+        "1 box key=\"list\" flow=column bold=true",
+        "  2 text \"first\"",
+        "  3 box key=\"row\"",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "a length in an unknown unit clears the property",
+      "kind": "patch",
+      "records": [
+        ["set 1 gap=4px", "04080113050000008040"],
+        ["set 1 gap=x\"0900000041\"", "04080113050900000041"]
+      ],
+      "dump": [
+        "1 box key=\"list\" flow=column bold=true",
+        "  2 text \"first\"",
+        "  3 box key=\"row\"",
+        "    4 text \"second\""
+      ]
+    },
+    {
+      "name": "an unknown element with a box fallback holds children",
+      "kind": "patch",
+      "records": [
+        ["create 9 ?40 fallback=box", "0203092801"],
+        ["insert 1 2 9", "0a03010209"],
+        ["create 10 text", "02030a0200"],
+        ["text 10 \"inside\"", "08070a696e73696465"],
+        ["insert 9 0 10", "0a0309000a"]
+      ],
+      "dump": [
+        "1 box key=\"list\" flow=column bold=true",
+        "  2 text \"first\"",
+        "  3 box key=\"row\"",
+        "    4 text \"second\"",
+        "  9 ?40 fallback=box",
+        "    10 text \"inside\""
+      ]
+    },
+    {
+      "name": "an unknown element with a text fallback holds text",
+      "kind": "patch",
+      "records": [
+        ["create 11 ?42 fallback=text", "02030b2a02"],
+        ["text 11 \"as text\"", "08080b61732074657874"],
+        ["insert 1 3 11", "0a0301030b"]
+      ],
+      "dump": [
+        "1 box key=\"list\" flow=column bold=true",
+        "  2 text \"first\"",
+        "  3 box key=\"row\"",
+        "    4 text \"second\"",
+        "  9 ?40 fallback=box",
+        "    10 text \"inside\"",
+        "  11 ?42 fallback=text \"as text\""
+      ]
+    },
+    {
+      "name": "an unknown element without a fallback holds children",
+      "kind": "patch",
+      "records": [
+        ["create 12 ?44", "02030c2c00"],
+        ["insert 1 4 12", "0a0301040c"],
+        ["create 13 text", "02030d0200"],
+        ["text 13 \"child\"", "08060d6368696c64"],
+        ["insert 12 0 13", "0a030c000d"]
+      ],
+      "dump": [
+        "1 box key=\"list\" flow=column bold=true",
+        "  2 text \"first\"",
+        "  3 box key=\"row\"",
+        "    4 text \"second\"",
+        "  9 ?40 fallback=box",
+        "    10 text \"inside\"",
+        "  11 ?42 fallback=text \"as text\"",
+        "  12 ?44",
+        "    13 text \"child\""
+      ]
+    },
+    {
+      "name": "a known element ignores its fallback",
+      "kind": "patch",
+      "records": [
+        ["create 14 text fallback=box", "02030e0201"],
+        ["insert 3 1 14", "0a0303010e"]
+      ],
+      "dump": [
+        "1 box key=\"list\" flow=column bold=true",
+        "  2 text \"first\"",
+        "  3 box key=\"row\"",
+        "    4 text \"second\"",
+        "    14 text \"\"",
+        "  9 ?40 fallback=box",
+        "    10 text \"inside\"",
+        "  11 ?42 fallback=text \"as text\"",
+        "  12 ?44",
+        "    13 text \"child\""
+      ]
+    }
+  ]
+}
