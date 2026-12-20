@@ -41,6 +41,6 @@ pub use event::{Event, decode_events, encode_events};
 pub use limits::Limits;
 pub use op::{NodeId, Op, PropEntry, TextError, decode, encode, parse_ops};
 pub use produce::{BatchKind, Desc, DescContent, ProduceError, Produced, Producer};
-pub use tree::{Node, NodeContent, NodeKind, Tree, Walk};
+pub use tree::{Applied, Node, NodeContent, NodeKind, Tree, Walk};
 pub use value::{Color, Content, Length, Props, WrongType};
 pub use vocab::{Element, Prop, Value, ValueType};

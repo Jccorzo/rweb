@@ -197,22 +197,23 @@ impl Tree {
     }
 
     /// Replaces the tree with the one snapshot `bytes` build from empty. On error the tree is
-    /// unchanged. Returns the operations applied.
-    pub fn apply_snapshot(&mut self, bytes: &[u8], limits: &Limits) -> Result<Vec<Op>, Error> {
+    /// unchanged. Returns what it applied (the previous tree is gone whole, so
+    /// [`Applied::removed`] is empty).
+    pub fn apply_snapshot(&mut self, bytes: &[u8], limits: &Limits) -> Result<Applied, Error> {
         let (offsets, ops): (Vec<usize>, Vec<Op>) =
             decode_located(bytes, limits)?.into_iter().unzip();
         let mut fresh = Self::new();
-        fresh.apply(true, &ops, Some(&offsets), bytes.len(), limits)?;
+        let removed = fresh.apply(true, &ops, Some(&offsets), bytes.len(), limits)?;
         *self = fresh;
-        Ok(ops)
+        Ok(Applied { ops, removed })
     }
 
-    /// Applies patch `bytes`. On error the tree is unchanged. Returns the operations applied.
-    pub fn apply_patch(&mut self, bytes: &[u8], limits: &Limits) -> Result<Vec<Op>, Error> {
+    /// Applies patch `bytes`. On error the tree is unchanged. Returns what it applied.
+    pub fn apply_patch(&mut self, bytes: &[u8], limits: &Limits) -> Result<Applied, Error> {
         let (offsets, ops): (Vec<usize>, Vec<Op>) =
             decode_located(bytes, limits)?.into_iter().unzip();
-        self.apply(false, &ops, Some(&offsets), bytes.len(), limits)?;
-        Ok(ops)
+        let removed = self.apply(false, &ops, Some(&offsets), bytes.len(), limits)?;
+        Ok(Applied { ops, removed })
     }
 
     /// [`Tree::apply_snapshot`] for operations in memory, checked as their bytes would be.
@@ -225,10 +226,15 @@ impl Tree {
 
     /// [`Tree::apply_patch`] for operations in memory, checked as their bytes would be.
     pub fn apply_patch_ops(&mut self, ops: &[Op], limits: &Limits) -> Result<(), Error> {
-        self.apply_in_memory(false, ops, limits)
+        self.apply_in_memory(false, ops, limits).map(|_| ())
     }
 
-    fn apply_in_memory(&mut self, fresh: bool, ops: &[Op], limits: &Limits) -> Result<(), Error> {
+    fn apply_in_memory(
+        &mut self,
+        fresh: bool,
+        ops: &[Op],
+        limits: &Limits,
+    ) -> Result<Vec<NodeId>, Error> {
         let total: usize = ops.iter().map(Op::encoded_len).sum();
         if total > limits.max_batch_bytes {
             return Err(Error {
@@ -258,7 +264,7 @@ impl Tree {
         offsets: Option<&[usize]>,
         total: usize,
         limits: &Limits,
-    ) -> Result<(), Error> {
+    ) -> Result<Vec<NodeId>, Error> {
         let mut batch = Batch {
             backup: (!fresh).then(HashMap::new),
             root_before: self.root,
@@ -268,6 +274,7 @@ impl Tree {
             gone: HashSet::new(),
             detached: BTreeSet::new(),
             placed: Vec::new(),
+            removed: Vec::new(),
         };
         for (i, op) in ops.iter().enumerate() {
             if let Err(kind) = batch.op(op) {
@@ -286,7 +293,7 @@ impl Tree {
                 kind,
             });
         }
-        Ok(())
+        Ok(batch.removed)
     }
 
     /// The operations of this tree's snapshot: the one encoding of it. Each node in document
@@ -387,6 +394,16 @@ pub(crate) fn push_node_ops(
     }
 }
 
+/// What an accepted batch did: what a reader that mirrors the tree elsewhere (a DOM) replays.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Applied {
+    /// The operations, in order.
+    pub ops: Vec<Op>,
+    /// Every node the batch's `remove` operations took out of the tree, each removed node with
+    /// the subtree it had when it went, in the order taken. Empty for a snapshot.
+    pub removed: Vec<NodeId>,
+}
+
 /// The nodes of a tree in document order; see [`Tree::walk`].
 #[derive(Debug)]
 pub struct Walk<'a> {
@@ -427,6 +444,8 @@ struct Batch<'t> {
     detached: BTreeSet<NodeId>,
     /// Nodes inserted or made root: their subtrees get the depth check at the end.
     placed: Vec<NodeId>,
+    /// Every node the batch's `remove` operations took out, in the order taken.
+    removed: Vec<NodeId>,
 }
 
 impl Batch<'_> {
@@ -685,6 +704,7 @@ impl Batch<'_> {
             stack.extend_from_slice(node.children());
             self.tree.bytes -= node.string_bytes();
             self.gone.insert(n);
+            self.removed.push(n);
             if let Some(backup) = &mut self.backup {
                 backup.entry(n).or_insert(Some(node));
             }

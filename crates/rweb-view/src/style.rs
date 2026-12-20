@@ -7,9 +7,17 @@
 //! column; a malformed color keeps the earlier one), the same color forms. Unknown or
 //! malformed calls are left out. A property is set only when it differs from its default, so
 //! two records that look the same give the same properties.
+//!
+//! [`element_props`] and [`failure`] are the rest of the mapping every producer of today's
+//! surface shares (the runtime's interpreted pages, and `rweb::ui` compiled natively), and
+//! [`Budget`] bounds the conversion while it walks the producer's own tree.
 
+use std::fmt;
+
+use crate::limits::Limits;
+use crate::produce::Desc;
 use crate::value::{Color, Length, Props};
-use crate::vocab::{Align, Cursor, Flow, Justify};
+use crate::vocab::{Align, Cursor, Flow, Justify, Role};
 
 /// What the style calls of one node compute, before it becomes properties.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -170,6 +178,110 @@ pub fn box_props<S: AsRef<str>>(kind: &str, styles: &[S]) -> Props {
         }
     }
     s.props()
+}
+
+/// The properties of an element of today's surface: a box of `kind` with the style calls
+/// `styles` ([`box_props`]), the author's id `key` (`.id(..)`), the accessible `label`
+/// (`.aria_label(..)`), and whether it has a click handler. A node with a handler is
+/// `clickable` with the `button` role, whether or not it has a key.
+pub fn element_props<S: AsRef<str>>(
+    kind: &str,
+    styles: &[S],
+    key: Option<&str>,
+    label: Option<&str>,
+    clickable: bool,
+) -> Props {
+    let mut p = box_props(kind, styles);
+    if let Some(key) = key {
+        p.set_key(key);
+    }
+    if let Some(label) = label {
+        p.set_label(label);
+    }
+    if clickable {
+        p.set_clickable(true);
+        p.set_role(Role::Button);
+    }
+    p
+}
+
+/// A failure shown in place (an error in page code where an element should be): a box with
+/// the `alert` role holding `message` as text.
+pub fn failure(message: impl Into<String>) -> Desc {
+    let mut p = Props::new();
+    p.set_role(Role::Alert);
+    Desc::boxed(p, vec![Desc::text(message)])
+}
+
+/// Bounds a producer's conversion of its own element tree into a [`Desc`], counted while it
+/// walks: no deeper than [`Limits::max_depth`] levels (the root is level 1, and a text node is
+/// a level of its own) and no more than [`Limits::max_nodes`] nodes. The walk checks before it
+/// descends, so a converter that recurses goes at most `max_depth` calls deep.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Budget {
+    max_depth: usize,
+    max_nodes: usize,
+    nodes: usize,
+}
+
+/// Why a conversion stopped: the tree is past a bound of its [`Budget`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverBudget {
+    /// A node would be deeper than this many levels.
+    TooDeep {
+        /// The bound.
+        limit: usize,
+    },
+    /// The tree has more nodes than this.
+    TooManyNodes {
+        /// The bound.
+        limit: usize,
+    },
+}
+
+impl fmt::Display for OverBudget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooDeep { limit } => {
+                write!(f, "the page is nested deeper than {limit} levels")
+            }
+            Self::TooManyNodes { limit } => write!(f, "the page has more than {limit} nodes"),
+        }
+    }
+}
+
+impl std::error::Error for OverBudget {}
+
+impl Budget {
+    /// A budget with the depth and node bounds of `limits`, nothing counted yet.
+    pub fn new(limits: &Limits) -> Self {
+        Self {
+            max_depth: limits.max_depth,
+            max_nodes: limits.max_nodes,
+            nodes: 0,
+        }
+    }
+
+    /// Counts one more node at `depth` (the root is 1).
+    pub fn node(&mut self, depth: usize) -> Result<(), OverBudget> {
+        if depth > self.max_depth {
+            return Err(OverBudget::TooDeep {
+                limit: self.max_depth,
+            });
+        }
+        self.nodes += 1;
+        if self.nodes > self.max_nodes {
+            return Err(OverBudget::TooManyNodes {
+                limit: self.max_nodes,
+            });
+        }
+        Ok(())
+    }
+
+    /// The nodes counted so far.
+    pub fn nodes(&self) -> usize {
+        self.nodes
+    }
 }
 
 /// A color argument as `0xRRGGBBAA`: `#rgb`, `#rrggbb`, `#rrggbbaa`, or a whole number

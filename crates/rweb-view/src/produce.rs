@@ -13,6 +13,9 @@ use crate::vocab::Element;
 
 /// A node as a producer describes it: what it is, its properties, and its children or text.
 /// No ids: the [`Producer`] assigns them. The `key` property is the author's id for the node.
+///
+/// Dropping one does not recurse, however deep it is. Cloning, comparing and printing do: a
+/// producer keeps its descriptions within [`Limits::max_depth`] (see [`crate::style::Budget`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Desc {
     /// What it is.
@@ -85,6 +88,24 @@ impl Desc {
             );
         }
         tree.root().and_then(|r| built.remove(&r))
+    }
+}
+
+impl Drop for Desc {
+    fn drop(&mut self) {
+        let DescContent::Children(children) = &mut self.content else {
+            return;
+        };
+        if children.is_empty() {
+            return;
+        }
+        // Take every descendant out into one list, so each is dropped with no children left.
+        let mut stack = std::mem::take(children);
+        while let Some(mut d) = stack.pop() {
+            if let DescContent::Children(c) = &mut d.content {
+                stack.append(c);
+            }
+        }
     }
 }
 
@@ -165,6 +186,13 @@ impl Producer {
     /// The tree as its last batch left it: what a reader that applied every batch holds.
     pub fn tree(&self) -> &Tree {
         &self.tree
+    }
+
+    /// Forgets the tree its batches built, so the next render is a snapshot again: what a
+    /// producer does when its reader refused a batch and needs a whole frame. The ids it gave
+    /// stay used; the snapshot goes on from the next one.
+    pub fn restart(&mut self) {
+        self.tree = Tree::new();
     }
 
     /// The batch that turns the last tree into `desc`: a snapshot the first time (and after

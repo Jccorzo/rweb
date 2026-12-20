@@ -4,9 +4,9 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use rweb_view::style::{box_props, color};
-use rweb_view::vocab::{Align, Cursor, Flow, Justify};
-use rweb_view::{Color, Length, Props};
+use rweb_view::style::{Budget, OverBudget, box_props, color, element_props, failure};
+use rweb_view::vocab::{Align, Cursor, Flow, Justify, Role};
+use rweb_view::{Color, Desc, Length, Limits, Props};
 
 fn px(v: u16) -> Length {
     Length::whole_px(v)
@@ -223,4 +223,58 @@ fn colors_are_read_in_the_browsers_forms() {
     assert_eq!(color("16777216"), None);
     assert_eq!(color("#"), None);
     assert_eq!(color("0x336699"), None);
+}
+
+#[test]
+fn an_element_carries_its_key_label_and_handler() {
+    let mut expected = box_props("h_flex", &["gap_2"]);
+    expected.set_key("go");
+    expected.set_label("Go now");
+    expected.set_clickable(true);
+    expected.set_role(Role::Button);
+    assert_eq!(
+        element_props("h_flex", &["gap_2"], Some("go"), Some("Go now"), true),
+        expected
+    );
+    // A handler makes a node clickable with or without a key; no handler, no role.
+    let p = element_props::<&str>("div", &[], None, None, true);
+    assert_eq!(
+        (p.clickable(), p.role(), p.key()),
+        (Some(true), Some(Role::Button), None)
+    );
+    let p = element_props::<&str>("div", &[], Some("status"), None, false);
+    assert_eq!((p.clickable(), p.role()), (None, None));
+    assert_eq!(p.key(), Some("status"));
+}
+
+#[test]
+fn a_failure_is_an_alert_box_with_its_text() {
+    let mut p = Props::new();
+    p.set_role(Role::Alert);
+    assert_eq!(failure("boom"), Desc::boxed(p, vec![Desc::text("boom")]));
+}
+
+#[test]
+fn the_budget_counts_levels_and_nodes_exactly() {
+    let limits = Limits {
+        max_depth: 3,
+        max_nodes: 4,
+        ..Limits::default()
+    };
+    let mut b = Budget::new(&limits);
+    assert_eq!(b.node(1), Ok(()));
+    assert_eq!(b.node(3), Ok(()), "the bound is exact");
+    assert_eq!(b.node(4), Err(OverBudget::TooDeep { limit: 3 }));
+    assert_eq!(b.node(2), Ok(()));
+    assert_eq!(b.node(2), Ok(()));
+    assert_eq!(b.nodes(), 4);
+    assert_eq!(b.node(2), Err(OverBudget::TooManyNodes { limit: 4 }));
+    assert_eq!(
+        OverBudget::TooDeep { limit: 128 }.to_string(),
+        "the page is nested deeper than 128 levels"
+    );
+    assert_eq!(
+        OverBudget::TooManyNodes { limit: 20_000 }.to_string(),
+        "the page has more than 20000 nodes"
+    );
 }

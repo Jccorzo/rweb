@@ -256,3 +256,90 @@ fn unknown_elements_are_produced_with_their_fallback() {
         ]
     );
 }
+
+#[test]
+fn a_very_deep_description_drops_without_recursing() {
+    // Far deeper than any stack holds frames for: dropping it must not recurse.
+    let mut d = Desc::text("bottom");
+    for _ in 0..1_000_000 {
+        d = Desc::boxed(Props::new(), vec![d]);
+    }
+    drop(d);
+}
+
+#[test]
+fn a_restarted_producer_sends_a_snapshot_with_ids_it_never_gave() {
+    let mut p = Producer::new(Limits::default());
+    assert_eq!(p.render(&list(&["a"])).unwrap().kind, BatchKind::Snapshot);
+    p.restart();
+    assert!(p.tree().is_empty());
+    let out = p.render(&list(&["a"])).unwrap();
+    assert_eq!(out.kind, BatchKind::Snapshot);
+    // Ids 1 to 3 went to the first snapshot; the restart goes on from 4.
+    assert_eq!(
+        lines(&out.ops),
+        [
+            "create 4 box",
+            "root 4",
+            "create 5 box",
+            "set 5 key=\"a\"",
+            "insert 4 0 5",
+            "create 6 text",
+            "text 6 \"a\"",
+            "insert 5 0 6"
+        ]
+    );
+    let mut reader = Tree::new();
+    reader
+        .apply_snapshot(&out.encode(), &Limits::default())
+        .unwrap();
+    assert_eq!(
+        reader_follows(&mut p, &mut reader, &list(&["a"])),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn an_applied_patch_names_every_node_it_removed() {
+    let mut p = Producer::new(Limits::default());
+    let mut reader = Tree::new();
+    let first = p.render(&list(&["a", "b", "c"])).unwrap();
+    reader
+        .apply_snapshot(&first.encode(), &Limits::default())
+        .unwrap();
+    let patch = p.render(&list(&["b"])).unwrap();
+    let applied = reader
+        .apply_patch(&patch.encode(), &Limits::default())
+        .unwrap();
+    assert_eq!(lines(&applied.ops), lines(&patch.ops));
+    // `a` (2, with its text 3) and `c` (6, with its text 7), each node with its subtree.
+    let mut removed: Vec<u32> = applied.removed.iter().map(|id| id.get()).collect();
+    removed.sort_unstable();
+    assert_eq!(removed, [2, 3, 6, 7]);
+    // A node moved out before its parent goes is not removed with it.
+    let mut t = Tree::new();
+    t.apply_snapshot(
+        &rweb_view::encode(
+            &rweb_view::parse_ops(
+                "create 1 box\nroot 1\ncreate 2 box\ninsert 1 0 2\ncreate 3 text\ninsert 2 0 3",
+            )
+            .unwrap(),
+        ),
+        &Limits::default(),
+    )
+    .unwrap();
+    let applied = t
+        .apply_patch(
+            &rweb_view::encode(&rweb_view::parse_ops("insert 1 0 3\nremove 2").unwrap()),
+            &Limits::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        applied
+            .removed
+            .iter()
+            .map(|id| id.get())
+            .collect::<Vec<_>>(),
+        [2]
+    );
+}
