@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::{AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
-use rweb_browser::cli::{Command, SmokeOutcome, USAGE, cache_dir};
+use rweb_browser::cli::{Command, SmokeNext, SmokeOutcome, USAGE, cache_dir};
 use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::gpui::{BrowserWindow, PlatformFilePicker};
 use rweb_browser::net::ThreadedFetcher;
@@ -15,7 +15,7 @@ use rweb_runtime::RuntimeLimits;
 use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::native::NativeConfig;
 
-/// How long the smoke run waits for its frame.
+/// How long the smoke run waits for each URL's frame.
 const SMOKE_GUARD: Duration = Duration::from_secs(60);
 
 fn main() {
@@ -31,9 +31,10 @@ fn main() {
             println!("{USAGE}");
             return;
         }
-        Command::Window { url, web } => (url, false, web),
-        Command::Smoke { url, web } => (Some(url), true, web),
+        Command::Window { url, web } => (url, Vec::new(), web),
+        Command::Smoke { urls, web } => (urls.first().cloned(), urls, web),
     };
+    let smoke_run = !smoke.is_empty();
     // The profile's cookies: one jar for the process, in memory, on the system clock.
     let cookies = CookieJar::default();
     // The profile's HTML fallback: one policy, one set of known Rust origins, the same jar.
@@ -48,7 +49,7 @@ fn main() {
         Ok(f) => f,
         Err(e) => {
             let message = format!("the network thread did not start: {e}");
-            match (&url, smoke) {
+            match (&url, smoke_run) {
                 (Some(u), true) => println!("{}", SmokeOutcome::Failed(message).line(u)),
                 _ => eprintln!("{message}"),
             }
@@ -93,14 +94,15 @@ fn main() {
                 {
                     w = w.with_native_web_views(Rc::new(native), window, cx);
                 }
-                match (&first, smoke) {
-                    (Some(u), true) => {
-                        let line_url = u.clone();
-                        let report: rweb_browser::gpui::SmokeReport = Box::new(move |outcome| {
-                            println!("{}", outcome.line(&line_url));
-                            std::process::exit(outcome.status());
+                match (&first, smoke_run) {
+                    (Some(_), true) => {
+                        let report: rweb_browser::gpui::SmokeReport = Box::new(|line| {
+                            println!("{}", line.text());
+                            if let SmokeNext::Exit(status) = line.next {
+                                std::process::exit(status);
+                            }
                         });
-                        w.smoke(u, SMOKE_GUARD, report, cx)
+                        w.smoke(smoke, SMOKE_GUARD, report, cx)
                     }
                     (Some(u), false) => w.submit(u, cx),
                     (None, _) => {}
@@ -109,7 +111,7 @@ fn main() {
             })
         });
         if let Err(e) = opened {
-            match (&url, smoke) {
+            match (&url, smoke_run) {
                 (Some(u), true) => {
                     println!(
                         "{}",

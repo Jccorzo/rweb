@@ -20,7 +20,7 @@ The crate builds in two layers:
 
 ```sh
 cargo +stable run -p rweb-browser --features gpui -- [OPTIONS] [URL]
-cargo +stable run -p rweb-browser --features gpui -- [OPTIONS] --smoke URL
+cargo +stable run -p rweb-browser --features gpui -- [OPTIONS] --smoke URL [--smoke URL ...]
 cargo +stable test -p rweb-browser --all-features
 ```
 
@@ -46,6 +46,25 @@ The fields are the URL, the runtime tab's state and the milliseconds from start 
 frame. The exit status is 0 for `ok` and 1 for `error`. The frame is drawn directly rather than
 waiting for the display, which does not draw a covered or hidden window. If nothing settles in
 60 seconds the line says how far the load came.
+
+What the milliseconds cover: the clock starts when the window's root view submits the URL,
+after the process, GPUI, the network thread and the window itself have started; it stops once
+one frame of the settled page has been laid out and painted into the window's scene
+(`Window::draw`). It includes the request, the response stream, compiling the page's code,
+rendering it and that first layout and paint (text shaping included); it does not include
+presenting the frame on the display.
+
+`--smoke` may be given more than once. The URLs load one after another in the same tab of the
+same process, each once the previous one's frame is drawn, as if typed into the URL bar; each
+prints its own line, timed from its own start (the moment the previous line was made). The
+second load of a URL finds whatever the first left in the process (the origin's symbol cache,
+see [`RUNTIME.md`](RUNTIME.md)). The first failure prints its line and ends the run; the exit
+status is 0 only when every line is `ok`:
+
+```text
+ok http://127.0.0.1:3000/orders ready 37
+ok http://127.0.0.1:3000/orders/1 ready 9
+```
 
 The options set the HTML fallback policy for the process (see [`WEBVIEW.md`](WEBVIEW.md)):
 

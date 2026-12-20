@@ -750,27 +750,27 @@ async fn shortcuts_reach_the_browser_while_a_web_view_has_the_keyboard_focus(
 
 #[gpui_kit::test]
 async fn a_smoke_run_reports_once_after_drawing_the_settled_page(cx: &mut TestAppContext) {
-    use rweb_browser::cli::SmokeOutcome;
+    use rweb_browser::cli::{SmokeLine, SmokeNext, SmokeOutcome};
     use std::cell::RefCell;
 
     let server = scripted::Server::default();
     let h = open(cx, Rc::new(server.clone()));
     server.answer("/a", scripted::Answer::frames(&doc_bytes("/a", "A")));
-    let outcomes: Rc<RefCell<Vec<SmokeOutcome>>> = Rc::default();
-    let sink = outcomes.clone();
+    let lines: Rc<RefCell<Vec<SmokeLine>>> = Rc::default();
+    let sink = lines.clone();
     h.update(cx, |w, cx| {
         // The scripted origin is plain http off loopback, which the URL bar refuses: that is
         // reported at once.
         w.smoke(
-            &address("/a"),
+            vec![address("/a")],
             Duration::from_secs(30),
-            Box::new(move |o| sink.borrow_mut().push(o)),
+            Box::new(move |l| sink.borrow_mut().push(l.clone())),
             cx,
         )
     });
-    let refused = outcomes.borrow().clone();
+    let refused = lines.borrow().clone();
     assert!(
-        matches!(&refused[..], [SmokeOutcome::Failed(reason)] if reason.contains("http")),
+        matches!(&refused[..], [SmokeLine { outcome: SmokeOutcome::Failed(reason), next: SmokeNext::Exit(1), .. }] if reason.contains("http")),
         "{refused:?}"
     );
 
@@ -780,26 +780,77 @@ async fn a_smoke_run_reports_once_after_drawing_the_settled_page(cx: &mut TestAp
         "http://localhost:4000/a",
         scripted::Answer::frames(&doc_bytes("/a", "A")),
     );
-    let outcomes: Rc<RefCell<Vec<SmokeOutcome>>> = Rc::default();
-    let sink = outcomes.clone();
+    let lines: Rc<RefCell<Vec<SmokeLine>>> = Rc::default();
+    let sink = lines.clone();
     h.update(cx, |w, cx| {
         w.smoke(
-            "localhost:4000/a",
+            vec!["localhost:4000/a".into()],
             Duration::from_secs(30),
-            Box::new(move |o| sink.borrow_mut().push(o)),
+            Box::new(move |l| sink.borrow_mut().push(l.clone())),
             cx,
         )
     });
     h.ready(cx).await;
     cx.run_until_parked();
-    let drawn = outcomes.borrow().clone();
+    let drawn = lines.borrow().clone();
     assert!(
-        matches!(&drawn[..], [SmokeOutcome::Drawn { state, .. }] if state == "ready"),
+        matches!(&drawn[..], [SmokeLine { outcome: SmokeOutcome::Drawn { state, .. }, next: SmokeNext::Exit(0), .. }] if state == "ready"),
         "{drawn:?}"
     );
-    let line = drawn[0].line("http://localhost:4000/a");
+    let line = drawn[0].text();
     assert!(
         line.starts_with("ok http://localhost:4000/a ready "),
         "{line}"
     );
+}
+
+#[gpui_kit::test]
+async fn a_smoke_run_over_several_urls_loads_each_in_turn_in_one_tab(cx: &mut TestAppContext) {
+    use rweb_browser::cli::{SmokeLine, SmokeNext, SmokeOutcome};
+    use std::cell::RefCell;
+
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    for (path, title) in [("/a", "A"), ("/b", "B")] {
+        server.answer_url(
+            &format!("http://localhost:4000{path}"),
+            scripted::Answer::frames(&doc_bytes(path, title)),
+        );
+    }
+    let lines: Rc<RefCell<Vec<SmokeLine>>> = Rc::default();
+    let sink = lines.clone();
+    h.update(cx, |w, cx| {
+        w.smoke(
+            vec!["localhost:4000/a".into(), "localhost:4000/b".into()],
+            Duration::from_secs(30),
+            Box::new(move |l| sink.borrow_mut().push(l.clone())),
+            cx,
+        )
+    });
+    let seen = lines.clone();
+    h.until(cx, "both smoke lines", move |_, _| seen.borrow().len() == 2)
+        .await;
+    let lines = lines.borrow().clone();
+    let texts: Vec<String> = lines.iter().map(SmokeLine::text).collect();
+    assert!(
+        texts[0].starts_with("ok http://localhost:4000/a ready "),
+        "{texts:?}"
+    );
+    assert!(
+        texts[1].starts_with("ok http://localhost:4000/b ready "),
+        "{texts:?}"
+    );
+    assert!(
+        matches!(&lines[0].next, SmokeNext::Load { index: 1, url } if url == "localhost:4000/b"),
+        "{lines:?}"
+    );
+    assert_eq!(lines[1].next, SmokeNext::Exit(0));
+    assert!(
+        lines
+            .iter()
+            .all(|l| matches!(l.outcome, SmokeOutcome::Drawn { .. }))
+    );
+    // One tab, now showing the second page.
+    assert_eq!(h.update(cx, |w, _| w.tabs().len()), 1);
+    assert_eq!(h.document_title(cx), "B");
 }

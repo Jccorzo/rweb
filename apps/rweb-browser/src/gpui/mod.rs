@@ -82,7 +82,7 @@ use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{PageId, Runtime, TabContext, TabId};
 use rweb_webview::surface::SurfaceBounds;
 
-use crate::cli::SmokeOutcome;
+use crate::cli::{SmokeLine, SmokeNext, SmokeRun};
 use crate::devtools::{Devtools, DevtoolsEvent, EditState, Snapshot, bytes_text};
 use crate::embedder::{BrowserEmbedder, ServiceRequest};
 use crate::find::{FindBar, FindEvent};
@@ -332,20 +332,16 @@ struct TabUi {
     _subscription: Subscription,
 }
 
-/// Where a smoke run's outcome goes (the binary prints it and exits).
-pub type SmokeReport = Box<dyn FnOnce(SmokeOutcome)>;
+/// Where a smoke run's lines go, one per URL in order (the binary prints each and exits after
+/// the one whose `next` is [`SmokeNext::Exit`]).
+pub type SmokeReport = Box<dyn FnMut(&SmokeLine)>;
 
-/// A smoke run in progress. `report` is taken once, by whichever comes first: the load
-/// settling (and a frame drawn) or the guard.
+/// A smoke run in progress: the run's own state ([`SmokeRun`]), how long each load may take,
+/// and where its lines go.
 struct Smoke {
-    started: Instant,
-    report: Option<SmokeReport>,
-}
-
-impl Smoke {
-    fn take(&mut self) -> Option<SmokeReport> {
-        self.report.take()
-    }
+    run: SmokeRun,
+    guard: Duration,
+    report: SmokeReport,
 }
 
 /// The browser window's root view. See the module documentation.
@@ -1192,54 +1188,78 @@ impl BrowserWindow {
 
     // --- Smoke ----------------------------------------------------------------------------
 
-    /// Loads `url` in the active tab and, once the load settles, draws a frame and hands the
-    /// outcome to `report`. If nothing settles within `guard`, `report` gets a failure saying
-    /// how far the load came. The frame is drawn here rather than waiting for the display,
-    /// which does not draw a window that is hidden or covered.
+    /// Loads `urls` one after another in the active tab and, once each load settles, draws a
+    /// frame and hands its line to `report`; then loads the next. If a load does not settle
+    /// within `guard`, its line is a failure saying how far it came, and the run ends there
+    /// (as at any failure). The frame is drawn here rather than waiting for the display,
+    /// which does not draw a window that is hidden or covered. Without a URL nothing happens.
     pub fn smoke(
         &mut self,
-        url: &str,
+        urls: Vec<String>,
         guard: Duration,
         report: SmokeReport,
         cx: &mut Context<Self>,
     ) {
-        self.smoke = Some(Smoke {
-            started: Instant::now(),
-            report: Some(report),
-        });
-        self.submit(url, cx);
+        let Some(run) = SmokeRun::new(urls, Instant::now()) else {
+            return;
+        };
+        self.smoke = Some(Smoke { run, guard, report });
+        self.start_smoke_load(cx);
+    }
+
+    /// Starts the smoke run's current load, with its guard.
+    fn start_smoke_load(&mut self, cx: &mut Context<Self>) {
+        let Some(smoke) = &self.smoke else { return };
+        let Some((index, url)) = smoke.run.loading() else {
+            return;
+        };
+        let (url, guard) = (url.to_owned(), smoke.guard);
+        self.submit(&url, cx);
         if self.tabs.active().address().is_none() {
             let error = match self.tabs.active().url_bar() {
                 UrlBar::Failed { error } => error,
                 other => format!("{other:?}"),
             };
-            if let Some(report) = self.smoke.as_mut().and_then(Smoke::take) {
-                report(SmokeOutcome::Failed(error));
-            }
+            self.smoke_settled(index, Err(error), cx);
             return;
         }
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(guard).await;
-            let _ = this.update(cx, |w, _| {
+            let _ = this.update(cx, |w, cx| {
                 let stage = w.tabs.active().load_state().label();
-                if let Some(report) = w.smoke.as_mut().and_then(Smoke::take) {
-                    report(SmokeOutcome::Failed(format!(
-                        "no frame after {}s: {stage}",
-                        guard.as_secs()
-                    )));
-                }
+                let reason = format!("no frame after {}s: {stage}", guard.as_secs());
+                w.smoke_settled(index, Err(reason), cx);
             });
         })
         .detach();
         self.check_smoke(cx);
     }
 
-    /// Once the smoke run's load settles: draw a frame, then report.
+    /// Load `index` of the smoke run ended: report its line, then load the next URL or stop.
+    /// A late word about an earlier load does nothing ([`SmokeRun::settled`]).
+    fn smoke_settled(
+        &mut self,
+        index: usize,
+        result: Result<String, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(smoke) = &mut self.smoke else { return };
+        let Some(line) = smoke.run.settled(index, result, Instant::now()) else {
+            return;
+        };
+        (smoke.report)(&line);
+        if let SmokeNext::Load { .. } = line.next {
+            self.start_smoke_load(cx);
+        }
+        cx.notify();
+    }
+
+    /// Once the smoke run's current load settles: draw a frame, then report.
     fn check_smoke(&mut self, cx: &mut Context<Self>) {
         let Some(smoke) = &mut self.smoke else { return };
-        if smoke.report.is_none() {
+        let Some((index, _)) = smoke.run.loading() else {
             return;
-        }
+        };
         let failure = match self.tabs.active().load_state() {
             LoadState::Loading { .. } | LoadState::Blank => return,
             LoadState::Ready { .. } => None,
@@ -1247,30 +1267,30 @@ impl BrowserWindow {
             LoadState::Crashed { reason, .. } => Some(reason),
             LoadState::Blocked { url, reason, .. } => Some(format!("{url}: {reason}")),
         };
-        let Some(report) = smoke.take() else { return };
-        let started = smoke.started;
+        if let Some(reason) = failure {
+            self.smoke_settled(index, Err(reason), cx);
+            return;
+        }
+        if !smoke.run.begin_drawing(index) {
+            return;
+        }
         let handle = self.handle;
         cx.spawn(async move |this, cx| {
             let drawn = cx.update_window(handle, |_, window, cx| {
                 window.refresh();
                 window.draw(cx).clear(cx);
             });
-            let state = this
-                .read_with(cx, |w, _| {
-                    w.tabs
+            let _ = this.update(cx, |w, cx| {
+                let result = match drawn {
+                    Err(e) => Err(format!("the frame was not drawn: {e}")),
+                    Ok(()) => Ok(w
+                        .tabs
                         .active()
                         .runtime_tab()
                         .map_or("none", |t| t.handle().state_name())
-                        .to_owned()
-                })
-                .unwrap_or_else(|_| "closed".to_owned());
-            report(match (failure, drawn) {
-                (Some(reason), _) => SmokeOutcome::Failed(reason),
-                (None, Err(e)) => SmokeOutcome::Failed(format!("the frame was not drawn: {e}")),
-                (None, Ok(())) => SmokeOutcome::Drawn {
-                    state,
-                    elapsed: started.elapsed(),
-                },
+                        .to_owned()),
+                };
+                w.smoke_settled(index, result, cx);
             });
         })
         .detach();

@@ -4,11 +4,14 @@
 //! rweb-browser [OPTIONS] [URL]          open a window (at URL)
 //! rweb-browser [OPTIONS] --smoke URL    open a window, load URL, draw one frame, print one
 //!                                       line, exit
+//! rweb-browser [OPTIONS] --smoke URL --smoke URL ...
+//!                                       the same for each URL in turn, in one tab
 //! ```
 //!
 //! The smoke line is `ok <url> <state> <ms>` (the runtime tab's state when the frame was drawn,
-//! and the milliseconds from start to that frame) or `error <url> <reason>`; the exit status is
-//! 0 for `ok` and 1 for `error`.
+//! and the milliseconds from that URL's start to that frame) or `error <url> <reason>`. With
+//! several URLs, each is loaded once the previous one's frame is drawn, and a failure ends the
+//! run ([`SmokeRun`]). The exit status is 0 when every line is `ok` and 1 otherwise.
 //!
 //! The options set the HTML fallback policy (see `docs/WEBVIEW.md`), one for the process:
 //!
@@ -31,7 +34,7 @@
 //! that names what is wrong.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rweb_runtime::cookies::CookieJar;
 use rweb_webview::{PolicyError, UnlistedHtml, WebFallbackMode, WebFallbackPolicy};
@@ -50,8 +53,8 @@ pub enum Command {
     },
     /// The smoke run.
     Smoke {
-        /// The URL to load.
-        url: String,
+        /// The URLs to load, in order, in one tab (at least one).
+        urls: Vec<String>,
         /// The HTML fallback policy.
         web: WebOptions,
     },
@@ -61,7 +64,7 @@ pub enum Command {
 
 /// The usage text.
 pub const USAGE: &str = "usage: rweb-browser [OPTIONS] [URL]
-       rweb-browser [OPTIONS] --smoke URL
+       rweb-browser [OPTIONS] --smoke URL [--smoke URL ...]
 options:
   --web-policy unrestricted|app-shell|zero-trust
   --primary-origin ORIGIN   --allow-html HOST   --rust-only HOST   --rust-origin ORIGIN
@@ -188,7 +191,7 @@ impl Command {
         let mut args = all.into_iter();
         let mut flags = PolicyFlags::default();
         let mut url = None;
-        let mut smoke = false;
+        let mut smoke = Vec::new();
         while let Some(arg) = args.next() {
             let mut value = |name: &str| {
                 args.next()
@@ -197,11 +200,10 @@ impl Command {
             };
             match arg.as_str() {
                 "--smoke" => {
-                    if smoke || url.is_some() {
-                        return Err("--smoke takes one URL, and no other".into());
+                    if url.is_some() {
+                        return Err("--smoke takes its URLs after it, and no other".into());
                     }
-                    smoke = true;
-                    url = Some(args.next().ok_or("--smoke needs a URL")?);
+                    smoke.push(args.next().ok_or("--smoke needs a URL")?);
                 }
                 "--web-policy" => flags.mode = Some(value("--web-policy")?),
                 "--primary-origin" => flags.primary = Some(value("--primary-origin")?),
@@ -210,14 +212,17 @@ impl Command {
                 "--rust-origin" => flags.rust_origins.push(value("--rust-origin")?),
                 "--unlisted-html" => flags.unlisted = Some(value("--unlisted-html")?),
                 "--web-ephemeral" => flags.ephemeral = true,
-                a if !a.starts_with('-') && url.is_none() => url = Some(arg.clone()),
+                a if !a.starts_with('-') && url.is_none() && smoke.is_empty() => {
+                    url = Some(arg.clone());
+                }
                 _ => return Err(format!("unexpected argument: {arg}")),
             }
         }
         let web = flags.options()?;
-        Ok(match (smoke, url) {
-            (true, Some(url)) => Self::Smoke { url, web },
-            (_, url) => Self::Window { url, web },
+        Ok(if smoke.is_empty() {
+            Self::Window { url, web }
+        } else {
+            Self::Smoke { urls: smoke, web }
         })
     }
 }
@@ -259,6 +264,164 @@ impl SmokeOutcome {
             Self::Drawn { .. } => 0,
             Self::Failed(_) => 1,
         }
+    }
+}
+
+/// A smoke run over its URLs: which one is loading, since when, and whether its frame is being
+/// drawn. [`SmokeRun::settled`] is the only move between loads, and it takes the index of the
+/// load it is about, so a report about an earlier load (its guard firing late, say) changes
+/// nothing.
+#[derive(Debug)]
+pub struct SmokeRun {
+    urls: Vec<String>,
+    stage: SmokeStage,
+}
+
+/// Where a smoke run stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SmokeStage {
+    /// URL `index` is loading, since `started`.
+    Loading {
+        /// The URL's index.
+        index: usize,
+        /// When its load started.
+        started: Instant,
+    },
+    /// URL `index` settled and its frame is being drawn.
+    Drawing {
+        /// The URL's index.
+        index: usize,
+        /// When its load started.
+        started: Instant,
+    },
+    /// Every line is out; the process exits with `status`.
+    Finished {
+        /// The exit status.
+        status: i32,
+    },
+}
+
+/// One line of a smoke run, and what comes after it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SmokeLine {
+    /// The URL the line is about.
+    pub url: String,
+    /// How its load ended.
+    pub outcome: SmokeOutcome,
+    /// What the run does next.
+    pub next: SmokeNext,
+}
+
+impl SmokeLine {
+    /// The text printed for this line.
+    pub fn text(&self) -> String {
+        self.outcome.line(&self.url)
+    }
+}
+
+/// What a smoke run does after a line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SmokeNext {
+    /// Load URL `index`, `url` (its clock started when the line was made).
+    Load {
+        /// The URL's index.
+        index: usize,
+        /// The URL.
+        url: String,
+    },
+    /// The run is over: exit with this status.
+    Exit(i32),
+}
+
+impl SmokeRun {
+    /// A run over `urls`, the first loading since `now`. `None` without a URL.
+    pub fn new(urls: Vec<String>, now: Instant) -> Option<Self> {
+        if urls.is_empty() {
+            return None;
+        }
+        Some(Self {
+            urls,
+            stage: SmokeStage::Loading {
+                index: 0,
+                started: now,
+            },
+        })
+    }
+
+    /// Where the run stands.
+    pub fn stage(&self) -> SmokeStage {
+        self.stage
+    }
+
+    /// The URL loading now and its index, if one is.
+    pub fn loading(&self) -> Option<(usize, &str)> {
+        match self.stage {
+            SmokeStage::Loading { index, .. } => Some((index, self.urls[index].as_str())),
+            _ => None,
+        }
+    }
+
+    /// Load `index` settled: its frame is drawn next. `false` (and nothing changes) unless
+    /// `index` is the load in progress and no frame is being drawn for it yet.
+    pub fn begin_drawing(&mut self, index: usize) -> bool {
+        match self.stage {
+            SmokeStage::Loading { index: i, started } if i == index => {
+                self.stage = SmokeStage::Drawing { index, started };
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Load `index` ended at `now`: drawn with the runtime tab in a state (`Ok(state)`), or
+    /// failed (`Err(reason)`). Returns its line, and moves to the next URL (loading since
+    /// `now`) or to the end: after the last URL, or at the first failure. `None` (and nothing
+    /// changes) when `index` is not the load in progress, or the run is over.
+    pub fn settled(
+        &mut self,
+        index: usize,
+        result: Result<String, String>,
+        now: Instant,
+    ) -> Option<SmokeLine> {
+        let started = match self.stage {
+            SmokeStage::Loading { index: i, started }
+            | SmokeStage::Drawing { index: i, started }
+                if i == index =>
+            {
+                started
+            }
+            _ => return None,
+        };
+        let outcome = match result {
+            Ok(state) => SmokeOutcome::Drawn {
+                state,
+                elapsed: now.saturating_duration_since(started),
+            },
+            Err(reason) => SmokeOutcome::Failed(reason),
+        };
+        let next_index = index + 1;
+        let next = match (&outcome, self.urls.get(next_index)) {
+            (SmokeOutcome::Drawn { .. }, Some(url)) => {
+                self.stage = SmokeStage::Loading {
+                    index: next_index,
+                    started: now,
+                };
+                SmokeNext::Load {
+                    index: next_index,
+                    url: url.clone(),
+                }
+            }
+            (outcome, _) => {
+                let status = outcome.status();
+                self.stage = SmokeStage::Finished { status };
+                SmokeNext::Exit(status)
+            }
+        };
+        Some(SmokeLine {
+            url: self.urls[index].clone(),
+            outcome,
+            next,
+        })
     }
 }
 
@@ -305,12 +468,25 @@ mod tests {
         assert_eq!(
             Command::parse(args(&["--smoke", "http://127.0.0.1:3000/orders"])),
             Ok(Command::Smoke {
-                url: "http://127.0.0.1:3000/orders".into(),
+                urls: vec!["http://127.0.0.1:3000/orders".into()],
+                web: WebOptions::default(),
+            })
+        );
+        // Repeated, in order.
+        assert_eq!(
+            Command::parse(args(&[
+                "--smoke", "h/a", "--smoke", "h/b", "--smoke", "h/a"
+            ])),
+            Ok(Command::Smoke {
+                urls: vec!["h/a".into(), "h/b".into(), "h/a".into()],
                 web: WebOptions::default(),
             })
         );
         assert_eq!(Command::parse(args(&["--help"])), Ok(Command::Help));
         assert!(Command::parse(args(&["--smoke"])).is_err());
+        assert!(Command::parse(args(&["--smoke", "a", "--smoke"])).is_err());
+        assert!(Command::parse(args(&["--smoke", "a", "b"])).is_err());
+        assert!(Command::parse(args(&["a", "--smoke", "b"])).is_err());
         assert!(Command::parse(args(&["--frobnicate"])).is_err());
         assert!(Command::parse(args(&["a", "b"])).is_err());
     }
@@ -413,6 +589,62 @@ mod tests {
         let err = SmokeOutcome::Failed("no route\nfor /x".into());
         assert_eq!(err.line("u"), "error u no route for /x");
         assert_eq!(err.status(), 1);
+    }
+
+    #[test]
+    fn a_smoke_run_times_each_url_from_its_own_start_and_ends_after_the_last() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut run = SmokeRun::new(vec!["u/a".into(), "u/b".into()], t0).unwrap();
+        assert_eq!(run.loading(), Some((0, "u/a")));
+        assert!(run.begin_drawing(0));
+        // Settling again while the frame is drawn is not a second draw.
+        assert!(!run.begin_drawing(0));
+        let first = run.settled(0, Ok("ready".into()), t0 + ms(30)).unwrap();
+        assert_eq!(first.text(), "ok u/a ready 30");
+        assert_eq!(
+            first.next,
+            SmokeNext::Load {
+                index: 1,
+                url: "u/b".into()
+            }
+        );
+        assert_eq!(run.loading(), Some((1, "u/b")));
+        // The second URL's clock starts when the first line is made.
+        assert!(run.begin_drawing(1));
+        let second = run.settled(1, Ok("ready".into()), t0 + ms(42)).unwrap();
+        assert_eq!(second.text(), "ok u/b ready 12");
+        assert_eq!(second.next, SmokeNext::Exit(0));
+        assert_eq!(run.stage(), SmokeStage::Finished { status: 0 });
+        // Nothing moves a finished run.
+        assert_eq!(run.settled(1, Err("late".into()), t0 + ms(50)), None);
+        assert!(!run.begin_drawing(1));
+        assert!(SmokeRun::new(Vec::new(), t0).is_none());
+    }
+
+    #[test]
+    fn a_report_about_an_earlier_load_changes_nothing() {
+        let t0 = Instant::now();
+        let mut run = SmokeRun::new(vec!["u/a".into(), "u/b".into()], t0).unwrap();
+        run.settled(0, Ok("ready".into()), t0).unwrap();
+        // The first load's guard fires while the second loads.
+        assert_eq!(run.settled(0, Err("no frame after 60s".into()), t0), None);
+        assert!(!run.begin_drawing(0));
+        assert_eq!(run.loading(), Some((1, "u/b")));
+    }
+
+    #[test]
+    fn a_failure_ends_the_run_with_status_one() {
+        let t0 = Instant::now();
+        let mut run = SmokeRun::new(vec!["u/a".into(), "u/b".into(), "u/c".into()], t0).unwrap();
+        run.settled(0, Ok("ready".into()), t0).unwrap();
+        // The guard fires before the frame: no draw is begun.
+        let line = run.settled(1, Err("no frame after 60s: fetching".into()), t0);
+        let line = line.unwrap();
+        assert_eq!(line.text(), "error u/b no frame after 60s: fetching");
+        assert_eq!(line.next, SmokeNext::Exit(1));
+        assert_eq!(run.stage(), SmokeStage::Finished { status: 1 });
+        assert_eq!(run.loading(), None);
     }
 
     #[test]
