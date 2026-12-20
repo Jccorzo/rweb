@@ -37,7 +37,7 @@ asserts nothing, and writes nothing into the repository.
 
 Build first (release):
   cargo build --release -p rweb-example-orders
-  cargo +stable build --release -p rweb-browser --features gpui
+  cargo build --release -p rweb-browser --features gpui
 then, from the repository's top directory:
   cargo run --release -p rweb-bench -- --json /tmp/runs.json
 

@@ -16,20 +16,20 @@ The crate builds in two layers:
   `tests/example.rs` against the orders example, and over real HTTP `tests/navigation.rs`,
   `tests/router.rs`, `tests/surfaces.rs` and `tests/e2e_dual_engine_oauth_handoff.rs`) run with
   plain `cargo test`.
-- Feature `gpui` (current stable Rust): the window (`rweb_browser::gpui`) and the
+- Feature `gpui`: the window (`rweb_browser::gpui`) and the
   `rweb-browser` binary. Feature `gpui-test` adds the headless window tests (`tests/gpui.rs`).
 
 ```sh
-cargo +stable run -p rweb-browser --features gpui -- [OPTIONS] [URL]
-cargo +stable run -p rweb-browser --features gpui -- [OPTIONS] --smoke URL [--smoke URL ...]
-cargo +stable test -p rweb-browser --all-features
+cargo run -p rweb-browser --features gpui -- [OPTIONS] [URL]
+cargo run -p rweb-browser --features gpui -- [OPTIONS] --smoke URL [--smoke URL ...]
+cargo test -p rweb-browser --all-features
 ```
 
 ## Running against the example server
 
 ```sh
 RWEB_ADDR=127.0.0.1:3000 cargo run -p rweb-example-orders
-cargo +stable run -p rweb-browser --features gpui -- localhost:3000/orders
+cargo run -p rweb-browser --features gpui -- localhost:3000/orders
 ```
 
 An address typed without a scheme gets `http://` for loopback hosts (`localhost`, `127.0.0.1`,
@@ -303,7 +303,7 @@ and its GPU account is closed, with the scene's models released as its view is d
 view (macOS, `gpui` feature, not part of `cargo test`'s default run: it skips unless asked):
 
 ```sh
-RWEB_WINDOW_TEST=1 cargo +stable test -p rweb-browser --features gpui --test os_webview_window
+RWEB_WINDOW_TEST=1 cargo test -p rweb-browser --features gpui --test os_webview_window
 ```
 
 It opens a 720 by 520 window, prints one line per check, saves screenshots of the window when

@@ -12,7 +12,7 @@ publish.workspace = true
 default = []
 # The wgpu renderer: forward PBR with MSAA, the shader canvas, offscreen frames read back.
 wgpu = ["dep:wgpu", "dep:bytemuck", "dep:pollster"]
-# The `Scene3dView` GPUI element (implies `wgpu`). Builds on the stable toolchain only.
+# The `Scene3dView` GPUI element (implies `wgpu`).
 gpui = ["wgpu", "dep:gpui-kit", "dep:web-time"]
 # GPUI's headless test harness, for the `gpui` tests.
 gpui-test = ["gpui", "gpui-kit/test-support"]

@@ -1,6 +1,6 @@
 //! The GPUI binding in a headless window: a document page comes out as the same value as on
 //! every backend, and an interactive page renders, takes a click and calls a server function
-//! from a task on GPUI's executor. Runs with `cargo +stable test --features gpui-test`.
+//! from a task on GPUI's executor. Runs with `cargo test --features gpui-test`.
 
 #![cfg(feature = "gpui-test")]
 

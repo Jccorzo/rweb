@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! cargo bench -p rweb-flow                           # HarfRust shaper
-//! cargo +stable bench -p rweb-flow --features gpui   # also GPUI's platform text system
+//! cargo bench -p rweb-flow --features gpui   # also GPUI's platform text system
 //! ```
 
 use std::hint::black_box;

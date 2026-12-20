@@ -1,4 +1,4 @@
-//! The GPUI binding (feature `gpui`, built on `cargo +stable` only): tabs whose interactive
+//! The GPUI binding (feature `gpui`): tabs whose interactive
 //! pages render as GPUI elements.
 //!
 //! [`GpuiBackend`] is the backend hot-ui's bridge macro generates for `gpui-kit`. The runtime

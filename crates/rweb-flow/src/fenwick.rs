@@ -67,7 +67,7 @@ impl HeightTree {
         self.tree.push(0);
         self.tree.extend_from_slice(&self.heights);
         for i in 1..=n {
-            let parent = i + (i & i.wrapping_neg());
+            let parent = i + i.isolate_lowest_one();
             if parent <= n {
                 self.tree[parent] += self.tree[i];
             }
@@ -114,7 +114,7 @@ impl HeightTree {
         let mut i = block + 1;
         while i <= n {
             self.tree[i] += delta;
-            i += i & i.wrapping_neg();
+            i += i.isolate_lowest_one();
         }
     }
 
@@ -129,7 +129,7 @@ impl HeightTree {
         let mut i = block;
         while i > 0 {
             sum += self.tree[i];
-            i -= i & i.wrapping_neg();
+            i -= i.isolate_lowest_one();
         }
         Lu(sum)
     }

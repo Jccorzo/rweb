@@ -1,4 +1,4 @@
-//! The GPUI element in a headless window. Runs with `cargo +stable test --features gpui-test`.
+//! The GPUI element in a headless window. Runs with `cargo test --features gpui-test`.
 
 #![cfg(feature = "gpui-test")]
 

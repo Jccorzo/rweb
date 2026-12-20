@@ -35,10 +35,9 @@ starts.
 | `gpu` | `wgpu` | The renderer: forward PBR, MSAA, instancing, the shader canvas, `WgpuSurface`, `ReadbackSurface` and `PresentSurface`. |
 | `gpui` | `gpui` | `Scene3dView`, the GPUI element: input, fetching through the embedder, frames, status. |
 
-Everything without a feature builds on Rust 1.94 and for `wasm32-unknown-unknown`, with no
+Everything without a feature builds for `wasm32-unknown-unknown`, with no
 clock, timer, thread or GPU. The `wgpu` feature also builds for `wasm32-unknown-unknown`
-(WebGPU and WebGL back ends); see the gaps below for what it does not do there yet. The `gpui`
-feature needs the current stable toolchain.
+(WebGPU and WebGL back ends); see the gaps below for what it does not do there yet.
 
 ## The two presentation paths
 

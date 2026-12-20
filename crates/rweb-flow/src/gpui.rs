@@ -1,4 +1,4 @@
-//! The GPUI element (feature `gpui`, stable toolchain): [`DocumentFlow`], an entity that shows a
+//! The GPUI element (feature `gpui`): [`DocumentFlow`], an entity that shows a
 //! [`Document`] with a [`Flow`] over GPUI's text system.
 //!
 //! All retained state is in the entity: the flow (document, layouts, scroll anchor, selection,

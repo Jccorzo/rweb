@@ -17,7 +17,7 @@
 //!    Rust jar, and they are in the web view's own store.
 //! 4. Closing a tab that shows an HTML page closes its web view.
 //!
-//! Run it on macOS with `RWEB_WINDOW_TEST=1 cargo +stable test -p rweb-browser --features gpui
+//! Run it on macOS with `RWEB_WINDOW_TEST=1 cargo test -p rweb-browser --features gpui
 //! --test os_webview_window` (screenshots go to `$RWEB_EVIDENCE_DIR` when it is set). Without
 //! the variable, or on another platform, it prints why it did nothing and passes.
 

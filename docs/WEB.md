@@ -7,7 +7,7 @@ pages in the DOM. A server opts in by serving the shell's files; without them, o
 scripting off, the HTML is the page.
 
 ```text
-cargo +stable build -p rweb-wasm-shell --target wasm32-unknown-unknown --release
+cargo build -p rweb-wasm-shell --target wasm32-unknown-unknown --release
 cargo run -p rweb-shell-build -- \
     target/wasm32-unknown-unknown/release/rweb_wasm_shell.wasm target/rweb-shell
 RWEB_SHELL_DIR=target/rweb-shell cargo run -p rweb-example-orders
@@ -18,17 +18,16 @@ In a server of your own: `ServerConfig::default().with_shell(ShellAssets::from_d
 
 ## What builds for the web
 
-Checked with `cargo check --target wasm32-unknown-unknown`, on Rust 1.94 (the minimum) unless
-the row says otherwise:
+Checked with `cargo check --target wasm32-unknown-unknown`, on Rust 1.100 (the minimum):
 
 | Crate or build | wasm32 | Notes |
 |---|---|---|
 | `rweb-protocol`, `rweb-sdk`, `rweb-runtime`, `rweb-flow`, `rweb-3d` | yes | No clock, thread or GPU in their cores. |
 | `rweb-runtime --features web` | yes | `web::WebFetcher` over the browser's `fetch`. |
 | `rweb-3d --features wgpu` | yes | WebGPU and WebGL 2 back ends; `PresentSurface` draws into a canvas (`docs/THREE_D.md`). |
-| `rweb-wasm-shell` (release, `+stable`) | yes | The shell itself. |
-| GPUI through `gpui-kit = "=0.10.0"`, with or without `gpui-fast` (`+stable`) | **no** | `gpui-kit` turns on its web platforms' default `multithreaded` feature, which pulls `wasm_thread` 0.3.3, and that crate needs `#![feature(stdarch_wasm_atomic_wait)]`: `error[E0554]: #![feature] may not be used on the stable release channel`. A dependent cannot turn the feature off. |
-| `gpui-fast` and `gpui-fast-platform` 0.1.17 directly, without default features (`+stable`) | yes | The single-threaded web platform builds. rweb's bridge is generated for `gpui-kit`'s API, so this is not a usable path without changes to `gpui-kit`. |
+| `rweb-wasm-shell` (release) | yes | The shell itself. |
+| GPUI through `gpui-kit = "=0.10.0"`, with or without `gpui-fast` | **no** | `gpui-kit` turns on its web platforms' default `multithreaded` feature, which pulls `wasm_thread` 0.3.3, and that crate needs `#![feature(stdarch_wasm_atomic_wait)]`: `error[E0554]: #![feature] may not be used on the stable release channel`. A dependent cannot turn the feature off. |
+| `gpui-fast` and `gpui-fast-platform` 0.1.17 directly, without default features | yes | The single-threaded web platform builds. rweb's bridge is generated for `gpui-kit`'s API, so this is not a usable path without changes to `gpui-kit`. |
 
 With a nightly compiler for the same crates (tried only as evidence, through
 `RUSTC_BOOTSTRAP=1`), `gpui-kit` and `rweb-runtime --features gpui` do build for wasm32. GPUI's
@@ -144,7 +143,7 @@ optional and safe; the server serves whatever the directory holds.
 
 ## Sizes
 
-Release build, Rust 1.100 (`+stable`), no `wasm-opt`:
+Release build, Rust 1.100, no `wasm-opt`:
 
 | File | Bytes | Brotli (`-q 11`) |
 |---|---|---|

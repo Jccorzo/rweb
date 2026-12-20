@@ -1,6 +1,6 @@
 //! The browser window, headless: against the orders example's server on a loopback port
 //! (over the browser's network thread) and against the runtime's scripted server. Runs with
-//! `cargo +stable test -p rweb-browser --all-features`.
+//! `cargo test -p rweb-browser --all-features`.
 //!
 //! Waits are on the window's notifications, each with a guard that fails with a message
 //! (never reached when the code works).

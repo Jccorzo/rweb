@@ -1,7 +1,7 @@
 //! Turns the wasm shell's compiled module into the files a server serves.
 //!
 //! ```text
-//! cargo +stable build -p rweb-wasm-shell --target wasm32-unknown-unknown --release
+//! cargo build -p rweb-wasm-shell --target wasm32-unknown-unknown --release
 //! cargo run -p rweb-shell-build -- \
 //!     target/wasm32-unknown-unknown/release/rweb_wasm_shell.wasm target/rweb-shell
 //! RWEB_SHELL_DIR=target/rweb-shell cargo run -p rweb-example-orders

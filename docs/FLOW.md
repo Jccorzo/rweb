@@ -10,8 +10,8 @@ It has two layers:
 - **The core** (`Flow<S: Shaper>`), with no window and no clock. It owns the document, its text
   index, the virtualizer, the retained layouts, the shaping cache, the selection and the find
   state, and decides every transition between them. It paints through a `Painter` trait. It
-  builds on Rust 1.94 and for `wasm32-unknown-unknown`.
-- **The GPUI element** (feature `gpui`, stable toolchain): the `DocumentFlow` entity, which
+  builds for `wasm32-unknown-unknown`.
+- **The GPUI element** (feature `gpui`): the `DocumentFlow` entity, which
   turns input into calls on a `Flow<GpuiShaper>` and paints with GPUI. The runtime's
   `rweb_runtime::gpui::TabView` uses it for every document page.
 
@@ -232,7 +232,7 @@ cluster boundary (positions are snapped when made).
 
 ## Measurements
 
-From `cargo bench -p rweb-flow` (and `cargo +stable bench -p rweb-flow --features gpui` for
+From `cargo bench -p rweb-flow` (and `cargo bench -p rweb-flow --features gpui` for
 GPUI's text system), on the development machine (Apple silicon, macOS, release build). They
 are reported, never asserted.
 

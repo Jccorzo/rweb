@@ -41,7 +41,7 @@ pub fn order_page(order: &Order, net: OriginHttp, window: &mut Window, cx: &mut 
 | `crates/rweb-3d` | The 3D view: a gate for page-written WGSL (parse, validate, interface, static cost bound), per-origin GPU memory quotas charged before anything is created, glTF 2.0 loading for hostile input, an orbit camera, BVH picking, a wgpu PBR renderer with MSAA and instancing (feature `wgpu`), and the `Scene3dView` GPUI element (feature `gpui`). Its core builds for `wasm32-unknown-unknown`. See [`docs/THREE_D.md`](docs/THREE_D.md). | built |
 | `crates/rweb-webview` | The rules of an HTML fallback, without a window: the origin policy (three modes, host patterns, downgrade protection), the known Rust origins, the web surface seam, the navigation rule, the cookie bridge rules, the surfaces' lifecycle and their hand-over to a window; behind feature `os-webview`, the macOS backend on WebKit (through wry). The browser's tab model applies them. See [`docs/WEBVIEW.md`](docs/WEBVIEW.md). | built; macOS backend only |
 | `crates/rweb-view` | The view format: a UI tree as bytes (records with tag, length and payload; a snapshot, then keyed patches; events), its vocabulary in one file with generated tables and a registry of assigned tags, a bounded decoder with typed errors at byte offsets, a retained tree that applies a batch whole or not at all, a producer that turns descriptions into batches, the mapping from today's elements and style calls, and conformance vectors. No dependencies; builds for `wasm32-unknown-unknown`. Interactive pages reach the desktop browser and the wasm shell in it, in one process. See [`docs/VIEW.md`](docs/VIEW.md). | built |
-| `apps/rweb-browser` | The desktop browser on GPUI: tabs, history across origins with scroll restore, a URL bar with security state and retry, permission prompts in the chrome with revocable grant pills, find and copy, a devtools drawer (source with local hot edit, transfers, cache, memory, GPU, diagnostics, console, cookies), an in-memory cookie jar per process, a tab router that sends HTML answers through the HTML fallback policy (set on the command line) and hands a sign-in back to the Rust page with its session, HTML pages in WebKit web views over the page area on macOS with an engine badge in the URL bar, `--smoke`. Its model builds on 1.94; the window needs feature `gpui` (stable). See [`docs/BROWSER.md`](docs/BROWSER.md). | built |
+| `apps/rweb-browser` | The desktop browser on GPUI: tabs, history across origins with scroll restore, a URL bar with security state and retry, permission prompts in the chrome with revocable grant pills, find and copy, a devtools drawer (source with local hot edit, transfers, cache, memory, GPU, diagnostics, console, cookies), an in-memory cookie jar per process, a tab router that sends HTML answers through the HTML fallback policy (set on the command line) and hands a sign-in back to the Rust page with its session, HTML pages in WebKit web views over the page area on macOS with an engine badge in the URL bar, `--smoke`. The window needs feature `gpui`. See [`docs/BROWSER.md`](docs/BROWSER.md). | built |
 | `apps/rweb-wasm-shell` | The WebAssembly shell that runs rweb pages in ordinary browsers: boots from the HTML's inline state, keeps an interactive page's view tree and changes the DOM in place on each render, over the same runtime, fetches with `fetch`. See [`docs/WEB.md`](docs/WEB.md). | built |
 | `tools/rweb-shell-build` | Builds the shell's served files (wasm-bindgen as a library). | built |
 | `tools/rweb-bench` | Times page loads of the orders example behind a loopback proxy that adds a round-trip time: the desktop browser's `--smoke` run and, for reference, the server's HTML in headless Chrome over the DevTools protocol. Reports only. | built |
@@ -63,9 +63,9 @@ a while: debug builds optimize the dependencies and the two drawing crates, beca
 unoptimized browser redraws 3D pages and scrolls long documents with visible lag.
 
 ```sh
-cargo +stable run -p rweb-browser --features gpui -- localhost:3000/orders
+cargo run -p rweb-browser --features gpui -- localhost:3000/orders
 
-cargo +stable build -p rweb-wasm-shell --target wasm32-unknown-unknown --release
+cargo build -p rweb-wasm-shell --target wasm32-unknown-unknown --release
 cargo run -p rweb-shell-build -- \
     target/wasm32-unknown-unknown/release/rweb_wasm_shell.wasm target/rweb-shell
 RWEB_SHELL_DIR=target/rweb-shell cargo run -p rweb-example-orders
@@ -112,23 +112,22 @@ shell in, is specified in [`docs/VIEW.md`](docs/VIEW.md).
 
 ## Checks
 
-Rust 1.94 or later; the GPUI backend needs the current stable toolchain. The repository's
-checks:
+Rust 1.100 or later, for every crate and feature. The repository's checks:
 
 ```sh
 cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings                       # 1.94, without GPUI
-cargo test --workspace                                                      # 1.94, without GPUI
-cargo +stable clippy --workspace --all-targets --all-features -- -D warnings
-cargo +stable test --workspace --all-features
-cargo +stable test -p rweb-server --test e2e_fullstack_negotiation                # the end-to-end gate
-RUSTDOCFLAGS="-D warnings" cargo +stable doc --no-deps --workspace --all-features
-RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace                 # 1.94
+cargo clippy --workspace --all-targets -- -D warnings                       # without GPUI
+cargo test --workspace                                                      # without GPUI
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace --all-features
+cargo test -p rweb-server --test e2e_fullstack_negotiation                # the end-to-end gate
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --all-features
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace                 # without GPUI
 cargo check -p rweb-protocol -p rweb-sdk -p rweb-runtime -p rweb-flow -p rweb-3d -p rweb-view --target wasm32-unknown-unknown
-cargo +stable build -p rweb-wasm-shell --target wasm32-unknown-unknown --release
+cargo build -p rweb-wasm-shell --target wasm32-unknown-unknown --release
 cargo clippy -p rweb-example-orders --no-default-features --all-targets -- -D warnings
 cargo clippy -p rweb-webview --features test-support --all-targets -- -D warnings
-cargo +stable clippy -p rweb-webview --features os-webview --all-targets -- -D warnings   # macOS backend
+cargo clippy -p rweb-webview --features os-webview --all-targets -- -D warnings   # macOS backend
 cargo tree -p rweb-runtime --all-features | grep -i -E 'rweb-webview|wry|webview'   # must print nothing
 ```
 
@@ -137,12 +136,12 @@ CI runs everything except the GPUI and GPU builds (`--all-features` turns on the
 `rweb-3d`'s `wgpu`). Run them locally:
 
 ```sh
-cargo +stable test -p rweb-browser --all-features
-cargo +stable test -p rweb-runtime --features gpui-test --test gpui
-cargo +stable test -p rweb-flow --features gpui-test --test gpui
-cargo +stable test -p rweb-3d --features gpui-test --test gpui
+cargo test -p rweb-browser --all-features
+cargo test -p rweb-runtime --features gpui-test --test gpui
+cargo test -p rweb-flow --features gpui-test --test gpui
+cargo test -p rweb-3d --features gpui-test --test gpui
 cargo test -p rweb-3d --features wgpu --test gpu
-RWEB_WINDOW_TEST=1 cargo +stable test -p rweb-browser --features gpui --test os_webview_window   # macOS, opens a window
+RWEB_WINDOW_TEST=1 cargo test -p rweb-browser --features gpui --test os_webview_window   # macOS, opens a window
 ```
 
 They open headless GPUI windows: the runtime's render a document page through `TabView` and
@@ -156,7 +155,7 @@ to one sample, a lost device); without an adapter each prints why and passes.
 
 The document view's measurements (reported, never asserted) come from
 `cargo bench -p rweb-flow`, and with GPUI's text system from
-`cargo +stable bench -p rweb-flow --features gpui`; the 3D view's from
+`cargo bench -p rweb-flow --features gpui`; the 3D view's from
 `cargo bench -p rweb-3d --features wgpu`.
 
 Page load timings (reported, never asserted) come from `tools/rweb-bench`. It starts the orders
@@ -175,7 +174,7 @@ to a file you name, and writes nothing into the repository:
 
 ```sh
 cargo build --release -p rweb-example-orders
-cargo +stable build --release -p rweb-browser --features gpui
+cargo build --release -p rweb-browser --features gpui
 cargo run --release -p rweb-bench -- --json /tmp/runs.json      # --help: options and clocks
 ```
 

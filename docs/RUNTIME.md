@@ -476,7 +476,7 @@ A drawing side does not walk the runtime's tree: it reads an interactive page in
   components), and the interpreter shows the same call as a value it does not read either, so
   `bg(Color::rgb(..))` draws no color in either. A color written `bg("#rrggbb")` or
   `bg(0xRRGGBB)` applies, but only the interpreter accepts that form.
-- `gpui::GpuiBackend` (feature `gpui`, `cargo +stable` only, `gpui-kit = "=0.10.0"`): the
+- `gpui::GpuiBackend` (feature `gpui`, `gpui-kit = "=0.10.0"`): the
   backend `hot-ui`'s bridge macro generates, with the runtime's host table added once
   (`gpui::backend`). `Runtime::open_gpui_tab` ties a tab to its window. Tested headlessly with
   feature `gpui-test`. GPUI runs the tasks on its executor; failures of handlers and tasks are

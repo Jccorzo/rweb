@@ -20,7 +20,7 @@ required-features = ["gpui"]
 [features]
 default = []
 # The window: chrome, page area and devtools on GPUI, with documents in rweb-flow's
-# `DocumentFlow` and scenes in rweb-3d's `Scene3dView`. Builds on the stable toolchain only.
+# `DocumentFlow` and scenes in rweb-3d's `Scene3dView`.
 # On macOS it shows HTML pages in WebKit views of the window (rweb-webview's `os-webview`); on
 # other platforms that feature turns on nothing and HTML pages say this build cannot show them.
 gpui = ["dep:gpui-kit", "rweb-flow/gpui", "rweb-3d/gpui", "rweb-webview/os-webview"]

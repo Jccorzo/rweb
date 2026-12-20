@@ -355,7 +355,7 @@ the model and what AppKit says (the view built, shown, hidden, over the page are
 It opens a window only when asked:
 
 ```sh
-RWEB_WINDOW_TEST=1 cargo +stable test -p rweb-browser --features gpui --test os_webview_window
+RWEB_WINDOW_TEST=1 cargo test -p rweb-browser --features gpui --test os_webview_window
 ```
 
 ## Not built yet

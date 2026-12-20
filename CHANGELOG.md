@@ -8,7 +8,7 @@ Nothing is on crates.io; every crate has `publish = false`.
 ### Added
 
 - The workspace: `rweb-protocol`, `rweb-sdk` (library `rweb`) and `rweb-macros`, dual-licensed
-  MIT or Apache-2.0, Rust 1.94 or later, with a CI workflow.
+  MIT or Apache-2.0, Rust 1.100 or later, with a CI workflow.
 - `rweb-protocol`:
   - frame streams (`RWEB`, protocol major 1): stream flags, six frame kinds, 16 MiB frame cap,
     skippable extension kinds `0x40..=0x7E`; `FrameDecoder` (incremental, any chunking,
@@ -85,7 +85,7 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `tree::TreeBackend`, a headless backend; `transport::ServerRpc`, the SDK's `RpcTransport`
     for compiled client code; feature `native`: `native::NativeFetcher` (hyper over tokio);
     feature `gpui`: `gpui::GpuiBackend` from `hot-ui`'s bridge macro on `gpui-kit` 0.10.0
-    (`cargo +stable` only), with a headless test under feature `gpui-test`.
+    with a headless test under feature `gpui-test`.
 - `rweb-sdk`: `ui`, the element types interactive pages are written against (`div`, `h_flex`,
   `v_flex`, `Div`, `Window::use_keyed_state`, `Entity`, `App::spawn`, `Task`, `Context::notify`),
   in the prelude, so an interactive page's source compiles natively.
@@ -294,6 +294,8 @@ Nothing is on crates.io; every crate has `publish = false`.
 
 ### Changed
 
+- The minimum Rust version is 1.100, for every crate and feature (it was 1.94, with the GPUI
+  features needing the current stable toolchain). CI checks 1.100 and stable.
 - The desktop browser draws interactive pages from the tree their view batches build
   (`page::PageFrame`, `page::draw`), and the wasm shell keeps that tree and changes the DOM in
   place instead of replacing the content of `<main>` (elements keep their identity, focus and

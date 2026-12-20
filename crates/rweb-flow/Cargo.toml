@@ -14,8 +14,7 @@ include = ["src/**", "tests/**", "benches/**", "fonts/**", "Cargo.toml"]
 default = ["harfrust"]
 # The pure-Rust shaper over HarfRust: headless layout, tests and benches.
 harfrust = ["dep:harfrust"]
-# The `DocumentFlow` GPUI element and the shaper over GPUI's text system. Builds on the
-# stable toolchain only.
+# The `DocumentFlow` GPUI element and the shaper over GPUI's text system.
 gpui = ["dep:gpui-kit"]
 # GPUI's headless test harness, for the `gpui` tests.
 gpui-test = ["gpui", "gpui-kit/test-support"]

@@ -54,11 +54,11 @@ jobs:
           ! grep -i -E 'rweb-webview|wry|webkit|webview|servo' runtime-tree.txt shell-tree.txt
 
   msrv:
-    name: MSRV (1.94)
+    name: MSRV (1.100)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.94
+      - uses: dtolnay/rust-toolchain@1.100
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
