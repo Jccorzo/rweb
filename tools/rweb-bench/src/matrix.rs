@@ -177,7 +177,9 @@ impl Ctx<'_> {
     }
 
     /// Fills `sample` from line `index` of `smoked` (counting the proxy from `before`, or from
-    /// the previous line); `launch` adds the tool's launch-to-line clock.
+    /// the previous line); `launch` adds the tool's launch-to-line clock. The counts are cut
+    /// when the tool read each line, while the browser goes on to its next URL at once, so a
+    /// connection opened for the next URL may fall into this line's counts.
     fn rweb_line(
         mut sample: Sample,
         smoked: &Smoked,

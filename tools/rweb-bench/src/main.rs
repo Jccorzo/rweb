@@ -61,7 +61,11 @@ Options:
 
 The proxy (127.0.0.1, an ephemeral port) holds every chunk half the round-trip time in its
 direction, and a new connection's first byte upstream one whole round trip more (the TCP
-handshake a real network would cost). Bandwidth, loss and TLS are not modelled.
+handshake a real network would cost). Bandwidth, loss and TLS are not modelled. It counts
+connections and bytes per load. For an rweb process that loads two URLs, the counts are
+cut when this tool reads the first line, so a connection the browser opens for its second
+URL right after printing that line may be counted with the first; the times are not
+affected.
 
 Cases, each for every page at every round-trip time:
   cold               a new process, empty cache and profile
