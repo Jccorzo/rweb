@@ -269,6 +269,15 @@ Nothing is on crates.io; every crate has `publish = false`.
   File, Edit, View, History); shortcuts and edit keys keep working while a web page has the
   keyboard focus; a web view that cannot be made shows the page as not shown. The real-window
   test `tests/os_webview_window.rs` (macOS, `RWEB_WINDOW_TEST=1`).
+- `rweb-view`, a byte format for UI trees that nothing produces or consumes yet
+  (`docs/VIEW.md`): records of tag, length and payload (canonical LEB128, a skip bit for what a
+  reader does not know), seven operations, snapshots and keyed patches told apart by the caller,
+  click events in the same form; the vocabulary in `vocabulary.json` with generated Rust tables
+  and a registry of assigned tags that tests keep append-only; a decoder bounded by `Limits`
+  with typed errors at byte offsets; a retained `Tree` that applies a batch whole or not at all
+  and keeps unknown elements with their fallback; a `Producer` that matches nodes by key and
+  never reuses ids; `style::box_props`, the browser's style calls as properties; conformance
+  vectors in `vectors/`. No dependencies; builds for wasm32.
 - `tools/rweb-bench`: times page loads of the orders example behind a loopback delay proxy, in
   the desktop browser (its `--smoke` run) and, for reference, in headless Chrome on the server's
   HTML (over the DevTools protocol); Markdown tables and the raw runs as JSON. Reports only.

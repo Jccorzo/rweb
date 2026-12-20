@@ -1,5 +1,376 @@
 # The view format
 
+This document describes the view format: a UI tree as bytes, a first frame and then keyed
+patches, with events going the other way. It is precise enough to write an encoder or a reader
+in another language. The reference implementation is the `rweb-view` crate
+(`crates/rweb-view`); its conformance vectors (`crates/rweb-view/vectors/`) are the test every
+implementation must pass. Where this document and the crate disagree, that is a bug in one of
+them.
+
+**Nothing in rweb produces or consumes the format yet.** Interactive pages still reach the
+browser and the wasm shell as the runtime's in-process tree (`docs/RUNTIME.md`). The crate has
+no dependencies and builds for `wasm32-unknown-unknown`.
+
+Conventions: a reader treats all input as hostile. Every length is checked against the bytes
+that remain and against its limit before anything is allocated; every failure is an error with
+a byte offset, never a guess and never a partial change.
+
+## 1. Model
+
+A **tree** holds **nodes** by id. A node has an **element** (what it is), **properties** (at
+most one value per property), and either ordered **children** or a **text**, as its element
+says. Exactly one node is the **root**; after every batch, every node in the tree is reachable
+from the root, or the tree is empty.
+
+A **producer** (a server, a page's code) describes its whole UI each time it renders. What
+travels is a **batch** of operations:
+
+- a **snapshot** is a batch applied to an empty tree: the first frame;
+- a **patch** is a batch applied to the tree the previous batches left.
+
+Whether a batch is a snapshot or a patch is said by whatever carries it (two entry points in the
+crate, `Tree::apply_snapshot` and `Tree::apply_patch`), never by a byte in the batch.
+
+**Events** (a click on a node) go from the reader back to the producer, in records of the same
+form.
+
+**Node ids** are chosen by the producer: non-zero 32-bit numbers, unique within a page instance,
+never reused (a reader detects reuse within one batch, section 5; it cannot remember every id a
+page ever removed).
+
+## 2. Bytes
+
+### Integers
+
+Tags, ids, lengths, indexes, element tags and enumerated values are unsigned 32-bit integers in
+unsigned LEB128: seven bits per byte, least significant group first, the high bit of each byte
+set when another byte follows. Each value has exactly one accepted encoding:
+
+- at most five bytes, and the fifth byte is at most `0x0f` (no bits past 32, no continuation);
+- the shortest form: an integer of more than one byte does not end in `0x00`.
+
+`0x80 0x00` (zero in two bytes) is `overlong_integer`; `0xff 0xff 0xff 0xff 0x1f` is
+`integer_too_large`.
+
+### Records
+
+A batch is a sequence of **records**, to the end of the bytes:
+
+```
+tag      integer
+length   integer      at most the bytes left
+payload  length bytes
+```
+
+The lowest bit of a record tag says what a reader that does not know the tag does: **odd: skip
+the record; even: refuse the batch** (`unknown_record`, at the record's tag). The same holds for
+property tags inside an operation. Element tags have no such bit: an unknown element is kept
+(section 6).
+
+An empty batch is valid: as a patch it changes nothing; as a snapshot it is the empty tree.
+
+### Operations
+
+All of today's operations must be understood (even tags). Their payloads:
+
+| Tag | Operation | Payload |
+|---|---|---|
+| 2 | `create` | `id`, `element`, `fallback` (0 for none) |
+| 4 | `set` | `id`, then property records (below) in strictly ascending tag order |
+| 6 | `clear` | `id`, then property tags (integers) in strictly ascending order |
+| 8 | `text` | `id`, then the text: UTF-8, to the end of the payload |
+| 10 | `insert` | `parent`, `index`, `child` |
+| 12 | `remove` | `id` |
+| 14 | `root` | `id` |
+
+Ids are never 0 (`zero_id`) and an element tag is never 0 (`zero_element`). A payload of fixed
+shape (`create`, `insert`, `remove`, `root`) that has bytes after its last field is
+`trailing_bytes`. A `set` or `clear` with no properties is valid and changes nothing.
+
+Commands (records a page sends to ask the browser for something) share the operations' tag
+space. None is assigned yet.
+
+### Property records and values
+
+Inside `set`, each property is a record: `tag`, `length`, `value`. Tags ascend strictly within
+one operation (`properties_out_of_order`, which also catches a property given twice). A value's
+bytes, by its property's type:
+
+| Type | Value bytes |
+|---|---|
+| `bool` | one byte, `0x00` (false) or `0x01` (true) |
+| `length` | five bytes: the unit (one byte, a value of the `unit` enum), then the number as an IEEE 754 binary32, little-endian. The number is finite, not negative, and not negative zero, for every unit. |
+| `color` | four bytes: red, green, blue, alpha (255 is opaque) |
+| `string` | UTF-8, the whole value, at most `max_value_bytes` |
+| `enum:<name>` | an integer: the number of a value of that enum, the whole value |
+
+A value that does not have its type's shape is `bad_value` (at the value's first byte): a bool
+byte of 2, a length of four bytes, a NaN, negative or negative-zero number, a color of three
+bytes. An enumerated value with bytes after its integer is `trailing_bytes`.
+
+A value that has its type's shape but names an enumerated value or a unit this reader does not
+know (from a later vocabulary) is not an error: the reader **clears** the property on that node,
+as it would for any value it cannot represent.
+
+### Events
+
+An event sequence is a sequence of records, as a batch is. Each payload starts with the node's
+id; what follows depends on the event:
+
+| Tag | Event | After the id |
+|---|---|---|
+| 1 | `click` | nothing |
+
+An unknown event with an odd tag is kept as unknown (its node and the rest of its payload) for
+the receiver to ignore; an unknown even tag is `unknown_record`. The batch limits on bytes and
+records apply.
+
+## 3. Applying a batch
+
+A batch is applied whole or not at all.
+
+1. The bytes are decoded whole, with the limits on batch bytes, records, text and value sizes
+   (section 4). A decoding error refuses the batch before anything changes.
+2. The operations are applied in order, each checked against the tree as the earlier operations
+   of the same batch left it. A failure undoes the whole batch.
+3. The result is checked. A failure undoes the whole batch.
+
+A refused patch leaves the tree exactly as it was. A refused snapshot leaves the previous tree
+in place (a reader shows its last good frame).
+
+What each operation requires, checked in the order given (the error code, at the offset of the
+operation's record):
+
+- `create`: the id is not in the tree (`id_in_use`) and was not removed earlier in the same
+  batch (`id_reused`, which also covers an id created and removed in that batch). The new
+  node has no parent, no properties, no children and an empty text; it must be attached (or
+  removed) before the batch ends.
+- `set`, `clear`: the node exists (`no_such_node`). Known properties are set or cleared;
+  skippable unknown ones are ignored.
+- `text`: the node holds text (`not_text`); the text is at most `max_text_bytes`.
+- `insert`: the parent exists and holds children (`not_container`); the child exists, is not
+  the root (`root_as_child`) and is neither the parent nor one of its ancestors (`cycle`); the
+  parent has fewer than `max_depth` ancestors (`too_deep`). The child is first taken out of its
+  current parent, if it has one; then `index` is at most the parent's number of children
+  (`index_out_of_range`) and the child is inserted before the child at `index` (at the end when
+  `index` equals the count).
+- `remove`: the node exists. It and its whole subtree leave the tree. If it was the root, the
+  tree has no root until a `root` operation.
+- `root`: the node exists and has no parent (`has_parent`). It becomes the root; the previous
+  root, if another node, is left without a parent and must be attached or removed before the
+  batch ends.
+- an unknown record with an odd tag: ignored.
+
+After the last operation, in this order (at the offset equal to the batch's length):
+
+1. every node is reachable from the root (`unattached`, naming the smallest such id);
+2. the tree holds at most `max_nodes` nodes (`too_many_nodes`);
+3. it holds at most `max_tree_bytes` bytes of text and string values (`tree_too_large`);
+4. no node is deeper than `max_depth` levels, the root being level 1 (`too_deep`).
+
+A batch may exceed the node bound in the middle (create, then remove) as long as it holds at the
+end.
+
+Cost: an `insert` walks up from the parent (at most `max_depth` steps) and scans the old and new
+parent's children; the depth check at the end visits the subtrees the batch inserted or made
+root, or the whole tree when that is cheaper. Nothing recurses on the input's depth.
+
+## 4. Limits
+
+Limits are always on. One `Limits` value is passed to every decode, apply and render:
+
+| Limit | Default | Bounds |
+|---|---|---|
+| `max_depth` | 128 | levels of the tree (the root is 1) |
+| `max_nodes` | 20,000 | nodes in the tree |
+| `max_text_bytes` | 1 MiB | the text of one text node |
+| `max_value_bytes` | 16 KiB | one string value |
+| `max_tree_bytes` | 16 MiB | all text and string values in the tree |
+| `max_ops` | 131,072 | records in one batch (or event sequence) |
+| `max_batch_bytes` | 16 MiB | bytes of one batch (the protocol's frame cap) |
+
+The depth and node defaults are the browser's bounds on an interactive page today. A bound is
+exact: a batch that reaches it is accepted, one past it is refused.
+
+## 5. Errors
+
+Every refusal is an error code and a byte offset into the batch:
+
+| Code | Offset |
+|---|---|
+| `unexpected_end` | where the missing byte would be |
+| `overlong_integer`, `integer_too_large`, `zero_id`, `zero_element` | the integer's first byte |
+| `length_past_end` | the record length's first byte |
+| `trailing_bytes` | the first byte left over |
+| `invalid_utf8`, `bad_value`, `text_too_long`, `value_too_long` | the first byte of the text or value |
+| `unknown_record` | the record's tag |
+| `unknown_property`, `properties_out_of_order` | the property's tag |
+| `batch_too_large` | 0 |
+| `too_many_ops` | the first record past the limit |
+| `id_in_use`, `id_reused`, `no_such_node`, `not_text`, `not_container`, `cycle`, `root_as_child`, `has_parent`, `index_out_of_range`, `too_deep` (on insert) | the operation's record |
+| `unattached`, `too_many_nodes`, `tree_too_large`, `too_deep` (at the end) | the batch's length |
+
+## 6. What a reader does with what it does not know
+
+- An **unknown record** or **property** is skipped when its tag is odd and refuses the batch
+  when it is even.
+- A **known property with an unknown value** (an enumerated value or a unit from a later
+  vocabulary) clears that property.
+- An **unknown element** is kept as a node of unknown kind with its declared fallback element.
+  A renderer draws the fallback element if it knows it, and otherwise draws the node's children.
+  The node holds what its fallback holds (text for a `text` fallback), or children when the
+  fallback is unknown too. A known element ignores its fallback.
+
+## 7. One tree, one encoding
+
+The **snapshot** of a tree is its one encoding. For each node in document order (a parent
+before its children, children in order):
+
+1. `create` with its id, element and fallback (0 for a known element);
+2. `set` with all its properties in tag order, if it has any;
+3. `text` with its text, if it is a text node and the text is not empty;
+4. `root` for the root, or `insert` under its parent at its index.
+
+Every operation is written in its shortest form; nothing else varies.
+
+## 8. Producing batches
+
+A producer written in Rust (the crate's `Producer`) is given a description of the whole tree
+each render (`Desc`: element, properties, children or text, no ids) and keeps the tree its last
+batch left (exactly what a reader that applied every batch holds).
+
+- **The first render** (or the first after a failed first render) is a snapshot. Ids are given
+  in document order from 1, so two producers that start empty give the same first frame for the
+  same description: a server and a client agree on ids that way.
+- **Later renders** are patches. A new node gets the next id; ids are never reused.
+- **Matching.** A described node is the same node as one of the last tree, keeping its id, when
+  both have the same element and the same `key` property (the author's id) or both have none:
+  - the root against the root;
+  - a keyed child against the first unmatched old sibling with the same key and element;
+  - the k-th child without a key against the k-th old sibling without a key, when the elements
+    match.
+
+  Nodes are matched among siblings only: a node moved to another parent is a new node.
+- **The patch.** If the root does not match, the old root is removed and the new tree is created
+  as in a snapshot. Otherwise each matched node, in document order of the new tree, gets: `set`
+  with its changed and new properties, `clear` with the properties it lost, `text` if its text
+  changed; then its children are arranged: `remove` for each unmatched old child (in old order);
+  then, for each new child in order, a new child is created as in a snapshot and inserted at its
+  index, and a matched child is moved (`insert` just after the previous child) unless it is in
+  the longest run of matched children that kept their old relative order. Then its matched
+  children, in order, the same way.
+- An unchanged description gives an empty patch.
+- A render that would break a limit or a rule fails with nothing changed; the ids it would have
+  used stay free.
+
+Producers in other languages need not produce the same patches: a reader accepts any valid
+batch. They must produce the same snapshot for the same tree (section 7).
+
+## 9. Today's elements and styles
+
+The vocabulary covers what interactive pages build today (`docs/RUNTIME.md`): `div`, `h_flex`
+and `v_flex` are all a `box`; text is a `text` node. `style::box_props(kind, styles)` turns a
+node's kind and its style calls, as the runtime's tree records them (`p_2`, `bg(#ff0000)`), into
+properties carrying exactly what the browser computes from the same record: a later call wins,
+`flex` after `flex_col` keeps the column, a malformed color keeps the earlier one, unknown or
+malformed calls are left out, and a property is set only when it differs from its default.
+
+| Kind or call | Properties |
+|---|---|
+| `h_flex` | `flow=row align=center` |
+| `v_flex` | `flow=column` |
+| `p_1`, `p_2`, `p_4` | the four `padding_*` at 4, 8, 16 px |
+| `px_2` | `padding_right`, `padding_left` at 8 px |
+| `py_1` | `padding_top`, `padding_bottom` at 4 px |
+| `gap_1`, `gap_2`, `gap_4` | `gap` at 4, 8, 16 px |
+| `flex`, `flex_row` | `flow=row` (`flex` keeps a column) |
+| `flex_col` | `flow=column` |
+| `flex_1` | `grow=true` |
+| `size_full`, `w_full`, `h_full` | `full_width=true`, `full_height=true` |
+| `items_center` | `align=center` |
+| `justify_between`, `justify_center` | `justify=between`, `justify=center` |
+| `text_sm`, `text_lg`, `text_xl` | `text_size` at 14, 18, 20 px |
+| `font_bold` | `bold=true` |
+| `border_1` | `border_width` at 1 px |
+| `rounded_md` | `corner_radius` at 6 px |
+| `cursor_pointer` | `cursor=pointer` |
+| `bg(c)`, `text_color(c)`, `border_color(c)` | `background`, `text_color`, `border_color`; `c` is `#rgb`, `#rrggbb`, `#rrggbbaa` or a whole number `0xRRGGBB` |
+
+The other properties carry the rest of a node: `key` (the author's `.id(..)`), `label`
+(`.aria_label(..)`), `clickable` (a click handler) and `role` (`button` for something clickable,
+`alert` for a failure shown in place).
+
+## 10. Text forms
+
+The crate reads and writes operations as lines of text (`Op`'s `Display`, `Op::parse`,
+`parse_ops`) and prints a tree's canonical dump (`Tree::dump`). The conformance vectors are
+written in them.
+
+Values: `true` and `false`; a length as its number (the shortest decimal that reads back as the
+same binary32) followed by its unit name, `8px`, `0.5px`; a color as `#rrggbbaa` in lowercase; a
+string in double quotes with `\"`, `\\`, `\n`, `\r`, `\t` and `\u{hex}` for other control
+characters; an enumerated value by name; raw bytes as `x"0aff"`. An element or property this
+crate does not know is written `?tag`.
+
+Operations, one per line:
+
+```
+create 1 box
+create 9 ?40 fallback=box
+set 1 key="list" flow=column gap=4px ?47=x"00"
+clear 1 gap ?47
+text 2 "hello"
+insert 1 0 2
+remove 3
+root 1
+?33 x"0102"
+```
+
+A dump has one line per node in document order, indented two spaces per level: the id, the
+element (with ` fallback=` for an unknown one), the properties as `name=value` in tag order,
+and for a text node its text, quoted. The empty tree is the empty string.
+
+```
+1 box key="list" flow=column gap=4px
+  2 text "first"
+  3 box key="row" flow=row
+    4 text "second"
+```
+
+## 11. Conformance vectors
+
+`crates/rweb-view/vectors/*.json`. Each file has an `about` and a list of `steps`, applied in
+order to one tree that starts empty. A step has:
+
+- `name`, and `kind`: `snapshot` or `patch`;
+- either `records`, a list of `[text, hex]` pairs (an operation in the text form and its
+  record's bytes; the batch is the records' bytes in order), or `bytes`, the whole batch in hex
+  (for input no operation can express);
+- `canonical: true` when the batch is the tree's one encoding (section 7);
+- `error`, when the batch is refused: `offset` and `code`;
+- `dump`: the tree's dump after the step, as lines (unchanged by a refused step).
+
+`05-events.json` lists events with their bytes. An encoder must turn each record's text into
+its bytes, and each canonical step's tree into exactly the step's bytes; a reader must turn
+each step's bytes into its dump or its error.
+
+## 12. The vocabulary and how it grows
+
+`crates/rweb-view/vocabulary.json` is the one definition of every operation, element,
+property, enumerated value, event and command: name, tag (or value number), type, the
+vocabulary level it appeared in, and a description. Tags are only ever added:
+
+- `crates/rweb-view/assigned-tags.txt` records every tag ever assigned (kind, name, number,
+  type). A test fails unless every recorded tag still exists in the vocabulary with the same
+  number and type and every vocabulary tag is recorded, so a tag cannot be reused, renumbered,
+  retyped or removed.
+- The Rust tables (`crates/rweb-view/src/vocab.rs`) and the section below are generated from
+  the vocabulary file; a test fails when either is stale. Run
+  `RWEB_VIEW_BLESS=1 cargo test -p rweb-view --test vocabulary` after a change.
+- New entries carry the next level. A new property whose absence a reader may ignore gets an
+  odd tag; one a reader must understand gets an even tag. Nothing negotiates the level between
+  a reader and a producer yet.
+
 <!-- vocabulary: generated from crates/rweb-view/vocabulary.json -->
 
 Vocabulary level 1.
@@ -25,7 +396,7 @@ Elements:
 | 1 | `box` | children | 1 | A box: lays out its children in its flow. |
 | 2 | `text` | text | 1 | A string, drawn as text (never markup). |
 
-Properties (all skippable: odd tags):
+Properties (a reader that does not know a property may skip it when its tag is odd):
 
 | Tag | Name | Type | Level | Meaning |
 |---|---|---|---|---|

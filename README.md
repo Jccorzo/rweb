@@ -40,6 +40,7 @@ pub fn order_page(order: &Order, net: OriginHttp, window: &mut Window, cx: &mut 
 | `crates/rweb-flow` | The document view: a Fenwick-tree virtualizer with scroll anchoring, a two-tier shaping cache under one byte budget, UAX #14 line breaking with bidi, layout of every block kind, selection and copy (text and Markdown) across off-screen blocks, find with `memmem`; a pure-Rust HarfRust shaper and the `DocumentFlow` GPUI element (feature `gpui`). Its core builds for `wasm32-unknown-unknown`. See [`docs/FLOW.md`](docs/FLOW.md). | built |
 | `crates/rweb-3d` | The 3D view: a gate for page-written WGSL (parse, validate, interface, static cost bound), per-origin GPU memory quotas charged before anything is created, glTF 2.0 loading for hostile input, an orbit camera, BVH picking, a wgpu PBR renderer with MSAA and instancing (feature `wgpu`), and the `Scene3dView` GPUI element (feature `gpui`). Its core builds for `wasm32-unknown-unknown`. See [`docs/THREE_D.md`](docs/THREE_D.md). | built |
 | `crates/rweb-webview` | The rules of an HTML fallback, without a window: the origin policy (three modes, host patterns, downgrade protection), the known Rust origins, the web surface seam, the navigation rule, the cookie bridge rules, the surfaces' lifecycle and their hand-over to a window; behind feature `os-webview`, the macOS backend on WebKit (through wry). The browser's tab model applies them. See [`docs/WEBVIEW.md`](docs/WEBVIEW.md). | built; macOS backend only |
+| `crates/rweb-view` | The view format: a UI tree as bytes (records with tag, length and payload; a snapshot, then keyed patches; events), its vocabulary in one file with generated tables and a registry of assigned tags, a bounded decoder with typed errors at byte offsets, a retained tree that applies a batch whole or not at all, a producer that turns descriptions into batches, the mapping from today's style calls, and conformance vectors. No dependencies; builds for `wasm32-unknown-unknown`. Nothing produces or consumes it yet. See [`docs/VIEW.md`](docs/VIEW.md). | built; not used yet |
 | `apps/rweb-browser` | The desktop browser on GPUI: tabs, history across origins with scroll restore, a URL bar with security state and retry, permission prompts in the chrome with revocable grant pills, find and copy, a devtools drawer (source with local hot edit, transfers, cache, memory, GPU, diagnostics, console, cookies), an in-memory cookie jar per process, a tab router that sends HTML answers through the HTML fallback policy (set on the command line) and hands a sign-in back to the Rust page with its session, HTML pages in WebKit web views over the page area on macOS with an engine badge in the URL bar, `--smoke`. Its model builds on 1.94; the window needs feature `gpui` (stable). See [`docs/BROWSER.md`](docs/BROWSER.md). | built |
 | `apps/rweb-wasm-shell` | The WebAssembly shell that runs rweb pages in ordinary browsers: boots from the HTML's inline state, renders interactive pages to the DOM over the same runtime, fetches with `fetch`. See [`docs/WEB.md`](docs/WEB.md). | built |
 | `tools/rweb-shell-build` | Builds the shell's served files (wasm-bindgen as a library). | built |
@@ -105,7 +106,9 @@ as a server build and as a client build, and test the macros' output in both.
 
 The bytes, headers and paths are specified in [`docs/PROTOCOL.md`](docs/PROTOCOL.md); what the
 server sends to clients and what it refuses is in [`docs/SERVER.md`](docs/SERVER.md); the trust
-boundaries and what is not defended against are in [`docs/SECURITY.md`](docs/SECURITY.md).
+boundaries and what is not defended against are in [`docs/SECURITY.md`](docs/SECURITY.md). The
+view format, a UI tree as bytes that nothing uses yet, is specified in
+[`docs/VIEW.md`](docs/VIEW.md).
 
 ## Checks
 
@@ -121,7 +124,7 @@ cargo +stable test --workspace --all-features
 cargo +stable test -p rweb-server --test e2e_fullstack_negotiation                # the end-to-end gate
 RUSTDOCFLAGS="-D warnings" cargo +stable doc --no-deps --workspace --all-features
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace                 # 1.94
-cargo check -p rweb-protocol -p rweb-sdk -p rweb-runtime -p rweb-flow -p rweb-3d --target wasm32-unknown-unknown
+cargo check -p rweb-protocol -p rweb-sdk -p rweb-runtime -p rweb-flow -p rweb-3d -p rweb-view --target wasm32-unknown-unknown
 cargo +stable build -p rweb-wasm-shell --target wasm32-unknown-unknown --release
 cargo clippy -p rweb-example-orders --no-default-features --all-targets -- -D warnings
 cargo clippy -p rweb-webview --features test-support --all-targets -- -D warnings

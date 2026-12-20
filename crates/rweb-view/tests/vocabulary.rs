@@ -754,7 +754,11 @@ fn generate_docs(v: &Vocabulary) -> String {
         )
         .unwrap();
     }
-    writeln!(out, "\nProperties (all skippable: odd tags):\n").unwrap();
+    writeln!(
+        out,
+        "\nProperties (a reader that does not know a property may skip it when its tag is odd):\n"
+    )
+    .unwrap();
     writeln!(
         out,
         "| Tag | Name | Type | Level | Meaning |\n|---|---|---|---|---|"
