@@ -1,0 +1,409 @@
+//! The guest contract's records: the conformance vectors of every command, response and input
+//! record (`vectors/06-guest.json`, generated here and checked from the file alone), and
+//! property tests: arbitrary bytes never panic either decoder, and arbitrary outputs and inputs
+//! round-trip.
+
+use std::fmt::Write as _;
+use std::num::NonZeroU32;
+use std::path::PathBuf;
+
+use proptest::prelude::*;
+use rweb_view::guest::{
+    CONTRACT, Command, Input, Output, Request, Response, Start, decode_input, decode_output,
+    encode_input,
+};
+use rweb_view::vocab::Outcome;
+use rweb_view::{BatchKind, Event, NodeId, encode_events};
+use serde_json::Value as Json;
+
+fn n(v: u32) -> NonZeroU32 {
+    NonZeroU32::new(v).unwrap()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+fn q(s: &str) -> String {
+    serde_json::to_string(s).unwrap()
+}
+
+// ---- the vectors ----------------------------------------------------------------------------
+
+fn commands() -> Vec<Command> {
+    vec![
+        Command::Call {
+            name: "orders::load_order".into(),
+            schema: 0x1122_3344_5566_7788,
+            body: vec![0x07],
+        },
+        Command::OriginGet {
+            path: "/api/orders?open=1".into(),
+        },
+        Command::StoreGet {
+            key: "draft".into(),
+        },
+        Command::StoreSet {
+            key: "draft".into(),
+            value: "hello".into(),
+        },
+        Command::StoreRemove {
+            key: "draft".into(),
+        },
+        Command::Navigate {
+            target: "/orders/2".into(),
+        },
+        Command::ClipboardRead,
+        Command::ClipboardWrite {
+            text: "copied".into(),
+        },
+        Command::PickFile,
+        Command::CrossOriginGet {
+            url: "https://api.example.com/rates".into(),
+        },
+        Command::Unknown {
+            tag: 301,
+            payload: vec![0xab],
+        },
+    ]
+}
+
+fn command_json(c: &Command) -> String {
+    let mut fields = vec![format!("\"command\": {}", q(&c.name()))];
+    match c {
+        Command::Call { name, schema, body } => {
+            fields.push(format!("\"name\": {}", q(name)));
+            fields.push(format!("\"schema\": \"{schema:016x}\""));
+            fields.push(format!("\"body\": \"{}\"", hex(body)));
+        }
+        Command::OriginGet { path } => fields.push(format!("\"path\": {}", q(path))),
+        Command::StoreGet { key } | Command::StoreRemove { key } => {
+            fields.push(format!("\"key\": {}", q(key)));
+        }
+        Command::StoreSet { key, value } => {
+            fields.push(format!("\"key\": {}", q(key)));
+            fields.push(format!("\"value\": {}", q(value)));
+        }
+        Command::Navigate { target } => fields.push(format!("\"target\": {}", q(target))),
+        Command::ClipboardWrite { text } => fields.push(format!("\"text\": {}", q(text))),
+        Command::CrossOriginGet { url } => fields.push(format!("\"url\": {}", q(url))),
+        Command::ClipboardRead | Command::PickFile => {}
+        Command::Unknown { payload, .. } => {
+            fields.push(format!("\"payload\": \"{}\"", hex(payload)));
+        }
+    }
+    fields.join(", ")
+}
+
+fn command_from_json(v: &Json) -> Command {
+    let s = |k: &str| {
+        v[k].as_str()
+            .unwrap_or_else(|| panic!("`{k}` in {v}"))
+            .to_owned()
+    };
+    match s("command").as_str() {
+        "call" => Command::Call {
+            name: s("name"),
+            schema: u64::from_str_radix(&s("schema"), 16).unwrap(),
+            body: unhex(&s("body")),
+        },
+        "origin_get" => Command::OriginGet { path: s("path") },
+        "store_get" => Command::StoreGet { key: s("key") },
+        "store_set" => Command::StoreSet {
+            key: s("key"),
+            value: s("value"),
+        },
+        "store_remove" => Command::StoreRemove { key: s("key") },
+        "navigate" => Command::Navigate {
+            target: s("target"),
+        },
+        "clipboard_read" => Command::ClipboardRead,
+        "clipboard_write" => Command::ClipboardWrite { text: s("text") },
+        "pick_file" => Command::PickFile,
+        "cross_origin_get" => Command::CrossOriginGet { url: s("url") },
+        other => Command::Unknown {
+            tag: other.strip_prefix('?').unwrap().parse().unwrap(),
+            payload: unhex(&s("payload")),
+        },
+    }
+}
+
+fn responses() -> Vec<(&'static str, Response)> {
+    vec![
+        (
+            "a call's result",
+            Response::new(n(1), Outcome::Ok, vec![0x00, 0x07]),
+        ),
+        (
+            "a stored value",
+            Response::new(n(3), Outcome::Ok, b"\x01hello".to_vec()),
+        ),
+        (
+            "an absent key",
+            Response::new(n(4), Outcome::Ok, vec![0x00]),
+        ),
+        (
+            "a failure",
+            Response::message(n(2), Outcome::Error, "the server answered 500"),
+        ),
+        (
+            "a refusal",
+            Response::message(
+                n(7),
+                Outcome::Refused,
+                "the `ClipboardRead` capability was not granted",
+            ),
+        ),
+        (
+            "an unsupported command",
+            Response::new(n(11), Outcome::Unsupported, Vec::new()),
+        ),
+        (
+            "a stale call",
+            Response::new(
+                n(1),
+                Outcome::Stale,
+                0x8877_6655_4433_2211u64.to_le_bytes().to_vec(),
+            ),
+        ),
+        (
+            "an error status",
+            Response::status(n(1), 404, "there is no order 99"),
+        ),
+    ]
+}
+
+fn inputs() -> Vec<(&'static str, Input)> {
+    vec![
+        (
+            "start",
+            Input::Start(Start {
+                contract: CONTRACT,
+                level: rweb_view::vocab::LEVEL,
+                origin: "https://example.com".into(),
+                route: "/orders/{id}/actions".into(),
+                path: "/orders/7/actions".into(),
+                params: vec![("id".into(), "7".into())],
+                grants: vec![0, 2],
+                input: vec![0x00, 0x00],
+            }),
+        ),
+        (
+            "a click",
+            Input::Events(encode_events(&[Event::Click {
+                node: NodeId::new(4).unwrap(),
+            }])),
+        ),
+        ("resync", Input::Resync),
+        ("an unknown skippable record", Input::Unknown { tag: 9 }),
+    ]
+}
+
+fn generate() -> String {
+    let mut out = String::new();
+    out.push_str("{\n  \"about\": \"The guest contract (docs/GUEST.md): each command as a request record (number, command tag, payload) inside a guest's output, each kind of response record and each input record a host sends, with their bytes. A request numbered 1, 2, ... in order; the last command is one this reader does not know (skippable: a host answers it as unsupported).\",\n");
+    out.push_str("  \"requests\": [\n");
+    let commands = commands();
+    for (i, c) in commands.iter().enumerate() {
+        let r = Request {
+            number: n(i as u32 + 1),
+            command: c.clone(),
+        };
+        let bytes = Output {
+            batch: None,
+            requests: vec![r],
+        }
+        .encode();
+        let comma = if i + 1 < commands.len() { "," } else { "" };
+        writeln!(
+            out,
+            "    {{ \"number\": {}, {}, \"bytes\": \"{}\" }}{comma}",
+            i + 1,
+            command_json(c),
+            hex(&bytes)
+        )
+        .unwrap();
+    }
+    out.push_str("  ],\n  \"responses\": [\n");
+    let responses = responses();
+    for (i, (name, r)) in responses.iter().enumerate() {
+        let comma = if i + 1 < responses.len() { "," } else { "" };
+        writeln!(
+            out,
+            "    {{ \"name\": {}, \"request\": {}, \"outcome\": {}, \"body\": \"{}\", \"bytes\": \"{}\" }}{comma}",
+            q(name),
+            r.request,
+            q(r.known_outcome().unwrap().name()),
+            hex(&r.body),
+            hex(&encode_input(&[Input::Response(r.clone())]))
+        )
+        .unwrap();
+    }
+    out.push_str("  ],\n  \"inputs\": [\n");
+    let inputs = inputs();
+    for (i, (name, input)) in inputs.iter().enumerate() {
+        let comma = if i + 1 < inputs.len() { "," } else { "" };
+        writeln!(
+            out,
+            "    {{ \"name\": {}, \"bytes\": \"{}\" }}{comma}",
+            q(name),
+            hex(&encode_input(std::slice::from_ref(input)))
+        )
+        .unwrap();
+    }
+    out.push_str("  ],\n  \"output\": {\n");
+    let output = Output {
+        batch: Some((BatchKind::Snapshot, vec![0x02, 0x03, 0x01, 0x02, 0x00])),
+        requests: vec![Request {
+            number: n(5),
+            command: Command::Navigate {
+                target: "/orders".into(),
+            },
+        }],
+    };
+    writeln!(
+        out,
+        "    \"about\": \"A whole output: a snapshot record whose batch is `create 1 text`, then a request numbered 5 to navigate to /orders.\",\n    \"bytes\": \"{}\"\n  }}\n}}",
+        hex(&output.encode())
+    )
+    .unwrap();
+    out
+}
+
+fn path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vectors/06-guest.json")
+}
+
+#[test]
+fn the_guest_vectors_are_current() {
+    let generated = generate();
+    if std::env::var_os("RWEB_VIEW_BLESS").is_some() {
+        std::fs::write(path(), &generated).unwrap();
+        return;
+    }
+    let current = std::fs::read_to_string(path()).unwrap_or_default();
+    assert!(
+        current == generated,
+        "vectors/06-guest.json is stale: run `RWEB_VIEW_BLESS=1 cargo test -p rweb-view --test guest`"
+    );
+}
+
+#[test]
+fn the_guest_vectors_decode_from_the_file_alone() {
+    let v: Json = serde_json::from_str(&std::fs::read_to_string(path()).unwrap()).unwrap();
+    let requests = v["requests"].as_array().unwrap();
+    for r in requests {
+        let bytes = unhex(r["bytes"].as_str().unwrap());
+        let expected = Request {
+            number: n(u32::try_from(r["number"].as_u64().unwrap()).unwrap()),
+            command: command_from_json(r),
+        };
+        let out = decode_output(&bytes, 1).unwrap();
+        assert_eq!(out.requests, std::slice::from_ref(&expected), "{r}");
+        assert_eq!(
+            Output {
+                batch: None,
+                requests: vec![expected]
+            }
+            .encode(),
+            bytes,
+            "{r}"
+        );
+    }
+    assert_eq!(requests.len(), 11);
+    for r in v["responses"].as_array().unwrap() {
+        let bytes = unhex(r["bytes"].as_str().unwrap());
+        let outcome = Outcome::from_name(r["outcome"].as_str().unwrap()).unwrap();
+        let expected = Response::new(
+            n(u32::try_from(r["request"].as_u64().unwrap()).unwrap()),
+            outcome,
+            unhex(r["body"].as_str().unwrap()),
+        );
+        assert_eq!(
+            decode_input(&bytes).unwrap(),
+            [Input::Response(expected)],
+            "{r}"
+        );
+    }
+    for (r, (_, expected)) in v["inputs"].as_array().unwrap().iter().zip(inputs()) {
+        let bytes = unhex(r["bytes"].as_str().unwrap());
+        assert_eq!(decode_input(&bytes).unwrap(), [expected], "{r}");
+    }
+    let out = decode_output(&unhex(v["output"]["bytes"].as_str().unwrap()), 1).unwrap();
+    assert_eq!(out.batch.map(|b| b.0), Some(BatchKind::Snapshot));
+}
+
+// ---- properties -----------------------------------------------------------------------------
+
+fn text() -> impl Strategy<Value = String> {
+    "[a-z/é?=]{0,12}"
+}
+
+fn command() -> impl Strategy<Value = Command> {
+    prop_oneof![
+        (
+            text(),
+            any::<u64>(),
+            proptest::collection::vec(any::<u8>(), 0..8)
+        )
+            .prop_map(|(name, schema, body)| Command::Call { name, schema, body }),
+        text().prop_map(|path| Command::OriginGet { path }),
+        text().prop_map(|key| Command::StoreGet { key }),
+        (text(), text()).prop_map(|(key, value)| Command::StoreSet { key, value }),
+        text().prop_map(|key| Command::StoreRemove { key }),
+        text().prop_map(|target| Command::Navigate { target }),
+        Just(Command::ClipboardRead),
+        text().prop_map(|text| Command::ClipboardWrite { text }),
+        Just(Command::PickFile),
+        text().prop_map(|url| Command::CrossOriginGet { url }),
+        (0u32..1000, proptest::collection::vec(any::<u8>(), 0..8)).prop_map(|(t, payload)| {
+            Command::Unknown {
+                tag: 2 * t + 1001,
+                payload,
+            }
+        }),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
+
+    #[test]
+    fn arbitrary_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..256)) {
+        let _ = decode_output(&bytes, 16);
+        let _ = decode_input(&bytes);
+    }
+
+    #[test]
+    fn outputs_round_trip(
+        batch in proptest::option::of((any::<bool>(), proptest::collection::vec(any::<u8>(), 0..16))),
+        commands in proptest::collection::vec(command(), 0..8),
+    ) {
+        let out = Output {
+            batch: batch.map(|(s, b)| (if s { BatchKind::Snapshot } else { BatchKind::Patch }, b)),
+            requests: commands
+                .into_iter()
+                .enumerate()
+                .map(|(i, command)| Request { number: n(i as u32 * 300 + 1), command })
+                .collect(),
+        };
+        prop_assert_eq!(decode_output(&out.encode(), 8).unwrap(), out);
+    }
+
+    #[test]
+    fn responses_round_trip(
+        request in 1u32..,
+        outcome in 0u32..12,
+        body in proptest::collection::vec(any::<u8>(), 0..16),
+    ) {
+        let r = Input::Response(Response { request: n(request), outcome, body });
+        prop_assert_eq!(decode_input(&encode_input(std::slice::from_ref(&r))).unwrap(), [r]);
+    }
+}

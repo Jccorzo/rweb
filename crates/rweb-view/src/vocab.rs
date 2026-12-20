@@ -7,7 +7,7 @@
 use crate::value::{Color, Content, Length, Props};
 
 /// The vocabulary level this crate reads and writes.
-pub const LEVEL: u32 = 1;
+pub const LEVEL: u32 = 2;
 
 /// The record tags of a batch's operations.
 pub mod op {
@@ -34,8 +34,51 @@ pub mod op {
     pub const ROOT: u32 = 14;
 }
 
-/// The record tags of commands: reserved, none assigned yet.
+/// The record tags of commands: the requests a guest page makes (`docs/GUEST.md`). They
+/// share the operations' tag space.
 pub mod command {
+    /// `call`: Calls a server function of the page's app on the page's own origin: its name (a
+    /// string), the schema hash the guest was built with (8 bytes, little-endian), then the
+    /// argument bytes (the rest). Answered with the function's response body.
+    pub const CALL: u32 = 15;
+
+    /// `origin_get`: A GET of a path on the page's own origin (the rest of the payload).
+    /// Answered with the body as UTF-8 text.
+    pub const ORIGIN_GET: u32 = 17;
+
+    /// `store_get`: Reads a key of the origin's key-value store (the rest of the payload).
+    /// Answered with 0 (absent) or 1 followed by the value.
+    pub const STORE_GET: u32 = 19;
+
+    /// `store_set`: Sets a key of the origin's key-value store: the key (a string), then the
+    /// value (the rest). Answered with an empty body.
+    pub const STORE_SET: u32 = 21;
+
+    /// `store_remove`: Removes a key of the origin's key-value store (the rest of the payload).
+    /// Answered with an empty body.
+    pub const STORE_REMOVE: u32 = 23;
+
+    /// `navigate`: Asks the browser to navigate the tab to a target (the rest of the payload):
+    /// a path on the page's origin or an https URL. Answered with an empty body once the
+    /// request is queued.
+    pub const NAVIGATE: u32 = 25;
+
+    /// `clipboard_read`: Reads the clipboard's text, behind the user's permission. Answered
+    /// with the text.
+    pub const CLIPBOARD_READ: u32 = 27;
+
+    /// `clipboard_write`: Puts text (the rest of the payload) on the clipboard, behind the
+    /// user's permission. Answered with an empty body.
+    pub const CLIPBOARD_WRITE: u32 = 29;
+
+    /// `pick_file`: Lets the user pick a file, behind the user's permission. Answered with 0
+    /// (cancelled) or 1, the file's name (a string) and its text (the rest).
+    pub const PICK_FILE: u32 = 31;
+
+    /// `cross_origin_get`: A GET of an URL on another origin (the rest of the payload), behind
+    /// the user's permission for that origin; no cookies go or are kept. Answered with the body
+    /// as UTF-8 text.
+    pub const CROSS_ORIGIN_GET: u32 = 33;
 }
 
 /// The record tags of events.
@@ -426,6 +469,93 @@ impl Role {
         match self {
             Self::Button => 1,
             Self::Alert => 1,
+        }
+    }
+}
+
+/// How the host answered a command, in a guest's response record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Outcome {
+    /// Done: the body is the command's answer.
+    Ok,
+    /// It failed: the body is a message (UTF-8).
+    Error,
+    /// A capability check refused it (denied, revoked, too many prompts): the body is a message
+    /// (UTF-8).
+    Refused,
+    /// The host does not carry out this command: the body is empty.
+    Unsupported,
+    /// The server no longer has the schema a call was built with: the body is the server's
+    /// current schema hash (8 bytes, little-endian) or empty.
+    Stale,
+    /// The server answered with an error status: the body is the status (an integer), then a
+    /// message (UTF-8).
+    Status,
+}
+
+impl Outcome {
+    /// Every value, in order.
+    pub const ALL: [Self; 6] = [Self::Ok, Self::Error, Self::Refused, Self::Unsupported, Self::Stale, Self::Status];
+
+    /// Its number on the wire.
+    pub const fn value(self) -> u32 {
+        match self {
+            Self::Ok => 0,
+            Self::Error => 1,
+            Self::Refused => 2,
+            Self::Unsupported => 3,
+            Self::Stale => 4,
+            Self::Status => 5,
+        }
+    }
+
+    /// The value numbered `value`.
+    pub const fn from_value(value: u32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Ok),
+            1 => Some(Self::Error),
+            2 => Some(Self::Refused),
+            3 => Some(Self::Unsupported),
+            4 => Some(Self::Stale),
+            5 => Some(Self::Status),
+            _ => None,
+        }
+    }
+
+    /// Its name in the vocabulary.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Error => "error",
+            Self::Refused => "refused",
+            Self::Unsupported => "unsupported",
+            Self::Stale => "stale",
+            Self::Status => "status",
+        }
+    }
+
+    /// The one named `name`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "ok" => Some(Self::Ok),
+            "error" => Some(Self::Error),
+            "refused" => Some(Self::Refused),
+            "unsupported" => Some(Self::Unsupported),
+            "stale" => Some(Self::Stale),
+            "status" => Some(Self::Status),
+            _ => None,
+        }
+    }
+
+    /// The vocabulary level it appeared in.
+    pub const fn level(self) -> u32 {
+        match self {
+            Self::Ok => 2,
+            Self::Error => 2,
+            Self::Refused => 2,
+            Self::Unsupported => 2,
+            Self::Stale => 2,
+            Self::Status => 2,
         }
     }
 }

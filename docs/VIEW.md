@@ -393,7 +393,7 @@ vocabulary level it appeared in, and a description. Tags are only ever added:
 
 <!-- vocabulary: generated from crates/rweb-view/vocabulary.json -->
 
-Vocabulary level 1.
+Vocabulary level 2.
 
 Operations (record tags of a batch):
 
@@ -407,7 +407,20 @@ Operations (record tags of a batch):
 | 12 | `remove` | id | 1 | Removes a node and its whole subtree. |
 | 14 | `root` | id | 1 | Makes a node without a parent the root. |
 
-Commands: none assigned yet (they share the operations' tag space).
+Commands (requests a guest page makes, `docs/GUEST.md`; they share the operations' tag space, and a host that does not know one answers it as unsupported):
+
+| Tag | Name | Payload | Capability | Level | Meaning |
+|---|---|---|---|---|---|
+| 15 | `call` | name schema body | none | 2 | Calls a server function of the page's app on the page's own origin: its name (a string), the schema hash the guest was built with (8 bytes, little-endian), then the argument bytes (the rest). Answered with the function's response body. |
+| 17 | `origin_get` | string | `OriginHttp` | 2 | A GET of a path on the page's own origin (the rest of the payload). Answered with the body as UTF-8 text. |
+| 19 | `store_get` | string | `OriginKvStore` | 2 | Reads a key of the origin's key-value store (the rest of the payload). Answered with 0 (absent) or 1 followed by the value. |
+| 21 | `store_set` | key string | `OriginKvStore` | 2 | Sets a key of the origin's key-value store: the key (a string), then the value (the rest). Answered with an empty body. |
+| 23 | `store_remove` | string | `OriginKvStore` | 2 | Removes a key of the origin's key-value store (the rest of the payload). Answered with an empty body. |
+| 25 | `navigate` | string | `Navigator` | 2 | Asks the browser to navigate the tab to a target (the rest of the payload): a path on the page's origin or an https URL. Answered with an empty body once the request is queued. |
+| 27 | `clipboard_read` | none | `ClipboardRead` | 2 | Reads the clipboard's text, behind the user's permission. Answered with the text. |
+| 29 | `clipboard_write` | string | `ClipboardWrite` | 2 | Puts text (the rest of the payload) on the clipboard, behind the user's permission. Answered with an empty body. |
+| 31 | `pick_file` | none | `FilePickerRead` | 2 | Lets the user pick a file, behind the user's permission. Answered with 0 (cancelled) or 1, the file's name (a string) and its text (the rest). |
+| 33 | `cross_origin_get` | string | `CrossOriginHttp` | 2 | A GET of an URL on another origin (the rest of the payload), behind the user's permission for that origin; no cookies go or are kept. Answered with the body as UTF-8 text. |
 
 Elements:
 
@@ -458,6 +471,12 @@ Enumerated values:
 | `cursor` | 0 | `pointer` | 1 | A pointing hand. |
 | `role` | 0 | `button` | 1 | Something that acts when activated. |
 | `role` | 1 | `alert` | 1 | A message that needs attention, such as a failure shown in place. |
+| `outcome` | 0 | `ok` | 2 | Done: the body is the command's answer. |
+| `outcome` | 1 | `error` | 2 | It failed: the body is a message (UTF-8). |
+| `outcome` | 2 | `refused` | 2 | A capability check refused it (denied, revoked, too many prompts): the body is a message (UTF-8). |
+| `outcome` | 3 | `unsupported` | 2 | The host does not carry out this command: the body is empty. |
+| `outcome` | 4 | `stale` | 2 | The server no longer has the schema a call was built with: the body is the server's current schema hash (8 bytes, little-endian) or empty. |
+| `outcome` | 5 | `status` | 2 | The server answered with an error status: the body is the status (an integer), then a message (UTF-8). |
 
 Events (record tags of an event sequence):
 

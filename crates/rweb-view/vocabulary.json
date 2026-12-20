@@ -1,6 +1,6 @@
 {
-  "about": "The vocabulary of the rweb view format: every record tag, element, property, enumerated value, event and command. docs/VIEW.md describes the format. The Rust tables (src/vocab.rs) and the vocabulary section of docs/VIEW.md are generated from this file; assigned-tags.txt records every tag ever assigned, and a tag is never reused or retyped. A record tag (operation, property, event, command) is skippable when its lowest bit is 1.",
-  "level": 1,
+  "about": "The vocabulary of the rweb view format: every record tag, element, property, enumerated value, event and command. docs/VIEW.md describes the format. The Rust tables (src/vocab.rs) and the vocabulary section of docs/VIEW.md are generated from this file; assigned-tags.txt records every tag ever assigned, and a tag is never reused or retyped. A record tag (operation, property, event, command) is skippable when its lowest bit is 1. Commands are the requests a guest page makes (docs/GUEST.md); a host that does not know a command answers it as unsupported, so every command tag is odd.",
+  "level": 2,
   "operations": [
     { "name": "create", "tag": 2, "level": 1, "payload": "id element fallback",
       "doc": "Creates a detached node: its id, its element tag and a fallback element tag (0 for none)." },
@@ -51,6 +51,15 @@
       "values": [
         { "name": "button", "value": 0, "level": 1, "doc": "Something that acts when activated." },
         { "name": "alert", "value": 1, "level": 1, "doc": "A message that needs attention, such as a failure shown in place." }
+      ] },
+    { "name": "outcome", "level": 2, "doc": "How the host answered a command, in a guest's response record.",
+      "values": [
+        { "name": "ok", "value": 0, "level": 2, "doc": "Done: the body is the command's answer." },
+        { "name": "error", "value": 1, "level": 2, "doc": "It failed: the body is a message (UTF-8)." },
+        { "name": "refused", "value": 2, "level": 2, "doc": "A capability check refused it (denied, revoked, too many prompts): the body is a message (UTF-8)." },
+        { "name": "unsupported", "value": 3, "level": 2, "doc": "The host does not carry out this command: the body is empty." },
+        { "name": "stale", "value": 4, "level": 2, "doc": "The server no longer has the schema a call was built with: the body is the server's current schema hash (8 bytes, little-endian) or empty." },
+        { "name": "status", "value": 5, "level": 2, "doc": "The server answered with an error status: the body is the status (an integer), then a message (UTF-8)." }
       ] }
   ],
   "properties": [
@@ -105,5 +114,26 @@
     { "name": "click", "tag": 1, "level": 1, "payload": "none",
       "doc": "The node was clicked or activated." }
   ],
-  "commands": []
+  "commands": [
+    { "name": "call", "tag": 15, "level": 2, "payload": "name schema body", "capability": "none",
+      "doc": "Calls a server function of the page's app on the page's own origin: its name (a string), the schema hash the guest was built with (8 bytes, little-endian), then the argument bytes (the rest). Answered with the function's response body." },
+    { "name": "origin_get", "tag": 17, "level": 2, "payload": "string", "capability": "OriginHttp",
+      "doc": "A GET of a path on the page's own origin (the rest of the payload). Answered with the body as UTF-8 text." },
+    { "name": "store_get", "tag": 19, "level": 2, "payload": "string", "capability": "OriginKvStore",
+      "doc": "Reads a key of the origin's key-value store (the rest of the payload). Answered with 0 (absent) or 1 followed by the value." },
+    { "name": "store_set", "tag": 21, "level": 2, "payload": "key string", "capability": "OriginKvStore",
+      "doc": "Sets a key of the origin's key-value store: the key (a string), then the value (the rest). Answered with an empty body." },
+    { "name": "store_remove", "tag": 23, "level": 2, "payload": "string", "capability": "OriginKvStore",
+      "doc": "Removes a key of the origin's key-value store (the rest of the payload). Answered with an empty body." },
+    { "name": "navigate", "tag": 25, "level": 2, "payload": "string", "capability": "Navigator",
+      "doc": "Asks the browser to navigate the tab to a target (the rest of the payload): a path on the page's origin or an https URL. Answered with an empty body once the request is queued." },
+    { "name": "clipboard_read", "tag": 27, "level": 2, "payload": "none", "capability": "ClipboardRead",
+      "doc": "Reads the clipboard's text, behind the user's permission. Answered with the text." },
+    { "name": "clipboard_write", "tag": 29, "level": 2, "payload": "string", "capability": "ClipboardWrite",
+      "doc": "Puts text (the rest of the payload) on the clipboard, behind the user's permission. Answered with an empty body." },
+    { "name": "pick_file", "tag": 31, "level": 2, "payload": "none", "capability": "FilePickerRead",
+      "doc": "Lets the user pick a file, behind the user's permission. Answered with 0 (cancelled) or 1, the file's name (a string) and its text (the rest)." },
+    { "name": "cross_origin_get", "tag": 33, "level": 2, "payload": "string", "capability": "CrossOriginHttp",
+      "doc": "A GET of an URL on another origin (the rest of the payload), behind the user's permission for that origin; no cookies go or are kept. Answered with the body as UTF-8 text." }
+  ]
 }

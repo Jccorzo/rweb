@@ -15,6 +15,9 @@
 //! - [`Producer`]: turns a described tree ([`Desc`]) into a snapshot, then patches;
 //! - [`Event`], [`encode_events`], [`decode_events`]: events;
 //! - [`style::box_props`]: today's box kinds and style methods as properties;
+//! - [`guest`]: the records a guest page (a WebAssembly module, `docs/GUEST.md`) and its host
+//!   exchange: its input (start, events, responses, resync) and its output (one batch and
+//!   requests, the vocabulary's commands);
 //! - [`Limits`] and [`Error`].
 //!
 //! Nothing in rweb produces or consumes the format yet. The byte-level description, enough to
@@ -26,6 +29,7 @@
 
 mod error;
 mod event;
+pub mod guest;
 mod limits;
 mod op;
 mod produce;

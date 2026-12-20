@@ -37,6 +37,8 @@ struct Entry {
     level: u32,
     /// Operations and events: the payload; elements: the content; properties: the value type.
     ty: String,
+    /// Commands: the capability the command needs (`none` for one that needs none).
+    capability: String,
     doc: String,
 }
 
@@ -91,6 +93,11 @@ fn entries(root: &Json, list: &str, tag_key: &str, ty_key: Option<&str>) -> Vec<
                 tag: number(item, tag_key, &what),
                 level: number(item, "level", &what),
                 ty: ty_key.map(|k| string(item, k, &what)).unwrap_or_default(),
+                capability: if list == "commands" {
+                    string(item, "capability", &what)
+                } else {
+                    String::new()
+                },
                 doc: string(item, "doc", &what),
                 name,
             }
@@ -171,6 +178,27 @@ fn check_well_formed(v: &Vocabulary) {
             0,
             "operation `{}` must not be skippable",
             op.name
+        );
+    }
+    for c in &v.commands {
+        // A host that does not know a command answers it as unsupported: every command may be
+        // skipped.
+        assert_eq!(c.tag & 1, 1, "command `{}` must be skippable", c.name);
+        assert!(
+            matches!(
+                c.capability.as_str(),
+                "none"
+                    | "OriginHttp"
+                    | "OriginKvStore"
+                    | "Navigator"
+                    | "ClipboardRead"
+                    | "ClipboardWrite"
+                    | "FilePickerRead"
+                    | "CrossOriginHttp"
+            ),
+            "command `{}`: capability `{}`",
+            c.name,
+            c.capability
         );
     }
     unique("elements", &v.elements.iter().collect::<Vec<_>>(), false);
@@ -473,10 +501,13 @@ fn generate_rust(v: &Vocabulary) -> String {
 
     writeln!(
         out,
-        "/// The record tags of commands: reserved, none assigned yet.\npub mod command {{"
+        "/// The record tags of commands: the requests a guest page makes (`docs/GUEST.md`). They\n/// share the operations' tag space.\npub mod command {{"
     )
     .unwrap();
-    for e in &v.commands {
+    for (i, e) in v.commands.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
         doc_line(&mut out, "    ", &format!("`{}`: {}", e.name, e.doc));
         writeln!(out, "    pub const {}: u32 = {};", upper(&e.name), e.tag).unwrap();
     }
@@ -733,9 +764,33 @@ fn generate_docs(v: &Vocabulary) -> String {
     }
     writeln!(
         out,
-        "\nCommands: none assigned yet (they share the operations' tag space).\n"
+        "\nCommands (requests a guest page makes, `docs/GUEST.md`; they share the operations' tag space, and a host that does not know one answers it as unsupported):\n"
     )
     .unwrap();
+    writeln!(
+        out,
+        "| Tag | Name | Payload | Capability | Level | Meaning |\n|---|---|---|---|---|---|"
+    )
+    .unwrap();
+    for e in &v.commands {
+        let cap = if e.capability == "none" {
+            "none".to_owned()
+        } else {
+            format!("`{}`", e.capability)
+        };
+        writeln!(
+            out,
+            "| {} | `{}` | {} | {} | {} | {} |",
+            e.tag,
+            e.name,
+            e.ty,
+            cap,
+            e.level,
+            md(&e.doc)
+        )
+        .unwrap();
+    }
+    writeln!(out).unwrap();
     writeln!(out, "Elements:\n").unwrap();
     writeln!(
         out,
