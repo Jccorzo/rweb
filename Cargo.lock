@@ -7109,6 +7109,7 @@ dependencies = [
  "postcard",
  "rweb-protocol",
  "rweb-runtime",
+ "rweb-view",
  "serde",
  "serde_json",
  "wasm-bindgen",

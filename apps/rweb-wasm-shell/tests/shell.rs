@@ -1,31 +1,185 @@
 //! The shell against a scripted server: what it shows for each kind of page, clicks and tasks
-//! on a mounted page, and boot data it must not start from.
+//! on a mounted page changing it in place, refused batches, and boot data it must not start
+//! from.
 
 #[path = "../../../crates/rweb-runtime/tests/support/mod.rs"]
 mod support;
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use rweb_protocol::caps::{Capability, CapabilityMask};
 use rweb_protocol::frame::StreamFlags;
 use rweb_protocol::http;
 use rweb_runtime::{DefaultEmbedder, Runtime, RuntimeLimits};
+use rweb_view::{Limits, NodeId, Tree};
 use rweb_wasm_shell::boot::BootError;
-use rweb_wasm_shell::dom::DomNode;
+use rweb_wasm_shell::dom::{self, DomElement, DomNode};
 use rweb_wasm_shell::{Kept, Mount, Shell, ShellState};
 use support::*;
 
-/// What the shell asked the page to show, in order.
+/// One call the shell made on the mount.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Call {
+    Reset,
+    CreateElement(u32),
+    CreateText(u32, String),
+    Set(u32, &'static str, String),
+    Unset(u32, &'static str),
+    Text(u32, String),
+    Insert(u32, usize, u32),
+    Remove(u32),
+    Forget(Vec<u32>),
+    Root(u32),
+}
+
+/// A DOM node as the mount holds it.
+#[derive(Debug, Default)]
+struct Held {
+    /// `Some` for a text node.
+    text: Option<String>,
+    attrs: Vec<(&'static str, String)>,
+    children: Vec<NodeId>,
+    parent: Option<NodeId>,
+}
+
+/// A DOM in memory, built only by the shell's calls, which it records in order. A call that a
+/// real DOM could not make (an unknown node, an index past the children) panics.
 #[derive(Debug, Default)]
 struct Recorded {
-    pages: Vec<DomNode>,
+    calls: Vec<Call>,
+    nodes: HashMap<NodeId, Held>,
+    root: Option<NodeId>,
     errors: Vec<String>,
     notice: Option<String>,
 }
 
+impl Recorded {
+    fn held(&mut self, node: NodeId) -> &mut Held {
+        self.nodes
+            .get_mut(&node)
+            .unwrap_or_else(|| panic!("node {node} is not in the mount"))
+    }
+
+    fn detach(&mut self, node: NodeId) {
+        if let Some(parent) = self.held(node).parent.take() {
+            self.held(parent).children.retain(|c| *c != node);
+        }
+        if self.root == Some(node) {
+            self.root = None;
+        }
+    }
+
+    /// What the page shows, as a DOM.
+    fn page(&self) -> Option<DomNode> {
+        self.root.map(|r| self.build(r))
+    }
+
+    fn build(&self, node: NodeId) -> DomNode {
+        let h = &self.nodes[&node];
+        match &h.text {
+            Some(t) => DomNode::Text(t.clone()),
+            None => DomNode::Element(DomElement {
+                tag: "div",
+                attrs: h.attrs.clone(),
+                children: h.children.iter().map(|c| self.build(*c)).collect(),
+            }),
+        }
+    }
+}
+
 impl Mount for Recorded {
-    fn show_page(&mut self, page: &DomNode) {
-        self.pages.push(page.clone());
+    fn reset(&mut self) {
+        self.calls.push(Call::Reset);
+        self.nodes.clear();
+        self.root = None;
+    }
+
+    fn create_element(&mut self, node: NodeId) {
+        self.calls.push(Call::CreateElement(node.get()));
+        let attrs = vec![("data-rweb-node", node.to_string())];
+        assert!(
+            self.nodes
+                .insert(
+                    node,
+                    Held {
+                        attrs,
+                        ..Held::default()
+                    }
+                )
+                .is_none()
+        );
+    }
+
+    fn create_text(&mut self, node: NodeId, text: &str) {
+        self.calls
+            .push(Call::CreateText(node.get(), text.to_owned()));
+        let text = Some(text.to_owned());
+        assert!(
+            self.nodes
+                .insert(
+                    node,
+                    Held {
+                        text,
+                        ..Held::default()
+                    }
+                )
+                .is_none()
+        );
+    }
+
+    fn set_attribute(&mut self, node: NodeId, name: &'static str, value: &str) {
+        self.calls
+            .push(Call::Set(node.get(), name, value.to_owned()));
+        let attrs = &mut self.held(node).attrs;
+        match attrs.iter_mut().find(|(n, _)| *n == name) {
+            Some((_, v)) => *v = value.to_owned(),
+            None => attrs.push((name, value.to_owned())),
+        }
+    }
+
+    fn remove_attribute(&mut self, node: NodeId, name: &'static str) {
+        self.calls.push(Call::Unset(node.get(), name));
+        self.held(node).attrs.retain(|(n, _)| *n != name);
+    }
+
+    fn set_text(&mut self, node: NodeId, text: &str) {
+        self.calls.push(Call::Text(node.get(), text.to_owned()));
+        let held = self.held(node);
+        assert!(held.text.is_some(), "node {node} is not a text node");
+        held.text = Some(text.to_owned());
+    }
+
+    fn insert(&mut self, parent: NodeId, index: usize, child: NodeId) {
+        self.calls
+            .push(Call::Insert(parent.get(), index, child.get()));
+        self.detach(child);
+        let p = self.held(parent);
+        assert!(p.text.is_none() && index <= p.children.len());
+        p.children.insert(index, child);
+        self.held(child).parent = Some(parent);
+    }
+
+    fn remove(&mut self, node: NodeId) {
+        self.calls.push(Call::Remove(node.get()));
+        self.detach(node);
+    }
+
+    fn forget(&mut self, nodes: &[NodeId]) {
+        self.calls
+            .push(Call::Forget(nodes.iter().map(|n| n.get()).collect()));
+        for n in nodes {
+            assert!(
+                self.nodes.remove(n).is_some(),
+                "node {n} was not in the mount"
+            );
+        }
+    }
+
+    fn set_root(&mut self, node: NodeId) {
+        self.calls.push(Call::Root(node.get()));
+        self.held(node);
+        self.root = Some(node);
     }
 
     fn show_error(&mut self, message: &str) {
@@ -35,6 +189,54 @@ impl Mount for Recorded {
     fn show_notice(&mut self, notice: Option<&str>) {
         self.notice = notice.map(str::to_owned);
     }
+}
+
+/// The DOM the shell's tree should be, its attributes sorted.
+fn expected(tree: &Tree, node: NodeId) -> DomNode {
+    let n = tree.get(node).unwrap();
+    match dom::attrs(n) {
+        None => DomNode::Text(n.text().unwrap_or("").to_owned()),
+        Some(mut attrs) => {
+            attrs.push(("data-rweb-node", node.to_string()));
+            attrs.sort();
+            DomNode::Element(DomElement {
+                tag: "div",
+                attrs,
+                children: n.children().iter().map(|c| expected(tree, *c)).collect(),
+            })
+        }
+    }
+}
+
+fn sorted(node: DomNode) -> DomNode {
+    match node {
+        DomNode::Text(t) => DomNode::Text(t),
+        DomNode::Element(mut e) => {
+            e.attrs.sort();
+            e.children = e.children.into_iter().map(sorted).collect();
+            DomNode::Element(e)
+        }
+    }
+}
+
+/// What the page shows, checked to be exactly the shell's tree.
+fn page(shell: &Shell<Recorded>) -> DomNode {
+    let shown = shell.mount().page().expect("a page shows");
+    let tree = shell.tree();
+    assert_eq!(
+        sorted(shown.clone()),
+        expected(&tree, tree.root().unwrap()),
+        "the DOM is not the tree"
+    );
+    let held: Vec<u32> = {
+        let mut v: Vec<u32> = shell.mount().nodes.keys().map(|n| n.get()).collect();
+        v.sort_unstable();
+        v
+    };
+    let mut in_tree: Vec<u32> = tree.walk().map(|(n, _, _)| n.get()).collect();
+    in_tree.sort_unstable();
+    assert_eq!(held, in_tree, "the mount holds exactly the tree's nodes");
+    shown
 }
 
 const COUNTER: &str = "\
@@ -96,13 +298,19 @@ fn code_only(route: &str, entry: (&'static str, &'static str), module: &'static 
     .all()
 }
 
-fn last_page(shell: &Shell<Recorded>) -> DomNode {
-    shell
-        .mount()
-        .pages
-        .last()
-        .cloned()
-        .expect("a page was shown")
+/// The node ids of the elements with an id, by id.
+fn identities(shell: &Shell<Recorded>) -> Vec<(String, String)> {
+    fn walk(node: &DomNode, out: &mut Vec<(String, String)>) {
+        if let DomNode::Element(e) = node {
+            if let (Some(id), Some(n)) = (e.attr("data-rweb-id"), e.attr("data-rweb-node")) {
+                out.push((id.to_owned(), n.to_owned()));
+            }
+            e.children.iter().for_each(|c| walk(c, out));
+        }
+    }
+    let mut out = Vec::new();
+    walk(&page(shell), &mut out);
+    out
 }
 
 #[test]
@@ -122,26 +330,44 @@ fn an_element_page_starts_from_its_boot_data_and_takes_clicks() {
     assert_eq!(requests[0].header(http::HEADER_MODE), Some("code"));
     drop(requests);
 
-    let page = last_page(&s);
+    let shown = page(&s);
     assert_eq!(
-        page.find("n").unwrap().children,
+        shown.find("n").unwrap().children,
         [DomNode::Text("0".into())]
     );
-    let inc = page.find("inc").unwrap();
+    let inc = shown.find("inc").unwrap();
     assert_eq!(inc.attr("role"), Some("button"));
     assert_eq!(inc.attr("tabindex"), Some("0"));
     assert_eq!(inc.attr("aria-label"), Some("Add one"));
     assert_eq!(inc.attr("style"), Some("cursor:pointer;"));
-    assert_eq!(page.find("n").unwrap().attr("role"), None, "no handler");
+    assert_eq!(shown.find("n").unwrap().attr("role"), None, "no handler");
 
-    // A click runs the handler and shows the new render.
+    // A click runs the handler and changes the page in place: one text, nothing else, and
+    // every element keeps its identity.
+    let before = identities(&s);
+    let calls = s.mount().calls.len();
     let next = s.click("inc");
     assert!(next.tasks.is_none() && next.navigate.is_none());
     assert_eq!(
-        last_page(&s).find("n").unwrap().children,
+        page(&s).find("n").unwrap().children,
         [DomNode::Text("1".into())]
     );
-    assert_eq!(s.mount().pages.len(), 2);
+    let text = s
+        .tree()
+        .get(
+            s.tree()
+                .walk()
+                .find(|(_, n, _)| n.props().key() == Some("n"))
+                .unwrap()
+                .0,
+        )
+        .unwrap()
+        .children()[0];
+    assert_eq!(
+        s.mount().calls[calls..],
+        [Call::Text(text.get(), "1".into())]
+    );
+    assert_eq!(identities(&s), before);
 
     // A click on an id that is not there shows a notice and changes nothing else.
     let _ = s.click("nope");
@@ -164,7 +390,7 @@ fn tasks_run_detached_and_their_result_shows() {
     let next = s.click("later");
     let tasks = next.tasks.expect("the click spawned a task");
     assert_eq!(
-        last_page(&s).find("note").unwrap().children,
+        page(&s).find("note").unwrap().children,
         [DomNode::Text("idle".into())],
         "not run yet"
     );
@@ -174,13 +400,13 @@ fn tasks_run_detached_and_their_result_shows() {
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let next = s.tasks_finished(diagnostics);
     assert!(next.tasks.is_none());
-    let page = last_page(&s);
+    let shown = page(&s);
     assert_eq!(
-        page.find("note").unwrap().children,
+        shown.find("note").unwrap().children,
         [DomNode::Text("done".into())]
     );
     assert_eq!(
-        page.find("n").unwrap().children,
+        shown.find("n").unwrap().children,
         [DomNode::Text("1".into())]
     );
 }
@@ -195,7 +421,7 @@ fn a_document_page_keeps_the_servers_html() {
     let s = shell(&server);
     run(s.boot(Some(&boot_json("/doc", "pages", "doc", 0, &[])), "/doc"));
     assert_eq!(s.state(), ShellState::Kept(Kept::Document));
-    assert!(s.mount().pages.is_empty());
+    assert!(s.mount().calls.is_empty());
     assert!(s.mount().notice.is_none());
     // Clicks are not the shell's on a kept page.
     let next = s.click("anything");
@@ -230,7 +456,7 @@ fn boot_data_it_cannot_start_from_keeps_the_html_without_a_request() {
         ShellState::Kept(Kept::BadBootData(BootError::Location { .. }))
     ));
     assert!(server.requests.borrow().is_empty());
-    assert!(s.mount().pages.is_empty());
+    assert!(s.mount().calls.is_empty());
 }
 
 #[test]
@@ -243,7 +469,7 @@ fn a_page_that_does_not_load_keeps_the_html_with_a_notice() {
         "/counter",
     ));
     assert!(matches!(s.state(), ShellState::Kept(Kept::Failed(_))));
-    assert!(s.mount().pages.is_empty());
+    assert!(s.mount().calls.is_empty());
     assert!(
         s.mount()
             .notice
@@ -272,7 +498,19 @@ fn clicks_while_loading_are_ignored_and_boot_runs_once() {
     pipe.close();
     run(first);
     assert_eq!(s.state(), ShellState::Interactive);
-    assert_eq!(s.mount().pages.len(), 1);
+    assert_eq!(
+        s.mount().calls.first(),
+        Some(&Call::Reset),
+        "one whole frame"
+    );
+    assert_eq!(
+        s.mount()
+            .calls
+            .iter()
+            .filter(|c| **c == Call::Reset)
+            .count(),
+        1
+    );
 }
 
 const NAV: &str = "\
@@ -326,7 +564,7 @@ fn a_scene_page_keeps_its_html_and_says_why() {
     let s = shell(&server);
     run(s.boot(Some(&boot_json("/spin", "pages", "spin", 0, &[])), "/spin"));
     assert_eq!(s.state(), ShellState::Kept(Kept::Scene), "{:?}", s.mount());
-    assert!(s.mount().pages.is_empty());
+    assert!(s.mount().calls.is_empty());
     assert!(s.mount().notice.as_deref().unwrap().contains("3D scene"));
 }
 
@@ -369,7 +607,58 @@ fn a_mounted_page_that_can_no_longer_render_shows_its_error() {
     assert!(message.contains("out of bounds"), "{message}");
     assert_eq!(s.mount().errors, [message]);
     // A broken page takes no more clicks.
+    let calls = s.mount().calls.len();
     let _ = s.click("bump");
     assert_eq!(s.mount().errors.len(), 1);
-    assert_eq!(s.mount().pages.len(), 1);
+    assert_eq!(s.mount().calls.len(), calls);
+}
+
+/// A counter whose number grows by a thousand a click.
+const GROWING: &str = "\
+use rweb::prelude::*;
+// item
+pub struct Count { pub n: u32 }
+// item
+pub fn grow(window: &mut Window, cx: &mut App) -> Div {
+    let state = window.use_keyed_state(\"count\", cx, |_, _| Count { n: 1 });
+    let n = state.read(cx).n;
+    let inc = state.clone();
+    div()
+        .id(\"root\")
+        .child(div().id(\"n\").child(format!(\"{}\", n)))
+        .child(div().id(\"inc\").child(\"+\").on_click(move |_, _, cx| {
+            inc.update(cx, |v, cx| { v.n += 1000; cx.notify(); });
+        }))
+}";
+
+#[test]
+fn a_refused_batch_reaches_the_mount_as_nothing() {
+    let server = Server::default();
+    server.answer(
+        "/grow",
+        Answer::frames(&code_only("/grow", ("pages", "grow"), GROWING)),
+    );
+    let s = shell(&server);
+    s.set_view_limits(Limits {
+        max_text_bytes: 3,
+        ..Limits::DEFAULT
+    });
+    run(s.boot(Some(&boot_json("/grow", "pages", "grow", 0, &[])), "/grow"));
+    assert_eq!(s.state(), ShellState::Interactive);
+    let shown = page(&s);
+    let calls = s.mount().calls.len();
+    // The patch with a four-byte text is refused, then the whole frame that follows it.
+    for _ in 0..2 {
+        let _ = s.click("inc");
+        assert_eq!(
+            s.mount().calls.len(),
+            calls,
+            "{:?}",
+            &s.mount().calls[calls..]
+        );
+        assert_eq!(page(&s), shown);
+        assert_eq!(s.state(), ShellState::Interactive);
+        let notice = s.mount().notice.clone().unwrap_or_default();
+        assert!(notice.contains("cannot be drawn"), "{notice}");
+    }
 }

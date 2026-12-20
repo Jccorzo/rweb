@@ -1,19 +1,22 @@
 //! The entry point in the browser (wasm32 only): reads the page's boot data, starts the shell
 //! on the runtime's `fetch` fetcher, and shows interactive pages in the page's `<main>`.
 //!
-//! Every DOM change goes through [`DomMount`], which builds exactly what [`crate::dom`]
-//! describes with `createElement`, `setAttribute` and `createTextNode`: page text never
-//! becomes markup. Clicks are delegated: one listener on `<main>` finds the nearest element
-//! with a `data-rweb-id` and `role="button"`, and Enter or Space on a focused one clicks it
-//! too.
+//! Every DOM change goes through [`DomMount`], one call per change an accepted view batch makes
+//! ([`crate::dom::replay`]), with `createElement`, `setAttribute`, `createTextNode`,
+//! `insertBefore` and `remove`: page text never becomes markup, and elements keep their
+//! identity (and focus) across renders. Clicks are delegated: one listener on `<main>` finds
+//! the nearest element with a `data-rweb-node` and `role="button"` and sends its node id, and
+//! Enter or Space on a focused one clicks it too.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use rweb_runtime::web::WebFetcher;
 use rweb_runtime::{DefaultEmbedder, Runtime, RuntimeLimits};
+use rweb_view::NodeId;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
-use web_sys::{Document, Element, Event, HtmlElement, KeyboardEvent, Node};
+use web_sys::{Document, Element, Event, KeyboardEvent, Node};
 
 use crate::dom::{self, DomNode};
 use crate::mount::Mount;
@@ -53,6 +56,7 @@ fn run() -> Result<(), String> {
     let mount = DomMount {
         document,
         root: root.clone(),
+        nodes: HashMap::new(),
         notice: None,
     };
     let shell = Rc::new(Shell::new(runtime, &origin, mount).map_err(|e| e.to_string())?);
@@ -68,9 +72,9 @@ fn listen(root: &Element, shell: &Rc<Shell<DomMount>>) -> Result<(), String> {
     let on_click = {
         let shell = shell.clone();
         Closure::<dyn FnMut(Event)>::new(move |event: Event| {
-            if let Some(id) = button_id(&event) {
+            if let Some(node) = button_node(&event) {
                 event.prevent_default();
-                let next = shell.click(&id);
+                let next = shell.click_node(node);
                 follow(&shell, next);
             }
         })
@@ -81,9 +85,9 @@ fn listen(root: &Element, shell: &Rc<Shell<DomMount>>) -> Result<(), String> {
             if !matches!(event.key().as_str(), "Enter" | " ") || event.repeat() {
                 return;
             }
-            if let Some(id) = button_id(&event) {
+            if let Some(node) = button_node(&event) {
                 event.prevent_default();
-                let next = shell.click(&id);
+                let next = shell.click_node(node);
                 follow(&shell, next);
             }
         })
@@ -97,14 +101,14 @@ fn listen(root: &Element, shell: &Rc<Shell<DomMount>>) -> Result<(), String> {
     Ok(())
 }
 
-/// The `data-rweb-id` of the button the event happened in.
-fn button_id(event: &Event) -> Option<String> {
+/// The node of the button the event happened in (its `data-rweb-node`).
+fn button_node(event: &Event) -> Option<NodeId> {
     let target = event.target()?.dyn_into::<Element>().ok()?;
     let button = target
-        .closest("[data-rweb-id][role=button]")
+        .closest("[data-rweb-node][role=button]")
         .ok()
         .flatten()?;
-    button.get_attribute("data-rweb-id")
+    NodeId::new(button.get_attribute("data-rweb-node")?.parse().ok()?)
 }
 
 /// Does what the shell asked: a full page load to a path, and tasks run on the event loop.
@@ -125,20 +129,21 @@ fn follow(shell: &Rc<Shell<DomMount>>, next: Next) {
     }
 }
 
-/// The page's `<main>` as the shell's [`Mount`].
+/// The page's `<main>` as the shell's [`Mount`]: a map from node id to the DOM node built for
+/// it.
 pub struct DomMount {
     document: Document,
     root: Element,
+    nodes: HashMap<NodeId, Node>,
     notice: Option<Element>,
 }
 
 impl DomMount {
-    fn build(
-        &self,
-        node: &DomNode,
-        focus: Option<&str>,
-        focused: &mut Option<Element>,
-    ) -> Option<Node> {
+    fn element(&self, node: NodeId) -> Option<&Element> {
+        self.nodes.get(&node)?.dyn_ref::<Element>()
+    }
+
+    fn build(&self, node: &DomNode) -> Option<Node> {
         match node {
             DomNode::Text(t) => Some(self.document.create_text_node(t).into()),
             DomNode::Element(e) => {
@@ -146,11 +151,8 @@ impl DomMount {
                 for (name, value) in &e.attrs {
                     let _ = el.set_attribute(name, value);
                 }
-                if focus.is_some() && e.attr("data-rweb-id") == focus && focused.is_none() {
-                    *focused = Some(el.clone());
-                }
                 for child in &e.children {
-                    if let Some(c) = self.build(child, focus, focused) {
+                    if let Some(c) = self.build(child) {
                         let _ = el.append_child(&c);
                     }
                 }
@@ -158,33 +160,85 @@ impl DomMount {
             }
         }
     }
-
-    fn replace(&self, node: &DomNode) {
-        // Keep keyboard focus on the element with the same id across renders.
-        let focus = self
-            .document
-            .active_element()
-            .filter(|a| self.root.contains(Some(a)))
-            .and_then(|a| a.get_attribute("data-rweb-id"));
-        let mut focused = None;
-        let built = self.build(node, focus.as_deref(), &mut focused);
-        self.root.set_text_content(None);
-        if let Some(built) = built {
-            let _ = self.root.append_child(&built);
-        }
-        if let Some(el) = focused.and_then(|e| e.dyn_into::<HtmlElement>().ok()) {
-            let _ = el.focus();
-        }
-    }
 }
 
 impl Mount for DomMount {
-    fn show_page(&mut self, page: &DomNode) {
-        self.replace(page);
+    fn reset(&mut self) {
+        self.nodes.clear();
+        self.root.set_text_content(None);
+    }
+
+    fn create_element(&mut self, node: NodeId) {
+        if let Ok(el) = self.document.create_element("div") {
+            let _ = el.set_attribute("data-rweb-node", &node.to_string());
+            self.nodes.insert(node, el.into());
+        }
+    }
+
+    fn create_text(&mut self, node: NodeId, text: &str) {
+        self.nodes
+            .insert(node, self.document.create_text_node(text).into());
+    }
+
+    fn set_attribute(&mut self, node: NodeId, name: &'static str, value: &str) {
+        if let Some(el) = self.element(node) {
+            let _ = el.set_attribute(name, value);
+        }
+    }
+
+    fn remove_attribute(&mut self, node: NodeId, name: &'static str) {
+        if let Some(el) = self.element(node) {
+            let _ = el.remove_attribute(name);
+        }
+    }
+
+    fn set_text(&mut self, node: NodeId, text: &str) {
+        if let Some(n) = self.nodes.get(&node) {
+            n.set_text_content(Some(text));
+        }
+    }
+
+    fn insert(&mut self, parent: NodeId, index: usize, child: NodeId) {
+        let (Some(p), Some(c)) = (self.nodes.get(&parent), self.nodes.get(&child)) else {
+            return;
+        };
+        if let Some(old) = c.parent_node() {
+            let _ = old.remove_child(c);
+        }
+        let before = u32::try_from(index)
+            .ok()
+            .and_then(|i| p.child_nodes().item(i));
+        let _ = p.insert_before(c, before.as_ref());
+    }
+
+    fn remove(&mut self, node: NodeId) {
+        if let Some(n) = self.nodes.get(&node)
+            && let Some(parent) = n.parent_node()
+        {
+            let _ = parent.remove_child(n);
+        }
+    }
+
+    fn forget(&mut self, nodes: &[NodeId]) {
+        for n in nodes {
+            self.nodes.remove(n);
+        }
+    }
+
+    fn set_root(&mut self, node: NodeId) {
+        let Some(n) = self.nodes.get(&node) else {
+            return;
+        };
+        self.root.set_text_content(None);
+        let _ = self.root.append_child(n);
     }
 
     fn show_error(&mut self, message: &str) {
-        self.replace(&dom::alert(message));
+        self.nodes.clear();
+        self.root.set_text_content(None);
+        if let Some(built) = self.build(&dom::alert(message)) {
+            let _ = self.root.append_child(&built);
+        }
     }
 
     fn show_notice(&mut self, notice: Option<&str>) {

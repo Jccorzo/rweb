@@ -15,14 +15,21 @@
 //! Document pages stay the server's HTML: it is the same document, already laid out, and it
 //! works without the shell. Scene pages stay HTML too, with a notice (the shell does not draw
 //! scenes yet; see `docs/WEB.md`). Only element pages, which are interactive, are mounted.
+//!
+//! An element page's renders arrive as view batches (`docs/VIEW.md`): a snapshot, then
+//! patches. The shell applies each to its own tree first ([`ViewReader`]); only a batch the
+//! tree accepts is replayed on the mount ([`dom::replay`]), so a refused one changes nothing on
+//! the page (a notice says why, and the next render is a whole frame).
 
 use std::cell::RefCell;
 
 use rweb_runtime::diag::Diagnostic;
 use rweb_runtime::tab::{PageOutput, View};
 use rweb_runtime::transport::LocalFuture;
-use rweb_runtime::tree::{TreeElement, TreeTab};
+use rweb_runtime::tree::TreeTab;
+use rweb_runtime::view::{Shown, ViewBatch, ViewReader};
 use rweb_runtime::{BadOrigin, Runtime};
+use rweb_view::{BatchKind, Event as ViewEvent, Limits, NodeId, encode_events};
 
 use crate::boot::{BootData, BootError};
 use crate::dom;
@@ -87,7 +94,7 @@ enum Event {
     /// The boot data cannot start the page.
     Refuse(Kept),
     /// The tab rendered.
-    Shown(View<TreeElement>),
+    Shown(View<Result<ViewBatch, Diagnostic>>),
 }
 
 /// The shell: one tab on the runtime's headless backend, and what shows it.
@@ -95,8 +102,8 @@ pub struct Shell<M: Mount> {
     _runtime: Runtime,
     tab: RefCell<TreeTab>,
     state: RefCell<ShellState>,
-    /// The view last shown, which clicks are resolved against.
-    view: RefCell<Option<View<TreeElement>>>,
+    /// The mounted page's tree, as the batches built it: what the mount shows.
+    reader: RefCell<ViewReader>,
     mount: RefCell<M>,
 }
 
@@ -117,7 +124,7 @@ impl<M: Mount> Shell<M> {
             _runtime: runtime,
             tab: RefCell::new(tab),
             state: RefCell::new(ShellState::Idle),
-            view: RefCell::new(None),
+            reader: RefCell::new(ViewReader::default()),
             mount: RefCell::new(mount),
         })
     }
@@ -135,6 +142,17 @@ impl<M: Mount> Shell<M> {
     /// The tab.
     pub fn tab(&self) -> std::cell::Ref<'_, TreeTab> {
         self.tab.borrow()
+    }
+
+    /// The mounted page's tree: what the mount shows.
+    pub fn tree(&self) -> std::rc::Rc<rweb_view::Tree> {
+        self.reader.borrow().tree().clone()
+    }
+
+    /// Sets the limits the page's batches are applied with (by default the view format's,
+    /// [`Limits::DEFAULT`]). A render past them is not shown.
+    pub fn set_view_limits(&self, limits: Limits) {
+        self.reader.borrow_mut().set_limits(limits);
     }
 
     /// Starts the page at `path` (the location's path, without query) from `boot`, the text of
@@ -160,24 +178,44 @@ impl<M: Mount> Shell<M> {
         self.apply(Event::Boot);
         let handle = self.tab.borrow().handle().clone();
         handle.open_with_props(path, data.props).await;
-        let view = self.tab.borrow_mut().render();
+        let view = self.tab.borrow_mut().render_view();
         self.apply(Event::Shown(view));
     }
 
-    /// Clicks the element with `data-rweb-id` `id` on the mounted page and shows the result.
-    /// Ignored unless the page is interactive.
+    /// Clicks the element with `data-rweb-id` `id` on the mounted page (the first in document
+    /// order) as [`Shell::click_node`] does. Ignored unless the page is interactive.
     pub fn click(&self, id: &str) -> Next {
         if *self.state.borrow() != ShellState::Interactive {
             return Next::default();
         }
-        let clicked = {
-            let view = self.view.borrow();
-            match view.as_ref() {
-                Some(view) => self.tab.borrow_mut().click(view, id),
-                None => return Next::default(),
+        let node = self
+            .reader
+            .borrow()
+            .tree()
+            .walk()
+            .find(|(_, n, _)| n.props().key() == Some(id))
+            .map(|(node, _, _)| node);
+        match node {
+            Some(node) => self.click_node(node),
+            None => {
+                let d = Diagnostic::general("view", format!("no element has id `{id}`"));
+                self.mount.borrow_mut().show_notice(Some(&d.to_string()));
+                Next::default()
             }
-        };
-        let view = self.tab.borrow_mut().render();
+        }
+    }
+
+    /// Clicks node `node` (an element's `data-rweb-node`) on the mounted page: the click goes to
+    /// the page as event bytes, and the render that follows shows. A node no longer in the page,
+    /// or one without a handler, runs nothing and shows a notice. Ignored unless the page is
+    /// interactive.
+    pub fn click_node(&self, node: NodeId) -> Next {
+        if *self.state.borrow() != ShellState::Interactive {
+            return Next::default();
+        }
+        let events = encode_events(&[ViewEvent::Click { node }]);
+        let clicked = self.tab.borrow_mut().dispatch_events(&events);
+        let view = self.tab.borrow_mut().render_view();
         self.apply(Event::Shown(view));
         if let Err(d) = clicked {
             self.mount.borrow_mut().show_notice(Some(&d.to_string()));
@@ -191,7 +229,7 @@ impl<M: Mount> Shell<M> {
         if *self.state.borrow() != ShellState::Interactive {
             return Next::default();
         }
-        let view = self.tab.borrow_mut().render();
+        let view = self.tab.borrow_mut().render_view();
         self.apply(Event::Shown(view));
         if let Some(d) = diagnostics.first() {
             self.mount.borrow_mut().show_notice(Some(&d.to_string()));
@@ -231,16 +269,12 @@ impl<M: Mount> Shell<M> {
             }
             (state @ (ShellState::Loading | ShellState::Interactive), Event::Shown(view)) => {
                 let mounted = state == ShellState::Interactive;
-                let next = match &view {
+                let next = match view {
                     View::Page {
-                        output: PageOutput::Element(root),
+                        page,
+                        output: PageOutput::Element(produced),
                         banner,
-                        ..
-                    } => {
-                        mount.show_page(&dom::describe(root));
-                        mount.show_notice(banner.as_ref().map(|b| b.to_string()).as_deref());
-                        ShellState::Interactive
-                    }
+                    } => self.show_frame(&mut *mount, mounted, page, produced, banner),
                     View::Page {
                         output: PageOutput::Document(_),
                         ..
@@ -276,10 +310,8 @@ impl<M: Mount> Shell<M> {
                         ShellState::Broken(message)
                     }
                 };
-                if next == ShellState::Interactive {
-                    *self.view.borrow_mut() = Some(view);
-                } else {
-                    *self.view.borrow_mut() = None;
+                if next != ShellState::Interactive {
+                    self.reader.borrow_mut().clear();
                 }
                 next
             }
@@ -288,5 +320,42 @@ impl<M: Mount> Shell<M> {
             (state, _) => state,
         };
         *self.state.borrow_mut() = next;
+    }
+
+    /// An element page's render: the batch goes to the tree first, and only an accepted one
+    /// reaches the mount.
+    fn show_frame(
+        &self,
+        mount: &mut M,
+        mounted: bool,
+        page: rweb_runtime::PageId,
+        produced: Result<ViewBatch, Diagnostic>,
+        banner: Option<rweb_runtime::tab::TabError>,
+    ) -> ShellState {
+        let snapshot = matches!(&produced, Ok(b) if b.kind == BatchKind::Snapshot);
+        let mut reader = self.reader.borrow_mut();
+        let (error, refused) = match reader.show(page, produced.as_ref()) {
+            Shown::Drawn(applied) => {
+                dom::replay(mount, reader.tree(), &applied, snapshot);
+                mount.show_notice(banner.as_ref().map(|b| b.to_string()).as_deref());
+                return ShellState::Interactive;
+            }
+            Shown::Kept { error, refused } | Shown::Failed { error, refused } => (error, refused),
+        };
+        if refused {
+            // The tree no longer follows the page's producer: the next render is a whole frame.
+            self.tab.borrow_mut().resync_view();
+        }
+        let message = error.to_string();
+        if reader.page() == Some(page) {
+            mount.show_notice(Some(&message));
+            ShellState::Interactive
+        } else if mounted {
+            mount.show_error(&message);
+            ShellState::Broken(message)
+        } else {
+            mount.show_notice(Some(&format!("This page is not interactive: {message}")));
+            ShellState::Kept(Kept::Failed(message))
+        }
     }
 }

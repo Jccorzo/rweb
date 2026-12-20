@@ -7,9 +7,9 @@
 //! 1. reads the page's boot data ([`boot`]): route, entry point, capabilities and props;
 //! 2. fetches only the page's code (`X-Rweb-Mode: code`) and starts the page from those props
 //!    on the client runtime's headless backend ([`shell`]);
-//! 3. for an interactive (element) page, replaces the content of `<main>` with the DOM the
-//!    element tree describes ([`dom`]) and runs clicks and tasks; document and 3D pages stay
-//!    the server's HTML.
+//! 3. for an interactive (element) page, builds the content of `<main>` from the page's view
+//!    batches and changes it in place on each render ([`dom`]), and runs clicks and tasks;
+//!    document and 3D pages stay the server's HTML.
 //!
 //! Everything but the entry point is plain Rust tested natively; the entry point (`web`, on
 //! wasm32 only) is the browser glue. `docs/WEB.md` in the repository describes the build, the
