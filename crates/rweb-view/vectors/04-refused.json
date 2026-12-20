@@ -147,6 +147,18 @@
       ]
     },
     {
+      "name": "cleared tags out of ascending order",
+      "kind": "patch",
+      "bytes": "0603011309",
+      "error": { "offset": 4, "code": "properties_out_of_order" },
+      "dump": [
+        "1 box key=\"list\" flow=column gap=4px",
+        "  2 text \"first\"",
+        "  3 box key=\"row\" flow=row",
+        "    4 text \"second\""
+      ]
+    },
+    {
       "name": "properties out of ascending order",
       "kind": "patch",
       "records": [

@@ -199,6 +199,7 @@ insert 1 2 300
                 raw("text that is not UTF-8", "08020280"),
                 raw("a bool that is not 0 or 1", "040401150102"),
                 raw("a negative zero length", "04080113050000000080"),
+                raw("cleared tags out of ascending order", "0603011309"),
                 patch(
                     "properties out of ascending order",
                     "set 1 gap=8px flow=row",

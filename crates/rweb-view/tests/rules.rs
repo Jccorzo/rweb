@@ -527,6 +527,111 @@ fn depth_is_bounded_exactly() {
 }
 
 #[test]
+fn an_insert_too_deep_is_refused_at_the_insert() {
+    // The deepest node of a chain of 6 under box 3 (105) has 7 ancestors. Under a limit of 6,
+    // an insert below it is refused at that insert, before the batch goes on.
+    let at = |n| Limits {
+        max_depth: n,
+        ..Limits::default()
+    };
+    let mut t = patch_bytes(&bytes(&chain(6)), &at(8)).unwrap();
+    let before = t.clone();
+    let create = bytes("create 60 text");
+    let b = bytes("create 60 text\ninsert 105 0 60\nremove 60");
+    let e = t.apply_patch(&b, &at(6)).unwrap_err();
+    assert_eq!(
+        (e.offset, e.kind),
+        (
+            create.len(),
+            ErrorKind::TooDeep {
+                node: id(105),
+                limit: 6
+            }
+        )
+    );
+    assert_eq!(t, before);
+}
+
+#[test]
+fn depth_is_checked_per_subtree_when_a_patch_places_few() {
+    // Many nodes and few placed subtrees: each placed subtree is walked, not the whole tree.
+    let mut wide = String::from("create 1 box\nroot 1\ncreate 3 box\ninsert 1 0 3\n");
+    for i in 0..100u32 {
+        wide.push_str(&format!(
+            "create {} text\ninsert 1 {} {}\n",
+            1000 + i,
+            i + 1,
+            1000 + i
+        ));
+    }
+    let limits = Limits {
+        max_depth: 3,
+        ..Limits::default()
+    };
+    let mut t = Tree::new();
+    t.apply_snapshot(&bytes(&wide), &limits).unwrap();
+    let ok = bytes("create 500 box\ninsert 3 0 500\ncreate 501 box\ninsert 3 1 501");
+    assert!(t.clone().apply_patch(&ok, &limits).is_ok());
+    // Box 500 at depth 3, its new child at depth 4.
+    let b = bytes("create 500 box\ninsert 3 0 500\ncreate 501 text\ninsert 500 0 501");
+    let before = t.clone();
+    let e = t.apply_patch(&b, &limits).unwrap_err();
+    assert_eq!(
+        (e.offset, e.kind),
+        (
+            b.len(),
+            ErrorKind::TooDeep {
+                node: id(501),
+                limit: 3
+            }
+        )
+    );
+    assert_eq!(t, before);
+}
+
+#[test]
+fn the_decoder_refuses_on_its_own() {
+    // Each of these is also refused when applied; `decode` must refuse them without a tree.
+    let limits = Limits {
+        max_text_bytes: 3,
+        max_value_bytes: 2,
+        ..Limits::default()
+    };
+    let refused = |b: &[u8]| decode(b, &limits).unwrap_err();
+    let clear = encode(&[Op::Clear {
+        id: id(1),
+        tags: vec![19, 9],
+    }]);
+    assert_eq!(
+        refused(&clear),
+        Error {
+            offset: 4,
+            kind: ErrorKind::PropertiesOutOfOrder { tag: 9 }
+        }
+    );
+    assert_eq!(
+        refused(&bytes("text 2 \"abcd\"")),
+        Error {
+            offset: 3,
+            kind: ErrorKind::TextTooLong { bytes: 4, limit: 3 }
+        }
+    );
+    assert!(decode(&bytes("text 2 \"abc\""), &limits).is_ok());
+    assert_eq!(
+        refused(&bytes("set 1 key=\"abc\"")).kind,
+        ErrorKind::ValueTooLong { bytes: 3, limit: 2 }
+    );
+    assert!(decode(&bytes("set 1 key=\"ab\""), &limits).is_ok());
+    assert_eq!(
+        refused(&[0x20, 0x00]),
+        Error {
+            offset: 0,
+            kind: ErrorKind::UnknownRecord { tag: 32 }
+        }
+    );
+}
+
+#[test]
 fn deep_and_long_inputs_never_recurse() {
     let limits = Limits {
         max_depth: 200_000,
