@@ -13,6 +13,7 @@ members = [
     "apps/rweb-wasm-shell",
     "apps/rweb-browser",
     "tools/rweb-shell-build",
+    "tools/rweb-bench",
     "tests/fixture-server",
     "tests/fixture-client",
 ]

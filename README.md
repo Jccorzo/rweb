@@ -43,6 +43,7 @@ pub fn order_page(order: &Order, net: OriginHttp, window: &mut Window, cx: &mut 
 | `apps/rweb-browser` | The desktop browser on GPUI: tabs, history across origins with scroll restore, a URL bar with security state and retry, permission prompts in the chrome with revocable grant pills, find and copy, a devtools drawer (source with local hot edit, transfers, cache, memory, GPU, diagnostics, console, cookies), an in-memory cookie jar per process, a tab router that sends HTML answers through the HTML fallback policy (set on the command line) and hands a sign-in back to the Rust page with its session, HTML pages in WebKit web views over the page area on macOS with an engine badge in the URL bar, `--smoke`. Its model builds on 1.94; the window needs feature `gpui` (stable). See [`docs/BROWSER.md`](docs/BROWSER.md). | built |
 | `apps/rweb-wasm-shell` | The WebAssembly shell that runs rweb pages in ordinary browsers: boots from the HTML's inline state, renders interactive pages to the DOM over the same runtime, fetches with `fetch`. See [`docs/WEB.md`](docs/WEB.md). | built |
 | `tools/rweb-shell-build` | Builds the shell's served files (wasm-bindgen as a library). | built |
+| `tools/rweb-bench` | Times page loads of the orders example behind a loopback proxy that adds a round-trip time: the desktop browser's `--smoke` run and, for reference, the server's HTML in headless Chrome over the DevTools protocol. Reports only. | built |
 
 `examples/orders` is a complete app: a list page and a page per order with loaders, an
 interactive page that calls both server functions from click handlers, a 25,000-word handbook
@@ -154,6 +155,26 @@ The document view's measurements (reported, never asserted) come from
 `cargo bench -p rweb-flow`, and with GPUI's text system from
 `cargo +stable bench -p rweb-flow --features gpui`; the 3D view's from
 `cargo bench -p rweb-3d --features wgpu`.
+
+Page load timings (reported, never asserted) come from `tools/rweb-bench`. It starts the orders
+example (release build) and a TCP proxy on loopback that holds every chunk for half a chosen
+round-trip time in each direction, and a new connection's first request for one more round trip
+(the handshake a real network costs); it does not model bandwidth, loss or TLS. Through that
+proxy it times the desktop browser's `--smoke` run, by the browser's own number (from submitting
+the URL to one frame laid out and painted) and by its own clock (from process launch to the smoke
+line), and, for reference, the same server's HTML in headless Chrome with a fresh profile: response
+start, first and largest contentful paint and `DOMContentLoaded` from the page's Performance
+Timeline, and process launch to first contentful paint. Each page is loaded cold, again in the
+same process, again in a second process on the same cache or profile, and one page after another
+in a running browser, several times at each round-trip time (0, 40 and 100 ms by default). It
+prints Markdown tables of medians, minimums, maximums and every value, writes every run as JSON
+to a file you name, and writes nothing into the repository:
+
+```sh
+cargo build --release -p rweb-example-orders
+cargo +stable build --release -p rweb-browser --features gpui
+cargo run --release -p rweb-bench -- --json /tmp/runs.json      # --help: options and clocks
+```
 
 The end-to-end gate (`crates/rweb-server/tests/e2e_fullstack_negotiation.rs`) runs the orders
 example's real server and the native client runtime over loopback: code frames before props and

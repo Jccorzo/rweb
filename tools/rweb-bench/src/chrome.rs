@@ -1,0 +1,361 @@
+//! Chrome's clock: the installed Chrome, headless, with a fresh profile, driven over the
+//! DevTools protocol; the page's own timings read from its Performance Timeline.
+//!
+//! Chrome loads pages by navigating to them (the URL on its command line, or
+//! `Page.navigate`), so it asks for them as any navigation does (`Accept: text/html, ...`) and
+//! gets the server's HTML. The timings are read after the load, by evaluating a script in the
+//! page; while waiting for the load the tool asks the page every [`POLL`]. A page whose HTML
+//! has no content (an interactive page served without the wasm shell) has no contentful
+//! paint; its run says so.
+
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+
+use crate::cdp::Cdp;
+use crate::error::{Error, Result};
+use crate::process::{ChildGuard, next_line, timed_lines};
+
+/// Where Chrome is on macOS.
+pub const DEFAULT_CHROME: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+
+/// How often the page is asked whether it has loaded.
+pub const POLL: Duration = Duration::from_millis(25);
+/// How long to wait, after the load, for the paints still missing (a page with no content
+/// never has a contentful paint).
+const PAINT_WAIT: Duration = Duration::from_secs(2);
+/// The window size (the rweb browser's window).
+const WINDOW: &str = "--window-size=1100,800";
+/// The device scale factor (a Retina display, as the rweb browser's window has on a Mac).
+const SCALE: &str = "--force-device-scale-factor=2";
+
+/// What the page says about its own load, in milliseconds from navigation start (the
+/// Navigation Timing entry's `startTime`, which is 0), except `time_origin`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Timing {
+    /// `location.href`.
+    pub href: String,
+    /// `document.readyState`.
+    pub ready_state: String,
+    /// `document.contentType` (the MIME type of the response).
+    pub content_type: String,
+    /// The navigation entry's `type` (`navigate`, `reload`, ...).
+    pub nav_type: String,
+    /// The navigation entry's `nextHopProtocol` (`http/1.1`, `h2`, ...).
+    pub protocol: String,
+    /// `performance.timeOrigin`: navigation start, in milliseconds since the Unix epoch.
+    pub time_origin: f64,
+    /// The first byte of the response.
+    pub response_start: Option<f64>,
+    /// `domContentLoadedEventStart`.
+    pub dcl: Option<f64>,
+    /// First contentful paint.
+    pub fcp: Option<f64>,
+    /// The latest largest contentful paint candidate (`renderTime`, else `startTime`).
+    pub lcp: Option<f64>,
+    /// The navigation entry's `transferSize` (0 from the cache).
+    pub transfer_size: Option<f64>,
+}
+
+/// The script that reads [`Timing`], as JSON text.
+const TIMING_SCRIPT: &str = r#"(() => {
+  const n = performance.getEntriesByType('navigation')[0];
+  const f = performance.getEntriesByName('first-contentful-paint')[0];
+  let lcp = null;
+  try {
+    const po = new PerformanceObserver(() => {});
+    po.observe({ type: 'largest-contentful-paint', buffered: true });
+    const r = po.takeRecords();
+    po.disconnect();
+    if (r.length) { const e = r[r.length - 1]; lcp = e.renderTime || e.startTime; }
+  } catch (e) {}
+  const num = (v) => (typeof v === 'number' ? v : null);
+  return JSON.stringify({
+    href: location.href,
+    ready_state: document.readyState,
+    content_type: document.contentType,
+    nav_type: n ? n.type : '',
+    protocol: n ? n.nextHopProtocol : '',
+    time_origin: performance.timeOrigin,
+    response_start: n ? num(n.responseStart) : null,
+    dcl: n ? num(n.domContentLoadedEventStart) : null,
+    fcp: f ? f.startTime : null,
+    lcp: lcp,
+    transfer_size: n ? num(n.transferSize) : null,
+  });
+})()"#;
+
+impl Timing {
+    /// Reads the script's JSON answer.
+    pub fn parse(text: &str) -> Result<Self> {
+        let v: Value = serde_json::from_str(text)?;
+        let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+        let n = |k: &str| v.get(k).and_then(Value::as_f64);
+        Ok(Self {
+            href: s("href"),
+            ready_state: s("ready_state"),
+            content_type: s("content_type"),
+            nav_type: s("nav_type"),
+            protocol: s("protocol"),
+            time_origin: n("time_origin").ok_or(Error::new("no timeOrigin"))?,
+            response_start: n("response_start"),
+            dcl: n("dcl"),
+            fcp: n("fcp"),
+            lcp: n("lcp"),
+            transfer_size: n("transfer_size"),
+        })
+    }
+
+    /// Whether this is the loaded document at `url` (and not the one whose time origin is
+    /// `previous`).
+    pub fn loaded(&self, url: &str, previous: Option<f64>) -> bool {
+        self.href == url && self.ready_state == "complete" && previous != Some(self.time_origin)
+    }
+
+    /// Whether both contentful paints are in.
+    pub fn painted(&self) -> bool {
+        self.fcp.is_some() && self.lcp.is_some()
+    }
+}
+
+/// The `ws://` address in Chrome's `DevTools listening on ws://...` line.
+pub fn parse_devtools_line(line: &str) -> Option<&str> {
+    let url = line.strip_prefix("DevTools listening on ")?.trim();
+    url.starts_with("ws://").then_some(url)
+}
+
+/// A running headless Chrome, attached to its page.
+pub struct Chrome {
+    child: ChildGuard,
+    cdp: Cdp,
+    session: String,
+    /// When it was started, in milliseconds since the Unix epoch (the clock
+    /// `performance.timeOrigin` is on).
+    pub spawned_epoch_ms: f64,
+}
+
+impl Chrome {
+    /// Starts `binary` headless on `profile` (a directory it owns), loading `url`, and attaches
+    /// to its page. Gives up after `guard`.
+    pub fn launch(binary: &Path, profile: &Path, url: &str, guard: Duration) -> Result<Self> {
+        let deadline = Instant::now() + guard;
+        let mut cmd = Command::new(binary);
+        cmd.arg("--headless")
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .arg("--remote-debugging-port=0")
+            .args([
+                "--remote-debugging-address=127.0.0.1",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-background-networking",
+                "--disable-component-update",
+                "--disable-default-apps",
+                "--disable-extensions",
+                "--disable-sync",
+                "--disable-domain-reliability",
+                "--disable-client-side-phishing-detection",
+                "--disable-background-timer-throttling",
+                "--disable-backgrounding-occluded-windows",
+                "--disable-renderer-backgrounding",
+                "--metrics-recording-only",
+                "--no-pings",
+                "--no-proxy-server",
+                "--password-store=basic",
+                "--use-mock-keychain",
+                WINDOW,
+                SCALE,
+            ])
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        let spawned_epoch_ms = epoch_ms();
+        let mut child = ChildGuard::new(
+            cmd.spawn()
+                .map_err(|e| Error::new(format!("cannot start {}: {e}", binary.display())))?,
+        );
+        let err = child.child().stderr.take().ok_or(Error::new("no stderr"))?;
+        let lines = timed_lines(err);
+        let ws_url = loop {
+            match next_line(&lines, deadline) {
+                Ok(Some((_, line))) => {
+                    if let Some(url) = parse_devtools_line(&line) {
+                        break url.to_owned();
+                    }
+                }
+                Ok(None) => return Err(Error::new("Chrome exited before DevTools listened")),
+                Err(()) => return Err(Error::new("Chrome's DevTools did not listen in time")),
+            }
+        };
+        // Chrome keeps writing to stderr; keep the pipe drained.
+        std::thread::spawn(move || for _ in lines {});
+        let mut cdp = Cdp::connect(&ws_url)?;
+        let target = loop {
+            let targets = cdp.call(None, "Target.getTargets", json!({}), deadline)?;
+            let page = targets["targetInfos"].as_array().and_then(|all| {
+                all.iter()
+                    .find(|t| t["type"] == "page")
+                    .and_then(|t| t["targetId"].as_str())
+                    .map(str::to_owned)
+            });
+            match page {
+                Some(id) => break id,
+                None if Instant::now() < deadline => std::thread::sleep(POLL),
+                None => return Err(Error::new("Chrome opened no page")),
+            }
+        };
+        let attached = cdp.call(
+            None,
+            "Target.attachToTarget",
+            json!({ "targetId": target, "flatten": true }),
+            deadline,
+        )?;
+        let session = attached["sessionId"]
+            .as_str()
+            .ok_or(Error::new("no DevTools session"))?
+            .to_owned();
+        Ok(Self {
+            child,
+            cdp,
+            session,
+            spawned_epoch_ms,
+        })
+    }
+
+    /// Chrome's product and version (`Browser.getVersion`).
+    pub fn version(&mut self) -> Result<String> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let v = self
+            .cdp
+            .call(None, "Browser.getVersion", json!({}), deadline)?;
+        Ok(v["product"].as_str().unwrap_or("unknown").to_owned())
+    }
+
+    /// The page's timings now.
+    pub fn timing(&mut self, deadline: Instant) -> Result<Timing> {
+        let v = self.cdp.call(
+            Some(&self.session),
+            "Runtime.evaluate",
+            json!({ "expression": TIMING_SCRIPT, "returnByValue": true }),
+            deadline,
+        )?;
+        let text = v["result"]["value"]
+            .as_str()
+            .ok_or_else(|| Error::new(format!("the timing script answered {v}")))?;
+        Timing::parse(text)
+    }
+
+    /// Waits until `guard` for the document at `url` (other than the one whose time origin is
+    /// `previous`) to load, then up to [`PAINT_WAIT`] more for its first and largest
+    /// contentful paints if they are not in yet, and returns its timings (without the paints
+    /// that never came).
+    pub fn wait_loaded(
+        &mut self,
+        url: &str,
+        previous: Option<f64>,
+        guard: Duration,
+    ) -> Result<Timing> {
+        let deadline = Instant::now() + guard;
+        let mut last = None;
+        let loaded = loop {
+            // A page between documents has no context to evaluate in: that is "not yet".
+            if let Ok(t) = self.timing(deadline) {
+                if t.loaded(url, previous) {
+                    break t;
+                }
+                last = Some(t);
+            }
+            if Instant::now() >= deadline {
+                return Err(Error::new(format!(
+                    "{url} did not load within {}s (last seen: {last:?})",
+                    guard.as_secs()
+                )));
+            }
+            std::thread::sleep(POLL);
+        };
+        let mut best = loaded;
+        let paint_deadline = Instant::now() + PAINT_WAIT;
+        while !best.painted() && Instant::now() < paint_deadline {
+            std::thread::sleep(POLL);
+            if let Ok(t) = self.timing(deadline.max(paint_deadline))
+                && t.time_origin == best.time_origin
+            {
+                best = t;
+            }
+        }
+        Ok(best)
+    }
+
+    /// Navigates the page to `url`.
+    pub fn navigate(&mut self, url: &str) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let v = self.cdp.call(
+            Some(&self.session),
+            "Page.navigate",
+            json!({ "url": url }),
+            deadline,
+        )?;
+        match v.get("errorText").and_then(Value::as_str) {
+            Some(e) if !e.is_empty() => Err(Error::new(format!("navigating to {url}: {e}"))),
+            _ => Ok(()),
+        }
+    }
+
+    /// Closes Chrome and waits for it to exit (so its profile is whole on disk).
+    pub fn close(mut self) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let _ = self.cdp.call(None, "Browser.close", json!({}), deadline);
+        self.child.wait_for(Duration::from_secs(15));
+    }
+}
+
+/// Now, in milliseconds since the Unix epoch.
+fn epoch_ms() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_devtools_line() {
+        assert_eq!(
+            parse_devtools_line("DevTools listening on ws://127.0.0.1:61234/devtools/browser/1-2"),
+            Some("ws://127.0.0.1:61234/devtools/browser/1-2")
+        );
+        assert_eq!(parse_devtools_line("[1220/140000.1:ERROR:foo] bar"), None);
+        assert_eq!(parse_devtools_line("DevTools listening on http://x"), None);
+    }
+
+    #[test]
+    fn timings_parse_and_say_when_loaded() {
+        let text = r#"{"href":"http://127.0.0.1:5/orders","ready_state":"complete","content_type":"text/html","nav_type":"navigate","protocol":"http/1.1","time_origin":1734000000000.5,"response_start":3.2,"dcl":9.1,"fcp":20.4,"lcp":20.4,"transfer_size":1500}"#;
+        let t = Timing::parse(text).unwrap();
+        assert_eq!(t.fcp, Some(20.4));
+        assert_eq!(t.protocol, "http/1.1");
+        assert!(t.loaded("http://127.0.0.1:5/orders", None));
+        assert!(!t.loaded("http://127.0.0.1:5/orders/1", None));
+        // The same document as before is not the new load.
+        assert!(!t.loaded("http://127.0.0.1:5/orders", Some(1734000000000.5)));
+        assert!(t.painted());
+        // Loaded but not (yet) painted: an empty page never paints.
+        let unpainted = Timing {
+            fcp: None,
+            lcp: None,
+            ..t.clone()
+        };
+        assert!(unpainted.loaded("http://127.0.0.1:5/orders", None));
+        assert!(!unpainted.painted());
+        let loading = Timing {
+            ready_state: "interactive".into(),
+            ..t
+        };
+        assert!(!loading.loaded("http://127.0.0.1:5/orders", None));
+        assert!(Timing::parse(r#"{"href":"x"}"#).is_err());
+    }
+}

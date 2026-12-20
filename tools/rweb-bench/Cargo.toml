@@ -1,0 +1,22 @@
+[package]
+name = "rweb-bench"
+description = "Times page loads behind a loopback delay proxy: the rweb browser's smoke run and, for reference, the server's HTML in a Chromium-based browser over the DevTools protocol."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The raw runs as JSON, and the DevTools protocol's messages.
+serde_json.workspace = true
+# - tungstenite: the WebSocket client the DevTools protocol runs over (blocking, over a std
+#   `TcpStream`, no TLS); everything else of the protocol is a few JSON calls here.
+tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

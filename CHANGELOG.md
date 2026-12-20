@@ -269,6 +269,11 @@ Nothing is on crates.io; every crate has `publish = false`.
   File, Edit, View, History); shortcuts and edit keys keep working while a web page has the
   keyboard focus; a web view that cannot be made shows the page as not shown. The real-window
   test `tests/os_webview_window.rs` (macOS, `RWEB_WINDOW_TEST=1`).
+- `tools/rweb-bench`: times page loads of the orders example behind a loopback delay proxy, in
+  the desktop browser (its `--smoke` run) and, for reference, in headless Chrome on the server's
+  HTML (over the DevTools protocol); Markdown tables and the raw runs as JSON. Reports only.
+- `apps/rweb-browser`: `--smoke` may be repeated; the URLs load one after another in one tab of
+  one process, one line each (`cli::SmokeRun`).
 
 ### Changed
 
@@ -330,6 +335,8 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `apps/rweb-browser`: `history::Entry` holds `shown` (`Shown`) instead of `page` and `scroll`
   (read them with `page()` and `scroll()`); `cli::Command::{Window, Smoke}` carry the
   `WebOptions`.
+- `apps/rweb-browser`: `cli::Command::Smoke` holds `urls`, and `BrowserWindow::smoke` takes the
+  URLs and a `SmokeReport` called once per line (`cli::SmokeLine`).
 - `rweb-runtime`: `transport::Request` has `credentials` (`Credentials::Include` with a
   `SiteContext`, or `Omit`): requests to the page's own origin include cookies as same-site
   requests, `CrossOriginHttp` requests omit them. `apps/rweb-browser`:

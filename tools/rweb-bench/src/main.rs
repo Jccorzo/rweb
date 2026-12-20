@@ -1,0 +1,382 @@
+//! Times page loads of the orders example behind a loopback proxy that adds a round-trip
+//! time: the rweb browser's `--smoke` run and, for reference, the same server's HTML in a
+//! Chromium-based browser over the DevTools protocol. It reports; it asserts nothing. See
+//! [`HELP`] for what each clock covers.
+
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+
+mod cdp;
+mod chrome;
+mod error;
+mod matrix;
+mod process;
+mod proxy;
+mod report;
+mod rweb;
+mod server;
+mod stats;
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+
+use crate::error::{Error, Result};
+use crate::matrix::Settings;
+use crate::process::TempDir;
+use crate::server::Server;
+
+/// The `--help` text.
+const HELP: &str = "\
+rweb-bench: times page loads of the orders example through a loopback proxy that adds a
+round-trip time, in the rweb browser and, for reference, in Chrome (the server's HTML).
+It prints Markdown tables on stdout and writes every run as JSON to the --json file. It
+asserts nothing, and writes nothing into the repository.
+
+Build first (release):
+  cargo build --release -p rweb-example-orders
+  cargo +stable build --release -p rweb-browser --features gpui
+then, from the repository's top directory:
+  cargo run --release -p rweb-bench -- --json /tmp/runs.json
+
+Options:
+  --json FILE           where the raw runs go (required)
+  --runs N              runs per case and page (default 10)
+  --rtt MS              a round-trip time; repeatable (default 0, 40 and 100)
+  --page PATH           a page; repeatable (default /orders, /orders/1,
+                        /orders/1/actions, /handbook)
+  --nav FROM TO         the in-site navigation (default /orders /orders/1)
+  --no-nav              leave the navigation out
+  --server FILE         the example server binary
+                        (default target/release/rweb-example-orders)
+  --server-addr ADDR    use a server already listening at ADDR instead
+  --shell-dir DIR       start the server with RWEB_SHELL_DIR=DIR (the wasm shell)
+  --browser FILE        the rweb browser (default target/release/rweb-browser)
+  --no-rweb             leave the rweb browser out
+  --chrome FILE         Chrome (default /Applications/Google Chrome.app/Contents/MacOS/Google Chrome)
+  --no-chrome           leave Chrome out
+  --guard SECONDS       the longest one browser process may take (default 120)
+
+The proxy (127.0.0.1, an ephemeral port) holds every chunk half the round-trip time in its
+direction, and a new connection's first byte upstream one whole round trip more (the TCP
+handshake a real network would cost). Bandwidth, loss and TLS are not modelled.
+
+Cases, each for every page at every round-trip time:
+  cold               a new process, empty cache and profile
+  warm, same process the same URL again in the same tab, right after the cold load
+  warm, new process  a second process on the cold run's cache (rweb) or profile (Chrome)
+  navigation         the second page in the same tab of a browser that loaded the first
+
+What each clock covers:
+  rweb launch to line  this tool's clock, from starting the browser process to reading
+                       the URL's smoke line: process start, GPUI, the window, the load,
+                       one frame laid out and painted (not presented on the display)
+  rweb printed         the browser's own number: from submitting the URL (for later
+                       URLs, from the previous line) to that frame; it excludes process,
+                       GPUI and window start (see docs/BROWSER.md)
+  Chrome launch to FCP this tool's launch time against the page's timeOrigin plus its
+                       first contentful paint, on the system clock (cold runs)
+  Chrome response start, FCP, LCP, DCL
+                       the page's Performance Timeline, from navigation start
+                       (DCL is domContentLoadedEventStart)
+
+Before the timed runs, each browser is launched once untimed (a fresh binary's first
+launch costs the system extra). Chrome runs headless with a fresh temporary profile, its
+own debugging port, the rweb window's size and a device scale factor of 2. The rweb
+browser opens its window briefly for each run. Nothing but loopback is used.";
+
+/// What the command line asked for.
+struct Args {
+    json: PathBuf,
+    settings: Settings,
+    server: ServerChoice,
+}
+
+enum ServerChoice {
+    Start {
+        binary: PathBuf,
+        shell_dir: Option<PathBuf>,
+    },
+    Running(SocketAddr),
+}
+
+/// Parses the arguments after the program name; `Ok(None)` for `--help`.
+fn parse(args: impl IntoIterator<Item = String>) -> std::result::Result<Option<Args>, String> {
+    let mut args = args.into_iter();
+    let mut json = None;
+    let mut runs = 10;
+    let mut rtts = Vec::new();
+    let mut pages = Vec::new();
+    let mut nav = Some(("/orders".to_owned(), "/orders/1".to_owned()));
+    let mut server_bin = PathBuf::from("target/release/rweb-example-orders");
+    let mut server_addr = None;
+    let mut shell_dir = None;
+    let mut rweb = Some(PathBuf::from("target/release/rweb-browser"));
+    let mut chrome = Some(PathBuf::from(chrome::DEFAULT_CHROME));
+    let mut guard = 120;
+    while let Some(arg) = args.next() {
+        let mut value = |name: &str| args.next().ok_or_else(|| format!("{name} needs a value"));
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(None),
+            "--json" => json = Some(PathBuf::from(value("--json")?)),
+            "--runs" => {
+                runs = value("--runs")?
+                    .parse()
+                    .ok()
+                    .filter(|n| (1..=1000).contains(n))
+                    .ok_or("--runs is a number from 1 to 1000")?;
+            }
+            "--rtt" => rtts.push(
+                value("--rtt")?
+                    .parse()
+                    .ok()
+                    .filter(|ms| *ms <= 10_000)
+                    .ok_or("--rtt is milliseconds, at most 10000")?,
+            ),
+            "--page" => {
+                let p = value("--page")?;
+                if !p.starts_with('/') {
+                    return Err(format!("--page is a path starting with /, not `{p}`"));
+                }
+                pages.push(p);
+            }
+            "--nav" => {
+                let from = value("--nav")?;
+                let to = value("--nav")?;
+                if !from.starts_with('/') || !to.starts_with('/') {
+                    return Err("--nav takes two paths starting with /".into());
+                }
+                nav = Some((from, to));
+            }
+            "--no-nav" => nav = None,
+            "--server" => server_bin = PathBuf::from(value("--server")?),
+            "--server-addr" => {
+                let a = value("--server-addr")?;
+                server_addr = Some(
+                    a.parse::<SocketAddr>()
+                        .ok()
+                        .filter(|a| a.ip().is_loopback())
+                        .ok_or(format!("--server-addr is a loopback IP:PORT, not `{a}`"))?,
+                );
+            }
+            "--shell-dir" => shell_dir = Some(PathBuf::from(value("--shell-dir")?)),
+            "--browser" => rweb = Some(PathBuf::from(value("--browser")?)),
+            "--no-rweb" => rweb = None,
+            "--chrome" => chrome = Some(PathBuf::from(value("--chrome")?)),
+            "--no-chrome" => chrome = None,
+            "--guard" => {
+                guard = value("--guard")?
+                    .parse()
+                    .ok()
+                    .filter(|s| (1..=3600).contains(s))
+                    .ok_or("--guard is seconds, from 1 to 3600")?;
+            }
+            other => return Err(format!("unexpected argument: {other}")),
+        }
+    }
+    let json = json.ok_or("--json FILE is required")?;
+    if rtts.is_empty() {
+        rtts = vec![0, 40, 100];
+    }
+    if pages.is_empty() {
+        pages = ["/orders", "/orders/1", "/orders/1/actions", "/handbook"]
+            .map(str::to_owned)
+            .to_vec();
+    }
+    let server = match (server_addr, shell_dir) {
+        (Some(_), Some(_)) => {
+            return Err("--shell-dir applies to a server this tool starts".into());
+        }
+        (Some(addr), None) => ServerChoice::Running(addr),
+        (None, shell_dir) => ServerChoice::Start {
+            binary: server_bin,
+            shell_dir,
+        },
+    };
+    Ok(Some(Args {
+        json,
+        settings: Settings {
+            runs,
+            rtts,
+            pages,
+            nav,
+            rweb,
+            chrome,
+            guard: Duration::from_secs(guard),
+        },
+        server,
+    }))
+}
+
+fn main() {
+    let args = match parse(std::env::args().skip(1)) {
+        Ok(Some(args)) => args,
+        Ok(None) => {
+            println!("{HELP}");
+            return;
+        }
+        Err(e) => {
+            eprintln!("{e}\nsee rweb-bench --help");
+            std::process::exit(2);
+        }
+    };
+    if let Err(e) = bench(args) {
+        eprintln!("rweb-bench: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn bench(mut args: Args) -> Result<()> {
+    if let Some(bin) = &args.settings.rweb {
+        matrix::exists("the rweb browser", bin)?;
+    }
+    if let Some(bin) = args.settings.chrome.clone()
+        && matrix::exists("Chrome", &bin).is_err()
+    {
+        eprintln!(
+            "Chrome is not installed at {}: timing rweb only",
+            bin.display()
+        );
+        args.settings.chrome = None;
+    }
+    if args.settings.rweb.is_none() && args.settings.chrome.is_none() {
+        return Err(Error::new("no browser to time"));
+    }
+    let server = match &args.server {
+        ServerChoice::Running(addr) => Server::running(*addr),
+        ServerChoice::Start { binary, shell_dir } => {
+            matrix::exists("the example server", binary)?;
+            Server::start(binary, shell_dir.as_deref())?
+        }
+    };
+    let started = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let tmp = TempDir::new(&format!("rweb-bench-{}", std::process::id()))?;
+    eprintln!("server at http://{}", server.addr());
+    let outcome = matrix::run(&args.settings, server.addr(), &tmp, &mut |what| {
+        eprintln!("{what}");
+    })?;
+    let s = &args.settings;
+    let path = |p: &Option<PathBuf>| p.as_ref().map(|p| p.display().to_string());
+    let doc = json!({
+        "tool": "rweb-bench",
+        "started_unix_ms": started,
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "chrome_version": outcome.chrome_version,
+        "settings": {
+            "runs": s.runs,
+            "rtts_ms": s.rtts,
+            "pages": s.pages,
+            "navigation": s.nav.as_ref().map(|(a, b)| json!([a, b])),
+            "rweb_browser": path(&s.rweb),
+            "chrome": path(&s.chrome),
+            "shell": matches!(&args.server, ServerChoice::Start { shell_dir: Some(_), .. }),
+            "chrome_poll_ms": chrome::POLL.as_millis() as u64,
+        },
+        "samples": outcome.samples.iter().map(report::Sample::json).collect::<Vec<Value>>(),
+    });
+    let text = serde_json::to_string_pretty(&doc)?;
+    std::fs::write(&args.json, text)
+        .map_err(|e| Error::new(format!("cannot write {}: {e}", args.json.display())))?;
+    if let Some(v) = &outcome.chrome_version {
+        println!("Chrome: {v}\n");
+    }
+    print!("{}", report::markdown(&outcome.samples));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(a: &[&str]) -> std::result::Result<Option<Args>, String> {
+        parse(a.iter().map(|s| (*s).to_owned()))
+    }
+
+    #[test]
+    fn defaults() {
+        let a = args(&["--json", "out.json"]).unwrap().unwrap();
+        assert_eq!(a.json, PathBuf::from("out.json"));
+        assert_eq!(a.settings.runs, 10);
+        assert_eq!(a.settings.rtts, [0, 40, 100]);
+        assert_eq!(
+            a.settings.pages,
+            ["/orders", "/orders/1", "/orders/1/actions", "/handbook"]
+        );
+        assert_eq!(
+            a.settings.nav,
+            Some(("/orders".to_owned(), "/orders/1".to_owned()))
+        );
+        assert!(a.settings.rweb.is_some() && a.settings.chrome.is_some());
+        assert!(matches!(
+            a.server,
+            ServerChoice::Start {
+                shell_dir: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn choices() {
+        let a = args(&[
+            "--json",
+            "o",
+            "--runs",
+            "3",
+            "--rtt",
+            "20",
+            "--rtt",
+            "0",
+            "--page",
+            "/handbook",
+            "--no-nav",
+            "--no-chrome",
+            "--server-addr",
+            "127.0.0.1:3000",
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(a.settings.runs, 3);
+        assert_eq!(a.settings.rtts, [20, 0]);
+        assert_eq!(a.settings.pages, ["/handbook"]);
+        assert_eq!(a.settings.nav, None);
+        assert!(a.settings.chrome.is_none());
+        assert!(matches!(a.server, ServerChoice::Running(addr) if addr.port() == 3000));
+        assert!(args(&["--help"]).unwrap().is_none());
+    }
+
+    #[test]
+    fn mistakes_are_named() {
+        for (bad, says) in [
+            (&["--runs", "3"][..], "--json FILE is required"),
+            (&["--json", "o", "--runs", "0"][..], "--runs"),
+            (&["--json", "o", "--rtt", "fast"][..], "--rtt"),
+            (&["--json", "o", "--page", "orders"][..], "starting with /"),
+            (&["--json", "o", "--nav", "/a"][..], "--nav needs a value"),
+            (
+                &["--json", "o", "--server-addr", "10.0.0.1:80"][..],
+                "loopback",
+            ),
+            (
+                &[
+                    "--json",
+                    "o",
+                    "--server-addr",
+                    "127.0.0.1:1",
+                    "--shell-dir",
+                    "d",
+                ][..],
+                "--shell-dir",
+            ),
+            (&["--json", "o", "--frob"][..], "unexpected argument"),
+        ] {
+            let e = args(bad).err().unwrap_or_default();
+            assert!(e.contains(says), "{bad:?}: {e}");
+        }
+    }
+}
