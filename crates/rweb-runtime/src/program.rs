@@ -945,7 +945,8 @@ mod tests {
                 );
             }
         }
-        // The SDK's public modules are these and `meta` (the server build's).
+        // The SDK's public modules are these, `meta` (the server build's) and `view` (an
+        // embedder's: a natively compiled page as view batches), which page code does not use.
         let lib = sdk_source("lib.rs");
         let modules: BTreeSet<String> = lib
             .items
@@ -964,6 +965,7 @@ mod tests {
         let mut expected: BTreeSet<String> =
             SDK_MODULES.iter().map(|m| m.name.to_owned()).collect();
         expected.insert("meta".to_owned());
+        expected.insert("view".to_owned());
         assert_eq!(modules, expected);
     }
 
