@@ -1,9 +1,10 @@
 # The desktop browser
 
 `apps/rweb-browser` is a desktop browser for rweb sites, on GPUI. Each browser tab drives one
-runtime tab (`Runtime::open_tree_tab`, see `RUNTIME.md`): the browser translates the runtime's
-`View<TreeElement>` itself, draws documents with `rweb-flow`'s `DocumentFlow` and scenes with
-`rweb-3d`'s `Scene3dView`, and runs page tasks on GPUI's foreground executor. Network I/O runs
+runtime tab (`Runtime::open_tree_tab`, see `RUNTIME.md`): the browser keeps an interactive
+page's tree as the view format builds it (`VIEW.md`) and draws it, draws documents with
+`rweb-flow`'s `DocumentFlow` and scenes with `rweb-3d`'s `Scene3dView`, and runs page tasks on
+GPUI's foreground executor. Network I/O runs
 on one background thread. A page a server answers with HTML instead goes to the HTML fallback
 (see [HTML pages](#html-pages)).
 
@@ -107,7 +108,15 @@ From the top of the window:
    allowed.
 6. **Find bar**, while open.
 7. **Page area.** Documents scroll; interactive pages are laid out in the area's flow; scenes
-   fill it. While the page has failed since it last showed, the last good version stays with a
+   fill it. An interactive page's renders arrive as view batches (a snapshot, then patches),
+   which the tab applies to its tree (`rweb_runtime::view::ViewReader`) within the format's
+   limits; the window draws that tree, each node as one function of its properties says
+   (`page::draw`: a box with its `BoxStyle`, text, or, for an element the browser does not know
+   and has no fallback for, its children in its place; a property it does not know is
+   ignored). A click sends the clicked node's id back to the page. A batch the tree refuses
+   never changes what shows: the last good frame stays, with a banner saying why, and the tab
+   reads as failed until a render draws again; a page past a limit on its first frame shows
+   the error page. While the page has failed since it last showed, the last good version stays with a
    banner saying what failed. A page with no good version shows an error page with Try again.
    A page whose code panicked the browser shows "The page crashed"; other tabs are unaffected.
    An HTML page shows in a web view placed exactly over the area (on macOS; elsewhere a page
@@ -277,8 +286,9 @@ hard memory, 64 live tasks per page and chains of at most 10,000 tasks spawned w
 a 64 KiB console, 50 runtime history entries. Per origin: a 32 MiB
 symbol cache, a 1 MiB key-value store, 64 MiB of GPU memory. Per load: 256 symbol fetches of at
 most 1 MiB, 16 MiB server function responses, 32 MiB model files. The browser adds: at most 100
-history entries per tab, interactive pages of at most 20,000 elements nested at most 128 deep
-(deeper or larger parts are replaced by a note), at most 64 queued clipboard, file or
+history entries per tab, interactive pages within the view format's limits (at most 20,000
+nodes nested at most 128 deep, a text node counting as a node and a level; a page past them
+keeps its last good frame with a banner, or shows the error page), at most 64 queued clipboard, file or
 system-browser requests, at most 64 diagnostics kept per tab, at most 10 redirects across
 origins per navigation, at most 8 hidden web views live per window and at most 256 web view
 events waiting for their tabs. The cookie jar holds at most 50 cookies per domain and 3000

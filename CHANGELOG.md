@@ -269,15 +269,23 @@ Nothing is on crates.io; every crate has `publish = false`.
   File, Edit, View, History); shortcuts and edit keys keep working while a web page has the
   keyboard focus; a web view that cannot be made shows the page as not shown. The real-window
   test `tests/os_webview_window.rs` (macOS, `RWEB_WINDOW_TEST=1`).
-- `rweb-view`, a byte format for UI trees that nothing produces or consumes yet
-  (`docs/VIEW.md`): records of tag, length and payload (canonical LEB128, a skip bit for what a
+- `rweb-view`, a byte format for UI trees (`docs/VIEW.md`): records of tag, length and payload (canonical LEB128, a skip bit for what a
   reader does not know), seven operations, snapshots and keyed patches told apart by the caller,
   click events in the same form; the vocabulary in `vocabulary.json` with generated Rust tables
   and a registry of assigned tags that tests keep append-only; a decoder bounded by `Limits`
   with typed errors at byte offsets; a retained `Tree` that applies a batch whole or not at all
   and keeps unknown elements with their fallback; a `Producer` that matches nodes by key and
   never reuses ids; `style::box_props`, the browser's style calls as properties; conformance
-  vectors in `vectors/`. No dependencies; builds for wasm32.
+  vectors in `vectors/`. No dependencies; builds for wasm32. Also `style::element_props` and
+  `style::failure` (the whole mapping of today's elements, shared by every producer),
+  `style::Budget` (the depth and node bounds, checked while a producer converts its own tree),
+  `Producer::resync` (a whole snapshot in which nodes that stay keep their ids), `Applied` (what
+  an accepted batch did, with the ids it removed), and a `Desc` that drops without recursing.
+- Interactive pages as view batches: `TreeTab::render_view` produces a snapshot, then patches,
+  per page instance (`rweb_runtime::view`); `view::ViewReader` is a reader's tree and decides
+  what shows when a batch cannot be; clicks come back by node id (`TreeTab::click_node`,
+  `TreeTab::dispatch_events`). `rweb::view::NativeView` does the same for a page compiled
+  natively; the orders example's actions page gives the same bytes both ways (a test).
 - `tools/rweb-bench`: times page loads of the orders example behind a loopback delay proxy, in
   the desktop browser (its `--smoke` run) and, for reference, in headless Chrome on the server's
   HTML (over the DevTools protocol); Markdown tables and the raw runs as JSON. Reports only.
@@ -285,6 +293,28 @@ Nothing is on crates.io; every crate has `publish = false`.
   one process, one line each (`cli::SmokeRun`).
 
 ### Changed
+
+- The desktop browser draws interactive pages from the tree their view batches build
+  (`page::PageFrame`, `page::draw`), and the wasm shell keeps that tree and changes the DOM in
+  place instead of replacing the content of `<main>` (elements keep their identity, focus and
+  text selection). Clicks carry the node id. For page authors and users:
+  - an element with a click handler is clickable even without `.id(..)` (before, the browser
+    ignored the handler; the shell did not);
+  - a page past a bound keeps its last good frame with a banner, or shows the error page on
+    its first frame, instead of drawing a note in place of the deeper or extra elements; the
+    bounds are the view format's in both (128 levels and 20,000 nodes, a text node counting as
+    a level and a node, a failure in place as two nodes; the shell's were 256 levels and 50,000
+    nodes);
+  - in the shell, elements have the class `rweb-box` (`rweb-error` for a failure in place)
+    instead of `rweb-div`, `rweb-h-flex` and `rweb-v-flex`, and a `data-rweb-node` attribute;
+    inline CSS lists the declarations in the format's property order; `flex_col` and
+    `flex_row` alone lay out as flex, as in the desktop browser; a short color is written in
+    full (`#aabbcc`);
+  - a failure in place is drawn as a box with the `alert` role around its text, in the same
+    color as before;
+  - a label on an element without an id is kept (in the browser it gets the node as its id).
+- `rweb-view`: `Tree::apply_snapshot` and `Tree::apply_patch` return `Applied`
+  instead of the operations alone.
 
 - `rweb-protocol`/`rweb-runtime`: an IPv6 host is kept in its canonical form
   (`http://[0:0::1]/` is `http://[::1]/`, a loopback address), and a bracketed host that is not

@@ -68,7 +68,7 @@ pixel for pixel as in a GPUI browser.
 
 | Page | What the browser shows |
 |---|---|
-| Element (interactive) | The content of `<main>` is replaced by the page's DOM; clicks and tasks run. |
+| Element (interactive) | The content of `<main>` becomes the page's DOM, changed in place on each render; clicks and tasks run. |
 | Document | The server's HTML, untouched (it is the same document). |
 | 3D scene | The server's HTML, with a notice that the shell does not draw scenes yet. |
 | Fails to load, compile or decode | The server's HTML, with a notice saying why. |
@@ -79,26 +79,38 @@ changed in one place (`Shell::apply`).
 
 ## Interactive pages in the DOM
 
-`dom::describe` turns the element tree into a description the entry module builds with
-`createElement`, `setAttribute` and `createTextNode` (never markup):
+An interactive page's renders arrive as view batches (`docs/VIEW.md`): a snapshot, then
+patches. The shell keeps the tree they build (`rweb_runtime::view::ViewReader`) and a map from
+node id to DOM node. Each batch is applied to the tree first, within the format's limits (at
+most 128 levels, a text node counting as one, and 20,000 nodes); only a batch the tree accepts
+is replayed on the DOM (`dom::replay`), with `createElement`, `createTextNode`, `setAttribute`,
+`removeAttribute`, `insertBefore` and `remove` (never markup): elements are created with their
+final attributes, existing ones get only the attributes their changed properties affect, a
+removed subtree's ids are forgotten, and `<main>` is not replaced, so elements keep their
+identity, focus and text selection across renders. A snapshot (the first frame, or the whole
+frame after a refused batch) starts from an empty `<main>`. A refused batch changes nothing on
+the page; a notice says why.
 
-- every element is a `div` with `class` `rweb-div`, `rweb-h-flex` or `rweb-v-flex`;
-  `h_flex` is a row with centered items, `v_flex` a column;
+What each node is (`dom::attrs`, one function of its properties):
+
+- a box is a `div` with `class` `rweb-box` (`rweb-error` for a failure shown in place, which
+  also has `role="alert"`); text is a text node; an element the shell does not know and has no
+  fallback for is a `div` with `class` `rweb-unknown` and `display:contents`, so its children
+  stand in its place;
 - `.id(..)` is `data-rweb-id`; `.aria_label(..)` is `aria-label`; an element with a click
-  handler gets `role="button"` and `tabindex="0"`;
-- the style methods the tree records become inline CSS, one unit being 4px as in GPUI: `p_1`,
-  `p_2`, `p_4`, `px_2`, `py_1`, `gap_1`, `gap_2`, `gap_4`, `flex`, `flex_col`, `flex_row`,
-  `flex_1`, `size_full`, `w_full`, `h_full`, `items_center`, `justify_between`,
-  `justify_center`, `text_sm` (14px), `text_lg` (18px), `text_xl` (20px), `font_bold`,
-  `border_1`, `rounded_md` (6px), `cursor_pointer`; `bg`, `text_color` and `border_color` only
-  with a color in hex (`#rgb`, `#rrggbb`, `#rrggbbaa`) or a whole number `0xRRGGBB`; anything
-  else is left out;
-- an element that failed in place is a `role="alert"` element with its message;
-- at most 256 levels and 50,000 nodes are built; past that, one alert says so.
+  handler, with or without an id, gets `role="button"` and `tabindex="0"`; every element has
+  `data-rweb-node`, its node id;
+- the style properties become inline CSS (`dom::css`), in pixels, one group per property in the
+  format's order: `flow` (`display:flex` with a direction), padding (one `padding` when all four
+  sides are equal), `gap`, `grow` (`flex:1 1 0%`), full width and height, `align`, `justify`,
+  text size, bold, border width (with `border-style:solid`), corner radius, cursor, and the
+  three colors in hex (`#rrggbb`, or `#rrggbbaa` when not opaque). The style methods map to
+  those properties as `docs/VIEW.md` section 9 says; anything else is left out.
 
 One click listener and one key listener sit on `<main>`. A click inside an element with
-`data-rweb-id` and `role="button"`, or Enter or Space on a focused one, runs its handler
-(`TreeTab::click`) and renders again; keyboard focus stays on the element with the same id.
+`data-rweb-node` and `role="button"`, or Enter or Space on a focused one, sends that node id to
+the page as an event (`Shell::click_node`, `TreeTab::dispatch_events`) and renders again; a node
+that left the page meanwhile runs nothing and shows a notice.
 Tasks the handler spawned run on the page's event loop (`TreeTab::tasks_detached` on
 `wasm_bindgen_futures::spawn_local`, under the runtime's task bounds) while the page keeps
 taking clicks; the page renders again when they finish. A navigation page code asks for with
@@ -155,10 +167,13 @@ source has no `unsafe`; the glue's is wasm-bindgen's, as in every crate that use
 ## Tests
 
 Everything but the entry module is plain Rust and tested natively (`cargo test -p
-rweb-wasm-shell`): boot data parsing with hostile input, the DOM description and its bounds,
-and the shell driver against a scripted server (element pages mount and take clicks, tasks run
-detached, documents and scenes keep the HTML, bad boot data makes no request, a page that
-breaks shows its error, navigation requests are handed on). The server's side is tested in
+rweb-wasm-shell`): boot data parsing with hostile input, the CSS of every style method and the
+attributes of a node, and the shell driver against a scripted server, with a mount that builds
+a DOM in memory from the shell's calls and checks it against the shell's tree after each render
+(element pages mount and take clicks, a click that changes one text makes one text change and
+nothing else, a refused batch reaches the mount as nothing, tasks run detached, documents and
+scenes keep the HTML, bad boot data makes no request, a page that breaks shows its error,
+navigation requests are handed on). The server's side is tested in
 `examples/orders/tests/shell.rs`.
 
 The entry module and `web::WebFetcher` are browser glue with no native test. They were run by
@@ -177,8 +192,6 @@ up; with `wasm-bindgen-test-runner` and a browser driver installed, a test crate
   methods above, `id`, `aria_label`, `child`, `children` and `on_click`. A page that uses other
   GPUI methods fails to render in the shell (it shows its error) while it works in a GPUI
   browser.
-- Each render replaces the whole content of `<main>` (keeping focus by id); there is no
-  diffing, so text selection inside the page is lost on a render.
 - Tasks show their result when every task of a click has finished, not at each intermediate
   `cx.notify()`.
 - Links and history inside the shell are full page loads; the symbol cache lives as long as

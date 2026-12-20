@@ -7,9 +7,14 @@ in another language. The reference implementation is the `rweb-view` crate
 implementation must pass. Where this document and the crate disagree, that is a bug in one of
 them.
 
-**Nothing in rweb produces or consumes the format yet.** Interactive pages still reach the
-browser and the wasm shell as the runtime's in-process tree (`docs/RUNTIME.md`). The crate has
-no dependencies and builds for `wasm32-unknown-unknown`.
+**Where rweb uses it.** Interactive pages reach their readers in this format. There is one
+producer: the client runtime turns each render of an interactive page into a batch
+(`docs/RUNTIME.md`), and `rweb::view` does the same for a page compiled natively, with the same
+mapping (section 9), so both give the same bytes. There are two readers: the desktop browser
+draws the tree its batches build (`docs/BROWSER.md`), and the wasm shell replays each batch it
+accepts on the DOM (`docs/WEB.md`). Events go back as bytes too. Batches do not cross the
+network yet: producer and reader run in one process, and only bytes cross between them. The
+crate has no dependencies and builds for `wasm32-unknown-unknown`.
 
 Conventions: a reader treats all input as hostile. Every length is checked against the bytes
 that remain and against its limit before anything is allocated; every failure is an error with
@@ -181,7 +186,7 @@ Limits are always on. One `Limits` value is passed to every decode, apply and re
 
 | Limit | Default | Bounds |
 |---|---|---|
-| `max_depth` | 128 | levels of the tree (the root is 1) |
+| `max_depth` | 128 | levels of the tree (the root is 1, and a text node is a level) |
 | `max_nodes` | 20,000 | nodes in the tree |
 | `max_text_bytes` | 1 MiB | the text of one text node |
 | `max_value_bytes` | 16 KiB | one string value |
@@ -189,8 +194,11 @@ Limits are always on. One `Limits` value is passed to every decode, apply and re
 | `max_ops` | 131,072 | records in one batch (or event sequence) |
 | `max_batch_bytes` | 16 MiB | bytes of one batch (the protocol's frame cap) |
 
-The depth and node defaults are the browser's bounds on an interactive page today. A bound is
-exact: a batch that reaches it is accepted, one past it is refused.
+The depth and node defaults are the bounds on an interactive page in the browser and the wasm
+shell: a text node counts as a level and as a node, and a failure shown in place is two nodes (a
+box and its text). A bound is exact: a batch that reaches it is accepted, one past it is
+refused. A producer of today's surface checks the depth and node bounds while it converts its
+own tree (`style::Budget`), so a page past them is refused before any batch is made.
 
 ## 5. Errors
 
@@ -262,6 +270,14 @@ batch left (exactly what a reader that applied every batch holds).
 - An unchanged description gives an empty patch.
 - A render that would break a limit or a rule fails with nothing changed; the ids it would have
   used stay free.
+- **Resync.** A reader that refused a batch no longer follows the producer. `Producer::resync`
+  makes the next render a snapshot of the whole tree (`Tree::snapshot_ops` of the tree that
+  render leaves). The render is matched as usual first, so a node that stays keeps its id, and a
+  reader still showing an older frame can name it in an event.
+- Applying a batch returns what it did (`Applied`): the operations, and every node its `remove`
+  operations took out (each with the subtree it had when it went), for a reader that mirrors
+  the tree elsewhere, such as a DOM.
+- A `Desc` drops without recursing, however deep it is.
 
 Producers in other languages need not produce the same patches: a reader accepts any valid
 batch. They must produce the same snapshot for the same tree (section 7).
@@ -298,7 +314,11 @@ malformed calls are left out, and a property is set only when it differs from it
 
 The other properties carry the rest of a node: `key` (the author's `.id(..)`), `label`
 (`.aria_label(..)`), `clickable` (a click handler) and `role` (`button` for something clickable,
-`alert` for a failure shown in place).
+`alert` for a failure shown in place). `style::element_props(kind, styles, key, label,
+clickable)` gives all of a node's properties, and `style::failure(message)` the description of
+a failure in place: a box with the `alert` role around its text. A node with a click handler is
+`clickable` with the `button` role whether or not it has a key. Every producer of today's
+surface uses these, so they agree on the bytes.
 
 ## 10. Text forms
 
@@ -369,7 +389,7 @@ vocabulary level it appeared in, and a description. Tags are only ever added:
   `RWEB_VIEW_BLESS=1 cargo test -p rweb-view --test vocabulary` after a change.
 - New entries carry the next level. A new property whose absence a reader may ignore gets an
   odd tag; one a reader must understand gets an even tag. Nothing negotiates the level between
-  a reader and a producer yet.
+  a reader and a producer yet: today both are built together.
 
 <!-- vocabulary: generated from crates/rweb-view/vocabulary.json -->
 

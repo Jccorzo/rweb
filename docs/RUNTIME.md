@@ -434,11 +434,48 @@ pages printed (see Console above).
 
 ## Backends
 
-- `tree::TreeBackend`: a headless element tree (`TreeTab` renders, clicks by element id, runs
-  tasks). Always built; used by the tests and by the wasm shell, which turns the tree into DOM.
-  `TreeTab::run_tasks` drives the queued tasks while borrowing the tab; `TreeTab::tasks_detached`
-  returns the same work as a future that does not, so an embedder with an event loop spawns it
-  and keeps rendering and clicking while the tasks wait on the network.
+- `tree::TreeBackend`: a headless element tree (`TreeTab` renders, clicks, runs tasks). Always
+  built; used by the tests, the desktop browser and the wasm shell. `TreeTab::run_tasks` drives
+  the queued tasks while borrowing the tab; `TreeTab::tasks_detached` returns the same work as a
+  future that does not, so an embedder with an event loop spawns it and keeps rendering and
+  clicking while the tasks wait on the network.
+
+## Interactive pages as the view format
+
+A drawing side does not walk the runtime's tree: it reads an interactive page in the view format
+(`docs/VIEW.md`), the same bytes it could receive from another process.
+
+- `TreeTab::render_view` renders the page and turns its tree into a batch
+  (`view::ViewBatch`): `view::describe` maps each element with `rweb_view::style::element_props`
+  (`div`, `h_flex` and `v_flex` are boxes; `.id` is the `key`, `.aria_label` the `label`; a click
+  handler makes the node `clickable` with the `button` role, with or without an id; text is a
+  text node; a failure in place is a box with the `alert` role and its text; empty elements are
+  left out), and a `rweb_view::Producer` that lives as long as the page instance makes the
+  first render a snapshot and later ones patches.
+- One state says which page instance the producer belongs to. A new page instance (a
+  navigation, a reload, back or forward, a page shown again after an error) starts a new
+  producer, so a render of another instance is always a snapshot, never a patch of the old tree.
+  A render that is not an interactive page ends it.
+- The conversion is bounded while it walks: a page nested deeper than 128 levels (a text node
+  counts as one) or with more than 20,000 nodes is a diagnostic, and no batch is made.
+- `view::ViewReader` is the drawing side's tree and the one place that decides what shows: a
+  snapshot replaces the tree; a patch applies only to the tree of the same page instance and the
+  batch just before it; a batch the tree refuses changes nothing. When a render cannot be shown,
+  the last good frame of the same page stays (`Shown::Kept`, shown with a banner); a page with no
+  good frame has none (`Shown::Failed`). After a refused batch the producer resyncs
+  (`TreeTab::resync_view`): the next batch is a whole snapshot in which the nodes that stayed
+  keep their ids.
+- Clicks come back by node id: `TreeTab::click_node`, or `TreeTab::dispatch_events` with the
+  format's event bytes. The handlers are kept by node id for the tree last produced; a node
+  that is not in it (a click that raced a render) or has no handler is a diagnostic and runs
+  nothing. `TreeTab::click(view, id)` still clicks by author id, resolved to the first node with
+  that key.
+- `rweb::view` in the SDK does the same for a page compiled natively (`NativeView`), with the
+  same mapping, so a page gives the same bytes compiled and interpreted. The SDK records a
+  color style natively in a form the mapping does not read (`bg(r, g, b, a)` with float
+  components), and the interpreter shows the same call as a value it does not read either, so
+  `bg(Color::rgb(..))` draws no color in either. A color written `bg("#rrggbb")` or
+  `bg(0xRRGGBB)` applies, but only the interpreter accepts that form.
 - `gpui::GpuiBackend` (feature `gpui`, `cargo +stable` only, `gpui-kit = "=0.10.0"`): the
   backend `hot-ui`'s bridge macro generates, with the runtime's host table added once
   (`gpui::backend`). `Runtime::open_gpui_tab` ties a tab to its window. Tested headlessly with
