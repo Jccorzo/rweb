@@ -24,7 +24,7 @@ pub(crate) type Handler = Rc<hot_ui::HotClosure<TreeBackend>>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewBatch {
     /// The producer it came from. A new page instance (a navigation, a reload, back or forward,
-    /// a page shown again after an error) and a producer that restarted get a new one.
+    /// a page shown again after an error) and a producer that resynced get a new one.
     pub instance: u64,
     /// Its place in that producer's batches: the snapshot is 0, each patch one more.
     pub seq: u64,
@@ -132,8 +132,8 @@ pub enum Shown {
         /// Why.
         error: Diagnostic,
         /// Whether the reader refused the producer's batch (rather than the producer failing to
-        /// make one): the producer must then start over with a snapshot
-        /// ([`crate::tree::TreeTab::restart_view`]), since the tree no longer follows it.
+        /// make one): the producer must then send a whole snapshot
+        /// ([`crate::tree::TreeTab::resync_view`]), since the tree no longer follows it.
         refused: bool,
     },
     /// Nothing of this page can be shown (its first frame cannot): the error view. The tree is

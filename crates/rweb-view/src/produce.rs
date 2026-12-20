@@ -171,6 +171,8 @@ pub struct Producer {
     tree: Tree,
     next_id: u64,
     limits: Limits,
+    /// The next batch is a whole snapshot whatever the tree holds ([`Producer::resync`]).
+    resync: bool,
 }
 
 impl Producer {
@@ -180,6 +182,7 @@ impl Producer {
             tree: Tree::new(),
             next_id: 1,
             limits,
+            resync: false,
         }
     }
 
@@ -188,11 +191,12 @@ impl Producer {
         &self.tree
     }
 
-    /// Forgets the tree its batches built, so the next render is a snapshot again: what a
-    /// producer does when its reader refused a batch and needs a whole frame. The ids it gave
-    /// stay used; the snapshot goes on from the next one.
-    pub fn restart(&mut self) {
-        self.tree = Tree::new();
+    /// Makes the next render a snapshot of the whole tree: what a producer does when its
+    /// reader refused a batch and no longer follows it. The render is matched against the last
+    /// tree as usual, so a node that stays keeps its id (a reader still showing an older frame
+    /// can name it), and the snapshot is the resulting tree's ([`Tree::snapshot_ops`]).
+    pub fn resync(&mut self) {
+        self.resync = true;
     }
 
     /// The batch that turns the last tree into `desc`: a snapshot the first time (and after
@@ -213,6 +217,12 @@ impl Producer {
         };
         applied.map_err(ProduceError::Refused)?;
         self.next_id = next;
+        if std::mem::take(&mut self.resync) {
+            return Ok(Produced {
+                kind: BatchKind::Snapshot,
+                ops: self.tree.snapshot_ops(),
+            });
+        }
         Ok(Produced { kind, ops })
     }
 }

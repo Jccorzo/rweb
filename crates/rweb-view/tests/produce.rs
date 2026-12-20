@@ -268,35 +268,55 @@ fn a_very_deep_description_drops_without_recursing() {
 }
 
 #[test]
-fn a_restarted_producer_sends_a_snapshot_with_ids_it_never_gave() {
+fn a_resynced_producer_sends_the_whole_tree_and_nodes_that_stay_keep_their_ids() {
     let mut p = Producer::new(Limits::default());
-    assert_eq!(p.render(&list(&["a"])).unwrap().kind, BatchKind::Snapshot);
-    p.restart();
-    assert!(p.tree().is_empty());
-    let out = p.render(&list(&["a"])).unwrap();
+    assert_eq!(
+        p.render(&list(&["a", "b"])).unwrap().kind,
+        BatchKind::Snapshot
+    );
+    p.resync();
+    // `b` goes and `c` comes: `a` keeps ids 2 and 3, `c` gets new ones.
+    let out = p.render(&list(&["a", "c"])).unwrap();
     assert_eq!(out.kind, BatchKind::Snapshot);
-    // Ids 1 to 3 went to the first snapshot; the restart goes on from 4.
     assert_eq!(
         lines(&out.ops),
         [
-            "create 4 box",
-            "root 4",
-            "create 5 box",
-            "set 5 key=\"a\"",
-            "insert 4 0 5",
-            "create 6 text",
-            "text 6 \"a\"",
-            "insert 5 0 6"
+            "create 1 box",
+            "root 1",
+            "create 2 box",
+            "set 2 key=\"a\"",
+            "insert 1 0 2",
+            "create 3 text",
+            "text 3 \"a\"",
+            "insert 2 0 3",
+            "create 6 box",
+            "set 6 key=\"c\"",
+            "insert 1 1 6",
+            "create 7 text",
+            "text 7 \"c\"",
+            "insert 6 0 7"
         ]
     );
+    assert_eq!(out.ops, p.tree().snapshot_ops());
+    // A reader that missed batches takes it whole, and then follows the patches.
     let mut reader = Tree::new();
     reader
         .apply_snapshot(&out.encode(), &Limits::default())
         .unwrap();
     assert_eq!(
-        reader_follows(&mut p, &mut reader, &list(&["a"])),
+        reader_follows(&mut p, &mut reader, &list(&["a", "c"])),
         Vec::<String>::new()
     );
+    // A resync that fails stays asked for.
+    p.resync();
+    let bad = Desc {
+        kind: NodeKind::Known(Element::Text),
+        props: Props::new(),
+        content: DescContent::Children(vec![]),
+    };
+    assert!(p.render(&bad).is_err());
+    assert_eq!(p.render(&list(&["a"])).unwrap().kind, BatchKind::Snapshot);
+    assert_eq!(p.render(&list(&["a"])).unwrap().kind, BatchKind::Patch);
 }
 
 #[test]

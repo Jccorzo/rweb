@@ -152,10 +152,10 @@ impl NativeView {
         self.producer.tree()
     }
 
-    /// The next render is a snapshot again (its reader refused a batch).
-    pub fn restart(&mut self) {
-        self.producer.restart();
-        self.handlers.clear();
+    /// The next render is a snapshot of the whole tree (its reader refused a batch); nodes
+    /// that stay keep their ids ([`Producer::resync`]).
+    pub fn resync(&mut self) {
+        self.producer.resync();
     }
 
     /// Runs the click handler of node `node`. A node not in the tree last produced, or one
@@ -270,7 +270,7 @@ mod tests {
         let patch = v.render(&page(2, clicks.clone())).unwrap();
         assert_eq!(patch.kind, BatchKind::Patch);
         assert_eq!(patch.ops.len(), 1);
-        v.restart();
+        v.resync();
         assert_eq!(
             v.render(&page(2, clicks)).unwrap().kind,
             BatchKind::Snapshot

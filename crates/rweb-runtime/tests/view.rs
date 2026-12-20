@@ -371,7 +371,7 @@ fn the_conversion_counts_text_as_a_level_and_failures_as_two_nodes() {
 }
 
 #[test]
-fn a_reader_refuses_a_patch_out_of_order_or_past_its_limits_and_the_producer_restarts() {
+fn a_reader_refuses_a_patch_out_of_order_or_past_its_limits_and_the_producer_resyncs() {
     let (_s, _rt, mut t) = counter_tab();
     let mut reader = ViewReader::default();
     let (page, first) = ok(t.render_view());
@@ -391,19 +391,17 @@ fn a_reader_refuses_a_patch_out_of_order_or_past_its_limits_and_the_producer_res
     assert_eq!(reader.tree().snapshot(), before);
     drop(skipped);
 
-    // The producer starts over: a snapshot the reader takes.
-    t.restart_view();
+    // The producer sends the whole tree, a snapshot the reader takes.
+    t.resync_view();
+    // Meanwhile a click on the frame the reader still shows reaches its node.
+    t.click_node(inc).unwrap();
     let (_, again) = ok(t.render_view());
     assert_eq!((again.kind, again.seq), (BatchKind::Snapshot, 0));
     assert_ne!(again.instance, first.instance);
     assert!(matches!(reader.show(page, Ok(&again)), Shown::Drawn(_)));
-    assert_eq!(text_of(reader.tree(), "n"), "2");
-    // The restarted snapshot's ids are new: the old ones are not reused.
-    assert_ne!(node(reader.tree(), "inc"), inc);
-    assert!(
-        t.click_node(inc).is_err(),
-        "a click on the old node raced the restart"
-    );
+    assert_eq!(text_of(reader.tree(), "n"), "3");
+    // The nodes that stayed kept their ids.
+    assert_eq!(node(reader.tree(), "inc"), inc);
 
     // A reader with a tighter text bound refuses a patch: the tree is unchanged.
     let mut strict = ViewReader::new(Limits {
@@ -429,7 +427,7 @@ fn a_reader_refuses_a_patch_out_of_order_or_past_its_limits_and_the_producer_res
     assert_eq!(strict.tree().snapshot(), kept);
 
     // A snapshot of another page it refuses leaves no frame.
-    t.restart_view();
+    t.resync_view();
     let (_, snapshot) = ok(t.render_view());
     let other = PageId(page.0 + 100);
     let mut tiny = ViewReader::new(Limits {

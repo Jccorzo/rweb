@@ -18,7 +18,7 @@
 //!   Page(P) ──element render of P──▶ Page(P)          (a patch)
 //!   Page(P) ──element render of Q──▶ Page(Q)          (a new producer: a snapshot)
 //!   any ──a render that is not an element page──▶ Idle
-//!   Page(P) ──restart_view──▶ Page(P)                 (a new producer: a snapshot)
+//!   Page(P) ──resync_view──▶ Page(P)                  (a new instance: a whole snapshot)
 //! ```
 
 use std::cell::{Cell, RefCell};
@@ -354,13 +354,13 @@ impl UiBackend for TreeBackend {
 }
 
 /// The view producer of the page instance a [`TreeTab`] last rendered as an element page. See
-/// the module documentation; `TreeTab::produce`, `TreeTab::restart_view` and `TreeTab::end_view`
+/// the module documentation; `TreeTab::produce`, `TreeTab::resync_view` and `TreeTab::end_view`
 /// are the only places it changes.
 enum Producing {
     /// No element page rendered since the last render that was not one.
     Idle,
     /// Producing for one page instance.
-    Page(PageProducer),
+    Page(Box<PageProducer>),
 }
 
 /// A producer for one page instance, and the click handlers of the tree it last produced.
@@ -483,7 +483,7 @@ impl TreeTab {
     /// instance (see the module documentation).
     fn produce(&mut self, page: PageId, root: &TreeElement) -> Result<ViewBatch, Diagnostic> {
         if !matches!(&self.producing, Producing::Page(p) if p.page == page) {
-            self.producing = Producing::Page(self.new_producer(page));
+            self.producing = Producing::Page(Box::new(self.new_producer(page)));
         }
         let Producing::Page(p) = &mut self.producing else {
             return Err(Diagnostic::general("view", "no producer"));
@@ -524,15 +524,16 @@ impl TreeTab {
     }
 
     /// The reader refused a batch and no longer follows the producer: the next render of the
-    /// same page is a snapshot again, from a new producer instance (node ids are not reused).
-    pub fn restart_view(&mut self) {
+    /// same page is a snapshot of the whole tree, as a new instance. Nodes that stay keep their
+    /// ids ([`rweb_view::Producer::resync`]), so a click on the frame the reader still shows
+    /// reaches its node.
+    pub fn resync_view(&mut self) {
         let instance = self.next_instance;
         if let Producing::Page(p) = &mut self.producing {
             self.next_instance += 1;
-            p.producer.restart();
+            p.producer.resync();
             p.instance = instance;
             p.seq = 0;
-            p.handlers.clear();
         }
     }
 
