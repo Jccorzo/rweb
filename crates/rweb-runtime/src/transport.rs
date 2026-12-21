@@ -203,9 +203,17 @@ pub enum TransferKind {
     /// A frame of a page or conflict stream arrived whole.
     Frame {
         /// The frame's kind (`route header`, `code`, `props`, `deferred code`, `delta`,
-        /// `guest module`, `guest input`, `first frame`, `document`, `scene`, `server error`).
+        /// `guest module`, `guest input`, `first frame`, `document`, `scene`, `guest bytes`,
+        /// `server error`).
         kind: &'static str,
         /// The bytes it took on the wire (the stream's header included, for the first).
+        bytes: usize,
+    },
+    /// A page's guest module was had, verified: where its bytes came from.
+    Module {
+        /// Where.
+        from: crate::guest::ModuleFrom,
+        /// Its size, in bytes (uncompressed).
         bytes: usize,
     },
 }
@@ -271,6 +279,10 @@ impl TransferStats {
             status: response.status,
             reused: response.reused,
         });
+    }
+
+    pub(crate) fn add_module(&self, from: crate::guest::ModuleFrom, bytes: usize) {
+        self.record(TransferKind::Module { from, bytes });
     }
 
     fn record(&self, kind: TransferKind) {
@@ -415,15 +427,18 @@ pub fn decompress(c: &Compressed, limits: &FrameLimits) -> Result<Vec<u8>, LoadE
     Ok(out)
 }
 
-/// The request for a page: `GET` with the frame media type, the cache digest, the mode and the
-/// kinds of page the client draws from data (`drawn`; no header when none), as a navigation
-/// started in cookie context `site`.
+/// The request for a page: `GET` with the frame media type, the cache digest, the mode, the
+/// kinds of page the client draws from data (`drawn`; no header when none) and, for a client
+/// that runs guest modules, those of the origin it holds (`held`, on a full request only; no
+/// header without it), as a navigation started in cookie context `site`.
+#[allow(clippy::too_many_arguments)]
 pub fn page_request(
     origin: &str,
     path: &str,
     digest: &CacheDigest,
     mode: RequestMode,
     drawn: DataKinds,
+    held: Option<&http::HeldGuests>,
     site: SiteContext,
 ) -> Request {
     let mut headers = vec![
@@ -433,6 +448,9 @@ pub fn page_request(
     ];
     if let Some(value) = drawn.to_header() {
         headers.push((http::HEADER_DATA.into(), value));
+    }
+    if let Some(held) = held.filter(|_| mode == RequestMode::Full) {
+        headers.push((http::HEADER_GUESTS.into(), held.to_header()));
     }
     Request {
         method: Method::Get,
@@ -464,6 +482,10 @@ pub enum StreamItem {
     /// The page's first frame, rendered by the server (`FIRST_FRAME_ZSTD`): the bytes of a
     /// view snapshot batch, decompressed but not yet applied to a tree.
     FirstFrame(Vec<u8>),
+    /// The announced guest module's bytes (`GUEST_BYTES_ZSTD`), the stream's last frame, as
+    /// they came: still compressed, and not checked against the announcement yet (see
+    /// [`crate::Runtime::accept_streamed_module`]).
+    GuestBytes(Compressed),
     /// A document or scene page's data (`DOCUMENT_ZSTD`, `SCENE_ZSTD`), decompressed and
     /// decoded: the value the page renders, drawn without its code.
     Data {
@@ -587,6 +609,7 @@ impl PageStream {
             Frame::FirstFrame(c) => StreamItem::FirstFrame(decompress(&c, &self.limits)?),
             Frame::Document(c) => self.data(DataKind::Document, &c)?,
             Frame::Scene(c) => self.data(DataKind::Scene, &c)?,
+            Frame::GuestBytes(c) => StreamItem::GuestBytes(c),
             Frame::ServerError(e) => StreamItem::ServerError(e),
         })
     }
@@ -619,6 +642,7 @@ fn frame_kind(frame: &Frame) -> &'static str {
         Frame::FirstFrame(_) => "first frame",
         Frame::Document(_) => "document",
         Frame::Scene(_) => "scene",
+        Frame::GuestBytes(_) => "guest bytes",
         Frame::ServerError(_) => "server error",
     }
 }
@@ -636,11 +660,12 @@ pub async fn open_page(
     digest: &CacheDigest,
     mode: RequestMode,
     drawn: DataKinds,
+    held: Option<&http::HeldGuests>,
     site: SiteContext,
     limits: &RuntimeLimits,
     stats: &TransferStats,
 ) -> Result<PageStream, LoadError> {
-    let request = page_request(origin, path, digest, mode, drawn, site);
+    let request = page_request(origin, path, digest, mode, drawn, held, site);
     open_request(fetcher, origin, request, limits, stats).await
 }
 
@@ -1474,6 +1499,7 @@ mod tests {
                 &digest,
                 RequestMode::Full,
                 DataKinds::NONE,
+                None,
                 SiteContext::SameSite,
                 &limits,
                 &stats,
@@ -1512,6 +1538,7 @@ mod tests {
                 &digest,
                 RequestMode::Full,
                 DataKinds::NONE,
+                None,
                 site,
                 &limits,
                 &stats,

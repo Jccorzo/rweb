@@ -13,10 +13,12 @@
 //! memory is the order on the store, and trims back to its budget as it loads; whatever it
 //! evicts, then or later, it removes from the store. [`disk::DiskStore`] keeps items on disk.
 //!
-//! [`modules::ModuleStore`] keeps guest module bytes on disk beside them, by hash.
+//! [`modules::ModuleStore`] keeps guest module bytes on disk beside them, by hash, and
+//! [`kept::ModuleKeep`] holds the modules a runtime has, in memory and over that store.
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod disk;
+pub mod kept;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod modules;
 

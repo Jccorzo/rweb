@@ -7,7 +7,7 @@ mod support;
 use std::rc::Rc;
 
 use rweb_protocol::frame::{Compressed, FrameDecoder, FrameLimits, StreamFlags};
-use rweb_protocol::payload::{GuestInput, GuestModule};
+use rweb_protocol::payload::{GuestBytes, GuestInput, GuestModule};
 use rweb_protocol::{Frame, FrameEncoder};
 use rweb_runtime::guest::{GuestEngine, StopReason, VerifiedModule};
 use rweb_runtime::tab::TabState;
@@ -62,6 +62,7 @@ fn guest_stream(frame: bool) -> (Vec<u8>, Vec<u8>) {
         size: 8,
         contract: rweb_view::guest::CONTRACT,
         level: rweb_view::vocab::LEVEL,
+        bytes: GuestBytes::Address,
     }))
     .unwrap();
     // The page's own header and code, through this stream's encoder.

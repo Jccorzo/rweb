@@ -158,6 +158,33 @@ impl ModuleStore {
         }
     }
 
+    /// The hashes of the modules kept for `origin`, the most recently used first, at most
+    /// `max` of them (of at most [`MAX_LISTED`] files looked at). Only the names are read, not
+    /// the bytes: a module listed here may still fail [`ModuleStore::read`]'s check, and is then
+    /// a miss.
+    pub fn held(&self, origin: &str, max: usize) -> Vec<ModuleHash> {
+        let Ok(files) = fs::read_dir(self.dir.join(DiskStore::partition_name(origin))) else {
+            return Vec::new();
+        };
+        let mut found: Vec<(SystemTime, ModuleHash)> = files
+            .flatten()
+            .take(MAX_LISTED)
+            .filter_map(|file| {
+                let name = file.file_name();
+                let name = name.to_str()?;
+                // Only names as the store writes them (lowercase), as a listing counts them.
+                let hash = ModuleHash::parse(name).filter(|h| h.to_string() == name)?;
+                let meta = fs::symlink_metadata(file.path()).ok()?;
+                meta.is_file().then(|| {
+                    let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                    (modified, hash)
+                })
+            })
+            .collect();
+        found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.0.cmp(&b.1.0)));
+        found.into_iter().take(max).map(|(_, hash)| hash).collect()
+    }
+
     /// The bytes the store holds (of at most [`MAX_LISTED`] files).
     pub fn total_bytes(&self) -> u64 {
         self.list().iter().map(|f| f.size).sum()

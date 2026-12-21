@@ -50,10 +50,13 @@ use rweb::data::PageData;
 use rweb::doc::Document;
 use rweb::scene::Scene3dDesc;
 use rweb_protocol::cookie::SiteContext;
+use rweb_protocol::frame::Compressed;
 use rweb_protocol::frame::StreamFlags;
 use rweb_protocol::http::{DataKind, RequestMode};
 use rweb_protocol::page::PageParam;
-use rweb_protocol::payload::{CodeBundle, GuestModule as GuestOffer, ModuleManifest, RouteHeader};
+use rweb_protocol::payload::{
+    CodeBundle, GuestBytes, GuestModule as GuestOffer, ModuleManifest, RouteHeader,
+};
 use rweb_protocol::{Capability, RoutePattern, SymbolHash};
 
 use crate::arena::{self, MemoryUse, Pressure};
@@ -362,12 +365,43 @@ pub struct FirstFrame {
 }
 
 /// What a navigation's stream brought ahead of its props for an embedder that runs guests:
-/// the guest module it announced, then the page's first frame once that arrived.
+/// the guest module it announced, then the page's first frame once that arrived, and the
+/// module's bytes when the stream carries them (after the props).
 #[derive(Debug)]
 struct Ahead {
     nav: NavId,
     module: GuestOffer,
     frame: Option<FirstFrame>,
+    bytes: StreamedBytes,
+}
+
+/// Where the bytes of the module a navigation's stream announced are, as far as the stream
+/// goes: they arrive once, are handed out once ([`TabHandle::streamed_module`]), and a stream
+/// that ends without them says so, so whoever waits for them stops waiting. Moved only by
+/// [`TabInstance::move_bytes`].
+#[derive(Debug)]
+enum StreamedBytes {
+    /// The announcement said they are at the module's address: the stream carries none.
+    NotPromised,
+    /// The announcement said they follow, and they have not arrived yet.
+    Expected,
+    /// They arrived, as the stream carried them (not checked yet).
+    Arrived(Compressed),
+    /// They were handed out.
+    Taken,
+    /// The stream ended, failed or was dropped before they arrived.
+    Gone,
+}
+
+/// What moves a navigation's [`StreamedBytes`].
+#[derive(Debug)]
+enum BytesMove {
+    /// The stream's `GUEST_BYTES_ZSTD` arrived.
+    Arrive(Compressed),
+    /// The stream is over without them.
+    End,
+    /// Whoever waits for them takes them.
+    Take,
 }
 
 /// What moves a tab. Load events carry their navigation's id.
@@ -781,14 +815,48 @@ impl<B: TabBackend> TabInstance<B> {
         if !self.is_current(nav) {
             return;
         }
+        let bytes = match module.bytes {
+            GuestBytes::Stream => StreamedBytes::Expected,
+            GuestBytes::Address => StreamedBytes::NotPromised,
+        };
         self.ahead = Some(Ahead {
             nav,
             module,
             frame: None,
+            bytes,
         });
         for w in self.waiters.drain(..) {
             w.wake();
         }
+    }
+
+    /// Moves the module bytes of navigation `nav`'s stream by `mv`: the one place they move.
+    /// Only that navigation's record moves (a newer navigation's announcement replaced it, so
+    /// an older stream's bytes never land on a newer one's), and only forward: bytes arrive
+    /// only where they are expected, end only what still waits, and are taken once. Returns
+    /// the bytes taken; wakes whoever waits on the tab when something moved.
+    fn move_bytes(&mut self, nav: NavId, mv: BytesMove) -> Option<Compressed> {
+        let ahead = self.ahead.as_mut().filter(|a| a.nav == nav)?;
+        let (next, taken) = match (std::mem::replace(&mut ahead.bytes, StreamedBytes::Gone), mv) {
+            (StreamedBytes::Expected, BytesMove::Arrive(c)) => (StreamedBytes::Arrived(c), None),
+            (StreamedBytes::Expected, BytesMove::End) => (StreamedBytes::Gone, None),
+            (StreamedBytes::Arrived(c), BytesMove::Take) => (StreamedBytes::Taken, Some(c)),
+            (state, _) => {
+                ahead.bytes = state;
+                return None;
+            }
+        };
+        ahead.bytes = next;
+        for w in self.waiters.drain(..) {
+            w.wake();
+        }
+        taken
+    }
+
+    /// Whether navigation `nav` is still the newest one the tab began, and the tab is open:
+    /// the guard of what a stream does after its page was held.
+    fn is_newest(&self, nav: NavId) -> bool {
+        self.next_nav == nav.0 && !matches!(self.state, TabState::Closed)
     }
 
     /// Notes that navigation `nav`'s stream sent the page's first frame, `bytes`: the page's
@@ -1745,6 +1813,50 @@ impl<B: TabBackend> TabHandle<B> {
         .await
     }
 
+    /// Resolves with the bytes of guest module `module` that the stream of the newest
+    /// navigation carries for it (`GUEST_BYTES_ZSTD`, after the props), as they came: still
+    /// compressed and not checked (see [`crate::Runtime::accept_streamed_module`]). They are
+    /// handed out once. Resolves with `None` when they cannot come: that navigation's stream
+    /// did not announce `module`, or said the bytes are at its address, or ended, failed or was
+    /// dropped without them, or a newer navigation began, or the tab closed.
+    ///
+    /// It is about the newest navigation when first polled: once that one is overtaken, it
+    /// resolves with `None`, never with a newer navigation's bytes.
+    pub async fn streamed_module(&self, module: &[u8; 32]) -> Option<Compressed> {
+        let mut about: Option<Option<NavId>> = None;
+        std::future::poll_fn(|cx| {
+            let mut tab = self.0.inner.borrow_mut();
+            let newest = NavId(tab.next_nav);
+            let Some(nav) = *about.get_or_insert_with(|| {
+                tab.ahead
+                    .as_ref()
+                    .filter(|a| a.nav == newest && &a.module.module == module)
+                    .map(|a| a.nav)
+            }) else {
+                return std::task::Poll::Ready(None);
+            };
+            if !tab.is_newest(nav) {
+                return std::task::Poll::Ready(None);
+            }
+            match tab
+                .ahead
+                .as_ref()
+                .filter(|a| a.nav == nav)
+                .map(|a| &a.bytes)
+            {
+                Some(StreamedBytes::Expected) => {
+                    tab.waiters.push(cx.waker().clone());
+                    std::task::Poll::Pending
+                }
+                Some(StreamedBytes::Arrived(_)) => {
+                    std::task::Poll::Ready(tab.move_bytes(nav, BytesMove::Take))
+                }
+                _ => std::task::Poll::Ready(None),
+            }
+        })
+        .await
+    }
+
     /// Compiles the held page ([`TabState::Held`]): its code and props as the stream brought
     /// them go through the same steps as a stream's, as a navigation that replaces the held
     /// entry, and the page keeps its id. For an embedder whose guest could not run (or that
@@ -1884,7 +1996,11 @@ impl<B: TabBackend> TabHandle<B> {
     }
 
     async fn load(&self, nav: NavId, path: String, site: SiteContext) {
-        if let Err(error) = self.load_inner(nav, &path, None, site).await {
+        let loaded = self.load_inner(nav, &path, None, site).await;
+        // However the load ended, module bytes its stream promised and did not bring are not
+        // coming: whoever waits for them stops waiting.
+        self.borrow_mut().move_bytes(nav, BytesMove::End);
+        if let Err(error) = loaded {
             self.borrow_mut().apply(TabEvent::LoadFailed { nav, error });
         }
         self.settle();
@@ -1908,6 +2024,11 @@ impl<B: TabBackend> TabHandle<B> {
         };
         let shared = ctx.shared.clone();
         let limits = shared.limits;
+        // A page is held only for an embedder that runs guests, and only from a full stream.
+        let runs_guests = inline_props.is_none() && shared.runs_guests.get();
+        // Such an embedder lists the origin's modules it holds, so a stream carries a page's
+        // module only to one that lacks it.
+        let held = runs_guests.then(|| shared.modules.borrow().held(&ctx.origin));
         let mut stream = open_page(
             &*shared.fetcher,
             &ctx.origin,
@@ -1924,6 +2045,7 @@ impl<B: TabBackend> TabHandle<B> {
             } else {
                 shared.draws_data.get()
             },
+            held.as_ref(),
             site,
             &limits,
             &ctx.stats,
@@ -1953,7 +2075,6 @@ impl<B: TabBackend> TabHandle<B> {
         let mut guest_input: Option<Vec<u8>> = None;
         // A page whose module the embedder runs is held, its code not compiled: the module
         // is announced first, so this is known when the header arrives.
-        let runs_guests = inline_props.is_none() && shared.runs_guests.get();
         loop {
             let item = stream.next().await.map_err(load_err)?;
             if !self.borrow().is_current(nav) {
@@ -2027,7 +2148,11 @@ impl<B: TabBackend> TabHandle<B> {
                         return Err(load_err(LoadError::Frames("props before the code".into())));
                     };
                     if runs_guests && let (Some(module), Some(input)) = (&guest, &guest_input) {
-                        return self.hold(nav, path, h, bundle, bytes, module.clone(), input);
+                        self.hold(nav, path, h, bundle, bytes, module.clone(), input)?;
+                        if module.bytes == GuestBytes::Stream {
+                            self.module_bytes(nav, &mut stream).await;
+                        }
+                        return Ok(());
                     }
                     if runs_guests && guest.is_some() && !compiled {
                         // Announced without its input: the module cannot run, so the code
@@ -2078,6 +2203,9 @@ impl<B: TabBackend> TabHandle<B> {
                     return Ok(());
                 }
                 Some(StreamItem::Delta(_)) => {}
+                // Only after the props of a held page, read there; the decoder refuses them
+                // anywhere else.
+                Some(StreamItem::GuestBytes(_)) => {}
                 Some(StreamItem::ServerError(e)) => {
                     return Err(TabError::Server {
                         status: e.status,
@@ -2092,6 +2220,24 @@ impl<B: TabBackend> TabHandle<B> {
                         "the stream ended before the code".into(),
                     )));
                 }
+            }
+        }
+    }
+
+    /// Reads the rest of navigation `nav`'s stream after its page was held: the module's
+    /// bytes, its last frame. They are noted for [`TabHandle::streamed_module`]; anything
+    /// else (the stream ends, fails, or sends something else, a newer navigation begins, the
+    /// tab closes) ends them, and the stream is dropped. The held page stays as it is either
+    /// way: whoever runs the guest fetches the module from its address then.
+    async fn module_bytes(&self, nav: NavId, stream: &mut crate::transport::PageStream) {
+        let item = stream.next().await;
+        let mut tab = self.borrow_mut();
+        match item {
+            Ok(Some(StreamItem::GuestBytes(c))) if tab.is_newest(nav) => {
+                tab.move_bytes(nav, BytesMove::Arrive(c));
+            }
+            _ => {
+                tab.move_bytes(nav, BytesMove::End);
             }
         }
     }

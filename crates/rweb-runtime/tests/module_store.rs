@@ -199,3 +199,35 @@ fn a_crashs_temporary_files_go_and_other_files_stay() {
     assert!(other.exists());
     assert_eq!(store.total_bytes(), 900);
 }
+
+#[test]
+fn what_is_held_is_listed_per_origin_newest_first_by_name_only() {
+    let dir = TempDir::new("held");
+    let mut store = ModuleStore::open(dir.path(), MAX).unwrap();
+    assert!(store.held(A, 16).is_empty(), "nothing kept, no partition");
+    let (a, b, c) = (module(20, 100), module(21, 100), module(22, 100));
+    store.put(A, &a);
+    store.put(A, &b);
+    store.put(B, &c);
+    age(&store.path_of(A, &a.hash()), 2000);
+    age(&store.path_of(A, &b.hash()), 1000);
+    assert_eq!(store.held(A, 16), vec![a.hash(), b.hash()]);
+    assert_eq!(store.held(A, 1), vec![a.hash()], "at most as many as asked");
+    assert_eq!(store.held(B, 16), vec![c.hash()], "each origin its own");
+    // Names that are not the store's own (temporary files, other names, upper case, a
+    // directory) are not listed.
+    let partition = store.path_of(A, &a.hash()).parent().unwrap().to_path_buf();
+    fs::write(partition.join(".tmp-1"), b"x").unwrap();
+    fs::write(partition.join("notes"), b"x").unwrap();
+    fs::write(partition.join(c.hash().to_string().to_uppercase()), b"x").unwrap();
+    fs::create_dir(partition.join(module(23, 1).hash().to_string())).unwrap();
+    assert_eq!(store.held(A, 16), vec![a.hash(), b.hash()]);
+    // Listed by name only: a file that is corrupt is listed, and a read then removes it.
+    fs::write(store.path_of(A, &b.hash()), b"corrupt").unwrap();
+    assert!(store.held(A, 16).contains(&b.hash()));
+    assert!(matches!(
+        store.read(A, b.hash(), 100),
+        StoredModule::Discarded(_)
+    ));
+    assert_eq!(store.held(A, 16), vec![a.hash()]);
+}

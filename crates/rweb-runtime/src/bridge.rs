@@ -74,6 +74,9 @@ pub struct Shared {
     pub(crate) ahead: RefCell<crate::ahead::AheadStore>,
     /// The runtime's clock, if it has one ([`crate::Runtime::with_clock`]).
     pub clock: RefCell<Option<crate::transport::Clock>>,
+    /// The guest modules the runtime holds, per origin: the one home of their bytes, which a
+    /// page request lists (see [`crate::cache::kept`]).
+    pub(crate) modules: RefCell<crate::cache::kept::ModuleKeep>,
 }
 
 impl Shared {

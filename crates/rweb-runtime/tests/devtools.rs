@@ -86,6 +86,7 @@ fn the_transfer_log_times_the_request_and_each_frame() {
             TransferKind::Request { url } => format!("request {url}"),
             TransferKind::Answer { status, .. } => format!("answer {status}"),
             TransferKind::Frame { kind, .. } => (*kind).to_owned(),
+            TransferKind::Module { from, .. } => format!("module {}", from.name()),
         })
         .collect();
     assert_eq!(

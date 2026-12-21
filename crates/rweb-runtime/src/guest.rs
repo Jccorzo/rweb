@@ -94,6 +94,32 @@ impl fmt::Debug for ModuleHash {
     }
 }
 
+/// Where the bytes of a page's guest module came from: what the transfer log and the
+/// developer tools say ([`crate::transport::TransferKind::Module`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ModuleFrom {
+    /// In the page's own stream (`GUEST_BYTES_ZSTD`), after its props.
+    Stream,
+    /// Held in memory from an earlier page of the origin in this process.
+    Memory,
+    /// Read back from the module store on disk ([`crate::cache::modules`]).
+    Disk,
+    /// Fetched from the module's address (`/_rweb/guest/<hash>`).
+    Fetched,
+}
+
+impl ModuleFrom {
+    /// How the transfer log and the developer tools name it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Stream => "in the stream",
+            Self::Memory => "from memory",
+            Self::Disk => "from disk",
+            Self::Fetched => "fetched",
+        }
+    }
+}
+
 /// A module's bytes, checked against the hash they were announced with and against the size
 /// limit. The only way to make one is [`VerifiedModule::verify`], and an engine is only ever
 /// given one of these.
