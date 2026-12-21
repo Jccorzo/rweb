@@ -297,6 +297,73 @@ async fn the_module_goes_compressed_to_a_client_that_takes_zstd() {
     assert_eq!(status, StatusCode::OK);
 }
 
+#[tokio::test]
+async fn the_shell_s_files_go_compressed_to_a_client_that_takes_zstd() {
+    // A file zstd makes smaller, and one it does not (a few bytes).
+    let glue = "export function f() { return 1; }\n"
+        .repeat(200)
+        .into_bytes();
+    let shell = ShellAssets::from_files([
+        ("boot.js".to_owned(), b"import './glue.js';".to_vec()),
+        ("glue.js".to_owned(), glue.clone()),
+        ("glue_bg.wasm".to_owned(), b"\0asm".to_vec()),
+    ])
+    .unwrap();
+    let server = Server::new(bundle(), ServerConfig::default().with_shell(shell.clone()));
+    let file = |name: &str| shell.files().iter().find(|f| f.name() == name).unwrap();
+    let get = |name: &str, encoding: Option<&str>, tag: Option<&str>| {
+        let mut req = Request::get(shell.path(name));
+        if let Some(e) = encoding {
+            req = req.header(header::ACCEPT_ENCODING, e);
+        }
+        if let Some(t) = tag {
+            req = req.header(header::IF_NONE_MATCH, t);
+        }
+        req.body(Body::empty()).unwrap()
+    };
+    let glue_etag = file("glue.js").etag().to_owned();
+    let zstd_etag = format!("\"{}.zst\"", glue_etag.trim_matches('"'));
+    for accepts in ["gzip, deflate, br, zstd", "ZSTD", "*", "gzip, *;q=0.1"] {
+        let (status, headers, body) = send(&server, get("glue.js", Some(accepts), None)).await;
+        assert_eq!(status, StatusCode::OK, "{accepts}");
+        assert_eq!(headers["content-encoding"], "zstd", "{accepts}");
+        assert_eq!(headers["content-type"], "text/javascript; charset=utf-8");
+        assert_eq!(headers["vary"], "accept-encoding");
+        assert_eq!(headers["etag"], zstd_etag);
+        assert_eq!(
+            headers["cache-control"],
+            "public, max-age=31536000, immutable"
+        );
+        assert!(body.len() < glue.len());
+        assert_eq!(zstd::stream::decode_all(body.as_slice()).unwrap(), glue);
+    }
+    for accepts in [None, Some("gzip, br"), Some("zstd;q=0"), Some("*;q=0")] {
+        let (status, headers, body) = send(&server, get("glue.js", accepts, None)).await;
+        assert_eq!(status, StatusCode::OK, "{accepts:?}");
+        assert!(headers.get("content-encoding").is_none(), "{accepts:?}");
+        assert_eq!(headers["vary"], "accept-encoding");
+        assert_eq!(headers["etag"], glue_etag);
+        assert_eq!(body, glue, "{accepts:?}");
+    }
+    // Each form answers `304` to its own tag only.
+    for (accepts, tag, status) in [
+        ("zstd", zstd_etag.as_str(), StatusCode::NOT_MODIFIED),
+        ("zstd", glue_etag.as_str(), StatusCode::OK),
+        ("gzip", zstd_etag.as_str(), StatusCode::OK),
+        ("gzip", glue_etag.as_str(), StatusCode::NOT_MODIFIED),
+    ] {
+        let (got, _, _) = send(&server, get("glue.js", Some(accepts), Some(tag))).await;
+        assert_eq!(got, status, "{accepts} {tag}");
+    }
+    // A file zstd does not make smaller goes as it is, to every client.
+    let (status, headers, body) = send(&server, get("glue_bg.wasm", Some("zstd"), None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers.get("content-encoding").is_none());
+    assert_eq!(headers["etag"], file("glue_bg.wasm").etag());
+    assert_eq!(headers["vary"], "accept-encoding");
+    assert_eq!(body, b"\0asm");
+}
+
 /// A shell of the files the build tool writes; their bytes do not matter here.
 fn shell() -> ShellAssets {
     ShellAssets::from_files([

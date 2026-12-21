@@ -7,11 +7,11 @@
 //! clicks on `<main>` and keeps the first ones, instantiates this module, then calls [`boot`]
 //! and hands every later click to [`Page::click`].
 //!
-//! The worker (`js/worker.js`, written into the loader) holds one instance of the guest and runs one call at a time (see
-//! `docs/WEB.md` for its messages). Each call (and the instantiation, which may run the guest's
-//! start function) has a timer of the page's time per call: when it fires first, the worker is
-//! ended, which stops the guest wherever it is, and the call fails with
-//! [`StopReason::Budget`]. The guest's memory is reported after each call and checked then.
+//! The worker (`js/worker.js`, written into the loader) holds one instance of the guest and
+//! runs one call at a time (see `docs/WEB.md` for its messages). Each call (and the
+//! instantiation, which may run the guest's start function) has a timer of the page's time per
+//! call: when it fires first, the worker is ended, which stops the guest wherever it is, and the
+//! call fails with [`StopReason::Budget`]. The guest's memory is reported after each call and checked then.
 //!
 //! Every DOM change goes through [`DomMount`], one call per change a view batch makes
 //! ([`crate::dom::replay`]), with `createElement`, `setAttribute`, `createTextNode`,

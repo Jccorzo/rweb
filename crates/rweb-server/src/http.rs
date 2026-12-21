@@ -229,6 +229,9 @@ struct App {
     module_bytes: Option<Compressed>,
     /// The same bytes as the module's `zstd` form at its address.
     module_zstd: Option<Bytes>,
+    /// The `zstd` form of each shell file it saves bytes for, by name: compressed once, at
+    /// startup.
+    shell_zstd: Vec<(String, Bytes)>,
     /// Streams that carried the guest module's bytes.
     modules_in_stream: AtomicU64,
 }
@@ -243,6 +246,7 @@ impl Server {
     /// A server for `bundle`.
     pub fn new(bundle: AppBundle, config: ServerConfig) -> Self {
         let module_bytes = config.guest.as_ref().and_then(compress_module);
+        let shell_zstd = config.shell.as_ref().map_or_else(Vec::new, compress_shell);
         Self {
             app: Arc::new(App {
                 bundle,
@@ -252,6 +256,7 @@ impl Server {
                 ahead_declined: AtomicU64::new(0),
                 module_zstd: module_bytes.as_ref().map(|c| Bytes::from(c.bytes.clone())),
                 module_bytes,
+                shell_zstd,
                 modules_in_stream: AtomicU64::new(0),
             }),
         }
@@ -342,6 +347,27 @@ fn compress_module(module: &GuestModule) -> Option<Compressed> {
     }
 }
 
+/// The `zstd` form, at [`GUEST_MODULE_ZSTD_LEVEL`], of each of `shell`'s files it makes
+/// smaller; a file it does not (or that fails, logged) goes as it is to every client.
+fn compress_shell(shell: &ShellAssets) -> Vec<(String, Bytes)> {
+    shell
+        .files()
+        .iter()
+        .filter_map(
+            |file| match zstd::bulk::compress(file.bytes(), GUEST_MODULE_ZSTD_LEVEL) {
+                Ok(z) if z.len() < file.bytes().len() => {
+                    Some((file.name().to_owned(), Bytes::from(z)))
+                }
+                Ok(_) => None,
+                Err(e) => {
+                    tracing::error!(error = %e, file = file.name(), "cannot compress a shell file");
+                    None
+                }
+            },
+        )
+        .collect()
+}
+
 fn plain(status: StatusCode, message: &str) -> Response {
     let mut res = Response::new(Body::from(format!("{message}\n")));
     *res.status_mut() = status;
@@ -407,7 +433,8 @@ fn symbol(app: &App, req: &Parts, path: &str) -> Response {
 // ----- the wasm shell -----
 
 /// A file of the configured shell: immutable (its path names the set's hash), with its own
-/// entity tag. No shell, another hash or another name is `404`.
+/// entity tag, compressed as [`immutable`] says. No shell, another hash or another name is
+/// `404`.
 fn shell(app: &App, req: &Parts, path: &str) -> Response {
     if req.method != Method::GET && req.method != Method::HEAD {
         let mut res = plain(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
@@ -417,17 +444,55 @@ fn shell(app: &App, req: &Parts, path: &str) -> Response {
     let Some(file) = app.config.shell.as_ref().and_then(|s| s.lookup(path)) else {
         return plain(StatusCode::NOT_FOUND, "not found");
     };
-    let mut res = if if_none_match(req, file.etag()) {
+    let zstd = app
+        .shell_zstd
+        .iter()
+        .find(|(name, _)| name == file.name())
+        .map(|(_, z)| z);
+    immutable(
+        req,
+        Bytes::from_owner(file.bytes().clone()),
+        zstd,
+        file.etag(),
+        file.content_type(),
+    )
+}
+
+/// An immutable body at a content address, `raw` with entity tag `etag`: to a client whose
+/// `Accept-Encoding` takes `zstd`, its `zstd` form when it has one (`Content-Encoding: zstd`,
+/// its own entity tag); to any other, as it is. `Vary: Accept-Encoding` either way. A request
+/// whose `If-None-Match` lists the tag of the form it would get is `304`. The guest module and
+/// the shell's files go through here.
+fn immutable(
+    req: &Parts,
+    raw: Bytes,
+    zstd: Option<&Bytes>,
+    etag: &str,
+    content_type: &'static str,
+) -> Response {
+    let zstd = zstd
+        .filter(|_| accepts_zstd(req))
+        .map(|z| (z, zstd_etag(etag)));
+    let etag = zstd.as_ref().map_or(etag, |(_, tag)| tag.as_str());
+    let mut res = if if_none_match(req, etag) {
         let mut res = Response::new(Body::empty());
         *res.status_mut() = StatusCode::NOT_MODIFIED;
         res
     } else {
-        let mut res = Response::new(Body::from(Bytes::from_owner(file.bytes().clone())));
-        set(res.headers_mut(), "content-type", file.content_type());
+        let body = match &zstd {
+            Some((compressed, _)) => (*compressed).clone(),
+            None => raw,
+        };
+        let mut res = Response::new(Body::from(body));
+        set(res.headers_mut(), "content-type", content_type);
+        if zstd.is_some() {
+            set(res.headers_mut(), "content-encoding", "zstd");
+        }
         res
     };
     set(res.headers_mut(), "cache-control", CACHE_IMMUTABLE);
-    set(res.headers_mut(), "etag", file.etag());
+    set(res.headers_mut(), "etag", etag);
+    set(res.headers_mut(), "vary", "accept-encoding");
     set(res.headers_mut(), "x-content-type-options", "nosniff");
     res
 }
@@ -452,38 +517,16 @@ fn guest_module(app: &App, req: &Parts, path: &str) -> Response {
     else {
         return plain(StatusCode::NOT_FOUND, "not found");
     };
-    let zstd = app
-        .module_zstd
-        .as_ref()
-        .filter(|_| accepts_zstd(req))
-        .map(|c| (c, zstd_etag(module.etag())));
-    let etag = zstd
-        .as_ref()
-        .map_or(module.etag(), |(_, etag)| etag.as_str());
-    let mut res = if if_none_match(req, etag) {
-        let mut res = Response::new(Body::empty());
-        *res.status_mut() = StatusCode::NOT_MODIFIED;
-        res
-    } else {
-        let body = match &zstd {
-            Some((compressed, _)) => (*compressed).clone(),
-            None => Bytes::from_owner(module.bytes().clone()),
-        };
-        let mut res = Response::new(Body::from(body));
-        set(res.headers_mut(), "content-type", MEDIA_WASM);
-        if zstd.is_some() {
-            set(res.headers_mut(), "content-encoding", "zstd");
-        }
-        res
-    };
-    set(res.headers_mut(), "cache-control", CACHE_IMMUTABLE);
-    set(res.headers_mut(), "etag", etag);
-    set(res.headers_mut(), "vary", "accept-encoding");
-    set(res.headers_mut(), "x-content-type-options", "nosniff");
-    res
+    immutable(
+        req,
+        Bytes::from_owner(module.bytes().clone()),
+        app.module_zstd.as_ref(),
+        module.etag(),
+        MEDIA_WASM,
+    )
 }
 
-/// The entity tag of the module's zstd form: its own (`"<hash>.zst"`), as a strong tag must
+/// The entity tag of a body's zstd form: its own (`"<hash>.zst"`), as a strong tag must
 /// differ between encodings.
 fn zstd_etag(etag: &str) -> String {
     format!("\"{}.zst\"", etag.trim_matches('"'))
