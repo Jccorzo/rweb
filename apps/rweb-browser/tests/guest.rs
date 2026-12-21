@@ -203,6 +203,22 @@ fn mangle(chunk: &[u8], mode: StreamBytes) -> Option<Vec<u8>> {
     }
 }
 
+/// What the actions page's stream does after its first chunk (the stream header, the module's
+/// announcement and the route header).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StreamRest {
+    /// Goes on as the server wrote it.
+    Serve,
+    /// Ends there: the stream is cut short.
+    Cut,
+    /// A `SERVER_ERROR` frame (`500`), then the end.
+    ServerError,
+    /// The connection dies there.
+    Reset,
+    /// The whole stream says it is of protocol major 1.
+    OtherMajor,
+}
+
 /// The rest of a body after its first chunk waits at `gate`: the actions page's first chunk
 /// (the module's announcement, the route header and the code) goes at once, its props when
 /// the test lets them.
@@ -236,6 +252,8 @@ struct Served {
     call_gate: Arc<Gate>,
     /// What happens to them.
     bytes: Arc<Mutex<StreamBytes>>,
+    /// What the actions page's stream does after its first chunk.
+    rest: Arc<Mutex<StreamRest>>,
     /// Every request's path and `X-Rweb-Guests` value, in order.
     requests: Arc<Mutex<Vec<Asked>>>,
     seen: Arc<Mutex<Vec<Seen>>>,
@@ -264,6 +282,7 @@ impl Served {
         let bytes_gate = Gate::opened();
         let call_gate = Gate::opened();
         let bytes = Arc::new(Mutex::new(StreamBytes::Serve));
+        let rest = Arc::new(Mutex::new(StreamRest::Serve));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::new(Mutex::new(Vec::new()));
         let seen_changed = Arc::new(std::sync::Condvar::new());
@@ -277,6 +296,7 @@ impl Served {
         );
         let (bg, bm, rq) = (bytes_gate.clone(), bytes.clone(), requests.clone());
         let cg = call_gate.clone();
+        let rs = rest.clone();
         rt.spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
@@ -287,6 +307,7 @@ impl Served {
                 let (bg, bm, rq) = (bg.clone(), bm.clone(), rq.clone());
                 let passed = passed.clone();
                 let cg = cg.clone();
+                let rs = rs.clone();
                 let service = hyper::service::service_fn(move |req: hyper::Request<Incoming>| {
                     let router = shared.lock().unwrap().clone();
                     rq.lock().unwrap().push((
@@ -322,6 +343,7 @@ impl Served {
                     let (mg, pg, sn) = (mg.clone(), pg.clone(), sn.clone());
                     let passed = passed.clone();
                     let cg = cg.clone();
+                    let rest = *rs.lock().unwrap();
                     async move {
                         let req = req.map(axum::body::Body::new);
                         if call {
@@ -339,7 +361,7 @@ impl Served {
                             let mode = *bm.lock().unwrap();
                             return Ok(hyper::Response::from_parts(
                                 parts,
-                                hold_rest(body, pg, (bg, mode), sn),
+                                hold_rest(body, pg, (bg, mode), rest, sn),
                             ));
                         }
                         match (module, answer) {
@@ -382,6 +404,7 @@ impl Served {
             bytes_gate,
             call_gate,
             bytes,
+            rest,
             requests,
             seen,
             seen_changed,
@@ -408,6 +431,11 @@ impl Served {
             .filter(|(p, _)| p == path)
             .map(|(_, v)| v.clone())
             .collect()
+    }
+
+    /// What the actions page's stream does after its first chunk, from now on.
+    fn stream_rest(&self, rest: StreamRest) {
+        *self.rest.lock().unwrap() = rest;
     }
 
     /// What the server does to the module's bytes in the actions page's stream from now on.
@@ -464,11 +492,13 @@ impl Served {
 }
 
 /// `body` with everything after its first chunk held at `gate` (noted in `seen` when it goes),
-/// and the module's bytes, if they follow, held at the second gate and sent as its mode says.
+/// and the module's bytes, if they follow, held at the second gate and sent as its mode says;
+/// after the first chunk the stream goes on, or not, as `rest` says.
 fn hold_rest(
     body: axum::body::Body,
     gate: Arc<Gate>,
     (bytes_gate, mode): (Arc<Gate>, StreamBytes),
+    rest: StreamRest,
     seen: Arc<Mutex<Vec<Seen>>>,
 ) -> axum::body::Body {
     let (tx, rx) = tokio::sync::mpsc::channel(16);
@@ -483,7 +513,39 @@ fn hold_rest(
             let Some(chunk) = next else {
                 return;
             };
+            if !first && !matches!(rest, StreamRest::Serve | StreamRest::OtherMajor) {
+                // Once the test let the rest go: the client has the first chunk by then.
+                gate.pass().await;
+                match rest {
+                    StreamRest::Serve | StreamRest::OtherMajor => {}
+                    StreamRest::Cut => return,
+                    StreamRest::ServerError => {
+                        let payload = rweb_protocol::payload::ServerError {
+                            status: 500,
+                            message: "the loader failed".into(),
+                        }
+                        .encode();
+                        let mut frame = vec![0x7F];
+                        frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+                        frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+                        frame.extend_from_slice(&payload);
+                        let _ = tx.send(Ok(axum::body::Bytes::from(frame))).await;
+                        return;
+                    }
+                    StreamRest::Reset => {
+                        let reset = std::io::Error::other("the connection died");
+                        let _ = tx.send(Err(axum::Error::new(reset))).await;
+                        return;
+                    }
+                }
+            }
             let chunk = match chunk {
+                // The stream header's major (its fifth byte).
+                Ok(c) if first && rest == StreamRest::OtherMajor => {
+                    let mut c = c.to_vec();
+                    c[4] = 1;
+                    Ok(axum::body::Bytes::from(c))
+                }
                 // The module's bytes: their own chunk, the last.
                 Ok(c) if !first && c.first() == Some(&0x45) => {
                     bytes_gate.pass().await;
@@ -1077,6 +1139,154 @@ fn a_tab_navigated_while_its_module_is_fetched_or_compiled_shows_the_new_page_on
             }
         ));
     }
+}
+
+// ---- a load that fails after the module was announced ----------------------------------------
+
+/// The runtime tab's error, once its load failed.
+fn tab_error(t: &BrowserTab) -> Option<String> {
+    let rt = t.runtime_tab()?;
+    let instance = rt.borrow();
+    match instance.state() {
+        TabState::Failed { error, .. } => Some(error.to_string()),
+        _ => None,
+    }
+}
+
+/// Opens the actions page in a fresh guest tab whose stream goes on after its first chunk as
+/// `rest` says (once the tab saw the module announced), its module's answer held at the
+/// server's gate when `gated`, and polls the navigation until the runtime tab's load failed. Then the guest is not on its way, and the
+/// notice and devtools' page line say what the tab's error says; the module's answer is let
+/// go, and nothing it brings changes anything (nothing is compiled when it was held); and a
+/// new navigation runs the page's guest.
+fn load_fails_after_the_announcement(served: &Served, rest: StreamRest, gated: bool) -> String {
+    served.stream_rest(rest);
+    if gated {
+        served.module_gate.close();
+    }
+    served.props_gate.close();
+    let (mut t, engine) = tab_and_engine();
+    let mut nav = t.submit(&served.url(ACTIONS)).unwrap();
+    let announced = poll_until(&mut nav.future, || t.guest_progress().is_some());
+    assert!(announced.is_none(), "{rest:?}: the navigation ended first");
+    served.props_gate.open();
+    let mut ended = poll_until(&mut nav.future, || tab_error(&t).is_some());
+    let error = tab_error(&t).expect("the load failed");
+    if ended.is_none() {
+        // The load failed while its navigation was polled: the navigation sees it at its next
+        // poll, and ends.
+        let mut cx = Context::from_waker(Waker::noop());
+        if let Poll::Ready(result) = nav.future.as_mut().poll(&mut cx) {
+            ended = Some(result);
+        }
+    }
+    let check = |t: &BrowserTab| {
+        assert!(
+            matches!(
+                t.guest_progress(),
+                Some(GuestPhase::Failed { step: GuestStep::Load, ref reason }) if *reason == error
+            ),
+            "{rest:?}: {:?}",
+            t.guest_progress()
+        );
+        assert!(
+            !t.guest_progress().is_some_and(|p| p.pending()),
+            "{rest:?}: the guest is still on its way: {:?}",
+            t.guest_progress()
+        );
+        assert!(
+            t.notice().is_some_and(|n| n.contains(&error)),
+            "{rest:?}: the notice: {:?}, the tab's error: {error}",
+            t.notice()
+        );
+        assert!(
+            producer_line(t).contains(&error),
+            "{rest:?}: devtools: {:?}, the tab's error: {error}",
+            producer_line(t)
+        );
+        assert!(
+            matches!(t.load_state(), LoadState::Failed { .. }),
+            "{:?}",
+            t.load_state()
+        );
+        assert_eq!(t.frame_phase(), None, "{rest:?}: no frame came");
+    };
+    match ended {
+        Some(result) => {
+            assert!(t.finished(nav.generation, result).taken());
+        }
+        None => panic!(
+            "{rest:?}: the navigation went on after its load failed, its guest {:?}",
+            t.guest_progress()
+        ),
+    }
+    check(&t);
+    let before = format!("{:?}", t.guest_progress());
+    // The module's answer goes: what it brings lands nowhere.
+    served.module_gate.open();
+    run_tasks(&mut t);
+    assert_eq!(format!("{:?}", t.guest_progress()), before, "{rest:?}");
+    check(&t);
+    if gated {
+        assert_eq!(engine.cached_modules(), 0, "{rest:?}: nothing was compiled");
+    }
+    // A new navigation runs its guest.
+    served.stream_rest(StreamRest::Serve);
+    let nav = t.reload();
+    drive(&mut t, nav);
+    assert_eq!(t.guest_phase(), Some(GuestPhase::Running), "{rest:?}");
+    interactive(&mut t);
+    error
+}
+
+#[test]
+fn a_stream_cut_short_or_dropped_after_the_announcement_ends_its_guest() {
+    // The module's bytes were to follow in the stream, which never brings them.
+    let served = Served::start(streaming_server());
+    for rest in [StreamRest::Cut, StreamRest::Reset] {
+        load_fails_after_the_announcement(&served, rest, true);
+    }
+}
+
+#[test]
+fn a_server_error_after_the_announcement_ends_its_guest() {
+    let served = Served::start(orders_server());
+    let error = load_fails_after_the_announcement(&served, StreamRest::ServerError, false);
+    assert!(error.contains("500"), "{error}");
+}
+
+#[test]
+fn a_load_that_fails_while_the_module_is_fetched_from_its_address_drops_what_that_brings() {
+    let served = Served::start(orders_server());
+    load_fails_after_the_announcement(&served, StreamRest::Cut, true);
+}
+
+#[test]
+fn a_stream_of_another_major_leaves_no_guest_on_its_way() {
+    // Refused at its header: no module was announced, so no guest was ever on its way.
+    let served = Served::start(orders_server());
+    served.stream_rest(StreamRest::OtherMajor);
+    served.module_gate.close();
+    let (mut t, engine) = tab_and_engine();
+    let mut nav = t.submit(&served.url(ACTIONS)).unwrap();
+    let result = poll_until(&mut nav.future, || false).unwrap();
+    assert!(t.finished(nav.generation, result).taken());
+    assert!(
+        tab_error(&t).is_some_and(|e| e.contains("out of date")),
+        "{:?}",
+        tab_error(&t)
+    );
+    assert_eq!(t.guest_progress(), None);
+    assert!(matches!(t.render(), PageView::Error(_)), "{:?}", t.render());
+    served.module_gate.open();
+    run_tasks(&mut t);
+    assert_eq!(t.guest_progress(), None);
+    assert_eq!(engine.cached_modules(), 0);
+    assert_eq!(module_requests(&served), 0);
+    served.stream_rest(StreamRest::Serve);
+    let nav = t.reload();
+    drive(&mut t, nav);
+    assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
 }
 
 // ---- stale --------------------------------------------------------------------------------
