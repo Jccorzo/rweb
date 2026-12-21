@@ -343,10 +343,8 @@ async fn three_audiences_over_http1_and_http2() {
         "{html}"
     );
     assert!(html.contains("<p>Total: $12.50</p>"), "{html}");
-    assert!(
-        html.contains("<script type=\"application/json\" id=\"rweb-boot\">"),
-        "{html}"
-    );
+    // A document page runs no code: no script, no boot data.
+    assert!(!html.contains("<script"), "{html}");
 
     let t = Instant::now();
     let (parts, md) = collect(
@@ -807,12 +805,20 @@ async fn documents_props_and_frames_come_from_one_load() {
     let Some(Frame::InitialProps(props)) = frames.last() else {
         panic!()
     };
-    let boot = format!("\"props\":\"{}\"", rweb_protocol::base64::encode(props));
-    assert!(html.text().contains(&boot), "{}", html.text());
+    // The HTML is written from the props the stream carries.
     let order: Order = postcard::from_bytes(props).unwrap();
     assert!(
         html.text()
             .contains(&format!("{} ordered this.", order.customer))
+    );
+    assert!(
+        html.text().contains(&format!(
+            "Total: ${}.{:02}",
+            order.total_cents() / 100,
+            order.total_cents() % 100
+        )),
+        "{}",
+        html.text()
     );
 }
 

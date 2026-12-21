@@ -1,6 +1,6 @@
 //! An interactive page asked for as HTML: its body is its first frame, written as the view
 //! format's HTML definition says, which is what the wasm shell builds from the page's first
-//! render; the head and the boot data are as before. A page whose first render fails, and every
+//! render; the head is as before. A page whose first render fails, and every
 //! document page, is the HTML it always was.
 
 #[allow(dead_code)]
@@ -95,13 +95,10 @@ async fn the_interactive_page_s_html_is_its_first_frame() {
             );
         }
         assert!(page.contains("role=\"button\" tabindex=\"0\""), "{page}");
-        // The head and the boot data are as before.
+        // The head is as before; with no shell and no guest module, the page loads nothing
+        // and carries no boot data.
         assert!(page.contains("<title>"), "{page}");
-        assert!(page.contains("id=\"rweb-boot\""), "{page}");
-        assert!(
-            page.find("</main>").unwrap() < page.find("id=\"rweb-boot\"").unwrap(),
-            "{page}"
-        );
+        assert!(!page.contains("<script"), "{page}");
     }
     // Document pages are the semantic HTML they were.
     for path in ["/orders", "/orders/1", "/handbook", "/showroom"] {

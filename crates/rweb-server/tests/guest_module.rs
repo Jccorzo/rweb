@@ -1,7 +1,9 @@
 //! The server's guest module: loading it at startup (every refusal), the `GUEST_MODULE` and
 //! `GUEST_INPUT` frames in the frame streams of the pages it serves (and only those), the frame
 //! stream that remains byte for byte the one a server without a module sends once those frames
-//! are taken out, and the module endpoint.
+//! are taken out, the module endpoint (as it is, and zstd-compressed to a client that takes
+//! that), and the HTML of the pages it serves: the only pages that load the wasm shell, with
+//! boot data that names the guest.
 //!
 //! The module here is a minimal WebAssembly binary holding only a self-description: the
 //! server reads the bytes and that section, never compiles them.
@@ -14,6 +16,7 @@ use rweb_protocol::http::{MEDIA_FRAME, RpcName, guest_path};
 use rweb_server::AppBundle;
 use rweb_server::guest::{GuestModule, GuestModuleError, MAX_GUEST_MODULE_BYTES};
 use rweb_server::http::{Server, ServerConfig};
+use rweb_server::shell::ShellAssets;
 use rweb_view::guest::section::{Description, NAME};
 use tower::ServiceExt;
 
@@ -233,6 +236,185 @@ async fn the_module_endpoint_is_immutable_and_exact() {
         send(&server, Request::post(&path).body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(headers["allow"], "GET, HEAD");
+}
+
+#[tokio::test]
+async fn the_module_goes_compressed_to_a_client_that_takes_zstd() {
+    let module = loaded();
+    let server = Server::new(bundle(), ServerConfig::default().with_guest(module.clone()));
+    let path = guest_path(module.hash());
+    let zstd_etag = format!("\"{}.zst\"", module.hash_hex());
+    let get = |encoding: Option<&str>| {
+        let mut req = Request::get(&path);
+        if let Some(e) = encoding {
+            req = req.header(header::ACCEPT_ENCODING, e);
+        }
+        req.body(Body::empty()).unwrap()
+    };
+    for accepts in [
+        "gzip, deflate, br, zstd",
+        "ZSTD",
+        "br;q=1, zstd;q=0.5",
+        "*",
+        "gzip, *;q=0.1",
+    ] {
+        let (status, headers, body) = send(&server, get(Some(accepts))).await;
+        assert_eq!(status, StatusCode::OK, "{accepts}");
+        assert_eq!(headers["content-encoding"], "zstd", "{accepts}");
+        assert_eq!(headers["content-type"], "application/wasm");
+        assert_eq!(headers["vary"], "accept-encoding");
+        assert_eq!(headers["etag"], zstd_etag);
+        let decoded = zstd::stream::decode_all(body.as_slice()).unwrap();
+        assert_eq!(decoded, module.bytes().to_vec(), "{accepts}");
+    }
+    for accepts in [
+        None,
+        Some("gzip, br"),
+        Some("zstd;q=0"),
+        Some("zstd;q=0.000, gzip"),
+        Some("*;q=0"),
+    ] {
+        let (status, headers, body) = send(&server, get(accepts)).await;
+        assert_eq!(status, StatusCode::OK, "{accepts:?}");
+        assert!(headers.get("content-encoding").is_none(), "{accepts:?}");
+        assert_eq!(headers["vary"], "accept-encoding");
+        assert_eq!(headers["etag"], module.etag());
+        assert_eq!(body, module.bytes().to_vec(), "{accepts:?}");
+    }
+    // Each form answers `304` to its own tag only.
+    let conditional = |accepts: &str, etag: &str| {
+        Request::get(&path)
+            .header(header::ACCEPT_ENCODING, accepts)
+            .header(header::IF_NONE_MATCH, etag)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let (status, _, _) = send(&server, conditional("zstd", &zstd_etag)).await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    let (status, _, _) = send(&server, conditional("zstd", module.etag())).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = send(&server, conditional("gzip", &zstd_etag)).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+/// A shell of the files the build tool writes; their bytes do not matter here.
+fn shell() -> ShellAssets {
+    ShellAssets::from_files([
+        (
+            "boot.js".to_owned(),
+            b"import './rweb_wasm_shell.js';".to_vec(),
+        ),
+        ("rweb_wasm_shell.js".to_owned(), b"export {}".to_vec()),
+        (
+            "rweb_wasm_shell_bg.wasm".to_owned(),
+            b"\0asm\x01\0\0\0".to_vec(),
+        ),
+        ("worker.js".to_owned(), b"onmessage = null;".to_vec()),
+    ])
+    .unwrap()
+}
+
+async fn html_of(server: &Server, path: &str) -> String {
+    let req = Request::get(path)
+        .header(header::ACCEPT, "text/html")
+        .body(Body::empty())
+        .unwrap();
+    let (status, _, body) = send(server, req).await;
+    assert_eq!(status, StatusCode::OK, "{path}");
+    String::from_utf8(body).unwrap()
+}
+
+#[tokio::test]
+async fn only_the_pages_a_guest_runs_load_the_shell_and_their_boot_data_names_it() {
+    let module = loaded();
+    let shell = shell();
+    let server = Server::new(
+        bundle(),
+        ServerConfig::default()
+            .with_guest(module.clone())
+            .with_shell(shell.clone()),
+    );
+    let html = html_of(&server, "/orders/1/actions").await;
+    let head = &html[..html.find("</head>").unwrap()];
+    let module_preload = format!(
+        "<link rel=\"preload\" href=\"{}\" as=\"fetch\" type=\"application/wasm\" crossorigin>",
+        guest_path(module.hash())
+    );
+    assert!(head.contains(&module_preload), "{head}");
+    assert!(
+        head.contains(&format!(
+            "<script type=\"module\" src=\"/_rweb/shell/{}/boot.js\"></script>",
+            shell.hash()
+        )),
+        "{head}"
+    );
+    assert_eq!(html.matches("<script").count(), 2, "{html}");
+    // The boot data, in exactly this shape.
+    let open = "<script type=\"application/json\" id=\"rweb-boot\">";
+    let start = html.find(open).unwrap() + open.len();
+    let end = start + html[start..].find("</script>").unwrap();
+    let boot: serde_json::Value = serde_json::from_str(&html[start..end]).unwrap();
+    let keys = |v: &serde_json::Value| -> Vec<String> {
+        let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
+        k.sort();
+        k
+    };
+    assert_eq!(keys(&boot), ["capabilities", "frame", "guest", "route"]);
+    assert_eq!(
+        keys(&boot["guest"]),
+        ["contract", "input", "level", "module", "size"]
+    );
+    assert_eq!(boot["route"], ACTIONS);
+    assert_eq!(boot["capabilities"], 0);
+    assert_eq!(boot["guest"]["module"], module.hash_hex());
+    assert_eq!(boot["guest"]["size"], module.bytes().len());
+    assert_eq!(boot["guest"]["contract"], rweb_view::guest::CONTRACT);
+    assert_eq!(boot["guest"]["level"], rweb_view::vocab::LEVEL);
+    // The frame is the first frame's snapshot bytes, which `<main>` was written from; the
+    // input is what the stream's `GUEST_INPUT` carries.
+    let b64 = |v: &serde_json::Value| rweb_protocol::base64::decode(v.as_str().unwrap()).unwrap();
+    let frame = b64(&boot["frame"]);
+    let mut tree = rweb_view::Tree::new();
+    tree.apply_snapshot(&frame, &rweb_view::Limits::DEFAULT)
+        .unwrap();
+    let main_start = html.find("<main>\n").unwrap() + 7;
+    let main_end = html.rfind("\n</main>").unwrap();
+    assert_eq!(&html[main_start..main_end], rweb_view::html::tree(&tree));
+    let frames = decode(&frames_of(&server, "/orders/1/actions").await);
+    let (Frame::FirstFrame(first), Frame::GuestInput(input)) = (&frames[3], &frames[4]) else {
+        panic!("{frames:?}")
+    };
+    let streamed = zstd::bulk::decompress(&first.bytes, first.uncompressed_len as usize).unwrap();
+    assert_eq!(frame, streamed, "the same frame as the stream's");
+    assert_eq!(b64(&boot["guest"]["input"]), input.input);
+
+    // A document page, a scene, an error page: no script, no boot data.
+    for (path, status) in [
+        ("/orders", StatusCode::OK),
+        ("/orders/1", StatusCode::OK),
+        ("/showroom", StatusCode::OK),
+        ("/orders/nope/missing", StatusCode::NOT_FOUND),
+    ] {
+        let req = Request::get(path)
+            .header(header::ACCEPT, "text/html")
+            .body(Body::empty())
+            .unwrap();
+        let (got, _, body) = send(&server, req).await;
+        assert_eq!(got, status, "{path}");
+        let html = String::from_utf8(body).unwrap();
+        assert!(!html.contains("<script"), "{path}: {html}");
+        assert!(!html.contains("/_rweb/"), "{path}: {html}");
+    }
+    // The interactive page without a module, or without a shell: its first frame, no script.
+    for config in [
+        ServerConfig::default().with_shell(shell.clone()),
+        ServerConfig::default().with_guest(module.clone()),
+    ] {
+        let html = html_of(&Server::new(bundle(), config), "/orders/1/actions").await;
+        assert!(html.contains("<main>\n<div data-rweb-node="), "{html}");
+        assert!(!html.contains("<script"), "{html}");
+        assert!(!html.contains("/_rweb/"), "{html}");
+    }
 }
 
 #[test]

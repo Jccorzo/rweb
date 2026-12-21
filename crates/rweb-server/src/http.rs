@@ -75,7 +75,7 @@ use tokio::task::JoinHandle;
 use crate::build::{AppBundle, BoundRoute, BoundRpc};
 use crate::first_frame::{FirstFrameOutcome, FirstFrames};
 use crate::guest::GuestModule;
-use crate::render::{self, Boot, HtmlPage};
+use crate::render::{self, Boot, BootGuest, HtmlPage, ShellPage};
 use crate::shell::ShellAssets;
 use crate::slicer::Slice;
 
@@ -227,6 +227,8 @@ struct App {
     /// The guest module's bytes as they go in a stream: compressed once, at startup (`None`
     /// without a module, or when it could not be compressed).
     module_bytes: Option<Compressed>,
+    /// The same bytes as the module's `zstd` form at its address.
+    module_zstd: Option<Bytes>,
     /// Streams that carried the guest module's bytes.
     modules_in_stream: AtomicU64,
 }
@@ -248,6 +250,7 @@ impl Server {
                 frames: FirstFrames::default(),
                 ahead_served: AtomicU64::new(0),
                 ahead_declined: AtomicU64::new(0),
+                module_zstd: module_bytes.as_ref().map(|c| Bytes::from(c.bytes.clone())),
                 module_bytes,
                 modules_in_stream: AtomicU64::new(0),
             }),
@@ -432,8 +435,9 @@ fn shell(app: &App, req: &Parts, path: &str) -> Response {
 // ----- the guest module -----
 
 /// The app's guest module, at the path naming its hash: immutable, with the hash as its
-/// entity tag, sent as it is (the server compresses no other response either). No module,
-/// another hash or a path that is not canonical is `404`.
+/// entity tag. To a client whose `Accept-Encoding` takes `zstd` it goes as the zstd form the
+/// server made at startup (`Content-Encoding: zstd`, its own entity tag); to any other, as it
+/// is. No module, another hash or a path that is not canonical is `404`.
 fn guest_module(app: &App, req: &Parts, path: &str) -> Response {
     if req.method != Method::GET && req.method != Method::HEAD {
         let mut res = plain(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
@@ -448,19 +452,73 @@ fn guest_module(app: &App, req: &Parts, path: &str) -> Response {
     else {
         return plain(StatusCode::NOT_FOUND, "not found");
     };
-    let mut res = if if_none_match(req, module.etag()) {
+    let zstd = app
+        .module_zstd
+        .as_ref()
+        .filter(|_| accepts_zstd(req))
+        .map(|c| (c, zstd_etag(module.etag())));
+    let etag = zstd
+        .as_ref()
+        .map_or(module.etag(), |(_, etag)| etag.as_str());
+    let mut res = if if_none_match(req, etag) {
         let mut res = Response::new(Body::empty());
         *res.status_mut() = StatusCode::NOT_MODIFIED;
         res
     } else {
-        let mut res = Response::new(Body::from(Bytes::from_owner(module.bytes().clone())));
+        let body = match &zstd {
+            Some((compressed, _)) => (*compressed).clone(),
+            None => Bytes::from_owner(module.bytes().clone()),
+        };
+        let mut res = Response::new(Body::from(body));
         set(res.headers_mut(), "content-type", MEDIA_WASM);
+        if zstd.is_some() {
+            set(res.headers_mut(), "content-encoding", "zstd");
+        }
         res
     };
     set(res.headers_mut(), "cache-control", CACHE_IMMUTABLE);
-    set(res.headers_mut(), "etag", module.etag());
+    set(res.headers_mut(), "etag", etag);
+    set(res.headers_mut(), "vary", "accept-encoding");
     set(res.headers_mut(), "x-content-type-options", "nosniff");
     res
+}
+
+/// The entity tag of the module's zstd form: its own (`"<hash>.zst"`), as a strong tag must
+/// differ between encodings.
+fn zstd_etag(etag: &str) -> String {
+    format!("\"{}.zst\"", etag.trim_matches('"'))
+}
+
+/// Whether the request's `Accept-Encoding` takes `zstd`: listed (or `*`), with a quality that
+/// is not zero. Read whole, every header line, ignoring case.
+fn accepts_zstd(req: &Parts) -> bool {
+    let mut zstd = None;
+    let mut any = None;
+    for value in req.headers.get_all(header::ACCEPT_ENCODING) {
+        let Ok(value) = value.to_str() else {
+            continue;
+        };
+        for item in value.split(',') {
+            let mut parts = item.split(';');
+            let coding = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+            let mut q = true;
+            for param in parts {
+                if let Some((k, v)) = param.split_once('=')
+                    && k.trim().eq_ignore_ascii_case("q")
+                {
+                    // `q=0`, `q=0.0`, `q=0.000`: not acceptable; any other value is.
+                    let v = v.trim();
+                    q = !(v.starts_with('0') && v.bytes().all(|b| b == b'0' || b == b'.'));
+                }
+            }
+            match coding.as_str() {
+                "zstd" => zstd = Some(q),
+                "*" => any = Some(q),
+                _ => {}
+            }
+        }
+    }
+    zstd.or(any).unwrap_or(false)
 }
 
 /// Whether the request's `If-None-Match` lists `etag` (or is `*`).
@@ -556,7 +614,6 @@ fn failure(repr: Representation, path: &str, f: &PageFailure) -> Response {
                     &HtmlPage {
                         path,
                         origin: None,
-                        boot: None,
                         shell: None,
                         frame: None,
                     },
@@ -703,27 +760,55 @@ async fn document_page(
     };
     let document = rendered.document();
     let body = if repr == Representation::Html {
-        let entry = &route.build.entry;
         // An interactive page's body is its first frame; one whose render fails is the
         // document HTML it always was.
         let frame = route
             .meta
             .first_frame
-            .and_then(|render| first_frame_tree(app, pattern, render, raw, &loaded.props));
+            .and_then(|render| first_frame(app, pattern, render, raw, &loaded.props));
+        // It loads the shell when a guest runs it and the server has a shell.
+        let shell = app
+            .config
+            .shell
+            .as_ref()
+            .filter(|_| route.meta.first_frame.is_some());
+        let offer = shell.and_then(|_| guest_offer(app, route, GuestBytes::Address));
+        let input = match &offer {
+            Some(offer) => match page_input(offer, &loaded.props) {
+                Ok(input) => Some(input),
+                Err(e) => {
+                    tracing::error!(route = pattern, error = %e, "cannot encode the guest's input");
+                    None
+                }
+            },
+            None => None,
+        };
+        let module = app.config.guest.as_ref();
+        let shell = match (shell, &offer, &input, module) {
+            (Some(assets), Some(offer), Some(input), Some(module)) => Some(ShellPage {
+                assets,
+                boot: Boot {
+                    route: pattern,
+                    capabilities: route.meta.capabilities,
+                    frame: frame.as_ref().map(|(bytes, _)| bytes.as_slice()),
+                    guest: BootGuest {
+                        module: module.hash_hex(),
+                        size: offer.frame.size,
+                        contract: offer.frame.contract,
+                        level: offer.frame.level,
+                        input,
+                    },
+                },
+            }),
+            _ => None,
+        };
         render::html(
             document,
             &HtmlPage {
                 path,
                 origin: app.config.public_origin.as_deref(),
-                boot: Some(Boot {
-                    route: pattern,
-                    module: &entry.module,
-                    function: &entry.function,
-                    capabilities: route.meta.capabilities,
-                    props: &loaded.props,
-                }),
-                shell: app.config.shell.as_ref(),
-                frame: frame.as_ref(),
+                shell,
+                frame: frame.as_ref().map(|(_, tree)| tree),
             },
         )
     } else {
@@ -734,21 +819,21 @@ async fn document_page(
     with_vary(res)
 }
 
-/// The first frame of the interactive page at `route` as a view tree, rendered with `render`
-/// from its route values as the path has them and its loader's `props`: what the shell builds
-/// in `<main>` when it starts. `None` when it cannot be rendered (recorded, and logged once per
-/// route) or read back.
-fn first_frame_tree(
+/// The first frame of the interactive page at `route`, rendered with `render` from its route
+/// values as the path has them and its loader's `props`: its snapshot bytes and the view tree
+/// they build, which `<main>` is written from and the shell adopts. `None` when it cannot be
+/// rendered (recorded, and logged once per route) or read back.
+fn first_frame(
     app: &App,
     route: &str,
     render: rweb::guest::RenderFn,
     raw: Vec<(String, String)>,
     props: &[u8],
-) -> Option<rweb_view::Tree> {
+) -> Option<(Vec<u8>, rweb_view::Tree)> {
     let bytes = app.frames.render(route, render, raw, props.to_vec())?;
     let mut tree = rweb_view::Tree::new();
     match tree.apply_snapshot(&bytes, &rweb_view::Limits::DEFAULT) {
-        Ok(_) => Some(tree),
+        Ok(_) => Some((bytes, tree)),
         Err(e) => {
             tracing::error!(route, error = %e, "the first frame does not read back as a tree");
             None
@@ -1290,16 +1375,22 @@ fn guest_offer(app: &App, route: &BoundRoute, bytes: GuestBytes) -> Option<Guest
     })
 }
 
-/// The `GUEST_INPUT` frame of a page whose loader produced `props`: the bytes an rweb guest
-/// expects ([`rweb::guest::PageInput`]): the props, as the interpreted page gets them, and the
-/// schema hashes its stubs carry.
+/// The `GUEST_INPUT` frame of a page whose loader produced `props` ([`page_input`]).
 fn guest_input(offer: &GuestOffer, props: &[u8]) -> Result<Frame, String> {
-    let input = postcard::to_allocvec(&rweb::guest::PageInput {
+    Ok(Frame::GuestInput(GuestInput {
+        input: page_input(offer, props)?,
+    }))
+}
+
+/// The input bytes an rweb guest expects ([`rweb::guest::PageInput`]) of a page whose loader
+/// produced `props`: the props, as the interpreted page gets them, and the schema hashes its
+/// stubs carry. What a stream's `GUEST_INPUT` frame and a page's boot data carry.
+fn page_input(offer: &GuestOffer, props: &[u8]) -> Result<Vec<u8>, String> {
+    postcard::to_allocvec(&rweb::guest::PageInput {
         props: props.to_vec(),
         schemas: offer.schemas.clone(),
     })
-    .map_err(|e| e.to_string())?;
-    Ok(Frame::GuestInput(GuestInput { input }))
+    .map_err(|e| e.to_string())
 }
 
 /// Where a frame stream response body is.

@@ -395,7 +395,7 @@ fn between<'a>(text: &'a str, open: &str, close: &str) -> &'a str {
 }
 
 #[tokio::test]
-async fn html_is_semantic_varies_on_accept_and_boots_from_the_same_props() {
+async fn html_is_semantic_varies_on_accept_and_loads_no_script() {
     let shell = shell();
     let with_shell = Running::start(Server::new(
         rweb_example_orders::bundle().unwrap(),
@@ -408,7 +408,7 @@ async fn html_is_semantic_varies_on_accept_and_boots_from_the_same_props() {
         shell.hash()
     );
 
-    for (running, has_shell) in [(&with_shell, true), (&without_shell, false)] {
+    for running in [&with_shell, &without_shell] {
         let reply = guard("the HTML page", get(running, PATH, "text/html")).await;
         assert_eq!(reply.status, StatusCode::OK);
         assert_eq!(reply.header("content-type"), MEDIA_HTML);
@@ -431,36 +431,21 @@ async fn html_is_semantic_varies_on_accept_and_boots_from_the_same_props() {
             main.contains(&format!("Total: {}", money(order_42().total_cents()))),
             "{main}"
         );
-        // Nothing is script-only: no script or noscript in the content, and the only scripts
-        // are the boot data and, with a shell, its module.
+        // Nothing is script-only, and a document page runs no code: no script or noscript,
+        // no boot data and no shell, whether the server has a shell or not.
         assert!(
-            !main.contains("<script") && !main.contains("<noscript"),
-            "{main}"
+            !html.contains("<script") && !html.contains("<noscript"),
+            "{html}"
         );
-        let scripts = html.matches("<script").count();
-        assert_eq!(scripts, if has_shell { 2 } else { 1 }, "{html}");
-        assert_eq!(html.contains(&shell_script), has_shell, "{html}");
-        assert_eq!(html.contains("/_rweb/shell/"), has_shell, "{html}");
+        assert!(!html.contains("rweb-boot"), "{html}");
+        assert!(!html.contains(&shell_script), "{html}");
+        assert!(!html.contains("/_rweb/shell/"), "{html}");
 
-        // The boot data holds the props the frame stream carries.
-        let boot = between(
-            &html,
-            "<script type=\"application/json\" id=\"rweb-boot\">",
-            "</script>",
-        );
-        let boot: serde_json::Value = serde_json::from_str(boot).unwrap();
-        assert_eq!(boot["route"], "/orders/{id}");
-        assert_eq!(boot["entry"]["module"], "orders");
-        assert_eq!(boot["entry"]["function"], "order_detail");
-        let boot_props =
-            rweb_protocol::base64::decode(boot["props"].as_str().unwrap()).expect("base64url");
+        // The frame stream still carries the props the page was written from.
         let stream = guard("the frame stream", get(running, PATH, MEDIA_FRAME)).await;
         let frame_props = decode(&stream.chunks).props.unwrap();
-        assert_eq!(boot_props, frame_props);
-        let from_boot: Order = postcard::from_bytes(&boot_props).unwrap();
         let from_frames: Order = postcard::from_bytes(&frame_props).unwrap();
-        assert_eq!(from_boot, from_frames);
-        assert_eq!(from_boot, order_42());
+        assert_eq!(from_frames, order_42());
     }
 }
 
