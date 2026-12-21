@@ -115,7 +115,7 @@ use rweb_webview::{
 
 use crate::address::Address;
 use crate::embedder::BrowserEmbedder;
-use crate::guest::{GuestCell, GuestPhase};
+use crate::guest::{Advanced, FrameMove, FramePhase, GuestCell, GuestMove, GuestPhase, TakenBy};
 use crate::history::{Engine, History};
 use crate::page::PageFrame;
 use crate::urlbar::{EngineBadge, Progress, Typing, TypingEvent, UrlBar};
@@ -940,12 +940,26 @@ impl BrowserTab {
             };
             // The module comes first in the stream: fetched and compiled while the code and
             // the props arrive.
+            // The page's first frame, rendered by the server, shows as soon as it arrives:
+            // before the module is fetched or compiled. It waits for the module's run, which
+            // `prepare` begins on its first poll.
             let early = async {
                 if let Some((cell, runtime)) = &guest
                     && let Some(offer) = h.announced_module().await
                 {
-                    crate::guest::prepare(cell.clone(), epoch, runtime.clone(), h.context(), offer)
-                        .await;
+                    let prepare = crate::guest::prepare(
+                        cell.clone(),
+                        epoch,
+                        runtime.clone(),
+                        h.context(),
+                        offer,
+                    );
+                    let frame = async {
+                        if let Some(frame) = h.first_frame().await {
+                            crate::guest::arrive(cell, epoch, runtime, frame);
+                        }
+                    };
+                    join(prepare, frame).await;
                 }
             };
             join(load, early).await;
@@ -1402,6 +1416,22 @@ impl BrowserTab {
     /// module documentation).
     pub fn render(&mut self) -> PageView {
         if let Slot::Open(_) = &self.slot {
+            let framed = self.guest.borrow().frame_shown();
+            if let Some((page, tree)) = framed {
+                // The server's first frame shows until what produces the page takes over: the
+                // guest (when its start call returns), or the interpreted page once it renders.
+                if !self.interpreted_takes_over() {
+                    self.not_interactive();
+                    return PageView::Page {
+                        page,
+                        output: PageOutput::Element(PageFrame::new(tree)),
+                        banner: None,
+                    };
+                }
+                let view = self.render_runtime();
+                self.take_over_interpreted(page, &view);
+                return view;
+            }
             if self.guest_phase().is_some_and(|p| p.pending()) {
                 // The guest is on its way: the interpreted page is not rendered.
                 self.not_interactive();
@@ -1411,6 +1441,71 @@ impl BrowserTab {
                 return self.render_guest();
             }
         }
+        self.render_runtime()
+    }
+
+    /// Whether the interpreted page takes over from the server's first frame now: the guest
+    /// could not run, and the runtime tab no longer loads (the held page compiled, or failed).
+    fn interpreted_takes_over(&self) -> bool {
+        let fell_back = matches!(self.guest_phase(), Some(GuestPhase::FellBack { .. }));
+        let loading = self.runtime_tab().is_some_and(|t| {
+            matches!(
+                t.handle().borrow().state(),
+                TabState::Fetching { .. }
+                    | TabState::Compiling { .. }
+                    | TabState::AwaitingProps { .. }
+                    | TabState::Held { .. }
+            )
+        });
+        fell_back && !loading
+    }
+
+    /// The interpreted page rendered `view` while the server's first frame of page `page`
+    /// showed: it takes over (see [`crate::guest`]). When its frame is the server's, the clicks
+    /// that waited go to it, in order; their tasks are the tab's next work.
+    fn take_over_interpreted(&mut self, page: PageId, view: &PageView) {
+        let first = match view {
+            PageView::Page {
+                page: p,
+                output: PageOutput::Element(frame),
+                banner: None,
+            } if *p == page => Some(frame.tree().snapshot()),
+            _ => None,
+        };
+        let moved = {
+            let mut cell = self.guest.borrow_mut();
+            let epoch = cell.epoch();
+            cell.apply(
+                epoch,
+                GuestMove::Frame(FrameMove::TakeOver {
+                    by: TakenBy::Interpreted,
+                    first,
+                }),
+            )
+        };
+        let Advanced::Deliver(clicks) = moved else {
+            return;
+        };
+        if clicks.is_empty() {
+            return;
+        }
+        let Slot::Open(t) = &mut self.slot else {
+            return;
+        };
+        let events: Vec<Event> = clicks
+            .into_iter()
+            .map(|node| Event::Click { node })
+            .collect();
+        let events = encode_events(&events);
+        match catch_unwind(AssertUnwindSafe(|| t.dispatch_events(&events))) {
+            Ok(Ok(())) => {}
+            Ok(Err(d)) => self.diagnose([d]),
+            Err(panic) => self.crash(panic_message(&*panic)),
+        }
+    }
+
+    /// What the runtime tab shows: the interpreted page, a document or a scene, or why not.
+    fn render_runtime(&mut self) -> PageView {
         let result = match &mut self.slot {
             Slot::Empty => return PageView::Blank,
             Slot::Crashed { reason } => return PageView::Crashed(reason.clone()),
@@ -1564,6 +1659,9 @@ impl BrowserTab {
                 .find(|(_, n, _)| n.props().key() == Some(id))
                 .map(|(node, _, _)| node)
         };
+        if let Some((_, tree)) = self.guest.borrow().frame_shown() {
+            return find(&tree);
+        }
         match self.guest_page() {
             Some(guest) => find(&guest.tree()),
             None => find(self.reader.tree()),
@@ -1572,7 +1670,9 @@ impl BrowserTab {
 
     /// Clicks the element with id `id` of the page last drawn ([`BrowserTab::click_node`]).
     pub fn click(&mut self, id: &str) -> Result<Tasks, Diagnostic> {
+        let framed = self.guest.borrow().frame_shown().is_some();
         let drawn = match self.guest_page() {
+            _ if framed => true,
             Some(guest) => !guest.tree().is_empty(),
             None => !self.reader.tree().is_empty(),
         };
@@ -1594,6 +1694,29 @@ impl BrowserTab {
     /// [`BrowserTab::tasks_done`]). A node no longer in the page, or one without a handler, is
     /// a diagnostic and runs nothing.
     pub fn click_node(&mut self, node: NodeId) -> Result<Tasks, Diagnostic> {
+        // On the server's first frame, a click waits for what takes over.
+        let framed = self.guest.borrow().frame_shown();
+        if let Some((_, tree)) = framed {
+            let refused = if tree.get(node).is_none() {
+                Some("the node is not in the page")
+            } else {
+                let mut cell = self.guest.borrow_mut();
+                let epoch = cell.epoch();
+                match cell.apply(epoch, GuestMove::Frame(FrameMove::Click(node))) {
+                    Advanced::Refused => Some("the click was not queued: too many events wait"),
+                    _ => None,
+                }
+            };
+            if let Some(why) = refused {
+                let d = Diagnostic::general("guest", why);
+                self.diagnose([d.clone()]);
+                return Err(d);
+            }
+            return Ok(Tasks {
+                tab: None,
+                future: Box::pin(async { Ok(Vec::new()) }),
+            });
+        }
         if let Some(phase) = self.guest_phase() {
             let refused = match &phase {
                 p if p.pending() => Some("the page's module is still starting".to_owned()),
@@ -1769,6 +1892,17 @@ impl BrowserTab {
     /// [`crate::guest::GuestCell::progress`]).
     pub fn guest_progress(&self) -> Option<GuestPhase> {
         self.guest.borrow().progress()
+    }
+
+    /// How the server's first frame of this tab's page stands, if one came (see
+    /// [`crate::guest`]).
+    pub fn frame_phase(&self) -> Option<FramePhase> {
+        self.guest.borrow().frame_phase()
+    }
+
+    /// How many first frames from the server what took over replaced, in this tab's life.
+    pub fn frames_replaced(&self) -> u64 {
+        self.guest.borrow().replaced()
     }
 
     /// The guest page that produces the page shown: once it started, and unless it fell back.
@@ -1991,15 +2125,24 @@ async fn after_load(
         }
         return;
     };
+    // The page's first frame, if the navigation did not show it yet (the whole stream came
+    // at once): shown while the module is fetched and compiled, once `prepare` began its run.
+    let frame = async {
+        if let Some(frame) = held.frame.clone() {
+            crate::guest::arrive(&cell, epoch, &runtime, frame);
+        }
+    };
     if !cell.borrow().has_run(epoch) {
-        crate::guest::prepare(
+        let prepare = crate::guest::prepare(
             cell.clone(),
             epoch,
             runtime.clone(),
             h.context(),
             held.module.clone(),
-        )
-        .await;
+        );
+        join(prepare, frame).await;
+    } else {
+        frame.await;
     }
     let info = GuestPageInfo {
         route: held.header.target.clone(),

@@ -4,7 +4,10 @@
 //! the interpreted code compiled only for a fallback, the module's bytes kept on disk for the
 //! next process (and refetched when they fail the check), each fallback, a tab closed, navigated or
 //! stopped while its module is fetched or compiled, the reload a `stale` answer starts (once),
-//! a guest that stops after it ran, and its log lines in the console.
+//! a guest that stops after it ran, its log lines in the console, and the server's first frame:
+//! shown before the module arrives, taken over by the guest or (when the guest cannot run) the
+//! interpreted page, its clicks delivered once or dropped, and gone with a navigation, a stop
+//! or a close.
 
 #[allow(dead_code)]
 #[path = "../../../examples/orders/tests/support/mod.rs"]
@@ -21,7 +24,7 @@ use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
 use rweb_browser::devtools::Snapshot;
 use rweb_browser::embedder::BrowserEmbedder;
-use rweb_browser::guest::{GuestPhase, GuestStep};
+use rweb_browser::guest::{FramePhase, GuestPhase, GuestStep, TakenBy, Takeover};
 use rweb_browser::net::ThreadedFetcher;
 use rweb_browser::page::PageFrame;
 use rweb_browser::tab::{BrowserTab, LoadState, Nav, PageView, Producer, Tasks};
@@ -130,8 +133,10 @@ impl Gate {
 enum Seen {
     /// A request for the module.
     Module,
-    /// The rest of the actions page's stream (its input and props) went out.
+    /// The rest of the actions page's stream (its first frame, input and props) went out.
     Props,
+    /// A server function call.
+    Call,
 }
 
 /// The rest of a body after its first chunk waits at `gate`: the actions page's first chunk
@@ -195,6 +200,9 @@ impl Served {
                     let actions = req.uri().path() == ACTIONS;
                     if module {
                         sn.lock().unwrap().push(Seen::Module);
+                    }
+                    if req.uri().path().starts_with("/_rweb/rpc/") {
+                        sn.lock().unwrap().push(Seen::Call);
                     }
                     let (mg, pg, sn) = (mg.clone(), pg.clone(), sn.clone());
                     let mut answer = *mode.lock().unwrap();
@@ -499,8 +507,18 @@ fn the_actions_page_runs_as_a_guest_and_shows_what_it_shows_interpreted() {
         "{}",
         producer_line(&guest)
     );
-    // Switched off: the same announcement, run interpreted.
+    // Switched off: the same announcement, run interpreted; the server's first frame in the
+    // stream is not shown.
     assert_eq!(interpreted.guest_phase(), None);
+    assert_eq!(interpreted.frame_phase(), None);
+    // Its guest took over from the server's first frame, which was the same.
+    assert_eq!(
+        guest.frame_phase(),
+        Some(FramePhase::TakenOver(Takeover::Matched {
+            by: TakenBy::Guest,
+            delivered: 0
+        }))
+    );
     assert!(
         producer_line(&interpreted).contains("guest pages are off"),
         "{}",
@@ -1022,4 +1040,223 @@ fn a_new_process_starts_the_guest_from_the_bytes_on_disk_and_refetches_bad_ones(
     assert_eq!(third.guest_phase(), Some(GuestPhase::Running));
     assert_eq!(module_requests(&served), 2, "fetched again");
     assert_eq!(std::fs::read(&path).unwrap(), module);
+}
+
+// ---- the server's first frame ----------------------------------------------------------------
+
+/// The server calls seen so far.
+fn calls(served: &Served) -> usize {
+    served.seen().iter().filter(|s| **s == Seen::Call).count()
+}
+
+/// Starts the actions page in a fresh guest tab, its module's answer held, and polls its
+/// navigation until the server's first frame shows.
+fn framed(served: &Served) -> (BrowserTab, Nav) {
+    served.module_gate.close();
+    let mut t = tab(true);
+    let mut nav = t.submit(&served.url(ACTIONS)).unwrap();
+    let reached = poll_until(&mut nav.future, || {
+        t.frame_phase() == Some(FramePhase::Shown { waiting: 0 })
+    });
+    assert!(reached.is_none(), "the navigation ended before the frame");
+    (t, nav)
+}
+
+/// Clicks `key` on the server's first frame: queued, nothing runs.
+fn click_framed(t: &mut BrowserTab, key: &str) {
+    let tasks = t.click(key).unwrap_or_else(|d| panic!("{d}"));
+    assert_eq!(finish(t, tasks).map(|n| n.generation), None);
+}
+
+/// Runs `nav` and what follows, checking after each step that the page area is never blank.
+fn drive_never_blank(t: &mut BrowserTab, nav: Nav) {
+    let mut next = Some(nav);
+    while let Some(mut nav) = next.take() {
+        let result = poll_until(&mut nav.future, || {
+            assert!(
+                !matches!(t.render(), PageView::Blank),
+                "blank while loading"
+            );
+            false
+        })
+        .unwrap();
+        assert!(
+            !matches!(t.render(), PageView::Blank),
+            "blank after the load"
+        );
+        next = t.finished(nav.generation, result).next();
+    }
+    while t.has_tasks() {
+        assert!(
+            !matches!(t.render(), PageView::Blank),
+            "blank before a task"
+        );
+        let tasks = t.tasks();
+        if let Some(nav) = finish(t, tasks) {
+            drive_never_blank(t, nav);
+        }
+    }
+}
+
+#[test]
+fn the_server_s_first_frame_shows_before_the_module_and_a_click_on_it_reaches_the_guest_once() {
+    let served = Served::start(orders_server());
+    let (mut t, nav) = framed(&served);
+    // The page shows, from the server's frame, while the module's answer is still out.
+    assert_eq!(t.guest_progress(), Some(GuestPhase::Fetching));
+    assert!(t.guest_page().is_none());
+    let (frame, banner) = element(&mut t);
+    assert_eq!(banner, None);
+    assert!(frame.find("refresh").is_some(), "{}", frame.text());
+    assert!(
+        frame.find("status").unwrap().text().contains("Order #1"),
+        "{}",
+        frame.text()
+    );
+    // A click on it waits; nothing reaches the server yet.
+    click_framed(&mut t, "refresh");
+    assert_eq!(t.frame_phase(), Some(FramePhase::Shown { waiting: 1 }));
+    assert_eq!(calls(&served), 0);
+    let line = Snapshot::of(&t).first_frame_line().unwrap();
+    assert!(line.contains("shown, 1 click waiting"), "{line}");
+
+    served.module_gate.open();
+    drive_never_blank(&mut t, nav);
+    run_tasks(&mut t);
+    assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
+    assert_eq!(
+        t.frame_phase(),
+        Some(FramePhase::TakenOver(Takeover::Matched {
+            by: TakenBy::Guest,
+            delivered: 1
+        }))
+    );
+    // Delivered once: one server call, whose answer the guest shows.
+    assert_eq!(calls(&served), 1);
+    let (frame, _) = element(&mut t);
+    assert!(
+        frame.find("status").unwrap().text().contains("Ada"),
+        "{}",
+        frame.text()
+    );
+    assert_eq!(t.frames_replaced(), 0);
+    // Clicks go to the guest now.
+    click(&mut t, "refresh");
+    assert_eq!(calls(&served), 2);
+}
+
+#[test]
+fn a_guest_whose_first_frame_differs_replaces_the_server_s_and_its_clicks_are_dropped() {
+    // Its start draws "ok", not the actions page; its input does nothing.
+    let module = hand_module("(call $snapshot) (i32.const 0)", "(i32.const 0)");
+    let served = Served::start(offering(&support::server(), module));
+    let (mut t, nav) = framed(&served);
+    click_framed(&mut t, "refresh");
+    served.module_gate.open();
+    drive_never_blank(&mut t, nav);
+    assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
+    assert_eq!(
+        t.frame_phase(),
+        Some(FramePhase::TakenOver(Takeover::Replaced {
+            by: TakenBy::Guest,
+            dropped: 1
+        }))
+    );
+    assert_eq!(t.frames_replaced(), 1);
+    let (frame, banner) = element(&mut t);
+    assert_eq!(banner, None);
+    assert_eq!(frame.text().trim(), "ok");
+    // The click never reached it: its start was its only call.
+    assert_eq!(t.guest_page().unwrap().calls(), 1);
+    let line = Snapshot::of(&t).first_frame_line().unwrap();
+    assert!(
+        line.contains("replaced by the guest") && line.ends_with("replaced in this tab: 1"),
+        "{line}"
+    );
+    // Not an error: no notice, no banner.
+    assert!(t.notice().is_none(), "{:?}", t.notice());
+}
+
+#[test]
+fn a_guest_that_cannot_start_after_the_frame_showed_hands_it_to_the_interpreted_page() {
+    let module = hand_module("(unreachable)", "(i32.const 0)");
+    let served = Served::start(offering(&support::server(), module));
+    let (mut t, nav) = framed(&served);
+    click_framed(&mut t, "refresh");
+    served.module_gate.open();
+    drive_never_blank(&mut t, nav);
+    assert!(matches!(
+        t.guest_phase(),
+        Some(GuestPhase::FellBack {
+            step: GuestStep::Start,
+            ..
+        })
+    ));
+    // The interpreted page's first frame is the server's: the click goes to it.
+    let (frame, banner) = element(&mut t);
+    assert_eq!(banner, None);
+    assert_eq!(
+        t.frame_phase(),
+        Some(FramePhase::TakenOver(Takeover::Matched {
+            by: TakenBy::Interpreted,
+            delivered: 1
+        }))
+    );
+    run_tasks(&mut t);
+    assert_eq!(calls(&served), 1);
+    let (frame_after, _) = element(&mut t);
+    assert!(frame.find("refresh").is_some(), "{}", frame.text());
+    assert!(
+        frame_after.find("status").unwrap().text().contains("Ada"),
+        "{}",
+        frame_after.text()
+    );
+}
+
+#[test]
+fn nothing_of_a_framed_page_lands_after_a_navigation_a_stop_or_a_close() {
+    let served = Served::start(orders_server());
+
+    // Navigated away: the new page shows, and only it.
+    let (mut t, old) = framed(&served);
+    click_framed(&mut t, "refresh");
+    let new = t.submit(&served.url("/orders/1"));
+    served.module_gate.open();
+    finish_overtaken(&mut t, old);
+    drive(&mut t, new);
+    assert_eq!(t.frame_phase(), None);
+    assert!(matches!(
+        t.render(),
+        PageView::Page {
+            output: PageOutput::Document(_),
+            ..
+        }
+    ));
+    assert_eq!(calls(&served), 0);
+
+    // Stopped: the frame goes with the guest, and the held page shows interpreted.
+    let (mut t, nav) = framed(&served);
+    click_framed(&mut t, "refresh");
+    t.stop();
+    assert_eq!(t.frame_phase(), None);
+    served.module_gate.open();
+    finish_overtaken(&mut t, nav);
+    run_tasks(&mut t);
+    assert!(matches!(t.producer(), Some(Producer::NotStarted { .. })));
+    let (frame, _) = element(&mut t);
+    assert!(
+        frame.find("status").unwrap().text().contains("Order #1"),
+        "{}",
+        frame.text()
+    );
+    assert_eq!(calls(&served), 0, "the waiting click was dropped");
+
+    // Closed: nothing shows.
+    let (mut t, nav) = framed(&served);
+    t.close();
+    served.module_gate.open();
+    finish_overtaken(&mut t, nav);
+    assert_eq!(t.frame_phase(), None);
+    assert!(matches!(t.load_state(), LoadState::Blank));
+    assert!(matches!(t.render(), PageView::Blank));
 }

@@ -1537,18 +1537,26 @@ impl<B: TabBackend> TabHandle<B> {
     /// with `None` once none can come (no navigation is in flight and no page is held, or the
     /// held page came without one). An embedder that runs guests draws it until the guest (or,
     /// when the guest cannot run, the compiled page) takes over.
+    ///
+    /// It is about the navigation in flight when first polled: once that one is overtaken,
+    /// it resolves with `None`, never with a newer navigation's frame.
     pub async fn first_frame(&self) -> Option<FirstFrame> {
+        let mut about: Option<Option<NavId>> = None;
         std::future::poll_fn(|cx| {
             let mut tab = self.0.inner.borrow_mut();
-            if let Some(f) = tab.first_frame() {
-                return std::task::Poll::Ready(Some(f.clone()));
+            let Some(nav) = *about.get_or_insert(tab.state.nav()) else {
+                return std::task::Poll::Ready(tab.first_frame().cloned());
+            };
+            let frame = tab
+                .ahead
+                .as_ref()
+                .filter(|a| a.nav == nav)
+                .and_then(|a| a.frame.clone());
+            if frame.is_some() || !tab.is_current(nav) {
+                return std::task::Poll::Ready(frame);
             }
-            if tab.state.nav().is_some() {
-                tab.waiters.push(cx.waker().clone());
-                std::task::Poll::Pending
-            } else {
-                std::task::Poll::Ready(None)
-            }
+            tab.waiters.push(cx.waker().clone());
+            std::task::Poll::Pending
         })
         .await
     }

@@ -177,6 +177,10 @@ pub struct Snapshot {
     /// What produces a Rust page: its interpreted code, or its guest module and how that
     /// stands (see [`crate::tab::Producer`]).
     pub producer: Option<String>,
+    /// How the server's first frame of the page stands, if one came (see `crate::guest`).
+    pub first_frame: Option<String>,
+    /// How many of the server's first frames what took over replaced, in the tab's life.
+    pub frames_replaced: u64,
     /// The HTML fallback policy's mode.
     pub policy: &'static str,
     /// How many origins are known to serve rweb frames.
@@ -274,6 +278,8 @@ impl Snapshot {
         let profile = tab.web().profile();
         let engine = tab.engine().map(|e| e.label());
         let producer = tab.producer().map(|p| p.describe());
+        let first_frame = tab.frame_phase().map(|p| p.describe());
+        let frames_replaced = tab.frames_replaced();
         let policy = profile.mode_name();
         let known_origins = profile.known_origins();
         let Some(t) = tab.runtime_tab() else {
@@ -281,6 +287,8 @@ impl Snapshot {
                 diagnostics: tab.diagnostics().to_vec(),
                 engine,
                 producer,
+                first_frame,
+                frames_replaced,
                 policy,
                 known_origins,
                 ..Self::default()
@@ -337,6 +345,8 @@ impl Snapshot {
             cookies: Vec::new(),
             engine,
             producer,
+            first_frame,
+            frames_replaced,
             policy,
             known_origins,
         }
@@ -357,6 +367,19 @@ impl Snapshot {
     /// … (running)`), or `None` without a Rust page.
     pub fn producer_line(&self) -> Option<String> {
         self.producer.as_ref().map(|p| format!("page: {p}"))
+    }
+
+    /// The first frame line: how the server's first frame of the page stands, and how many
+    /// such frames were replaced in this tab (`None` when neither has anything to say).
+    pub fn first_frame_line(&self) -> Option<String> {
+        if self.first_frame.is_none() && self.frames_replaced == 0 {
+            return None;
+        }
+        let phase = self.first_frame.as_deref().unwrap_or("none for this page");
+        Some(format!(
+            "server first frame: {phase} · replaced in this tab: {}",
+            self.frames_replaced
+        ))
     }
 
     /// The same snapshot listing the cookies `jar` holds that go to the page's host, on some

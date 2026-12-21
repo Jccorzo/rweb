@@ -799,7 +799,10 @@ impl BrowserWindow {
                 let gone = this
                     .update(cx, |w, cx| match done {
                         Some(result) => w.nav_done(id, generation, result, cx),
-                        None => cx.notify(),
+                        None => {
+                            w.check_smoke(cx);
+                            cx.notify();
+                        }
                     })
                     .is_err();
                 if gone || finished {
@@ -1272,12 +1275,33 @@ impl BrowserWindow {
         cx.notify();
     }
 
-    /// Once the smoke run's current load settles: draw a frame, then report.
+    /// Once the smoke run's current load shows its page (the server's first frame, before the
+    /// page is interactive): draw a frame and note when. Once it settles: draw a frame, then
+    /// report.
     fn check_smoke(&mut self, cx: &mut Context<Self>) {
         let Some(smoke) = &mut self.smoke else { return };
         let Some((index, _)) = smoke.run.loading() else {
             return;
         };
+        let framed = matches!(
+            self.tabs.active().frame_phase(),
+            Some(crate::guest::FramePhase::Shown { .. })
+        );
+        if framed && !smoke.run.page_shown_at(index) {
+            let handle = self.handle;
+            cx.spawn(async move |this, cx| {
+                let drawn = cx.update_window(handle, |_, window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+                let _ = this.update(cx, |w, _| {
+                    if let (Ok(()), Some(smoke)) = (drawn, &mut w.smoke) {
+                        smoke.run.page_drawn(index, Instant::now());
+                    }
+                });
+            })
+            .detach();
+        }
         let failure = match self.tabs.active().load_state() {
             LoadState::Loading { .. } | LoadState::Blank => return,
             LoadState::Ready { .. } => None,
@@ -1947,6 +1971,7 @@ impl BrowserWindow {
         ];
         let mut stats = stats;
         stats.extend(s.producer_line());
+        stats.extend(s.first_frame_line());
         let mut diagnostics: Vec<String> = s.error.iter().cloned().collect();
         diagnostics.extend(s.diagnostics.iter().map(|d| d.to_string()));
         let lines = |id: &'static str, label: &'static str, items: Vec<String>| {

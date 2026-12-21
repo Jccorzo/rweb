@@ -31,6 +31,28 @@
 //! every reader uses (the URL bar's progress, the page area, devtools, the smoke run) from
 //! both, for the page bound to it.
 //!
+//! # The server's first frame
+//!
+//! A guest page's stream may carry the page's first frame, rendered by the server
+//! (`FIRST_FRAME_ZSTD`). The run keeps it in its [`Framing`], which moves only in
+//! [`GuestCell::apply`]:
+//!
+//! ```text
+//!   None ──Arrive(page, frame)──▶ Shown        (drawn at once, before the module is fetched)
+//!   Shown ──Click(node)──▶ Shown               (queued, in order, at most the guest's bound)
+//!   Shown ──TakeOver(guest | interpreted)──▶ TakenOver(Matched | Replaced)
+//! ```
+//!
+//! Whatever produces the page first afterwards takes over: the guest, when its start call
+//! returned, or the interpreted page, when the guest could not run (the held page is compiled
+//! and renders). Its first frame is compared byte for byte with the server's (both as their
+//! tree's snapshot, `rweb_view::Tree::snapshot`): the same, and
+//! nothing on screen changes and the queued clicks are delivered to it in order, once; not the
+//! same, and its frame replaces the server's, the clicks are dropped, and the replacement is
+//! counted ([`GuestCell::replaced`], shown in devtools). Until then the frame stays: the page
+//! area is never blank between the frame and what takes over. Links, the URL bar, back and
+//! forward are navigations and never wait in the queue.
+//!
 //! # The generation guard
 //!
 //! [`GuestCell::begin`] hands out a new epoch and ends whatever ran before: the guest page
@@ -52,6 +74,7 @@
 //!   and shows interpreted.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::future::Future;
 use std::rc::Rc;
 use std::task::{Poll, Waker};
@@ -60,8 +83,10 @@ use rweb_protocol::payload::GuestModule as Offer;
 use rweb_runtime::guest::{
     GuestModule, GuestPage, GuestPageInfo, GuestState, ModuleFetchError, ModuleHash,
 };
+use rweb_runtime::tab::FirstFrame;
 use rweb_runtime::{PageId, Runtime, TabContext, TabId};
 use rweb_view::guest::CONTRACT;
+use rweb_view::{Limits, NodeId, Tree};
 
 /// The step a guest failed at before it ran.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,6 +222,143 @@ pub enum GuestMove {
         /// Why.
         reason: String,
     },
+    /// The server's first frame of the page moves (see [`FrameMove`]).
+    Frame(FrameMove),
+}
+
+/// The server's first frame of a guest's page, from its arrival to its takeover: part of the
+/// run, moved by [`GuestCell::apply`] only.
+enum Framing {
+    /// No frame came (yet).
+    None,
+    /// The frame shows and nothing took over: clicks on it wait here.
+    Shown {
+        /// The page it is of (the id the runtime tab keeps for the page).
+        page: PageId,
+        /// The snapshot of the tree it builds (what a takeover is compared with).
+        bytes: Rc<[u8]>,
+        /// The tree they build.
+        tree: Rc<Tree>,
+        /// Clicks made on it, oldest first.
+        clicks: VecDeque<NodeId>,
+        /// The most clicks that may wait (the guest's own bound on queued events).
+        max_clicks: usize,
+    },
+    /// What produces the page took over from it.
+    TakenOver(Takeover),
+}
+
+/// What produced the page when it took over from the server's first frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TakenBy {
+    /// The guest's start call returned its first frame.
+    Guest,
+    /// The guest could not run, and the interpreted page rendered.
+    Interpreted,
+}
+
+/// How a takeover from the server's first frame went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Takeover {
+    /// The first frame of what took over was the server's, byte for byte: nothing on screen
+    /// changed, and the clicks that waited were delivered.
+    Matched {
+        /// What took over.
+        by: TakenBy,
+        /// The clicks delivered.
+        delivered: usize,
+    },
+    /// It was not: its frame replaced the server's, and the clicks that waited were dropped.
+    Replaced {
+        /// What took over.
+        by: TakenBy,
+        /// The clicks dropped.
+        dropped: usize,
+    },
+}
+
+/// How a page's first frame from the server stands, derived by [`GuestCell::frame_phase`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FramePhase {
+    /// It shows, and nothing took over yet.
+    Shown {
+        /// Clicks waiting for what takes over.
+        waiting: usize,
+    },
+    /// Something took over.
+    TakenOver(Takeover),
+}
+
+impl FramePhase {
+    /// One line for devtools.
+    pub fn describe(&self) -> String {
+        let clicks = |n: usize| {
+            if n == 1 {
+                "1 click".to_owned()
+            } else {
+                format!("{n} clicks")
+            }
+        };
+        let by = |b: &TakenBy| match b {
+            TakenBy::Guest => "the guest",
+            TakenBy::Interpreted => "the interpreted page",
+        };
+        match self {
+            Self::Shown { waiting } => format!("shown, {} waiting", clicks(*waiting)),
+            Self::TakenOver(Takeover::Matched { by: b, delivered }) => format!(
+                "taken over by {} (the same frame; {} delivered)",
+                by(b),
+                clicks(*delivered)
+            ),
+            Self::TakenOver(Takeover::Replaced { by: b, dropped }) => format!(
+                "replaced by {}'s first frame ({} dropped)",
+                by(b),
+                clicks(*dropped)
+            ),
+        }
+    }
+}
+
+/// What moves a run's [`Framing`].
+pub enum FrameMove {
+    /// The server's first frame of the page arrived, and builds `tree`.
+    Arrive {
+        /// The frame (its page's id, its bytes).
+        frame: FirstFrame,
+        /// The tree its bytes build.
+        tree: Rc<Tree>,
+        /// The most clicks that may wait on it.
+        max_clicks: usize,
+    },
+    /// A click on node `node` of the frame shown.
+    Click(NodeId),
+    /// What produces the page takes over: `first` is its first frame's bytes (`None` when it
+    /// has none to show, which replaces the server's frame).
+    TakeOver {
+        /// What took over.
+        by: TakenBy,
+        /// Its first frame.
+        first: Option<Vec<u8>>,
+    },
+}
+
+/// What [`GuestCell::apply`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Advanced {
+    /// Nothing: the move is of an older epoch or does not apply to the run as it stands (a
+    /// click on the server's first frame found the queue full, say).
+    Refused,
+    /// It applied.
+    Done,
+    /// What took over matched the server's first frame: deliver these clicks to it, in order.
+    Deliver(Vec<NodeId>),
+}
+
+impl Advanced {
+    /// Whether the move applied.
+    pub fn applied(&self) -> bool {
+        !matches!(self, Self::Refused)
+    }
 }
 
 /// The page a guest is for, once the runtime tab held it.
@@ -210,6 +372,7 @@ struct Run {
     module: ModuleHash,
     bound: Option<Bound>,
     run: GuestRun,
+    framing: Framing,
 }
 
 /// A tab's guest: see the module documentation.
@@ -217,6 +380,8 @@ struct Run {
 pub struct GuestCell {
     epoch: u64,
     run: Option<Run>,
+    /// First frames from the server that what took over replaced, in this tab's life.
+    replaced: u64,
     version: u64,
     waker: Option<Waker>,
 }
@@ -243,6 +408,11 @@ impl GuestCell {
         }
         self.epoch += 1;
         self.touch();
+        self.epoch
+    }
+
+    /// The current epoch: the one the navigation shown writes with.
+    pub fn epoch(&self) -> u64 {
         self.epoch
     }
 
@@ -275,15 +445,24 @@ impl GuestCell {
             module,
             bound: None,
             run: GuestRun::Announced,
+            framing: Framing::None,
         });
         self.touch();
         true
     }
 
-    /// Applies `mv`, written by work of epoch `epoch`: the one place a guest's run moves.
-    /// Returns whether it applied; a move of an older epoch, or one that does not apply to the
-    /// run as it stands, changes nothing (a guest page it carries is closed).
+    /// Applies `mv` (see [`GuestCell::apply`]) and returns whether it applied.
     pub fn advance(&mut self, epoch: u64, mv: GuestMove) -> bool {
+        self.apply(epoch, mv).applied()
+    }
+
+    /// Applies `mv`, written by work of epoch `epoch`: the one place a guest's run moves, its
+    /// first frame from the server included. A move of an older epoch, or one that does not
+    /// apply to the run as it stands, changes nothing (a guest page it carries is closed).
+    pub fn apply(&mut self, epoch: u64, mv: GuestMove) -> Advanced {
+        if let GuestMove::Frame(mv) = mv {
+            return self.frame_move(epoch, mv);
+        }
         let applies = epoch == self.epoch
             && self.run.as_ref().is_some_and(|r| {
                 let before_page = matches!(
@@ -314,10 +493,10 @@ impl GuestCell {
             if let GuestMove::Start(p) = mv {
                 p.close();
             }
-            return false;
+            return Advanced::Refused;
         }
         let Some(run) = self.run.as_mut() else {
-            return false;
+            return Advanced::Refused;
         };
         let next = match mv {
             GuestMove::Fetch => GuestRun::Fetching,
@@ -328,14 +507,101 @@ impl GuestCell {
             GuestMove::Bind { page, path } => {
                 run.bound = Some(Bound { page, path });
                 self.touch();
-                return true;
+                return Advanced::Done;
             }
+            GuestMove::Frame(_) => return Advanced::Refused,
         };
         if let GuestRun::Page(p) = std::mem::replace(&mut run.run, next) {
             p.close();
         }
         self.touch();
-        true
+        Advanced::Done
+    }
+
+    /// [`GuestCell::apply`] for the run's first frame: where a [`Framing`] moves. See the
+    /// module documentation.
+    fn frame_move(&mut self, epoch: u64, mv: FrameMove) -> Advanced {
+        let Some(run) = self.run.as_mut().filter(|_| epoch == self.epoch) else {
+            return Advanced::Refused;
+        };
+        let started = matches!(&run.run, GuestRun::Page(p) if p.started());
+        let moved = match (&mut run.framing, mv) {
+            // Too late once the guest showed a frame of its own.
+            (
+                Framing::None,
+                FrameMove::Arrive {
+                    frame,
+                    tree,
+                    max_clicks,
+                },
+            ) if !started => {
+                run.framing = Framing::Shown {
+                    page: frame.page,
+                    bytes: frame.bytes,
+                    tree,
+                    clicks: VecDeque::new(),
+                    max_clicks,
+                };
+                Advanced::Done
+            }
+            (
+                Framing::Shown {
+                    clicks, max_clicks, ..
+                },
+                FrameMove::Click(node),
+            ) => {
+                if clicks.len() >= *max_clicks {
+                    return Advanced::Refused;
+                }
+                clicks.push_back(node);
+                Advanced::Done
+            }
+            (Framing::Shown { bytes, clicks, .. }, FrameMove::TakeOver { by, first }) => {
+                let clicks = std::mem::take(clicks);
+                if first.as_deref() == Some(&**bytes) {
+                    run.framing = Framing::TakenOver(Takeover::Matched {
+                        by,
+                        delivered: clicks.len(),
+                    });
+                    Advanced::Deliver(clicks.into())
+                } else {
+                    run.framing = Framing::TakenOver(Takeover::Replaced {
+                        by,
+                        dropped: clicks.len(),
+                    });
+                    self.replaced += 1;
+                    Advanced::Done
+                }
+            }
+            _ => return Advanced::Refused,
+        };
+        self.touch();
+        moved
+    }
+
+    /// The server's first frame while it shows (nothing took over): its page and its tree.
+    pub fn frame_shown(&self) -> Option<(PageId, Rc<Tree>)> {
+        match &self.run.as_ref()?.framing {
+            Framing::Shown { page, tree, .. } => Some((*page, tree.clone())),
+            _ => None,
+        }
+    }
+
+    /// How this epoch's first frame from the server stands, if one came: the one definition
+    /// devtools and tests read.
+    pub fn frame_phase(&self) -> Option<FramePhase> {
+        match &self.run.as_ref()?.framing {
+            Framing::None => None,
+            Framing::Shown { clicks, .. } => Some(FramePhase::Shown {
+                waiting: clicks.len(),
+            }),
+            Framing::TakenOver(t) => Some(FramePhase::TakenOver(*t)),
+        }
+    }
+
+    /// How many first frames from the server what took over replaced, in this tab's life.
+    pub fn replaced(&self) -> u64 {
+        self.replaced
     }
 
     /// The run bound to page `page`.
@@ -531,6 +797,29 @@ pub(crate) async fn prepare(
     cell.borrow_mut().advance(epoch, mv);
 }
 
+/// Shows `frame`, the server's first frame of the page the navigation of epoch `epoch` loads,
+/// once its bytes build a tree within the view format's limits (a frame that does not is not
+/// shown: what takes over draws the page). The clicks it may queue are the guest's bound.
+pub(crate) fn arrive(cell: &RefCell<GuestCell>, epoch: u64, runtime: &Runtime, frame: FirstFrame) {
+    let mut tree = Tree::new();
+    if tree.apply_snapshot(&frame.bytes, &Limits::DEFAULT).is_err() {
+        return;
+    }
+    // Compared in the tree's own encoding, as what takes over is.
+    let frame = FirstFrame {
+        page: frame.page,
+        bytes: tree.snapshot().into(),
+    };
+    cell.borrow_mut().advance(
+        epoch,
+        GuestMove::Frame(FrameMove::Arrive {
+            frame,
+            tree: Rc::new(tree),
+            max_clicks: runtime.limits().guest.max_queued_events,
+        }),
+    );
+}
+
 /// Starts the guest of the page the runtime tab held, once [`prepare`] is over: binds the page
 /// (`key`, loaded from `info.path`) to the run of epoch `epoch`, makes the guest page from the
 /// compiled module and drives it until its start call returned (its first frame is there) or
@@ -598,6 +887,23 @@ pub(crate) async fn start(
         })
         .await;
     }
+    // Its first frame takes over from the server's: the same, and the clicks that waited on it
+    // are its first events; not the same, and they are dropped.
+    if guest.started() {
+        let first = Some(guest.tree().snapshot());
+        let moved = cell.borrow_mut().apply(
+            epoch,
+            GuestMove::Frame(FrameMove::TakeOver {
+                by: TakenBy::Guest,
+                first,
+            }),
+        );
+        if let Advanced::Deliver(clicks) = moved {
+            for node in clicks {
+                guest.click(node);
+            }
+        }
+    }
     if let GuestState::Stopped(reason) = guest.state()
         && !guest.started()
     {
@@ -623,5 +929,134 @@ pub(crate) fn no_input(cell: &RefCell<GuestCell>, epoch: u64, key: (TabId, PageI
                 reason: "the server sent no input for it".into(),
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A cell whose navigation of the returned epoch announced a module.
+    fn announced() -> (GuestCell, u64) {
+        let mut cell = GuestCell::default();
+        let epoch = cell.begin();
+        assert!(cell.announce(epoch, ModuleHash::of(b"m")));
+        (cell, epoch)
+    }
+
+    fn node(n: u32) -> NodeId {
+        NodeId::new(n).unwrap()
+    }
+
+    fn arrive(bytes: &[u8], max_clicks: usize) -> GuestMove {
+        GuestMove::Frame(FrameMove::Arrive {
+            frame: FirstFrame {
+                page: PageId(7),
+                bytes: bytes.into(),
+            },
+            tree: Rc::new(Tree::new()),
+            max_clicks,
+        })
+    }
+
+    fn click(n: u32) -> GuestMove {
+        GuestMove::Frame(FrameMove::Click(node(n)))
+    }
+
+    fn take_over(by: TakenBy, first: Option<&[u8]>) -> GuestMove {
+        GuestMove::Frame(FrameMove::TakeOver {
+            by,
+            first: first.map(<[u8]>::to_vec),
+        })
+    }
+
+    #[test]
+    fn a_matching_takeover_delivers_the_clicks_in_order_once() {
+        let (mut cell, epoch) = announced();
+        assert_eq!(cell.frame_phase(), None);
+        // Nothing to click or take over before the frame.
+        assert_eq!(cell.apply(epoch, click(1)), Advanced::Refused);
+        assert_eq!(cell.apply(epoch, arrive(b"frame", 2)), Advanced::Done);
+        assert_eq!(cell.frame_shown().map(|(p, _)| p), Some(PageId(7)));
+        // A second frame changes nothing.
+        assert_eq!(cell.apply(epoch, arrive(b"other", 2)), Advanced::Refused);
+        assert_eq!(cell.apply(epoch, click(3)), Advanced::Done);
+        assert_eq!(cell.apply(epoch, click(2)), Advanced::Done);
+        // The queue is full at the bound.
+        assert_eq!(cell.apply(epoch, click(4)), Advanced::Refused);
+        assert_eq!(cell.frame_phase(), Some(FramePhase::Shown { waiting: 2 }));
+        assert_eq!(
+            cell.apply(epoch, take_over(TakenBy::Guest, Some(b"frame"))),
+            Advanced::Deliver(vec![node(3), node(2)])
+        );
+        assert_eq!(
+            cell.frame_phase(),
+            Some(FramePhase::TakenOver(Takeover::Matched {
+                by: TakenBy::Guest,
+                delivered: 2
+            }))
+        );
+        assert_eq!(cell.frame_shown(), None);
+        // Taken over once: a second takeover delivers nothing again, and clicks no longer wait.
+        assert_eq!(
+            cell.apply(epoch, take_over(TakenBy::Interpreted, Some(b"frame"))),
+            Advanced::Refused
+        );
+        assert_eq!(cell.apply(epoch, click(1)), Advanced::Refused);
+        assert_eq!(cell.replaced(), 0);
+    }
+
+    #[test]
+    fn a_different_first_frame_replaces_the_server_s_drops_the_clicks_and_is_counted() {
+        for first in [Some(&b"theirs"[..]), None] {
+            let (mut cell, epoch) = announced();
+            cell.advance(epoch, arrive(b"frame", 64));
+            cell.advance(epoch, click(5));
+            assert_eq!(
+                cell.apply(epoch, take_over(TakenBy::Interpreted, first)),
+                Advanced::Done
+            );
+            assert_eq!(
+                cell.frame_phase(),
+                Some(FramePhase::TakenOver(Takeover::Replaced {
+                    by: TakenBy::Interpreted,
+                    dropped: 1
+                }))
+            );
+            assert_eq!(cell.replaced(), 1);
+        }
+        // The count is the tab's: a new navigation keeps it.
+        let (mut cell, epoch) = announced();
+        cell.advance(epoch, arrive(b"frame", 64));
+        cell.advance(epoch, take_over(TakenBy::Guest, Some(b"x")));
+        let epoch = cell.begin();
+        assert_eq!(cell.frame_phase(), None);
+        assert!(cell.announce(epoch, ModuleHash::of(b"m")));
+        cell.advance(epoch, arrive(b"frame", 64));
+        cell.advance(epoch, take_over(TakenBy::Guest, Some(b"y")));
+        assert_eq!(cell.replaced(), 2);
+    }
+
+    #[test]
+    fn an_older_navigation_s_frame_click_or_takeover_never_lands_on_a_newer_one() {
+        let (mut cell, old) = announced();
+        assert_eq!(cell.apply(old, arrive(b"frame", 64)), Advanced::Done);
+        let new = cell.begin();
+        // Navigated (or stopped, or closed): the frame went with the run.
+        assert_eq!(cell.frame_shown(), None);
+        assert!(cell.announce(new, ModuleHash::of(b"n")));
+        for mv in [
+            arrive(b"old", 64),
+            click(1),
+            take_over(TakenBy::Guest, Some(b"old")),
+        ] {
+            assert_eq!(cell.apply(old, mv), Advanced::Refused);
+        }
+        assert_eq!(cell.frame_phase(), None);
+        assert_eq!(cell.replaced(), 0);
+        // Without a run (no module announced) no frame shows.
+        let mut cell = GuestCell::default();
+        let epoch = cell.begin();
+        assert_eq!(cell.apply(epoch, arrive(b"frame", 64)), Advanced::Refused);
     }
 }

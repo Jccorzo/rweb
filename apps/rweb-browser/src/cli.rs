@@ -8,8 +8,10 @@
 //!                                       the same for each URL in turn, in one tab
 //! ```
 //!
-//! The smoke line is `ok <url> <state> <ms>` (the runtime tab's state when the frame was drawn,
-//! and the milliseconds from that URL's start to that frame) or `error <url> <reason>`. With
+//! The smoke line is `ok <url> <state> <ms> first-frame <ms>` (the runtime tab's state when the
+//! frame was drawn, the milliseconds from that URL's start to that frame, and to the first
+//! frame that showed the page, which is earlier when the server's first frame showed before
+//! the page was interactive) or `error <url> <reason>`. With
 //! several URLs, each is loaded once the previous one's frame is drawn, and a failure ends the
 //! run ([`SmokeRun`]). The exit status is 0 when every line is `ok` and 1 otherwise.
 //!
@@ -263,6 +265,8 @@ pub enum SmokeOutcome {
         state: String,
         /// From start to the frame.
         elapsed: Duration,
+        /// From start to the first frame that showed the page (at most `elapsed`).
+        first_frame: Duration,
     },
     /// It failed.
     Failed(String),
@@ -272,9 +276,15 @@ impl SmokeOutcome {
     /// The one line the smoke run prints.
     pub fn line(&self, url: &str) -> String {
         match self {
-            Self::Drawn { state, elapsed } => {
-                format!("ok {url} {state} {}", elapsed.as_millis())
-            }
+            Self::Drawn {
+                state,
+                elapsed,
+                first_frame,
+            } => format!(
+                "ok {url} {state} {} first-frame {}",
+                elapsed.as_millis(),
+                first_frame.as_millis()
+            ),
             Self::Failed(reason) => {
                 let reason: String = reason
                     .chars()
@@ -313,6 +323,8 @@ pub enum SmokeStage {
         index: usize,
         /// When its load started.
         started: Instant,
+        /// When a frame first showed its page, if one did yet.
+        first_frame: Option<Instant>,
     },
     /// URL `index` settled and its frame is being drawn.
     Drawing {
@@ -320,6 +332,8 @@ pub enum SmokeStage {
         index: usize,
         /// When its load started.
         started: Instant,
+        /// When a frame first showed its page, if one did yet.
+        first_frame: Option<Instant>,
     },
     /// Every line is out; the process exits with `status`.
     Finished {
@@ -371,6 +385,7 @@ impl SmokeRun {
             stage: SmokeStage::Loading {
                 index: 0,
                 started: now,
+                first_frame: None,
             },
         })
     }
@@ -392,8 +407,48 @@ impl SmokeRun {
     /// `index` is the load in progress and no frame is being drawn for it yet.
     pub fn begin_drawing(&mut self, index: usize) -> bool {
         match self.stage {
-            SmokeStage::Loading { index: i, started } if i == index => {
-                self.stage = SmokeStage::Drawing { index, started };
+            SmokeStage::Loading {
+                index: i,
+                started,
+                first_frame,
+            } if i == index => {
+                self.stage = SmokeStage::Drawing {
+                    index,
+                    started,
+                    first_frame,
+                };
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a frame showed load `index`'s page already.
+    pub fn page_shown_at(&self, index: usize) -> bool {
+        matches!(
+            self.stage,
+            SmokeStage::Loading { index: i, first_frame: Some(_), .. }
+                | SmokeStage::Drawing { index: i, first_frame: Some(_), .. }
+                if i == index
+        )
+    }
+
+    /// A frame that shows load `index`'s page was drawn at `now` (the server's first frame,
+    /// or the page itself). Only the first counts. `false` (and nothing changes) unless
+    /// `index` is the load in progress and no frame showed its page yet.
+    pub fn page_drawn(&mut self, index: usize, now: Instant) -> bool {
+        match &mut self.stage {
+            SmokeStage::Loading {
+                index: i,
+                first_frame,
+                ..
+            }
+            | SmokeStage::Drawing {
+                index: i,
+                first_frame,
+                ..
+            } if *i == index && first_frame.is_none() => {
+                *first_frame = Some(now);
                 true
             }
             _ => false,
@@ -410,19 +465,28 @@ impl SmokeRun {
         result: Result<String, String>,
         now: Instant,
     ) -> Option<SmokeLine> {
-        let started = match self.stage {
-            SmokeStage::Loading { index: i, started }
-            | SmokeStage::Drawing { index: i, started }
-                if i == index =>
-            {
-                started
+        let (started, first_frame) = match self.stage {
+            SmokeStage::Loading {
+                index: i,
+                started,
+                first_frame,
             }
+            | SmokeStage::Drawing {
+                index: i,
+                started,
+                first_frame,
+            } if i == index => (started, first_frame),
             _ => return None,
         };
         let outcome = match result {
             Ok(state) => SmokeOutcome::Drawn {
                 state,
                 elapsed: now.saturating_duration_since(started),
+                // The frame drawn now shows the page, if none did before.
+                first_frame: first_frame
+                    .unwrap_or(now)
+                    .min(now)
+                    .saturating_duration_since(started),
             },
             Err(reason) => SmokeOutcome::Failed(reason),
         };
@@ -432,6 +496,7 @@ impl SmokeRun {
                 self.stage = SmokeStage::Loading {
                     index: next_index,
                     started: now,
+                    first_frame: None,
                 };
                 SmokeNext::Load {
                     index: next_index,
@@ -629,8 +694,12 @@ mod tests {
         let ok = SmokeOutcome::Drawn {
             state: "ready".into(),
             elapsed: Duration::from_millis(412),
+            first_frame: Duration::from_millis(97),
         };
-        assert_eq!(ok.line("http://h/orders"), "ok http://h/orders ready 412");
+        assert_eq!(
+            ok.line("http://h/orders"),
+            "ok http://h/orders ready 412 first-frame 97"
+        );
         assert_eq!(ok.status(), 0);
         let err = SmokeOutcome::Failed("no route\nfor /x".into());
         assert_eq!(err.line("u"), "error u no route for /x");
@@ -647,7 +716,8 @@ mod tests {
         // Settling again while the frame is drawn is not a second draw.
         assert!(!run.begin_drawing(0));
         let first = run.settled(0, Ok("ready".into()), t0 + ms(30)).unwrap();
-        assert_eq!(first.text(), "ok u/a ready 30");
+        // No earlier frame showed the page: the first frame is this one.
+        assert_eq!(first.text(), "ok u/a ready 30 first-frame 30");
         assert_eq!(
             first.next,
             SmokeNext::Load {
@@ -656,15 +726,20 @@ mod tests {
             }
         );
         assert_eq!(run.loading(), Some((1, "u/b")));
-        // The second URL's clock starts when the first line is made.
+        // The second URL's clock starts when the first line is made. Its page shows (the
+        // server's first frame) before it is ready; only the first such frame counts.
+        assert!(run.page_drawn(1, t0 + ms(34)));
+        assert!(!run.page_drawn(1, t0 + ms(36)));
+        assert!(!run.page_drawn(0, t0 + ms(36)));
         assert!(run.begin_drawing(1));
         let second = run.settled(1, Ok("ready".into()), t0 + ms(42)).unwrap();
-        assert_eq!(second.text(), "ok u/b ready 12");
+        assert_eq!(second.text(), "ok u/b ready 12 first-frame 4");
         assert_eq!(second.next, SmokeNext::Exit(0));
         assert_eq!(run.stage(), SmokeStage::Finished { status: 0 });
         // Nothing moves a finished run.
         assert_eq!(run.settled(1, Err("late".into()), t0 + ms(50)), None);
         assert!(!run.begin_drawing(1));
+        assert!(!run.page_drawn(1, t0 + ms(50)));
         assert!(SmokeRun::new(Vec::new(), t0).is_none());
     }
 
