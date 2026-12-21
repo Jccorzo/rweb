@@ -31,7 +31,7 @@ use std::rc::{Rc, Weak};
 
 use rweb_host::guest::{
     Begun, GuestDriver, GuestHost, GuestLimits, GuestModule, GuestPageInfo, GuestSetup, ModuleHash,
-    StopReason,
+    StaleStep, StopReason,
 };
 use rweb_host::{LocalFuture, PageId};
 use rweb_protocol::Capability;
@@ -557,21 +557,16 @@ fn after(inner: &Inner, driver: &GuestDriver) {
     let stale = driver.stale_answers();
     if stale > inner.stale_seen.get() {
         inner.stale_seen.set(stale);
-        let key = format!(
-            "rweb-reloaded:{}",
-            inner
-                .module
-                .get()
-                .map(|m| m.to_string())
-                .unwrap_or_default()
-        );
-        if inner.platform.mark_once(&key) {
-            if inner.apply(ShellEvent::Reload) == Moved::Yes {
-                inner.platform.reload();
+        let key = rweb_host::guest::reload_mark(inner.module.get());
+        match rweb_host::guest::stale_step(inner.platform.mark_once(&key)) {
+            StaleStep::Reload => {
+                if inner.apply(ShellEvent::Reload) == Moved::Yes {
+                    inner.platform.reload();
+                }
+                return;
             }
-            return;
+            StaleStep::Outdated => inner.outdated.set(true),
         }
-        inner.outdated.set(true);
     }
     if let Some(target) = inner.effects.borrow_mut().navigate.take()
         && inner.apply(ShellEvent::Leave(target.clone())) == Moved::Yes
@@ -584,9 +579,8 @@ fn after(inner: &Inner, driver: &GuestDriver) {
 }
 
 /// The notice of a page whose server function calls are answered `stale` after it was loaded
-/// again once.
-pub const OUTDATED: &str =
-    "This page's code is older than its server's; load the page again to update it.";
+/// again once (the rule and its words are the host core's, shared with the browser).
+pub const OUTDATED: &str = rweb_host::guest::OUTDATED;
 
 /// The notice of a guest that stopped.
 fn show_stopped(inner: &Inner) {

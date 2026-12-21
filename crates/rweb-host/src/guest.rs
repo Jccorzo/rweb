@@ -581,6 +581,45 @@ impl GuestState {
     }
 }
 
+// ---- a stale page ---------------------------------------------------------------------------
+
+/// What a page does when a server function its guest called was answered `stale` (the server
+/// runs a newer build than the one the module was built with; see
+/// [`GuestDriver::stale_answers`]): the one rule every embedder follows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StaleStep {
+    /// Load the page again: a new announcement, a new module. Once per module.
+    Reload,
+    /// The page was loaded again for this module already: it stays as it is, with
+    /// [`OUTDATED`] for its notice, and nothing reloads by itself.
+    Outdated,
+}
+
+/// The notice of a page whose server function calls are answered `stale` after it was loaded
+/// again once for the same module.
+pub const OUTDATED: &str =
+    "This page's code is older than its server's; load the page again to update it.";
+
+/// The key an embedder marks, once, when it loads a page again for a `stale` answer to a guest
+/// of `module` (`None`: a module it could not name): `rweb-reloaded:<hash>`.
+pub fn reload_mark(module: Option<ModuleHash>) -> String {
+    format!(
+        "rweb-reloaded:{}",
+        module.map(|m| m.to_string()).unwrap_or_default()
+    )
+}
+
+/// The step for a new `stale` answer: [`StaleStep::Reload`] when the embedder marked the page's
+/// [`reload_mark`] just now, for the first time; [`StaleStep::Outdated`] when it was marked
+/// already.
+pub fn stale_step(first_mark: bool) -> StaleStep {
+    if first_mark {
+        StaleStep::Reload
+    } else {
+        StaleStep::Outdated
+    }
+}
+
 // ---- the host -------------------------------------------------------------------------------
 
 /// How the host began a request: its answer now, or a future for it.
@@ -1263,4 +1302,26 @@ pub fn capability_of(command: &Command) -> Option<Capability> {
         Command::ClipboardWrite { .. } => Capability::ClipboardWrite,
         Command::PickFile => Capability::FilePickerRead,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stale_page_reloads_once_per_module_then_stays_outdated() {
+        let mut marked = std::collections::HashSet::new();
+        let (a, b) = (ModuleHash::of(b"a"), ModuleHash::of(b"b"));
+        let mut step = |m| stale_step(marked.insert(reload_mark(m)));
+        assert_eq!(step(Some(a)), StaleStep::Reload);
+        assert_eq!(step(Some(a)), StaleStep::Outdated);
+        assert_eq!(step(Some(a)), StaleStep::Outdated);
+        // Another module (the reloaded page brought a new one) reloads again, once.
+        assert_eq!(step(Some(b)), StaleStep::Reload);
+        assert_eq!(step(Some(b)), StaleStep::Outdated);
+        assert_eq!(step(None), StaleStep::Reload);
+        assert_eq!(step(None), StaleStep::Outdated);
+        assert_eq!(reload_mark(Some(a)), format!("rweb-reloaded:{a}"));
+        assert_eq!(reload_mark(None), "rweb-reloaded:");
+    }
 }
