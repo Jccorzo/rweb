@@ -62,6 +62,10 @@ pub struct Shared {
     /// Whether the embedder runs guest pages (it gave the runtime an engine): a page whose
     /// stream announces a module is then held, its code not compiled (see `TabState::Held`).
     pub runs_guests: Cell<bool>,
+    /// Whether the runtime interprets a page's code (see
+    /// [`crate::Runtime::without_interpreter`]): when not, an interactive page runs only as a
+    /// guest, and the code a stream carries is dropped unread.
+    pub interprets: Cell<bool>,
     /// The kinds of page the embedder draws from their data (see
     /// [`crate::Runtime::with_page_data`]): its page requests say so, and such a page comes as
     /// its value, with no code.

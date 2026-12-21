@@ -132,6 +132,7 @@ impl Runtime {
                 grants: RefCell::new(GrantTable::new()),
                 kv: RefCell::new(HashMap::new()),
                 runs_guests: Cell::new(false),
+                interprets: Cell::new(true),
                 draws_data: Cell::new(rweb_protocol::http::DataKinds::NONE),
                 fetch_ahead: Cell::new(true),
                 ahead: RefCell::new(ahead::AheadStore::default()),
@@ -148,11 +149,31 @@ impl Runtime {
     }
 
     /// The same runtime, with the engine its embedder runs guest pages on (one for every tab;
-    /// see [`guest`]). Without one, an embedder shows every page interpreted.
+    /// see [`guest`]). Without one, a runtime that interprets shows every page interpreted,
+    /// and one that does not ([`Runtime::without_interpreter`]) runs no interactive page
+    /// ([`tab::NoGuest::NoEngine`]).
     pub fn with_guest_engine(mut self, engine: Rc<dyn guest::GuestEngine>) -> Self {
         self.guest_engine = Some(engine);
         self.shared.runs_guests.set(true);
         self
+    }
+
+    /// The same runtime, never interpreting a page's code: an interactive page runs only as a
+    /// guest (give it a guest engine, [`Runtime::with_guest_engine`]). A full stream's page
+    /// that announces a module is held for the embedder's guest ([`tab::TabState::Held`]); one
+    /// that announces none, announces it without the page's input, or announces it to a
+    /// runtime with no guest engine, fails ([`tab::TabError::NoGuest`]). The code a stream carries is dropped unread: it is never
+    /// decompressed, cached, completed from the symbol endpoint or compiled, and no origin's
+    /// symbol cache is kept on disk ([`Runtime::with_cache_dir`] keeps the module store only).
+    /// [`tab::TabHandle::open_with_props`] still interprets the code it asks for.
+    pub fn without_interpreter(self) -> Self {
+        self.shared.interprets.set(false);
+        self
+    }
+
+    /// Whether the runtime interprets a page's code ([`Runtime::without_interpreter`]).
+    pub fn interprets(&self) -> bool {
+        self.shared.interprets.get()
     }
 
     /// The same runtime, asking for pages of the kinds in `kinds` as their data: a document
@@ -331,7 +352,8 @@ impl Runtime {
     /// The same runtime, keeping every origin's symbol cache on disk under `root`, each in its
     /// own partition (see [`cache::disk`]), and the guest module bytes it fetched and verified
     /// beside them (see [`cache::modules`]; where that directory cannot be used, modules are
-    /// fetched every time): a browser passes its platform cache directory.
+    /// fetched every time): a browser passes its platform cache directory. A runtime without
+    /// an interpreter ([`Runtime::without_interpreter`]) keeps the modules only.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn with_cache_dir(self, root: impl Into<std::path::PathBuf>) -> Self {
         let root = root.into();
@@ -379,7 +401,12 @@ impl Runtime {
 
     fn make_cache(&self, origin: &str) -> OriginCache {
         let budget = self.shared.limits.cache_budget_bytes;
-        let (cache, persistence) = match self.stores.as_ref().map(|make| make(origin)) {
+        // A runtime that interprets nothing keeps no code: no store is opened or loaded.
+        let stores = self
+            .stores
+            .as_ref()
+            .filter(|_| self.shared.interprets.get());
+        let (cache, persistence) = match stores.map(|make| make(origin)) {
             None => (SymbolCache::new(budget), CachePersistence::Memory),
             Some(Ok(store)) => (
                 SymbolCache::with_store(budget, store),

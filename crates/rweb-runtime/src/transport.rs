@@ -495,6 +495,12 @@ pub enum StreamItem {
     },
     /// The server failed after the header (the stream ends here).
     ServerError(ServerError),
+    /// A code bundle or deferred code, dropped as it came ([`PageStream::drop_code`]): never
+    /// decompressed or decoded.
+    CodeDropped {
+        /// Its compressed size.
+        bytes: usize,
+    },
 }
 
 /// A frame stream decoded as its chunks arrive. See the module documentation.
@@ -508,6 +514,8 @@ pub struct PageStream {
     ended: bool,
     /// Wire bytes of the frame being decoded so far.
     frame_bytes: usize,
+    /// Whether code frames are dropped unread ([`PageStream::drop_code`]).
+    drop_code: bool,
 }
 
 impl fmt::Debug for PageStream {
@@ -543,7 +551,14 @@ impl PageStream {
             stats,
             ended: false,
             frame_bytes: 0,
+            drop_code: false,
         })
+    }
+
+    /// From now on, gives a code bundle or deferred code as [`StreamItem::CodeDropped`]:
+    /// for a reader that runs no interpreted code, which then never decompresses or keeps it.
+    pub fn drop_code(&mut self) {
+        self.drop_code = true;
     }
 
     /// The URL that answered with it.
@@ -598,6 +613,11 @@ impl PageStream {
 
     fn item(&self, frame: Frame) -> Result<StreamItem, LoadError> {
         Ok(match frame {
+            Frame::CodeBundle(c) | Frame::DeferredCode(c) if self.drop_code => {
+                StreamItem::CodeDropped {
+                    bytes: c.bytes.len(),
+                }
+            }
             Frame::RouteHeader(h) => StreamItem::Header(h),
             Frame::CodeBundle(c) => StreamItem::Code(self.bundle(&c)?),
             Frame::InitialProps(p) => StreamItem::Props(p),

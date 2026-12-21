@@ -119,6 +119,37 @@ pub enum TabError {
         /// The `Location` header, as sent (it may be relative to `url`).
         location: String,
     },
+    /// A runtime without an interpreter ([`crate::Runtime::without_interpreter`]) cannot run
+    /// the interactive page the server sent: see [`NoGuest`].
+    NoGuest(NoGuest),
+}
+
+/// Why a runtime without an interpreter cannot run an interactive page as a guest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoGuest {
+    /// The server sent the page's code to interpret and offered no guest module for it.
+    NotOffered,
+    /// The server announced the page's guest module and sent no input for it, so it cannot
+    /// start.
+    NoInput,
+    /// The server announced the page's guest module, and the runtime has no guest engine to
+    /// run it on ([`crate::Runtime::with_guest_engine`]).
+    NoEngine,
+}
+
+impl fmt::Display for NoGuest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotOffered => f.write_str(
+                "the server offered no module for this page, only code to interpret, which this \
+                 browser does not run",
+            ),
+            Self::NoInput => {
+                f.write_str("the server announced the page's module without its input")
+            }
+            Self::NoEngine => f.write_str("this browser has no engine to run the page's module"),
+        }
+    }
 }
 
 impl fmt::Display for TabError {
@@ -158,6 +189,7 @@ impl fmt::Display for TabError {
                 "the page did not load: {url} redirects ({status}) to `{location}`, another \
                  origin"
             ),
+            Self::NoGuest(why) => write!(f, "the page cannot run: {why}"),
         }
     }
 }
@@ -227,12 +259,12 @@ pub enum TabState {
         last_good: Option<PageId>,
     },
     /// A page whose stream announced a guest module, held for the embedder that runs it: its
-    /// code is kept as it came, not compiled, while the guest shows the page. When the guest
-    /// cannot run, [`TabHandle::compile_held`] compiles it and the page loads as any other.
-    /// Only for an embedder that runs guests ([`crate::Runtime::with_guest_engine`]), and only
-    /// when the stream also sent the module's input.
+    /// code is not compiled, or kept, while the guest shows the page; the tab's own part of
+    /// the page ends here. Only for an embedder that runs guests
+    /// ([`crate::Runtime::with_guest_engine`]), and only when the stream also sent the
+    /// module's input.
     Held {
-        /// The id the page has (and keeps when it is compiled).
+        /// The id the page has.
         page: PageId,
         /// What the stream brought.
         held: Box<HeldPage>,
@@ -332,8 +364,8 @@ impl TabState {
     }
 }
 
-/// What a held page's stream brought ([`TabState::Held`]): its code as it came, its props,
-/// and the guest module with its input.
+/// What a held page's stream brought for its guest ([`TabState::Held`]): the guest module
+/// with its input, and the page's first frame. Neither its code nor its props are kept.
 #[derive(Clone, Debug)]
 pub struct HeldPage {
     /// The path it was loaded from (where the fetcher's redirects ended).
@@ -348,17 +380,13 @@ pub struct HeldPage {
     pub input: Vec<u8>,
     /// The page's first frame, if the stream sent one (its id is the page's).
     pub frame: Option<FirstFrame>,
-    /// The code bundle, as it came (not parsed).
-    bundle: CodeBundle,
-    /// The props' postcard bytes, not decoded.
-    props: Vec<u8>,
 }
 
 /// A page's first frame, rendered by the server (`FIRST_FRAME_ZSTD`): what an embedder that
 /// runs guests may draw until the page's own producer takes over. The tab never applies it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FirstFrame {
-    /// The id the page gets when it is held (and keeps when it is compiled).
+    /// The id the page gets when it is held.
     pub page: PageId,
     /// The view snapshot batch's bytes, as the server sent them (not checked yet).
     pub bytes: Rc<[u8]>,
@@ -1863,38 +1891,6 @@ impl<B: TabBackend> TabHandle<B> {
         .await
     }
 
-    /// Compiles the held page ([`TabState::Held`]): its code and props as the stream brought
-    /// them go through the same steps as a stream's, as a navigation that replaces the held
-    /// entry, and the page keeps its id. For an embedder whose guest could not run (or that
-    /// let it go): the page then shows interpreted. Resolves when the page loaded, failed, or
-    /// a newer navigation overtook it; does nothing when the tab holds no page.
-    pub async fn compile_held(&self) {
-        let (nav, page, held) = {
-            let mut tab = self.borrow_mut();
-            let TabState::Held { page, held, .. } = &tab.state else {
-                return;
-            };
-            let (page, held) = (*page, held.clone());
-            let nav = tab.begin(held.path.clone(), HistoryTarget::Replace);
-            tab.apply(TabEvent::Header { nav });
-            (nav, page, held)
-        };
-        let path = held.path.clone();
-        let done = async {
-            self.compile(nav, &path, &held.header, &held.bundle).await?;
-            self.finish(
-                nav,
-                Some(&held.props),
-                Some(held.module.clone()),
-                Some(page),
-            )
-        };
-        if let Err(error) = done.await {
-            self.borrow_mut().apply(TabEvent::LoadFailed { nav, error });
-        }
-        self.settle();
-    }
-
     /// Navigates to `path` (a new history entry), as a navigation the user or a page of the
     /// same site started. Resolves when this navigation has loaded, failed, or been overtaken
     /// by a newer one.
@@ -2032,6 +2028,9 @@ impl<B: TabBackend> TabHandle<B> {
         let limits = shared.limits;
         // A page is held only for an embedder that runs guests, and only from a full stream.
         let runs_guests = inline_props.is_none() && shared.runs_guests.get();
+        // A runtime without an interpreter runs an interactive page only as a guest: the code
+        // in its stream is dropped unread (a code-only request interprets what it asked for).
+        let interprets = inline_props.is_some() || shared.interprets.get();
         // Such an embedder lists the origin's modules it holds, so a stream carries a page's
         // module only to one that lacks it.
         let held = runs_guests.then(|| shared.modules.borrow().held(&ctx.origin));
@@ -2070,6 +2069,9 @@ impl<B: TabBackend> TabHandle<B> {
             },
             e => TabError::Load(Diagnostic::general(path, e.to_string())),
         })?;
+        if !interprets {
+            stream.drop_code();
+        }
         // Where the redirects the fetcher followed ended (`open_page` checked the origin).
         let landed =
             crate::nav::parse_url(stream.url()).map_or_else(|_| path.to_owned(), |u| u.path);
@@ -2105,6 +2107,14 @@ impl<B: TabBackend> TabHandle<B> {
                         self.borrow_mut().apply(TabEvent::DataHeader { nav });
                         continue;
                     }
+                    if !interprets && !(runs_guests && guest.is_some()) {
+                        // Announced first, so known by now: nothing of this page can run.
+                        let why = match guest {
+                            None => NoGuest::NotOffered,
+                            Some(_) => NoGuest::NoEngine,
+                        };
+                        return Err(TabError::NoGuest(why));
+                    }
                     header = Some(h);
                     self.borrow_mut().apply(TabEvent::Header { nav });
                     let holds = runs_guests && guest.is_some();
@@ -2137,6 +2147,8 @@ impl<B: TabBackend> TabHandle<B> {
                         self.compile(nav, path, h, &bundle).await?;
                     }
                 }
+                // Dropped as it came: a runtime without an interpreter keeps no code.
+                Some(StreamItem::CodeDropped { .. }) => {}
                 Some(StreamItem::DeferredCode(b)) => {
                     let tab = self.borrow();
                     let mut cache = tab.cache.borrow_mut();
@@ -2154,11 +2166,15 @@ impl<B: TabBackend> TabHandle<B> {
                         return Err(load_err(LoadError::Frames("props before the code".into())));
                     };
                     if runs_guests && let (Some(module), Some(input)) = (&guest, &guest_input) {
-                        self.hold(nav, path, h, bundle, bytes, module.clone(), input)?;
+                        self.hold(nav, path, h, module.clone(), input)?;
                         if module.bytes == GuestBytes::Stream {
                             self.module_bytes(nav, &mut stream).await;
                         }
                         return Ok(());
+                    }
+                    if !interprets {
+                        // Its module cannot start, and its code is not run here.
+                        return Err(TabError::NoGuest(NoGuest::NoInput));
                     }
                     if runs_guests && guest.is_some() && !compiled {
                         // Announced without its input: the module cannot run, so the code
@@ -2292,16 +2308,13 @@ impl<B: TabBackend> TabHandle<B> {
         Ok(())
     }
 
-    /// Holds the page navigation `nav` loaded ([`TabState::Held`]): its code and props as they
-    /// came, with the guest module and its input.
-    #[allow(clippy::too_many_arguments)]
+    /// Holds the page navigation `nav` loaded ([`TabState::Held`]) for its guest: the guest
+    /// module and its input.
     fn hold(
         &self,
         nav: NavId,
         path: &str,
         header: &RouteHeader,
-        bundle: CodeBundle,
-        props: Vec<u8>,
         module: GuestOffer,
         input: &[u8],
     ) -> Result<(), TabError> {
@@ -2327,8 +2340,6 @@ impl<B: TabBackend> TabHandle<B> {
                 module,
                 input: input.to_vec(),
                 frame,
-                bundle,
-                props,
             }),
         });
         tab.enforce_memory();
