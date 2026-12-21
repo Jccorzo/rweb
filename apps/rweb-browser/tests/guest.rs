@@ -1033,10 +1033,13 @@ fn a_tab_navigated_while_its_module_is_fetched_or_compiled_shows_the_new_page_on
 
 // ---- stale --------------------------------------------------------------------------------
 
-/// The example's next version (its `Order` gained a field, so `load_order`'s schema moved on),
-/// offering the same module.
+/// The example's next version: its `Order` gained a field, and it offers its module built
+/// again, so every server function's schema moved on.
 fn next_server() -> Server {
-    offering(&support::v2_server(support::load_order_v2), orders_module())
+    offering(
+        &support::v2_server(support::load_order_v2),
+        support::orders_module_v2(),
+    )
 }
 
 /// Clicks refresh on the guest: the navigation it starts, if any.
@@ -1053,7 +1056,7 @@ fn a_stale_answer_reloads_the_page_once_per_module_and_never_in_a_loop() {
     assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
 
     // The server is updated under the page: its call is answered `stale`, and the page loads
-    // again, as a guest on the new build's schemas, and works.
+    // again, as a guest of the new build's module, and works.
     served.swap(next_server());
     let reload = refresh(&mut t).expect("a stale answer reloads the page");
     drive(&mut t, Some(reload));
@@ -1071,9 +1074,17 @@ fn a_stale_answer_reloads_the_page_once_per_module_and_never_in_a_loop() {
         frame.text()
     );
 
-    // Updated again, the same module still running: stale again, and this time the page says
-    // it is out of date and nothing reloads.
+    // Rolled back: the new module's calls are stale, a first time for that module, so the
+    // page loads again, now on the first module.
     served.swap(orders_server());
+    let reload = refresh(&mut t).expect("the first stale answer for this module reloads");
+    drive(&mut t, Some(reload));
+    assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
+    assert!(refresh(&mut t).is_none(), "the page matches the server");
+
+    // Updated again: stale again for the first module, which was loaded again once already.
+    // This time the page says it is out of date and nothing reloads.
+    served.swap(next_server());
     assert!(
         refresh(&mut t).is_none(),
         "a second stale answer for the same module never reloads"
@@ -1082,15 +1093,16 @@ fn a_stale_answer_reloads_the_page_once_per_module_and_never_in_a_loop() {
     assert!(refresh(&mut t).is_none());
     assert_eq!(t.notice(), Some(rweb_runtime::guest::OUTDATED));
 
-    // The user loads it again: it matches the server and works; a later stale answer for the
-    // same module still only says so (the mark is the module's, as in the wasm shell).
+    // The user loads it again: it matches the server (the new module, marked already) and
+    // works; a later stale answer for that module still only says so (the mark is the
+    // module's, as in the wasm shell).
     let nav = t.reload();
     drive(&mut t, nav);
     assert!(
         refresh(&mut t).is_none(),
         "the page matches the server again"
     );
-    served.swap(next_server());
+    served.swap(orders_server());
     assert!(refresh(&mut t).is_none());
     assert_eq!(t.notice(), Some(rweb_runtime::guest::OUTDATED));
 }

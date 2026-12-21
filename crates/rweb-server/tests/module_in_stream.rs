@@ -2,7 +2,7 @@
 //! origin's modules it holds (`X-Rweb-Guests`) and lacks this one, as the stream's last frame
 //! (after the props, in a chunk of its own), compressed once at startup and only within the
 //! configured bound; never to a client that lists it or says nothing (whose stream stays byte
-//! for byte what it was), and never in code-only, frame-only or page-data streams.
+//! for byte what it was), and never in frame-only or page-data streams.
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
@@ -148,7 +148,7 @@ async fn a_client_that_lacks_the_module_gets_its_bytes_last_after_the_props() {
         let answer = get(&server, PAGE, &[(HEADER_GUESTS, value.as_bytes())]).await;
         assert_eq!(answer.status, StatusCode::OK);
         let frames = decode(&answer.body());
-        assert_eq!(kinds(&frames), [0x40, 0x01, 0x02, 0x42, 0x41, 0x03, 0x45]);
+        assert_eq!(kinds(&frames), [0x40, 0x01, 0x42, 0x41, 0x03, 0x45]);
         let (Frame::GuestModule(g), Some(Frame::GuestBytes(c))) = (&frames[0], frames.last())
         else {
             panic!("{frames:?}")
@@ -214,7 +214,7 @@ async fn a_client_that_lists_it_or_says_nothing_gets_the_stream_it_always_got() 
     let server = server(ServerConfig::default().with_guest(module.clone()));
     let plain = get(&server, PAGE, &[]).await;
     let frames = decode(&plain.body());
-    assert_eq!(kinds(&frames), [0x40, 0x01, 0x02, 0x42, 0x41, 0x03]);
+    assert_eq!(kinds(&frames), [0x40, 0x01, 0x42, 0x41, 0x03]);
     let Frame::GuestModule(g) = &frames[0] else {
         panic!()
     };
@@ -277,15 +277,14 @@ async fn a_module_over_the_bound_is_announced_only() {
 }
 
 #[tokio::test]
-async fn other_pages_and_frame_only_code_only_and_page_data_streams_never_carry_it() {
+async fn other_pages_and_frame_only_and_page_data_streams_never_carry_it() {
     let server = server(ServerConfig::default().with_guest(module(0)));
     let lacking: (&str, &[u8]) = (HEADER_GUESTS, b"");
     for (path, extra) in [
         ("/orders", None),
         ("/orders/1", None),
-        ("/orders/1", Some(("x-rweb-data", &b"document"[..]))),
+        ("/orders/1", Some(("x-rweb-mode", &b"frame"[..]))),
         (PAGE, Some(("x-rweb-mode", &b"frame"[..]))),
-        (PAGE, Some(("x-rweb-mode", &b"code"[..]))),
     ] {
         let mut headers = vec![lacking];
         headers.extend(extra);

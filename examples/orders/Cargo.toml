@@ -22,9 +22,6 @@ tokio = { workspace = true, optional = true, features = ["rt-multi-thread", "mac
 axum = { workspace = true, optional = true }
 rweb-3d = { workspace = true, optional = true }
 
-[build-dependencies]
-rweb-server.workspace = true
-
 [dev-dependencies]
 rweb-protocol.workspace = true
 axum.workspace = true
@@ -35,13 +32,9 @@ hyper-util = { workspace = true, features = ["tokio"] }
 http-body.workspace = true
 http-body-util.workspace = true
 tower = { workspace = true, features = ["util"] }
-hot-ui-test.workspace = true
 rweb-runtime = { workspace = true, features = ["native"] }
-# Compares the view batches of the page compiled natively and run interpreted.
 rweb-view.workspace = true
 postcard.workspace = true
-syn.workspace = true
-prettyplease.workspace = true
 zstd.workspace = true
 # The actions page as a guest page: built by the build tool, run on the Wasmtime engine.
 rweb-guest.workspace = true

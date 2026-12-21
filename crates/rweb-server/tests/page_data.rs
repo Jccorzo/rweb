@@ -1,8 +1,7 @@
-//! Document and scene pages as data: a client that says it draws such pages from data
-//! (`X-Rweb-Data`) gets the route header and the page's value, rendered natively from the
-//! loader's props, and no code; every other client gets the stream it always got. A loader that
-//! fails ends the stream with its error alone; a render that fails falls back to the stream any
-//! other client gets. A frame-only request gets each kind's frame.
+//! Document and scene pages as data: their stream is the route header and the page's value,
+//! rendered natively from the loader's props. A loader that fails ends the stream with its
+//! error alone, and so does a render that fails (a `500` that says nothing of why). A
+//! frame-only request gets each kind's frame.
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
@@ -87,8 +86,6 @@ async fn rendered(path: &str) -> PageData {
     loaded.rendered.unwrap().unwrap().into_data().unwrap()
 }
 
-const DATA: (&str, &str) = ("x-rweb-data", "document, scene");
-
 /// Every document and scene page of the example app, with its kind.
 const DATA_PAGES: [(&str, DataKind); 4] = [
     ("/orders", DataKind::Document),
@@ -98,33 +95,32 @@ const DATA_PAGES: [(&str, DataKind); 4] = [
 ];
 
 #[tokio::test]
-async fn a_data_client_gets_the_route_header_and_the_page_s_value_and_no_code() {
+async fn a_document_or_scene_page_s_stream_is_its_route_header_and_its_value() {
     let server = server();
     for (path, kind) in DATA_PAGES {
-        let (status, bytes) = answer(&server, path, &[DATA]).await;
+        let (status, bytes) = answer(&server, path, &[]).await;
         assert_eq!(status, StatusCode::OK, "{path}");
         let (flags, frames) = frames(&bytes);
         assert_eq!(flags, StreamFlags::PAGE_DATA, "{path}");
-        assert_eq!(
-            kinds(&frames),
-            [0x01, kind.frame_kind().as_u8()],
-            "{path}: no code, no props"
-        );
+        assert_eq!(kinds(&frames), [0x01, kind.frame_kind().as_u8()], "{path}");
         let Frame::RouteHeader(h) = &frames[0] else {
             unreachable!()
         };
-        assert!(h.modules.is_empty(), "{path}: the header names no code");
-        assert!(h.entry.is_some());
+        assert_eq!(h.target, server_route(path), "{path}");
         // The value is the page's own, from the same loader result HTML gets.
         assert_eq!(data(&frames).unwrap(), rendered(path).await, "{path}");
     }
-    // A client that draws only documents gets the scene page's code.
-    let (_, bytes) = answer(&server, "/showroom", &[("x-rweb-data", "document")]).await;
-    let (flags, frames) = frames(&bytes);
-    assert_eq!(flags, StreamFlags::NONE);
-    assert_eq!(kinds(&frames), [0x01, 0x02, 0x03]);
-    let (_, bytes) = answer(&server, "/orders", &[("x-rweb-data", "scene")]).await;
-    assert_eq!(kinds(&frames_of(&bytes)), [0x01, 0x02, 0x03]);
+}
+
+/// The route pattern `path` matches in the example app.
+fn server_route(path: &str) -> String {
+    rweb_example_orders::manifest()
+        .pages()
+        .iter()
+        .find(|p| p.pattern().unwrap().matches(path).is_some())
+        .unwrap()
+        .route
+        .to_owned()
 }
 
 fn frames_of(bytes: &[u8]) -> Vec<Frame> {
@@ -132,9 +128,10 @@ fn frames_of(bytes: &[u8]) -> Vec<Frame> {
 }
 
 #[tokio::test]
-async fn every_other_request_gets_the_same_bytes_as_without_the_header() {
+async fn the_older_data_header_changes_nothing() {
+    // Clients once said which kinds of page they drew from data; every page of a kind is now
+    // data, and the header is one this server does not read.
     let server = server();
-    let digest = rweb_protocol::cuckoo::CacheDigest::default().to_header();
     for path in [
         "/orders",
         "/orders/2",
@@ -144,47 +141,25 @@ async fn every_other_request_gets_the_same_bytes_as_without_the_header() {
         "/orders/99",
     ] {
         let (_, plain) = answer(&server, path, &[]).await;
-        // A header naming kinds this server does not know means nothing to it.
-        let (_, unknown) = answer(&server, path, &[("x-rweb-data", "hologram")]).await;
-        assert_eq!(unknown, plain, "{path}");
-        // A data client's request for an interactive page, a code-only request, and a
-        // frame-only request do not depend on the header.
-        for mode in ["code", "frame"] {
-            let (_, without) = answer(&server, path, &[("x-rweb-mode", mode)]).await;
-            let (_, with) = answer(&server, path, &[("x-rweb-mode", mode), DATA]).await;
-            assert_eq!(with, without, "{path} in mode {mode}");
+        for value in ["document, scene", "document", "scene", "hologram"] {
+            let (_, with) = answer(&server, path, &[("x-rweb-data", value)]).await;
+            assert_eq!(with, plain, "{path} {value}");
         }
-        let (_, sliced) = answer(&server, path, &[("x-rweb-cache", &digest)]).await;
-        let (_, sliced_unknown) = answer(
-            &server,
-            path,
-            &[("x-rweb-cache", &digest), ("x-rweb-data", "hologram")],
-        )
-        .await;
-        assert_eq!(sliced_unknown, sliced, "{path}");
     }
-    let (_, plain) = answer(&server, "/orders/2/actions", &[]).await;
-    let (_, with) = answer(&server, "/orders/2/actions", &[DATA]).await;
-    assert_eq!(with, plain, "an interactive page comes with its code");
-    // Without the header, a document page is the stream it always was: code, then props.
-    let (flags, frames) = frames(&answer(&server, "/orders/2", &[]).await.1);
-    assert_eq!(flags, StreamFlags::NONE);
-    assert_eq!(kinds(&frames), [0x01, 0x02, 0x03]);
 }
 
 #[tokio::test]
-async fn a_loader_that_fails_ends_a_data_client_s_stream_with_its_error_alone() {
+async fn a_loader_that_fails_ends_the_stream_with_its_error_alone() {
     let server = server();
-    let (_, old) = answer(&server, "/orders/99", &[]).await;
-    let (_, new) = answer(&server, "/orders/99", &[DATA]).await;
-    let old = frames_of(&old);
-    let (flags, new) = frames(&new);
-    assert_eq!(kinds(&old), [0x01, 0x02, 0x7F]);
+    let (_, bytes) = answer(&server, "/orders/99", &[]).await;
+    let (flags, frames) = frames(&bytes);
     assert_eq!(flags, StreamFlags::NONE);
-    assert_eq!(kinds(&new), [0x7F], "no code for a page that did not load");
-    // The same error the code stream ends with.
-    assert_eq!(new.last(), old.last());
-    let Some(Frame::ServerError(e)) = new.last() else {
+    assert_eq!(
+        kinds(&frames),
+        [0x7F],
+        "nothing for a page that did not load"
+    );
+    let Some(Frame::ServerError(e)) = frames.last() else {
         unreachable!()
     };
     assert_eq!(e.status, 404);
@@ -230,20 +205,32 @@ fn render_bad_param(
     })
 }
 
+/// The stream of a page whose render failed: its `500`, alone, saying nothing of why.
+fn assert_render_failed(bytes: &[u8]) {
+    let (flags, frames) = frames(bytes);
+    assert_eq!(flags, StreamFlags::NONE);
+    let [Frame::ServerError(e)] = &frames[..] else {
+        panic!("{frames:?}")
+    };
+    assert_eq!(
+        (e.status, e.message.as_str()),
+        (500, "the server could not render this page")
+    );
+}
+
 #[tokio::test]
-async fn a_render_that_fails_gives_a_data_client_the_stream_any_other_client_gets() {
+async fn a_render_that_fails_ends_the_stream_with_a_server_error() {
     for load in [render_panics as rweb::meta::LoadFn, render_bad_param] {
         let page = PageMeta {
             load,
             ..detail_page()
         };
         let server = support::server(bundle().with_page(page), ServerConfig::default());
-        // Twice: each falls back (the failure is logged once).
+        // Twice: each fails the same way (the failure is logged once).
         for _ in 0..2 {
-            let (_, plain) = answer(&server, "/orders/2", &[]).await;
-            let (_, data) = answer(&server, "/orders/2", &[DATA]).await;
-            assert_eq!(data, plain, "byte for byte");
-            assert_eq!(kinds(&frames_of(&data)), [0x01, 0x02, 0x03]);
+            let (status, bytes) = answer(&server, "/orders/2", &[]).await;
+            assert_eq!(status, StatusCode::OK, "the status went out first");
+            assert_render_failed(&bytes);
         }
         let Some(FirstFrameOutcome::Failed(why)) = server.first_frame("/orders/{id}") else {
             panic!("{:?}", server.first_frame("/orders/{id}"))
@@ -264,16 +251,14 @@ fn showroom_page() -> PageMeta {
 }
 
 #[tokio::test]
-async fn a_scene_page_whose_render_fails_gives_the_stream_any_other_client_gets() {
+async fn a_scene_page_whose_render_fails_ends_the_stream_with_a_server_error() {
     let page = PageMeta {
         load: render_panics,
         ..showroom_page()
     };
     let server = support::server(bundle().with_page(page), ServerConfig::default());
-    let (_, plain) = answer(&server, "/showroom", &[]).await;
-    let (_, data) = answer(&server, "/showroom", &[DATA]).await;
-    assert_eq!(data, plain, "byte for byte");
-    assert_eq!(kinds(&frames_of(&data)), [0x01, 0x02, 0x03]);
+    let (_, bytes) = answer(&server, "/showroom", &[]).await;
+    assert_render_failed(&bytes);
     assert!(matches!(
         server.first_frame("/showroom"),
         Some(FirstFrameOutcome::Failed(_))
@@ -307,7 +292,7 @@ async fn the_data_s_size_is_on_record_raw_and_compressed() {
         ("/showroom", "/showroom", FrameKind::Scene),
     ] {
         assert_eq!(server.first_frame(route), None, "nothing rendered yet");
-        let (_, bytes) = answer(&server, path, &[DATA]).await;
+        let (_, bytes) = answer(&server, path, &[]).await;
         let frames = frames_of(&bytes);
         let Some(FirstFrameOutcome::Sent(size)) = server.first_frame(route) else {
             panic!("{path}: {:?}", server.first_frame(route))
@@ -326,22 +311,10 @@ async fn the_data_s_size_is_on_record_raw_and_compressed() {
 }
 
 #[tokio::test]
-async fn the_header_must_be_one_header_of_text() {
+async fn a_head_request_answers_with_the_headers_only() {
     let server = server();
-    let req = Request::get("/orders")
-        .header(header::ACCEPT, MEDIA_FRAME)
-        .header("x-rweb-data", "document")
-        .header("x-rweb-data", "scene")
-        .body(Body::empty())
-        .unwrap();
-    assert_eq!(
-        server.router().oneshot(req).await.unwrap().status(),
-        StatusCode::BAD_REQUEST
-    );
-    // HEAD answers with the headers only, as for any frame request.
     let req = Request::head("/orders")
         .header(header::ACCEPT, MEDIA_FRAME)
-        .header("x-rweb-data", "document")
         .body(Body::empty())
         .unwrap();
     let res = server.router().oneshot(req).await.unwrap();

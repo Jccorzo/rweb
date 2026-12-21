@@ -198,21 +198,16 @@ fn no_page_of_the_example_asks_for_or_holds_code() {
         let snapshot = rweb_browser::devtools::Snapshot::of(&tab);
         let lines = snapshot.transfer_lines();
         // Asked for: the page, and for the interactive page its module and its calls; never a
-        // code item.
+        // code item from the endpoint that once served them.
         assert!(
-            !lines
-                .iter()
-                .any(|l| l.contains(rweb_protocol::http::SYMBOL_PATH_PREFIX)),
+            !lines.iter().any(|l| l.contains("/_rweb/sym/")),
             "{path}: {lines:#?}"
         );
-        // Received: a data page brings no code frame. The interactive page's stream still
-        // carries its code bundle (the stream format puts it there for every client); the
-        // browser reads past it and drops it unread.
+        // Received: no stream brings a code frame.
         let code_frames = lines
             .iter()
             .filter(|l| l.contains("  code  ") || l.contains("  deferred code  "))
             .count();
-        let expected = usize::from(path.ends_with("/actions"));
-        assert_eq!(code_frames, expected, "{path}: {lines:#?}");
+        assert_eq!(code_frames, 0, "{path}: {lines:#?}");
     }
 }

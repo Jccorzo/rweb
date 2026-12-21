@@ -1,33 +1,36 @@
 //! The end-to-end gate: the example app's real server (with its guest module) on a loopback
 //! port, and the real client runtime as the browser makes it (`NativeFetcher`, plain HTTP to
 //! loopback; pages with data drawn from their data, the interactive page run only as its guest
-//! module on the Wasmtime engine) as the client, for one URL, `/orders/42`.
+//! module on the Wasmtime engine) as the client.
 //!
-//! 1. The frame stream: the page's data answer is its route header and its document, with no
-//!    code; the full stream still has route header and code on the wire before the props; and
-//!    a runtime tab's first rendered tree is the order's page, from one request and holding no
-//!    code (the time to it is measured and printed).
+//! 1. Frame streams: a document page's (`/orders/42`) is its route header and its document,
+//!    and a runtime tab's first rendered tree is the order's page, from one request (the time
+//!    to it is measured and printed); the interactive page's (`/orders/42/actions`) announces
+//!    its module first and carries the page's first frame before the module's bytes, and a
+//!    runtime tab holds the page with that frame while the module is still to come.
 //! 2. Markdown: a Markdown document with the order in it.
-//! 3. HTML: semantic HTML that varies on `Accept`, whose boot data holds the same props as the
-//!    frame stream, and which loads the wasm shell only when the server has one.
-//! 4. No server-only token in any source text a client receives, nor in the guest module's
-//!    bytes.
-//! 5. Schema skew: a server updated under a running guest page answers its next call with
-//!    `409` (and code only, as the protocol has it); the guest's call ends `stale`, is never
-//!    sent again, and the page stays as it was for the browser to load again.
+//! 3. HTML: semantic HTML that varies on `Accept`, written from the same document as the frame
+//!    stream carries, and which loads no script for a document page.
+//! 4. No server-only token in anything a client receives: no page's stream, no answer of a
+//!    server function, and not the guest module's bytes.
+//! 5. Schema skew: a server updated under a running guest page answers its next call with a
+//!    short `409` and no code; the call ends `stale` and is never sent again; following the
+//!    host core's rule, the page is loaded once again, and when it is stale again for the same
+//!    module the rule says it is out of date instead of loading it again.
 //!
 //! Every wait is on an event (a future, a notify); each await that could hang on a regression
 //! is wrapped in [`guard`], which fails with the step's name after 30 s. Times are printed,
 //! never asserted.
 
+// What the example's client tests share; not every part of it serves this test.
+#[allow(dead_code)]
 #[path = "../../../examples/orders/tests/support/mod.rs"]
 mod support;
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::future::Future;
-use std::pin::Pin;
 use std::rc::Rc;
-use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -38,25 +41,32 @@ use rweb::data::{DataKind, PageData};
 use rweb::doc::Document;
 use rweb_example_orders::models::{Order, OrderLine, OrderStatus, money};
 use rweb_example_orders::orders;
-use rweb_protocol::frame::{Frame, FrameDecoder, FrameKind, FrameLimits, StreamFlags};
-use rweb_protocol::hash::SymbolHash;
+use rweb_protocol::frame::{Frame, FrameDecoder, FrameKind, FrameLimits};
 use rweb_protocol::http::{
-    HEADER_DATA, MEDIA_FRAME, MEDIA_HTML, MEDIA_MARKDOWN, RpcName, STATUS_SCHEMA_CONFLICT,
-    guest_path, symbol_path,
+    HEADER_GUESTS, MEDIA_FRAME, MEDIA_HTML, MEDIA_MARKDOWN, RpcName, STATUS_SCHEMA_CONFLICT,
+    guest_path,
 };
-use rweb_protocol::payload::{CodeBundle, RouteHeader};
+use rweb_protocol::payload::RouteHeader;
 use rweb_runtime::View;
+use rweb_runtime::guest::{
+    GuestPage, GuestPageInfo, GuestState, ModuleHash, OUTDATED, StaleStep, VerifiedModule,
+    stale_step,
+};
 use rweb_runtime::native::NativeFetcher;
-use rweb_runtime::transport::{self, FetchError, Fetcher, LocalFuture, Request, Response};
+use rweb_runtime::tab::TabState;
+use rweb_runtime::transport::{FetchError, Fetcher, LocalFuture, Request, Response};
 use rweb_server::http::{Server, ServerConfig};
 use rweb_server::shell::ShellAssets;
 use support::{
-    Running, actions_guest, guest_click, guest_text, keyed, load_order_v2, orders_module, runtime,
-    server, v2_server, with_module,
+    Running, guest_click, guest_text, keyed, load_order_v2, orders_module, runtime, server,
+    v2_server, with_module,
 };
 
-/// The page under test.
+/// The document page under test.
 const PATH: &str = "/orders/42";
+
+/// The interactive page under test.
+const ACTIONS: &str = "/orders/42/actions";
 
 /// How long a step may take before the test calls it hung. A deadlock guard, not a timing
 /// assertion: every step finishes in milliseconds.
@@ -156,33 +166,28 @@ async fn get_with(running: &Running, path: &str, accept: &str, headers: &[(&str,
 
 /// A frame stream as a client takes it in.
 struct Stream {
-    flags: StreamFlags,
-    /// Every frame's kind, in the order the bytes carried them, with the index of the chunk
-    /// its last byte arrived in.
-    kinds: Vec<(FrameKind, usize)>,
+    /// Every frame's kind, in the order the bytes carried them.
+    kinds: Vec<FrameKind>,
     header: RouteHeader,
-    bundle: Option<CodeBundle>,
-    props: Option<Vec<u8>>,
     /// The guest module the stream announced, if any.
     guest: Option<rweb_protocol::payload::GuestModule>,
-    /// The page's data, for a data answer.
+    /// The page's data, for a document page.
     data: Option<PageData>,
 }
 
-/// Decodes a stream chunk by chunk, checks its code bundle against the header and every item
-/// against its hash.
+/// Decodes a stream chunk by chunk.
 fn decode(chunks: &[Bytes]) -> Stream {
     let mut dec = FrameDecoder::new(FrameLimits::DEFAULT);
     let mut frames = Vec::new();
-    for (i, chunk) in chunks.iter().enumerate() {
+    for chunk in chunks {
         let mut input = &chunk[..];
         while let Some(frame) = dec.feed(&mut input).unwrap() {
-            frames.push((frame, i));
+            frames.push(frame);
         }
     }
     dec.finish().unwrap();
-    let kinds = frames.iter().map(|(f, i)| (f.kind(), *i)).collect();
-    let mut frames = frames.into_iter().map(|(f, _)| f).peekable();
+    let kinds = frames.iter().map(Frame::kind).collect();
+    let mut frames = frames.into_iter().peekable();
     // A page a guest runs announces its module first.
     let guest = match frames.next_if(|f| matches!(f, Frame::GuestModule(_))) {
         Some(Frame::GuestModule(g)) => Some(g),
@@ -192,53 +197,26 @@ fn decode(chunks: &[Bytes]) -> Stream {
         panic!("a stream starts with its route header")
     };
     let mut stream = Stream {
-        flags: dec.flags(),
         kinds,
         header,
-        bundle: None,
-        props: None,
         guest,
         data: None,
     };
     for frame in frames {
         match frame {
-            Frame::CodeBundle(code) => {
-                let raw =
-                    zstd::bulk::decompress(&code.bytes, code.uncompressed_len as usize).unwrap();
-                assert_eq!(raw.len(), code.uncompressed_len as usize, "exact length");
-                let bundle = CodeBundle::decode(&raw, &FrameLimits::DEFAULT).unwrap();
-                stream.header.check_bundle(&bundle).unwrap();
-                for item in &bundle.items {
-                    assert!(item.hash.verifies(item.source.as_bytes()));
-                }
-                stream.bundle = Some(bundle);
-            }
-            Frame::InitialProps(props) => stream.props = Some(props),
             Frame::Document(c) => {
                 let raw = zstd::bulk::decompress(&c.bytes, c.uncompressed_len as usize).unwrap();
                 stream.data = Some(PageData::decode(DataKind::Document, &raw).unwrap());
             }
-            // What the guest starts from: its first frame and its input.
-            Frame::FirstFrame(_) | Frame::GuestInput(_) | Frame::GuestBytes(_) => {}
+            // What the guest starts from: its first frame, its input and its bytes.
+            Frame::FirstFrame(_)
+            | Frame::GuestInput(_)
+            | Frame::InitialProps(_)
+            | Frame::GuestBytes(_) => {}
             other => panic!("unexpected frame {other:?}"),
         }
     }
     stream
-}
-
-impl Stream {
-    fn kinds(&self) -> Vec<FrameKind> {
-        self.kinds.iter().map(|(k, _)| *k).collect()
-    }
-
-    /// Every item hash the header lists.
-    fn listed(&self) -> Vec<SymbolHash> {
-        self.header
-            .modules
-            .iter()
-            .flat_map(|m| m.items.iter().map(|i| i.hash))
-            .collect()
-    }
 }
 
 // ----- the runtime -----
@@ -268,61 +246,67 @@ async fn first_tree(rt: &rweb_runtime::Runtime, origin: &str) -> (Document, Dura
     (document(&view), took)
 }
 
-// ----- 1. the frame stream -----
+/// The runtime for these tests: as the browser makes it, running guests on Wasmtime.
+fn guest_runtime(fetcher: Rc<dyn Fetcher>) -> rweb_runtime::Runtime {
+    runtime(fetcher).with_guest_engine(Rc::new(rweb_guest::WasmtimeEngine::new().unwrap()))
+}
 
-#[tokio::test]
-async fn frame_stream_code_before_props_and_the_first_rendered_tree() {
-    let running = Running::start(server()).await;
-
-    // What the browser asks for: the page as its data, with no code.
+/// Loads the interactive page in a new tab of `rt` as an embedder does: the tab holds the
+/// page with its input, the module comes from its address, and the guest starts on it.
+async fn load_actions(rt: &rweb_runtime::Runtime, running: &Running) -> (GuestPage, ModuleHash) {
+    let origin = running.origin();
+    let t = rt.open_tab(&origin).unwrap();
+    guard("loading the interactive page", t.navigate(ACTIONS)).await;
+    let held = match t.borrow().state() {
+        TabState::Held { held, .. } => (**held).clone(),
+        other => panic!("the page is not held for its guest: {other:?}"),
+    };
+    let hash = ModuleHash(held.module.module);
     let reply = guard(
-        "the page's data",
-        get_with(
-            &running,
-            PATH,
-            MEDIA_FRAME,
-            &[(HEADER_DATA, "document, scene")],
-        ),
+        "the guest module",
+        get(running, &guest_path(&held.module.module), "*/*"),
     )
     .await;
     assert_eq!(reply.status, StatusCode::OK);
-    let stream = decode(&reply.chunks);
-    assert_eq!(
-        stream.kinds(),
-        vec![FrameKind::RouteHeader, FrameKind::Document]
-    );
-    assert!(stream.guest.is_none() && stream.bundle.is_none());
-    assert!(!stream.header.bundles_code());
-    assert_eq!(
-        stream.data,
-        Some(PageData::Document(orders::order_detail(&order_42())))
-    );
+    let module = VerifiedModule::verify(hash, reply.body(), 16 << 20).unwrap();
+    let page = rt
+        .open_guest_page(
+            &origin,
+            rt.guest_engine().unwrap().clone(),
+            module,
+            GuestPageInfo {
+                route: held.header.target.clone(),
+                path: held.path.clone(),
+                params: held.route.clone(),
+                capabilities: held.header.capabilities.iter().collect(),
+                input: held.input.clone(),
+            },
+        )
+        .unwrap();
+    guard("starting the guest", page.settle()).await;
+    assert_eq!(page.state(), GuestState::Idle, "{:?}", page.banner());
+    (page, hash)
+}
 
-    // The full stream, for a reader that asks for no data: header, then code, then props.
-    let reply = guard("the frame stream", get(&running, PATH, MEDIA_FRAME)).await;
+// ----- 1. frame streams -----
+
+#[tokio::test]
+async fn frame_streams_and_the_first_rendered_tree() {
+    let running = Running::start(server()).await;
+
+    // The document page: its route header and its document.
+    let reply = guard("the page's data", get(&running, PATH, MEDIA_FRAME)).await;
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(reply.header("content-type"), MEDIA_FRAME);
     assert!(reply.varies_on("accept"));
     let stream = decode(&reply.chunks);
-    assert_eq!(
-        stream.kinds(),
-        vec![
-            FrameKind::RouteHeader,
-            FrameKind::CodeBundle,
-            FrameKind::InitialProps
-        ],
-        "chunks: {:?}",
-        stream.kinds
-    );
-    assert!(!stream.flags.contains(StreamFlags::CODE_ONLY));
+    assert_eq!(stream.kinds, [FrameKind::RouteHeader, FrameKind::Document]);
+    assert!(stream.guest.is_none());
     assert_eq!(stream.header.target, "/orders/{id}");
-    let entry = stream.header.entry.clone().unwrap();
     assert_eq!(
-        (entry.module.as_str(), entry.function.as_str()),
-        ("orders", "order_detail")
+        stream.data,
+        Some(PageData::Document(orders::order_detail(&order_42())))
     );
-    let order: Order = postcard::from_bytes(stream.props.as_ref().unwrap()).unwrap();
-    assert_eq!(order, order_42());
 
     // In a runtime tab: the first tree is the order's page.
     let rt = runtime(Rc::new(NativeFetcher::default()));
@@ -352,6 +336,45 @@ async fn frame_stream_code_before_props_and_the_first_rendered_tree() {
     eprintln!(
         "time to first rendered tree for {PATH} ({profile}): first tab {cold:?}, second tab {again:?}"
     );
+
+    // The interactive page, for a client that runs guests and holds none of the origin's
+    // modules: the module announced first, then the route header, the first frame, the
+    // guest's input, and the module's bytes last.
+    let reply = guard(
+        "the interactive page",
+        get_with(&running, ACTIONS, MEDIA_FRAME, &[(HEADER_GUESTS, "")]),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let stream = decode(&reply.chunks);
+    let at = |kind| stream.kinds.iter().position(|k| *k == kind);
+    assert_eq!(
+        stream.kinds[..2],
+        [FrameKind::GuestModule, FrameKind::RouteHeader]
+    );
+    let (frame, input, bytes) = (
+        at(FrameKind::FirstFrame).expect("a first frame"),
+        at(FrameKind::GuestInput).expect("the guest's input"),
+        at(FrameKind::GuestBytes).expect("the module's bytes"),
+    );
+    assert!(frame < input && input < bytes, "{:?}", stream.kinds);
+    assert_eq!(stream.guest.unwrap().size as usize, orders_module().len());
+
+    // A runtime tab holds the page with its first frame to draw; the module's bytes are the
+    // embedder's to take after it.
+    let rt = guest_runtime(Rc::new(NativeFetcher::default()));
+    let t = rt.open_tab(&running.origin()).unwrap();
+    guard("holding the interactive page", t.navigate(ACTIONS)).await;
+    let held = match t.borrow().state() {
+        TabState::Held { held, .. } => (**held).clone(),
+        other => panic!("not held: {other:?}"),
+    };
+    assert!(
+        held.frame.is_some(),
+        "the page is held with its first frame"
+    );
+    let streamed = guard("the module's bytes", t.streamed_module(&held.module.module)).await;
+    assert!(streamed.is_some(), "the module's bytes follow the page");
 }
 
 // ----- 2. Markdown -----
@@ -466,7 +489,7 @@ async fn html_is_semantic_varies_on_accept_and_loads_no_script() {
             main.contains(&format!("Total: {}", money(order_42().total_cents()))),
             "{main}"
         );
-        // Nothing is script-only, and a document page runs no code: no script or noscript,
+        // Nothing is script-only, and a document page runs nothing: no script or noscript,
         // no boot data and no shell, whether the server has a shell or not.
         assert!(
             !html.contains("<script") && !html.contains("<noscript"),
@@ -476,11 +499,12 @@ async fn html_is_semantic_varies_on_accept_and_loads_no_script() {
         assert!(!html.contains(&shell_script), "{html}");
         assert!(!html.contains("/_rweb/shell/"), "{html}");
 
-        // The frame stream still carries the props the page was written from.
+        // The frame stream carries the document the page was written from.
         let stream = guard("the frame stream", get(running, PATH, MEDIA_FRAME)).await;
-        let frame_props = decode(&stream.chunks).props.unwrap();
-        let from_frames: Order = postcard::from_bytes(&frame_props).unwrap();
-        assert_eq!(from_frames, order_42());
+        assert_eq!(
+            decode(&stream.chunks).data,
+            Some(PageData::Document(orders::order_detail(&order_42())))
+        );
     }
 }
 
@@ -505,6 +529,14 @@ const SERVER_ONLY: &[&str] = &[
     "list_orders",
 ];
 
+/// The example's server code, as written.
+const SERVER_CODE: &[&str] = &[
+    include_str!("../../../examples/orders/src/lib.rs"),
+    include_str!("../../../examples/orders/src/orders.rs"),
+    include_str!("../../../examples/orders/src/db.rs"),
+    include_str!("../../../examples/orders/src/main.rs"),
+];
+
 /// The distinctive lines of a server function's body in the example's source: its statements,
 /// as written (short lines such as `Ok(order)` are left out, as page code may say the same).
 fn body_lines(source: &str, function: &str) -> Vec<String> {
@@ -522,14 +554,8 @@ fn body_lines(source: &str, function: &str) -> Vec<String> {
 
 #[tokio::test]
 async fn no_server_only_token_reaches_a_client() {
-    let server = server();
-    let running = Running::start(server.clone()).await;
-    let sources = rweb_example_orders::sources();
-    let orders_rs = &sources
-        .files()
-        .find(|f| f.path == "src/orders.rs")
-        .unwrap()
-        .text;
+    let running = Running::start(server()).await;
+    let orders_rs = include_str!("../../../examples/orders/src/orders.rs");
     let mut tokens: Vec<String> = SERVER_ONLY.iter().map(|s| (*s).to_owned()).collect();
     for function in ["load_order", "cancel_order"] {
         let lines = body_lines(orders_rs, function);
@@ -537,14 +563,7 @@ async fn no_server_only_token_reaches_a_client() {
         tokens.extend(lines);
     }
     // The check has teeth: each token is in the example's server code.
-    let server_text: String = sources
-        .files()
-        .map(|f| &*f.text)
-        .chain([
-            include_str!("../../../examples/orders/src/db.rs"),
-            include_str!("../../../examples/orders/src/main.rs"),
-        ])
-        .collect();
+    let server_text: String = SERVER_CODE.concat();
     for token in &tokens {
         assert!(
             server_text.contains(token.as_str()),
@@ -552,41 +571,26 @@ async fn no_server_only_token_reaches_a_client() {
         );
     }
 
-    // Every text a client receives: the code of each page's stream (and the modules the
-    // client assembles from it), the symbol endpoint's answer for every item a stream lists,
-    // the code a stale call's `409` carries, and the guest module's bytes.
+    // Everything a client receives: every page's stream, a stale call's `409`, and the guest
+    // module's bytes.
     let mut received: Vec<(String, String)> = Vec::new();
-    let mut listed = Vec::new();
-    for path in [PATH, "/orders/42/actions", "/orders"] {
+    for path in [PATH, ACTIONS, "/orders", "/handbook", "/showroom"] {
         let reply = guard("a page's frame stream", get(&running, path, MEDIA_FRAME)).await;
         assert_eq!(reply.status, StatusCode::OK, "{path}");
-        let stream = decode(&reply.chunks);
-        let bundle = stream.bundle.as_ref().unwrap();
-        for item in &bundle.items {
-            received.push((format!("{path} item {}", item.hash), item.source.clone()));
-        }
-        for module in &stream.header.modules {
-            let text = module.assemble(|h| bundle.source_of(h)).unwrap();
-            received.push((format!("{path} module {}", module.name), text));
-        }
-        listed.extend(stream.listed());
+        received.push((
+            format!("{path} stream"),
+            String::from_utf8_lossy(&reply.body()).into_owned(),
+        ));
     }
     for name in ["orders::load_order", "orders::cancel_order"] {
         let stale = rpc_post(&running, name, "0x0000000000000001").await;
         assert_eq!(stale.status, StatusCode::CONFLICT, "{name}");
-        let stream = decode(&stale.chunks);
-        for item in &stream.bundle.as_ref().unwrap().items {
-            received.push((
-                format!("409 {name} item {}", item.hash),
-                item.source.clone(),
-            ));
-        }
-        listed.extend(stream.listed());
+        received.push((format!("409 {name}"), stale.text()));
     }
     // The guest module, as the actions page's stream announces it and its address serves it.
     let reply = guard(
         "the actions page's stream",
-        get(&running, "/orders/42/actions", MEDIA_FRAME),
+        get(&running, ACTIONS, MEDIA_FRAME),
     )
     .await;
     let announced = decode(&reply.chunks)
@@ -596,40 +600,25 @@ async fn no_server_only_token_reaches_a_client() {
     let module = guard("the guest module", get(&running, &path, "*/*")).await;
     assert_eq!(module.status, StatusCode::OK, "{path}");
     assert_eq!(module.body(), orders_module());
-    received.push((
-        format!("guest module {path}"),
-        String::from_utf8_lossy(&module.body()).into_owned(),
-    ));
-    listed.sort();
-    listed.dedup();
-    for hash in &listed {
-        let path = symbol_path(hash);
-        let reply = guard("a symbol", get(&running, &path, "*/*")).await;
-        assert_eq!(reply.status, StatusCode::OK, "{path}");
-        assert!(hash.verifies(&reply.body()));
-        received.push((path, reply.text()));
+    let module_text = String::from_utf8_lossy(&module.body()).into_owned();
+    // The check reads the right bytes: the module calls the server functions by name.
+    for name in ["load_order", "cancel_order"] {
+        assert!(module_text.contains(name), "the module names `{name}`");
     }
+    received.push((format!("guest module {path}"), module_text));
 
-    // The check reads the right texts: the client has the stubs, which name the functions.
-    let everything: String = received.iter().map(|(_, t)| t.as_str()).collect();
-    assert!(
-        everything.contains("::rweb::rpc::call(\"orders::load_order\""),
-        "{everything}"
-    );
-    assert!(everything.contains("::rweb::rpc::call(\"orders::cancel_order\""));
     for (what, text) in &received {
         for token in &tokens {
             assert!(
                 !text.contains(token.as_str()),
-                "{what} contains the server-only `{token}`:\n{text}"
+                "{what} contains the server-only `{token}`"
             );
         }
     }
+    let bytes: usize = received.iter().map(|(_, t)| t.len()).sum();
     eprintln!(
-        "checked {} source texts ({} bytes, {} distinct items) against {} server-only tokens",
+        "checked {} texts ({bytes} bytes) against {} server-only tokens",
         received.len(),
-        everything.len(),
-        listed.len(),
         tokens.len()
     );
 }
@@ -672,8 +661,6 @@ struct Exchange {
     request_headers: Vec<(String, String)>,
     status: u16,
     headers: Vec<(String, String)>,
-    /// The body, as far as the runtime has read it.
-    body: Rc<RefCell<Vec<u8>>>,
 }
 
 /// The value of header `name` in `list`.
@@ -696,48 +683,23 @@ impl Fetcher for Recording {
         let log = self.log.clone();
         let response = self.inner.fetch(request);
         Box::pin(async move {
-            let mut res = response.await?;
-            let body = Rc::new(RefCell::new(Vec::new()));
+            let res = response.await?;
             log.borrow_mut().push(Exchange {
                 url,
                 request_headers,
                 status: res.status,
                 headers: res.headers.clone(),
-                body: body.clone(),
-            });
-            res.body = Box::pin(Tee {
-                inner: res.body,
-                copy: body,
             });
             Ok(res)
         })
     }
 }
 
-/// A body that keeps a copy of what is read from it.
-struct Tee {
-    inner: transport::Body,
-    copy: Rc<RefCell<Vec<u8>>>,
-}
-
-impl futures_core::Stream for Tee {
-    type Item = Result<Vec<u8>, FetchError>;
-
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let this = self.get_mut();
-        let next = this.inner.as_mut().poll_next(cx);
-        if let Poll::Ready(Some(Ok(chunk))) = &next {
-            this.copy.borrow_mut().extend_from_slice(chunk);
-        }
-        next
-    }
-}
-
 #[tokio::test]
-async fn schema_skew_answers_the_running_guest_stale_and_nothing_is_sent_twice() {
+async fn schema_skew_reloads_the_page_once_and_then_says_it_is_out_of_date() {
     let running = Running::start(server()).await;
     let log = Rc::new(RefCell::new(Vec::new()));
-    let rt = runtime(Rc::new(Recording {
+    let rt = guest_runtime(Rc::new(Recording {
         inner: NativeFetcher::default(),
         log: log.clone(),
     }));
@@ -748,13 +710,11 @@ async fn schema_skew_answers_the_running_guest_stale_and_nothing_is_sent_twice()
             .map(|e| e.status)
             .collect()
     };
+    // The embedder's reload marks, one per module (the browser's and the wasm shell's).
+    let mut marks: HashSet<ModuleHash> = HashSet::new();
 
     // The interactive page as its guest, on the first version, with a call made.
-    let page = guard(
-        "starting the actions page's guest",
-        actions_guest(&rt, &running.origin(), 42),
-    )
-    .await;
+    let (page, first) = load_actions(&rt, &running).await;
     let refresh = keyed(&page.tree(), "refresh");
     guard("the first refresh", guest_click(&page, refresh)).await;
     let loaded = format!("Barbara: 2 for {}", money(order_42().total_cents()));
@@ -780,25 +740,42 @@ async fn schema_skew_answers_the_running_guest_stale_and_nothing_is_sent_twice()
         let conflict = log.last().unwrap();
         assert_eq!(conflict.status, STATUS_SCHEMA_CONFLICT);
         let header = |n| header_in(&conflict.headers, n);
-        assert_eq!(header("content-type").as_deref(), Some(MEDIA_FRAME));
+        assert_eq!(
+            header("content-type").as_deref(),
+            Some("text/plain; charset=utf-8"),
+            "no code: the page is loaded again instead"
+        );
         assert_eq!(header("x-rweb-idempotent").as_deref(), Some("true"));
         let new_schema = header("x-rweb-schema").unwrap();
         let old_schema = header_in(&conflict.request_headers, "x-rweb-schema").unwrap();
         assert_ne!(new_schema, old_schema);
-        let stream = decode(&[Bytes::from(conflict.body.borrow().clone())]);
-        assert!(stream.flags.contains(StreamFlags::CODE_ONLY));
-        assert!(stream.props.is_none(), "code only");
-        assert_eq!(stream.header.target, "orders::load_order");
-        assert_eq!(stream.header.entry, None);
     }
-    // The guest is still running the first version: it shows the call's failure, and loading
-    // the page again (the browser's move) is what updates it.
-    assert_eq!(
-        page.state(),
-        rweb_runtime::guest::GuestState::Idle,
-        "{:?}",
-        page.banner()
-    );
+    // The guest is still running the first version: it shows the call's failure.
+    assert_eq!(page.state(), GuestState::Idle, "{:?}", page.banner());
     let text = guest_text(&page, "status");
     assert!(text.contains("SchemaConflict"), "{text}");
+
+    // The host core's rule: the first stale answer for this module loads the page again.
+    assert_eq!(stale_step(marks.insert(first)), StaleStep::Reload);
+    let (page, second) = load_actions(&rt, &running).await;
+    assert_ne!(second, first, "the new version's module");
+    let refresh = keyed(&page.tree(), "refresh");
+    guard("a refresh on the new version", guest_click(&page, refresh)).await;
+    assert_eq!(guest_text(&page, "status"), loaded);
+    assert_eq!(page.stale_answers(), 0);
+
+    // A deployment half done: the page loads from a server still on the first version, and
+    // its call reaches one on the next.
+    running.swap(server());
+    let (page, again) = load_actions(&rt, &running).await;
+    assert_eq!(again, first);
+    running.swap(v2_server(load_order_v2));
+    let refresh = keyed(&page.tree(), "refresh");
+    guard("a stale call again", guest_click(&page, refresh)).await;
+    assert_eq!(page.stale_answers(), 1);
+    // This module was loaded again once already: the page says it is out of date, and
+    // nothing loads it again by itself.
+    assert_eq!(stale_step(marks.insert(again)), StaleStep::Outdated);
+    assert!(OUTDATED.contains("load the page again"));
+    assert_eq!(rpc_log().iter().filter(|s| **s == 409).count(), 2);
 }

@@ -1,8 +1,10 @@
 //! An example rweb app: a list of orders, a page per order, a long handbook page, and a 3D
 //! showroom.
 //!
-//! Its pages and the types they share reach clients as source; its server functions reach
-//! them as one-call stubs; its loader, its receipt signing and its database stay on the server.
+//! Its document and scene pages reach clients as data, rendered on the server; its interactive
+//! page reaches them as its guest module (the crate `rweb-example-orders-guest`, compiled to
+//! WebAssembly) and calls its server functions by name; its loader, its receipt signing and
+//! its database stay on the server.
 
 pub mod article;
 pub mod models;
@@ -36,14 +38,8 @@ pub fn router(server: &rweb_server::http::Server) -> axum::Router {
     assets::with_models(server.router())
 }
 
-/// The app's sources, as the build script embedded them.
-#[cfg(feature = "ssr")]
-pub fn sources() -> rweb_server::SourceSet {
-    rweb_server::sources!()
-}
-
-/// The app, built from its sources and bound to this binary's pages and server functions.
+/// The app: this binary's pages and server functions, checked.
 #[cfg(feature = "ssr")]
 pub fn bundle() -> Result<rweb_server::AppBundle, rweb_server::BuildError> {
-    rweb_server::AppBundle::new(&sources(), &rweb_server::BuildConfig::default(), manifest())
+    rweb_server::AppBundle::new(manifest())
 }

@@ -1,8 +1,7 @@
 //! The server's guest module: loading it at startup (every refusal), the server that does not
 //! start while an interactive page has no module serving it, the `GUEST_MODULE` and
-//! `GUEST_INPUT` frames in the frame streams of the pages it serves (and only those), the frame
-//! stream that remains, once those frames are taken out, the page's code-only stream and its
-//! props, the module endpoint (as it is, and zstd-compressed to a client that takes that), and
+//! `GUEST_INPUT` frames in the frame streams of the pages it serves (and only those), the module
+//! endpoint (as it is, and zstd-compressed to a client that takes that), and
 //! the HTML of the pages it serves: the only pages that load the wasm shell, with boot data
 //! that names the guest.
 //!
@@ -12,9 +11,7 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
-use rweb_protocol::frame::{
-    FRAME_HEADER_LEN, Frame, FrameDecoder, FrameLimits, STREAM_HEADER_LEN, StreamFlags,
-};
+use rweb_protocol::frame::{Frame, FrameDecoder, FrameLimits};
 use rweb_protocol::http::{MEDIA_FRAME, RpcName, guest_path};
 use rweb_server::AppBundle;
 use rweb_server::guest::{GuestModule, GuestModuleError, MAX_GUEST_MODULE_BYTES};
@@ -103,9 +100,9 @@ async fn the_page_it_serves_announces_the_module_first_and_its_input_before_the_
     let frames = decode(&frames_of(&server, "/orders/1/actions").await);
     let kinds: Vec<u8> = frames.iter().map(|f| f.kind().as_u8()).collect();
     // The page's first frame (`tests/first_frame.rs`) goes right before the input.
-    assert_eq!(kinds, [0x40, 0x01, 0x02, 0x42, 0x41, 0x03]);
+    assert_eq!(kinds, [0x40, 0x01, 0x42, 0x41, 0x03]);
     let (Frame::GuestModule(g), Frame::GuestInput(i), Frame::InitialProps(props)) =
-        (&frames[0], &frames[4], &frames[5])
+        (&frames[0], &frames[3], &frames[4])
     else {
         panic!("expected the module first, then the input and the props: {frames:?}")
     };
@@ -115,8 +112,12 @@ async fn the_page_it_serves_announces_the_module_first_and_its_input_before_the_
     assert_eq!(g.level, rweb_view::vocab::LEVEL);
     let input: rweb::guest::PageInput = postcard::from_bytes(&i.input).unwrap();
     assert_eq!(&input.props, props, "the props the interpreted page gets");
-    let b = bundle();
-    let schema = |name: &str| b.schema(&RpcName::parse(name).unwrap()).unwrap().as_u64();
+    let schema = |name: &str| {
+        server
+            .schema(&RpcName::parse(name).unwrap())
+            .unwrap()
+            .as_u64()
+    };
     let mut schemas = input.schemas.clone();
     schemas.sort();
     assert_eq!(
@@ -131,12 +132,12 @@ async fn the_page_it_serves_announces_the_module_first_and_its_input_before_the_
                 schema("orders::load_order")
             ),
         ],
-        "the server functions the page may call, with their stubs' schema hashes"
+        "every server function, with its schema hash"
     );
 }
 
 #[tokio::test]
-async fn other_pages_and_code_only_streams_are_not_announced() {
+async fn other_pages_and_frame_only_streams_are_not_announced() {
     let server = Server::new(bundle(), ServerConfig::default().with_guest(loaded())).unwrap();
     for path in ["/orders", "/orders/1"] {
         let frames = decode(&frames_of(&server, path).await);
@@ -149,7 +150,7 @@ async fn other_pages_and_code_only_streams_are_not_announced() {
     }
     let req = Request::get("/orders/1/actions")
         .header(header::ACCEPT, MEDIA_FRAME)
-        .header("x-rweb-mode", "code")
+        .header("x-rweb-mode", "frame")
         .body(Body::empty())
         .unwrap();
     let (status, _, body) = send(&server, req).await;
@@ -159,47 +160,6 @@ async fn other_pages_and_code_only_streams_are_not_announced() {
             .iter()
             .any(|f| matches!(f, Frame::GuestModule(_) | Frame::GuestInput(_)))
     );
-}
-
-#[tokio::test]
-async fn without_the_announcement_the_stream_is_the_code_only_stream_and_the_props() {
-    let with = Server::new(bundle(), ServerConfig::default().with_guest(loaded())).unwrap();
-    let with_bytes = frames_of(&with, "/orders/1/actions").await;
-    let req = Request::get("/orders/1/actions")
-        .header(header::ACCEPT, MEDIA_FRAME)
-        .header("x-rweb-mode", "code")
-        .body(Body::empty())
-        .unwrap();
-    let (status, _, code_only) = send(&with, req).await;
-    assert_eq!(status, StatusCode::OK);
-    // Take the 0x40, 0x41 and 0x42 frames out by their headers, as a reader that skips them
-    // would.
-    let mut stripped = with_bytes[..STREAM_HEADER_LEN].to_vec();
-    let mut skipped = Vec::new();
-    let mut props = Vec::new();
-    let mut at = STREAM_HEADER_LEN;
-    while at < with_bytes.len() {
-        let len = u32::from_le_bytes(with_bytes[at + 5..at + 9].try_into().unwrap()) as usize;
-        let end = at + FRAME_HEADER_LEN + len;
-        match with_bytes[at] {
-            kind @ (0x40..=0x42) => skipped.push(kind),
-            0x03 => props.extend_from_slice(&with_bytes[at..end]),
-            _ => stripped.extend_from_slice(&with_bytes[at..end]),
-        }
-        at = end;
-    }
-    assert_eq!(skipped, [0x40, 0x42, 0x41]);
-    assert!(!props.is_empty(), "the props frame");
-    // The frames are the code-only stream's, byte for byte; the stream header differs only by
-    // the code-only flag.
-    assert_eq!(
-        stripped[STREAM_HEADER_LEN..],
-        code_only[STREAM_HEADER_LEN..],
-        "the route header and the code, as a code-only stream"
-    );
-    let flags = |b: &[u8]| StreamFlags::from_bits(b[5]).unwrap();
-    assert_eq!(flags(&stripped), StreamFlags::NONE);
-    assert_eq!(flags(&code_only), StreamFlags::CODE_ONLY);
 }
 
 #[test]
@@ -508,7 +468,7 @@ async fn only_the_pages_a_guest_runs_load_the_shell_and_their_boot_data_names_it
     let main_end = html.rfind("\n</main>").unwrap();
     assert_eq!(&html[main_start..main_end], rweb_view::html::tree(&tree));
     let frames = decode(&frames_of(&server, "/orders/1/actions").await);
-    let (Frame::FirstFrame(first), Frame::GuestInput(input)) = (&frames[3], &frames[4]) else {
+    let (Frame::FirstFrame(first), Frame::GuestInput(input)) = (&frames[2], &frames[3]) else {
         panic!("{frames:?}")
     };
     let streamed = zstd::bulk::decompress(&first.bytes, first.uncompressed_len as usize).unwrap();

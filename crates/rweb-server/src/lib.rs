@@ -1,15 +1,14 @@
 //! The rweb server.
 //!
-//! An rweb app is Rust source: its pages run on the client's bytecode VM, its server functions
-//! and loaders on the server. This crate is the server half:
+//! An rweb app is one Rust crate: its server build runs loaders and server functions, and its
+//! guest module (the same crate compiled to WebAssembly) runs its interactive pages in the
+//! browser. This crate is the server half:
 //!
-//! - the build step ([`build`]): reads the app's sources, projects the client's view of them
-//!   ([`projector`]), computes every server function's schema hash once for both sides, checks
-//!   `manifest!`, slices the client source per route ([`slicer`]), and binds the result to the
-//!   running binary's registrations as an immutable [`AppBundle`];
+//! - the app ([`build`]): the running binary's pages and server functions, checked once and
+//!   held as an immutable [`AppBundle`], and the schema hash of each server function;
 //! - the HTTP server ([`http`], feature `http`): one URL per page in three representations
-//!   (HTML, Markdown and frame streams, all from one loader result), the symbol endpoint, and
-//!   server functions with schema checks;
+//!   (HTML, Markdown and frame streams, all from one loader result), and server functions with
+//!   schema checks;
 //! - the wasm shell's files ([`shell`]), served immutable and loaded by every page's HTML when
 //!   the server has them;
 //! - the app's guest module ([`guest`]): its pages compiled to WebAssembly, checked once at
@@ -24,30 +23,12 @@
 #![deny(missing_docs)]
 
 pub mod build;
-mod cfg;
-pub mod diag;
 #[cfg(feature = "http")]
 pub mod first_frame;
-mod graph;
 pub mod guest;
 #[cfg(feature = "http")]
 pub mod http;
-pub mod projector;
 pub mod render;
 pub mod shell;
-pub mod slicer;
-mod source;
 
-pub use build::{AppBundle, ClientBuild};
-pub use diag::{BuildError, Diagnostic, Location, Stage};
-pub use projector::BuildConfig;
-pub use source::{SourceFile, SourceSet};
-
-/// The sources [`build::prepare`] embedded, as a [`SourceSet`]. Use it in the app crate whose
-/// build script called `prepare`.
-#[macro_export]
-macro_rules! sources {
-    () => {
-        include!(concat!(env!("OUT_DIR"), "/rweb_sources.rs"))
-    };
-}
+pub use build::{AppBundle, BuildError, Diagnostic, Location};

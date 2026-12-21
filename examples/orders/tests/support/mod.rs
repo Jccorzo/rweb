@@ -1,8 +1,8 @@
 //! What the client tests share: the example's guest module (built once per test process by the
 //! build tool), the example's server offering it on a loopback port with an app that can be
-//! swapped while it runs, a runtime over a fetcher, and the next version of the app, built from
-//! sources whose `Order` gained a field (offering the same module, which the new version's
-//! server answers `stale`).
+//! swapped while it runs, a runtime over a fetcher, and the next version of the app, whose
+//! `Order` gained a field and whose module was built again (so every server function's schema
+//! hash moved on, and the new version's server answers a call of the old module `stale`).
 //!
 //! `client.rs` includes it as `mod support;`, and the server crate's end-to-end gate
 //! (`crates/rweb-server/tests/e2e_fullstack_negotiation.rs`) by path.
@@ -20,8 +20,8 @@ use rweb_example_orders::orders;
 use rweb_runtime::guest::{GuestPage, GuestPageInfo, GuestState, ModuleHash, VerifiedModule};
 use rweb_runtime::transport::Fetcher;
 use rweb_runtime::{DefaultEmbedder, Runtime, RuntimeLimits};
+use rweb_server::AppBundle;
 use rweb_server::http::{Server, ServerConfig};
-use rweb_server::{AppBundle, BuildConfig, SourceFile, SourceSet};
 use serde::{Deserialize, Serialize};
 use tower::ServiceExt;
 
@@ -83,6 +83,22 @@ pub fn orders_module() -> Vec<u8> {
         .clone()
 }
 
+/// The next version's guest module: the example's module built again. Its pages are the same;
+/// its bytes, and so its hash, differ (a custom section the engine ignores says which version
+/// it is).
+pub fn orders_module_v2() -> Vec<u8> {
+    let mut bytes = orders_module();
+    let name = b"rweb.example.version";
+    let payload = b"2";
+    let size = 1 + name.len() + payload.len();
+    bytes.push(0);
+    bytes.push(u8::try_from(size).unwrap());
+    bytes.push(u8::try_from(name.len()).unwrap());
+    bytes.extend_from_slice(name);
+    bytes.extend_from_slice(payload);
+    bytes
+}
+
 /// `config` offering the example's guest module for `bundle`'s app.
 pub fn with_module(config: ServerConfig, bundle: &AppBundle) -> ServerConfig {
     let module = rweb_server::guest::GuestModule::from_bytes(orders_module(), bundle).unwrap();
@@ -108,13 +124,13 @@ pub fn runtime(fetcher: Rc<dyn Fetcher>) -> Runtime {
 }
 
 /// The actions page's input as the first version's server gives it: no props, and the
-/// schema of each server function the page calls.
+/// schema of each server function.
 pub fn actions_input() -> Vec<u8> {
-    let bundle = rweb_example_orders::bundle().unwrap();
+    let server = server();
     let schemas = ["orders::load_order", "orders::cancel_order"]
         .into_iter()
         .map(|n| {
-            let schema = bundle
+            let schema = server
                 .schema(&rweb_protocol::RpcName::parse(n).unwrap())
                 .unwrap();
             (n.to_owned(), schema.as_u64())
@@ -215,22 +231,9 @@ pub fn load_order_v2(
     })
 }
 
-/// The app built from sources whose `Order` gained `note`, with `load_order` served by
-/// `load_order` (such as [`load_order_v2`]).
+/// The next version of the app: its `Order` gained `note`, `load_order` is served by
+/// `load_order` (such as [`load_order_v2`]), and it offers [`orders_module_v2`].
 pub fn v2_server(load_order: RpcHandlerFn) -> Server {
-    let sources = rweb_example_orders::sources();
-    let files = sources.files().map(|f| {
-        if f.path == "src/models.rs" {
-            let text = f.text.replace(
-                "    /// What was ordered.\n    pub lines: Vec<OrderLine>,\n",
-                "    /// What was ordered.\n    pub lines: Vec<OrderLine>,\n    /// A note for the courier.\n    pub note: String,\n",
-            );
-            assert_ne!(text, f.text);
-            SourceFile::new(f.path.to_string(), text)
-        } else {
-            f.clone()
-        }
-    });
     let v1 = rweb_example_orders::manifest();
     let mut manifest = AppManifest::new();
     for page in v1.pages() {
@@ -246,12 +249,7 @@ pub fn v2_server(load_order: RpcHandlerFn) -> Server {
             *f
         });
     }
-    let bundle = AppBundle::new(
-        &SourceSet::new(sources.root(), files.collect::<Vec<_>>()),
-        &BuildConfig::default(),
-        manifest,
-    )
-    .unwrap();
-    let config = with_module(ServerConfig::default(), &bundle);
-    Server::new(bundle, config).unwrap()
+    let bundle = AppBundle::new(manifest).unwrap();
+    let module = rweb_server::guest::GuestModule::from_bytes(orders_module_v2(), &bundle).unwrap();
+    Server::new(bundle, ServerConfig::default().with_guest(module)).unwrap()
 }

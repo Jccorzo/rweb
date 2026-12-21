@@ -477,15 +477,11 @@ fn parse_quality(text: &str) -> Option<u16> {
 /// What a frame request asks for, read from [`HEADER_MODE`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum RequestMode {
-    /// Route header, code the client lacks, and the initial props (header value `full`, or no
-    /// header).
+    /// The whole page (header value `full`, or no header).
     #[default]
     Full,
-    /// Route header and code only (header value `code`): the wasm shell already has the props
-    /// inline in the HTML it booted from.
-    CodeOnly,
-    /// Route header and the page's first frame only (header value `frame`): no code, no guest
-    /// module, no props. The answer is flagged
+    /// Route header and the page's first frame only (header value `frame`): no guest module, no
+    /// input. The answer is flagged
     /// [`StreamFlags::FRAME_ONLY`](crate::frame::StreamFlags::FRAME_ONLY), and the server runs
     /// nothing for it but the page's loader and its first render.
     FrameOnly,
@@ -496,7 +492,6 @@ impl RequestMode {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Full => "full",
-            Self::CodeOnly => "code",
             Self::FrameOnly => "frame",
         }
     }
@@ -505,7 +500,6 @@ impl RequestMode {
     pub fn from_header(value: Option<&str>) -> Result<Self, HeaderValueError> {
         match value.map(str::trim) {
             None | Some("full") => Ok(Self::Full),
-            Some("code") => Ok(Self::CodeOnly),
             Some("frame") => Ok(Self::FrameOnly),
             Some(_) => Err(HeaderValueError::Mode),
         }
@@ -515,7 +509,7 @@ impl RequestMode {
 /// A protocol header whose value could not be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HeaderValueError {
-    /// `X-Rweb-Mode` was not `full`, `code` or `frame`.
+    /// `X-Rweb-Mode` was not `full` or `frame` (`code`, a mode of protocol 1, is not one).
     Mode,
     /// `X-Rweb-Schema` was not `0x` and 16 hex digits.
     Schema(HashParseError),
@@ -526,7 +520,7 @@ pub enum HeaderValueError {
 impl fmt::Display for HeaderValueError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Mode => write!(f, "{HEADER_MODE} must be `full`, `code` or `frame`"),
+            Self::Mode => write!(f, "{HEADER_MODE} must be `full` or `frame`"),
             Self::Schema(e) => write!(f, "{HEADER_SCHEMA}: {e}"),
             Self::Cache => write!(
                 f,
@@ -779,7 +773,8 @@ mod tests {
         assert_eq!(RequestMode::from_header(None), Ok(RequestMode::Full));
         assert_eq!(
             RequestMode::from_header(Some("code")),
-            Ok(RequestMode::CodeOnly)
+            Err(HeaderValueError::Mode),
+            "retired"
         );
         assert_eq!(
             RequestMode::from_header(Some("full")),
@@ -793,11 +788,7 @@ mod tests {
             RequestMode::from_header(Some("frame")),
             Ok(RequestMode::FrameOnly)
         );
-        for mode in [
-            RequestMode::Full,
-            RequestMode::CodeOnly,
-            RequestMode::FrameOnly,
-        ] {
+        for mode in [RequestMode::Full, RequestMode::FrameOnly] {
             assert_eq!(RequestMode::from_header(Some(mode.as_str())), Ok(mode));
         }
     }

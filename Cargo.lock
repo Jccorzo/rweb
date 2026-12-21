@@ -3797,33 +3797,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hot-ui"
-version = "0.2.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3dfd555e1ef9609d9065ff088c8bbd58674ac21bcccba48a5c79ff19cd745386"
-dependencies = [
- "hot-ui-macros",
- "postcard",
- "proc-macro2",
- "quote",
- "rustc-hash 2.1.4",
- "serde",
- "serde_json",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "hot-ui-macros"
-version = "0.2.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec2f533c94659bf38200268594d171c956e10a183bdaad25426aab89989c3933"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "html5ever"
 version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6204,16 +6177,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 
 [[package]]
-name = "prettyplease"
-version = "0.2.37"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b"
-dependencies = [
- "proc-macro2",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "proc-macro-crate"
 version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7168,13 +7131,11 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "bytes",
- "hot-ui",
  "http-body",
  "http-body-util",
  "hyper",
  "hyper-util",
  "postcard",
- "prettyplease",
  "rweb-3d",
  "rweb-guest",
  "rweb-guest-build",
@@ -7184,7 +7145,6 @@ dependencies = [
  "rweb-server",
  "rweb-view",
  "serde",
- "syn 2.0.119",
  "tokio",
  "tower",
  "zstd",
@@ -7336,16 +7296,12 @@ dependencies = [
  "axum",
  "blake3",
  "bytes",
- "futures-core",
  "http-body",
  "http-body-util",
  "hyper",
  "hyper-util",
  "postcard",
- "prettyplease",
- "proc-macro2",
  "proptest",
- "quote",
  "rweb-example-orders",
  "rweb-guest",
  "rweb-guest-build",
@@ -7355,7 +7311,6 @@ dependencies = [
  "rweb-view",
  "serde",
  "serde_json",
- "syn 2.0.119",
  "tokio",
  "tower",
  "tracing",

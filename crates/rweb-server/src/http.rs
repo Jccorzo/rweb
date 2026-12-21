@@ -1,4 +1,4 @@
-//! The HTTP server: pages in three representations, the symbol endpoint and server functions.
+//! The HTTP server: pages in three representations, the guest module and server functions.
 //!
 //! One [`Server`] value holds everything a request needs (the [`AppBundle`] and the
 //! [`ServerConfig`]); there is no other state. [`Server::new`] refuses an app with an
@@ -6,38 +6,35 @@
 //! as a guest. Every request goes through [`Server::router`],
 //! whose single handler classifies the path:
 //!
-//! - `/_rweb/sym/<hash>`: an item's source, immutable;
 //! - `/_rweb/guest/<hash>`: the app's guest module, immutable, when the server has one
 //!   ([`ServerConfig::with_guest`]);
 //! - `/_rweb/rpc/<name>`: a server function;
 //! - anything else under `/_rweb/`: `404`;
 //! - anything else: a page, negotiated from `Accept` (`Vary` always set).
 //!
-//! A frame stream is a response body with explicit states: the stream header, route header
-//! and code bundle are ready as soon as the request is checked, and are sent while the loader
-//! (started before the code is compressed) is still running; then the props, or a
-//! `SERVER_ERROR` frame if the loader fails. Dropping the response (the client went away)
+//! A frame stream is a response body with explicit states: the stream header and route header
+//! are ready as soon as the request is checked, and are sent while the loader is still running;
+//! then the props, or a `SERVER_ERROR` frame if the loader fails. Dropping the response (the client went away)
 //! aborts the loader. When the server has a guest module serving the page's route, a
 //! `GUEST_MODULE` frame announcing it comes first, before the route header, and a
 //! `GUEST_INPUT` frame (the page's input: the props and the schema hashes of the server
 //! functions the page may call) goes right before the props. An interactive page with a guest
 //! module also gets its first frame, rendered natively once the loader has finished
 //! ([`crate::first_frame`]), right before the input. A `frame` mode request
-//! (`X-Rweb-Mode: frame`) gets the route header, with no code, and that frame only (a document
-//! or scene page's data instead, for such a page).
+//! (`X-Rweb-Mode: frame`) gets the route header and that frame only (a document or scene
+//! page's data instead, for such a page).
 //!
 //! A client that runs guest modules lists those of the origin it holds (`X-Rweb-Guests`). When
 //! it lacks the module a page's stream announces, the announcement says the module's bytes
 //! follow, and they do, as the stream's last frame (`GUEST_BYTES_ZSTD`, after the props): the
 //! server compressed them once, at startup, and sends them this way only when they are at most
 //! [`ServerConfig::module_in_stream_limit`]. A client without the header, one that holds the
-//! module, and every code-only, frame-only and page-data stream get no bytes.
+//! module, and every frame-only and page-data stream get no bytes.
 //!
-//! A client that draws document and scene pages from data says so (`X-Rweb-Data`); its
-//! request for such a page waits for the loader, and the page rendered natively from the
-//! loader's props: the stream is then the route header, with no code, and the page's data
-//! (`DOCUMENT_ZSTD` or `SCENE_ZSTD`). A loader that fails gives a stream of its
-//! `SERVER_ERROR` alone; a render that fails gives the stream any other client gets.
+//! A request for a document or scene page waits for the loader, and the page rendered natively
+//! from the loader's props: the stream is the route header and the page's data
+//! (`DOCUMENT_ZSTD` or `SCENE_ZSTD`). A loader that fails gives a stream of its `SERVER_ERROR`
+//! alone, and so does a render that fails (`500`).
 //! `stream_shape` is the one place that decides which stream a request gets.
 
 use std::convert::Infallible;
@@ -56,31 +53,28 @@ use axum::response::Response;
 use bytes::Bytes;
 use rweb::data::DataKind;
 use rweb::doc::{DocBlock, Document};
+use rweb::meta::ServerFnMeta;
 use rweb::meta::{HandlerError, LoadError, Loaded, RenderError, Rendered, Wants};
 use rweb::rpc::DecodeLimits;
-use rweb_protocol::caps::CapabilityMask;
-use rweb_protocol::cuckoo::CacheDigest;
-use rweb_protocol::frame::{Compressed, Frame, FrameEncoder, MAX_FRAME_BYTES, StreamFlags};
+use rweb_protocol::frame::{Compressed, Frame, FrameEncoder, StreamFlags};
+use rweb_protocol::hash::SchemaHash;
 use rweb_protocol::http::{
-    CACHE_IMMUTABLE, DataKinds, GUEST_PATH_PREFIX, HEADER_CACHE, HEADER_DATA, HEADER_GUESTS,
-    HEADER_IDEMPOTENT, HEADER_MODE, HEADER_PURPOSE, HEADER_SCHEMA, HeldGuests, MEDIA_FRAME,
-    MEDIA_RPC, MEDIA_SYMBOL, MEDIA_WASM, PATH_PREFIX, PURPOSE_AHEAD, RPC_PATH_PREFIX,
-    Representation, RequestMode, RpcName, SHELL_PATH_PREFIX, STATUS_AHEAD_DECLINED,
-    SYMBOL_PATH_PREFIX, VARY_PAGE, parse_guest_path, parse_schema_header, parse_symbol_path,
+    CACHE_IMMUTABLE, GUEST_PATH_PREFIX, HEADER_GUESTS, HEADER_IDEMPOTENT, HEADER_MODE,
+    HEADER_PURPOSE, HEADER_SCHEMA, HeldGuests, MEDIA_FRAME, MEDIA_RPC, MEDIA_WASM, PATH_PREFIX,
+    PURPOSE_AHEAD, RPC_PATH_PREFIX, Representation, RequestMode, RpcName, SHELL_PATH_PREFIX,
+    STATUS_AHEAD_DECLINED, VARY_PAGE, parse_guest_path, parse_schema_header,
 };
 use rweb_protocol::payload::{
-    BundleItem, CodeBundle, EntryPoint, GuestBytes, GuestInput, GuestModule as GuestModuleFrame,
-    ManifestItem, ModuleManifest, RouteHeader, ServerError,
+    GuestBytes, GuestInput, GuestModule as GuestModuleFrame, RouteHeader, ServerError,
 };
 use rweb_protocol::route::RouteParams;
 use tokio::task::JoinHandle;
 
-use crate::build::{AppBundle, BoundRoute, BoundRpc};
+use crate::build::{AppBundle, BoundRoute, schema_hash};
 use crate::first_frame::{FirstFrameOutcome, FirstFrames};
 use crate::guest::GuestModule;
 use crate::render::{self, Boot, BootGuest, HtmlPage, ShellPage};
 use crate::shell::ShellAssets;
-use crate::slicer::Slice;
 
 /// Limits and options of a [`Server`].
 #[derive(Clone, Debug)]
@@ -93,7 +87,8 @@ pub struct ServerConfig {
     /// The public origin (`https://example.com`) for `og:url` and the canonical link. Without
     /// it, pages have neither (the `Host` header is the client's to choose).
     pub public_origin: Option<String>,
-    /// The zstd level of code bundles. Default: 3.
+    /// The zstd level of the frames a stream compresses for each request (first frames, page
+    /// data). Default: 3.
     pub zstd_level: i32,
     /// The wasm shell: served under `/_rweb/shell/<hash>/`, and loaded by every page's HTML.
     /// Without it (the default) pages have no script but their boot data.
@@ -239,6 +234,16 @@ struct App {
     modules_in_stream: AtomicU64,
 }
 
+impl App {
+    /// The current schema hash of server function `name`, if the app has it.
+    fn schema(&self, name: &RpcName) -> Option<SchemaHash> {
+        self.bundle
+            .rpcs
+            .contains_key(name)
+            .then(|| schema_hash(name, self.config.guest.as_ref().map(GuestModule::hash)))
+    }
+}
+
 /// An rweb server for one app.
 #[derive(Clone, Debug)]
 pub struct Server {
@@ -341,6 +346,13 @@ impl Server {
         &self.app.bundle
     }
 
+    /// The current schema hash of server function `name`, which a guest's call must carry
+    /// ([`crate::build::schema_hash`] for this server's guest module); `None` for a name the
+    /// app has no function of.
+    pub fn schema(&self, name: &RpcName) -> Option<SchemaHash> {
+        self.app.schema(name)
+    }
+
     /// What the latest first frame of the page at route pattern `route` (`/orders/{id}`) came
     /// to (sent, with its size, or failed), if the server rendered one since it started.
     pub fn first_frame(&self, route: &str) -> Option<FirstFrameOutcome> {
@@ -389,9 +401,7 @@ impl Server {
 async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
     let path = parts.uri.path().to_owned();
-    if path.starts_with(SYMBOL_PATH_PREFIX) {
-        symbol(&app, &parts, &path)
-    } else if path.starts_with(RPC_PATH_PREFIX) {
+    if path.starts_with(RPC_PATH_PREFIX) {
         rpc(&app, &parts, body, &path).await
     } else if path.starts_with(SHELL_PATH_PREFIX) {
         shell(&app, &parts, &path)
@@ -468,40 +478,6 @@ fn header_str<'a>(req: &'a Parts, name: &str) -> Result<Option<&'a str>, ()> {
         return Err(());
     }
     first.to_str().map(Some).map_err(|_| ())
-}
-
-// ----- the symbol endpoint -----
-
-fn symbol(app: &App, req: &Parts, path: &str) -> Response {
-    if req.method != Method::GET && req.method != Method::HEAD {
-        let mut res = plain(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
-        set(res.headers_mut(), "allow", "GET, HEAD");
-        return res;
-    }
-    let Some(hash) = parse_symbol_path(path) else {
-        return plain(StatusCode::NOT_FOUND, "not found");
-    };
-    let Some(source) = app.bundle.client.symbol(&hash) else {
-        return plain(StatusCode::NOT_FOUND, "not found");
-    };
-    let etag = format!("\"{hash}\"");
-    let not_modified = req
-        .headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.split(',').any(|t| t.trim() == etag || t.trim() == "*"));
-    let mut res = if not_modified {
-        let mut res = Response::new(Body::empty());
-        *res.status_mut() = StatusCode::NOT_MODIFIED;
-        res
-    } else {
-        let mut res = Response::new(Body::from(source.to_string()));
-        set(res.headers_mut(), "content-type", MEDIA_SYMBOL);
-        res
-    };
-    set(res.headers_mut(), "cache-control", CACHE_IMMUTABLE);
-    set(res.headers_mut(), "etag", &etag);
-    res
 }
 
 // ----- the wasm shell -----
@@ -958,100 +934,26 @@ fn first_frame(
     }
 }
 
-/// The route header and code bundle for `slice`, given what the client holds.
-fn code_frames(
-    app: &App,
-    target: &str,
-    entry: Option<EntryPoint>,
-    capabilities: CapabilityMask,
-    slice: &Slice,
-    digest: Option<&CacheDigest>,
-) -> Result<(RouteHeader, Option<Compressed>), String> {
-    let mut bundle = CodeBundle::default();
-    let mut bundled = std::collections::BTreeSet::new();
-    let modules = slice
-        .modules
-        .iter()
-        .map(|m| ModuleManifest {
-            name: m.name.clone(),
-            items: m
-                .items
-                .iter()
-                .map(|hash| {
-                    let cached = digest.is_some_and(|d| d.contains(hash));
-                    if !cached && bundled.insert(*hash) {
-                        bundle.items.push(BundleItem {
-                            hash: *hash,
-                            source: app
-                                .bundle
-                                .client
-                                .symbol(hash)
-                                .map(|s| s.to_string())
-                                .unwrap_or_default(),
-                        });
-                    }
-                    ManifestItem {
-                        hash: *hash,
-                        bundled: !cached,
-                    }
-                })
-                .collect(),
-        })
-        .collect();
-    let header = RouteHeader {
-        target: target.to_owned(),
-        entry,
-        capabilities,
-        modules,
-    };
-    if bundle.items.is_empty() {
-        return Ok((header, None));
-    }
-    let raw = bundle.encode();
-    let uncompressed_len = u32::try_from(raw.len())
-        .ok()
-        .filter(|l| *l <= MAX_FRAME_BYTES)
-        .ok_or_else(|| {
-            format!(
-                "the code bundle is {} bytes, over the frame limit",
-                raw.len()
-            )
-        })?;
-    let bytes = zstd::bulk::compress(&raw, app.config.zstd_level)
-        .map_err(|e| format!("zstd failed: {e}"))?;
-    Ok((
-        header,
-        Some(Compressed {
-            uncompressed_len,
-            bytes,
-        }),
-    ))
-}
-
-/// Reads `X-Rweb-Cache`: absent is `None`; present and invalid is an error.
-fn cache_digest(req: &Parts) -> Result<Option<CacheDigest>, String> {
-    match header_str(req, HEADER_CACHE) {
-        Ok(None) => Ok(None),
-        Ok(Some(value)) => CacheDigest::from_header(value)
-            .map(Some)
-            .map_err(|e| format!("bad X-Rweb-Cache: {e}")),
-        Err(()) => Err("X-Rweb-Cache must be one header of text".into()),
+/// The route header of a stream of `route`.
+fn route_header(route: &BoundRoute) -> RouteHeader {
+    RouteHeader {
+        target: route.pattern.as_str().to_owned(),
+        entry: None,
+        capabilities: route.meta.capabilities,
+        modules: Vec::new(),
     }
 }
 
 /// Which stream a frame request gets: the one place that decides it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StreamShape {
-    /// Route header, code the client lacks, and the props (with the guest module, its input
+    /// An interactive page: the route header and the props (with the guest module, its input
     /// and the first frame when the page has them, and the module's bytes last when the client
     /// lacks them).
     Full(GuestPart),
-    /// Route header and code only.
-    CodeOnly,
     /// Route header and the page's first frame (or, for a document or scene page, its data).
     FrameOnly,
-    /// Route header and the page's data: a document or scene page, for a client that draws
-    /// such pages from data.
+    /// Route header and the page's data: a document or scene page.
     PageData(DataKind),
 }
 
@@ -1080,20 +982,18 @@ pub(crate) struct GuestFacts<'a> {
     pub held: Option<&'a HeldGuests>,
 }
 
-/// The stream a request in `mode`, from a client that draws `drawn` from data, gets for a page
-/// whose output is data of kind `page` (`None`: it is not a document or scene page) and that
-/// the guest module `guest` serves, if any.
+/// The stream a request in `mode` gets for a page whose output is data of kind `page`
+/// (`None`: it is not a document or scene page) and that the guest module `guest` serves, if
+/// any.
 pub(crate) fn stream_shape(
     mode: RequestMode,
-    drawn: DataKinds,
     page: Option<DataKind>,
     guest: Option<GuestFacts<'_>>,
 ) -> StreamShape {
     match (mode, page) {
-        (RequestMode::CodeOnly, _) => StreamShape::CodeOnly,
         (RequestMode::FrameOnly, _) => StreamShape::FrameOnly,
-        (RequestMode::Full, Some(kind)) if drawn.contains(kind) => StreamShape::PageData(kind),
-        (RequestMode::Full, _) => StreamShape::Full(match guest {
+        (RequestMode::Full, Some(kind)) => StreamShape::PageData(kind),
+        (RequestMode::Full, None) => StreamShape::Full(match guest {
             None => GuestPart::None,
             // Only for a client that said what it holds and did not list this module.
             Some(g)
@@ -1157,14 +1057,6 @@ fn frame_page(
         }
         Err(()) => return bad("X-Rweb-Purpose must be one header of text".into()),
     }
-    let digest = match cache_digest(req) {
-        Ok(d) => d,
-        Err(message) => return bad(message),
-    };
-    let drawn = match header_str(req, HEADER_DATA) {
-        Ok(value) => DataKinds::from_header(value),
-        Err(()) => return bad("X-Rweb-Data must be one header of text".into()),
-    };
     let held = match header_str(req, HEADER_GUESTS) {
         Ok(value) => HeldGuests::from_header(value),
         Err(()) => return bad("X-Rweb-Guests must be one header of text".into()),
@@ -1187,10 +1079,10 @@ fn frame_page(
         limit: app.config.module_in_stream_limit,
         held: held.as_ref(),
     });
-    let state = match stream_shape(mode, drawn, route.meta.data, facts) {
+    let state = match stream_shape(mode, route.meta.data, facts) {
         StreamShape::PageData(kind) => {
             // Nothing is sent before the loader and the render have finished: whether the
-            // stream carries the page's data or its code depends on the render.
+            // stream carries the page's data or the render's failure depends on the render.
             let task = spawn_load(route, params, Wants::PropsAndRender);
             BodyState::Loading(Loading {
                 task,
@@ -1199,8 +1091,6 @@ fn frame_page(
                     app: app.clone(),
                     kind,
                     route_index,
-                    digest,
-                    raw,
                 }),
             })
         }
@@ -1211,10 +1101,9 @@ fn frame_page(
                 (StreamShape::FrameOnly, Some(_)) => Wants::PropsAndRender,
                 _ => Wants::Props,
             };
-            // Start the loader first, so it runs while the code is compressed and sent.
-            let loading =
-                (shape != StreamShape::CodeOnly).then(|| spawn_load(route, params, wants));
-            let start = code_stream(app, route, shape, digest.as_ref(), raw);
+            // Start the loader first, so it runs while the start of the stream is sent.
+            let loading = Some(spawn_load(route, params, wants));
+            let start = stream_start(app, route, shape, raw);
             match (start.next, loading) {
                 (Some(next), Some(task)) => BodyState::Ready {
                     bytes: start.bytes,
@@ -1241,54 +1130,35 @@ fn frame_page(
 }
 
 /// The start of a stream whose shape is not [`StreamShape::PageData`]: the bytes ready before
-/// the loader finishes (stream header, guest module, route header, code), and what follows
-/// the loader (`None` when nothing follows: a code-only stream, or one that failed already).
+/// the loader finishes (stream header, guest module, route header), and what follows the
+/// loader (`None` when nothing follows: one that failed already).
 struct StreamStart {
     bytes: Bytes,
     next: Option<AfterLoad>,
 }
 
-/// The start of a `shape` stream of `route` for a client that holds `digest`.
-fn code_stream(
+/// The start of a `shape` stream of `route`.
+fn stream_start(
     app: &Arc<App>,
     route: &BoundRoute,
     shape: StreamShape,
-    digest: Option<&CacheDigest>,
     raw: Vec<(String, String)>,
 ) -> StreamStart {
-    let code_only = shape == StreamShape::CodeOnly;
     let frame_only = shape == StreamShape::FrameOnly;
     let part = match shape {
         StreamShape::Full(part) => part,
         _ => GuestPart::None,
     };
-    let mut flags = StreamFlags::NONE;
-    if digest.is_some() && !frame_only {
-        flags = flags | StreamFlags::SYMBOL_SLICED;
-    }
-    if code_only {
-        flags = flags | StreamFlags::CODE_ONLY;
-    }
-    if frame_only {
-        flags = flags | StreamFlags::FRAME_ONLY;
-    }
+    let flags = if frame_only {
+        StreamFlags::FRAME_ONLY
+    } else {
+        StreamFlags::NONE
+    };
     let mut encoder = FrameEncoder::new(flags);
     let pattern = route.pattern.as_str();
-    let frames = if frame_only {
-        Ok((frame_only_header(pattern, route), None))
-    } else {
-        code_frames(
-            app,
-            pattern,
-            Some(route.build.entry.clone()),
-            route.meta.capabilities,
-            &route.build.slice,
-            digest,
-        )
-    };
-    // The guest module first, so a client starts fetching and compiling it while the code and
-    // the props are on their way; its input goes right before the props, and its bytes, when
-    // the client lacks them, after the props. Code-only and frame-only streams announce none.
+    // The guest module first, so a client starts fetching and compiling it while the rest is
+    // on its way; its input goes right before the props, and its bytes, when the client lacks
+    // them, after the props. Frame-only streams announce none.
     let guest = match part {
         GuestPart::None => None,
         GuestPart::Announced => guest_offer(app, route, GuestBytes::Address),
@@ -1305,27 +1175,17 @@ fn code_stream(
             render,
             params: raw,
         });
-    let pushed = frames.and_then(|(header, code)| {
-        if let Some(offer) = &guest {
-            encoder
-                .push(&Frame::GuestModule(offer.frame.clone()))
-                .map_err(|e| e.to_string())?;
-        }
-        encoder
-            .push(&Frame::RouteHeader(header))
-            .map_err(|e| e.to_string())?;
-        if let Some(code) = code {
-            encoder
-                .push(&Frame::CodeBundle(code))
-                .map_err(|e| e.to_string())?;
-        }
-        Ok(())
-    });
+    let pushed = guest
+        .as_ref()
+        .map_or(Ok(()), |offer| {
+            encoder.push(&Frame::GuestModule(offer.frame.clone()))
+        })
+        .and_then(|()| encoder.push(&Frame::RouteHeader(route_header(route))));
     if let Err(e) = pushed {
-        tracing::error!(route = pattern, error = %e, "cannot encode the code frames");
+        tracing::error!(route = pattern, error = %e, "cannot encode the start of the stream");
         let _ = encoder.push(&Frame::ServerError(ServerError {
             status: 500,
-            message: "the server could not send this page's code".into(),
+            message: "the server could not send this page".into(),
         }));
         return StreamStart {
             bytes: Bytes::from(encoder.take_bytes()),
@@ -1334,7 +1194,6 @@ fn code_stream(
     }
     let bytes = Bytes::from(encoder.take_bytes());
     let next = match shape {
-        StreamShape::CodeOnly => None,
         StreamShape::FrameOnly => Some(AfterLoad::FrameOnly {
             encoder,
             frame: match (first_frame, route.meta.data) {
@@ -1384,7 +1243,7 @@ enum AfterLoad {
         frame: FrameJob,
     },
     /// A page-data stream, nothing of it sent yet: the route header and the page's data, or,
-    /// when the page rendered none, the stream any other client gets.
+    /// when the page rendered none, the failure.
     Data(DataJob),
 }
 
@@ -1407,63 +1266,20 @@ struct FirstFrameJob {
     params: Vec<(String, String)>,
 }
 
-/// What a page-data stream needs once its loader has finished: what to send the data with,
-/// and what the stream any other client gets needs, should the page render none.
+/// What a page-data stream needs once its loader has finished.
 struct DataJob {
     app: Arc<App>,
-    /// The kind of data the client asked for and the page renders.
+    /// The kind of data the page renders.
     kind: DataKind,
     /// The page's route (in `app.bundle.routes`).
     route_index: usize,
-    /// The client's cache digest.
-    digest: Option<CacheDigest>,
-    /// Its route values as the path has them.
-    raw: Vec<(String, String)>,
-}
-
-/// The route header of a frame-only stream: the page's route, entry and manifest, with no
-/// item bundled.
-fn frame_only_header(target: &str, route: &BoundRoute) -> RouteHeader {
-    RouteHeader {
-        target: target.to_owned(),
-        entry: Some(route.build.entry.clone()),
-        capabilities: route.meta.capabilities,
-        modules: route
-            .build
-            .slice
-            .modules
-            .iter()
-            .map(|m| ModuleManifest {
-                name: m.name.clone(),
-                items: m
-                    .items
-                    .iter()
-                    .map(|hash| ManifestItem {
-                        hash: *hash,
-                        bundled: false,
-                    })
-                    .collect(),
-            })
-            .collect(),
-    }
-}
-
-/// The route header of a page-data stream: the page's route, entry and capabilities, and no
-/// module, since the client runs no code for the page.
-fn page_data_header(target: &str, route: &BoundRoute) -> RouteHeader {
-    RouteHeader {
-        target: target.to_owned(),
-        entry: Some(route.build.entry.clone()),
-        capabilities: route.meta.capabilities,
-        modules: Vec::new(),
-    }
 }
 
 /// The guest module a page's stream announces, and what its input needs besides the props.
 struct GuestOffer {
     /// The `GUEST_MODULE` frame's payload.
     frame: GuestModuleFrame,
-    /// The server functions the page may call, with their schema hashes.
+    /// The app's server functions, with their schema hashes.
     schemas: Vec<(String, u64)>,
 }
 
@@ -1483,11 +1299,10 @@ fn guest_offer(app: &App, route: &BoundRoute, bytes: GuestBytes) -> Option<Guest
             level: d.level?,
             bytes,
         },
-        schemas: route
-            .build
-            .calls
-            .iter()
-            .map(|(name, schema)| (name.as_str().to_owned(), schema.as_u64()))
+        schemas: app
+            .bundle
+            .server_fns()
+            .filter_map(|name| Some((name.as_str().to_owned(), app.schema(name)?.as_u64())))
             .collect(),
     })
 }
@@ -1500,8 +1315,8 @@ fn guest_input(offer: &GuestOffer, props: &[u8]) -> Result<Frame, String> {
 }
 
 /// The input bytes an rweb guest expects ([`rweb::guest::PageInput`]) of a page whose loader
-/// produced `props`: the props, as the props frame carries them, and the schema hashes its
-/// stubs carry. What a stream's `GUEST_INPUT` frame and a page's boot data carry.
+/// produced `props`: the props, and the schema hash of each server function, which its calls
+/// carry. What a stream's `GUEST_INPUT` frame and a page's boot data carry.
 fn page_input(offer: &GuestOffer, props: &[u8]) -> Result<Vec<u8>, String> {
     postcard::to_allocvec(&rweb::guest::PageInput {
         props: props.to_vec(),
@@ -1512,7 +1327,7 @@ fn page_input(offer: &GuestOffer, props: &[u8]) -> Result<Vec<u8>, String> {
 
 /// Where a frame stream response body is.
 enum BodyState {
-    /// These bytes are ready (the stream header, route header and code); then maybe the props.
+    /// These bytes are ready (the stream header and route header); then maybe the props.
     Ready { bytes: Bytes, then: Option<Loading> },
     /// Waiting for the loader.
     Loading(Loading),
@@ -1671,66 +1486,40 @@ fn after_load(route: &str, next: AfterLoad, outcome: Result<Loaded, ServerError>
             encoder.take_bytes().into()
         }
         AfterLoad::Data(job) => {
+            let failed = |e: ServerError| {
+                let mut encoder = FrameEncoder::new(StreamFlags::NONE);
+                let _ = encoder.push(&Frame::ServerError(e));
+                Rest::from(encoder.take_bytes())
+            };
             let loaded = match outcome {
                 Ok(loaded) => loaded,
-                // The loader failed: there is no page to send, as data or as code.
-                Err(e) => {
-                    let mut encoder = FrameEncoder::new(StreamFlags::NONE);
-                    let _ = encoder.push(&Frame::ServerError(e));
-                    return encoder.take_bytes().into();
-                }
+                // The loader failed: there is no page to send.
+                Err(e) => return failed(e),
             };
             let bound = &job.app.bundle.routes[job.route_index];
-            let Loaded { props, rendered } = loaded;
-            match page_data(&job.app, route, rendered) {
+            let not_rendered = || ServerError {
+                status: 500,
+                message: "the server could not render this page".into(),
+            };
+            match page_data(&job.app, route, loaded.rendered) {
                 Some((kind, frame)) if kind == job.kind => {
                     let mut encoder = FrameEncoder::new(StreamFlags::PAGE_DATA);
                     let pushed = encoder
-                        .push(&Frame::RouteHeader(page_data_header(route, bound)))
+                        .push(&Frame::RouteHeader(route_header(bound)))
                         .and_then(|()| encoder.push(&frame));
                     match pushed {
                         Ok(()) => encoder.take_bytes().into(),
                         Err(e) => {
                             tracing::error!(route, error = %e, "cannot encode the page's data");
-                            full_stream(&job, props).into()
+                            failed(not_rendered())
                         }
                     }
                 }
-                // The page rendered no data: the client gets the page's code, as any other
-                // client does, and runs it.
-                _ => full_stream(&job, props).into(),
+                // The page rendered no data (recorded, and logged once per route).
+                _ => failed(not_rendered()),
             }
         }
     }
-}
-
-/// The stream a client that does not draw pages from data gets, for the page of `job` whose
-/// loader produced `props`: what a page-data request falls back to.
-fn full_stream(job: &DataJob, props: Vec<u8>) -> Vec<u8> {
-    let bound = &job.app.bundle.routes[job.route_index];
-    let route = bound.pattern.as_str();
-    // A document or scene page: no guest module serves it, so none is announced.
-    let start = code_stream(
-        &job.app,
-        bound,
-        StreamShape::Full(GuestPart::None),
-        job.digest.as_ref(),
-        job.raw.clone(),
-    );
-    let mut bytes = start.bytes.to_vec();
-    if let Some(next) = start.next {
-        let rest = after_load(
-            route,
-            next,
-            Ok(Loaded {
-                props,
-                rendered: None,
-            }),
-        );
-        bytes.extend(rest.now);
-        bytes.extend(rest.last.unwrap_or_default());
-    }
-    bytes
 }
 
 /// The data frame of a document or scene page whose load rendered `rendered`, and its kind;
@@ -1815,8 +1604,8 @@ enum RpcOutcome {
     NotFound,
     UnsupportedMediaType,
     BadRequest(String),
-    /// The caller was built against another schema: the current one, and the code to load.
-    Conflict(Result<Vec<u8>, String>),
+    /// The caller was built against another schema (the response names the current one).
+    Conflict,
     TooLarge,
     Failed,
     Ok(Vec<u8>),
@@ -1853,41 +1642,22 @@ async fn rpc(app: &App, req: &Parts, body: Body, path: &str) -> Response {
             StatusCode::INTERNAL_SERVER_ERROR,
             "the server function failed",
         ),
-        RpcOutcome::Conflict(Ok(stream)) => {
-            let mut res = Response::new(Body::from(stream));
-            *res.status_mut() = StatusCode::CONFLICT;
-            set(res.headers_mut(), "content-type", MEDIA_FRAME);
-            res
-        }
-        RpcOutcome::Conflict(Err(e)) => {
-            tracing::error!(path, error = %e, "cannot encode the upgrade stream");
-            let mut res = plain(
-                StatusCode::CONFLICT,
-                "the server function changed; reload the page",
-            );
-            *res.status_mut() = StatusCode::CONFLICT;
-            res
-        }
+        RpcOutcome::Conflict => plain(
+            StatusCode::CONFLICT,
+            "the server function changed; load the page again",
+        ),
         RpcOutcome::Ok(bytes) => {
             let mut res = Response::new(Body::from(bytes));
             set(res.headers_mut(), "content-type", MEDIA_RPC);
             res
         }
     };
-    if let Some(rpc) = known {
-        set(
-            res.headers_mut(),
-            HEADER_SCHEMA,
-            &rpc.build.decl.schema.to_string(),
-        );
+    if let Some((schema, rpc)) = known {
+        set(res.headers_mut(), HEADER_SCHEMA, &schema.to_string());
         set(
             res.headers_mut(),
             HEADER_IDEMPOTENT,
-            if rpc.build.decl.idempotent {
-                "true"
-            } else {
-                "false"
-            },
+            if rpc.idempotent { "true" } else { "false" },
         );
     }
     res
@@ -1900,14 +1670,19 @@ async fn rpc_outcome<'a>(
     req: &Parts,
     body: Body,
     path: &str,
-) -> (RpcOutcome, Option<&'a BoundRpc>) {
+) -> (RpcOutcome, Option<(SchemaHash, &'a ServerFnMeta)>) {
     if req.method != Method::POST {
         return (RpcOutcome::MethodNotAllowed, None);
     }
-    let Some(rpc) = RpcName::from_rpc_path(path).and_then(|n| app.bundle.rpcs.get(&n)) else {
+    let Some((name, rpc)) =
+        RpcName::from_rpc_path(path).and_then(|n| app.bundle.rpcs.get_key_value(&n))
+    else {
         return (RpcOutcome::NotFound, None);
     };
-    let known = Some(rpc);
+    let Some(current) = app.schema(name) else {
+        return (RpcOutcome::NotFound, None);
+    };
+    let known = Some((current, rpc));
     let content_type = req
         .headers
         .get(header::CONTENT_TYPE)
@@ -1939,15 +1714,8 @@ async fn rpc_outcome<'a>(
             );
         }
     };
-    if schema != rpc.build.decl.schema {
-        let digest = match cache_digest(req) {
-            Ok(d) => d,
-            Err(message) => return (RpcOutcome::BadRequest(message), known),
-        };
-        return (
-            RpcOutcome::Conflict(upgrade_stream(app, rpc, digest.as_ref())),
-            known,
-        );
+    if schema != current {
+        return (RpcOutcome::Conflict, known);
     }
     let limit = app.config.rpc_body_limit;
     let declared = req
@@ -1973,8 +1741,8 @@ async fn rpc_outcome<'a>(
             };
         }
     };
-    let name = rpc.build.decl.name.to_string();
-    match tokio::spawn((rpc.meta.handler)(body.to_vec(), app.config.decode_limits)).await {
+    let name = name.to_string();
+    match tokio::spawn((rpc.handler)(body.to_vec(), app.config.decode_limits)).await {
         Ok(Ok(bytes)) => (RpcOutcome::Ok(bytes), known),
         Ok(Err(HandlerError::Decode(detail))) => {
             tracing::debug!(name, detail, "arguments do not decode");
@@ -1994,35 +1762,6 @@ async fn rpc_outcome<'a>(
             (RpcOutcome::Failed, known)
         }
     }
-}
-
-/// The code-only stream a `409` carries: the modules the function's stub needs, the items the
-/// client lacks bundled.
-fn upgrade_stream(
-    app: &App,
-    rpc: &BoundRpc,
-    digest: Option<&CacheDigest>,
-) -> Result<Vec<u8>, String> {
-    let mut flags = StreamFlags::CODE_ONLY;
-    if digest.is_some() {
-        flags = flags | StreamFlags::SYMBOL_SLICED;
-    }
-    let (header, code) = code_frames(
-        app,
-        rpc.build.decl.name.as_str(),
-        None,
-        CapabilityMask::EMPTY,
-        &rpc.build.slice,
-        digest,
-    )?;
-    let mut enc = FrameEncoder::new(flags);
-    enc.push(&Frame::RouteHeader(header))
-        .map_err(|e| e.to_string())?;
-    if let Some(code) = code {
-        enc.push(&Frame::CodeBundle(code))
-            .map_err(|e| e.to_string())?;
-    }
-    enc.finish().map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

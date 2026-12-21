@@ -9,7 +9,7 @@ use http_body_util::BodyExt;
 use rweb::guest::{PageArgs, PageError};
 use rweb::meta::PageMeta;
 use rweb::ui::{App, Div, Window};
-use rweb_protocol::frame::{Frame, FrameDecoder, FrameLimits, StreamFlags};
+use rweb_protocol::frame::{Frame, FrameDecoder, FrameKind, FrameLimits, StreamFlags};
 use rweb_protocol::http::MEDIA_FRAME;
 use rweb_server::AppBundle;
 use rweb_server::first_frame::{FIRST_FLIGHT_BUDGET, FirstFrameOutcome};
@@ -101,7 +101,7 @@ fn actions_render(id: &str) -> Vec<u8> {
 async fn a_guest_page_s_stream_carries_its_first_render_before_the_input() {
     let server = guest_server(bundle());
     let (_, frames) = stream(&server, "/orders/7/actions", None).await;
-    assert_eq!(kinds(&frames), [0x40, 0x01, 0x02, 0x42, 0x41, 0x03]);
+    assert_eq!(kinds(&frames), [0x40, 0x01, 0x42, 0x41, 0x03]);
     let frame = first_frame(&frames).unwrap();
     assert_eq!(frame, actions_render("7"));
     let mut tree = rweb_view::Tree::new();
@@ -125,17 +125,21 @@ async fn a_guest_page_s_stream_carries_its_first_render_before_the_input() {
 }
 
 #[tokio::test]
-async fn document_pages_and_code_only_streams_get_no_frame() {
+async fn document_and_scene_pages_get_their_data_and_no_first_frame() {
     let server = guest_server(bundle());
     for path in ["/orders", "/orders/1", "/handbook", "/showroom"] {
         let (_, frames) = stream(&server, path, None).await;
         assert!(first_frame(&frames).is_none(), "{path}: {frames:?}");
     }
-    assert_eq!(server.first_frame("/orders/{id}"), None);
-    // A code-only stream never has one.
-    let (flags, frames) = stream(&server, "/orders/1/actions", Some("code")).await;
-    assert!(flags.contains(StreamFlags::CODE_ONLY));
-    assert!(first_frame(&frames).is_none());
+    // What is on record for a document page is its document's size.
+    assert!(
+        matches!(
+            server.first_frame("/orders/{id}"),
+            Some(FirstFrameOutcome::Sent(size)) if size.kind == FrameKind::Document
+        ),
+        "{:?}",
+        server.first_frame("/orders/{id}")
+    );
 }
 
 #[tokio::test]
@@ -148,22 +152,7 @@ async fn a_frame_only_request_gets_the_route_header_and_the_frame_and_nothing_el
         unreachable!()
     };
     assert_eq!(h.target, ACTIONS);
-    assert!(h.entry.is_some());
-    // No code: the manifest names the page's items, none of them bundled.
-    assert!(!h.modules.is_empty());
-    assert!(!h.bundles_code());
     assert_eq!(first_frame(&frames).unwrap(), actions_render("3"));
-    // With a cache digest it is the same: nothing is sliced, since nothing is sent.
-    let digest = rweb_protocol::cuckoo::CacheDigest::default();
-    let req = Request::get("/orders/3/actions")
-        .header(header::ACCEPT, MEDIA_FRAME)
-        .header("x-rweb-mode", "frame")
-        .header("x-rweb-cache", digest.to_header())
-        .body(Body::empty())
-        .unwrap();
-    let res = server.router().oneshot(req).await.unwrap();
-    let bytes = res.into_body().collect().await.unwrap().to_bytes();
-    assert_eq!(bytes[5], StreamFlags::FRAME_ONLY.bits());
 
     // A document page has no first frame: the route header and its document instead.
     let (flags, frames) = stream(&server, "/orders/1", Some("frame")).await;
@@ -174,16 +163,20 @@ async fn a_frame_only_request_gets_the_route_header_and_the_frame_and_nothing_el
     let (_, frames) = stream(&server, "/orders/99", Some("frame")).await;
     assert_eq!(kinds(&frames), [0x01, 0x7F]);
 
-    // An unknown mode is still refused.
-    let req = Request::get("/orders/3/actions")
-        .header(header::ACCEPT, MEDIA_FRAME)
-        .header("x-rweb-mode", "frames")
-        .body(Body::empty())
-        .unwrap();
-    assert_eq!(
-        server.router().oneshot(req).await.unwrap().status(),
-        StatusCode::BAD_REQUEST
-    );
+    // An unknown mode is still refused, and so is `code`, a mode of the page code there is
+    // no more of.
+    for mode in ["frames", "code"] {
+        let req = Request::get("/orders/3/actions")
+            .header(header::ACCEPT, MEDIA_FRAME)
+            .header("x-rweb-mode", mode)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            server.router().oneshot(req).await.unwrap().status(),
+            StatusCode::BAD_REQUEST,
+            "{mode}"
+        );
+    }
 }
 
 fn actions_page() -> PageMeta {
@@ -213,7 +206,7 @@ async fn a_page_whose_render_panics_or_fails_loads_without_a_frame() {
         // Twice: each load goes on without the frame (the failure is logged once).
         for _ in 0..2 {
             let (_, frames) = stream(&server, "/orders/1/actions", None).await;
-            assert_eq!(kinds(&frames), [0x40, 0x01, 0x02, 0x41, 0x03]);
+            assert_eq!(kinds(&frames), [0x40, 0x01, 0x41, 0x03]);
         }
         let Some(FirstFrameOutcome::Failed(why)) = server.first_frame(ACTIONS) else {
             panic!("{:?}", server.first_frame(ACTIONS))
