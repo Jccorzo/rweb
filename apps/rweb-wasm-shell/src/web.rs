@@ -106,6 +106,7 @@ pub fn boot(
         ));
     }
     let work = shell.boot(text.as_deref(), &path);
+    shell.dropped_early(dropped as usize);
     let page = Page { shell };
     for id in early.iter() {
         if let Some(id) = id.as_string() {

@@ -138,6 +138,8 @@ pub enum ShellEvent {
     },
     /// The user clicked node `node`.
     Click(NodeId),
+    /// This many clicks were dropped before the shell started (over the loader's bound).
+    DroppedEarly(usize),
     /// The guest drew its first snapshot, which encodes as `snapshot`.
     FirstSnapshot(Vec<u8>),
     /// The guest stopped.
@@ -190,6 +192,10 @@ impl ShellState {
                 } else {
                     w.dropped += 1;
                 }
+                (Self::Waiting(w), Moved::Yes)
+            }
+            (Self::Waiting(mut w), ShellEvent::DroppedEarly(n)) => {
+                w.dropped += n;
                 (Self::Waiting(w), Moved::Yes)
             }
             (Self::Running(t), ShellEvent::Click(node)) => (Self::Running(t), Moved::Forward(node)),
@@ -478,6 +484,14 @@ impl Shell {
         }))
     }
 
+    /// `n` clicks made before the shell started were dropped (the loader keeps as many as
+    /// [`MAX_QUEUED_CLICKS`]): they count as dropped at the takeover, as the shell's own.
+    pub fn dropped_early(&self, n: usize) {
+        if n > 0 {
+            self.inner.apply(ShellEvent::DroppedEarly(n));
+        }
+    }
+
     /// The user clicked node `node` of the page (a button's [`rweb_view::html::NODE_ATTRIBUTE`]).
     /// Before the guest took the page over the click waits; after, it goes to the guest.
     /// Returns the work that runs the guest until it has nothing to do, when none runs yet.
@@ -625,6 +639,26 @@ mod tests {
     }
 
     #[test]
+    fn clicks_the_loader_dropped_count_with_the_shell_s() {
+        let mut s = waiting(b"f");
+        assert_eq!(s.apply(ShellEvent::DroppedEarly(5)), Moved::Yes);
+        s.apply(ShellEvent::Click(node(4)));
+        s.apply(ShellEvent::FirstSnapshot(b"f".to_vec()));
+        assert_eq!(
+            s,
+            ShellState::Running(Takeover::Matched {
+                delivered: 1,
+                dropped: 5
+            })
+        );
+        let mut s = waiting(b"f");
+        s.apply(ShellEvent::DroppedEarly(5));
+        s.apply(ShellEvent::Click(node(4)));
+        s.apply(ShellEvent::FirstSnapshot(b"g".to_vec()));
+        assert_eq!(s, ShellState::Running(Takeover::Replaced { dropped: 6 }));
+    }
+
+    #[test]
     fn the_same_first_frame_hands_the_waiting_clicks_over_once() {
         let mut s = waiting(b"f");
         s.apply(ShellEvent::Click(node(4)));
@@ -701,6 +735,7 @@ mod tests {
                     adopted: false,
                 },
                 ShellEvent::Click(node(1)),
+                ShellEvent::DroppedEarly(2),
                 ShellEvent::FirstSnapshot(Vec::new()),
                 ShellEvent::Stop(StopReason::Budget),
                 ShellEvent::Reload,
