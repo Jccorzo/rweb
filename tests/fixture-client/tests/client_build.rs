@@ -113,7 +113,7 @@ fn undecodable_replies_are_codec_errors() {
 }
 
 #[test]
-fn projected_calls_carry_their_own_schema() {
+fn calls_by_name_carry_their_own_schema() {
     let ok: Result<Order, RpcError> = Ok(order(7));
     let mock = install(Ok(postcard::to_allocvec(&ok).unwrap()));
     let result: Result<Order, RpcError> = block_on(rweb::rpc::call(

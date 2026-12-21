@@ -9,10 +9,7 @@
 //! - the server build (the app's own `ssr` feature on) runs loaders and server functions and
 //!   serves pages, listed in an [`AppManifest`](meta::AppManifest);
 //! - the client build (the app's guest module, built with `rweb::guest_pages!`) runs the
-//!   interactive pages in the browser, where `#[server]` bodies become [`rpc::call`]s. The
-//!   server also projects the source so that it holds no server code, for the code bundle its
-//!   streams carry to a runtime that interprets pages on the `hot-ui` bytecode VM; the desktop
-//!   browser and the wasm shell interpret none.
+//!   interactive pages in the browser, where `#[server]` bodies become [`rpc::call`]s.
 //!
 //! ```
 //! use rweb::prelude::*;
@@ -61,7 +58,7 @@
 //! - [`caps`]: the capability values a page asks for in its signature;
 //! - [`doc`]: the document model (blocks, spans, code, tables);
 //! - [`scene`]: declarative 3D scenes (camera, lights, models, a shader canvas);
-//! - [`ui`]: interactive elements and keyed state, as page source is written against them;
+//! - [`ui`]: interactive elements and keyed state, as an interactive page is written against them;
 //! - [`view`]: a natively compiled interactive page as the view format, clicked by node id;
 //! - [`guest`]: an app's client build as a WebAssembly guest page (`docs/GUEST.md`);
 //! - [`rpc`]: how client code calls server functions;
@@ -91,8 +88,6 @@ pub mod __private;
 pub use rweb_macros::{guest_pages, manifest, page, server};
 pub use rweb_protocol as protocol;
 
-/// The `hot-ui` crate an interpreting runtime runs pages on, for its derives' generated code.
-pub use hot_ui;
 /// The `serde` crate, for `#[serde(crate = "rweb::serde")]` when an app does not depend on it.
 pub use serde;
 
@@ -115,8 +110,4 @@ pub mod prelude {
         Window, div, h_flex, v_flex,
     };
     pub use crate::{page, server};
-    /// `hot_ui` by name, so `#[derive(HotValue)]` and `#[derive(HotAction)]` expand without a
-    /// direct dependency on it.
-    pub use hot_ui;
-    pub use hot_ui::{HotAction, HotValue};
 }

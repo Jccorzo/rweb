@@ -1,11 +1,8 @@
-//! Interactive elements, natively: the types an interactive page's source is written against.
+//! Interactive elements: the types an interactive page is written against.
 //!
 //! In the browser an interactive page runs as its guest module: the app's crate compiled to
-//! WebAssembly against these same types. A runtime that interprets the page's source supplies
-//! every name here itself.
-//! Natively (and in the guest), the app crate compiles the page's source (the server build
-//! projects it from the same crate), so the same names exist here as a small retained element
-//! tree with keyed state:
+//! WebAssembly against these same types. Natively and in the guest they are a small retained
+//! element tree with keyed state:
 //!
 //! - [`div`], [`h_flex`] and [`v_flex`] build a [`Div`]: an id, an accessible label, children,
 //!   a click handler and style names;
@@ -15,8 +12,8 @@
 //! - [`App::spawn`] starts an async task; a detached task waits in the app for the embedder,
 //!   which takes it with [`App::take_spawned`] and drives it on its own executor.
 //!
-//! The browser runtime accepts exactly this surface, and nothing else from a UI toolkit: no
-//! timers, no clipboard, no URL opening. Those are capabilities.
+//! A page has exactly this surface, and nothing else from a UI toolkit: no timers, no
+//! clipboard, no URL opening. Those are capabilities.
 
 use std::any::Any;
 use std::cell::{Cell, Ref, RefCell};

@@ -7321,7 +7321,6 @@ dependencies = [
 name = "rweb-sdk"
 version = "0.1.0"
 dependencies = [
- "hot-ui",
  "postcard",
  "rweb-macros",
  "rweb-protocol",

@@ -1,13 +1,12 @@
-//! A natively compiled interactive page as the view format (`docs/VIEW.md`): the same batches
-//! a runtime produces when it runs the page's source interpreted, and what a guest module
-//! sends.
+//! A natively compiled interactive page as the view format (`docs/VIEW.md`): the batches a
+//! guest module sends, and the server's first frame of the page.
 //!
 //! [`describe`] turns a [`Div`] into a [`Desc`] with the mapping the runtime uses
 //! ([`rweb_view::style::element_props`]); a [`NativeView`] feeds each render to a
 //! [`Producer`] (a snapshot first, then patches) and runs click handlers by node id.
 //!
 //! A color style is recorded natively as `bg(r, g, b, a)` with float components, a form the
-//! mapping does not read, so it is left out; the interpreted page leaves out the same call.
+//! mapping does not read, so it is left out.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -226,7 +225,7 @@ mod tests {
             panic!("a box")
         };
         let button = &children[1];
-        // The float color form is not read: as interpreted, the call is left out.
+        // The float color form is not read: the call is left out.
         assert_eq!(
             button.props,
             element_props::<&str>("h_flex", &[], None, Some("Add"), true)

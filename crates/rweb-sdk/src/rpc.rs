@@ -1,8 +1,9 @@
 //! Calling server functions from the client.
 //!
-//! In a client build, the body of every `#[server]` function is a call to this module, and
-//! the source the server projects for the browser calls [`call`] directly. Both go through the
-//! [`RpcTransport`] the runtime installed on this thread; the SDK itself has no network code.
+//! In a client build, the body of every `#[server]` function is a call to this module, which
+//! goes through the [`RpcTransport`] the runtime installed on this thread (in a guest module,
+//! the guest's own); the SDK itself has no network code. [`call`] makes the same call by name,
+//! with its schema hash given.
 //!
 //! The request body is the postcard encoding of the argument tuple, the response body the
 //! postcard encoding of the function's `Result<T, E>`. Everything that can go wrong on the way
@@ -203,8 +204,7 @@ async fn send<A: Serialize, R: RpcReturn>(
 }
 
 /// Calls server function `name` (`orders::load_order`) built against schema `schema` (the raw
-/// value of its [`SchemaHash`]), with the argument tuple `args`. This is the call the server's
-/// projector writes into the client source in place of a server function's body.
+/// value of its [`SchemaHash`]), with the argument tuple `args`.
 pub async fn call<A: Serialize, R: RpcReturn>(
     name: &str,
     schema: u64,

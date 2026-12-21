@@ -19,15 +19,6 @@ pub struct Order {
     pub note: String,
 }
 
-/// Props of a view that the VM can read, derived through the prelude alone.
-#[derive(Clone, Debug, HotValue)]
-pub struct CardProps {
-    /// The card's title.
-    pub title: String,
-    /// Whether it is done.
-    pub done: bool,
-}
-
 /// Order pages and server functions.
 pub mod orders {
     use super::*;

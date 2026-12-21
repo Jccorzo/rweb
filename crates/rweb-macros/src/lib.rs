@@ -1,9 +1,8 @@
 //! Procedural macros of rweb: `#[page]`, `#[server]`, `manifest!` and `guest_pages!`.
 //!
 //! Use them through the SDK (`use rweb::prelude::*;`): the code they generate refers to the
-//! SDK as `::rweb`. They never decide what reaches a client: the server's source projector
-//! does that on the source text. These macros only make the same source compile in the two
-//! builds of an app, told apart by the app's own `ssr` feature:
+//! SDK as `::rweb`. They make the same source compile in the two builds of an app, told apart
+//! by the app's own `ssr` feature:
 //!
 //! - with `feature = "ssr"` (the server build), functions stay as written and each one gets a
 //!   hidden metadata constant that the app's manifest (see [`manifest!`]) collects;

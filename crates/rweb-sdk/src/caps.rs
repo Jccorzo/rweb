@@ -174,8 +174,8 @@ capability! {
 // ---- what the values do ----------------------------------------------------------------------
 //
 // In a guest page (`docs/GUEST.md`) each method is a request to the browser, which checks the
-// grant at the use, as it does for an interpreted page. Elsewhere (natively, outside a guest)
-// a method answers an error: the browser is the only place a capability works.
+// grant at the use. Elsewhere (natively, outside a guest) a method answers an error: the
+// browser is the only place a capability works.
 
 use rweb_view::guest::{Command, Response};
 use rweb_view::vocab::Outcome;
@@ -296,11 +296,9 @@ impl FilePickerRead {
 /// For the browser runtime only: creates capability values for grants it has made.
 ///
 /// Nothing else should call this. It is public because the runtime is another crate; it is
-/// not a way around the capability model, because interpreted pages run on the bytecode VM and can
-/// only call what the runtime registers for them, and this function is never registered. A
-/// page compiled to WebAssembly could call it, and gains nothing: the browser checks each of
-/// its requests against the grants it made itself (`docs/GUEST.md`), not against values the
-/// page holds.
+/// not a way around the capability model: a page compiled to WebAssembly could call it, and
+/// gains nothing, because the browser checks each of its requests against the grants it made
+/// itself (`docs/GUEST.md`), not against values the page holds.
 #[doc(hidden)]
 pub mod __runtime_only {
     use super::{CapabilityValue, GrantId, sealed::Sealed};

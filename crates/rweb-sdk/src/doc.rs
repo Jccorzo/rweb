@@ -3,8 +3,7 @@
 //!
 //! These are plain data (serde, postcard on the wire) with builders; nothing here renders.
 //! They use only serde's default representations (externally tagged enums, no `flatten`,
-//! `untagged` or `skip_serializing_if`), so the same declarations also work in code running on
-//! the bytecode VM.
+//! `untagged` or `skip_serializing_if`).
 //!
 //! ```
 //! use rweb::doc::{CodeBlock, DocBlock, Document, InlineSpan, TableBlock};

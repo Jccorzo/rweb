@@ -15,7 +15,6 @@ name = "rweb"
 [dependencies]
 rweb-protocol.workspace = true
 rweb-macros.workspace = true
-hot-ui.workspace = true
 serde.workspace = true
 postcard.workspace = true
 # Natively compiled interactive pages as the view format, the same batches the runtime produces.
