@@ -167,6 +167,8 @@ struct Served {
     /// The actions page's props wait here.
     props_gate: Arc<Gate>,
     seen: Arc<Mutex<Vec<Seen>>>,
+    /// Notified when a module request is noted in `seen`.
+    seen_changed: Arc<std::sync::Condvar>,
 }
 
 impl Served {
@@ -186,25 +188,25 @@ impl Served {
         let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (module_gate, props_gate) = (Gate::opened(), Gate::opened());
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let (mg, pg, sn) = (module_gate.clone(), props_gate.clone(), seen.clone());
+        let seen_changed = Arc::new(std::sync::Condvar::new());
+        let (mg, pg, sn, sc) = (
+            module_gate.clone(),
+            props_gate.clone(),
+            seen.clone(),
+            seen_changed.clone(),
+        );
         rt.spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
                     return;
                 };
                 let (shared, mode, asked) = (shared.clone(), mode.clone(), asked.clone());
-                let (mg, pg, sn) = (mg.clone(), pg.clone(), sn.clone());
+                let (mg, pg, sn, sc) = (mg.clone(), pg.clone(), sn.clone(), sc.clone());
                 let service = hyper::service::service_fn(move |req: hyper::Request<Incoming>| {
                     let router = shared.lock().unwrap().clone();
+                    let sc = sc.clone();
                     let module = req.uri().path().starts_with("/_rweb/guest/");
                     let actions = req.uri().path() == ACTIONS;
-                    if module {
-                        sn.lock().unwrap().push(Seen::Module);
-                    }
-                    if req.uri().path().starts_with("/_rweb/rpc/") {
-                        sn.lock().unwrap().push(Seen::Call);
-                    }
-                    let (mg, pg, sn) = (mg.clone(), pg.clone(), sn.clone());
                     let mut answer = *mode.lock().unwrap();
                     if module && answer == ModuleAnswer::NotFoundFirst {
                         let n = asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -214,6 +216,16 @@ impl Served {
                             ModuleAnswer::Serve
                         };
                     }
+                    // Noted once its answer is decided: a test that waits for it knows which
+                    // answer the request gets.
+                    if module {
+                        sn.lock().unwrap().push(Seen::Module);
+                        sc.notify_all();
+                    }
+                    if req.uri().path().starts_with("/_rweb/rpc/") {
+                        sn.lock().unwrap().push(Seen::Call);
+                    }
+                    let (mg, pg, sn) = (mg.clone(), pg.clone(), sn.clone());
                     async move {
                         let req = req.map(axum::body::Body::new);
                         if module {
@@ -262,7 +274,24 @@ impl Served {
             module_gate,
             props_gate,
             seen,
+            seen_changed,
         }
+    }
+
+    /// Waits until the server has seen `n` module requests (and decided their answers). The
+    /// deadline is a deadlock guard only.
+    fn wait_modules(&self, n: usize) {
+        let seen = self.seen.lock().unwrap();
+        let (_seen, waited) = self
+            .seen_changed
+            .wait_timeout_while(seen, Duration::from_secs(60), |s| {
+                s.iter().filter(|s| **s == Seen::Module).count() < n
+            })
+            .unwrap();
+        assert!(
+            !waited.timed_out(),
+            "deadlock guard: no module request came"
+        );
     }
 
     /// What the server saw so far.
@@ -846,6 +875,9 @@ fn an_older_navigations_module_fetch_never_lands_on_a_newer_one() {
     let served = Served::start(orders_server());
     served.answer(ModuleAnswer::NotFoundFirst);
     let mut first = started_until(&served, "fetching");
+    // The first fetch reached the server (and was given its 404) before the reload starts:
+    // which fetch the server sees first does not depend on how the network schedules them.
+    served.wait_modules(1);
     let mut second = first.tab.reload().unwrap();
     let reached = poll_until(&mut second.future, || {
         first.tab.guest_progress() == Some(GuestPhase::Fetching)
