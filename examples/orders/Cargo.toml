@@ -68,5 +68,9 @@ required-features = ["ssr"]
 name = "guest"
 required-features = ["ssr"]
 
+[[test]]
+name = "page_data"
+required-features = ["ssr"]
+
 [lints]
 workspace = true

@@ -243,7 +243,8 @@ async fn server_frame(server: &rweb_server::http::Server, path: &str) -> Option<
             Frame::FirstFrame(c) => {
                 frame = Some(zstd::bulk::decompress(&c.bytes, c.uncompressed_len as usize).unwrap())
             }
-            Frame::RouteHeader(_) => {}
+            // A document or scene page's frame is its value.
+            Frame::RouteHeader(_) | Frame::Document(_) | Frame::Scene(_) => {}
             other => panic!("{path}: a frame-only stream carried {other:?}"),
         }
     }
@@ -286,6 +287,6 @@ async fn every_interactive_page_s_server_frame_is_its_guest_s_first_snapshot() {
             );
         }
     }
-    // Document pages have none.
+    // Document pages have no first frame (their frame is the document).
     assert_eq!(server_frame(&server, "/orders/1").await, None);
 }

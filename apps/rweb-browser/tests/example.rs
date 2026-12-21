@@ -154,5 +154,8 @@ fn browse_the_orders_example() {
     let lines = snapshot.transfer_lines();
     assert!(lines.iter().any(|l| l.contains("/handbook")), "{lines:#?}");
     assert!(lines.iter().any(|l| l.contains(" props ")), "{lines:#?}");
-    assert!(snapshot.cache.hits + snapshot.cache.misses() > 0);
+    // The browser draws documents from data: the handbook came as its document, and no code
+    // item came, was fetched or was looked up for it.
+    assert!(lines.iter().any(|l| l.contains(" document ")), "{lines:#?}");
+    assert_eq!(snapshot.cache.hits + snapshot.cache.misses(), 0);
 }

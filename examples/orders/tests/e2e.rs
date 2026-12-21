@@ -327,7 +327,10 @@ async fn three_audiences_over_http1_and_http2() {
     let html = std::str::from_utf8(&html).unwrap();
     assert_eq!(parts.status, StatusCode::OK);
     assert_eq!(parts.headers["content-type"], "text/html; charset=utf-8");
-    assert_eq!(parts.headers["vary"], "Accept, X-Rweb-Mode, X-Rweb-Cache");
+    assert_eq!(
+        parts.headers["vary"],
+        "Accept, X-Rweb-Mode, X-Rweb-Cache, X-Rweb-Data"
+    );
     assert!(html.starts_with("<!DOCTYPE html>"), "{html}");
     assert!(html.contains("<title>Order #1</title>"), "{html}");
     assert!(
@@ -574,7 +577,10 @@ async fn code_only_mode_and_head() {
         .await;
         assert_eq!(reply.status, StatusCode::OK, "{accept}");
         assert!(reply.body.is_empty(), "{accept}");
-        assert_eq!(reply.header("vary"), "Accept, X-Rweb-Mode, X-Rweb-Cache");
+        assert_eq!(
+            reply.header("vary"),
+            "Accept, X-Rweb-Mode, X-Rweb-Cache, X-Rweb-Data"
+        );
     }
 }
 
@@ -734,14 +740,17 @@ async fn page_requests_are_checked() {
     assert_eq!(not_acceptable.status, StatusCode::NOT_ACCEPTABLE);
     assert_eq!(
         not_acceptable.header("vary"),
-        "Accept, X-Rweb-Mode, X-Rweb-Cache"
+        "Accept, X-Rweb-Mode, X-Rweb-Cache, X-Rweb-Data"
     );
 
     for accept in [BROWSER, MARKDOWN] {
         for path in ["/nowhere", "/orders/1/2", "/orders/abc", "/orders/99"] {
             let reply = call(&server, get(path, accept)).await;
             assert_eq!(reply.status, StatusCode::NOT_FOUND, "{path} {accept}");
-            assert_eq!(reply.header("vary"), "Accept, X-Rweb-Mode, X-Rweb-Cache");
+            assert_eq!(
+                reply.header("vary"),
+                "Accept, X-Rweb-Mode, X-Rweb-Cache, X-Rweb-Data"
+            );
         }
     }
     let missing = call(&server, get("/orders/99", BROWSER)).await;
