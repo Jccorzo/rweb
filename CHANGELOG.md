@@ -493,9 +493,11 @@ Nothing is on crates.io; every crate has `publish = false`.
   plain-text `409`, after which the page is loaded again once. The runtime has one kind of
   tab, which holds interactive pages for their guest and draws data pages; it removes the files
   an older runtime kept in its cache directory and never reads them. The SDK no longer
-  re-exports `hot_ui`. Removed dependencies: `hot-ui`, `hot-ui-test`, `syn`, `quote`,
-  `proc-macro2` and `prettyplease` outside the macros, and the runtime's `serde`, `postcard`,
-  `gpui-kit`, `rweb-flow`, `wasm-bindgen`, `wasm-bindgen-futures`, `js-sys` and `web-sys`.
+  re-exports `hot_ui`. Removed dependencies: `hot-ui` (with `hot-ui-macros`, and its dev alias
+  `hot-ui-test`) and `prettyplease` from the workspace; `syn`, `quote` and `proc-macro2` from
+  the server and the runtime (the macros and the protocol's `syntax` feature keep them); and the
+  runtime's `serde`, `postcard`, `gpui-kit`, `rweb-flow`, `wasm-bindgen`,
+  `wasm-bindgen-futures`, `js-sys` and `web-sys`.
 - Every interactive page runs as a guest module; nothing falls back to interpreting a page's
   Rust source:
   - `rweb-server`: `Server::new` returns `Result<Server, StartError>`, and refuses an app with
