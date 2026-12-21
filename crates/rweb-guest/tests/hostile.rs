@@ -576,6 +576,43 @@ fn a_buffer_outside_memory_from_rweb_alloc_traps() {
     );
 }
 
+/// `log` records at offset 200: an ordinary line "hello" (8 bytes), then a panic's message
+/// "boom" (7 bytes).
+const LOGS: &str = r#"(data (i32.const 200) "\01\06\00hello\01\05\02boom")"#;
+
+#[test]
+fn log_lines_reach_the_console_and_a_panic_message_survives_its_trap() {
+    let s = setup();
+    let wat = guest(
+        LOGS,
+        "(call $output (i32.const 200) (i32.const 8)) (call $snapshot) (i32.const 0)",
+        "(call $output (i32.const 208) (i32.const 7)) (unreachable)",
+    );
+    let page = open(&s, &wat, &[]);
+    block_on(page.settle());
+    assert_eq!(page.state(), GuestState::Idle);
+    click(&page);
+    assert!(matches!(stopped(&page), Some(StopReason::Trap(_))));
+    // The frame from before the trap stays.
+    assert!(shown(&page).contains("\"ok\""), "{}", shown(&page));
+    let console = page.context().console.borrow();
+    let lines: Vec<(rweb_runtime::console::Stream, String)> = console
+        .lines()
+        .map(|l| (l.stream, l.text.clone()))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            (rweb_runtime::console::Stream::Stdout, "hello\n".to_owned()),
+            (
+                rweb_runtime::console::Stream::Stderr,
+                "panicked: boom\n".to_owned()
+            ),
+        ]
+    );
+    assert!(console.lines().all(|l| l.page == Some(page.page())));
+}
+
 #[test]
 fn a_nonzero_result_stops_the_guest() {
     let s = setup();
@@ -860,12 +897,12 @@ fn a_call_after_its_instance_thread_ended_runs_no_deadline() {
     assert!(block_on(instance.call(Export::Start, Vec::new())).is_ok());
     // The trap ends the call and the instance's thread.
     assert!(matches!(
-        block_on(instance.call(Export::Input, Vec::new())),
+        block_on(instance.call(Export::Input, Vec::new())).map_err(|f| f.reason),
         Err(StopReason::Trap(_))
     ));
     assert_eq!(engine.running_deadlines(), 0);
     assert!(matches!(
-        block_on(instance.call(Export::Input, Vec::new())),
+        block_on(instance.call(Export::Input, Vec::new())).map_err(|f| f.reason),
         Err(StopReason::Engine(_))
     ));
     assert_eq!(engine.running_deadlines(), 0);

@@ -83,6 +83,16 @@ pub(crate) fn slice(
     roots: &[NodeId],
     symbols: &mut Symbols,
 ) -> Result<Slice, BuildError> {
+    slice_with_reach(p, roots, symbols).map(|(slice, _)| slice)
+}
+
+/// [`slice`], and every node the slice reaches (what decides which server functions a page
+/// may call: those whose stub it reaches).
+pub(crate) fn slice_with_reach(
+    p: &Projection,
+    roots: &[NodeId],
+    symbols: &mut Symbols,
+) -> Result<(Slice, BTreeSet<NodeId>), BuildError> {
     let graph = &p.model.graph;
     let mut roots: Vec<NodeId> = roots.to_vec();
     let (reach, units) = loop {
@@ -152,11 +162,12 @@ pub(crate) fn slice(
     if !diags.is_empty() {
         return Err(BuildError::new(Stage::Slice, diags));
     }
-    Ok(Slice {
+    let slice = Slice {
         modules: modules
             .into_iter()
             .filter(|(_, items)| !items.is_empty())
             .map(|(name, items)| SliceModule { name, items })
             .collect(),
-    })
+    };
+    Ok((slice, reach.into_iter().collect()))
 }

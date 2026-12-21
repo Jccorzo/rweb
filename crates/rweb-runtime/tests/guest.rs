@@ -12,9 +12,9 @@ use std::task::{Poll, Waker};
 
 use rweb_protocol::Capability;
 use rweb_runtime::guest::{
-    CallOutput, Export, ExternKind, GuestEngine, GuestEvent, GuestInstance, GuestModule, GuestPage,
-    GuestPageInfo, GuestState, InstanceLimits, ModuleHash, Moved, StopReason, ValKind,
-    VerifiedModule, check_interface,
+    CallFailed, CallOutput, Export, ExternKind, GuestEngine, GuestEvent, GuestInstance,
+    GuestModule, GuestPage, GuestPageInfo, GuestState, InstanceLimits, ModuleHash, Moved,
+    StopReason, ValKind, VerifiedModule, check_interface,
 };
 use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{DefaultEmbedder, Runtime, RuntimeLimits};
@@ -96,7 +96,7 @@ impl GuestModule for Fake {
 }
 
 impl GuestInstance for Fake {
-    fn call(&self, export: Export, input: Vec<u8>) -> LocalFuture<Result<CallOutput, StopReason>> {
+    fn call(&self, export: Export, input: Vec<u8>) -> LocalFuture<Result<CallOutput, CallFailed>> {
         let this = self.clone();
         Box::pin(async move {
             std::future::poll_fn(|cx| {
@@ -110,7 +110,7 @@ impl GuestInstance for Fake {
             .await;
             let records = decode_input(&input).expect("the host's input decodes");
             this.log.borrow_mut().push((export, records.clone()));
-            (this.script.borrow_mut())(export, records)
+            (this.script.borrow_mut())(export, records).map_err(CallFailed::from)
         })
     }
 }
@@ -823,6 +823,8 @@ fn a_server_function_call_is_exchanged_with_the_origin_and_answered() {
     assert_eq!(by(2).body, 0xAAu64.to_le_bytes());
     assert_eq!(by(3).known_outcome(), Some(Outcome::Status));
     assert_eq!(by(3).status_parts().map(|p| p.0), Some(500));
+    // The page counts the `stale` answer, for its embedder to load the page again.
+    assert_eq!(page.stale_answers(), 1);
     let sent = s.server.requests.borrow();
     assert_eq!(sent.len(), 3);
     assert_eq!(sent[0].url, format!("{ORIGIN}/_rweb/rpc/orders/load"));

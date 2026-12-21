@@ -40,7 +40,7 @@ use rweb::scene::Scene3dDesc;
 use rweb_protocol::cookie::SiteContext;
 use rweb_protocol::http::RequestMode;
 use rweb_protocol::page::PageParam;
-use rweb_protocol::payload::{CodeBundle, ModuleManifest, RouteHeader};
+use rweb_protocol::payload::{CodeBundle, GuestPage, ModuleManifest, RouteHeader};
 use rweb_protocol::{Capability, RoutePattern, SymbolHash};
 
 use crate::arena::{self, MemoryUse, Pressure};
@@ -319,6 +319,8 @@ pub enum TabEvent {
         route: Vec<(String, String)>,
         /// The capabilities granted to the page.
         caps: Vec<CapabilityHandle>,
+        /// The guest module the stream announced for the page, if any.
+        guest: Option<GuestPage>,
     },
     /// The navigation failed.
     LoadFailed {
@@ -410,6 +412,9 @@ pub struct LoadedPage {
     /// the server's: until it is loaded again (a reload is a new page) or a server update
     /// replaces its code.
     pub locally_modified: bool,
+    /// The guest module its frame stream announced (`GUEST_PAGE`), with the page's input: an
+    /// embedder that runs guests may run it instead of this code. The tab itself never does.
+    pub guest: Option<GuestPage>,
 }
 
 impl fmt::Debug for LoadedPage {
@@ -712,6 +717,7 @@ impl<B: TabBackend> TabInstance<B> {
                     props,
                     route,
                     caps,
+                    guest,
                 },
             ) if n == nav => {
                 let Staged {
@@ -735,6 +741,7 @@ impl<B: TabBackend> TabInstance<B> {
                         caps,
                         cache,
                         locally_modified: false,
+                        guest,
                     },
                 );
                 self.record_history(page);
@@ -1513,6 +1520,7 @@ impl<B: TabBackend> TabHandle<B> {
         let load_err = |e: LoadError| TabError::Load(Diagnostic::general(path, e.to_string()));
         let mut header: Option<RouteHeader> = None;
         let mut bundle = CodeBundle::default();
+        let mut guest: Option<GuestPage> = None;
         loop {
             let item = stream.next().await.map_err(load_err)?;
             if !self.borrow().is_current(nav) {
@@ -1562,8 +1570,9 @@ impl<B: TabBackend> TabHandle<B> {
                     if !compiled {
                         return Err(load_err(LoadError::Frames("props before the code".into())));
                     }
-                    return self.finish(nav, Some(&bytes));
+                    return self.finish(nav, Some(&bytes), guest.take());
                 }
+                Some(StreamItem::Guest(g)) => guest = Some(g),
                 Some(StreamItem::Delta(_)) => {}
                 Some(StreamItem::ServerError(e)) => {
                     return Err(TabError::Server {
@@ -1573,7 +1582,7 @@ impl<B: TabBackend> TabHandle<B> {
                 }
                 None => {
                     if compiled {
-                        return self.finish(nav, inline_props);
+                        return self.finish(nav, inline_props, None);
                     }
                     return Err(load_err(LoadError::Frames(
                         "the stream ended before the code".into(),
@@ -1627,8 +1636,14 @@ impl<B: TabBackend> TabHandle<B> {
         Ok(())
     }
 
-    /// Decodes the props for the staged code, and moves the tab to the loaded page.
-    fn finish(&self, nav: NavId, props: Option<&[u8]>) -> Result<(), TabError> {
+    /// Decodes the props for the staged code, and moves the tab to the loaded page (with the
+    /// guest module the stream announced for it, if any).
+    fn finish(
+        &self,
+        nav: NavId,
+        props: Option<&[u8]>,
+        guest: Option<GuestPage>,
+    ) -> Result<(), TabError> {
         let mut tab = self.borrow_mut();
         let ctx = tab.ctx.clone();
         let limits = ctx.shared.limits;
@@ -1701,6 +1716,7 @@ impl<B: TabBackend> TabHandle<B> {
             props,
             route,
             caps,
+            guest,
         });
         tab.enforce_memory();
         drop(tab);

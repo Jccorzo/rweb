@@ -1,0 +1,305 @@
+//! The server's guest module: loading it at startup (every refusal), the `GUEST_PAGE` frame
+//! in the frame streams of the pages it serves (and only those), the frame stream that
+//! remains byte for byte the one a server without a module sends once that frame is taken
+//! out, and the module endpoint.
+//!
+//! The module here is a minimal WebAssembly binary holding only a self-description: the
+//! server reads the bytes and that section, never compiles them.
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use http_body_util::BodyExt;
+use rweb_protocol::frame::{FRAME_HEADER_LEN, Frame, FrameDecoder, FrameLimits};
+use rweb_protocol::http::{MEDIA_FRAME, RpcName, guest_path};
+use rweb_server::AppBundle;
+use rweb_server::guest::{GuestModule, GuestModuleError, MAX_GUEST_MODULE_BYTES};
+use rweb_server::http::{Server, ServerConfig};
+use rweb_view::guest::section::{Description, NAME};
+use tower::ServiceExt;
+
+const ACTIONS: &str = "/orders/{id}/actions";
+
+fn bundle() -> AppBundle {
+    rweb_example_orders::bundle().unwrap()
+}
+
+/// A WebAssembly 1.0 preamble, then a custom section named `name` holding `payload`.
+fn module_with_section(name: &str, payload: &[u8]) -> Vec<u8> {
+    let mut section = Vec::new();
+    leb(&mut section, name.len());
+    section.extend_from_slice(name.as_bytes());
+    section.extend_from_slice(payload);
+    let mut m = b"\0asm\x01\0\0\0".to_vec();
+    m.push(0);
+    leb(&mut m, section.len());
+    m.extend_from_slice(&section);
+    m
+}
+
+fn leb(out: &mut Vec<u8>, mut v: usize) {
+    loop {
+        let byte = (v & 0x7f) as u8;
+        v >>= 7;
+        if v == 0 {
+            out.push(byte);
+            return;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+fn describing(routes: &[&str]) -> Vec<u8> {
+    let d = Description {
+        contract: rweb_view::guest::CONTRACT,
+        level: Some(rweb_view::vocab::LEVEL),
+        routes: routes.iter().map(|r| (*r).to_owned()).collect(),
+    };
+    module_with_section(NAME, &d.encode())
+}
+
+fn loaded() -> GuestModule {
+    GuestModule::from_bytes(describing(&[ACTIONS]), &bundle()).unwrap()
+}
+
+async fn send(server: &Server, req: Request<Body>) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let res = server.router().oneshot(req).await.unwrap();
+    let status = res.status();
+    let headers = res.headers().clone();
+    let body = res.into_body().collect().await.unwrap().to_bytes().to_vec();
+    (status, headers, body)
+}
+
+async fn frames_of(server: &Server, path: &str) -> Vec<u8> {
+    let req = Request::get(path)
+        .header(header::ACCEPT, MEDIA_FRAME)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _, body) = send(server, req).await;
+    assert_eq!(status, StatusCode::OK, "{path}");
+    body
+}
+
+fn decode(bytes: &[u8]) -> Vec<Frame> {
+    let mut dec = FrameDecoder::new(FrameLimits::DEFAULT);
+    let mut input = bytes;
+    let mut frames = Vec::new();
+    while let Some(f) = dec.feed(&mut input).unwrap() {
+        frames.push(f);
+    }
+    dec.finish().unwrap();
+    frames
+}
+
+#[tokio::test]
+async fn the_page_it_serves_is_announced_right_before_its_props() {
+    let module = loaded();
+    let server = Server::new(bundle(), ServerConfig::default().with_guest(module.clone()));
+    let frames = decode(&frames_of(&server, "/orders/1/actions").await);
+    let kinds: Vec<u8> = frames.iter().map(|f| f.kind().as_u8()).collect();
+    assert_eq!(kinds, [0x01, 0x02, 0x40, 0x03]);
+    let (Frame::GuestPage(g), Frame::InitialProps(props)) = (&frames[2], &frames[3]) else {
+        panic!("expected the announcement then the props: {frames:?}")
+    };
+    assert_eq!(&g.module, module.hash());
+    assert_eq!(g.size as usize, module.bytes().len());
+    assert_eq!(g.contract, rweb_view::guest::CONTRACT);
+    assert_eq!(g.level, rweb_view::vocab::LEVEL);
+    let input: rweb::guest::PageInput = postcard::from_bytes(&g.input).unwrap();
+    assert_eq!(&input.props, props, "the props the interpreted page gets");
+    let b = bundle();
+    let schema = |name: &str| b.schema(&RpcName::parse(name).unwrap()).unwrap().as_u64();
+    let mut schemas = input.schemas.clone();
+    schemas.sort();
+    assert_eq!(
+        schemas,
+        [
+            (
+                "orders::cancel_order".to_owned(),
+                schema("orders::cancel_order")
+            ),
+            (
+                "orders::load_order".to_owned(),
+                schema("orders::load_order")
+            ),
+        ],
+        "the server functions the page may call, with their stubs' schema hashes"
+    );
+}
+
+#[tokio::test]
+async fn other_pages_and_code_only_streams_are_not_announced() {
+    let server = Server::new(bundle(), ServerConfig::default().with_guest(loaded()));
+    for path in ["/orders", "/orders/1"] {
+        let frames = decode(&frames_of(&server, path).await);
+        assert!(
+            !frames.iter().any(|f| matches!(f, Frame::GuestPage(_))),
+            "{path}: {frames:?}"
+        );
+    }
+    let req = Request::get("/orders/1/actions")
+        .header(header::ACCEPT, MEDIA_FRAME)
+        .header("x-rweb-mode", "code")
+        .body(Body::empty())
+        .unwrap();
+    let (status, _, body) = send(&server, req).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        !decode(&body)
+            .iter()
+            .any(|f| matches!(f, Frame::GuestPage(_)))
+    );
+}
+
+#[tokio::test]
+async fn without_the_announcement_the_stream_is_byte_for_byte_a_plain_servers() {
+    let plain = Server::new(bundle(), ServerConfig::default());
+    let with = Server::new(bundle(), ServerConfig::default().with_guest(loaded()));
+    let plain_bytes = frames_of(&plain, "/orders/1/actions").await;
+    let with_bytes = frames_of(&with, "/orders/1/actions").await;
+    // Take the 0x40 frame out by its header, as a reader that skips it would.
+    let frames = decode(&with_bytes);
+    let Frame::GuestPage(g) = &frames[2] else {
+        panic!("no announcement")
+    };
+    let guest_len = FRAME_HEADER_LEN + g.encode().len();
+    let props_len = FRAME_HEADER_LEN
+        + match &frames[3] {
+            Frame::InitialProps(p) => p.len(),
+            other => panic!("expected the props, got {other:?}"),
+        };
+    let at = with_bytes.len() - props_len - guest_len;
+    assert_eq!(with_bytes[at], 0x40);
+    let mut stripped = with_bytes[..at].to_vec();
+    stripped.extend_from_slice(&with_bytes[at + guest_len..]);
+    assert_eq!(stripped, plain_bytes);
+    // And a server without a module serves no endpoint.
+    let req = Request::get(guest_path(loaded().hash()))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&plain, req).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_module_endpoint_is_immutable_and_exact() {
+    let module = loaded();
+    let server = Server::new(bundle(), ServerConfig::default().with_guest(module.clone()));
+    let path = guest_path(module.hash());
+    let (status, headers, body) =
+        send(&server, Request::get(&path).body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, module.bytes().to_vec());
+    assert_eq!(headers["content-type"], "application/wasm");
+    assert_eq!(
+        headers["cache-control"],
+        "public, max-age=31536000, immutable"
+    );
+    assert_eq!(headers["etag"], format!("\"{}\"", module.hash_hex()));
+    assert_eq!(headers["x-content-type-options"], "nosniff");
+
+    let (status, headers, body) =
+        send(&server, Request::head(&path).body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["etag"], format!("\"{}\"", module.hash_hex()));
+    assert!(body.is_empty());
+
+    let conditional = Request::get(&path)
+        .header(header::IF_NONE_MATCH, module.etag())
+        .body(Body::empty())
+        .unwrap();
+    let (status, headers, body) = send(&server, conditional).await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert!(body.is_empty());
+    assert_eq!(
+        headers["cache-control"],
+        "public, max-age=31536000, immutable"
+    );
+
+    for wrong in [
+        path.to_uppercase()
+            .replace("/_RWEB/GUEST/", "/_rweb/guest/"),
+        format!("{path}/"),
+        guest_path(&[0; 32]),
+        "/_rweb/guest/".to_owned(),
+    ] {
+        let (status, _, _) = send(&server, Request::get(&wrong).body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{wrong}");
+    }
+    let (status, headers, _) =
+        send(&server, Request::post(&path).body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(headers["allow"], "GET, HEAD");
+}
+
+#[test]
+fn a_module_the_server_cannot_offer_is_refused_at_startup() {
+    let b = bundle();
+    let refused = |bytes: Vec<u8>| GuestModule::from_bytes(bytes, &b).unwrap_err();
+    assert_eq!(refused(Vec::new()), GuestModuleError::Empty);
+    assert_eq!(
+        refused(vec![0; MAX_GUEST_MODULE_BYTES + 1]),
+        GuestModuleError::TooLarge {
+            size: MAX_GUEST_MODULE_BYTES + 1
+        }
+    );
+    assert!(matches!(
+        refused(b"not wasm".to_vec()),
+        GuestModuleError::NotWasm(_)
+    ));
+    assert_eq!(
+        refused(module_with_section("name", b"")),
+        GuestModuleError::NoDescription
+    );
+    assert!(matches!(
+        refused(module_with_section(NAME, &[0x01, 0x04])),
+        GuestModuleError::BadDescription(_)
+    ));
+    let with = |contract: u32, level: Option<u32>, routes: &[&str]| {
+        module_with_section(
+            NAME,
+            &Description {
+                contract,
+                level,
+                routes: routes.iter().map(|r| (*r).to_owned()).collect(),
+            }
+            .encode(),
+        )
+    };
+    let level = Some(rweb_view::vocab::LEVEL);
+    let contract = rweb_view::guest::CONTRACT;
+    assert_eq!(
+        refused(with(contract + 1, level, &[ACTIONS])),
+        GuestModuleError::Contract {
+            module: contract + 1,
+            server: contract
+        }
+    );
+    assert_eq!(
+        refused(with(contract, None, &[ACTIONS])),
+        GuestModuleError::NoLevel
+    );
+    assert_eq!(
+        refused(with(contract, level, &[])),
+        GuestModuleError::NoRoutes
+    );
+    assert_eq!(
+        refused(with(contract, level, &[ACTIONS, ACTIONS])),
+        GuestModuleError::DuplicateRoute(ACTIONS.into())
+    );
+    assert_eq!(
+        refused(with(contract, level, &[ACTIONS, "/nowhere"])),
+        GuestModuleError::UnknownRoute("/nowhere".into())
+    );
+    assert_eq!(
+        refused(with(contract, level, &["/orders/{id}"])),
+        GuestModuleError::DocumentPage("/orders/{id}".into())
+    );
+    let missing = std::env::temp_dir().join("rweb-no-such-guest-module.wasm");
+    assert!(matches!(
+        GuestModule::from_path(&missing, &b),
+        Err(GuestModuleError::Read { .. })
+    ));
+    // Every refusal says what is wrong in words.
+    for e in [GuestModuleError::NoDescription, GuestModuleError::NoLevel] {
+        assert!(!e.to_string().is_empty());
+    }
+}

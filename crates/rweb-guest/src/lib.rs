@@ -4,6 +4,11 @@
 //! - **Off the caller's thread.** Compiling runs on a thread of its own, and each instance
 //!   lives on a thread of its own that owns its store; the caller gets futures that complete
 //!   when the thread answers, so nothing blocks the thread that drives the page.
+//! - **Bounded compiling.** At most [`MAX_CONCURRENT_COMPILES`] modules compile at once per
+//!   engine (all the browser's tabs share one); the others wait their turn in the order they
+//!   asked ([`CompileGate`]). A compile whose caller went away while it waited never starts;
+//!   one that started finishes on its thread and keeps its turn until then, so the bound is on
+//!   the work actually running.
 //! - **Features.** Exactly the contract's WebAssembly feature set ([`FEATURES`]), every switch
 //!   set here rather than inherited from Wasmtime's defaults: a module using anything else is
 //!   refused as invalid before any of its code runs.
@@ -38,8 +43,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use rweb_runtime::guest::{
-    self as contract, CallOutput, Export, ExternKind, GuestEngine, GuestInstance, GuestModule,
-    InstanceLimits, ModuleHash, StopReason, ValKind, VerifiedModule,
+    self as contract, CallFailed, CallOutput, Export, ExternKind, GuestEngine, GuestInstance,
+    GuestModule, InstanceLimits, ModuleHash, StopReason, ValKind, VerifiedModule,
 };
 use rweb_runtime::transport::LocalFuture;
 use wasmtime::{
@@ -49,6 +54,9 @@ use wasmtime::{
 
 /// How many compiled modules an engine keeps by default.
 pub const DEFAULT_CACHE_CAPACITY: usize = 16;
+
+/// The most modules one engine compiles at once.
+pub const MAX_CONCURRENT_COMPILES: usize = 2;
 
 /// How often the ticker advances the epoch. A call's deadline is its time budget in ticks.
 const TICK: Duration = Duration::from_millis(5);
@@ -88,6 +96,130 @@ struct Shared {
     engine: Engine,
     cache: Mutex<ModuleCache>,
     ticker: Ticker,
+    gate: Arc<CompileGate>,
+}
+
+/// Turns to compile: at most `max` at once, the rest waiting in the order they asked. One
+/// state, changed only under its lock; a [`Turn`] is held from the start of a compile to its
+/// end (on its thread), and dropping it, on any outcome, hands the turn to the oldest waiter.
+pub struct CompileGate {
+    max: usize,
+    state: Mutex<GateState>,
+}
+
+#[derive(Default)]
+struct GateState {
+    /// Turns held now.
+    running: usize,
+    /// Tickets waiting, oldest first, with the waker of the future that holds each.
+    waiting: VecDeque<(u64, Option<Waker>)>,
+    next_ticket: u64,
+}
+
+/// A turn to compile; dropping it ends the turn.
+pub struct Turn(Arc<CompileGate>);
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let mut s = self.0.lock();
+        s.running = s.running.saturating_sub(1);
+        if let Some((_, Some(w))) = s.waiting.front_mut().map(|(t, w)| (*t, w.take())) {
+            w.wake();
+        }
+    }
+}
+
+impl CompileGate {
+    /// A gate letting `max` compiles run at once (at least one).
+    pub fn new(max: usize) -> Arc<Self> {
+        Arc::new(Self {
+            max: max.max(1),
+            state: Mutex::new(GateState::default()),
+        })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, GateState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Turns held now.
+    pub fn running(&self) -> usize {
+        self.lock().running
+    }
+
+    /// Callers waiting for a turn.
+    pub fn waiting(&self) -> usize {
+        self.lock().waiting.len()
+    }
+
+    /// Waits for a turn: at once when one is free and nobody waits, else after everyone who
+    /// asked before. Dropping the future while it waits gives up its place.
+    pub fn turn(self: &Arc<Self>) -> TurnFuture {
+        let ticket = {
+            let mut s = self.lock();
+            s.next_ticket += 1;
+            let t = s.next_ticket;
+            s.waiting.push_back((t, None));
+            t
+        };
+        TurnFuture {
+            gate: self.clone(),
+            ticket: Some(ticket),
+        }
+    }
+}
+
+/// The future of [`CompileGate::turn`].
+pub struct TurnFuture {
+    gate: Arc<CompileGate>,
+    /// Its place in the queue, until it got its turn.
+    ticket: Option<u64>,
+}
+
+impl Future for TurnFuture {
+    type Output = Turn;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Turn> {
+        let Some(ticket) = self.ticket else {
+            // Polled after it gave its turn out: never happens with a well-behaved caller.
+            return Poll::Pending;
+        };
+        let mut s = self.gate.lock();
+        let first = s.waiting.front().map(|(t, _)| *t) == Some(ticket);
+        if first && s.running < self.gate.max {
+            s.waiting.pop_front();
+            s.running += 1;
+            // The next in line may have a turn too.
+            if s.running < self.gate.max
+                && let Some((_, Some(w))) = s.waiting.front_mut().map(|(t, w)| (*t, w.take()))
+            {
+                w.wake();
+            }
+            drop(s);
+            self.ticket = None;
+            return Poll::Ready(Turn(self.gate.clone()));
+        }
+        if let Some(entry) = s.waiting.iter_mut().find(|(t, _)| *t == ticket) {
+            entry.1 = Some(cx.waker().clone());
+        }
+        Poll::Pending
+    }
+}
+
+impl Drop for TurnFuture {
+    fn drop(&mut self) {
+        let Some(ticket) = self.ticket else { return };
+        let mut s = self.gate.lock();
+        let was_first = s.waiting.front().map(|(t, _)| *t) == Some(ticket);
+        s.waiting.retain(|(t, _)| *t != ticket);
+        // It gave up the head of the queue: the next one may go now.
+        if was_first
+            && s.running < self.gate.max
+            && let Some((_, Some(w))) = s.waiting.front_mut().map(|(t, w)| (*t, w.take()))
+        {
+            w.wake();
+        }
+    }
 }
 
 /// Compiled modules by hash, the oldest first out.
@@ -278,6 +410,7 @@ impl WasmtimeEngine {
                     order: VecDeque::new(),
                 }),
                 ticker,
+                gate: CompileGate::new(MAX_CONCURRENT_COMPILES),
             }),
         })
     }
@@ -286,6 +419,11 @@ impl WasmtimeEngine {
     /// while this is above zero).
     pub fn running_deadlines(&self) -> usize {
         self.shared.ticker.clock.lock().running
+    }
+
+    /// Its compile gate (how many compiles run and wait now).
+    pub fn compile_gate(&self) -> &Arc<CompileGate> {
+        &self.shared.gate
     }
 
     /// How many compiled modules it keeps now.
@@ -319,15 +457,25 @@ impl GuestEngine for WasmtimeEngine {
             let shared = self.shared.clone();
             return Box::pin(async move { wrap(shared, compiled) });
         }
-        let (reply, answer) = oneshot();
-        let engine = self.shared.engine.clone();
-        let bytes = module.bytes().clone();
-        let spawned = std::thread::Builder::new()
-            .name("rweb-guest-compile".into())
-            .spawn(move || reply.send(compile(&engine, &bytes)));
         let this = self.clone();
         Box::pin(async move {
-            spawned.map_err(|e| StopReason::Engine(format!("no compile thread: {e}")))?;
+            let turn = this.shared.gate.turn().await;
+            // Compiled by someone else while this one waited.
+            let cached = this.cache().get(&hash);
+            if let Some(compiled) = cached {
+                return wrap(this.shared, compiled);
+            }
+            let (reply, answer) = oneshot();
+            let engine = this.shared.engine.clone();
+            let bytes = module.bytes().clone();
+            std::thread::Builder::new()
+                .name("rweb-guest-compile".into())
+                .spawn(move || {
+                    reply.send(compile(&engine, &bytes));
+                    // The turn ends with the work, even when nobody waits for the answer.
+                    drop(turn);
+                })
+                .map_err(|e| StopReason::Engine(format!("no compile thread: {e}")))?;
             let compiled = answer.await??;
             this.cache().insert(hash, compiled.clone());
             wrap(this.shared, compiled)
@@ -426,7 +574,7 @@ impl GuestModule for Compiled {
 struct Job {
     export: Export,
     input: Vec<u8>,
-    reply: Reply<Result<CallOutput, StopReason>>,
+    reply: Reply<Result<CallOutput, CallFailed>>,
 }
 
 /// An instance, living on its thread; dropping this ends the thread after its current call.
@@ -436,7 +584,7 @@ struct Running {
 }
 
 impl GuestInstance for Running {
-    fn call(&self, export: Export, input: Vec<u8>) -> LocalFuture<Result<CallOutput, StopReason>> {
+    fn call(&self, export: Export, input: Vec<u8>) -> LocalFuture<Result<CallOutput, CallFailed>> {
         let (reply, answer) = oneshot();
         let sent = self.jobs.send(Job {
             export,
@@ -445,7 +593,7 @@ impl GuestInstance for Running {
         });
         Box::pin(async move {
             sent.map_err(|_| StopReason::Engine("the instance's thread ended".into()))?;
-            answer.await?
+            answer.await.map_err(CallFailed::from)?
         })
     }
 }
@@ -646,7 +794,7 @@ fn output(mut caller: Caller<'_, Data>, ptr: i32, len: i32) -> wasmtime::Result<
 }
 
 /// One export call: a buffer from `rweb_alloc`, the input copied into it, the export called;
-/// all of it within one deadline.
+/// all of it within one deadline. A failure carries what the guest handed over before it.
 fn call(
     store: &mut Store<Data>,
     exports: &Exports,
@@ -655,7 +803,24 @@ fn call(
     limits: &InstanceLimits,
     export: Export,
     input: &[u8],
-) -> Result<CallOutput, StopReason> {
+) -> Result<CallOutput, CallFailed> {
+    let result = call_inner(store, exports, clock, ticks, limits, export, input);
+    let output = std::mem::take(&mut store.data_mut().output);
+    match result {
+        Ok(code) => Ok(CallOutput { code, output }),
+        Err(reason) => Err(CallFailed { reason, output }),
+    }
+}
+
+fn call_inner(
+    store: &mut Store<Data>,
+    exports: &Exports,
+    clock: &Clock,
+    ticks: u64,
+    limits: &InstanceLimits,
+    export: Export,
+    input: &[u8],
+) -> Result<i32, StopReason> {
     if input.len() > limits.max_input_bytes {
         return Err(StopReason::Engine(format!(
             "the input of a call is {} bytes, over the {}-byte limit",
@@ -694,11 +859,7 @@ fn call(
     store.data_mut().in_call = true;
     let result = func.call(&mut *store, (ptr, len));
     store.data_mut().in_call = false;
-    let code = result.map_err(|e| classify(store, &e))?;
-    Ok(CallOutput {
-        code,
-        output: std::mem::take(&mut store.data_mut().output),
-    })
+    result.map_err(|e| classify(store, &e))
 }
 
 /// Why a call (or instantiation) failed.
@@ -794,6 +955,86 @@ impl<T> Future for Answer<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn poll<F: Future + Unpin>(f: &mut F) -> Poll<F::Output> {
+        let waker = Waker::noop();
+        Pin::new(f).poll(&mut Context::from_waker(waker))
+    }
+
+    #[test]
+    fn the_gate_lets_two_compile_and_the_rest_wait_in_order() {
+        let gate = CompileGate::new(2);
+        let (mut a, mut b, mut c, mut d) = (gate.turn(), gate.turn(), gate.turn(), gate.turn());
+        let Poll::Ready(turn_a) = poll(&mut a) else {
+            panic!("a free turn is taken at once")
+        };
+        let Poll::Ready(turn_b) = poll(&mut b) else {
+            panic!("the second turn too")
+        };
+        // Two run: the next ones wait, the later one behind the earlier one.
+        assert!(poll(&mut d).is_pending());
+        assert!(poll(&mut c).is_pending());
+        assert_eq!((gate.running(), gate.waiting()), (2, 2));
+        drop(turn_a);
+        assert!(poll(&mut d).is_pending(), "d asked after c");
+        let Poll::Ready(turn_c) = poll(&mut c) else {
+            panic!("c goes first")
+        };
+        assert!(poll(&mut d).is_pending());
+        drop(turn_b);
+        let Poll::Ready(turn_d) = poll(&mut d) else {
+            panic!("then d")
+        };
+        drop((turn_c, turn_d));
+        assert_eq!((gate.running(), gate.waiting()), (0, 0));
+    }
+
+    #[test]
+    fn a_caller_that_leaves_while_waiting_gives_up_its_place() {
+        let gate = CompileGate::new(1);
+        let mut a = gate.turn();
+        let Poll::Ready(turn_a) = poll(&mut a) else {
+            panic!("free")
+        };
+        let mut b = gate.turn();
+        let mut c = gate.turn();
+        assert!(poll(&mut b).is_pending());
+        assert!(poll(&mut c).is_pending());
+        // The page that wanted b was closed: b never compiles, c is next.
+        drop(b);
+        assert_eq!(gate.waiting(), 1);
+        drop(turn_a);
+        let Poll::Ready(turn_c) = poll(&mut c) else {
+            panic!("c is next")
+        };
+        assert_eq!((gate.running(), gate.waiting()), (1, 0));
+        drop(turn_c);
+    }
+
+    #[test]
+    fn a_freed_turn_wakes_the_next_waiter() {
+        struct Flag(std::sync::atomic::AtomicBool);
+        impl std::task::Wake for Flag {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let gate = CompileGate::new(1);
+        let mut a = gate.turn();
+        let Poll::Ready(turn) = poll(&mut a) else {
+            panic!("free")
+        };
+        let mut b = gate.turn();
+        let flag = Arc::new(Flag(std::sync::atomic::AtomicBool::new(false)));
+        let waker = Waker::from(flag.clone());
+        assert!(
+            Pin::new(&mut b)
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        drop(turn);
+        assert!(flag.0.load(std::sync::atomic::Ordering::SeqCst));
+    }
 
     #[test]
     fn deadlines_round_up_and_never_reach_zero() {

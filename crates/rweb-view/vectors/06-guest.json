@@ -33,5 +33,15 @@
   "output": {
     "about": "A whole output: a snapshot record whose batch is `create 1 text`, then a request numbered 5 to navigate to /orders.",
     "bytes": "02050203010200060905192f6f7264657273"
+  },
+  "logs": [
+    { "name": "a line", "kind": 0, "text": "loaded order 7", "bytes": "010f006c6f61646564206f726465722037" },
+    { "name": "an error line", "kind": 1, "text": "no such order", "bytes": "010e016e6f2073756368206f72646572" },
+    { "name": "a panic's message", "kind": 2, "text": "index out of bounds", "bytes": "011402696e646578206f7574206f6620626f756e6473" }
+  ],
+  "section": {
+    "about": "The payload of a module's `rweb.guest` custom section: contract level 1, vocabulary level 2, two routes.",
+    "routes": ["/orders/{id}/actions", "/"],
+    "bytes": "0101010203142f6f72646572732f7b69647d2f616374696f6e7303012f"
   }
 }

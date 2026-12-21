@@ -5,6 +5,8 @@
 //! whose single handler classifies the path:
 //!
 //! - `/_rweb/sym/<hash>`: an item's source, immutable;
+//! - `/_rweb/guest/<hash>`: the app's guest module, immutable, when the server has one
+//!   ([`ServerConfig::with_guest`]);
 //! - `/_rweb/rpc/<name>`: a server function;
 //! - anything else under `/_rweb/`: `404`;
 //! - anything else: a page, negotiated from `Accept` (`Vary` always set).
@@ -13,7 +15,9 @@
 //! and code bundle are ready as soon as the request is checked, and are sent while the loader
 //! (started before the code is compressed) is still running; then the props, or a
 //! `SERVER_ERROR` frame if the loader fails. Dropping the response (the client went away)
-//! aborts the loader.
+//! aborts the loader. When the server has a guest module serving the page's route, a
+//! `GUEST_PAGE` frame announcing it (with the page's input: the props and the schema hashes of
+//! the server functions the page may call) goes right before the props.
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -34,17 +38,20 @@ use rweb_protocol::caps::CapabilityMask;
 use rweb_protocol::cuckoo::CacheDigest;
 use rweb_protocol::frame::{Compressed, Frame, FrameEncoder, MAX_FRAME_BYTES, StreamFlags};
 use rweb_protocol::http::{
-    CACHE_IMMUTABLE, HEADER_CACHE, HEADER_IDEMPOTENT, HEADER_MODE, HEADER_SCHEMA, MEDIA_FRAME,
-    MEDIA_RPC, MEDIA_SYMBOL, PATH_PREFIX, RPC_PATH_PREFIX, Representation, RequestMode, RpcName,
-    SHELL_PATH_PREFIX, SYMBOL_PATH_PREFIX, VARY_PAGE, parse_schema_header, parse_symbol_path,
+    CACHE_IMMUTABLE, GUEST_PATH_PREFIX, HEADER_CACHE, HEADER_IDEMPOTENT, HEADER_MODE,
+    HEADER_SCHEMA, MEDIA_FRAME, MEDIA_RPC, MEDIA_SYMBOL, MEDIA_WASM, PATH_PREFIX, RPC_PATH_PREFIX,
+    Representation, RequestMode, RpcName, SHELL_PATH_PREFIX, SYMBOL_PATH_PREFIX, VARY_PAGE,
+    parse_guest_path, parse_schema_header, parse_symbol_path,
 };
 use rweb_protocol::payload::{
-    BundleItem, CodeBundle, EntryPoint, ManifestItem, ModuleManifest, RouteHeader, ServerError,
+    BundleItem, CodeBundle, EntryPoint, GuestPage, ManifestItem, ModuleManifest, RouteHeader,
+    ServerError,
 };
 use rweb_protocol::route::RouteParams;
 use tokio::task::JoinHandle;
 
 use crate::build::{AppBundle, BoundRoute, BoundRpc};
+use crate::guest::GuestModule;
 use crate::render::{self, Boot, HtmlPage};
 use crate::shell::ShellAssets;
 use crate::slicer::Slice;
@@ -65,6 +72,9 @@ pub struct ServerConfig {
     /// The wasm shell: served under `/_rweb/shell/<hash>/`, and loaded by every page's HTML.
     /// Without it (the default) pages have no script but their boot data.
     pub shell: Option<ShellAssets>,
+    /// The app's guest module: served under `/_rweb/guest/<hash>`, and announced in the frame
+    /// streams of the pages it serves. Without it (the default) no page is announced.
+    pub guest: Option<GuestModule>,
 }
 
 impl Default for ServerConfig {
@@ -75,6 +85,7 @@ impl Default for ServerConfig {
             public_origin: None,
             zstd_level: 3,
             shell: None,
+            guest: None,
         }
     }
 }
@@ -105,6 +116,14 @@ impl ServerConfig {
     #[must_use]
     pub fn with_shell(mut self, shell: ShellAssets) -> Self {
         self.shell = Some(shell);
+        self
+    }
+
+    /// With the app's guest module (loaded and checked once, at startup:
+    /// [`GuestModule::from_path`]).
+    #[must_use]
+    pub fn with_guest(mut self, guest: GuestModule) -> Self {
+        self.guest = Some(guest);
         self
     }
 }
@@ -164,6 +183,8 @@ async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
         rpc(&app, &parts, body, &path).await
     } else if path.starts_with(SHELL_PATH_PREFIX) {
         shell(&app, &parts, &path)
+    } else if path.starts_with(GUEST_PATH_PREFIX) {
+        guest_module(&app, &parts, &path)
     } else if path.starts_with(PATH_PREFIX) || path == "/_rweb" {
         plain(StatusCode::NOT_FOUND, "not found")
     } else {
@@ -257,6 +278,40 @@ fn shell(app: &App, req: &Parts, path: &str) -> Response {
     };
     set(res.headers_mut(), "cache-control", CACHE_IMMUTABLE);
     set(res.headers_mut(), "etag", file.etag());
+    set(res.headers_mut(), "x-content-type-options", "nosniff");
+    res
+}
+
+// ----- the guest module -----
+
+/// The app's guest module, at the path naming its hash: immutable, with the hash as its
+/// entity tag, sent as it is (the server compresses no other response either). No module,
+/// another hash or a path that is not canonical is `404`.
+fn guest_module(app: &App, req: &Parts, path: &str) -> Response {
+    if req.method != Method::GET && req.method != Method::HEAD {
+        let mut res = plain(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
+        set(res.headers_mut(), "allow", "GET, HEAD");
+        return res;
+    }
+    let Some(module) = app
+        .config
+        .guest
+        .as_ref()
+        .filter(|g| parse_guest_path(path).as_ref() == Some(g.hash()))
+    else {
+        return plain(StatusCode::NOT_FOUND, "not found");
+    };
+    let mut res = if if_none_match(req, module.etag()) {
+        let mut res = Response::new(Body::empty());
+        *res.status_mut() = StatusCode::NOT_MODIFIED;
+        res
+    } else {
+        let mut res = Response::new(Body::from(Bytes::from_owner(module.bytes().clone())));
+        set(res.headers_mut(), "content-type", MEDIA_WASM);
+        res
+    };
+    set(res.headers_mut(), "cache-control", CACHE_IMMUTABLE);
+    set(res.headers_mut(), "etag", module.etag());
     set(res.headers_mut(), "x-content-type-options", "nosniff");
     res
 }
@@ -666,6 +721,7 @@ fn frame_page(
                     task,
                     encoder,
                     route: pattern.to_owned(),
+                    guest: guest_offer(app, route),
                 }),
             }
         }
@@ -679,6 +735,57 @@ struct Loading {
     task: JoinHandle<Result<Loaded, LoadError>>,
     encoder: FrameEncoder,
     route: String,
+    /// The guest module to announce before the props, if one serves the route.
+    guest: Option<GuestOffer>,
+}
+
+/// What a page's `GUEST_PAGE` frame says besides its input.
+struct GuestOffer {
+    module: [u8; 32],
+    size: u32,
+    contract: u32,
+    level: u32,
+    /// The server functions the page may call, with their schema hashes.
+    schemas: Vec<(String, u64)>,
+}
+
+/// The guest module offered for `route`, if the server has one serving it.
+fn guest_offer(app: &App, route: &BoundRoute) -> Option<GuestOffer> {
+    let module = app.config.guest.as_ref()?;
+    if !module.serves(route.pattern.as_str()) {
+        return None;
+    }
+    let d = module.description();
+    Some(GuestOffer {
+        module: *module.hash(),
+        size: u32::try_from(module.bytes().len()).ok()?,
+        contract: d.contract,
+        level: d.level?,
+        schemas: route
+            .build
+            .calls
+            .iter()
+            .map(|(name, schema)| (name.as_str().to_owned(), schema.as_u64()))
+            .collect(),
+    })
+}
+
+/// The `GUEST_PAGE` frame of a page whose loader produced `props`: the offer, and the page's
+/// input, the bytes an rweb guest expects ([`rweb::guest::PageInput`]): the props, as the
+/// interpreted page gets them, and the schema hashes its stubs carry.
+fn guest_frame(offer: &GuestOffer, props: &[u8]) -> Result<Frame, String> {
+    let input = postcard::to_allocvec(&rweb::guest::PageInput {
+        props: props.to_vec(),
+        schemas: offer.schemas.clone(),
+    })
+    .map_err(|e| e.to_string())?;
+    Ok(Frame::GuestPage(GuestPage {
+        module: offer.module,
+        size: offer.size,
+        contract: offer.contract,
+        level: offer.level,
+        input,
+    }))
 }
 
 /// Where a frame stream response body is.
@@ -755,6 +862,15 @@ impl http_body::Body for FrameBody {
                 Poll::Ready(outcome) => {
                     let frame = props_frame(&loading.route, outcome);
                     let mut encoder = loading.encoder;
+                    if let (Some(offer), Frame::InitialProps(props)) = (&loading.guest, &frame) {
+                        // Refused (too large, say): the page goes without, as for a client
+                        // that cannot run guests.
+                        let pushed = guest_frame(offer, props)
+                            .and_then(|f| encoder.push(&f).map_err(|e| e.to_string()));
+                        if let Err(e) = pushed {
+                            tracing::error!(route = loading.route, error = %e, "cannot announce the guest module");
+                        }
+                    }
                     if let Err(e) = encoder.push(&frame) {
                         tracing::error!(route = loading.route, error = %e, "cannot encode the props");
                         let _ = encoder.push(&Frame::ServerError(ServerError {

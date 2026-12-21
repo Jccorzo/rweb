@@ -1,5 +1,6 @@
-//! The guest contract's records: the conformance vectors of every command, response and input
-//! record (`vectors/06-guest.json`, generated here and checked from the file alone), and
+//! The guest contract's records: the conformance vectors of every command, response, input and
+//! log record and of a self-description section (`vectors/06-guest.json`, generated here and
+//! checked from the file alone), and
 //! property tests: arbitrary bytes never panic either decoder, and arbitrary outputs and inputs
 //! round-trip.
 
@@ -8,9 +9,10 @@ use std::num::NonZeroU32;
 use std::path::PathBuf;
 
 use proptest::prelude::*;
+use rweb_view::guest::section::Description;
 use rweb_view::guest::{
-    CONTRACT, Command, Input, Output, Request, Response, Start, decode_input, decode_output,
-    encode_input,
+    CONTRACT, Command, Input, LogLine, Output, Request, Response, Start, decode_input, decode_logs,
+    decode_output, encode_input, encode_log, log,
 };
 use rweb_view::vocab::Outcome;
 use rweb_view::{BatchKind, Event, NodeId, encode_events};
@@ -214,6 +216,22 @@ fn inputs() -> Vec<(&'static str, Input)> {
     ]
 }
 
+fn logs() -> Vec<(&'static str, u32, &'static str)> {
+    vec![
+        ("a line", log::OUT, "loaded order 7"),
+        ("an error line", log::ERR, "no such order"),
+        ("a panic's message", log::PANIC, "index out of bounds"),
+    ]
+}
+
+fn description() -> Description {
+    Description {
+        contract: CONTRACT,
+        level: Some(rweb_view::vocab::LEVEL),
+        routes: vec!["/orders/{id}/actions".into(), "/".into()],
+    }
+}
+
 fn generate() -> String {
     let mut out = String::new();
     out.push_str("{\n  \"about\": \"The guest contract (docs/GUEST.md): each command as a request record (number, command tag, payload) inside a guest's output, each kind of response record and each input record a host sends, with their bytes. A request numbered 1, 2, ... in order; the last command is one this reader does not know (skippable: a host answers it as unsupported).\",\n");
@@ -278,8 +296,33 @@ fn generate() -> String {
     };
     writeln!(
         out,
-        "    \"about\": \"A whole output: a snapshot record whose batch is `create 1 text`, then a request numbered 5 to navigate to /orders.\",\n    \"bytes\": \"{}\"\n  }}\n}}",
+        "    \"about\": \"A whole output: a snapshot record whose batch is `create 1 text`, then a request numbered 5 to navigate to /orders.\",\n    \"bytes\": \"{}\"\n  }},",
         hex(&output.encode())
+    )
+    .unwrap();
+    out.push_str("  \"logs\": [\n");
+    let logs = logs();
+    for (i, (name, kind, text)) in logs.iter().enumerate() {
+        let comma = if i + 1 < logs.len() { "," } else { "" };
+        let mut bytes = Vec::new();
+        encode_log(&mut bytes, *kind, text);
+        writeln!(
+            out,
+            "    {{ \"name\": {}, \"kind\": {kind}, \"text\": {}, \"bytes\": \"{}\" }}{comma}",
+            q(name),
+            q(text),
+            hex(&bytes)
+        )
+        .unwrap();
+    }
+    let d = description();
+    writeln!(
+        out,
+        "  ],\n  \"section\": {{\n    \"about\": \"The payload of a module's `rweb.guest` custom section: contract level {}, vocabulary level {}, two routes.\",\n    \"routes\": [{}],\n    \"bytes\": \"{}\"\n  }}\n}}",
+        d.contract,
+        d.level.unwrap_or_default(),
+        d.routes.iter().map(|r| q(r)).collect::<Vec<_>>().join(", "),
+        hex(&d.encode())
     )
     .unwrap();
     out
@@ -346,6 +389,53 @@ fn the_guest_vectors_decode_from_the_file_alone() {
     }
     let out = decode_output(&unhex(v["output"]["bytes"].as_str().unwrap()), 1).unwrap();
     assert_eq!(out.batch.map(|b| b.0), Some(BatchKind::Snapshot));
+    for l in v["logs"].as_array().unwrap() {
+        let bytes = unhex(l["bytes"].as_str().unwrap());
+        let expected = LogLine {
+            kind: u32::try_from(l["kind"].as_u64().unwrap()).unwrap(),
+            text: l["text"].as_str().unwrap().to_owned(),
+            cut: false,
+        };
+        assert_eq!(decode_logs(&bytes).lines, [expected], "{l}");
+        // Skippable: an output reader that does not show logs takes the rest unchanged.
+        assert_eq!(decode_output(&bytes, 0).unwrap(), Output::default(), "{l}");
+    }
+    let section = unhex(v["section"]["bytes"].as_str().unwrap());
+    let d = Description::decode(&section).unwrap();
+    let routes: Vec<&str> = v["section"]["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r.as_str().unwrap())
+        .collect();
+    assert_eq!(d.routes, routes);
+    assert_eq!(d.contract, CONTRACT);
+}
+
+#[test]
+fn log_lines_are_bounded_and_kept_up_to_a_malformed_record() {
+    let mut bytes = Vec::new();
+    for i in 0..log::MAX_LINES + 3 {
+        encode_log(&mut bytes, log::OUT, &format!("line {i}"));
+    }
+    let logs = decode_logs(&bytes);
+    assert_eq!(logs.lines.len(), log::MAX_LINES);
+    assert_eq!(logs.dropped, 3);
+
+    let mut long = Vec::new();
+    let text = "é".repeat(log::MAX_LINE_BYTES);
+    encode_log(&mut long, log::ERR, &text);
+    let line = &decode_logs(&long).lines[0];
+    assert!(line.cut);
+    assert!(line.text.len() <= log::MAX_LINE_BYTES);
+    assert!(line.text.starts_with("éé"));
+
+    // A panic message, then a record cut short (the guest trapped while writing): the line
+    // before it is still read.
+    let mut trapped = Vec::new();
+    encode_log(&mut trapped, log::PANIC, "boom");
+    trapped.extend_from_slice(&[0x02, 0x7f, 0x01]);
+    assert_eq!(decode_logs(&trapped).lines[0].text, "boom");
 }
 
 // ---- properties -----------------------------------------------------------------------------
@@ -387,6 +477,12 @@ proptest! {
     fn arbitrary_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..256)) {
         let _ = decode_output(&bytes, 16);
         let _ = decode_input(&bytes);
+        let _ = decode_logs(&bytes);
+        let _ = Description::decode(&bytes);
+        let _ = rweb_view::guest::section::find(&bytes);
+        let mut module = b"\0asm\x01\0\0\0".to_vec();
+        module.extend_from_slice(&bytes);
+        let _ = rweb_view::guest::section::find(&module);
     }
 
     #[test]

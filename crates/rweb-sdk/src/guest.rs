@@ -19,7 +19,13 @@
 //! - turns server function calls ([`crate::rpc`]) and capability uses into requests, and
 //!   resumes the waiting task when the answer comes;
 //! - renders once at the end of each call, when something asked for it, and sends a whole
-//!   snapshot when the host asks for one.
+//!   snapshot when the host asks for one;
+//! - in a guest, hands a panic's message to the host as a `log` record before the trap that
+//!   follows it, so the browser's console shows why the page stopped.
+//!
+//! `guest_pages!` also writes the module's self-description: a custom section listing the
+//! contract level, the view vocabulary level and the pages' routes, which the server reads
+//! when it loads the module.
 //!
 //! [`GuestRuntime`] is plain Rust and runs natively too, which is how its tests drive it.
 
@@ -568,6 +574,26 @@ pub mod __export {
 
     use super::{GuestPageDef, GuestRuntime};
 
+    pub use rweb_view::guest::section::{encode_const as section, encoded_len as section_len};
+
+    /// The `log` record of a panic whose message reads `message`.
+    pub fn panic_record(message: &str) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        rweb_view::guest::encode_log(&mut bytes, rweb_view::guest::log::PANIC, message);
+        bytes
+    }
+
+    /// Makes every panic hand its message to the host through `output` (once per module; a
+    /// guest aborts on panic, so the record is the last thing the call hands over).
+    fn install_panic_hook(output: fn(&[u8])) {
+        static HOOK: std::sync::Once = std::sync::Once::new();
+        HOOK.call_once(|| {
+            std::panic::set_hook(Box::new(move |info| {
+                output(&panic_record(&info.to_string()))
+            }));
+        });
+    }
+
     thread_local! {
         static BUFFER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
         static RUNTIME: RefCell<Option<GuestRuntime>> = const { RefCell::new(None) };
@@ -609,6 +635,7 @@ pub mod __export {
 
     /// `rweb_start`.
     pub fn start(pages: &'static [GuestPageDef], ptr: i32, len: i32, output: fn(&[u8])) -> i32 {
+        install_panic_hook(output);
         let Some(input) = take_input(ptr, len) else {
             return 1;
         };

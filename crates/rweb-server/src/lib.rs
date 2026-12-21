@@ -11,7 +11,10 @@
 //!   (HTML, Markdown and frame streams, all from one loader result), the symbol endpoint, and
 //!   server functions with schema checks;
 //! - the wasm shell's files ([`shell`]), served immutable and loaded by every page's HTML when
-//!   the server has them.
+//!   the server has them;
+//! - the app's guest module ([`guest`]): its pages compiled to WebAssembly, checked once at
+//!   startup from its self-description, served immutable and announced in the pages' frame
+//!   streams. The server reads the module's bytes only; it never compiles or runs them.
 //!
 //! `docs/SERVER.md` in the repository describes the rules; `docs/PROTOCOL.md` the wire format.
 
@@ -22,6 +25,7 @@ pub mod build;
 mod cfg;
 pub mod diag;
 mod graph;
+pub mod guest;
 #[cfg(feature = "http")]
 pub mod http;
 pub mod projector;

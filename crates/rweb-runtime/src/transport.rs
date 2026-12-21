@@ -25,7 +25,7 @@ use rweb::rpc::RpcError;
 use rweb_protocol::cookie::SiteContext;
 use rweb_protocol::frame::{Compressed, StreamFlags};
 use rweb_protocol::http::{self, RequestMode};
-use rweb_protocol::payload::{CodeBundle, RouteHeader, ServerError};
+use rweb_protocol::payload::{CodeBundle, GuestPage, RouteHeader, ServerError};
 use rweb_protocol::{
     CacheDigest, Frame, FrameDecoder, FrameLimits, RpcName, SchemaHash, SymbolHash,
 };
@@ -232,7 +232,7 @@ impl TransferStats {
         self.received.set(self.received.get() + n as u64);
     }
 
-    fn add_request(&self, url: &str) {
+    pub(crate) fn add_request(&self, url: &str) {
         self.requests.set(self.requests.get() + 1);
         self.record(TransferKind::Request {
             url: url.to_owned(),
@@ -416,6 +416,8 @@ pub enum StreamItem {
     DeferredCode(CodeBundle),
     /// The postcard bytes of a stream update.
     Delta(Vec<u8>),
+    /// The guest module the server offers for the page (`GUEST_PAGE`), before its props.
+    Guest(GuestPage),
     /// The server failed after the header (the stream ends here).
     ServerError(ServerError),
 }
@@ -526,6 +528,7 @@ impl PageStream {
             Frame::InitialProps(p) => StreamItem::Props(p),
             Frame::DeferredCode(c) => StreamItem::DeferredCode(self.bundle(&c)?),
             Frame::StreamDelta(d) => StreamItem::Delta(d),
+            Frame::GuestPage(g) => StreamItem::Guest(g),
             Frame::ServerError(e) => StreamItem::ServerError(e),
         })
     }
@@ -544,6 +547,7 @@ fn frame_kind(frame: &Frame) -> &'static str {
         Frame::InitialProps(_) => "props",
         Frame::DeferredCode(_) => "deferred code",
         Frame::StreamDelta(_) => "delta",
+        Frame::GuestPage(_) => "guest page",
         Frame::ServerError(_) => "server error",
     }
 }

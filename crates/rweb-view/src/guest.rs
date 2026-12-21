@@ -14,12 +14,18 @@
 //!   applies), and [`Output::requests`]: [`Command`]s, the vocabulary's commands, each with the
 //!   guest's request number.
 //!
+//! - Log lines ([`output::LOG`], skippable): what the guest printed, and the message of a
+//!   panic before the trap that follows it; [`encode_log`] and [`decode_logs`].
+//! - The module's self-description, a custom section: [`section`].
+//!
 //! Decoding is bounded: every length is checked against the bytes left before anything is
 //! allocated, and the output decoder stops at a limit on requests. Malformed bytes are a
 //! [`GuestError`] with a byte offset, never a panic.
 
 use std::fmt;
 use std::num::NonZeroU32;
+
+pub mod section;
 
 use crate::error::{Error, ErrorKind};
 use crate::produce::BatchKind;
@@ -71,6 +77,86 @@ pub mod output {
     pub const PATCH: u32 = 4;
     /// `request`: a request number, then one command.
     pub const REQUEST: u32 = 6;
+    /// `log`: a log line ([`super::log`]). Skippable: a host that does not show logs ignores
+    /// it, and it changes nothing else of the output.
+    pub const LOG: u32 = 1;
+}
+
+/// Log lines: the kinds a `log` record's leading integer names, and the bounds a host keeps.
+///
+/// A `log` record's payload is the kind (an integer), then the line's text (UTF-8, to the
+/// end). A host shows a kind it does not know as [`OUT`].
+pub mod log {
+    /// An ordinary line (standard output).
+    pub const OUT: u32 = 0;
+    /// An error line (standard error).
+    pub const ERR: u32 = 1;
+    /// A panic's message: the guest traps right after it.
+    pub const PANIC: u32 = 2;
+    /// The most lines a host keeps from one call; the rest are counted, not kept.
+    pub const MAX_LINES: usize = 64;
+    /// The most bytes a host keeps of one line (cut at a character boundary).
+    pub const MAX_LINE_BYTES: usize = 4096;
+}
+
+/// One log line a guest handed over.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogLine {
+    /// Its kind ([`log`]).
+    pub kind: u32,
+    /// Its text: invalid UTF-8 replaced, cut to [`log::MAX_LINE_BYTES`].
+    pub text: String,
+    /// Whether the text was cut.
+    pub cut: bool,
+}
+
+/// The log lines of one call's output, as a host keeps them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Logs {
+    /// The first [`log::MAX_LINES`] lines, in order.
+    pub lines: Vec<LogLine>,
+    /// Lines past [`log::MAX_LINES`], not kept.
+    pub dropped: usize,
+}
+
+/// Appends a `log` record of `kind` holding `text` to `out`.
+pub fn encode_log(out: &mut Vec<u8>, kind: u32, text: &str) {
+    let mut p = Vec::with_capacity(text.len() + 1);
+    put_uleb(&mut p, kind);
+    p.extend_from_slice(text.as_bytes());
+    put_record(out, output::LOG, &p);
+}
+
+/// The `log` records of an output, read up to the first malformed record (so the lines a
+/// guest handed over before it trapped in the middle of writing are still read). Never fails:
+/// logs are diagnostics, and [`decode_output`] decides whether the output keeps the contract.
+pub fn decode_logs(bytes: &[u8]) -> Logs {
+    let mut r = Reader::new(bytes, 0);
+    let mut logs = Logs::default();
+    while !r.is_empty() {
+        let Ok(rec) = r.record() else { break };
+        if rec.tag != output::LOG {
+            continue;
+        }
+        if logs.lines.len() >= log::MAX_LINES {
+            logs.dropped += 1;
+            continue;
+        }
+        let mut p = rec.payload;
+        let Ok(kind) = p.uleb() else { break };
+        let rest = p.rest();
+        let cut = rest.len() > log::MAX_LINE_BYTES;
+        let mut text =
+            String::from_utf8_lossy(&rest[..rest.len().min(log::MAX_LINE_BYTES)]).into_owned();
+        if cut {
+            // A character the cut split shows as one replacement character at the end.
+            while text.len() > log::MAX_LINE_BYTES {
+                text.pop();
+            }
+        }
+        logs.lines.push(LogLine { kind, text, cut });
+    }
+    logs
 }
 
 /// What a guest is started with: the page, where it runs, and what it was granted.
@@ -657,11 +743,28 @@ pub enum GuestErrorKind {
         /// The tag.
         tag: u32,
     },
-    /// A start record's field repeated, or after a field with a greater tag.
+    /// A start record's field repeated, or after a field with a greater tag (or a
+    /// self-description's `level` repeated or after a route).
     FieldOrder {
         /// The field's tag.
         tag: u32,
     },
+    /// The bytes are not a WebAssembly 1.0 module.
+    NotWasm,
+    /// The module holds two self-description sections.
+    TwoSections,
+    /// A self-description larger than the limit.
+    SectionTooLarge {
+        /// The limit, in bytes.
+        limit: usize,
+    },
+    /// A self-description naming more routes than the limit.
+    TooManyRoutes {
+        /// The limit.
+        limit: usize,
+    },
+    /// A self-description naming an empty route.
+    EmptyRoute,
 }
 
 impl From<Error> for GuestError {
@@ -684,8 +787,19 @@ impl fmt::Display for GuestErrorKind {
             Self::ZeroRequest => f.write_str("a request number is zero"),
             Self::UnknownCommand { tag } => write!(f, "command {tag} is unknown and not skippable"),
             Self::FieldOrder { tag } => {
-                write!(f, "start field {tag} is repeated or out of order")
+                write!(f, "field {tag} is repeated or out of order")
             }
+            Self::NotWasm => f.write_str("the bytes are not a WebAssembly 1.0 module"),
+            Self::TwoSections => {
+                write!(f, "the module holds two `{}` sections", section::NAME)
+            }
+            Self::SectionTooLarge { limit } => {
+                write!(f, "the self-description is larger than {limit} bytes")
+            }
+            Self::TooManyRoutes { limit } => {
+                write!(f, "the self-description names more than {limit} routes")
+            }
+            Self::EmptyRoute => f.write_str("the self-description names an empty route"),
         }
     }
 }

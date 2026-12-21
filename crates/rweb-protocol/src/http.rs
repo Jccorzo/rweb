@@ -60,6 +60,28 @@ pub const RPC_PATH_PREFIX: &str = "/_rweb/rpc/";
 /// relative URLs.
 pub const SHELL_PATH_PREFIX: &str = "/_rweb/shell/";
 
+/// Prefix of the guest module endpoint: `/_rweb/guest/<64 lowercase hex digits>`, the module
+/// whose bytes have that BLAKE3 hash (immutable, like a symbol).
+pub const GUEST_PATH_PREFIX: &str = "/_rweb/guest/";
+
+/// The media type of a guest module.
+pub const MEDIA_WASM: &str = "application/wasm";
+
+/// The path of the guest module whose bytes hash to `hash` (BLAKE3).
+pub fn guest_path(hash: &[u8; 32]) -> String {
+    format!("{GUEST_PATH_PREFIX}{}", SymbolHash::from_bytes(*hash))
+}
+
+/// The module hash named by a guest path: only the canonical form (64 lowercase hex digits,
+/// nothing after them).
+pub fn parse_guest_path(path: &str) -> Option<[u8; 32]> {
+    let hex = path.strip_prefix(GUEST_PATH_PREFIX)?;
+    if hex.bytes().any(|b| b.is_ascii_uppercase()) {
+        return None;
+    }
+    hex.parse::<SymbolHash>().ok().map(|h| *h.as_bytes())
+}
+
 /// The path of the immutable, cacheable resource holding the source of one item.
 pub fn symbol_path(hash: &SymbolHash) -> String {
     format!("{SYMBOL_PATH_PREFIX}{hash}")
@@ -387,6 +409,19 @@ mod tests {
         assert_eq!(parse_symbol_path(&format!("{path}/")), None);
         assert_eq!(parse_symbol_path("/_rweb/sym/"), None);
         assert_eq!(parse_symbol_path("/orders/42"), None);
+    }
+
+    #[test]
+    fn guest_paths_are_canonical() {
+        let hash = *SymbolHash::of(b"\0asm").as_bytes();
+        let path = guest_path(&hash);
+        assert!(path.starts_with("/_rweb/guest/"));
+        assert_eq!(path.len(), "/_rweb/guest/".len() + 64);
+        assert_eq!(parse_guest_path(&path), Some(hash));
+        assert_eq!(parse_guest_path(&path.to_uppercase()), None);
+        assert_eq!(parse_guest_path(&format!("{path}/")), None);
+        assert_eq!(parse_guest_path(&format!("{path}.wasm")), None);
+        assert_eq!(parse_guest_path("/_rweb/guest/"), None);
     }
 
     #[test]

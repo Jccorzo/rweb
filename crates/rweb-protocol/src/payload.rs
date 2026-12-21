@@ -1,5 +1,5 @@
 //! Payload formats of the structured frames: the route header (with the route manifest), the
-//! decompressed code bundle, and the server error. All integers are little-endian; every length
+//! decompressed code bundle, the guest page announcement and the server error. All integers are little-endian; every length
 //! is checked against the bytes that remain and against [`FrameLimits`] before anything is
 //! allocated for it.
 
@@ -479,6 +479,64 @@ impl CodeBundle {
     }
 }
 
+/// The payload of a `GUEST_PAGE` frame: a guest module (`docs/GUEST.md`) the client may run
+/// for this page instead of its code, and the input to start it with.
+///
+/// ```text
+/// [u8; 32]  module: the BLAKE3 hash of the module's bytes (served at /_rweb/guest/<hex>)
+/// u32 LE    size: the module's length in bytes
+/// u32 LE    contract: the guest contract level the module speaks
+/// u32 LE    level: the view vocabulary level the module needs
+/// u32 LE    input length, then the input bytes (the start record's `input` field)
+/// ...       later versions may append fields; a reader ignores bytes after the input
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct GuestPage {
+    /// The BLAKE3 hash of the module's bytes.
+    pub module: [u8; 32],
+    /// The module's length in bytes.
+    pub size: u32,
+    /// The guest contract level the module speaks.
+    pub contract: u32,
+    /// The view vocabulary level the module needs.
+    pub level: u32,
+    /// The page's input bytes, opaque to the client.
+    pub input: Vec<u8>,
+}
+
+impl GuestPage {
+    /// The payload bytes.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(48 + self.input.len());
+        out.extend_from_slice(&self.module);
+        out.extend_from_slice(&self.size.to_le_bytes());
+        out.extend_from_slice(&self.contract.to_le_bytes());
+        out.extend_from_slice(&self.level.to_le_bytes());
+        put_u32(&mut out, self.input.len());
+        out.extend_from_slice(&self.input);
+        out
+    }
+
+    /// Reads the payload (bounded by the frame it came in); bytes after the input are ignored.
+    pub fn decode(bytes: &[u8]) -> Result<Self, PayloadError> {
+        let mut r = Reader::new(bytes);
+        let mut module = [0u8; 32];
+        module.copy_from_slice(r.take(32)?);
+        let size = r.u32()?;
+        let contract = r.u32()?;
+        let level = r.u32()?;
+        let len = r.u32()? as usize;
+        let input = r.take(len)?.to_vec();
+        Ok(Self {
+            module,
+            size,
+            contract,
+            level,
+            input,
+        })
+    }
+}
+
 /// The payload of a `SERVER_ERROR` frame: `u16` HTTP-like status, then the rest of the payload
 /// is a UTF-8 message. Nothing may follow this frame in the stream.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -511,6 +569,32 @@ impl ServerError {
 mod tests {
     use super::*;
     use crate::caps::Capability;
+
+    #[test]
+    fn guest_page_round_trips_and_ignores_later_fields() {
+        let g = GuestPage {
+            module: [7; 32],
+            size: 1234,
+            contract: 1,
+            level: 2,
+            input: vec![1, 2, 3],
+        };
+        let mut bytes = g.encode();
+        assert_eq!(bytes.len(), 32 + 16 + 3);
+        assert_eq!(GuestPage::decode(&bytes).unwrap(), g);
+        bytes.extend_from_slice(b"later");
+        assert_eq!(GuestPage::decode(&bytes).unwrap(), g);
+        assert_eq!(
+            GuestPage::decode(&bytes[..40]).unwrap_err(),
+            PayloadError::Truncated
+        );
+        let mut long = g.encode();
+        long[44..48].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(
+            GuestPage::decode(&long).unwrap_err(),
+            PayloadError::Truncated
+        );
+    }
 
     fn header() -> RouteHeader {
         RouteHeader {

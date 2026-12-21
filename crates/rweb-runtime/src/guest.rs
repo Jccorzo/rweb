@@ -14,7 +14,12 @@
 //!   the same code that serves interpreted pages (the fetcher, the grant table, the store,
 //!   the navigation queue, the embedder), then answered as response records;
 //! - its view: each batch goes to a [`ViewReader`]; a batch the reader refuses keeps the last
-//!   good frame, and the guest is told to send a whole snapshot.
+//!   good frame, and the guest is told to send a whole snapshot;
+//! - its log lines (`log` records, a panic's message among them): shown in the page's console,
+//!   at most [`contract::log::MAX_LINES`] per call and [`contract::log::MAX_LINE_BYTES`] per
+//!   line, and kept when the call that wrote them then failed (a trap after a panic);
+//! - fetching its module from the page's origin by hash and verifying it
+//!   ([`fetch_module`]).
 //!
 //! Running the code is an engine's: [`GuestEngine`] compiles a verified module,
 //! [`GuestModule`] instantiates it, [`GuestInstance`] calls its exports. Each returns a future
@@ -42,6 +47,7 @@ use rweb_view::{BatchKind, Event, NodeId, Tree, encode_events};
 use crate::bridge::{PageId, TabContext};
 use crate::caps::CapabilityHandle;
 use crate::capuse::{self, Begun, CapFailure, CapOp, CapValue, RunFailure};
+use crate::console::Stream;
 use crate::diag::Diagnostic;
 use crate::nav::NavigationRequest;
 use crate::transport::{LocalFuture, RpcOutcome};
@@ -248,6 +254,25 @@ impl Export {
     }
 }
 
+/// A call that ended in an error: why, and what the guest handed to `rweb.output` before it
+/// (its log lines are shown; nothing else of it takes effect).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallFailed {
+    /// Why the instance cannot go on.
+    pub reason: StopReason,
+    /// The output handed over before the failure.
+    pub output: Vec<u8>,
+}
+
+impl From<StopReason> for CallFailed {
+    fn from(reason: StopReason) -> Self {
+        Self {
+            reason,
+            output: Vec::new(),
+        }
+    }
+}
+
 /// What one call of an export gave back.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallOutput {
@@ -295,8 +320,85 @@ pub trait GuestModule {
 pub trait GuestInstance {
     /// Copies `input` into a buffer from `rweb_alloc`, calls `export` with it, and returns its
     /// result and what it handed to `rweb.output`. An error says why the instance cannot go on
-    /// (its time ran out, its memory limit was hit, it trapped, its output was too large).
-    fn call(&self, export: Export, input: Vec<u8>) -> LocalFuture<Result<CallOutput, StopReason>>;
+    /// (its time ran out, its memory limit was hit, it trapped, its output was too large), with
+    /// what the guest handed over before it.
+    fn call(&self, export: Export, input: Vec<u8>) -> LocalFuture<Result<CallOutput, CallFailed>>;
+}
+
+// ---- fetching a module ----------------------------------------------------------------------
+
+/// Why an announced module could not be had.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModuleFetchError {
+    /// The announced size is over the limit: nothing was fetched.
+    TooLarge {
+        /// The limit.
+        limit: usize,
+        /// The announced size.
+        announced: usize,
+    },
+    /// The request failed, or its body was cut short or longer than announced.
+    Fetch(String),
+    /// The endpoint answered with another status.
+    Status(u16),
+    /// The bytes do not verify against the announced hash.
+    Verify(StopReason),
+}
+
+impl fmt::Display for ModuleFetchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooLarge { limit, announced } => write!(
+                f,
+                "the announced module is {announced} bytes, over the {limit}-byte limit"
+            ),
+            Self::Fetch(m) => write!(f, "the module could not be fetched: {m}"),
+            Self::Status(s) => write!(f, "the module endpoint answered {s}"),
+            Self::Verify(r) => write!(f, "the module was refused: {r}"),
+        }
+    }
+}
+
+impl std::error::Error for ModuleFetchError {}
+
+/// Fetches the module with hash `hash` from `origin`'s module endpoint (`/_rweb/guest/<hash>`,
+/// a `GET` with the origin's cookies, `200` only), reading at most `size` bytes (the
+/// announced size, itself at most `limits.max_module_bytes`), and verifies the bytes against
+/// the hash before anything else sees them.
+pub async fn fetch_module(
+    fetcher: &dyn crate::transport::Fetcher,
+    origin: &str,
+    hash: ModuleHash,
+    size: usize,
+    limits: &GuestLimits,
+    stats: &crate::transport::TransferStats,
+) -> Result<VerifiedModule, ModuleFetchError> {
+    use crate::transport::{Credentials, Method, Request, read_body};
+    if size > limits.max_module_bytes {
+        return Err(ModuleFetchError::TooLarge {
+            limit: limits.max_module_bytes,
+            announced: size,
+        });
+    }
+    let url = format!("{origin}{}", rweb_protocol::http::guest_path(&hash.0));
+    stats.add_request(&url);
+    let mut response = fetcher
+        .fetch(Request {
+            method: Method::Get,
+            url,
+            headers: Vec::new(),
+            body: Vec::new(),
+            credentials: Credentials::Include(rweb_protocol::cookie::SiteContext::SameSite),
+        })
+        .await
+        .map_err(|e| ModuleFetchError::Fetch(e.0))?;
+    if response.status != 200 {
+        return Err(ModuleFetchError::Status(response.status));
+    }
+    let bytes = read_body(&mut response.body, size, "a guest module", stats)
+        .await
+        .map_err(|e| ModuleFetchError::Fetch(e.to_string()))?;
+    VerifiedModule::verify(hash, bytes, limits.max_module_bytes).map_err(ModuleFetchError::Verify)
 }
 
 // ---- limits ---------------------------------------------------------------------------------
@@ -591,6 +693,8 @@ struct Inner {
     driving: bool,
     waker: Option<Waker>,
     calls: u64,
+    /// Server function calls answered `stale` (the server's schema moved on).
+    stale: u32,
 }
 
 impl Inner {
@@ -712,6 +816,7 @@ impl GuestPage {
                 driving: false,
                 waker: None,
                 calls: 0,
+                stale: 0,
             })),
             ctx,
             engine,
@@ -769,6 +874,13 @@ impl GuestPage {
     /// Calls made so far (the start call included).
     pub fn calls(&self) -> u64 {
         self.inner.borrow().calls
+    }
+
+    /// How many of its server function calls were answered `stale`: the server's schema of the
+    /// function is not the one the module was built with, so the page should be loaded again
+    /// (a new announcement, a new module).
+    pub fn stale_answers(&self) -> u32 {
+        self.inner.borrow().stale
     }
 
     /// Navigations the guest asked for, oldest first.
@@ -882,10 +994,40 @@ impl GuestPage {
             inner.calls += 1;
             encode_input(&[Input::Start(start)])
         };
-        let out = instance.call(Export::Start, input).await;
+        let out = self.logged(instance.call(Export::Start, input).await);
         if let Some(out) = self.resume(generation, out) {
             self.take_output(out);
         }
+    }
+
+    /// Shows the log lines of a call's output in the page's console (also when the call
+    /// failed: they say why), and gives the call's result.
+    fn logged(&self, result: Result<CallOutput, CallFailed>) -> Result<CallOutput, StopReason> {
+        let bytes = match &result {
+            Ok(out) => &out.output,
+            Err(failed) => &failed.output,
+        };
+        let logs = contract::decode_logs(bytes);
+        if !logs.lines.is_empty() || logs.dropped > 0 {
+            let mut console = self.ctx.console.borrow_mut();
+            for line in logs.lines {
+                let (stream, text) = match line.kind {
+                    contract::log::ERR => (Stream::Stderr, line.text),
+                    contract::log::PANIC => (Stream::Stderr, format!("panicked: {}", line.text)),
+                    _ => (Stream::Stdout, line.text),
+                };
+                let cut = if line.cut { "…" } else { "" };
+                console.push(stream, Some(self.page), &format!("{text}{cut}\n"));
+            }
+            if logs.dropped > 0 {
+                console.push(
+                    Stream::Stderr,
+                    Some(self.page),
+                    &format!("({} more log lines of this call dropped)\n", logs.dropped),
+                );
+            }
+        }
+        result.map_err(|f| f.reason)
     }
 
     /// Calls the guest with every queued input record.
@@ -902,7 +1044,7 @@ impl GuestPage {
             inner.calls += 1;
             (inner.generation, instance, encode_input(&records))
         };
-        let out = instance.call(Export::Input, input).await;
+        let out = self.logged(instance.call(Export::Input, input).await);
         if let Some(out) = self.resume(generation, out) {
             self.take_output(out);
         }
@@ -1107,6 +1249,11 @@ impl GuestPage {
             flights.append(&mut inner.in_flight);
             inner.in_flight = flights;
             let progressed = !answered.is_empty() || !inner.queue.is_empty();
+            let stale = answered
+                .iter()
+                .filter(|r| r.known_outcome() == Some(Outcome::Stale))
+                .count();
+            inner.stale = inner.stale.saturating_add(stale as u32);
             inner
                 .queue
                 .extend(answered.into_iter().map(Input::Response));

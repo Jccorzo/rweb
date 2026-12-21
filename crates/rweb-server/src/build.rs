@@ -43,6 +43,10 @@ pub struct RouteBuild {
     pub entry: EntryPoint,
     /// The client source the route needs.
     pub slice: Slice,
+    /// The server functions the page may call (those whose stub its slice reaches), by name
+    /// with the schema hash written into each stub: what a guest of the page is given in its
+    /// input, so its calls carry the hashes the interpreted page's calls carry.
+    pub calls: Vec<(RpcName, SchemaHash)>,
 }
 
 /// A server function's schema and the client source of its stub.
@@ -82,14 +86,21 @@ impl ClientBuild {
         let mut routes = Vec::new();
         let mut errors = Vec::new();
         for page in &p.model.pages {
-            match slicer::slice(p, &[page.node], &mut symbols) {
-                Ok(slice) => routes.push(RouteBuild {
+            match slicer::slice_with_reach(p, &[page.node], &mut symbols) {
+                Ok((slice, reach)) => routes.push(RouteBuild {
                     page: page.clone(),
                     entry: EntryPoint {
                         module: client_module_name(&page.file_module),
                         function: page.function.clone(),
                     },
                     slice,
+                    calls: p
+                        .model
+                        .servers
+                        .iter()
+                        .filter(|s| reach.contains(&s.node))
+                        .map(|s| (s.name.clone(), s.schema))
+                        .collect(),
                 }),
                 Err(e) => errors.extend(e.diagnostics),
             }
