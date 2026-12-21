@@ -1,0 +1,18 @@
+[package]
+name = "rweb-fixture-guest"
+description = "Test fixture: interactive pages the browser's tests run as a guest module, built by tools/rweb-guest-build."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Built natively too (its pages are plain Rust); the browser's tests build its guest module
+# once per test process.
+[dependencies]
+rweb-sdk.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("ssr"))'] }

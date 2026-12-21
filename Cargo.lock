@@ -7208,6 +7208,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rweb-fixture-guest"
+version = "0.1.0"
+dependencies = [
+ "rweb-sdk",
+]
+
+[[package]]
 name = "rweb-fixture-server"
 version = "0.1.0"
 dependencies = [

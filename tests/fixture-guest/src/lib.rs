@@ -1,0 +1,238 @@
+//! Interactive pages the browser's tests run as a guest module (`docs/GUEST.md`): a counter,
+//! a page with every style, a page whose labels follow its state, a counter that outgrows a
+//! text bound, a page nested too deep, and pages that use a capability (`Navigator`,
+//! `ClipboardRead`).
+//!
+//! ```text
+//! cargo run -p rweb-guest-build -- rweb-fixture-guest
+//! ```
+//!
+//! A test serves the module and announces it in a scripted page stream.
+
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+
+use std::rc::Rc;
+
+use rweb::prelude::*;
+
+/// The counter's state.
+pub struct Count {
+    /// The number shown.
+    pub n: u32,
+    /// A note shown under it.
+    pub note: String,
+}
+
+/// A counter: its number, a note, and a button that adds one.
+#[page("/counter")]
+pub fn counter(window: &mut Window, cx: &mut App) -> Div {
+    let state = window.use_keyed_state("count", cx, |_, _| Count {
+        n: 0,
+        note: "idle".to_string(),
+    });
+    let s = state.read(cx);
+    let inc = state.clone();
+    v_flex()
+        .id("root")
+        .gap_2()
+        .child(div().id("n").child(format!("{}", s.n)))
+        .child(div().id("note").child(s.note.clone()))
+        .child(
+            div()
+                .id("inc")
+                .aria_label("Add one")
+                .cursor_pointer()
+                .child("+1")
+                .on_click(move |_, _, cx| {
+                    inc.update(cx, |v, cx| {
+                        v.n += 1;
+                        cx.notify();
+                    });
+                }),
+        )
+}
+
+/// Every style, alone and together. (Color styles are not part of the native mapping
+/// (`rweb::view`), so they are left out.)
+#[page("/styled")]
+pub fn styled() -> Div {
+    v_flex()
+        .id("root")
+        .size_full()
+        .p_4()
+        .gap_4()
+        .child(
+            h_flex()
+                .id("bar")
+                .gap_1()
+                .px_2()
+                .py_1()
+                .justify_between()
+                .border_1()
+                .rounded_md()
+                .child(div().font_bold().text_lg().child("Title"))
+                .child(div().text_sm().child("sub")),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .flex_1()
+                .w_full()
+                .items_center()
+                .justify_center()
+                .child(div().p_1().text_xl().child("big"))
+                .child(div().h_full().flex_row().p_2().child("row"))
+                .child(div().flex_col().flex().child("col")),
+        )
+        .child(div().cursor_pointer().child("no id").on_click(|_, _, _| {}))
+        .child(div().id("empty"))
+        .child(
+            h_flex()
+                .gap_2()
+                .p_4()
+                .px_2()
+                .flex()
+                .flex_col()
+                .text_xl()
+                .font_bold()
+                .rounded_md()
+                .justify_between()
+                .size_full(),
+        )
+}
+
+/// What a page that uses a capability shows: the outcome of its last use.
+pub struct Status {
+    /// The text shown.
+    pub text: String,
+}
+
+/// A status whose label follows it, and a button whose text looks like markup: it asks the
+/// browser to go to `/x`.
+#[page("/labels")]
+pub fn labels(c: Navigator, window: &mut Window, cx: &mut App) -> Div {
+    let state = window.use_keyed_state("status", cx, |_, _| Status {
+        text: "idle".to_string(),
+    });
+    let text = state.read(cx).text.clone();
+    let c = Rc::new(c);
+    div()
+        .id("root")
+        .child(div().id("status").aria_label(text.clone()).child(text))
+        .child(div().id("go").child("<b>go</b>").on_click(move |_, _, cx| {
+            let c = c.clone();
+            cx.spawn(async move |_| {
+                let _ = c.go("/x").await;
+            })
+            .detach();
+        }))
+}
+
+/// The growing counter's state.
+pub struct Big {
+    /// The number shown.
+    pub n: u32,
+}
+
+/// A counter whose number grows by a thousand a click: past a text bound of three bytes after
+/// the first.
+#[page("/grow")]
+pub fn growing(window: &mut Window, cx: &mut App) -> Div {
+    let state = window.use_keyed_state("count", cx, |_, _| Big { n: 1 });
+    let n = state.read(cx).n;
+    let inc = state.clone();
+    div()
+        .id("root")
+        .child(div().id("n").child(format!("{n}")))
+        .child(div().id("inc").child("+").on_click(move |_, _, cx| {
+            inc.update(cx, |v, cx| {
+                v.n += 1000;
+                cx.notify();
+            });
+        }))
+}
+
+/// A page nested deeper than the view format allows, from its first render.
+#[page("/deep")]
+pub fn too_deep() -> Div {
+    let mut inner = div().child("bottom");
+    for _ in 0..300 {
+        inner = div().child(inner);
+    }
+    inner
+}
+
+/// Where [`navigate`] asks to go: `place` on another origin.
+pub const ELSEWHERE: &str = "http://localhost:4000";
+
+/// A status, and a button that asks the browser to go to `place` on [`ELSEWHERE`].
+#[page("/nav/{place}")]
+pub fn navigate(place: String, c: Navigator, window: &mut Window, cx: &mut App) -> Div {
+    let state = window.use_keyed_state("status", cx, |_, _| Status {
+        text: "idle".to_string(),
+    });
+    let st = state.clone();
+    let c = Rc::new(c);
+    let target = format!("{ELSEWHERE}/{place}");
+    div()
+        .id("root")
+        .child(
+            div()
+                .id("status")
+                .aria_label(state.read(cx).text.clone())
+                .child(state.read(cx).text.clone()),
+        )
+        .child(div().id("go").child("go").on_click(move |_, _, cx| {
+            let (st, c, target) = (st.clone(), c.clone(), target.clone());
+            cx.spawn(async move |cx| {
+                let text = match c.go(&target).await {
+                    Ok(()) => "asked".to_string(),
+                    Err(e) => e,
+                };
+                st.update(cx, |v, cx| {
+                    v.text = text;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }))
+}
+
+/// A status, and a button that reads the clipboard into it.
+#[page("/clipboard")]
+pub fn clipboard(c: ClipboardRead, window: &mut Window, cx: &mut App) -> Div {
+    let state = window.use_keyed_state("status", cx, |_, _| Status {
+        text: "idle".to_string(),
+    });
+    let st = state.clone();
+    let c = Rc::new(c);
+    div()
+        .id("root")
+        .child(
+            div()
+                .id("status")
+                .aria_label(state.read(cx).text.clone())
+                .child(state.read(cx).text.clone()),
+        )
+        .child(div().id("read").child("read").on_click(move |_, _, cx| {
+            let (st, c) = (st.clone(), c.clone());
+            cx.spawn(async move |cx| {
+                let text = match c.read().await {
+                    Ok(t) => t,
+                    Err(e) => format!("err: {e}"),
+                };
+                st.update(cx, |v, cx| {
+                    v.text = text;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }))
+}
+
+rweb::guest_pages!(
+    counter, styled, labels, growing, too_deep, navigate, clipboard
+);

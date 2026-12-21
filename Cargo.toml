@@ -21,6 +21,7 @@ members = [
     "tools/rweb-bench",
     "tests/fixture-server",
     "tests/fixture-client",
+    "tests/fixture-guest",
 ]
 
 [workspace.package]
