@@ -101,7 +101,7 @@ pub fn replay(mount: &mut dyn Mount, tree: &Tree, applied: &Applied, snapshot: b
     }
 }
 
-/// A DOM node, as plain data: what [`alert`] builds, and what a test mount holds.
+/// A DOM node, as plain data, as a test mount may hold it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DomNode {
     /// An element.

@@ -13,13 +13,13 @@
 //!    wait;
 //! 3. compiles the module from its address with the browser's streaming compile, and runs it in
 //!    a dedicated worker, one call at a time, each bounded in time (the worker is ended when a
-//!    call runs too long) and checked for memory after it ([`web`]);
+//!    call runs too long) and checked for memory after it (`web`, on wasm32);
 //! 4. drives the guest with the host core every rweb host shares (`rweb_host::guest`): the same
 //!    lifecycle, limits and output checks as the client runtime; takes the page over by the
 //!    rweb browser's rules ([`shell`]); replays its view batches on the DOM ([`dom`]); and
 //!    carries out its requests on the web ([`commands`]).
 //!
-//! It links no interpreter. Everything but the browser glue ([`web`], on wasm32 only, and the
+//! It links no interpreter. Everything but the browser glue (`web`, on wasm32 only, and the
 //! two scripts in `js/`) is plain Rust tested natively, with the real example guest on the
 //! native engine. `docs/WEB.md` in the repository describes the build, the files and the
 //! limits.
