@@ -608,3 +608,265 @@ fn deep_recursion_traps_instead_of_crashing() {
     );
     neighbour_still_works(&s);
 }
+
+// ---- memories and tables: bounds on the whole instance --------------------------------------
+
+/// `wat` with its one memory declaration replaced by `memory`.
+fn with_memory(wat: &str, memory: &str) -> String {
+    wat.replace("(memory (export \"memory\") 1)", memory)
+}
+
+#[test]
+fn a_second_memory_is_refused_before_anything_runs() {
+    // Each memory under the limit, together over it: the bound is on the instance.
+    let s = setup_with(|l| l.guest.max_memory_bytes = 1 << 20);
+    let page = open(
+        &s,
+        &guest("(memory $second 16)", SNAPSHOT_OK, "(i32.const 0)"),
+        &[],
+    );
+    block_on(page.settle());
+    assert!(
+        matches!(stopped(&page), Some(StopReason::Invalid(_))),
+        "{:?}",
+        page.state()
+    );
+    neighbour_still_works(&s);
+}
+
+#[test]
+fn a_64_bit_memory_is_refused_before_anything_runs() {
+    let s = setup();
+    let wat = with_memory(
+        &guest("", SNAPSHOT_OK, "(i32.const 0)"),
+        "(memory (export \"memory\") i64 1)",
+    )
+    .replace("(data (i32.const 0)", "(data (i64.const 0)");
+    let page = open(&s, &wat, &[]);
+    block_on(page.settle());
+    assert!(
+        matches!(stopped(&page), Some(StopReason::Invalid(_))),
+        "{:?}",
+        page.state()
+    );
+}
+
+#[test]
+fn more_tables_than_the_contract_allows_are_refused_before_anything_runs() {
+    let s = setup();
+    let tables = "(table 1 funcref)".repeat(5);
+    let page = open(&s, &guest(&tables, SNAPSHOT_OK, "(i32.const 0)"), &[]);
+    block_on(page.settle());
+    assert!(
+        matches!(&stopped(&page), Some(StopReason::Invalid(m)) if m.contains("tables")),
+        "{:?}",
+        page.state()
+    );
+    // As many as it allows are fine.
+    let tables = "(table 1 funcref)".repeat(4);
+    let page = open(&s, &guest(&tables, SNAPSHOT_OK, "(i32.const 0)"), &[]);
+    block_on(page.settle());
+    assert_eq!(page.state(), GuestState::Idle);
+}
+
+#[test]
+fn a_table_declared_larger_than_the_bound_is_refused() {
+    let s = setup();
+    let page = open(
+        &s,
+        &guest("(table 100001 funcref)", SNAPSHOT_OK, "(i32.const 0)"),
+        &[],
+    );
+    block_on(page.settle());
+    assert_eq!(
+        stopped(&page),
+        Some(StopReason::Memory),
+        "{:?}",
+        page.state()
+    );
+    neighbour_still_works(&s);
+}
+
+#[test]
+fn tables_are_bounded_together_and_while_they_grow() {
+    let s = setup();
+    // Two tables, each under the bound, together over it.
+    let page = open(
+        &s,
+        &guest(
+            "(table 60000 funcref) (table 60000 funcref)",
+            SNAPSHOT_OK,
+            "(i32.const 0)",
+        ),
+        &[],
+    );
+    block_on(page.settle());
+    assert_eq!(
+        stopped(&page),
+        Some(StopReason::Memory),
+        "{:?}",
+        page.state()
+    );
+
+    // Growth past the bound, in a click, keeps the last good frame.
+    let grow = "(loop $l (drop (table.grow $t (ref.null func) (i32.const 10000))) (br $l)) \
+                (i32.const 0)";
+    let page = open(&s, &guest("(table $t 1 funcref)", SNAPSHOT_OK, grow), &[]);
+    block_on(page.settle());
+    click(&page);
+    assert_eq!(
+        stopped(&page),
+        Some(StopReason::Memory),
+        "{:?}",
+        page.state()
+    );
+    assert!(shown(&page).contains("\"ok\""));
+}
+
+// ---- the epoch ticks only while a deadline runs ---------------------------------------------
+
+/// Polls both futures on this thread until both are done.
+fn join_both(a: impl Future<Output = ()>, b: impl Future<Output = ()>) {
+    let (mut a, mut b) = (std::pin::pin!(a), std::pin::pin!(b));
+    let (mut a_done, mut b_done) = (false, false);
+    block_on(std::future::poll_fn(|cx| {
+        if !a_done {
+            a_done = a.as_mut().poll(cx).is_ready();
+        }
+        if !b_done {
+            b_done = b.as_mut().poll(cx).is_ready();
+        }
+        if a_done && b_done {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    }));
+}
+
+#[test]
+fn a_budget_still_stops_an_endless_guest_after_the_engine_sat_idle() {
+    let s = setup();
+    // The engine runs a guest, then nothing runs: the epoch stops.
+    let good = open(&s, TOGGLE, &[]);
+    block_on(good.settle());
+    assert_eq!(s.engine.running_deadlines(), 0);
+    // The next deadline counts from where the epoch stopped.
+    let page = open(
+        &s,
+        &guest("", SNAPSHOT_OK, "(loop $l (br $l)) (i32.const 0)"),
+        &[],
+    );
+    block_on(page.settle());
+    click(&page);
+    assert_eq!(stopped(&page), Some(StopReason::Budget));
+    assert_eq!(s.engine.running_deadlines(), 0);
+}
+
+#[test]
+fn two_instances_with_overlapping_calls_both_meet_their_budget() {
+    // One engine, two pages: one with a short budget, one with a longer one.
+    let short = setup();
+    let long = Setup {
+        engine: short.engine.clone(),
+        ..setup_with(|l| l.guest.time_per_call = Duration::from_millis(400))
+    };
+    let endless = guest("", SNAPSHOT_OK, "(loop $l (br $l)) (i32.const 0)");
+    let a = open(&short, &endless, &[]);
+    let b = open(&long, &endless, &[]);
+    join_both(a.settle(), b.settle());
+    // Both clicks run at once on their own threads; the first to stop must not stop the
+    // clock for the other, which is still running.
+    assert!(a.click(NodeId::new(2).unwrap()));
+    assert!(b.click(NodeId::new(2).unwrap()));
+    join_both(a.settle(), b.settle());
+    assert_eq!(stopped(&a), Some(StopReason::Budget));
+    assert_eq!(stopped(&b), Some(StopReason::Budget));
+    assert_eq!(short.engine.running_deadlines(), 0);
+}
+
+#[test]
+fn the_running_deadlines_return_to_zero_on_every_outcome() {
+    let s = setup_with(|l| {
+        l.guest.max_memory_bytes = 4 << 20;
+        l.guest.max_output_bytes = 4096;
+    });
+    let cases: &[(&str, String)] = &[
+        ("a call that returns", TOGGLE.to_owned()),
+        ("a trap", guest("", SNAPSHOT_OK, "(unreachable)")),
+        (
+            "the budget",
+            guest("", SNAPSHOT_OK, "(loop $l (br $l)) (i32.const 0)"),
+        ),
+        (
+            "the memory limit",
+            guest(
+                "",
+                SNAPSHOT_OK,
+                "(loop $l (drop (memory.grow (i32.const 16))) (br $l)) (i32.const 0)",
+            ),
+        ),
+        (
+            "the output limit",
+            guest(
+                "",
+                SNAPSHOT_OK,
+                "(loop $l (call $output (i32.const 0) (i32.const 1024)) (br $l)) (i32.const 0)",
+            ),
+        ),
+        ("giving up", guest("", SNAPSHOT_OK, "(i32.const 3)")),
+        (
+            "a failed instantiation",
+            guest("(table 100001 funcref)", SNAPSHOT_OK, "(i32.const 0)"),
+        ),
+        (
+            "a trap in a start function",
+            guest(
+                "(func $boom (unreachable)) (start $boom)",
+                SNAPSHOT_OK,
+                "(i32.const 0)",
+            ),
+        ),
+    ];
+    for (name, wat) in cases {
+        let page = open(&s, wat, &[]);
+        block_on(page.settle());
+        if page.state() == GuestState::Idle {
+            click(&page);
+        }
+        assert_eq!(
+            s.engine.running_deadlines(),
+            0,
+            "after {name}: {:?}",
+            page.state()
+        );
+    }
+}
+
+#[test]
+fn a_call_after_its_instance_thread_ended_runs_no_deadline() {
+    use rweb_runtime::guest::{Export, GuestEngine, InstanceLimits};
+    let engine = WasmtimeEngine::new().unwrap();
+    let bytes = wat::parse_str(guest("", SNAPSHOT_OK, "(unreachable)")).unwrap();
+    let module = VerifiedModule::verify(ModuleHash::of(&bytes), bytes, 1 << 20).unwrap();
+    let compiled = block_on(engine.compile(module)).unwrap();
+    let limits = InstanceLimits {
+        time_per_call: Duration::from_millis(50),
+        max_memory_bytes: 1 << 20,
+        max_output_bytes: 1 << 16,
+        max_input_bytes: 1 << 16,
+    };
+    let instance = block_on(compiled.instantiate(limits)).unwrap();
+    assert!(block_on(instance.call(Export::Start, Vec::new())).is_ok());
+    // The trap ends the call and the instance's thread.
+    assert!(matches!(
+        block_on(instance.call(Export::Input, Vec::new())),
+        Err(StopReason::Trap(_))
+    ));
+    assert_eq!(engine.running_deadlines(), 0);
+    assert!(matches!(
+        block_on(instance.call(Export::Input, Vec::new())),
+        Err(StopReason::Engine(_))
+    ));
+    assert_eq!(engine.running_deadlines(), 0);
+}

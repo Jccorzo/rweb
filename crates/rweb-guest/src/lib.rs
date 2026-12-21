@@ -4,11 +4,16 @@
 //! - **Off the caller's thread.** Compiling runs on a thread of its own, and each instance
 //!   lives on a thread of its own that owns its store; the caller gets futures that complete
 //!   when the thread answers, so nothing blocks the thread that drives the page.
+//! - **Features.** Exactly the contract's WebAssembly feature set ([`FEATURES`]), every switch
+//!   set here rather than inherited from Wasmtime's defaults: a module using anything else is
+//!   refused as invalid before any of its code runs.
 //! - **Time.** Every call (and instantiation, which may run a module's start function) has a
-//!   deadline in epochs; a ticker thread advances the epoch, so a guest that runs too long
-//!   traps (`StopReason::Budget`).
-//! - **Memory.** A resource limiter refuses growth past the page's limit: the growth traps
-//!   (`StopReason::Memory`), and so does an initial memory over it.
+//!   deadline in epochs; a ticker thread advances the epoch while any deadline runs (and sleeps
+//!   otherwise), so a guest that runs too long traps (`StopReason::Budget`).
+//! - **Memory and tables**, bounded for the whole instance: one memory, whose growth past the
+//!   page's limit traps (`StopReason::Memory`, as does an initial memory over it); at most
+//!   [`MAX_TABLES`] tables (more are refused as invalid) with at most [`MAX_TABLE_ELEMENTS`]
+//!   elements between them; one instance per store.
 //! - **Bytes.** Every length the guest gives (a buffer from `rweb_alloc`, a range passed to
 //!   `rweb.output`, the output so far) is checked against the memory's size and the limits
 //!   before anything is allocated or copied.
@@ -27,7 +32,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -39,7 +44,7 @@ use rweb_runtime::guest::{
 use rweb_runtime::transport::LocalFuture;
 use wasmtime::{
     Caller, Config, Engine, ExternType, Instance, Linker, Memory, Module, ResourceLimiter, Store,
-    Trap, TypedFunc, ValType,
+    Trap, TypedFunc, ValType, WasmFeatures,
 };
 
 /// How many compiled modules an engine keeps by default.
@@ -52,8 +57,26 @@ const TICK: Duration = Duration::from_millis(5);
 /// smaller, so a deep recursion traps rather than overflowing this).
 const INSTANCE_STACK_BYTES: usize = 8 * 1024 * 1024;
 
-/// The most table elements a guest may have.
-const MAX_TABLE_ELEMENTS: usize = 100_000;
+/// The most tables a guest may declare (`docs/GUEST.md`, section 6).
+pub const MAX_TABLES: usize = 4;
+
+/// The most elements a guest's tables may hold between them.
+pub const MAX_TABLE_ELEMENTS: usize = 100_000;
+
+/// The guest contract's WebAssembly features (`docs/GUEST.md`, section 1): WebAssembly 1.0
+/// with mutable globals, and sign extension, saturating float-to-int conversion, multiple
+/// values, bulk memory and reference types (with `funcref` only: no host reference can reach
+/// a guest, and `externref` needs Wasmtime's GC support, which this engine leaves out). That
+/// is what Rust and AssemblyScript emit for a plain `wasm32` target and what every current
+/// major browser accepts. Everything else is off, whatever Wasmtime enables by default; the
+/// set only grows with a new contract level.
+pub const FEATURES: WasmFeatures = WasmFeatures::FLOATS
+    .union(WasmFeatures::MUTABLE_GLOBAL)
+    .union(WasmFeatures::SIGN_EXTENSION)
+    .union(WasmFeatures::SATURATING_FLOAT_TO_INT)
+    .union(WasmFeatures::MULTI_VALUE)
+    .union(WasmFeatures::BULK_MEMORY)
+    .union(WasmFeatures::REFERENCE_TYPES);
 
 /// The native guest engine: Wasmtime with Cranelift. See the crate documentation.
 #[derive(Clone)]
@@ -64,7 +87,7 @@ pub struct WasmtimeEngine {
 struct Shared {
     engine: Engine,
     cache: Mutex<ModuleCache>,
-    _ticker: Ticker,
+    ticker: Ticker,
 }
 
 /// Compiled modules by hash, the oldest first out.
@@ -94,25 +117,124 @@ impl ModuleCache {
     }
 }
 
-/// Advances an engine's epoch every [`TICK`] until dropped.
+/// Advances an engine's epoch every [`TICK`] while a deadline runs, and sleeps without waking
+/// while none does.
+///
+/// Pausing the epoch between deadlines is sound: a deadline is set relative to the current
+/// epoch (`Store::set_epoch_deadline` adds its ticks to it) when an instantiation or a call
+/// begins, and the epoch only matters to code that runs under a deadline. While no deadline
+/// runs, no guest code runs, so where the epoch stands changes no outcome; the next deadline
+/// counts its ticks from wherever it stopped.
 struct Ticker {
-    stop: Option<mpsc::Sender<()>>,
+    clock: Arc<Clock>,
     thread: Option<JoinHandle<()>>,
+}
+
+/// The ticker's state, in one place: how many deadlines run, and whether to stop. The ticker
+/// thread waits on `changed`, which is told when the count leaves zero and when it must stop.
+struct Clock {
+    state: Mutex<ClockState>,
+    changed: Condvar,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ClockState {
+    /// Instantiations and calls whose deadline is running.
+    running: usize,
+    /// The engine is gone: the thread ends.
+    stop: bool,
+}
+
+/// What the ticker thread does next, decided from the state alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    /// End the thread.
+    Stop,
+    /// No deadline runs: wait until told, without a timeout.
+    Sleep,
+    /// A deadline runs: wait one tick, then advance the epoch if one still runs.
+    Tick,
+}
+
+impl ClockState {
+    fn step(self) -> Step {
+        if self.stop {
+            Step::Stop
+        } else if self.running == 0 {
+            Step::Sleep
+        } else {
+            Step::Tick
+        }
+    }
+}
+
+impl Clock {
+    fn lock(&self) -> std::sync::MutexGuard<'_, ClockState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A running deadline, counted until the guard drops (on every outcome: a return, a trap,
+    /// an error, a panic unwinding the thread).
+    fn begin(&self) -> Deadline<'_> {
+        let mut s = self.lock();
+        s.running += 1;
+        if s.running == 1 {
+            self.changed.notify_all();
+        }
+        Deadline(self)
+    }
+
+    /// The ticker thread's loop.
+    fn run(&self, engine: &Engine) {
+        let mut s = self.lock();
+        loop {
+            match s.step() {
+                Step::Stop => return,
+                Step::Sleep => {
+                    s = self.changed.wait(s).unwrap_or_else(PoisonError::into_inner);
+                }
+                Step::Tick => {
+                    let (guard, waited) = self
+                        .changed
+                        .wait_timeout(s, TICK)
+                        .unwrap_or_else(PoisonError::into_inner);
+                    s = guard;
+                    // A wake before the tick (only a stop wakes this wait) advances nothing.
+                    if waited.timed_out() && s.step() == Step::Tick {
+                        engine.increment_epoch();
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One running deadline; dropping it ends it.
+struct Deadline<'a>(&'a Clock);
+
+impl Drop for Deadline<'_> {
+    fn drop(&mut self) {
+        let mut s = self.0.lock();
+        s.running = s.running.saturating_sub(1);
+    }
 }
 
 impl Ticker {
     fn start(engine: Engine) -> Result<Self, String> {
-        let (stop, stopped) = mpsc::channel::<()>();
+        let clock = Arc::new(Clock {
+            state: Mutex::new(ClockState {
+                running: 0,
+                stop: false,
+            }),
+            changed: Condvar::new(),
+        });
+        let thread_clock = clock.clone();
         let thread = std::thread::Builder::new()
             .name("rweb-guest-epoch".into())
-            .spawn(move || {
-                while let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(TICK) {
-                    engine.increment_epoch();
-                }
-            })
+            .spawn(move || thread_clock.run(&engine))
             .map_err(|e| format!("the epoch thread cannot start: {e}"))?;
         Ok(Self {
-            stop: Some(stop),
+            clock,
             thread: Some(thread),
         })
     }
@@ -120,7 +242,8 @@ impl Ticker {
 
 impl Drop for Ticker {
     fn drop(&mut self) {
-        drop(self.stop.take());
+        self.clock.lock().stop = true;
+        self.clock.changed.notify_all();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -136,6 +259,12 @@ impl WasmtimeEngine {
     /// An engine keeping at most `capacity` compiled modules (0 keeps none).
     pub fn with_cache_capacity(capacity: usize) -> Result<Self, String> {
         let mut config = Config::new();
+        // Every feature off, then exactly the contract's on: nothing comes from Wasmtime's
+        // defaults, which change between releases.
+        config.wasm_features(WasmFeatures::all(), false);
+        config.wasm_features(FEATURES, true);
+        // Off with relaxed SIMD itself; were it ever on, its results must not differ by machine.
+        config.relaxed_simd_deterministic(true);
         config.epoch_interruption(true);
         config.max_wasm_stack(512 * 1024);
         let engine = Engine::new(&config).map_err(|e| format!("{e}"))?;
@@ -148,9 +277,15 @@ impl WasmtimeEngine {
                     modules: HashMap::new(),
                     order: VecDeque::new(),
                 }),
-                _ticker: ticker,
+                ticker,
             }),
         })
+    }
+
+    /// How many instantiations and calls have a deadline running now (the epoch advances only
+    /// while this is above zero).
+    pub fn running_deadlines(&self) -> usize {
+        self.shared.ticker.clock.lock().running
     }
 
     /// How many compiled modules it keeps now.
@@ -216,6 +351,21 @@ fn compile(engine: &Engine, bytes: &[u8]) -> Result<Module, StopReason> {
         .map(|e| (e.name().to_owned(), kind(&e.ty())))
         .collect();
     contract::check_interface(&imports, &exports)?;
+    // The contract's bounds that the module alone decides. More than one memory cannot pass
+    // validation (multiple memories are outside the feature set); checked again here.
+    let needs = module.resources_required();
+    if needs.num_memories > 1 {
+        return Err(StopReason::Invalid(format!(
+            "the module declares {} memories; a guest has one",
+            needs.num_memories
+        )));
+    }
+    if needs.num_tables as usize > MAX_TABLES {
+        return Err(StopReason::Invalid(format!(
+            "the module declares {} tables; a guest may have at most {MAX_TABLES}",
+            needs.num_tables
+        )));
+    }
     Ok(module)
 }
 
@@ -311,10 +461,17 @@ struct Data {
     output_overflow: bool,
 }
 
-/// Bounds a guest's memory and tables, and remembers when it hit the memory bound.
+/// Bounds a guest's memory and tables for the whole instance, and remembers when it went past
+/// a bound (the trap that follows is that).
 struct Limiter {
     max_memory: usize,
-    hit: bool,
+    /// The elements of all the instance's tables, as granted.
+    table_elements: usize,
+    /// The last table growth granted, as (current, desired), until the next one: undone if
+    /// the growth then fails.
+    granted: Option<(usize, usize)>,
+    /// The guest went past its memory or table bound.
+    over: bool,
 }
 
 impl ResourceLimiter for Limiter {
@@ -325,19 +482,54 @@ impl ResourceLimiter for Limiter {
         _maximum: Option<usize>,
     ) -> wasmtime::Result<bool> {
         if desired > self.max_memory {
-            self.hit = true;
+            self.over = true;
             return Err(wasmtime::Error::msg("the page's memory limit"));
         }
         Ok(true)
     }
 
+    /// Called for each table when it is made (from 0 to its initial size) and when it grows;
+    /// the bound is on all the tables together.
     fn table_growing(
         &mut self,
-        _current: usize,
+        current: usize,
         desired: usize,
         _maximum: Option<usize>,
     ) -> wasmtime::Result<bool> {
-        Ok(desired <= MAX_TABLE_ELEMENTS)
+        self.granted = None;
+        let total = self
+            .table_elements
+            .saturating_sub(current)
+            .saturating_add(desired);
+        if total > MAX_TABLE_ELEMENTS {
+            self.over = true;
+            return Err(wasmtime::Error::msg("the guest's table limit"));
+        }
+        self.table_elements = total;
+        self.granted = Some((current, desired));
+        Ok(true)
+    }
+
+    fn table_grow_failed(&mut self, _error: wasmtime::Error) -> wasmtime::Result<()> {
+        if let Some((current, desired)) = self.granted.take() {
+            self.table_elements = self
+                .table_elements
+                .saturating_sub(desired)
+                .saturating_add(current);
+        }
+        Ok(())
+    }
+
+    fn memories(&self) -> usize {
+        1
+    }
+
+    fn tables(&self) -> usize {
+        MAX_TABLES
+    }
+
+    fn instances(&self) -> usize {
+        1
     }
 }
 
@@ -364,7 +556,9 @@ fn instance_thread(
         Data {
             limiter: Limiter {
                 max_memory: limits.max_memory_bytes,
-                hit: false,
+                table_elements: 0,
+                granted: None,
+                over: false,
             },
             output: Vec::new(),
             max_output: limits.max_output_bytes,
@@ -374,8 +568,13 @@ fn instance_thread(
     );
     store.limiter(|d| &mut d.limiter);
     store.epoch_deadline_trap();
-    store.set_epoch_deadline(ticks);
-    let exports = match instantiate(&mut store, &shared.engine, module) {
+    let made = {
+        // The deadline ends (the guard drops) before the answer goes out.
+        let _deadline = shared.ticker.clock.begin();
+        store.set_epoch_deadline(ticks);
+        instantiate(&mut store, &shared.engine, module)
+    };
+    let exports = match made {
         Ok(e) => e,
         Err(e) => {
             ready.send(Err(classify(&store, &e)));
@@ -383,8 +582,11 @@ fn instance_thread(
         }
     };
     ready.send(Ok(()));
+    let clock = &shared.ticker.clock;
     while let Ok(job) = inbox.recv() {
-        let result = call(&mut store, &exports, ticks, &limits, job.export, &job.input);
+        let result = call(
+            &mut store, &exports, clock, ticks, &limits, job.export, &job.input,
+        );
         let failed = result.is_err();
         job.reply.send(result);
         if failed {
@@ -448,6 +650,7 @@ fn output(mut caller: Caller<'_, Data>, ptr: i32, len: i32) -> wasmtime::Result<
 fn call(
     store: &mut Store<Data>,
     exports: &Exports,
+    clock: &Clock,
     ticks: u64,
     limits: &InstanceLimits,
     export: Export,
@@ -462,6 +665,8 @@ fn call(
     }
     let len = i32::try_from(input.len())
         .map_err(|_| StopReason::Engine("the input of a call is too large".into()))?;
+    // Counted from here until this returns, whichever way it does.
+    let _deadline = clock.begin();
     store.set_epoch_deadline(ticks);
     store.data_mut().output.clear();
     let ptr = exports
@@ -499,7 +704,7 @@ fn call(
 /// Why a call (or instantiation) failed.
 fn classify(store: &Store<Data>, e: &wasmtime::Error) -> StopReason {
     let data = store.data();
-    if data.limiter.hit {
+    if data.limiter.over {
         return StopReason::Memory;
     }
     if data.output_overflow {
@@ -620,6 +825,54 @@ mod tests {
         none.modules.clear();
         none.insert(h(4), module);
         assert!(none.modules.is_empty());
+    }
+
+    #[test]
+    fn the_ticker_sleeps_without_a_timeout_while_no_deadline_runs() {
+        let at = |running, stop| ClockState { running, stop }.step();
+        assert_eq!(at(0, false), Step::Sleep);
+        assert_eq!(at(1, false), Step::Tick);
+        assert_eq!(at(2, false), Step::Tick);
+        assert_eq!(at(0, true), Step::Stop);
+        assert_eq!(at(3, true), Step::Stop);
+    }
+
+    #[test]
+    fn deadlines_are_counted_until_their_guards_drop_on_every_outcome() {
+        let clock = Clock {
+            state: Mutex::new(ClockState {
+                running: 0,
+                stop: false,
+            }),
+            changed: Condvar::new(),
+        };
+        let a = clock.begin();
+        let b = clock.begin();
+        assert_eq!(clock.lock().running, 2);
+        drop(a);
+        assert_eq!(clock.lock().running, 1);
+        drop(b);
+        assert_eq!(clock.lock().running, 0);
+        // A panic while a deadline runs ends it too.
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _d = clock.begin();
+            panic!("a trap of the host's own");
+        }));
+        assert!(unwound.is_err());
+        assert_eq!(clock.lock().running, 0);
+    }
+
+    #[test]
+    fn the_engine_ticks_only_while_a_deadline_runs() {
+        let engine = WasmtimeEngine::new().unwrap();
+        assert_eq!(engine.running_deadlines(), 0);
+        let clock = &engine.shared.ticker.clock;
+        let d = clock.begin();
+        assert_eq!(engine.running_deadlines(), 1);
+        drop(d);
+        assert_eq!(engine.running_deadlines(), 0);
+        // Dropping the engine stops the thread (the drop joins it).
+        drop(engine);
     }
 
     #[test]
