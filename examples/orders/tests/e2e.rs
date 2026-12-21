@@ -33,7 +33,7 @@ use tower::ServiceExt;
 const FRAMES: &str = "application/x-rweb-frame";
 const BROWSER: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
 const MARKDOWN: &str = "text/markdown";
-const VARY: &str = "Accept, X-Rweb-Mode, X-Rweb-Cache, X-Rweb-Data, X-Rweb-Purpose, X-Rweb-Guests";
+const VARY: &str = "Accept, X-Rweb-Mode, X-Rweb-Purpose, X-Rweb-Guests";
 
 /// What must never reach a client, in any response.
 const SECRETS: &[&str] = &[

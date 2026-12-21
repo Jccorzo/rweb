@@ -1,6 +1,6 @@
 //! The guest module's bytes in its page's own stream: sent to a client that says which of the
 //! origin's modules it holds (`X-Rweb-Guests`) and lacks this one, as the stream's last frame
-//! (after the props, in a chunk of its own), compressed once at startup and only within the
+//! (after the page's input, in a chunk of its own), compressed once at startup and only within the
 //! configured bound; never to a client that lists it or says nothing (whose stream stays byte
 //! for byte what it was), and never in frame-only or page-data streams.
 
@@ -139,7 +139,7 @@ fn listing(modules: &[&GuestModule]) -> String {
 }
 
 #[tokio::test]
-async fn a_client_that_lacks_the_module_gets_its_bytes_last_after_the_props() {
+async fn a_client_that_lacks_the_module_gets_its_bytes_last_after_the_input() {
     let module = module(0);
     let server = server(ServerConfig::default().with_guest(module.clone()));
     assert_eq!(server.modules_in_stream(), 0);
@@ -148,7 +148,7 @@ async fn a_client_that_lacks_the_module_gets_its_bytes_last_after_the_props() {
         let answer = get(&server, PAGE, &[(HEADER_GUESTS, value.as_bytes())]).await;
         assert_eq!(answer.status, StatusCode::OK);
         let frames = decode(&answer.body());
-        assert_eq!(kinds(&frames), [0x40, 0x01, 0x42, 0x41, 0x03, 0x45]);
+        assert_eq!(kinds(&frames), [0x40, 0x01, 0x42, 0x41, 0x45]);
         let (Frame::GuestModule(g), Some(Frame::GuestBytes(c))) = (&frames[0], frames.last())
         else {
             panic!("{frames:?}")
@@ -214,7 +214,7 @@ async fn a_client_that_lists_it_or_says_nothing_gets_the_stream_it_always_got() 
     let server = server(ServerConfig::default().with_guest(module.clone()));
     let plain = get(&server, PAGE, &[]).await;
     let frames = decode(&plain.body());
-    assert_eq!(kinds(&frames), [0x40, 0x01, 0x42, 0x41, 0x03]);
+    assert_eq!(kinds(&frames), [0x40, 0x01, 0x42, 0x41]);
     let Frame::GuestModule(g) = &frames[0] else {
         panic!()
     };
@@ -274,6 +274,50 @@ async fn a_module_over_the_bound_is_announced_only() {
         assert_eq!(kinds(&frames).contains(&0x45), sent, "limit {limit}");
         assert_eq!(server.modules_in_stream(), u64::from(sent));
     }
+}
+
+/// A load whose output is larger than any frame may carry, so the page's input cannot go.
+fn too_large(
+    _: rweb::meta::RouteParams,
+    _: rweb::meta::Wants,
+) -> rweb::meta::BoxFuture<Result<rweb::meta::Loaded, rweb::meta::LoadError>> {
+    Box::pin(async {
+        Ok(rweb::meta::Loaded {
+            props: vec![0; rweb_protocol::frame::MAX_FRAME_BYTES as usize + 1],
+            rendered: None,
+        })
+    })
+}
+
+#[tokio::test]
+async fn a_page_whose_input_cannot_go_ends_with_a_server_error_and_never_the_bytes() {
+    let mut page = *rweb_example_orders::manifest()
+        .pages()
+        .iter()
+        .find(|p| p.function == "order_actions")
+        .unwrap();
+    page.load = too_large;
+    page.first_frame = None;
+    let module = module(0);
+    let server = Server::new(
+        bundle().with_page(page),
+        ServerConfig::default().with_guest(module),
+    )
+    .unwrap();
+    let answer = get(&server, PAGE, &[(HEADER_GUESTS, b"")]).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    let frames = decode(&answer.body());
+    // The announcement said the bytes follow; without the input they stay home.
+    let Frame::GuestModule(g) = &frames[0] else {
+        panic!("{frames:?}")
+    };
+    assert_eq!(g.bytes, GuestBytes::Stream);
+    assert_eq!(kinds(&frames), [0x40, 0x01, 0x7F]);
+    let Some(Frame::ServerError(e)) = frames.last() else {
+        panic!("{frames:?}")
+    };
+    assert_eq!(e.status, 500);
+    assert_eq!(server.modules_in_stream(), 0);
 }
 
 #[tokio::test]

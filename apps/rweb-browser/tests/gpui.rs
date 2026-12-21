@@ -1038,7 +1038,7 @@ fn data_stream(
     use rweb::data::PageData;
     use rweb::doc::{DocBlock, Document, InlineSpan};
     use rweb_protocol::frame::Compressed;
-    use rweb_protocol::payload::{EntryPoint, RouteHeader};
+    use rweb_protocol::payload::RouteHeader;
     use rweb_protocol::{Frame, FrameEncoder};
     let mut doc = Document::new()
         .title(title)
@@ -1049,12 +1049,7 @@ fn data_stream(
     let mut enc = FrameEncoder::new(flags);
     enc.push(&Frame::RouteHeader(RouteHeader {
         target: path.to_owned(),
-        entry: Some(EntryPoint {
-            module: "pages".into(),
-            function: "page".into(),
-        }),
         capabilities: CapabilityMask::EMPTY,
-        modules: Vec::new(),
     }))
     .unwrap();
     let raw = PageData::Document(doc).encode().unwrap();

@@ -19,8 +19,8 @@ use futures_core::Stream;
 use rweb::data::PageData;
 use rweb::rpc::RpcError;
 use rweb_protocol::cookie::SiteContext;
-use rweb_protocol::frame::{Compressed, StreamFlags};
-use rweb_protocol::http::{self, DataKind, DataKinds, RequestMode};
+use rweb_protocol::frame::{Compressed, FrameError, StreamFlags, VersionSkew};
+use rweb_protocol::http::{self, DataKind, RequestMode};
 use rweb_protocol::payload::{GuestInput, GuestModule, RouteHeader, ServerError};
 use rweb_protocol::{Frame, FrameDecoder, FrameLimits, RpcName, SchemaHash};
 
@@ -48,7 +48,7 @@ pub enum Method {
 pub enum Credentials {
     /// The jar's cookies for the URL go with it, matched for this kind of request, and the
     /// response's `Set-Cookie` headers are stored. Every request to the page's own origin other
-    /// than a navigation: symbol and asset fetches, server function calls and `OriginHttp`
+    /// than a navigation: guest module fetches, server function calls and `OriginHttp`
     /// requests.
     Include(SiteContext),
     /// A navigation's request for a page: the jar's cookies go as with `Include`, and the
@@ -193,11 +193,10 @@ pub enum TransferKind {
         /// [`Response::reused`]; `None` when the fetcher cannot tell).
         reused: Option<bool>,
     },
-    /// A frame of a page or conflict stream arrived whole.
+    /// A frame of a page stream arrived whole.
     Frame {
-        /// The frame's kind (`route header`, `code`, `props`, `deferred code`, `delta`,
-        /// `guest module`, `guest input`, `first frame`, `document`, `scene`, `guest bytes`,
-        /// `server error`).
+        /// The frame's kind (`route header`, `guest module`, `guest input`, `first frame`,
+        /// `document`, `scene`, `guest bytes`, `server error`).
         kind: &'static str,
         /// The bytes it took on the wire (the stream's header included, for the first).
         bytes: usize,
@@ -316,6 +315,9 @@ pub enum LoadError {
         /// The `Location` header, as sent (it may be relative to `url`).
         location: String,
     },
+    /// The frame stream is of another protocol major: the site's server or this client is out
+    /// of date. Refused at the stream's header, before any frame.
+    Version(VersionSkew),
     /// The frame stream is malformed or breaks a limit.
     Frames(String),
     /// A compressed payload does not decompress to its declared length.
@@ -340,6 +342,7 @@ impl fmt::Display for LoadError {
             Self::Redirect {
                 status, location, ..
             } => write!(f, "it redirects ({status}) to `{location}`, another origin"),
+            Self::Version(skew) => skew.fmt(f),
             Self::Frames(m) => write!(f, "the frame stream is malformed: {m}"),
             Self::Decompress(m) => write!(f, "a compressed frame does not decompress: {m}"),
             Self::TooLarge { what, limit } => write!(f, "{what} is larger than {limit} bytes"),
@@ -403,15 +406,13 @@ pub fn decompress(c: &Compressed, limits: &FrameLimits) -> Result<Vec<u8>, LoadE
     Ok(out)
 }
 
-/// The request for a page: `GET` with the frame media type, the mode, the kinds of page the
-/// client draws from data (`drawn`; no header when none) and, for a client that runs guest
-/// modules, those of the origin it holds (`held`, on a full request only; no header without
-/// it), as a navigation started in cookie context `site`.
+/// The request for a page: `GET` with the frame media type, the mode and, for a client that
+/// runs guest modules, those of the origin it holds (`held`, on a full request only; no
+/// header without it), as a navigation started in cookie context `site`.
 pub fn page_request(
     origin: &str,
     path: &str,
     mode: RequestMode,
-    drawn: DataKinds,
     held: Option<&http::HeldGuests>,
     site: SiteContext,
 ) -> Request {
@@ -419,9 +420,6 @@ pub fn page_request(
         ("accept".into(), http::MEDIA_FRAME.into()),
         (http::HEADER_MODE.into(), mode.as_str().into()),
     ];
-    if let Some(value) = drawn.to_header() {
-        headers.push((http::HEADER_DATA.into(), value));
-    }
     if let Some(held) = held.filter(|_| mode == RequestMode::Full) {
         headers.push((http::HEADER_GUESTS.into(), held.to_header()));
     }
@@ -440,13 +438,9 @@ pub fn page_request(
 pub enum StreamItem {
     /// The route header: the page's route and capabilities.
     Header(RouteHeader),
-    /// The postcard bytes of the props.
-    Props(Vec<u8>),
-    /// The postcard bytes of a stream update.
-    Delta(Vec<u8>),
-    /// The guest module the server offers for the page (`GUEST_MODULE`), first.
+    /// The guest module that runs the page (`GUEST_MODULE`), first.
     GuestModule(GuestModule),
-    /// That module's input for the page (`GUEST_INPUT`), right before the props.
+    /// That module's input for the page (`GUEST_INPUT`), after the page's first frame.
     GuestInput(GuestInput),
     /// The page's first frame, rendered by the server (`FIRST_FRAME_ZSTD`): the bytes of a
     /// view snapshot batch, decompressed but not yet applied to a tree.
@@ -456,20 +450,15 @@ pub enum StreamItem {
     /// [`crate::Runtime::accept_streamed_module`]).
     GuestBytes(Compressed),
     /// A document or scene page's data (`DOCUMENT_ZSTD`, `SCENE_ZSTD`), decompressed and
-    /// decoded: the value the page renders, drawn without its code.
+    /// decoded: the value the page renders.
     Data {
         /// The value.
         data: PageData,
         /// Its encoded size (the frame's payload decompressed).
         bytes: usize,
     },
-    /// The server failed after the header (the stream ends here).
+    /// The server failed (the stream ends here).
     ServerError(ServerError),
-    /// A code bundle or deferred code, dropped as it came: never decompressed or decoded.
-    CodeDropped {
-        /// Its compressed size.
-        bytes: usize,
-    },
 }
 
 /// A frame stream decoded as its chunks arrive. See the module documentation.
@@ -536,10 +525,7 @@ impl PageStream {
         loop {
             if !self.pending.is_empty() {
                 let mut input = &self.pending[..];
-                let frame = self
-                    .decoder
-                    .feed(&mut input)
-                    .map_err(|e| LoadError::Frames(e.to_string()))?;
+                let frame = self.decoder.feed(&mut input).map_err(frame_error)?;
                 let used = self.pending.len() - input.len();
                 self.pending.drain(..used);
                 self.frame_bytes += used;
@@ -555,9 +541,7 @@ impl PageStream {
                 if !self.pending.is_empty() {
                     return Err(LoadError::Frames("bytes after the last frame".into()));
                 }
-                self.decoder
-                    .finish()
-                    .map_err(|e| LoadError::Frames(e.to_string()))?;
+                self.decoder.finish().map_err(frame_error)?;
                 return Ok(None);
             }
             match next_chunk(&mut self.body).await {
@@ -573,12 +557,7 @@ impl PageStream {
 
     fn item(&self, frame: Frame) -> Result<StreamItem, LoadError> {
         Ok(match frame {
-            Frame::CodeBundle(c) | Frame::DeferredCode(c) => StreamItem::CodeDropped {
-                bytes: c.bytes.len(),
-            },
             Frame::RouteHeader(h) => StreamItem::Header(h),
-            Frame::InitialProps(p) => StreamItem::Props(p),
-            Frame::StreamDelta(d) => StreamItem::Delta(d),
             Frame::GuestModule(g) => StreamItem::GuestModule(g),
             Frame::GuestInput(i) => StreamItem::GuestInput(i),
             Frame::FirstFrame(c) => StreamItem::FirstFrame(decompress(&c, &self.limits)?),
@@ -599,14 +578,19 @@ impl PageStream {
     }
 }
 
+/// A decoder's error as a load error: a stream of another major says which side is out of
+/// date.
+fn frame_error(e: FrameError) -> LoadError {
+    match e.version_skew() {
+        Some(skew) => LoadError::Version(skew),
+        None => LoadError::Frames(e.to_string()),
+    }
+}
+
 /// The name a frame has in the transfer log.
 fn frame_kind(frame: &Frame) -> &'static str {
     match frame {
         Frame::RouteHeader(_) => "route header",
-        Frame::CodeBundle(_) => "code",
-        Frame::InitialProps(_) => "props",
-        Frame::DeferredCode(_) => "deferred code",
-        Frame::StreamDelta(_) => "delta",
         Frame::GuestModule(_) => "guest module",
         Frame::GuestInput(_) => "guest input",
         Frame::FirstFrame(_) => "first frame",
@@ -628,13 +612,12 @@ pub async fn open_page(
     origin: &str,
     path: &str,
     mode: RequestMode,
-    drawn: DataKinds,
     held: Option<&http::HeldGuests>,
     site: SiteContext,
     limits: &RuntimeLimits,
     stats: &TransferStats,
 ) -> Result<PageStream, LoadError> {
-    let request = page_request(origin, path, mode, drawn, held, site);
+    let request = page_request(origin, path, mode, held, site);
     open_request(fetcher, origin, request, limits, stats).await
 }
 
@@ -642,8 +625,7 @@ pub async fn open_page(
 /// navigation the user may start (see [`crate::ahead`]), as a navigation started in cookie
 /// context `site`: marked with [`http::HEADER_PURPOSE`], carrying the cookies that navigation
 /// would carry and storing none ([`Credentials::Ahead`]), and no other header than a page
-/// request carries (no data kinds and no modules held: a frame-only answer does not depend on
-/// them).
+/// request carries (no modules held: a frame-only answer does not depend on them).
 pub fn ahead_request(origin: &str, path: &str, site: SiteContext) -> Request {
     Request {
         method: Method::Get,
@@ -1074,9 +1056,7 @@ mod tests {
     fn stream_bytes(input: &[u8]) -> Vec<u8> {
         let header = RouteHeader {
             target: "/x".into(),
-            entry: None,
             capabilities: Default::default(),
-            modules: vec![],
         };
         let mut enc = FrameEncoder::new(StreamFlags::NONE);
         enc.push(&Frame::GuestModule(GuestModule {
@@ -1093,7 +1073,6 @@ mod tests {
             input: input.to_vec(),
         }))
         .unwrap();
-        enc.push(&Frame::InitialProps(vec![])).unwrap();
         enc.finish().unwrap()
     }
 
@@ -1121,7 +1100,7 @@ mod tests {
             }
             out
         });
-        assert_eq!(items.len(), 5);
+        assert_eq!(items.len(), 4);
         assert!(matches!(&items[0], StreamItem::GuestModule(g) if g.module == [7; 32]));
         assert!(matches!(&items[1], StreamItem::Header(h) if h.target == "/x"));
         assert_eq!(items[2], StreamItem::FirstFrame(b"frame".to_vec()));
@@ -1175,13 +1154,7 @@ mod tests {
             .collect();
         assert_eq!(
             frames.iter().map(|f| f.0).collect::<Vec<_>>(),
-            [
-                "guest module",
-                "route header",
-                "first frame",
-                "guest input",
-                "props"
-            ]
+            ["guest module", "route header", "first frame", "guest input",]
         );
         assert!(frames.iter().all(|f| f.1 > 0));
         let total: usize = frames.iter().map(|f| f.1).sum();
@@ -1239,6 +1212,30 @@ mod tests {
         };
         let mut s = PageStream::new(r, FrameLimits::DEFAULT, Default::default()).unwrap();
         assert!(matches!(block_on(s.next()), Err(LoadError::Frames(_))));
+    }
+
+    #[test]
+    fn a_stream_of_another_major_says_which_side_is_out_of_date() {
+        // What the frames after the header hold does not matter: the header is refused.
+        let mut older = stream_bytes(&[1]);
+        older[4] = 1;
+        let mut newer = stream_bytes(&[1]);
+        newer[4] = 3;
+        for (bytes, skew) in [
+            (older, VersionSkew::SiteOutOfDate),
+            (newer, VersionSkew::ClientOutOfDate),
+        ] {
+            let r = Response {
+                reused: None,
+                url: "http://o/p".into(),
+                status: 200,
+                headers: vec![("content-type".into(), http::MEDIA_FRAME.into())],
+                body: Canned::full(200, "", &bytes).body.body(),
+            };
+            let mut s = PageStream::new(r, FrameLimits::DEFAULT, Default::default()).unwrap();
+            assert_eq!(block_on(s.next()), Err(LoadError::Version(skew)));
+            assert_eq!(LoadError::Version(skew).to_string(), skew.message());
+        }
     }
 
     #[test]
@@ -1310,7 +1307,6 @@ mod tests {
                 "http://o",
                 "/p",
                 RequestMode::Full,
-                DataKinds::NONE,
                 None,
                 SiteContext::SameSite,
                 &limits,
@@ -1347,7 +1343,6 @@ mod tests {
                 "http://o",
                 path,
                 RequestMode::Full,
-                DataKinds::NONE,
                 None,
                 site,
                 &limits,

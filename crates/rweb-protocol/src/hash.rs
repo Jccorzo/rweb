@@ -1,10 +1,9 @@
-//! Content hashes: [`SymbolHash`] names one item of client source, [`SchemaHash`] names the wire
-//! shape of one server function.
+//! The schema hash: [`SchemaHash`] names one version of one server function.
 
 use core::fmt;
 use core::str::FromStr;
 
-use serde::de::{self, Visitor};
+use serde::de;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Why a hash could not be read from text.
@@ -19,7 +18,7 @@ pub enum HashParseError {
     },
     /// A character that is not a hex digit, at this byte offset of the text.
     NotHex(usize),
-    /// A schema hash did not start with `0x`.
+    /// The text did not start with `0x`.
     MissingPrefix,
 }
 
@@ -63,127 +62,13 @@ fn decode_hex(text: &str, out: &mut [u8], offset: usize) -> Result<(), HashParse
     Ok(())
 }
 
-/// The BLAKE3 hash of one top-level item of projected client source.
+/// The schema hash of one server function: 64 bits that name the function as one server build
+/// serves it. A client page gets the hash of each function it may call in its input, and sends
+/// it with each call; a server that no longer has that hash answers `409` (see
+/// [`STATUS_SCHEMA_CONFLICT`](crate::http::STATUS_SCHEMA_CONFLICT)).
 ///
-/// The hash is `blake3(item_source_utf8)`, unkeyed, so anyone holding the item's text can check
-/// it: a client verifies every item it receives (in a code bundle or from
-/// [`symbol_path`](crate::http::symbol_path)) before using it.
-///
-/// Text form: 64 lowercase hex digits (parsing accepts either case). Serde: the hex string in
-/// human-readable formats, 32 raw bytes otherwise.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SymbolHash([u8; 32]);
-
-impl SymbolHash {
-    /// Size of the hash in bytes.
-    pub const LEN: usize = 32;
-
-    /// Hashes the UTF-8 bytes of an item's source.
-    pub fn of(source: &[u8]) -> Self {
-        Self(*blake3::hash(source).as_bytes())
-    }
-
-    /// Wraps raw hash bytes (for example read from a frame).
-    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
-        Self(bytes)
-    }
-
-    /// The raw hash bytes.
-    pub const fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
-
-    /// Whether `source` hashes to this value.
-    pub fn verifies(&self, source: &[u8]) -> bool {
-        Self::of(source) == *self
-    }
-}
-
-impl fmt::Display for SymbolHash {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for byte in self.0 {
-            write!(f, "{byte:02x}")?;
-        }
-        Ok(())
-    }
-}
-
-impl fmt::Debug for SymbolHash {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "SymbolHash({self})")
-    }
-}
-
-impl FromStr for SymbolHash {
-    type Err = HashParseError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let mut out = [0u8; 32];
-        decode_hex(s, &mut out, 0)?;
-        Ok(Self(out))
-    }
-}
-
-impl Serialize for SymbolHash {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if serializer.is_human_readable() {
-            serializer.collect_str(self)
-        } else {
-            serializer.serialize_bytes(&self.0)
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for SymbolHash {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct HashVisitor;
-
-        impl<'de> Visitor<'de> for HashVisitor {
-            type Value = SymbolHash;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a BLAKE3 hash as 64 hex digits or 32 bytes")
-            }
-
-            fn visit_str<E: de::Error>(self, v: &str) -> Result<SymbolHash, E> {
-                v.parse().map_err(E::custom)
-            }
-
-            fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<SymbolHash, E> {
-                let bytes: [u8; 32] = v
-                    .try_into()
-                    .map_err(|_| E::invalid_length(v.len(), &self))?;
-                Ok(SymbolHash(bytes))
-            }
-
-            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<SymbolHash, A::Error> {
-                let mut bytes = [0u8; 32];
-                for (i, slot) in bytes.iter_mut().enumerate() {
-                    *slot = seq
-                        .next_element()?
-                        .ok_or_else(|| de::Error::invalid_length(i, &self))?;
-                }
-                if seq.next_element::<u8>()?.is_some() {
-                    return Err(de::Error::invalid_length(33, &self));
-                }
-                Ok(SymbolHash(bytes))
-            }
-        }
-
-        if deserializer.is_human_readable() {
-            deserializer.deserialize_str(HashVisitor)
-        } else {
-            deserializer.deserialize_bytes(HashVisitor)
-        }
-    }
-}
-
-/// The schema hash of one server function: 64 bits of a domain-separated BLAKE3 hash over the
-/// canonical form of its name, argument types, return type and every declaration those reach.
-///
-/// It is computed in exactly one place, [`schema_hash`](crate::schema::schema_hash) (behind the
-/// `syntax` feature), by the server's build step; client stubs carry the value the build step
-/// wrote into them.
+/// This crate only carries the value. The server computes it, in one place, from the function's
+/// name and the guest module it serves; a client never computes one.
 ///
 /// Text form (the `X-Rweb-Schema` header): `0x` followed by exactly 16 uppercase hex digits,
 /// such as `0x8F2A19C04411B002`; parsing accepts either case but requires the prefix and all 16
@@ -192,7 +77,7 @@ impl<'de> Deserialize<'de> for SymbolHash {
 pub struct SchemaHash(u64);
 
 impl SchemaHash {
-    /// Wraps a raw value (for example the literal a client stub carries).
+    /// Wraps a raw value (for example one read from a page's input).
     pub const fn from_u64(value: u64) -> Self {
         Self(value)
     }
@@ -253,49 +138,6 @@ impl<'de> Deserialize<'de> for SchemaHash {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn symbol_hash_is_plain_blake3_and_round_trips_as_hex() {
-        let hash = SymbolHash::of(b"pub fn a() {}");
-        assert_eq!(hash.as_bytes(), blake3::hash(b"pub fn a() {}").as_bytes());
-        let text = hash.to_string();
-        assert_eq!(text.len(), 64);
-        assert!(
-            text.bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        );
-        assert_eq!(text.parse::<SymbolHash>().unwrap(), hash);
-        assert_eq!(text.to_uppercase().parse::<SymbolHash>().unwrap(), hash);
-        assert!(hash.verifies(b"pub fn a() {}"));
-        assert!(!hash.verifies(b"pub fn a() { }"));
-    }
-
-    #[test]
-    fn symbol_hash_rejects_bad_text() {
-        assert_eq!(
-            "abc".parse::<SymbolHash>(),
-            Err(HashParseError::Length {
-                expected: 64,
-                found: 3
-            })
-        );
-        let mut bad = "0".repeat(64);
-        bad.replace_range(10..11, "g");
-        assert_eq!(bad.parse::<SymbolHash>(), Err(HashParseError::NotHex(10)));
-    }
-
-    #[test]
-    fn symbol_hash_serde_is_hex_for_json_and_bytes_for_postcard() {
-        let hash = SymbolHash::of(b"x");
-        let json = serde_json::to_string(&hash).unwrap();
-        assert_eq!(json, format!("\"{hash}\""));
-        assert_eq!(serde_json::from_str::<SymbolHash>(&json).unwrap(), hash);
-        let bytes = postcard::to_allocvec(&hash).unwrap();
-        assert_eq!(bytes.len(), 33);
-        assert_eq!(bytes[0], 32);
-        assert_eq!(postcard::from_bytes::<SymbolHash>(&bytes).unwrap(), hash);
-        assert!(postcard::from_bytes::<SymbolHash>(&[3, 1, 2, 3]).is_err());
-    }
 
     #[test]
     fn schema_hash_text_form() {

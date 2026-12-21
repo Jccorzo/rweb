@@ -26,8 +26,8 @@ use crate::caps::{Capability, CapabilityMask};
 use crate::http::DataKind;
 use crate::route::RoutePattern;
 
-/// The arguments of `#[page(..)]`: a route literal and an optional `loader = path`. The macro
-/// and the server's projector read the attribute with this one parser.
+/// The arguments of `#[page(..)]`: a route literal and an optional `loader = path`, as the
+/// macro reads them.
 #[derive(Clone, Debug)]
 pub struct PageArgs {
     /// The route, as written.

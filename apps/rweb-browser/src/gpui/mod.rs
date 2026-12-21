@@ -1394,8 +1394,8 @@ impl BrowserWindow {
             PageView::Error(e) => {
                 ui.scene = None;
                 ui.shown = None;
-                return error_page("The page could not be shown", &e.to_string(), true, cx)
-                    .into_any_element();
+                let (title, retry) = crate::tab::error_heading(&e);
+                return error_page(title, &e.to_string(), retry, cx).into_any_element();
             }
             PageView::Crashed(reason) => {
                 ui.scene = None;

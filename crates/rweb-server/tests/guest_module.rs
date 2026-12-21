@@ -93,25 +93,41 @@ fn decode(bytes: &[u8]) -> Vec<Frame> {
     frames
 }
 
+/// What the loader of the page at `path` produces.
+async fn loaded_props(path: &str) -> Vec<u8> {
+    let manifest = rweb_example_orders::manifest();
+    let (page, params) = manifest
+        .pages()
+        .iter()
+        .find_map(|p| p.pattern().unwrap().matches(path).map(|m| (p, m)))
+        .unwrap();
+    (page.load)(params, rweb::meta::Wants::Props)
+        .await
+        .unwrap()
+        .props
+}
+
 #[tokio::test]
-async fn the_page_it_serves_announces_the_module_first_and_its_input_before_the_props() {
+async fn the_page_it_serves_announces_the_module_first_and_its_input_last() {
     let module = loaded();
     let server = Server::new(bundle(), ServerConfig::default().with_guest(module.clone())).unwrap();
     let frames = decode(&frames_of(&server, "/orders/1/actions").await);
     let kinds: Vec<u8> = frames.iter().map(|f| f.kind().as_u8()).collect();
     // The page's first frame (`tests/first_frame.rs`) goes right before the input.
-    assert_eq!(kinds, [0x40, 0x01, 0x42, 0x41, 0x03]);
-    let (Frame::GuestModule(g), Frame::GuestInput(i), Frame::InitialProps(props)) =
-        (&frames[0], &frames[3], &frames[4])
-    else {
-        panic!("expected the module first, then the input and the props: {frames:?}")
+    assert_eq!(kinds, [0x40, 0x01, 0x42, 0x41]);
+    let (Frame::GuestModule(g), Frame::GuestInput(i)) = (&frames[0], &frames[3]) else {
+        panic!("expected the module first and the input last: {frames:?}")
     };
     assert_eq!(&g.module, module.hash());
     assert_eq!(g.size as usize, module.bytes().len());
     assert_eq!(g.contract, rweb_view::guest::CONTRACT);
     assert_eq!(g.level, rweb_view::vocab::LEVEL);
     let input: rweb::guest::PageInput = postcard::from_bytes(&i.input).unwrap();
-    assert_eq!(&input.props, props, "the props the interpreted page gets");
+    assert_eq!(
+        input.props,
+        loaded_props("/orders/1/actions").await,
+        "what the loader produced"
+    );
     let schema = |name: &str| {
         server
             .schema(&RpcName::parse(name).unwrap())

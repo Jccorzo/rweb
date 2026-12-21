@@ -14,8 +14,8 @@
 //!
 //! The client runtime (crate `rweb-runtime`) builds its guest pages on this and carries out
 //! their requests with its fetcher, grants and store; the wasm shell does the same on the web
-//! platform. The crate reads no clock, starts no thread and links no engine, network stack or
-//! interpreter, and builds for `wasm32-unknown-unknown`.
+//! platform. The crate reads no clock, starts no thread and links no engine or network stack,
+//! and builds for `wasm32-unknown-unknown`.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]

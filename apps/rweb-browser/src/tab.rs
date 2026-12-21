@@ -103,6 +103,7 @@ use std::task::{Context, Poll};
 use rweb::data::PageData;
 use rweb_flow::fenwick::ScrollAnchor;
 use rweb_protocol::cookie::SiteContext;
+use rweb_protocol::frame::VersionSkew;
 use rweb_runtime::ahead::{Held, HeldPage};
 use rweb_runtime::caps::{Ask, GrantScope, Prompt};
 use rweb_runtime::guest::{GuestPage, GuestPageInfo};
@@ -2205,6 +2206,18 @@ async fn join(a: impl Future<Output = ()>, b: impl Future<Output = ()>) {
         }
     })
     .await
+}
+
+/// The heading of the error page that shows `error`, and whether the page offers to try
+/// again: the one place that decides them, for every surface that draws the page. A stream of
+/// another protocol major says which side is out of date; trying again helps only when it is
+/// the site (it may be updated meanwhile).
+pub fn error_heading(error: &TabError) -> (&'static str, bool) {
+    match error {
+        TabError::Version(VersionSkew::SiteOutOfDate) => ("This site is out of date", true),
+        TabError::Version(VersionSkew::ClientOutOfDate) => ("This browser is out of date", false),
+        _ => ("The page could not be shown", true),
+    }
 }
 
 /// A guest's banner, as the tab's error.

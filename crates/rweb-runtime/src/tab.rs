@@ -36,8 +36,9 @@ use std::task::Waker;
 
 use rweb::data::PageData;
 use rweb_protocol::cookie::SiteContext;
+use rweb_protocol::frame::VersionSkew;
 use rweb_protocol::frame::{Compressed, StreamFlags};
-use rweb_protocol::http::{DataKinds, RequestMode};
+use rweb_protocol::http::RequestMode;
 use rweb_protocol::payload::{GuestBytes, GuestModule as GuestOffer, RouteHeader};
 use rweb_protocol::{Capability, RoutePattern};
 
@@ -55,6 +56,9 @@ pub struct NavId(pub u64);
 pub enum TabError {
     /// The network, the server or the stream failed.
     Load(Diagnostic),
+    /// The site's server and this client speak different majors of the protocol: the one that
+    /// is out of date says which. Nothing of the page was shown.
+    Version(VersionSkew),
     /// The server said the page failed (a status and its message).
     Server {
         /// The status.
@@ -99,9 +103,6 @@ pub enum TabError {
 pub enum NoGuest {
     /// The server offered no guest module for the page.
     NotOffered,
-    /// The server announced the page's guest module and sent no input for it, so it cannot
-    /// start.
-    NoInput,
     /// The server announced the page's guest module, and the runtime has no guest engine to
     /// run it on ([`crate::Runtime::with_guest_engine`]).
     NoEngine,
@@ -111,9 +112,6 @@ impl fmt::Display for NoGuest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotOffered => f.write_str("the server offered no module for this page"),
-            Self::NoInput => {
-                f.write_str("the server announced the page's module without its input")
-            }
             Self::NoEngine => f.write_str("this browser has no engine to run the page's module"),
         }
     }
@@ -123,6 +121,7 @@ impl fmt::Display for TabError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Load(d) => write!(f, "the page did not load: {d}"),
+            Self::Version(skew) => skew.fmt(f),
             Self::Server { status, message } => {
                 write!(f, "the server failed ({status}): {message}")
             }
@@ -955,6 +954,14 @@ impl TabInstance {
     }
 }
 
+/// Why loading `path` failed, as a tab says it: the one place a load error becomes a tab's.
+fn load_error(path: &str, e: LoadError) -> TabError {
+    match e {
+        LoadError::Version(skew) => TabError::Version(skew),
+        e => TabError::Load(Diagnostic::general(path, e.to_string())),
+    }
+}
+
 /// The route values of `path` under route `target` (none when it does not match).
 fn route_values(target: &str, path: &str) -> Vec<(String, String)> {
     RoutePattern::parse(target)
@@ -1253,7 +1260,6 @@ impl TabHandle {
             &ctx.origin,
             path,
             RequestMode::Full,
-            DataKinds::ALL,
             held.as_ref(),
             site,
             &limits,
@@ -1271,13 +1277,13 @@ impl TabHandle {
                 status,
                 location,
             },
-            e => TabError::Load(Diagnostic::general(path, e.to_string())),
+            e => load_error(path, e),
         })?;
         // Where the redirects the fetcher followed ended (`open_page` checked the origin).
         let landed =
             crate::nav::parse_url(stream.url()).map_or_else(|_| path.to_owned(), |u| u.path);
         let path = landed.as_str();
-        let load_err = |e: LoadError| TabError::Load(Diagnostic::general(path, e.to_string()));
+        let load_err = |e: LoadError| load_error(path, e);
         let malformed = |why: &str| load_err(LoadError::Frames(why.into()));
         let mut header: Option<RouteHeader> = None;
         let mut guest: Option<GuestOffer> = None;
@@ -1347,13 +1353,6 @@ impl TabHandle {
                     tab.enforce_memory();
                     return Ok(());
                 }
-                // The page's part of the stream ended without the module's input.
-                Some(StreamItem::Props(_)) if guest.is_some() => {
-                    return Err(TabError::NoGuest(NoGuest::NoInput));
-                }
-                Some(StreamItem::Props(_)) => return Err(malformed("props before a route header")),
-                // Neither is for this client: read past, never kept.
-                Some(StreamItem::CodeDropped { .. } | StreamItem::Delta(_)) => {}
                 // Only after the page's input, read there; the decoder refuses them anywhere
                 // else.
                 Some(StreamItem::GuestBytes(_)) => {}
@@ -1374,13 +1373,7 @@ impl TabHandle {
     /// tab closes) ends them, and the stream is dropped. The held page stays as it is either
     /// way: whoever runs the guest fetches the module from its address then.
     async fn module_bytes(&self, nav: NavId, stream: &mut crate::transport::PageStream) {
-        let item = loop {
-            match stream.next().await {
-                // What a stream may still carry before the bytes, for no use here.
-                Ok(Some(StreamItem::Props(_) | StreamItem::Delta(_))) => {}
-                other => break other,
-            }
-        };
+        let item = stream.next().await;
         let mut tab = self.borrow_mut();
         match item {
             Ok(Some(StreamItem::GuestBytes(c))) if tab.is_newest(nav) => {

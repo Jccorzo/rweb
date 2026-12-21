@@ -1,7 +1,7 @@
 //! The drawing side of a page's view batches (`docs/VIEW.md`): a [`ViewReader`] keeps the
 //! retained [`Tree`] the batches build and is the one place that decides what is shown when a
-//! batch cannot be. Only bytes reach it (a batch's encoding), whoever produced them: an
-//! interpreted page, a guest, a server.
+//! batch cannot be. Only bytes reach it (a batch's encoding), whoever produced them: a guest
+//! or a server.
 
 use std::rc::Rc;
 

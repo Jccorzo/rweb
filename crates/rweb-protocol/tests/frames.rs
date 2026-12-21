@@ -1,14 +1,11 @@
-//! Property tests: the frame codec under arbitrary chunking and arbitrary input, and the cache
-//! digest.
+//! Property tests: the frame codec under arbitrary chunking and arbitrary input.
 
 use proptest::prelude::*;
 use rweb_protocol::caps::CapabilityMask;
-use rweb_protocol::cuckoo::{CacheDigest, DigestFull};
 use rweb_protocol::frame::{
     Compressed, Frame, FrameDecoder, FrameEncoder, FrameError, FrameLimits, StreamFlags,
 };
-use rweb_protocol::hash::SymbolHash;
-use rweb_protocol::payload::{EntryPoint, ManifestItem, ModuleManifest, RouteHeader, ServerError};
+use rweb_protocol::payload::{GuestBytes, GuestInput, GuestModule, RouteHeader, ServerError};
 
 fn config() -> ProptestConfig {
     ProptestConfig {
@@ -19,37 +16,15 @@ fn config() -> ProptestConfig {
 
 // ---- frames ---------------------------------------------------------------------------------
 
-fn hash() -> impl Strategy<Value = SymbolHash> {
-    any::<[u8; 32]>().prop_map(SymbolHash::from_bytes)
-}
-
 fn name() -> impl Strategy<Value = String> {
     "[a-z_][a-z0-9_:/{}]{0,12}"
 }
 
 fn route_header() -> impl Strategy<Value = RouteHeader> {
-    let module =
-        (name(), prop::collection::vec((hash(), any::<bool>()), 0..6)).prop_map(|(name, items)| {
-            ModuleManifest {
-                name,
-                items: items
-                    .into_iter()
-                    .map(|(hash, bundled)| ManifestItem { hash, bundled })
-                    .collect(),
-            }
-        });
-    (
-        name(),
-        prop::option::of((name(), name())),
-        0u32..128,
-        prop::collection::vec(module, 0..4),
-    )
-        .prop_map(|(target, entry, caps, modules)| RouteHeader {
-            target,
-            entry: entry.map(|(module, function)| EntryPoint { module, function }),
-            capabilities: CapabilityMask::from_bits(caps).unwrap(),
-            modules,
-        })
+    (name(), 0u32..128).prop_map(|(target, caps)| RouteHeader {
+        target,
+        capabilities: CapabilityMask::from_bits(caps).unwrap(),
+    })
 }
 
 fn bytes(max: usize) -> impl Strategy<Value = Vec<u8>> {
@@ -67,37 +42,76 @@ fn server_error() -> impl Strategy<Value = ServerError> {
     (any::<u16>(), ".{0,20}").prop_map(|(status, message)| ServerError { status, message })
 }
 
+fn guest_module() -> impl Strategy<Value = GuestModule> {
+    (
+        any::<[u8; 32]>(),
+        any::<u32>(),
+        any::<u32>(),
+        any::<u32>(),
+        any::<bool>(),
+    )
+        .prop_map(|(module, size, contract, level, follow)| GuestModule {
+            module,
+            size,
+            contract,
+            level,
+            bytes: if follow {
+                GuestBytes::Stream
+            } else {
+                GuestBytes::Address
+            },
+        })
+}
+
 /// A valid stream: its flags and its frames, in an order the rules allow.
 fn stream() -> impl Strategy<Value = (StreamFlags, Vec<Frame>)> {
     (
-        0u8..16,
+        0u8..3,
         route_header(),
-        compressed(),
+        prop::option::of(guest_module()),
+        prop::option::of(compressed()),
         bytes(64),
-        prop::collection::vec(
-            prop_oneof![compressed().prop_map(Some), bytes(32).prop_map(|_| None)],
-            0..4,
-        ),
-        prop::collection::vec(bytes(32), 0..4),
+        compressed(),
+        any::<bool>(),
         prop::option::of(server_error()),
-        0usize..4,
+        0usize..6,
     )
         .prop_map(
-            |(flag_bits, header, code, props, deferred, deltas, error, error_at)| {
-                let flags = StreamFlags::from_bits(flag_bits).unwrap();
-                let mut frames = vec![Frame::RouteHeader(header.clone())];
-                if header.bundles_code() {
-                    frames.push(Frame::CodeBundle(code));
-                }
-                if !flags.contains(StreamFlags::CODE_ONLY) {
-                    frames.push(Frame::InitialProps(props));
-                }
-                if flags.contains(StreamFlags::HAS_DEFERRED_CODE) {
-                    frames.extend(deferred.into_iter().flatten().map(Frame::DeferredCode));
-                }
-                if flags.contains(StreamFlags::LIVE_STREAM) {
-                    frames.extend(deltas.into_iter().map(Frame::StreamDelta));
-                }
+            |(shape, header, module, frame, input, data, scene, error, error_at)| {
+                let mut frames = Vec::new();
+                let flags = match shape {
+                    // An interactive page, with or without a module.
+                    0 => {
+                        if let Some(m) = &module {
+                            frames.push(Frame::GuestModule(m.clone()));
+                        }
+                        frames.push(Frame::RouteHeader(header));
+                        frames.extend(frame.map(Frame::FirstFrame));
+                        if let Some(m) = module {
+                            frames.push(Frame::GuestInput(GuestInput { input }));
+                            if m.bytes == GuestBytes::Stream {
+                                frames.push(Frame::GuestBytes(data));
+                            }
+                        }
+                        StreamFlags::NONE
+                    }
+                    // Frame-only: the header and at most one frame.
+                    1 => {
+                        frames.push(Frame::RouteHeader(header));
+                        frames.extend(frame.map(Frame::FirstFrame));
+                        StreamFlags::FRAME_ONLY
+                    }
+                    // A document or scene page.
+                    _ => {
+                        frames.push(Frame::RouteHeader(header));
+                        frames.push(if scene {
+                            Frame::Scene(data)
+                        } else {
+                            Frame::Document(data)
+                        });
+                        StreamFlags::PAGE_DATA
+                    }
+                };
                 if let Some(error) = error {
                     // An error may replace any frame and ends the stream.
                     frames.truncate(error_at.min(frames.len()));
@@ -163,7 +177,7 @@ proptest! {
         body in bytes(512),
         cuts in prop::collection::vec(any::<usize>(), 0..8),
     ) {
-        let mut input = if valid_prefix { b"RWEB\x01\x00".to_vec() } else { Vec::new() };
+        let mut input = if valid_prefix { b"RWEB\x02\x00".to_vec() } else { Vec::new() };
         input.extend_from_slice(&body);
         let limits = FrameLimits::DEFAULT;
         let mut dec = FrameDecoder::new(limits);
@@ -202,41 +216,5 @@ proptest! {
         }
         // Any outcome but a panic is acceptable.
         let _ = decode_chunked(&chunks(&bytes, cuts), FrameLimits::DEFAULT.with_max_stream_bytes(1 << 20));
-    }
-}
-
-// ---- cache digest -----------------------------------------------------------------------------
-
-proptest! {
-    #![proptest_config(config())]
-
-    #[test]
-    fn digest_has_no_false_negatives_and_round_trips(
-        items in prop::collection::vec(hash(), 0..160),
-    ) {
-        let mut digest = CacheDigest::new();
-        let mut kept = Vec::new();
-        for item in &items {
-            let before = digest.clone();
-            match digest.insert(item) {
-                Ok(_) => kept.push(*item),
-                Err(DigestFull) => prop_assert_eq!(&digest, &before),
-            }
-        }
-        for item in &kept {
-            prop_assert!(digest.contains(item));
-        }
-        let from_bytes = CacheDigest::from_bytes(&digest.to_bytes());
-        prop_assert_eq!(&from_bytes, &digest);
-        let header = digest.to_header();
-        prop_assert_eq!(header.len(), CacheDigest::HEADER_LEN);
-        prop_assert_eq!(CacheDigest::from_header(&header).unwrap(), digest);
-    }
-
-    #[test]
-    fn any_256_bytes_are_a_digest(raw in prop::collection::vec(any::<u8>(), 256)) {
-        let bytes: [u8; 256] = raw.try_into().unwrap();
-        let digest = CacheDigest::from_bytes(&bytes);
-        prop_assert_eq!(digest.to_bytes(), bytes);
     }
 }

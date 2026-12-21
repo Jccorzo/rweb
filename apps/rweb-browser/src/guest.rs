@@ -1,13 +1,13 @@
 //! Guest pages in a browser tab: running the WebAssembly module a page's frame stream
-//! announced (`GUEST_MODULE`, the stream's first frame). The browser interprets no page code:
-//! an interactive page runs as its guest, or it does not run.
+//! announced (`GUEST_MODULE`, the stream's first frame). An interactive page runs as its
+//! guest, or it does not run.
 //!
 //! # Two halves, one state
 //!
 //! The module is fetched and compiled as soon as the stream announces it, while the rest of
-//! the stream (the page's first frame, its input, the props) arrives: `prepare`. The runtime
-//! tab holds the page when its props arrive (`TabState::Held`: its code dropped unread), and
-//! the guest starts once both the compiled module and the page are there: `start`.
+//! the stream (the route header, the page's first frame, its input) arrives: `prepare`. The
+//! runtime tab holds the page when its input arrives (`TabState::Held`), and the guest starts
+//! once both the compiled module and the page are there: `start`.
 //!
 //! A tab's guest has one home, its [`GuestCell`], shared by the tab and the future of the
 //! navigation that loads the page. Its value ([`GuestRun`]) moves only in
@@ -18,14 +18,14 @@
 //!   (none) ──refuse──▶ Failed(offer)          (the page came with no module)
 //!   Announced ──Verified(memory | disk)──▶ Compiling   (the runtime held it already)
 //!   Announced ──Fetch(stream | address)──▶ Fetching    Announced ──Fail(offer)──▶ Failed
-//!   Fetching(stream) ──Verified(stream)──▶ Compiling   (the bytes after the props checked)
+//!   Fetching(stream) ──Verified(stream)──▶ Compiling   (the bytes after the input checked)
 //!   Fetching(stream) ──Refetch──▶ Fetching(address)    (they did not come, or did not check)
 //!   Fetching(address) ──Verified(fetched | memory | disk)──▶ Compiling
 //!   Fetching(address) ──Fail(fetch | verify)──▶ Failed
 //!   Compiling ──Compiled(module)──▶ Compiled  Compiling ──Fail(compile)──▶ Failed
 //!   Compiled ──Start(page)──▶ Page            (only once a page is bound)
 //!   Page ──Fail(compile | start)──▶ Failed    (it stopped before it ran; the guest page closes)
-//!   any before Page ──Fail(offer)──▶ Failed   (the stream sent no input for the module)
+//!   any before Page ──Fail(offer)──▶ Failed   (the runtime tab cannot run the module)
 //!   any before it ran ──Fail(interrupted)──▶ Failed  (the user stopped the load)
 //!   any unbound ──Bind(page)──▶ same          (the page was held: its key and path)
 //!   any ──begin──▶ (none)                     (a new navigation, a reload, close)
@@ -91,9 +91,8 @@
 //!
 //! Every failure before the guest ran ends in [`GuestRun::Failed`], with the step and why:
 //!
-//! - the page came with no module (the server offered code to interpret only), or with one
-//!   this browser cannot use (another contract, a newer vocabulary level, a module over the
-//!   size limit, no input for it): the offer;
+//! - the page came with no module, or with one this browser cannot use (another contract, a
+//!   newer vocabulary level, a module over the size limit): the offer;
 //! - the module cannot be fetched, its bytes do not verify, it does not compile or
 //!   instantiate, or its start call fails or it stops before that call returned (before its
 //!   first frame);
@@ -1187,7 +1186,7 @@ pub(crate) async fn prepare(
             }
             let mut from_stream = None;
             if streamed {
-                // The bytes come after the props: whatever does not come or does not check
+                // The bytes come after the input: whatever does not come or does not check
                 // is fetched from the module's address instead.
                 from_stream = bytes.await.and_then(|c| {
                     runtime

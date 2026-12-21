@@ -1,6 +1,5 @@
 //! The rules for a server function, in one place: the `#[server]` macro checks them at compile
-//! time and the server's source projector checks them again on the parsed source, with the
-//! same messages.
+//! time.
 //!
 //! A server function is a free `async fn` without type, const or lifetime parameters, whose
 //! arguments are owned (not references), concrete (no `impl Trait`) and bound to plain names,

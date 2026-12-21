@@ -25,7 +25,7 @@ use tower::ServiceExt;
 #[derive(Clone, Debug)]
 struct Seen {
     path: String,
-    data: Option<String>,
+    mode: Option<String>,
 }
 
 /// The example's server on a loopback port, logging every request it answers.
@@ -51,9 +51,9 @@ impl Logged {
                 let service = hyper::service::service_fn(move |req: hyper::Request<Incoming>| {
                     log.lock().unwrap().push(Seen {
                         path: req.uri().path().to_owned(),
-                        data: req
+                        mode: req
                             .headers()
-                            .get(http::HEADER_DATA)
+                            .get(http::HEADER_MODE)
                             .map(|v| v.to_str().unwrap().to_owned()),
                     });
                     let router = router.clone();
@@ -158,7 +158,7 @@ async fn every_document_and_scene_page_shows_from_data_what_it_shows_natively() 
         let seen = logged.take();
         assert_eq!(seen.len(), 1, "{path}: {seen:?}");
         assert_eq!(seen[0].path, path);
-        assert_eq!(seen[0].data.as_deref(), Some("document, scene"));
+        assert_eq!(seen[0].mode.as_deref(), Some("full"));
         // The runtime kept the value as it came.
         let tab = new.borrow();
         assert_eq!(tab.data_page(page).unwrap().data, is, "{path}");

@@ -10,9 +10,10 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use rweb_protocol::frame::VersionSkew;
 use rweb_runtime::cache::{MAX_SWEPT, OLD_LAYOUT, partition_name};
 use rweb_runtime::guest::{GuestEngine, StopReason, VerifiedModule};
-use rweb_runtime::tab::{NoGuest, TabError, TabState};
+use rweb_runtime::tab::{NoGuest, TabError, TabState, View};
 use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{DefaultEmbedder, MemoryLimits, Runtime, RuntimeLimits, TabHandle};
 use support::*;
@@ -110,7 +111,7 @@ fn a_page_with_no_module_fails_as_not_offered() {
 }
 
 #[test]
-fn a_module_without_its_input_fails_as_no_input() {
+fn a_stream_that_ends_before_the_module_s_input_fails_to_load() {
     let server = Server::default();
     let rt = runtime(&server, true);
     let t = load(
@@ -121,7 +122,48 @@ fn a_module_without_its_input_fails_as_no_input() {
             .encode()
             .all(),
     );
-    assert_eq!(failed_with(&t), NoGuest::NoInput);
+    let tab = t.borrow();
+    let TabState::Failed {
+        error: TabError::Load(d),
+        ..
+    } = tab.state()
+    else {
+        panic!("{:?}", tab.state())
+    };
+    assert!(d.message.contains("stream ended"), "{}", d.message);
+}
+
+#[test]
+fn a_stream_of_another_major_fails_saying_which_side_is_out_of_date() {
+    for (major, skew) in [
+        (1, VersionSkew::SiteOutOfDate),
+        (3, VersionSkew::ClientOutOfDate),
+    ] {
+        let server = Server::default();
+        let rt = runtime(&server, true);
+        let mut stream = GuestSpec::page("/about/{name}")
+            .frame(b"not a batch")
+            .encode()
+            .all();
+        stream[4] = major;
+        let t = load(&server, &rt, stream);
+        let tab = t.borrow();
+        assert!(
+            matches!(
+                tab.state(),
+                TabState::Failed { error: TabError::Version(s), .. } if *s == skew
+            ),
+            "major {major}: {:?}",
+            tab.state()
+        );
+        // Nothing of the page was shown: no module announced, no first frame, only the error.
+        assert!(tab.announced_module().is_none() && tab.first_frame().is_none());
+        assert!(
+            matches!(tab.view(), View::Error(TabError::Version(s)) if s == skew),
+            "major {major}"
+        );
+        assert!(TabError::Version(skew).to_string().contains("out of date"));
+    }
 }
 
 #[test]

@@ -209,10 +209,7 @@ fn decode(chunks: &[Bytes]) -> Stream {
                 stream.data = Some(PageData::decode(DataKind::Document, &raw).unwrap());
             }
             // What the guest starts from: its first frame, its input and its bytes.
-            Frame::FirstFrame(_)
-            | Frame::GuestInput(_)
-            | Frame::InitialProps(_)
-            | Frame::GuestBytes(_) => {}
+            Frame::FirstFrame(_) | Frame::GuestInput(_) | Frame::GuestBytes(_) => {}
             other => panic!("unexpected frame {other:?}"),
         }
     }

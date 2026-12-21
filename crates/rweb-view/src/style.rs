@@ -9,7 +9,7 @@
 //! two records that look the same give the same properties.
 //!
 //! [`element_props`] and [`failure`] are the rest of the mapping every producer of today's
-//! surface shares (the runtime's interpreted pages, and `rweb::ui` compiled natively), and
+//! surface shares (`rweb::ui`, compiled natively and into guests), and
 //! [`Budget`] bounds the conversion while it walks the producer's own tree.
 
 use std::fmt;

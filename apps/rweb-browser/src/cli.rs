@@ -581,7 +581,7 @@ impl SmokeRun {
     }
 }
 
-/// Where the runtime keeps each origin's symbol cache: `<platform cache dir>/rweb`
+/// Where the runtime keeps the guest modules it fetched: `<platform cache dir>/rweb`
 /// (`~/Library/Caches/rweb` on macOS, `$XDG_CACHE_HOME/rweb` or `~/.cache/rweb` elsewhere on
 /// Unix, `%LOCALAPPDATA%\rweb` on Windows). `None` when the platform says nothing (no home).
 pub fn cache_dir() -> Option<PathBuf> {

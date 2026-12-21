@@ -1,6 +1,6 @@
-//! Unpadded base64url (RFC 4648 §5): the header-safe text form of binary header values, and
-//! the form of binary values embedded in text (the props in an HTML page's boot data, which
-//! the wasm shell reads back with [`decode`]).
+//! Unpadded base64url (RFC 4648 §5): the form of binary values embedded in text (the first
+//! frame and the guest input in an HTML page's boot data, which the wasm shell reads back with
+//! [`decode`]).
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 

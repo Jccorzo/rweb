@@ -1288,7 +1288,8 @@ impl Drop for GuestDriver {
     }
 }
 
-/// The capability a command needs, if any (`call` needs none, as for interpreted pages).
+/// The capability a command needs, if any (`call`, a call of the page's own server
+/// functions, needs none).
 pub fn capability_of(command: &Command) -> Option<Capability> {
     Some(match command {
         Command::Call { .. } | Command::Unknown { .. } => return None,

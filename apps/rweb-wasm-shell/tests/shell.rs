@@ -5,12 +5,6 @@
 //! browser glue (`src/web.rs`, the worker) is not run here; `tools/rweb-bench --shell-check`
 //! runs it in Chrome.
 //!
-//! Behaviours of the interpreted shell these tests no longer cover, because they are gone:
-//! fetching a page's code (`X-Rweb-Mode: code`), document and scene pages started by the shell
-//! (they load no script now), a page whose render fails shown as an error box (a guest that
-//! stops keeps its last frame, with a notice), and tasks run by the runtime (the guest's
-//! requests are carried out by the shell).
-//!
 //! Tests that wait for a guest's time budget assert only that and why it stopped, never how
 //! long it took.
 

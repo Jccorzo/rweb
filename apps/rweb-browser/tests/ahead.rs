@@ -25,7 +25,7 @@ use rweb_browser::tab::PageOutput;
 use rweb_browser::tab::{BrowserTab, Nav, PageView};
 use rweb_protocol::frame::{Compressed, StreamFlags};
 use rweb_protocol::http::{self, MEDIA_FRAME};
-use rweb_protocol::payload::{EntryPoint, RouteHeader};
+use rweb_protocol::payload::RouteHeader;
 use rweb_protocol::{CapabilityMask, Frame, FrameEncoder};
 use rweb_runtime::RuntimeLimits;
 use rweb_runtime::ahead::{AheadLimits, AheadPhase, NotFetched};
@@ -89,12 +89,7 @@ fn doc(title: &str, link: Option<&str>) -> Document {
 fn header(target: &str) -> Frame {
     Frame::RouteHeader(RouteHeader {
         target: target.to_owned(),
-        entry: Some(EntryPoint {
-            module: "pages".into(),
-            function: "page".into(),
-        }),
         capabilities: CapabilityMask::EMPTY,
-        modules: Vec::new(),
     })
 }
 

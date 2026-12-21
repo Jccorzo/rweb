@@ -19,7 +19,7 @@
 //!    rweb browser's rules ([`shell`]); replays its view batches on the DOM ([`dom`]); and
 //!    carries out its requests on the web ([`commands`]).
 //!
-//! It links no interpreter. Everything but the browser glue (`web`, on wasm32 only, and the
+//! Everything but the browser glue (`web`, on wasm32 only, and the
 //! two scripts in `js/`) is plain Rust tested natively, with the real example guest on the
 //! native engine. `docs/WEB.md` in the repository describes the build, the files and the
 //! limits.

@@ -36,9 +36,7 @@ fn data_stream(target: &str, data: Option<&PageData>) -> (Vec<u8>, Vec<u8>) {
     let mut enc = FrameEncoder::new(StreamFlags::PAGE_DATA);
     enc.push(&Frame::RouteHeader(RouteHeader {
         target: target.to_owned(),
-        entry: None,
         capabilities: CapabilityMask::EMPTY,
-        modules: Vec::new(),
     }))
     .unwrap();
     let head = enc.take_bytes();
@@ -131,13 +129,8 @@ fn a_document_page_comes_as_its_value_and_nothing_else_is_requested() {
     assert!(poll_once(&mut nav).is_some());
     assert_eq!(t.state_name(), "ready");
 
-    // The request said which kinds this runtime draws from data.
     let requests = server.requests.borrow().clone();
     assert_eq!(requests.len(), 1, "one request");
-    assert_eq!(
-        requests[0].header(http::HEADER_DATA),
-        Some("document, scene")
-    );
     assert_eq!(requests[0].header(http::HEADER_MODE), Some("full"));
 
     assert_eq!(shown(&t), "document Order #7");
@@ -258,9 +251,7 @@ fn a_failed_load_or_bad_data_fails_the_navigation() {
     let mut enc = FrameEncoder::new(StreamFlags::PAGE_DATA);
     enc.push(&Frame::RouteHeader(RouteHeader {
         target: "/orders/{id}".into(),
-        entry: None,
         capabilities: CapabilityMask::EMPTY,
-        modules: Vec::new(),
     }))
     .unwrap();
     enc.take_bytes();

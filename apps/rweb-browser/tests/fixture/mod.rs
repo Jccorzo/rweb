@@ -17,7 +17,7 @@ use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::tab::{BrowserTab, Nav};
 use rweb_protocol::frame::StreamFlags;
 use rweb_protocol::http::guest_path;
-use rweb_protocol::payload::{EntryPoint, GuestBytes, GuestInput, GuestModule, RouteHeader};
+use rweb_protocol::payload::{GuestBytes, GuestInput, GuestModule, RouteHeader};
 use rweb_protocol::{CapabilityMask, Frame, FrameEncoder};
 use rweb_runtime::guest::ModuleHash;
 use rweb_runtime::{Runtime, RuntimeLimits};
@@ -36,8 +36,8 @@ pub fn module() -> &'static [u8] {
 }
 
 /// The stream of a page of route `route` (one of the fixture's) that its guest runs, asking
-/// for `caps`: the module's announcement (its bytes at their address), the route header, the
-/// guest's input (no props, no server functions) and empty props.
+/// for `caps`: the module's announcement (its bytes at their address), the route header and
+/// the guest's input (no props, no server functions).
 pub fn page_stream(route: &str, caps: CapabilityMask) -> Vec<u8> {
     let bytes = module();
     let mut enc = FrameEncoder::new(StreamFlags::NONE);
@@ -51,17 +51,11 @@ pub fn page_stream(route: &str, caps: CapabilityMask) -> Vec<u8> {
     .unwrap();
     enc.push(&Frame::RouteHeader(RouteHeader {
         target: route.to_owned(),
-        entry: Some(EntryPoint {
-            module: "rweb_fixture_guest".into(),
-            function: "page".into(),
-        }),
         capabilities: caps,
-        modules: Vec::new(),
     }))
     .unwrap();
     let input = postcard::to_allocvec(&rweb::guest::PageInput::default()).unwrap();
     enc.push(&Frame::GuestInput(GuestInput { input })).unwrap();
-    enc.push(&Frame::InitialProps(Vec::new())).unwrap();
     let mut out = enc.take_bytes();
     out.extend(enc.finish().unwrap());
     out

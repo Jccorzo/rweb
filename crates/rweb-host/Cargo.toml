@@ -1,6 +1,6 @@
 [package]
 name = "rweb-host"
-description = "The core of an rweb guest page's host: the module's identity, the engine traits, the limits, the one lifecycle and the driver that calls a guest and checks what it hands back. No engine, no network, no interpreter."
+description = "The core of an rweb guest page's host: the module's identity, the engine traits, the limits, the one lifecycle and the driver that calls a guest and checks what it hands back. No engine and no network."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

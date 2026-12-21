@@ -17,14 +17,15 @@ use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb_browser::address::Address;
 use rweb_browser::embedder::{BrowserEmbedder, ServiceRequest};
 use rweb_browser::tab::PageOutput;
-use rweb_browser::tab::{BrowserTab, LoadState, Nav, PageView, Slot};
+use rweb_browser::tab::{BrowserTab, LoadState, Nav, PageView, Slot, error_heading};
 use rweb_browser::tabs::Tabs;
 use rweb_browser::urlbar::{Progress, TypingEvent, UrlBar};
 use rweb_flow::fenwick::ScrollAnchor;
 use rweb_flow::units::Lu;
-use rweb_protocol::frame::{FRAME_HEADER_LEN, STREAM_HEADER_LEN};
+use rweb_protocol::frame::{FRAME_HEADER_LEN, STREAM_HEADER_LEN, VersionSkew};
 use rweb_protocol::{Capability, CapabilityMask};
 use rweb_runtime::caps::{Answer as Choice, Ask, GrantScope};
+use rweb_runtime::tab::TabError;
 use rweb_runtime::transport::{FetchError, Fetcher, LocalFuture, Request, Response};
 use rweb_runtime::{Runtime, RuntimeLimits};
 use support::*;
@@ -343,6 +344,47 @@ fn a_failed_load_shows_why_and_retry_recovers() {
     step(&mut s.tab, |t| t.reload().unwrap());
     assert_eq!(title(&mut s.tab), "Back up");
     assert_eq!(s.tab.url_bar(), UrlBar::Idle);
+}
+
+#[test]
+fn a_stream_of_another_major_shows_only_the_page_saying_which_side_is_out_of_date() {
+    for (major, skew, heading, retry) in [
+        (
+            1,
+            VersionSkew::SiteOutOfDate,
+            "This site is out of date",
+            true,
+        ),
+        (
+            3,
+            VersionSkew::ClientOutOfDate,
+            "This browser is out of date",
+            false,
+        ),
+    ] {
+        let mut s = setup();
+        let mut bytes = doc_bytes("/x", "Never shown", &[]);
+        bytes[4] = major;
+        s.server.answer("/x", Answer::frames(&bytes));
+        step(&mut s.tab, |t| t.open(at(ORIGIN, "/x")));
+        let PageView::Error(e) = s.tab.render() else {
+            panic!("major {major}: {:?}", s.tab.render())
+        };
+        assert_eq!(e, TabError::Version(skew));
+        assert_eq!(error_heading(&e), (heading, retry));
+        assert!(e.to_string().contains("out of date"), "{e}");
+        assert!(
+            matches!(
+                s.tab.load_state(),
+                LoadState::Failed {
+                    last_good: false,
+                    ..
+                }
+            ),
+            "{:?}",
+            s.tab.load_state()
+        );
+    }
 }
 
 #[test]

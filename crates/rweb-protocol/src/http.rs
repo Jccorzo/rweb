@@ -3,33 +3,22 @@
 
 use core::fmt;
 
-use crate::hash::{HashParseError, SchemaHash, SymbolHash};
+use crate::hash::{HashParseError, SchemaHash};
 
-/// Request header on `POST` to an RPC path: the [`SchemaHash`] the calling stub was built with.
-/// Response header on a `409 Conflict` from an RPC path: the server's current hash.
+/// Request header on `POST` to an RPC path: the [`SchemaHash`] the server gave the caller's
+/// page in its input. Response header on a `409 Conflict` from an RPC path: the server's
+/// current hash.
 pub const HEADER_SCHEMA: &str = "x-rweb-schema";
-
-/// Request header on a page `GET` that accepts frames: the client's cache digest, a
-/// [`CacheDigest`](crate::cuckoo::CacheDigest) in its header form (base64url, no padding).
-pub const HEADER_CACHE: &str = "x-rweb-cache";
 
 /// Request header on a page `GET` that accepts frames: which frames to send ([`RequestMode`]).
 pub const HEADER_MODE: &str = "x-rweb-mode";
 
 /// Response header on every response from an RPC path that names a known function, `409`
 /// included: `true` when the server's *current* version of the function is declared
-/// `#[server(idempotent)]`, else `false`. After a `409` a client retries a call by itself only
-/// when this says `true`, so a function that stopped being idempotent is never retried on the
-/// strength of old code.
+/// `#[server(idempotent)]`, else `false`. After a `409` a client repeats a call by itself only
+/// when this says `true`, so a function that stopped being idempotent is never repeated on the
+/// strength of an older page.
 pub const HEADER_IDEMPOTENT: &str = "x-rweb-idempotent";
-
-/// Request header on a page `GET` that accepts frames: the kinds of page the client draws from
-/// their data rather than by running their code ([`DataKinds`]), as a comma-separated list of
-/// [`DataKind`] tokens (`document, scene`). A server answers such a client's request for such a
-/// page with a page-data stream
-/// ([`StreamFlags::PAGE_DATA`](crate::frame::StreamFlags::PAGE_DATA)); a server that predates
-/// the header ignores it, and so does a server for the tokens it does not know.
-pub const HEADER_DATA: &str = "x-rweb-data";
 
 /// Request header on a frame-only page `GET` ([`RequestMode::FrameOnly`]) that a client makes
 /// ahead of a navigation the user may start (the pointer rests on a link, say), not for a page
@@ -52,17 +41,19 @@ pub const STATUS_AHEAD_DECLINED: u16 = 503;
 /// page's origin the client already holds ([`HeldGuests`]), so a server can put the bytes of a
 /// page's module in the page's own stream for a client that lacks them, and leave them out for
 /// one that has them. A client sends it only if it runs guest modules; without it a client
-/// gets the stream it always got, and a server that predates the header ignores it.
+/// gets no module bytes in the stream.
 pub const HEADER_GUESTS: &str = "x-rweb-guests";
 
 /// The `Vary` value of every page response. The body depends on the representation (`Accept`),
-/// on the mode (`X-Rweb-Mode`), for sliced frame streams on the cache digest (`X-Rweb-Cache`),
-/// on the kinds of page the client draws from data (`X-Rweb-Data`), on whether the request is
-/// a fetch ahead (`X-Rweb-Purpose`: a server may decline those), and on the guest modules the
-/// client holds (`X-Rweb-Guests`: a module's bytes come in the stream only for a client that
-/// lacks it), so shared caches must key on all six.
-pub const VARY_PAGE: &str =
-    "Accept, X-Rweb-Mode, X-Rweb-Cache, X-Rweb-Data, X-Rweb-Purpose, X-Rweb-Guests";
+/// on the mode (`X-Rweb-Mode`), on whether the request is a fetch ahead (`X-Rweb-Purpose`: a
+/// server may decline those), and on the guest modules the client holds (`X-Rweb-Guests`: a
+/// module's bytes come in the stream only for a client that lacks it), so shared caches must
+/// key on all four.
+///
+/// Protocol major 1 also had `X-Rweb-Cache` (a digest of the page code a client held) and
+/// `X-Rweb-Data` (the kinds of page a client drew from data). Both are retired: a server
+/// ignores them, and they are never given another meaning.
+pub const VARY_PAGE: &str = "Accept, X-Rweb-Mode, X-Rweb-Purpose, X-Rweb-Guests";
 
 /// The guest modules of one origin a client holds, as [`HEADER_GUESTS`] lists them: each named
 /// by the first [`HeldGuests::PREFIX_BYTES`] bytes of its BLAKE3 hash, written as 16 lowercase
@@ -184,8 +175,8 @@ fn parse_prefix(token: &str) -> Option<[u8; HeldGuests::PREFIX_BYTES]> {
     Some(prefix)
 }
 
-/// A kind of page whose output a client can draw from data: what its function returns, sent
-/// as a frame instead of the code that builds it.
+/// A kind of page whose output a client draws from data: what its function returns, sent as
+/// a frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DataKind {
     /// A document page (it returns the SDK's `Document`): token `document`, frame
@@ -200,7 +191,7 @@ impl DataKind {
     /// Every kind.
     pub const ALL: [DataKind; 2] = [Self::Document, Self::Scene];
 
-    /// Its token in [`HEADER_DATA`].
+    /// Its name in messages (`document`, `scene`).
     pub const fn token(self) -> &'static str {
         match self {
             Self::Document => "document",
@@ -215,67 +206,6 @@ impl DataKind {
             Self::Scene => crate::frame::FrameKind::Scene,
         }
     }
-
-    const fn bit(self) -> u8 {
-        match self {
-            Self::Document => 1,
-            Self::Scene => 2,
-        }
-    }
-}
-
-/// The kinds of page a client draws from data: a set of [`DataKind`], read from and written to
-/// [`HEADER_DATA`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct DataKinds(u8);
-
-impl DataKinds {
-    /// None: every page comes with its code (a client that sends no header).
-    pub const NONE: Self = Self(0);
-    /// Every kind this crate knows.
-    pub const ALL: Self = Self(DataKind::Document.bit() | DataKind::Scene.bit());
-
-    /// The same set, with `kind`.
-    #[must_use]
-    pub const fn with(self, kind: DataKind) -> Self {
-        Self(self.0 | kind.bit())
-    }
-
-    /// Whether `kind` is in it.
-    pub const fn contains(self, kind: DataKind) -> bool {
-        self.0 & kind.bit() != 0
-    }
-
-    /// Whether it is empty.
-    pub const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-
-    /// The header value (`None` for the empty set: a client then sends no header).
-    pub fn to_header(self) -> Option<String> {
-        let tokens: Vec<&str> = DataKind::ALL
-            .into_iter()
-            .filter(|k| self.contains(*k))
-            .map(DataKind::token)
-            .collect();
-        (!tokens.is_empty()).then(|| tokens.join(", "))
-    }
-
-    /// Reads the header value (`None` when the header is absent). Tokens are matched without
-    /// regard to case; tokens this crate does not know, and empty ones, are ignored, so a newer
-    /// client's header still means what this side understands of it.
-    pub fn from_header(value: Option<&str>) -> Self {
-        let mut kinds = Self::NONE;
-        for token in value.unwrap_or("").split(',').map(str::trim) {
-            if let Some(kind) = DataKind::ALL
-                .into_iter()
-                .find(|k| k.token().eq_ignore_ascii_case(token))
-            {
-                kinds = kinds.with(kind);
-            }
-        }
-        kinds
-    }
 }
 
 /// Media type of a frame stream (see [`frame`](crate::frame)).
@@ -288,20 +218,19 @@ pub const MEDIA_HTML: &str = "text/html; charset=utf-8";
 /// or of the function's return value.
 pub const MEDIA_RPC: &str = "application/x-rweb-rpc";
 
-/// `Content-Type` of an item's source from [`symbol_path`].
-pub const MEDIA_SYMBOL: &str = "text/plain; charset=utf-8";
-/// `Cache-Control` of an item's source from [`symbol_path`]: the URL names the content, so it
-/// never changes.
+/// `Cache-Control` of a resource whose URL names its content (a guest module, the wasm
+/// shell's files), so it never changes.
 pub const CACHE_IMMUTABLE: &str = "public, max-age=31536000, immutable";
 
-/// Status of an RPC response whose request carried a schema hash the server no longer has. Its
-/// body is a code-only frame stream with the updated items.
+/// Status of an RPC response whose request carried a schema hash the server no longer has:
+/// the page was loaded from an older build. Its body is a short plain text; [`HEADER_SCHEMA`]
+/// names the current hash. The client loads the page again.
 pub const STATUS_SCHEMA_CONFLICT: u16 = 409;
 
 /// Every path the protocol itself serves starts with this prefix; routes of an app never do.
+/// (`/_rweb/sym/`, protocol major 1's path of page code items, is retired: a server answers
+/// it `404`.)
 pub const PATH_PREFIX: &str = "/_rweb/";
-/// Prefix of the immutable item path: `/_rweb/sym/<64 lowercase hex digits>`.
-pub const SYMBOL_PATH_PREFIX: &str = "/_rweb/sym/";
 /// Prefix of the RPC path: `/_rweb/rpc/<segment>/<segment>/...` (an [`RpcName`] with `::`
 /// written as `/`).
 pub const RPC_PATH_PREFIX: &str = "/_rweb/rpc/";
@@ -311,7 +240,7 @@ pub const RPC_PATH_PREFIX: &str = "/_rweb/rpc/";
 pub const SHELL_PATH_PREFIX: &str = "/_rweb/shell/";
 
 /// Prefix of the guest module endpoint: `/_rweb/guest/<64 lowercase hex digits>`, the module
-/// whose bytes have that BLAKE3 hash (immutable, like a symbol).
+/// whose bytes have that BLAKE3 hash (immutable).
 pub const GUEST_PATH_PREFIX: &str = "/_rweb/guest/";
 
 /// The media type of a guest module.
@@ -319,32 +248,36 @@ pub const MEDIA_WASM: &str = "application/wasm";
 
 /// The path of the guest module whose bytes hash to `hash` (BLAKE3).
 pub fn guest_path(hash: &[u8; 32]) -> String {
-    format!("{GUEST_PATH_PREFIX}{}", SymbolHash::from_bytes(*hash))
+    let mut path = String::with_capacity(GUEST_PATH_PREFIX.len() + 64);
+    path.push_str(GUEST_PATH_PREFIX);
+    for byte in hash {
+        path.push_str(&format!("{byte:02x}"));
+    }
+    path
 }
 
 /// The module hash named by a guest path: only the canonical form (64 lowercase hex digits,
 /// nothing after them).
 pub fn parse_guest_path(path: &str) -> Option<[u8; 32]> {
     let hex = path.strip_prefix(GUEST_PATH_PREFIX)?;
-    if hex.bytes().any(|b| b.is_ascii_uppercase()) {
+    let (pairs, rest) = hex.as_bytes().as_chunks::<2>();
+    if pairs.len() != 32 || !rest.is_empty() {
         return None;
     }
-    hex.parse::<SymbolHash>().ok().map(|h| *h.as_bytes())
-}
-
-/// The path of the immutable, cacheable resource holding the source of one item.
-pub fn symbol_path(hash: &SymbolHash) -> String {
-    format!("{SYMBOL_PATH_PREFIX}{hash}")
-}
-
-/// The item hash named by a symbol path. Only the canonical form (lowercase hex, nothing after
-/// it) is accepted, so each item has exactly one URL for caches.
-pub fn parse_symbol_path(path: &str) -> Option<SymbolHash> {
-    let hex = path.strip_prefix(SYMBOL_PATH_PREFIX)?;
-    if hex.bytes().any(|b| b.is_ascii_uppercase()) {
-        return None;
+    let mut hash = [0u8; 32];
+    for (slot, [hi, lo]) in hash.iter_mut().zip(pairs) {
+        *slot = (lower_hex(*hi)? << 4) | lower_hex(*lo)?;
     }
-    hex.parse().ok()
+    Some(hash)
+}
+
+/// The value of one lowercase hex digit.
+fn lower_hex(digit: u8) -> Option<u8> {
+    match digit {
+        b'0'..=b'9' => Some(digit - b'0'),
+        b'a'..=b'f' => Some(digit - b'a' + 10),
+        _ => None,
+    }
 }
 
 /// Which representation of a page a request gets.
@@ -513,8 +446,6 @@ pub enum HeaderValueError {
     Mode,
     /// `X-Rweb-Schema` was not `0x` and 16 hex digits.
     Schema(HashParseError),
-    /// `X-Rweb-Cache` was not 342 characters of unpadded base64url.
-    Cache,
 }
 
 impl fmt::Display for HeaderValueError {
@@ -522,10 +453,6 @@ impl fmt::Display for HeaderValueError {
         match self {
             Self::Mode => write!(f, "{HEADER_MODE} must be `full` or `frame`"),
             Self::Schema(e) => write!(f, "{HEADER_SCHEMA}: {e}"),
-            Self::Cache => write!(
-                f,
-                "{HEADER_CACHE} must be the 342-character base64url form of the cache digest"
-            ),
         }
     }
 }
@@ -651,20 +578,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn symbol_paths_are_canonical() {
-        let hash = SymbolHash::of(b"fn a() {}");
-        let path = symbol_path(&hash);
-        assert!(path.starts_with("/_rweb/sym/"));
-        assert_eq!(parse_symbol_path(&path), Some(hash));
-        assert_eq!(parse_symbol_path(&path.to_uppercase()), None);
-        assert_eq!(parse_symbol_path(&format!("{path}/")), None);
-        assert_eq!(parse_symbol_path("/_rweb/sym/"), None);
-        assert_eq!(parse_symbol_path("/orders/42"), None);
-    }
-
-    #[test]
     fn guest_paths_are_canonical() {
-        let hash = *SymbolHash::of(b"\0asm").as_bytes();
+        let hash = *blake3::hash(b"\0asm").as_bytes();
         let path = guest_path(&hash);
         assert!(path.starts_with("/_rweb/guest/"));
         assert_eq!(path.len(), "/_rweb/guest/".len() + 64);
@@ -673,6 +588,9 @@ mod tests {
         assert_eq!(parse_guest_path(&format!("{path}/")), None);
         assert_eq!(parse_guest_path(&format!("{path}.wasm")), None);
         assert_eq!(parse_guest_path("/_rweb/guest/"), None);
+        let mut not_hex = path.clone();
+        not_hex.replace_range(path.len() - 1.., "g");
+        assert_eq!(parse_guest_path(&not_hex), None);
     }
 
     #[test]
@@ -794,35 +712,17 @@ mod tests {
     }
 
     #[test]
-    fn data_header() {
-        let doc = DataKinds::NONE.with(DataKind::Document);
-        assert_eq!(DataKinds::from_header(None), DataKinds::NONE);
-        assert_eq!(DataKinds::from_header(Some("")), DataKinds::NONE);
-        assert_eq!(DataKinds::from_header(Some("document")), doc);
-        assert_eq!(
-            DataKinds::from_header(Some(" Scene ,document,")),
-            DataKinds::ALL
-        );
-        // Tokens from a newer client are ignored; what is known still counts.
-        assert_eq!(DataKinds::from_header(Some("hologram, document")), doc);
-        assert_eq!(DataKinds::from_header(Some("hologram")), DataKinds::NONE);
-        assert_eq!(DataKinds::NONE.to_header(), None);
-        assert_eq!(doc.to_header().as_deref(), Some("document"));
-        assert_eq!(
-            DataKinds::ALL.to_header().as_deref(),
-            Some("document, scene")
-        );
-        for kinds in [DataKinds::NONE, doc, DataKinds::ALL] {
-            assert_eq!(DataKinds::from_header(kinds.to_header().as_deref()), kinds);
-        }
-        assert!(DataKinds::ALL.contains(DataKind::Scene) && !doc.contains(DataKind::Scene));
+    fn data_kinds_and_the_vary_value() {
         assert_eq!(
             DataKind::Document.frame_kind(),
             crate::frame::FrameKind::Document
         );
         assert_eq!(DataKind::Scene.frame_kind(), crate::frame::FrameKind::Scene);
-        assert!(VARY_PAGE.contains("X-Rweb-Data"));
+        assert_eq!(DataKind::Document.token(), "document");
         assert!(VARY_PAGE.contains("X-Rweb-Purpose"));
+        // The retired headers change nothing, so caches do not key on them.
+        assert!(!VARY_PAGE.contains("X-Rweb-Cache"));
+        assert!(!VARY_PAGE.contains("X-Rweb-Data"));
     }
 
     #[test]

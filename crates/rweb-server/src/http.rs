@@ -12,21 +12,19 @@
 //! - anything else under `/_rweb/`: `404`;
 //! - anything else: a page, negotiated from `Accept` (`Vary` always set).
 //!
-//! A frame stream is a response body with explicit states: the stream header and route header
-//! are ready as soon as the request is checked, and are sent while the loader is still running;
-//! then the props, or a `SERVER_ERROR` frame if the loader fails. Dropping the response (the client went away)
-//! aborts the loader. When the server has a guest module serving the page's route, a
-//! `GUEST_MODULE` frame announcing it comes first, before the route header, and a
-//! `GUEST_INPUT` frame (the page's input: the props and the schema hashes of the server
-//! functions the page may call) goes right before the props. An interactive page with a guest
-//! module also gets its first frame, rendered natively once the loader has finished
-//! ([`crate::first_frame`]), right before the input. A `frame` mode request
-//! (`X-Rweb-Mode: frame`) gets the route header and that frame only (a document or scene
-//! page's data instead, for such a page).
+//! A frame stream (protocol major 2) is a response body with explicit states: the stream
+//! header, the `GUEST_MODULE` frame announcing the guest module serving the page's route, and
+//! the route header are ready as soon as the request is checked, and are sent while the loader
+//! is still running. Once it has finished come the page's first frame, rendered natively
+//! ([`crate::first_frame`]), and the `GUEST_INPUT` frame (the page's input: the loader's output
+//! and the schema hashes of the server functions the page may call), or a `SERVER_ERROR`
+//! frame if the loader fails or the input cannot be sent. Dropping the response (the client
+//! went away) aborts the loader. A `frame` mode request (`X-Rweb-Mode: frame`) gets the route
+//! header and that frame only (a document or scene page's data instead, for such a page).
 //!
 //! A client that runs guest modules lists those of the origin it holds (`X-Rweb-Guests`). When
 //! it lacks the module a page's stream announces, the announcement says the module's bytes
-//! follow, and they do, as the stream's last frame (`GUEST_BYTES_ZSTD`, after the props): the
+//! follow, and they do, as the stream's last frame (`GUEST_BYTES_ZSTD`, after the input): the
 //! server compressed them once, at startup, and sends them this way only when they are at most
 //! [`ServerConfig::module_in_stream_limit`]. A client without the header, one that holds the
 //! module, and every frame-only and page-data stream get no bytes.
@@ -938,18 +936,16 @@ fn first_frame(
 fn route_header(route: &BoundRoute) -> RouteHeader {
     RouteHeader {
         target: route.pattern.as_str().to_owned(),
-        entry: None,
         capabilities: route.meta.capabilities,
-        modules: Vec::new(),
     }
 }
 
 /// Which stream a frame request gets: the one place that decides it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StreamShape {
-    /// An interactive page: the route header and the props (with the guest module, its input
-    /// and the first frame when the page has them, and the module's bytes last when the client
-    /// lacks them).
+    /// An interactive page: the guest module that runs it, the route header, its first frame,
+    /// the module's input, and the module's bytes last when the client lacks them; without a
+    /// module, the route header and the first frame.
     Full(GuestPart),
     /// Route header and the page's first frame (or, for a document or scene page, its data).
     FrameOnly,
@@ -960,10 +956,10 @@ pub(crate) enum StreamShape {
 /// What a full stream carries of the page's guest module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GuestPart {
-    /// Nothing: no module serves the page.
+    /// Nothing: no module serves the page, and a client cannot run it.
     None,
-    /// Its announcement (and the page's first frame and input): the client finds the bytes
-    /// at the module's address, or among those it holds.
+    /// Its announcement and its input: the client finds the bytes at the module's address, or
+    /// among those it holds.
     Announced,
     /// Its announcement, saying the bytes follow, and the bytes as the stream's last frame.
     WithBytes,
@@ -1157,24 +1153,19 @@ fn stream_start(
     let mut encoder = FrameEncoder::new(flags);
     let pattern = route.pattern.as_str();
     // The guest module first, so a client starts fetching and compiling it while the rest is
-    // on its way; its input goes right before the props, and its bytes, when the client lacks
-    // them, after the props. Frame-only streams announce none.
+    // on its way; its input goes after the page's first frame, and its bytes, when the client
+    // lacks them, after the input. Frame-only streams announce none.
     let guest = match part {
         GuestPart::None => None,
         GuestPart::Announced => guest_offer(app, route, GuestBytes::Address),
         GuestPart::WithBytes => guest_offer(app, route, GuestBytes::Stream),
     };
-    // An interactive page's first frame, for a client that runs its guest module, or that
-    // asked for the frame only.
-    let first_frame = route
-        .meta
-        .first_frame
-        .filter(|_| frame_only || guest.is_some())
-        .map(|render| FirstFrameJob {
-            app: app.clone(),
-            render,
-            params: raw,
-        });
+    // An interactive page's first frame.
+    let first_frame = route.meta.first_frame.map(|render| FirstFrameJob {
+        app: app.clone(),
+        render,
+        params: raw,
+    });
     let pushed = guest
         .as_ref()
         .map_or(Ok(()), |offer| {
@@ -1202,7 +1193,7 @@ fn stream_start(
                 (None, None) => FrameJob::Nothing,
             },
         }),
-        StreamShape::Full(_) | StreamShape::PageData(_) => Some(AfterLoad::Props {
+        StreamShape::Full(_) | StreamShape::PageData(_) => Some(AfterLoad::Full {
             bytes: guest
                 .as_ref()
                 .is_some_and(|g| g.frame.bytes == GuestBytes::Stream)
@@ -1226,11 +1217,11 @@ struct Loading {
 /// What a stream sends once its loader has finished: one variant per stream shape that waits
 /// for it.
 enum AfterLoad {
-    /// A full stream: the first frame (if it gets one), the guest input (if it announced a
-    /// module), then the props or the loader's failure.
-    Props {
+    /// A full stream: the first frame (if the page has one) and the guest input (if it
+    /// announced a module), or the loader's failure; then the module's bytes, if they follow.
+    Full {
         encoder: FrameEncoder,
-        /// The guest module the stream announced, whose input goes before the props.
+        /// The guest module the stream announced, whose input ends what the page shows.
         guest: Option<GuestOffer>,
         /// The page's first frame, rendered once the loader has finished, if it gets one.
         first_frame: Option<FirstFrameJob>,
@@ -1275,7 +1266,8 @@ struct DataJob {
     route_index: usize,
 }
 
-/// The guest module a page's stream announces, and what its input needs besides the props.
+/// The guest module a page's stream announces, and what its input needs besides the loader's
+/// output.
 struct GuestOffer {
     /// The `GUEST_MODULE` frame's payload.
     frame: GuestModuleFrame,
@@ -1327,7 +1319,8 @@ fn page_input(offer: &GuestOffer, props: &[u8]) -> Result<Vec<u8>, String> {
 
 /// Where a frame stream response body is.
 enum BodyState {
-    /// These bytes are ready (the stream header and route header); then maybe the props.
+    /// These bytes are ready (the stream header, guest module and route header); then maybe
+    /// what follows the loader.
     Ready { bytes: Bytes, then: Option<Loading> },
     /// Waiting for the loader.
     Loading(Loading),
@@ -1352,7 +1345,7 @@ impl FrameBody {
 
 impl Drop for FrameBody {
     fn drop(&mut self) {
-        // The client went away before the props: stop loading them.
+        // The client went away before the loader finished: stop it.
         match &self.state {
             BodyState::Loading(l) | BodyState::Ready { then: Some(l), .. } => l.task.abort(),
             _ => {}
@@ -1360,8 +1353,7 @@ impl Drop for FrameBody {
     }
 }
 
-/// A load's outcome as the stream's last frame: the props, or the failure as the reader sees
-/// it.
+/// A load's outcome: what the loader produced, or the failure as the reader sees it.
 fn load_outcome(
     route: &str,
     outcome: Result<Result<Loaded, LoadError>, tokio::task::JoinError>,
@@ -1393,22 +1385,25 @@ impl From<Vec<u8>> for Rest {
 /// The rest of a stream once its loader has finished with `outcome`.
 fn after_load(route: &str, next: AfterLoad, outcome: Result<Loaded, ServerError>) -> Rest {
     match next {
-        AfterLoad::Props {
+        AfterLoad::Full {
             mut encoder,
             guest,
             first_frame,
             bytes,
         } => {
-            let frame = match outcome {
-                Ok(loaded) => Frame::InitialProps(loaded.props),
-                Err(e) => Frame::ServerError(e),
+            let loaded = match outcome {
+                Ok(loaded) => loaded,
+                Err(e) => {
+                    let _ = encoder.push(&Frame::ServerError(e));
+                    return encoder.take_bytes().into();
+                }
             };
-            if let (Some(job), Frame::InitialProps(props)) = (first_frame, &frame) {
+            if let Some(job) = first_frame {
                 // A page whose render fails sends no frame (logged once per route).
                 let sent = job
                     .app
                     .frames
-                    .render(route, job.render, job.params, props.clone())
+                    .render(route, job.render, job.params, loaded.props.clone())
                     .and_then(|raw| {
                         job.app
                             .frames
@@ -1418,30 +1413,29 @@ fn after_load(route: &str, next: AfterLoad, outcome: Result<Loaded, ServerError>
                     tracing::error!(route, error = %e, "cannot send the first frame");
                 }
             }
-            if let (Some(offer), Frame::InitialProps(props)) = (&guest, &frame) {
-                // Refused (too large, say): the props come without it, and a client that runs
-                // only guests cannot run the page (it says why).
-                let pushed = guest_input(offer, props)
-                    .and_then(|f| encoder.push(&f).map_err(|e| e.to_string()));
-                if let Err(e) = pushed {
-                    tracing::error!(route, error = %e, "cannot send the guest module's input");
-                }
-            }
-            let props_sent = match encoder.push(&frame) {
-                Ok(()) => matches!(frame, Frame::InitialProps(_)),
-                Err(e) => {
-                    tracing::error!(route, error = %e, "cannot encode the props");
-                    let _ = encoder.push(&Frame::ServerError(ServerError {
-                        status: 500,
-                        message: "the server could not send this page's props".into(),
-                    }));
-                    false
+            // A stream that announced a module needs its input: without it the page cannot
+            // start, so the stream ends with the failure, and the module's bytes stay home.
+            let input_sent = match &guest {
+                None => false,
+                Some(offer) => {
+                    let pushed = guest_input(offer, &loaded.props)
+                        .and_then(|f| encoder.push(&f).map_err(|e| e.to_string()));
+                    match pushed {
+                        Ok(()) => true,
+                        Err(e) => {
+                            tracing::error!(route, error = %e, "cannot send the guest module's input");
+                            let _ = encoder.push(&Frame::ServerError(ServerError {
+                                status: 500,
+                                message: "the server could not send this page's input".into(),
+                            }));
+                            false
+                        }
+                    }
                 }
             };
             let now = encoder.take_bytes();
-            // The module's bytes last, once everything the page shows first went: only after
-            // the props (a loader that failed ends the stream without them).
-            let last = bytes.filter(|_| props_sent).and_then(|app| {
+            // The module's bytes last, once everything the page shows first went.
+            let last = bytes.filter(|_| input_sent).and_then(|app| {
                 let compressed = app.module_bytes.clone()?;
                 match encoder.push(&Frame::GuestBytes(compressed)) {
                     Ok(()) => {

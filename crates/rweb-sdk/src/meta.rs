@@ -87,8 +87,9 @@ pub enum Wants {
 /// something the others are not.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Loaded {
-    /// The postcard bytes of the props (the `INITIAL_PROPS_POSTCARD` frame). A page without a
-    /// loader has the empty props `()`, which encode to no bytes.
+    /// The postcard bytes of the props: what a page's guest starts with (in its input) and
+    /// its first frame is rendered from. A page without a loader has the empty props `()`,
+    /// which encode to no bytes.
     pub props: Vec<u8>,
     /// The page rendered natively from those props, when it was asked for, or why it could
     /// not be (the props are still good: a page whose render fails loads as it would without
@@ -358,115 +359,18 @@ impl AppManifest {
     }
 }
 
-/// The SDK's types that may appear in a server function's signature, by full path, each with
-/// the fingerprint the schema hash uses in place of its definition (see
-/// `rweb_protocol::schema::TypeDecls::add_external`). A fingerprint changes whenever the
-/// type's encoding does; this crate's tests pin each encoding to its fingerprint.
-pub const SDK_WIRE_TYPES: &[(&str, &str)] = &[
-    (
-        "rweb::rpc::RpcError",
-        "rweb-sdk RpcError 3: NoTransport | InvalidName(String) | UnknownSchema(String) | SchemaConflict { current: Option<u64> } | Codec(String) | Transport(String) | Server { status: u16, message: String }",
-    ),
-    (
-        "rweb::doc::Document",
-        "rweb-sdk Document 1: { title: Option<String>, blocks: Vec<DocBlock> }",
-    ),
-    (
-        "rweb::doc::DocBlock",
-        "rweb-sdk DocBlock 1: Heading { level: u8, spans } | Paragraph(spans) | Code(CodeBlock) | Table(TableBlock) | List(ListBlock) | Quote(Vec<DocBlock>) | Image(ImageBlock) | Rule",
-    ),
-    (
-        "rweb::doc::InlineSpan",
-        "rweb-sdk InlineSpan 1: Text(String) | Emphasis(spans) | Strong(spans) | Strikethrough(spans) | Code(String) | Link { href: String, spans } | LineBreak",
-    ),
-    (
-        "rweb::doc::CodeBlock",
-        "rweb-sdk CodeBlock 1: { language: Option<String>, code: String }",
-    ),
-    (
-        "rweb::doc::Alignment",
-        "rweb-sdk Alignment 1: None | Left | Center | Right",
-    ),
-    (
-        "rweb::doc::TableBlock",
-        "rweb-sdk TableBlock 1: { alignments: Vec<Alignment>, header: Vec<Vec<InlineSpan>>, rows: Vec<Vec<Vec<InlineSpan>>> }",
-    ),
-    (
-        "rweb::doc::ListBlock",
-        "rweb-sdk ListBlock 1: { start: Option<u32>, items: Vec<Vec<DocBlock>> }",
-    ),
-    (
-        "rweb::doc::ImageBlock",
-        "rweb-sdk ImageBlock 1: { src: String, alt: String, caption: Option<String> }",
-    ),
-];
-
-/// What glob imports of the SDK's modules bring into scope among [`SDK_WIRE_TYPES`]: for each
-/// glob prefix (`rweb::prelude` for `use rweb::prelude::*;`), the names and the full paths
-/// they stand for.
-pub const SDK_GLOB_EXPORTS: &[(&str, &[(&str, &str)])] = &[
-    (
-        "rweb::prelude",
-        &[
-            ("RpcError", "rweb::rpc::RpcError"),
-            ("Alignment", "rweb::doc::Alignment"),
-            ("CodeBlock", "rweb::doc::CodeBlock"),
-            ("DocBlock", "rweb::doc::DocBlock"),
-            ("Document", "rweb::doc::Document"),
-            ("ImageBlock", "rweb::doc::ImageBlock"),
-            ("InlineSpan", "rweb::doc::InlineSpan"),
-            ("ListBlock", "rweb::doc::ListBlock"),
-            ("TableBlock", "rweb::doc::TableBlock"),
-        ],
-    ),
-    ("rweb::rpc", &[("RpcError", "rweb::rpc::RpcError")]),
-    (
-        "rweb::doc",
-        &[
-            ("Alignment", "rweb::doc::Alignment"),
-            ("CodeBlock", "rweb::doc::CodeBlock"),
-            ("DocBlock", "rweb::doc::DocBlock"),
-            ("Document", "rweb::doc::Document"),
-            ("ImageBlock", "rweb::doc::ImageBlock"),
-            ("InlineSpan", "rweb::doc::InlineSpan"),
-            ("ListBlock", "rweb::doc::ListBlock"),
-            ("TableBlock", "rweb::doc::TableBlock"),
-        ],
-    ),
-];
-
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::doc::{
         Alignment, CodeBlock, DocBlock, ImageBlock, InlineSpan, ListBlock, TableBlock,
     };
     use crate::rpc::RpcError;
 
-    /// Every glob export is a registered wire type, and the prelude really exports it.
+    /// The encodings of the SDK's types a server function may take or return, pinned: a page
+    /// and its server read these bytes the same way only while they stay as they are. (A new
+    /// guest module changes every schema hash, so a page loaded before a change reloads.)
     #[test]
-    fn glob_exports_are_wire_types() {
-        for (_, names) in SDK_GLOB_EXPORTS {
-            for (_, path) in *names {
-                assert!(
-                    SDK_WIRE_TYPES.iter().any(|(p, _)| p == path),
-                    "{path} is exported but has no fingerprint"
-                );
-            }
-        }
-        // Compiles only while the prelude exports these names.
-        #[allow(unused_imports)]
-        use crate::prelude::{
-            Alignment as _, CodeBlock as _, DocBlock as _, Document as _, ImageBlock as _,
-            InlineSpan as _, ListBlock as _, RpcError as _, TableBlock as _,
-        };
-    }
-
-    /// The encodings the fingerprints stand for. When one of these changes, change the
-    /// fingerprint's version in [`SDK_WIRE_TYPES`] too, so every schema hash that reaches the
-    /// type changes and old clients get a `409` instead of misreading bytes.
-    #[test]
-    fn wire_fingerprints_track_the_encodings() {
+    fn the_wire_encodings_of_the_sdk_s_types_stay_as_they_are() {
         let enc = |v: &dyn erased::Enc| v.bytes();
         assert_eq!(
             enc(&RpcError::Server {

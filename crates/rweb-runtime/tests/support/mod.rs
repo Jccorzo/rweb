@@ -237,7 +237,8 @@ impl GuestSpec {
         self
     }
 
-    /// The same, with no input.
+    /// The same, with no input: with a module, the stream ends before it (a stream the
+    /// decoder refuses as truncated).
     pub fn without_input(mut self) -> Self {
         self.input = None;
         self
@@ -273,9 +274,7 @@ impl GuestSpec {
         }
         enc.push(&Frame::RouteHeader(RouteHeader {
             target: self.target.clone(),
-            entry: None,
             capabilities: self.caps,
-            modules: Vec::new(),
         }))
         .unwrap();
         let head = enc.take_bytes();
@@ -301,8 +300,16 @@ impl GuestSpec {
             enc.push(&Frame::GuestInput(GuestInput { input: i.clone() }))
                 .unwrap();
         }
-        enc.push(&Frame::InitialProps(Vec::new())).unwrap();
         let input = enc.take_bytes();
+        if self.input.is_none() && self.module.is_some() {
+            // A writer that stops before the input: the stream ends there.
+            return GuestBytesParts {
+                head,
+                frame,
+                input,
+                tail: Vec::new(),
+            };
+        }
         if let Some(b) = &self.bytes {
             enc.push(&Frame::GuestBytes(compress(b))).unwrap();
         }
@@ -329,9 +336,7 @@ pub fn data_page(target: &str, data: &rweb::data::PageData) -> Vec<u8> {
     let mut enc = FrameEncoder::new(StreamFlags::PAGE_DATA);
     enc.push(&Frame::RouteHeader(RouteHeader {
         target: target.to_owned(),
-        entry: None,
         capabilities: CapabilityMask::EMPTY,
-        modules: Vec::new(),
     }))
     .unwrap();
     let c = compress(&data.encode().unwrap());

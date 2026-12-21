@@ -1,6 +1,6 @@
 [package]
 name = "rweb-protocol"
-description = "The rweb wire protocol: streaming frames, symbol hashes, the cache digest filter, the schema hash, capability masks, header names and URL paths."
+description = "The rweb wire protocol: streaming frames, the schema hash, capability masks, header names and URL paths."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,8 +10,8 @@ publish.workspace = true
 
 [features]
 default = ["syntax"]
-# Source-level analysis on `syn` declarations: the schema hash and the page signature rules.
-# The build step and the macros need it; a client that only decodes frames does not.
+# Source-level rules on `syn` declarations: the manifest and the page and server function
+# signature rules. The macros need it; a client that only decodes frames does not.
 syntax = ["dep:syn", "dep:quote", "dep:proc-macro2"]
 
 [dependencies]
@@ -29,7 +29,3 @@ postcard.workspace = true
 
 [lints]
 workspace = true
-
-[[test]]
-name = "schema_hash"
-required-features = ["syntax"]

@@ -62,15 +62,16 @@ tokio = { version = "1.54.2", default-features = false }
 http-body = "1.1.0"
 http-body-util = "0.1.5"
 bytes = "1.12.2"
-# - zstd compresses code bundles (the frame kinds are zstd by protocol).
+# - zstd compresses frames and the guest module (the compressed frame kinds are zstd by
+#   protocol).
 zstd = { version = "0.14.5", default-features = false }
 # - tracing: where the details of a failure go that a client must not see. axum already
 #   depends on it.
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 
 # The client runtime. Each builds for wasm32-unknown-unknown:
-# - ruzstd decodes code bundles in pure Rust (the zstd crate binds the C library, which does not
-#   build for wasm32-unknown-unknown without a C toolchain for it).
+# - ruzstd decodes compressed frames in pure Rust (the zstd crate binds the C library, which
+#   does not build for wasm32-unknown-unknown without a C toolchain for it).
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 # - futures-core: the `Stream` trait a response body is, and nothing else (no executor).
 futures-core = { version = "0.3.31", default-features = false, features = ["std"] }

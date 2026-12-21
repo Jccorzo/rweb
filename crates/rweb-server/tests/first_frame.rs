@@ -101,7 +101,7 @@ fn actions_render(id: &str) -> Vec<u8> {
 async fn a_guest_page_s_stream_carries_its_first_render_before_the_input() {
     let server = guest_server(bundle());
     let (_, frames) = stream(&server, "/orders/7/actions", None).await;
-    assert_eq!(kinds(&frames), [0x40, 0x01, 0x42, 0x41, 0x03]);
+    assert_eq!(kinds(&frames), [0x40, 0x01, 0x42, 0x41]);
     let frame = first_frame(&frames).unwrap();
     assert_eq!(frame, actions_render("7"));
     let mut tree = rweb_view::Tree::new();
@@ -206,7 +206,7 @@ async fn a_page_whose_render_panics_or_fails_loads_without_a_frame() {
         // Twice: each load goes on without the frame (the failure is logged once).
         for _ in 0..2 {
             let (_, frames) = stream(&server, "/orders/1/actions", None).await;
-            assert_eq!(kinds(&frames), [0x40, 0x01, 0x41, 0x03]);
+            assert_eq!(kinds(&frames), [0x40, 0x01, 0x41]);
         }
         let Some(FirstFrameOutcome::Failed(why)) = server.first_frame(ACTIONS) else {
             panic!("{:?}", server.first_frame(ACTIONS))

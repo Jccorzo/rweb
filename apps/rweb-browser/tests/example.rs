@@ -169,7 +169,10 @@ fn browse_the_orders_example() {
     let snapshot = rweb_browser::devtools::Snapshot::of(&tab);
     let lines = snapshot.transfer_lines();
     assert!(lines.iter().any(|l| l.contains("/handbook")), "{lines:#?}");
-    assert!(lines.iter().any(|l| l.contains(" props ")), "{lines:#?}");
+    assert!(
+        lines.iter().any(|l| l.contains(" route header ")),
+        "{lines:#?}"
+    );
     // The browser draws documents from data: the handbook came as its document.
     assert!(lines.iter().any(|l| l.contains(" document ")), "{lines:#?}");
     assert_eq!(
@@ -203,11 +206,23 @@ fn no_page_of_the_example_asks_for_or_holds_code() {
             !lines.iter().any(|l| l.contains("/_rweb/sym/")),
             "{path}: {lines:#?}"
         );
-        // Received: no stream brings a code frame.
-        let code_frames = lines
-            .iter()
-            .filter(|l| l.contains("  code  ") || l.contains("  deferred code  "))
-            .count();
-        assert_eq!(code_frames, 0, "{path}: {lines:#?}");
+        // Received: only the frames of protocol major 2.
+        const KINDS: [&str; 8] = [
+            "route header",
+            "guest module",
+            "guest input",
+            "first frame",
+            "document",
+            "scene",
+            "guest bytes",
+            "server error",
+        ];
+        for line in &lines {
+            let kind = line.split("  ").nth(1).unwrap_or("");
+            assert!(
+                ["request", "answer", "module"].contains(&kind) || KINDS.contains(&kind),
+                "{path}: {line}"
+            );
+        }
     }
 }
