@@ -251,6 +251,16 @@ impl Chrome {
         Ok(v["product"].as_str().unwrap_or("unknown").to_owned())
     }
 
+    /// Keeps the page's events whose method starts with `prefix` (`Network.`), to be taken.
+    pub fn keep_events(&mut self, prefix: &str) {
+        self.cdp.keep_events(prefix);
+    }
+
+    /// The events kept since the last call, and how many were dropped.
+    pub fn take_events(&mut self) -> (Vec<Value>, usize) {
+        self.cdp.take_events()
+    }
+
     /// Calls `method` on the page's session.
     pub fn call(&mut self, method: &str, params: Value, deadline: Instant) -> Result<Value> {
         self.cdp.call(Some(&self.session), method, params, deadline)

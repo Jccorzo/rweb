@@ -1,9 +1,10 @@
 //! `--shell-check`: the wasm shell in a real browser. Starts the example server with the
 //! shell (and the example's guest module), loads the interactive page in headless Chrome with
 //! a fresh profile, and checks what the shell's native tests cannot: the browser's parser,
-//! WebAssembly, the worker and the DOM. Then a second server whose guest loops forever in a
-//! click. Each check prints `ok` or why it failed; any failure fails the run. It writes
-//! nothing and times nothing.
+//! WebAssembly, the worker, the DOM and the requests a cold load makes (Chrome's network log,
+//! `Network.requestWillBeSent`). Then a second server whose guest loops forever in a click.
+//! Each check prints `ok` or why it failed; any failure fails the run. It writes nothing and
+//! times nothing.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -152,6 +153,151 @@ fn click(c: &mut Chrome, selector: &str) -> Result<()> {
     Ok(())
 }
 
+/// The `http(s)` requests in `events` (`Network.requestWillBeSent`): their URLs and when they
+/// started, in milliseconds since the Unix epoch.
+fn requests(events: &[Value]) -> Vec<(String, f64)> {
+    events
+        .iter()
+        .filter(|e| e["method"] == "Network.requestWillBeSent")
+        .filter_map(|e| {
+            let p = &e["params"];
+            let url = p["request"]["url"].as_str()?;
+            (url.starts_with("http:") || url.starts_with("https:")).then(|| {
+                (
+                    url.to_owned(),
+                    p["wallTime"].as_f64().unwrap_or(0.0) * 1000.0,
+                )
+            })
+        })
+        .collect()
+}
+
+/// The requests of the cold load just made are exactly the page, the guest module and the
+/// shell's files its head names, each once, each started before the loader (`boot.js`, which
+/// sets `rweb-loader` first) runs. The browser's own request for a site icon is not the
+/// page's and is left out.
+fn cold_requests(c: &mut Chrome) -> Result<()> {
+    let d = Instant::now() + WAIT;
+    let head = c.evaluate(
+        "JSON.stringify({ page: location.href, \
+           named: [...document.querySelectorAll('link[rel=preload], link[rel=modulepreload], \
+                   script[src]')].map(e => e.href || e.src), \
+           loader: performance.timeOrigin \
+             + performance.getEntriesByName('rweb-loader')[0].startTime })",
+        d,
+    )?;
+    let head: Value = serde_json::from_str(head.as_str().unwrap_or("{}"))?;
+    let loader = head["loader"]
+        .as_f64()
+        .ok_or(Error::new("the loader set no `rweb-loader` mark"))?;
+    let mut expected: Vec<String> = vec![head["page"].as_str().unwrap_or("").to_owned()];
+    expected.extend(
+        head["named"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_owned)),
+    );
+    expected.sort();
+    let (events, dropped) = c.take_events();
+    if dropped > 0 {
+        return Err(Error::new(format!("{dropped} network events were dropped")));
+    }
+    let made: Vec<(String, f64)> = requests(&events)
+        .into_iter()
+        .filter(|(url, _)| !url.ends_with("/favicon.ico"))
+        .collect();
+    let mut urls: Vec<String> = made.iter().map(|(u, _)| u.clone()).collect();
+    urls.sort();
+    if urls != expected {
+        return Err(Error::new(format!(
+            "requests {urls:?}, expected {expected:?}"
+        )));
+    }
+    let late: Vec<&String> = made
+        .iter()
+        .filter(|(_, at)| *at >= loader)
+        .map(|(u, _)| u)
+        .collect();
+    if late.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::new(format!(
+            "started after the loader ran: {late:?}"
+        )))
+    }
+}
+
+/// Presses `key` (`"Enter"` or `" "`) on the focused element: down, `repeats` held repeats,
+/// up.
+fn press(c: &mut Chrome, key: &str, repeats: usize) -> Result<()> {
+    let deadline = Instant::now() + WAIT;
+    let (code, vk, text) = match key {
+        "Enter" => ("Enter", 13, "\r"),
+        _ => ("Space", 32, " "),
+    };
+    let event = |kind: &str, repeat: bool| {
+        json!({
+            "type": kind, "key": key, "code": code, "text": if kind == "keyUp" { "" } else { text },
+            "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk, "autoRepeat": repeat,
+        })
+    };
+    c.call("Input.dispatchKeyEvent", event("keyDown", false), deadline)?;
+    for _ in 0..repeats {
+        c.call("Input.dispatchKeyEvent", event("keyDown", true), deadline)?;
+    }
+    c.call("Input.dispatchKeyEvent", event("keyUp", false), deadline)?;
+    Ok(())
+}
+
+/// Enter, then Space, each held for two repeats, on the focused Refresh button, then a mouse
+/// click on Cancel: the guest makes one `load_order` call per key and none per repeat. The
+/// shell hands the guest its events in order and the guest's requests go out in order, so
+/// once Cancel's `cancel_order` request is in the network log, every request the keys made
+/// is too.
+fn keyboard(c: &mut Chrome) -> Result<()> {
+    let d = Instant::now() + WAIT;
+    expect(
+        &c.evaluate(
+            "(() => { const b = document.querySelector('[data-rweb-id=\"refresh\"]'); \
+             b.focus(); return document.activeElement === b; })()",
+            d,
+        )?,
+        || "the button does not take the focus".into(),
+    )?;
+    c.take_events();
+    press(c, "Enter", 2)?;
+    press(c, " ", 2)?;
+    click(c, "[data-rweb-id=\"cancel\"]")?;
+    let mut made = Vec::new();
+    let deadline = Instant::now() + WAIT;
+    loop {
+        c.evaluate("1", deadline)?;
+        made.extend(requests(&c.take_events().0));
+        if made
+            .iter()
+            .any(|(u, _)| u.contains("/_rweb/rpc/orders/cancel_order"))
+        {
+            break;
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::new("Cancel's click made no request"));
+        }
+        std::thread::sleep(crate::chrome::POLL);
+    }
+    let loads = made
+        .iter()
+        .filter(|(u, _)| u.contains("/_rweb/rpc/orders/load_order"))
+        .count();
+    if loads == 2 {
+        Ok(())
+    } else {
+        Err(Error::new(format!(
+            "Enter and Space made {loads} server function calls, not 2"
+        )))
+    }
+}
+
 fn load(c: &mut Chrome, url: &str, guard: Duration) -> Result<()> {
     c.navigate(url)?;
     c.wait_loaded(url, None, guard).map(drop)
@@ -160,7 +306,10 @@ fn load(c: &mut Chrome, url: &str, guard: Duration) -> Result<()> {
 /// The example's interactive page and a document page.
 fn example(c: &mut Chrome, base: &str, guard: Duration) -> Vec<Outcome> {
     let mut out = Vec::new();
-    let loaded = load(c, &format!("{base}{PAGE}"), guard);
+    let network = c
+        .call("Network.enable", json!({}), Instant::now() + WAIT)
+        .map(|_| c.keep_events("Network."));
+    let loaded = network.and_then(|()| load(c, &format!("{base}{PAGE}"), guard));
     let loaded_ok = loaded.is_ok();
     out.push(outcome("the interactive page loads", loaded));
     if !loaded_ok {
@@ -189,6 +338,11 @@ fn example(c: &mut Chrome, base: &str, guard: Duration) -> Vec<Outcome> {
     if !interactive_ok {
         return out;
     }
+    out.push(outcome(
+        "a cold load requests the HTML, the module and the head's shell files, each once, \
+         all before the loader runs",
+        cold_requests(c),
+    ));
     out.push(outcome(
         "the takeover keeps the server's nodes and shows no notice",
         (|| {
@@ -226,6 +380,10 @@ fn example(c: &mut Chrome, base: &str, guard: Duration) -> Vec<Outcome> {
                 || "the text node was replaced, or no server function call was made".into(),
             )
         })(),
+    ));
+    out.push(outcome(
+        "Enter and Space on a focused button act as a click, once each, a held key not again",
+        keyboard(c),
     ));
     out.push(outcome(
         "a document page loads no script",

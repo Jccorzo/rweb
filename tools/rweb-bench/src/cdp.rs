@@ -1,5 +1,6 @@
 //! A small client for the DevTools protocol: JSON commands over one WebSocket to a browser
-//! on loopback, answered by id; events are read and dropped.
+//! on loopback, answered by id; events are read and dropped, except those of a domain asked for
+//! ([`Cdp::keep_events`]), which are kept, at most [`MAX_EVENTS`], until taken.
 
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
@@ -12,10 +13,17 @@ use crate::error::{Error, Result};
 /// How long one read waits before the deadline is looked at again.
 const READ_SLICE: Duration = Duration::from_millis(250);
 
+/// The most events kept until taken; later ones are dropped and counted.
+pub const MAX_EVENTS: usize = 10_000;
+
 /// A DevTools connection.
 pub struct Cdp {
     ws: WebSocket<TcpStream>,
     next_id: u64,
+    /// The method prefix (`Network.`) of the events kept.
+    keep: Option<String>,
+    events: Vec<Value>,
+    dropped: usize,
 }
 
 impl Cdp {
@@ -33,7 +41,26 @@ impl Cdp {
             }
         })?;
         ws.get_ref().set_read_timeout(Some(READ_SLICE))?;
-        Ok(Self { ws, next_id: 1 })
+        Ok(Self {
+            ws,
+            next_id: 1,
+            keep: None,
+            events: Vec::new(),
+            dropped: 0,
+        })
+    }
+
+    /// Keeps the events whose method starts with `prefix` (`Network.`) from now on.
+    pub fn keep_events(&mut self, prefix: &str) {
+        self.keep = Some(prefix.to_owned());
+    }
+
+    /// The events kept since the last call, and how many were dropped over [`MAX_EVENTS`].
+    pub fn take_events(&mut self) -> (Vec<Value>, usize) {
+        (
+            std::mem::take(&mut self.events),
+            std::mem::take(&mut self.dropped),
+        )
     }
 
     /// Sends `method` with `params` (to the target attached as `session`, if given) and waits
@@ -73,6 +100,22 @@ impl Cdp {
                 Err(e) => return Err(e.into()),
             };
             let answer: Value = serde_json::from_str(text.as_str())?;
+            if answer.get("id").is_none() {
+                let kept = self.keep.as_deref().is_some_and(|k| {
+                    answer
+                        .get("method")
+                        .and_then(Value::as_str)
+                        .is_some_and(|m| m.starts_with(k))
+                });
+                if kept {
+                    if self.events.len() < MAX_EVENTS {
+                        self.events.push(answer);
+                    } else {
+                        self.dropped += 1;
+                    }
+                }
+                continue;
+            }
             if answer.get("id").and_then(Value::as_u64) != Some(id) {
                 continue;
             }
