@@ -8,7 +8,7 @@
 //! stream as a `FIRST_FRAME_ZSTD` frame, and into its HTML as the page's body.
 //!
 //! A document or scene page is rendered by its load itself ([`rweb::meta::Wants`]); its value
-//! goes into a `DOCUMENT_ZSTD` or `SCENE_ZSTD` frame ([`FirstFrames::data`]) for a client that
+//! goes into a `DOCUMENT_ZSTD` or `SCENE_ZSTD` frame (`FirstFrames::data`) for a client that
 //! draws such pages from data.
 //!
 //! A render that fails or panics sends no frame, and the page loads as it would without one.

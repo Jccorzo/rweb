@@ -29,7 +29,7 @@
 //! loader's props: the stream is then the route header, with no code, and the page's data
 //! (`DOCUMENT_ZSTD` or `SCENE_ZSTD`). A loader that fails gives a stream of its
 //! `SERVER_ERROR` alone; a render that fails gives the stream any other client gets.
-//! [`stream_shape`] is the one place that decides which stream a request gets.
+//! `stream_shape` is the one place that decides which stream a request gets.
 
 use std::convert::Infallible;
 use std::future::Future;

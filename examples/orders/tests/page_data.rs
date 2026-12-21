@@ -196,7 +196,7 @@ async fn every_document_and_scene_page_shows_the_same_from_data_and_interpreted(
             ..
         }
     ));
-    assert!(new.handle().borrow().cache().borrow().len() > 0);
+    assert!(!new.handle().borrow().cache().borrow().is_empty());
 }
 
 #[tokio::test]
@@ -216,4 +216,35 @@ async fn a_repeat_load_of_a_data_page_asks_for_it_again_and_compiles_nothing() {
         ["/orders/2"; 3]
     );
     assert_eq!(t.handle().borrow().cache().borrow().len(), 0);
+}
+
+/// What a tab shows when its page failed.
+fn failure(view: View<TreeElement>) -> String {
+    match view {
+        View::Error(e) => format!("{e:?}"),
+        View::Page {
+            banner: Some(e), ..
+        } => format!("banner {e:?}"),
+        other => panic!("not a failure: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_page_that_does_not_load_ends_as_it_did() {
+    let logged = Logged::start().await;
+    let origin = logged.origin();
+    let interpreted = runtime(Rc::new(NativeFetcher::default()));
+    let from_data = runtime(Rc::new(NativeFetcher::default())).with_page_data(DataKinds::ALL);
+    for path in ["/orders/99", "/orders/abc"] {
+        let mut old = interpreted.open_tree_tab(&origin).unwrap();
+        let mut new = from_data.open_tree_tab(&origin).unwrap();
+        old.handle().navigate(path).await;
+        new.handle().navigate(path).await;
+        assert_eq!(
+            new.handle().state_name(),
+            old.handle().state_name(),
+            "{path}"
+        );
+        assert_eq!(failure(new.render()), failure(old.render()), "{path}");
+    }
 }

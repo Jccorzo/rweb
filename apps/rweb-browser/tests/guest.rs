@@ -563,10 +563,10 @@ fn the_actions_page_runs_as_a_guest_and_shows_what_it_shows_interpreted() {
         "{lines:#?}"
     );
 
-    // Other pages are not guests.
+    // Other pages are not guests: a document page comes as its document.
     open(&mut guest, &served, "/orders/1");
     assert_eq!(guest.guest_phase(), None);
-    assert_eq!(guest.producer(), Some(Producer::Interpreted));
+    assert_eq!(guest.producer(), Some(Producer::Data));
 }
 
 // ---- fallbacks ------------------------------------------------------------------------------
@@ -762,7 +762,7 @@ fn a_tab_navigated_while_its_module_is_fetched_or_compiled_shows_the_new_page_on
         let t = &mut m.tab;
         drive(t, new);
         assert_eq!(t.guest_phase(), None, "{phase}");
-        assert_eq!(t.producer(), Some(Producer::Interpreted), "{phase}");
+        assert_eq!(t.producer(), Some(Producer::Data), "{phase}");
         assert!(matches!(
             t.render(),
             PageView::Page {

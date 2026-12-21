@@ -253,6 +253,31 @@ async fn a_render_that_fails_gives_a_data_client_the_stream_any_other_client_get
     }
 }
 
+fn showroom_page() -> PageMeta {
+    *rweb_example_orders::manifest()
+        .pages()
+        .iter()
+        .find(|p| p.function == "showroom_page")
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_scene_page_whose_render_fails_gives_the_stream_any_other_client_gets() {
+    let page = PageMeta {
+        load: render_panics,
+        ..showroom_page()
+    };
+    let server = Server::new(bundle().with_page(page), ServerConfig::default());
+    let (_, plain) = answer(&server, "/showroom", &[]).await;
+    let (_, data) = answer(&server, "/showroom", &[DATA]).await;
+    assert_eq!(data, plain, "byte for byte");
+    assert_eq!(kinds(&frames_of(&data)), [0x01, 0x02, 0x03]);
+    assert!(matches!(
+        server.first_frame("/showroom"),
+        Some(FirstFrameOutcome::Failed(_))
+    ));
+}
+
 #[tokio::test]
 async fn a_frame_only_request_gets_each_kind_s_frame() {
     let server = server();
