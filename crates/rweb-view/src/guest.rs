@@ -85,7 +85,7 @@ pub mod output {
 /// Log lines: the kinds a `log` record's leading integer names, and the bounds a host keeps.
 ///
 /// A `log` record's payload is the kind (an integer), then the line's text (UTF-8, to the
-/// end). A host shows a kind it does not know as [`OUT`].
+/// end). A host shows a kind it does not know as [`log::OUT`].
 pub mod log {
     /// An ordinary line (standard output).
     pub const OUT: u32 = 0;
