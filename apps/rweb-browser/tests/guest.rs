@@ -235,8 +235,10 @@ struct Served {
     /// Every request's path and `X-Rweb-Guests` value, in order.
     requests: Arc<Mutex<Vec<Asked>>>,
     seen: Arc<Mutex<Vec<Seen>>>,
-    /// Notified when a module request is noted in `seen`.
+    /// Notified when a module request is noted in `seen`, and when one passed the gate.
     seen_changed: Arc<std::sync::Condvar>,
+    /// How many module requests passed `module_gate` (counted under `seen`'s lock).
+    modules_passed: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Served {
@@ -260,6 +262,8 @@ impl Served {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::new(Mutex::new(Vec::new()));
         let seen_changed = Arc::new(std::sync::Condvar::new());
+        let modules_passed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let passed = modules_passed.clone();
         let (mg, pg, sn, sc) = (
             module_gate.clone(),
             props_gate.clone(),
@@ -275,6 +279,7 @@ impl Served {
                 let (shared, mode, asked) = (shared.clone(), mode.clone(), asked.clone());
                 let (mg, pg, sn, sc) = (mg.clone(), pg.clone(), sn.clone(), sc.clone());
                 let (bg, bm, rq) = (bg.clone(), bm.clone(), rq.clone());
+                let passed = passed.clone();
                 let service = hyper::service::service_fn(move |req: hyper::Request<Incoming>| {
                     let router = shared.lock().unwrap().clone();
                     rq.lock().unwrap().push((
@@ -306,10 +311,14 @@ impl Served {
                         sn.lock().unwrap().push(Seen::Call);
                     }
                     let (mg, pg, sn) = (mg.clone(), pg.clone(), sn.clone());
+                    let passed = passed.clone();
                     async move {
                         let req = req.map(axum::body::Body::new);
                         if module {
                             mg.pass().await;
+                            let _seen = sn.lock().unwrap();
+                            passed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            sc.notify_all();
                         }
                         if actions {
                             let response = router.oneshot(req).await?;
@@ -362,6 +371,7 @@ impl Served {
             requests,
             seen,
             seen_changed,
+            modules_passed,
         }
     }
 
@@ -393,6 +403,20 @@ impl Served {
 
     /// Waits until the server has seen `n` module requests (and decided their answers). The
     /// deadline is a deadlock guard only.
+    /// Waits until `n` module requests passed `module_gate` (their answers are on the way).
+    fn wait_modules_passed(&self, n: usize) {
+        let seen = self.seen.lock().unwrap();
+        let (_seen, waited) = self
+            .seen_changed
+            .wait_timeout_while(seen, Duration::from_secs(60), |_| {
+                self.modules_passed
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                    < n
+            })
+            .unwrap();
+        assert!(!waited.timed_out(), "deadlock guard: no module answer went");
+    }
+
     fn wait_modules(&self, n: usize) {
         let seen = self.seen.lock().unwrap();
         let (_seen, waited) = self
@@ -862,17 +886,39 @@ fn a_guest_that_stops_keeps_its_last_frame_and_says_why_and_its_logs_reach_the_c
 
 // ---- closed or navigated while the module is fetched or compiled ----------------------------
 
-/// A tab left in the middle of starting a guest.
+/// A tab left in the middle of starting a guest, the step it is at held there.
 struct Middle {
     tab: BrowserTab,
     nav: Option<Nav>,
     engine: Rc<WasmtimeEngine>,
+    /// Every compile turn of the engine, taken so that a compile waits (at `compiling`).
+    turns: Vec<rweb_guest::Turn>,
+}
+
+impl Middle {
+    /// Lets the step it is at go on: the module's answers and the compile.
+    fn release(&mut self, served: &Served) {
+        served.module_gate.open();
+        self.turns.clear();
+    }
 }
 
 /// Starts the actions page in a fresh guest tab and polls its navigation until its guest is
-/// at `phase` (the page may still be arriving: the module is prepared alongside).
+/// at `phase` (the page may still be arriving: the module is prepared alongside). The step
+/// is held there, whatever the threads' timing, until [`Middle::release`]: at `fetching` the
+/// module's answer waits at the server's gate, at `compiling` the compile waits for a turn.
 fn started_until(served: &Served, phase: &str) -> Middle {
     let (mut t, engine) = tab_and_engine();
+    let mut turns = Vec::new();
+    match phase {
+        "fetching" => served.module_gate.close(),
+        "compiling" => {
+            for _ in 0..rweb_guest::MAX_CONCURRENT_COMPILES {
+                turns.push(block_on(engine.compile_gate().turn()));
+            }
+        }
+        _ => unreachable!("{phase}"),
+    }
     let mut nav = t.submit(&served.url(ACTIONS)).unwrap();
     let reached = poll_until(&mut nav.future, || {
         t.guest_progress().is_some_and(|p| p.name() == phase)
@@ -882,6 +928,7 @@ fn started_until(served: &Served, phase: &str) -> Middle {
         tab: t,
         nav: Some(nav),
         engine,
+        turns,
     }
 }
 
@@ -915,6 +962,7 @@ fn a_tab_closed_while_its_module_is_fetched_or_compiled_drops_what_that_brings()
     for phase in ["fetching", "compiling"] {
         let mut m = started_until(&served, phase);
         m.tab.close();
+        m.release(&served);
         let nav = m.nav.take().unwrap();
         finish_overtaken(&mut m.tab, nav);
         left_alone(&m, phase);
@@ -930,6 +978,7 @@ fn a_tab_navigated_while_its_module_is_fetched_or_compiled_shows_the_new_page_on
     for phase in ["fetching", "compiling"] {
         let mut m = started_until(&served, phase);
         let new = m.tab.submit(&served.url("/orders/1"));
+        m.release(&served);
         let old = m.nav.take().unwrap();
         finish_overtaken(&mut m.tab, old);
         left_alone(&m, phase);
@@ -1022,7 +1071,12 @@ fn an_older_navigations_module_fetch_never_lands_on_a_newer_one() {
     let mut first = started_until(&served, "fetching");
     // The first fetch reached the server (and was given its 404) before the reload starts:
     // which fetch the server sees first does not depend on how the network schedules them.
+    // Its answer goes; the second fetch's waits at the gate, so it is still out however the
+    // threads are scheduled.
     served.wait_modules(1);
+    served.module_gate.open();
+    served.wait_modules_passed(1);
+    served.module_gate.close();
     let mut second = first.tab.reload().unwrap();
     let reached = poll_until(&mut second.future, || {
         first.tab.guest_progress() == Some(GuestPhase::Fetching)
@@ -1031,6 +1085,7 @@ fn an_older_navigations_module_fetch_never_lands_on_a_newer_one() {
     let old = first.nav.take().unwrap();
     finish_overtaken(&mut first.tab, old);
     assert_eq!(first.tab.guest_progress(), Some(GuestPhase::Fetching));
+    first.release(&served);
     drive(&mut first.tab, Some(second));
     assert_eq!(first.tab.guest_phase(), Some(GuestPhase::Running));
 }
@@ -1460,8 +1515,11 @@ fn a_frame_fetched_ahead_shows_at_the_click_and_its_clicks_reach_the_guest_once(
     );
     assert_eq!(calls(&served), 0);
 
-    // Followed: the held frame shows at once, before any answer; a click on it waits.
+    // Followed: the held frame shows at once, before any answer; a click on it waits. The
+    // load's own frame (it comes with the props) waits at the gate, so it cannot be there yet
+    // however the threads are scheduled.
     served.module_gate.close();
+    served.props_gate.close();
     let mut nav = t.follow_link(ACTIONS).unwrap();
     assert_eq!(t.frame_phase(), Some(FramePhase::Ahead { waiting: 0 }));
     let (frame, banner) = element(&mut t);
@@ -1475,6 +1533,7 @@ fn a_frame_fetched_ahead_shows_at_the_click_and_its_clicks_reach_the_guest_once(
     assert_eq!(t.frame_phase(), Some(FramePhase::Ahead { waiting: 1 }));
 
     // The load's own first frame is the same: nothing replaced, the click still waits.
+    served.props_gate.open();
     let reached = poll_until(&mut nav.future, || {
         t.frame_phase() == Some(FramePhase::Shown { waiting: 1 })
     });

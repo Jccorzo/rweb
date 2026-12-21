@@ -430,10 +430,12 @@ async fn the_actions_page_runs_as_a_guest_in_the_window(cx: &mut TestAppContext)
     let producer = h.update(cx, |w, _| {
         rweb_browser::devtools::Snapshot::of(w.active()).producer_line()
     });
+    // A first visit: the server sent the module in the page's stream.
     assert!(
         producer
             .as_deref()
-            .is_some_and(|p| p.starts_with("page: guest module ") && p.ends_with("(running)")),
+            .is_some_and(|p| p.starts_with("page: guest module ")
+                && p.ends_with("(running; module in the stream)")),
         "{producer:?}"
     );
 }
