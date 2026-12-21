@@ -61,6 +61,7 @@
 //! - [`scene`]: declarative 3D scenes (camera, lights, models, a shader canvas);
 //! - [`ui`]: interactive elements and keyed state, as page source is written against them;
 //! - [`view`]: a natively compiled interactive page as the view format, clicked by node id;
+//! - [`guest`]: an app's client build as a WebAssembly guest page (`docs/GUEST.md`);
 //! - [`rpc`]: how client code calls server functions;
 //! - [`meta`]: what the server build knows about pages and server functions.
 
@@ -72,6 +73,7 @@ extern crate self as rweb;
 
 pub mod caps;
 pub mod doc;
+pub mod guest;
 mod limited;
 pub mod meta;
 pub mod rpc;
@@ -83,7 +85,7 @@ pub mod view;
 #[path = "private.rs"]
 pub mod __private;
 
-pub use rweb_macros::{manifest, page, server};
+pub use rweb_macros::{guest_pages, manifest, page, server};
 pub use rweb_protocol as protocol;
 
 /// The `hot-ui` crate the browser runs pages on, for its derives' generated code.

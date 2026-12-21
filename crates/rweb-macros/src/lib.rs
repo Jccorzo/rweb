@@ -1,4 +1,4 @@
-//! Procedural macros of rweb: `#[page]`, `#[server]` and `manifest!`.
+//! Procedural macros of rweb: `#[page]`, `#[server]`, `manifest!` and `guest_pages!`.
 //!
 //! Use them through the SDK (`use rweb::prelude::*;`): the code they generate refers to the
 //! SDK as `::rweb`. They never decide what reaches a client: the server's source projector
@@ -8,7 +8,8 @@
 //! - with `feature = "ssr"` (the server build), functions stay as written and each one gets a
 //!   hidden metadata constant that the app's manifest (see [`manifest!`]) collects;
 //! - without it (any client build), a `#[server]` function's body is replaced by a call
-//!   through the SDK's RPC transport.
+//!   through the SDK's RPC transport, and an interactive page gets the adapter a guest build
+//!   runs it through (see [`guest_pages!`]).
 //!
 //! An app that uses them must declare an `ssr` feature in its `Cargo.toml`.
 
@@ -17,6 +18,7 @@
 
 use proc_macro::TokenStream;
 
+mod guest_pages;
 mod manifest;
 mod page_attr;
 mod server_attr;
@@ -74,6 +76,24 @@ pub fn server(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn manifest(input: TokenStream) -> TokenStream {
     manifest::expand(input.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Declares the pages an app's guest build exposes (`docs/GUEST.md`):
+///
+/// ```text
+/// rweb::guest_pages!(orders::order_actions);
+/// ```
+///
+/// Each path names an interactive page (one returning `Div`); the macro refers to the
+/// `__rweb_guest_page_<name>` constant `#[page]` generated next to it in client builds. In a
+/// client build compiled for `wasm32`, it also exports the guest contract's functions
+/// (`rweb_alloc`, `rweb_start`, `rweb_input`) and imports `rweb.output`, over
+/// `rweb::guest::GuestRuntime`. In the server build it expands to nothing.
+#[proc_macro]
+pub fn guest_pages(input: TokenStream) -> TokenStream {
+    guest_pages::expand(input.into())
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

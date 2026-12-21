@@ -10,10 +10,13 @@ members = [
     "crates/rweb-3d",
     "crates/rweb-webview",
     "crates/rweb-view",
+    "crates/rweb-guest",
     "examples/orders",
+    "examples/orders-guest",
     "apps/rweb-wasm-shell",
     "apps/rweb-browser",
     "tools/rweb-shell-build",
+    "tools/rweb-guest-build",
     "tools/rweb-bench",
     "tests/fixture-server",
     "tests/fixture-client",
@@ -37,6 +40,8 @@ rweb-flow = { path = "crates/rweb-flow", version = "0.1.0", default-features = f
 rweb-3d = { path = "crates/rweb-3d", version = "0.1.0", default-features = false }
 rweb-webview = { path = "crates/rweb-webview", version = "0.1.0" }
 rweb-view = { path = "crates/rweb-view", version = "0.1.0" }
+rweb-guest = { path = "crates/rweb-guest", version = "0.1.0" }
+rweb-guest-build = { path = "tools/rweb-guest-build", version = "0.1.0" }
 
 hot-ui = { version = "0.2.4", default-features = false }
 blake3 = { version = "1.8", default-features = false }
@@ -148,6 +153,14 @@ web-sys = { version = "0.3.107", default-features = false }
 #   of wasm-bindgen above: the two agree on a schema embedded in the module.
 wasm-bindgen-cli-support = { version = "=0.2.130", default-features = false }
 
+# Guest pages (crate rweb-guest, native only):
+# - wasmtime runs guest modules: Cranelift compiles them on load (no on-disk code cache, no
+#   `deserialize`), epoch interruption bounds the time of each call and a resource limiter
+#   bounds memory. Default features off: no WASI, no component model, no async, no cache.
+wasmtime = { version = "51.0.2", default-features = false, features = ["cranelift", "runtime"] }
+# - wat turns the WebAssembly text of the tests' hand-written guests into modules (dev-only).
+wat = "1.263.0"
+
 # Dev-only (and serde_json, which hot-ui's wire format links anyway, also reads a page's boot
 # data in the wasm shell).
 proptest = { version = "1.12", default-features = false, features = ["std"] }
@@ -177,3 +190,13 @@ opt-level = 2
 
 [profile.dev.package.rweb-flow]
 opt-level = 2
+
+# A guest page's module (`tools/rweb-guest-build`): small and whole-program. Panics abort (a
+# guest that panics traps, which stops it, as docs/GUEST.md says).
+[profile.guest]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

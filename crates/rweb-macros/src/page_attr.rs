@@ -109,9 +109,12 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
         quote!(::rweb::__private::describe_props(&__rweb_props))
     };
 
+    let guest = guest_adapter(&func, &signature, &name, &vis, route_str);
     let line = quote_spanned!(func.sig.ident.span()=> ::core::line!());
     Ok(quote! {
         #func
+
+        #guest
 
         #[cfg(feature = "ssr")]
         #[doc(hidden)]
@@ -153,6 +156,85 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
             line: #line,
         };
     })
+}
+
+/// In a client build, an interactive page (one returning `Div`, taking at most `&mut Window`
+/// and `&mut App` as contexts) gets an adapter from a guest's page arguments
+/// (`rweb::guest::PageArgs`) to its own, and a `rweb::guest::GuestPageDef` constant
+/// `__rweb_guest_page_<name>` for `guest_pages!`. Other pages get nothing.
+fn guest_adapter(
+    func: &syn::ItemFn,
+    signature: &page::PageSignature,
+    name: &syn::Ident,
+    vis: &TokenStream,
+    route: &str,
+) -> TokenStream {
+    let returns_div = match &func.sig.output {
+        syn::ReturnType::Type(_, ty) => matches!(
+            &**ty,
+            syn::Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "Div")
+        ),
+        syn::ReturnType::Default => false,
+    };
+    if !returns_div {
+        return TokenStream::new();
+    }
+    let ident = &func.sig.ident;
+    let adapter = format_ident!("__rweb_guest_{}", name);
+    let def = format_ident!("__rweb_guest_page_{}", name);
+    let mut lets = Vec::new();
+    let mut call_args = Vec::new();
+    for (index, (param, input)) in signature.params.iter().zip(&func.sig.inputs).enumerate() {
+        let syn::FnArg::Typed(input) = input else {
+            return TokenStream::new();
+        };
+        let by_ref = matches!(&*input.ty, syn::Type::Reference(_));
+        let ty = page::strip_refs(&input.ty);
+        let var = format_ident!("__rweb_arg_{}", index);
+        let value = match &param.1 {
+            PageParam::Context(kind) if kind == "Window" => {
+                call_args.push(quote!(__rweb_window));
+                continue;
+            }
+            PageParam::Context(kind) if kind == "App" => {
+                call_args.push(quote!(__rweb_cx));
+                continue;
+            }
+            PageParam::Context(_) => return TokenStream::new(),
+            PageParam::Route(route_name) => {
+                let ty = match ty {
+                    syn::Type::Path(p) if p.path.is_ident("str") => quote!(::std::string::String),
+                    other => quote!(#other),
+                };
+                quote!(__rweb_args.route_param::<#ty>(#route_name)?)
+            }
+            PageParam::Props { ty } => quote!(__rweb_args.props::<#ty>()?),
+            PageParam::Capability(_) => quote!(__rweb_args.capability::<#ty>()?),
+        };
+        lets.push(quote!(let #var = #value;));
+        call_args.push(if by_ref { quote!(&#var) } else { quote!(#var) });
+    }
+    quote! {
+        #[cfg(not(feature = "ssr"))]
+        #[doc(hidden)]
+        #[allow(missing_docs, dead_code, non_snake_case, unused_variables, clippy::all)]
+        fn #adapter(
+            __rweb_args: &::rweb::guest::PageArgs,
+            __rweb_window: &mut ::rweb::ui::Window,
+            __rweb_cx: &mut ::rweb::ui::App,
+        ) -> ::core::result::Result<::rweb::ui::Div, ::rweb::guest::PageError> {
+            #(#lets)*
+            ::core::result::Result::Ok(#ident(#(#call_args),*))
+        }
+
+        #[cfg(not(feature = "ssr"))]
+        #[doc(hidden)]
+        #[allow(missing_docs, dead_code, non_upper_case_globals, clippy::all)]
+        #vis const #def: ::rweb::guest::GuestPageDef = ::rweb::guest::GuestPageDef {
+            route: #route,
+            render: #adapter,
+        };
+    }
 }
 
 #[cfg(test)]
@@ -210,6 +292,33 @@ mod tests {
         assert!(out.contains("renders_document : false"));
         assert!(out.contains("describe_props (& __rweb_props)"));
         assert_eq!(out.matches("# [cfg (feature = \"ssr\")]").count(), 2);
+    }
+
+    #[test]
+    fn interactive_pages_get_a_guest_adapter_in_client_builds() {
+        let out = expand(
+            "\"/orders/{id}/actions\"".parse().unwrap(),
+            "pub fn actions(id: u64, window: &mut Window, cx: &mut App) -> Div { todo!() }"
+                .parse()
+                .unwrap(),
+        )
+        .unwrap()
+        .to_string();
+        assert!(out.contains("fn __rweb_guest_actions"));
+        assert!(out.contains("const __rweb_guest_page_actions"));
+        assert!(out.contains("route_param :: < u64 > (\"id\")"));
+        assert!(out.contains("actions (__rweb_arg_0 , __rweb_window , __rweb_cx)"));
+        assert_eq!(out.matches("# [cfg (not (feature = \"ssr\"))]").count(), 2);
+        // A document page, and one taking another context, get none.
+        for item in [
+            "pub fn doc(id: u64) -> Document { todo!() }",
+            "pub fn other(id: u64, cx: &mut Context<Foo>) -> Div { todo!() }",
+        ] {
+            let out = expand("\"/orders/{id}\"".parse().unwrap(), item.parse().unwrap())
+                .unwrap()
+                .to_string();
+            assert!(!out.contains("__rweb_guest"), "{item}");
+        }
     }
 
     #[test]

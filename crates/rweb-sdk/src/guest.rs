@@ -1,0 +1,633 @@
+//! The guest side of a page compiled to WebAssembly (`docs/GUEST.md`): an app's client build,
+//! compiled for `wasm32-unknown-unknown`, runs its pages inside the browser as a guest.
+//!
+//! An app declares the pages it exposes once, with [`guest_pages!`](crate::guest_pages):
+//!
+//! ```ignore
+//! rweb::guest_pages!(orders::order_actions);
+//! ```
+//!
+//! which exports the contract's functions (on `wasm32` only) over a [`GuestRuntime`]. The
+//! runtime:
+//!
+//! - starts the page the start record names: its route parameters, props and capabilities
+//!   become the page function's arguments ([`PageArgs`]; `#[page]` writes the adapter);
+//! - renders it through [`NativeView`](crate::view::NativeView), so its batches are the
+//!   bytes the interpreted page gives;
+//! - runs click handlers by node id, and the tasks they spawn on a small single-threaded
+//!   executor, until every task is waiting;
+//! - turns server function calls ([`crate::rpc`]) and capability uses into requests, and
+//!   resumes the waiting task when the answer comes;
+//! - renders once at the end of each call, when something asked for it, and sends a whole
+//!   snapshot when the host asks for one.
+//!
+//! [`GuestRuntime`] is plain Rust and runs natively too, which is how its tests drive it.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::fmt;
+use std::future::Future;
+use std::num::NonZeroU32;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::str::FromStr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll, Wake, Waker};
+
+use rweb_protocol::{Capability, RpcName, SchemaHash};
+use rweb_view::guest::{Command, Input, Output, Request, Response, decode_input};
+use rweb_view::vocab::Outcome;
+use rweb_view::{BatchKind, Limits, encode};
+use serde::de::DeserializeOwned;
+
+use crate::caps::{__runtime_only, CapabilityValue};
+use crate::rpc::{RpcError, RpcFuture, RpcRequest, RpcTransport};
+use crate::ui::{App, Div, LocalTask, Window};
+use crate::view::NativeView;
+
+/// What an rweb app's guest expects in the start record's input bytes (postcard): the page's
+/// props, and the schema hash of each server function it may call (by name,
+/// `orders::load_order`), for the calls its compiled stubs make.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PageInput {
+    /// The page's props (postcard), as its loader produced them; empty for a page without.
+    pub props: Vec<u8>,
+    /// The schema hash of each server function, by name.
+    pub schemas: Vec<(String, u64)>,
+}
+
+/// What a page function receives, before `#[page]`'s adapter turns it into its arguments.
+#[derive(Debug)]
+pub struct PageArgs {
+    origin: String,
+    params: Vec<(String, String)>,
+    props: Vec<u8>,
+    grants: Vec<Capability>,
+}
+
+impl PageArgs {
+    /// Route parameter `name`, parsed.
+    pub fn route_param<T: FromStr>(&self, name: &str) -> Result<T, PageError> {
+        let value = self
+            .params
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v)
+            .ok_or_else(|| PageError::MissingParam(name.to_owned()))?;
+        value.parse().map_err(|_| PageError::BadParam {
+            name: name.to_owned(),
+            value: value.clone(),
+        })
+    }
+
+    /// The props, decoded.
+    pub fn props<T: DeserializeOwned>(&self) -> Result<T, PageError> {
+        postcard::from_bytes(&self.props).map_err(|e| PageError::Props(e.to_string()))
+    }
+
+    /// Capability `C`, if the page was granted it.
+    pub fn capability<C: CapabilityValue>(&self) -> Result<C, PageError> {
+        if !self.grants.contains(&C::KIND) {
+            return Err(PageError::NotGranted(C::KIND));
+        }
+        // In a guest, the host checks every use against its own grant; the id is the
+        // capability's bit number.
+        Ok(__runtime_only::grant(
+            u64::from(C::KIND.bit()),
+            &self.origin,
+        ))
+    }
+}
+
+/// Why a page cannot be given its arguments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PageError {
+    /// A route parameter is missing.
+    MissingParam(String),
+    /// A route parameter does not parse.
+    BadParam {
+        /// Its name.
+        name: String,
+        /// Its value.
+        value: String,
+    },
+    /// The props do not decode.
+    Props(String),
+    /// A capability the page asks for was not granted.
+    NotGranted(Capability),
+}
+
+impl fmt::Display for PageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingParam(n) => write!(f, "route parameter `{n}` is missing"),
+            Self::BadParam { name, value } => {
+                write!(
+                    f,
+                    "route parameter `{name}` is `{value}`, which does not parse"
+                )
+            }
+            Self::Props(e) => write!(f, "the props do not decode: {e}"),
+            Self::NotGranted(c) => write!(f, "`{c}` was not granted"),
+        }
+    }
+}
+
+impl std::error::Error for PageError {}
+
+/// A page's render, from its arguments: what `#[page]`'s adapter is.
+pub type RenderFn = fn(&PageArgs, &mut Window, &mut App) -> Result<Div, PageError>;
+
+/// One page a guest exposes: its route pattern and its render. `#[page]` writes one per
+/// interactive page (as `__rweb_guest_page_<name>`) in client builds.
+#[derive(Clone, Copy)]
+pub struct GuestPageDef {
+    /// The route pattern (`/orders/{id}/actions`).
+    pub route: &'static str,
+    /// The render.
+    pub render: RenderFn,
+}
+
+impl fmt::Debug for GuestPageDef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GuestPageDef")
+            .field("route", &self.route)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why a guest gives up (its export returns [`GuestFault::code`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GuestFault {
+    /// The input does not decode, or is not what the call expects.
+    BadInput(String),
+    /// Called out of order (input before start, start twice).
+    OutOfOrder,
+    /// The start record names a route this guest does not expose.
+    NoPage(String),
+    /// The page cannot be given its arguments.
+    Page(PageError),
+    /// A render cannot be drawn.
+    Render(String),
+    /// Renders kept asking for more renders within one call.
+    RenderLoop,
+}
+
+impl GuestFault {
+    /// The code the export returns: never 0.
+    pub fn code(&self) -> i32 {
+        match self {
+            Self::BadInput(_) => 1,
+            Self::OutOfOrder => 2,
+            Self::NoPage(_) => 3,
+            Self::Page(_) => 4,
+            Self::Render(_) => 5,
+            Self::RenderLoop => 6,
+        }
+    }
+}
+
+impl fmt::Display for GuestFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BadInput(e) => write!(f, "the input is not what the call expects: {e}"),
+            Self::OutOfOrder => f.write_str("the guest was called out of order"),
+            Self::NoPage(r) => write!(f, "this guest has no page for `{r}`"),
+            Self::Page(e) => e.fmt(f),
+            Self::Render(e) => e.fmt(f),
+            Self::RenderLoop => f.write_str("the page kept asking to be rendered again"),
+        }
+    }
+}
+
+impl std::error::Error for GuestFault {}
+
+/// The most renders in one call before the guest gives up.
+const MAX_RENDERS_PER_CALL: u32 = 16;
+
+// ---- requests -------------------------------------------------------------------------------
+
+/// The answer slot of one request.
+#[derive(Default)]
+struct Slot {
+    answer: Option<Response>,
+    waker: Option<Waker>,
+}
+
+/// The requests of the running guest: numbered, queued for the call's output, and answered.
+#[derive(Default)]
+struct Requests {
+    last: Cell<u32>,
+    outgoing: RefCell<Vec<Request>>,
+    waiting: RefCell<HashMap<u32, Rc<RefCell<Slot>>>>,
+}
+
+impl Requests {
+    fn make(&self, command: Command) -> Answer {
+        let number = self.last.get().saturating_add(1);
+        self.last.set(number);
+        let slot = Rc::new(RefCell::new(Slot::default()));
+        let Some(n) = NonZeroU32::new(number) else {
+            return Answer(slot);
+        };
+        self.outgoing
+            .borrow_mut()
+            .push(Request { number: n, command });
+        self.waiting.borrow_mut().insert(number, slot.clone());
+        Answer(slot)
+    }
+
+    /// Puts an answer in its slot and wakes the task waiting on it. An answer to no waiting
+    /// request (a task that was dropped) is ignored.
+    fn answer(&self, response: Response) {
+        let slot = self.waiting.borrow_mut().remove(&response.request.get());
+        if let Some(slot) = slot {
+            let mut s = slot.borrow_mut();
+            s.answer = Some(response);
+            if let Some(w) = s.waker.take() {
+                w.wake();
+            }
+        }
+    }
+}
+
+/// The future of a request's answer.
+struct Answer(Rc<RefCell<Slot>>);
+
+impl Future for Answer {
+    type Output = Response;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Response> {
+        let mut s = self.0.borrow_mut();
+        match s.answer.take() {
+            Some(r) => Poll::Ready(r),
+            None => {
+                s.waker = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }
+    }
+}
+
+thread_local! {
+    static REQUESTS: RefCell<Option<Rc<Requests>>> = const { RefCell::new(None) };
+}
+
+/// Makes a request of the running guest's host, and waits for its answer. Outside a guest
+/// (natively), it is answered at once with an `unsupported` outcome.
+pub(crate) async fn request(command: Command) -> Response {
+    let requests = REQUESTS.with(|r| r.borrow().clone());
+    match requests {
+        Some(r) => r.make(command).await,
+        None => Response::new(NonZeroU32::MIN, Outcome::Unsupported, Vec::new()),
+    }
+}
+
+/// A response's failure as the message a capability method returns.
+pub(crate) fn failure(r: &Response) -> String {
+    match r.known_outcome() {
+        Some(Outcome::Unsupported) => "this is only available to a page in the browser".into(),
+        Some(Outcome::Status) => match r.status_parts() {
+            Some((status, m)) if m.is_empty() => format!("the server answered {status}"),
+            Some((status, m)) => format!("the server answered {status}: {m}"),
+            None => "the server answered an error".into(),
+        },
+        _ => r.text(),
+    }
+}
+
+/// Server function calls as requests: the transport a guest installs.
+struct GuestRpc {
+    schemas: HashMap<String, u64>,
+}
+
+impl RpcTransport for GuestRpc {
+    fn schema_of(&self, name: &RpcName) -> Option<SchemaHash> {
+        self.schemas
+            .get(&name.to_string())
+            .copied()
+            .map(SchemaHash::from_u64)
+    }
+
+    fn send(&self, request: RpcRequest) -> RpcFuture {
+        Box::pin(async move {
+            let r = self::request(Command::Call {
+                name: request.name.to_string(),
+                schema: request.schema.as_u64(),
+                body: request.body,
+            })
+            .await;
+            match r.known_outcome() {
+                Some(Outcome::Ok) => Ok(r.body),
+                Some(Outcome::Stale) => Err(RpcError::SchemaConflict {
+                    current: <[u8; 8]>::try_from(r.body.as_slice())
+                        .ok()
+                        .map(|b| SchemaHash::from_u64(u64::from_le_bytes(b))),
+                }),
+                Some(Outcome::Status) => {
+                    let (status, message) = r.status_parts().unwrap_or((500, String::new()));
+                    Err(RpcError::Server {
+                        status: u16::try_from(status).unwrap_or(500),
+                        message,
+                    })
+                }
+                _ => Err(RpcError::Transport(failure(&r))),
+            }
+        })
+    }
+}
+
+// ---- the executor ---------------------------------------------------------------------------
+
+/// A task's wake mark.
+struct Mark(AtomicBool);
+
+impl Wake for Mark {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+struct Running {
+    future: LocalTask,
+    mark: Arc<Mark>,
+}
+
+// ---- the runtime ----------------------------------------------------------------------------
+
+struct Page {
+    args: PageArgs,
+    render: RenderFn,
+    view: NativeView,
+    window: Window,
+    app: App,
+    tasks: Vec<Running>,
+    requests: Rc<Requests>,
+}
+
+/// A guest's pages and the one that runs: see the module documentation.
+pub struct GuestRuntime {
+    pages: &'static [GuestPageDef],
+    page: Option<Page>,
+    limits: Limits,
+}
+
+impl fmt::Debug for GuestRuntime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GuestRuntime")
+            .field("pages", &self.pages)
+            .field("started", &self.page.is_some())
+            .finish()
+    }
+}
+
+impl GuestRuntime {
+    /// A runtime exposing `pages`.
+    pub fn new(pages: &'static [GuestPageDef]) -> Self {
+        Self {
+            pages,
+            page: None,
+            limits: Limits::DEFAULT,
+        }
+    }
+
+    /// Tasks alive (waiting for an answer, or woken).
+    pub fn live_tasks(&self) -> usize {
+        self.page.as_ref().map_or(0, |p| p.tasks.len())
+    }
+
+    /// The `rweb_start` call: starts the page the start record in `input` names, renders it
+    /// and runs the tasks it spawned. Returns the call's output.
+    pub fn start(&mut self, input: &[u8]) -> Result<Vec<u8>, GuestFault> {
+        if self.page.is_some() {
+            return Err(GuestFault::OutOfOrder);
+        }
+        let records = decode_input(input).map_err(|e| GuestFault::BadInput(e.to_string()))?;
+        let [Input::Start(start)] = records.as_slice() else {
+            return Err(GuestFault::BadInput(
+                "the start call holds one start record".into(),
+            ));
+        };
+        let def = self
+            .pages
+            .iter()
+            .find(|p| p.route == start.route)
+            .ok_or_else(|| GuestFault::NoPage(start.route.clone()))?;
+        let page_input: PageInput = if start.input.is_empty() {
+            PageInput::default()
+        } else {
+            postcard::from_bytes(&start.input)
+                .map_err(|e| GuestFault::BadInput(format!("the page input: {e}")))?
+        };
+        let rpc: Rc<dyn RpcTransport> = Rc::new(GuestRpc {
+            schemas: page_input.schemas.into_iter().collect(),
+        });
+        crate::rpc::__runtime_only_set_transport(Some(rpc));
+        let requests = Rc::new(Requests::default());
+        REQUESTS.with(|r| *r.borrow_mut() = Some(requests.clone()));
+        self.page = Some(Page {
+            args: PageArgs {
+                origin: start.origin.clone(),
+                params: start.params.clone(),
+                props: page_input.props,
+                grants: start
+                    .grants
+                    .iter()
+                    .filter_map(|b| u8::try_from(*b).ok().and_then(Capability::from_bit))
+                    .collect(),
+            },
+            render: def.render,
+            view: NativeView::new(self.limits),
+            window: Window::new(),
+            app: App::new(),
+            tasks: Vec::new(),
+            requests,
+        });
+        self.turn(true)
+    }
+
+    /// An `rweb_input` call: delivers the events, answers and resync in `input`, runs the
+    /// tasks they wake, and renders if anything asked for it. Returns the call's output.
+    pub fn input(&mut self, input: &[u8]) -> Result<Vec<u8>, GuestFault> {
+        let records = decode_input(input).map_err(|e| GuestFault::BadInput(e.to_string()))?;
+        let page = self.page.as_mut().ok_or(GuestFault::OutOfOrder)?;
+        let mut resync = false;
+        for record in records {
+            match record {
+                // A click that raced a render (its node is gone) runs nothing.
+                Input::Events(bytes) => {
+                    let _ = page
+                        .view
+                        .dispatch_events(&bytes, &mut page.window, &mut page.app);
+                }
+                Input::Response(r) => page.requests.answer(r),
+                Input::Resync => resync = true,
+                Input::Start(_) => return Err(GuestFault::OutOfOrder),
+                Input::Unknown { .. } => {}
+            }
+        }
+        if resync {
+            page.view.resync();
+        }
+        self.turn(resync)
+    }
+
+    /// Runs the tasks until all wait, then renders if something asked for it (or `render`):
+    /// the call's output, with the requests made.
+    fn turn(&mut self, render: bool) -> Result<Vec<u8>, GuestFault> {
+        let page = self.page.as_mut().ok_or(GuestFault::OutOfOrder)?;
+        page.drive();
+        let mut batch = None;
+        let mut renders = 0;
+        let mut want = render;
+        loop {
+            want |= page.app.take_notified();
+            if !want {
+                break;
+            }
+            want = false;
+            renders += 1;
+            if renders > MAX_RENDERS_PER_CALL {
+                return Err(GuestFault::RenderLoop);
+            }
+            if batch.is_some() {
+                // One batch per call: a second render this call goes out as a snapshot.
+                page.view.resync();
+            }
+            let root = (page.render)(&page.args, &mut page.window, &mut page.app)
+                .map_err(GuestFault::Page)?;
+            let produced = page
+                .view
+                .render(&root)
+                .map_err(|e| GuestFault::Render(e.to_string()))?;
+            batch = Some((produced.kind, encode(&produced.ops)));
+            page.drive();
+        }
+        let batch: Option<(BatchKind, Vec<u8>)> = batch;
+        let requests = std::mem::take(&mut *page.requests.outgoing.borrow_mut());
+        Ok(Output { batch, requests }.encode())
+    }
+}
+
+impl Page {
+    /// Polls every woken task (new ones start woken) until none is.
+    fn drive(&mut self) {
+        loop {
+            let spawned = self.app.take_spawned();
+            let had_new = !spawned.is_empty();
+            for future in spawned {
+                self.tasks.push(Running {
+                    future,
+                    mark: Arc::new(Mark(AtomicBool::new(true))),
+                });
+            }
+            let mut stepped = false;
+            let mut i = 0;
+            while i < self.tasks.len() {
+                if !self.tasks[i].mark.0.swap(false, Ordering::Relaxed) {
+                    i += 1;
+                    continue;
+                }
+                stepped = true;
+                let waker = Waker::from(self.tasks[i].mark.clone());
+                let mut cx = Context::from_waker(&waker);
+                if self.tasks[i].future.as_mut().poll(&mut cx).is_ready() {
+                    self.tasks.swap_remove(i);
+                } else {
+                    i += 1;
+                }
+            }
+            if !stepped && !had_new {
+                return;
+            }
+        }
+    }
+}
+
+/// The contract's exports over one [`GuestRuntime`], for [`guest_pages!`](crate::guest_pages).
+#[doc(hidden)]
+pub mod __export {
+    use std::cell::RefCell;
+
+    use super::{GuestPageDef, GuestRuntime};
+
+    thread_local! {
+        static BUFFER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+        static RUNTIME: RefCell<Option<GuestRuntime>> = const { RefCell::new(None) };
+    }
+
+    /// The address of a pointer, as the contract's `i32` (addresses are 32-bit in a guest).
+    fn address(ptr: *const u8) -> i32 {
+        ptr as usize as u32 as i32
+    }
+
+    /// `rweb_alloc`: the one input buffer, `len` bytes long.
+    pub fn alloc(len: i32) -> i32 {
+        let Ok(len) = usize::try_from(len) else {
+            return 0;
+        };
+        BUFFER.with(|b| {
+            let mut b = b.borrow_mut();
+            b.clear();
+            if b.try_reserve_exact(len).is_err() {
+                return 0;
+            }
+            b.resize(len, 0);
+            address(b.as_ptr())
+        })
+    }
+
+    /// The input the host wrote into the buffer, if `ptr` and `len` are the buffer's.
+    fn take_input(ptr: i32, len: i32) -> Option<Vec<u8>> {
+        BUFFER.with(|b| {
+            let mut b = b.borrow_mut();
+            let len = usize::try_from(len).ok()?;
+            if address(b.as_ptr()) != ptr || len > b.len() {
+                return None;
+            }
+            b.truncate(len);
+            Some(std::mem::take(&mut *b))
+        })
+    }
+
+    /// `rweb_start`.
+    pub fn start(pages: &'static [GuestPageDef], ptr: i32, len: i32, output: fn(&[u8])) -> i32 {
+        let Some(input) = take_input(ptr, len) else {
+            return 1;
+        };
+        RUNTIME.with(|r| {
+            let mut r = r.borrow_mut();
+            let rt = r.get_or_insert_with(|| GuestRuntime::new(pages));
+            finish(rt.start(&input), output)
+        })
+    }
+
+    /// `rweb_input`.
+    pub fn input(ptr: i32, len: i32, output: fn(&[u8])) -> i32 {
+        let Some(input) = take_input(ptr, len) else {
+            return 1;
+        };
+        RUNTIME.with(|r| match r.borrow_mut().as_mut() {
+            Some(rt) => finish(rt.input(&input), output),
+            None => super::GuestFault::OutOfOrder.code(),
+        })
+    }
+
+    fn finish(result: Result<Vec<u8>, super::GuestFault>, output: fn(&[u8])) -> i32 {
+        match result {
+            Ok(bytes) => {
+                if !bytes.is_empty() {
+                    output(&bytes);
+                }
+                0
+            }
+            Err(fault) => fault.code(),
+        }
+    }
+
+    /// The address and length of `bytes`, for the `rweb.output` import.
+    pub fn parts(bytes: &[u8]) -> (i32, i32) {
+        (address(bytes.as_ptr()), bytes.len() as u32 as i32)
+    }
+}

@@ -43,6 +43,9 @@ postcard.workspace = true
 syn.workspace = true
 prettyplease.workspace = true
 zstd.workspace = true
+# The actions page as a guest page: built by the build tool, run on the Wasmtime engine.
+rweb-guest.workspace = true
+rweb-guest-build.workspace = true
 
 [[bin]]
 name = "rweb-example-orders"
@@ -59,6 +62,10 @@ required-features = ["ssr"]
 
 [[test]]
 name = "shell"
+required-features = ["ssr"]
+
+[[test]]
+name = "guest"
 required-features = ["ssr"]
 
 [lints]

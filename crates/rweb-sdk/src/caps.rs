@@ -171,11 +171,136 @@ capability! {
     CrossOriginHttp => CrossOriginHttp
 }
 
+// ---- what the values do ----------------------------------------------------------------------
+//
+// In a guest page (`docs/GUEST.md`) each method is a request to the browser, which checks the
+// grant at the use, as it does for an interpreted page. Elsewhere (natively, outside a guest)
+// a method answers an error: the browser is the only place a capability works.
+
+use rweb_view::guest::{Command, Response};
+use rweb_view::vocab::Outcome;
+
+use crate::guest::{failure, request};
+
+fn text(r: Response) -> Result<String, String> {
+    match r.known_outcome() {
+        Some(Outcome::Ok) => {
+            String::from_utf8(r.body).map_err(|_| "the answer is not UTF-8".into())
+        }
+        _ => Err(failure(&r)),
+    }
+}
+
+fn unit(r: Response) -> Result<(), String> {
+    match r.known_outcome() {
+        Some(Outcome::Ok) => Ok(()),
+        _ => Err(failure(&r)),
+    }
+}
+
+/// `0` (none), or `1` then what follows.
+fn maybe(r: Response) -> Result<Option<Vec<u8>>, String> {
+    match r.known_outcome() {
+        Some(Outcome::Ok) => match r.body.split_first() {
+            Some((0, [])) => Ok(None),
+            Some((1, rest)) => Ok(Some(rest.to_vec())),
+            _ => Err("the answer is malformed".into()),
+        },
+        _ => Err(failure(&r)),
+    }
+}
+
+fn utf8(bytes: Vec<u8>) -> Result<String, String> {
+    String::from_utf8(bytes).map_err(|_| "the answer is not UTF-8".into())
+}
+
+impl OriginHttp {
+    /// `GET`s `path` on the page's own origin: the body of a `200`, as text.
+    pub async fn get(&self, path: &str) -> Result<String, String> {
+        text(request(Command::OriginGet { path: path.into() }).await)
+    }
+}
+
+impl CrossOriginHttp {
+    /// `GET`s `url` on another origin, once the user allowed that origin: the body of a `200`,
+    /// as text. No cookies are sent or kept.
+    pub async fn get(&self, url: &str) -> Result<String, String> {
+        text(request(Command::CrossOriginGet { url: url.into() }).await)
+    }
+}
+
+impl OriginKvStore {
+    /// The value of `key` in the origin's store, if any.
+    pub async fn get(&self, key: &str) -> Result<Option<String>, String> {
+        maybe(request(Command::StoreGet { key: key.into() }).await)?
+            .map(utf8)
+            .transpose()
+    }
+
+    /// Sets `key` to `value` in the origin's store.
+    pub async fn set(&self, key: &str, value: &str) -> Result<(), String> {
+        unit(
+            request(Command::StoreSet {
+                key: key.into(),
+                value: value.into(),
+            })
+            .await,
+        )
+    }
+
+    /// Removes `key` from the origin's store.
+    pub async fn remove(&self, key: &str) -> Result<(), String> {
+        unit(request(Command::StoreRemove { key: key.into() }).await)
+    }
+}
+
+impl Navigator {
+    /// Asks the browser to navigate the tab to `target`: a path on the page's origin or an
+    /// `https://` URL.
+    pub async fn go(&self, target: &str) -> Result<(), String> {
+        unit(
+            request(Command::Navigate {
+                target: target.into(),
+            })
+            .await,
+        )
+    }
+}
+
+impl ClipboardRead {
+    /// The clipboard's text, once the user allowed it.
+    pub async fn read(&self) -> Result<String, String> {
+        text(request(Command::ClipboardRead).await)
+    }
+}
+
+impl ClipboardWrite {
+    /// Puts `text` on the clipboard, once the user allowed it.
+    pub async fn write(&self, text: &str) -> Result<(), String> {
+        unit(request(Command::ClipboardWrite { text: text.into() }).await)
+    }
+}
+
+impl FilePickerRead {
+    /// Lets the user pick a file: its name and text, or `None` when they cancelled.
+    pub async fn pick(&self) -> Result<Option<(String, String)>, String> {
+        let Some(rest) = maybe(request(Command::PickFile).await)? else {
+            return Ok(None);
+        };
+        let (name, text) =
+            rweb_view::guest::split_string(&rest).map_err(|_| "the answer is malformed")?;
+        Ok(Some((name, utf8(text.to_vec())?)))
+    }
+}
+
 /// For the browser runtime only: creates capability values for grants it has made.
 ///
 /// Nothing else should call this. It is public because the runtime is another crate; it is
-/// not a way around the capability model, because guest pages run on the bytecode VM and can
-/// only call what the runtime registers for them, and this function is never registered.
+/// not a way around the capability model, because interpreted pages run on the bytecode VM and can
+/// only call what the runtime registers for them, and this function is never registered. A
+/// page compiled to WebAssembly could call it, and gains nothing: the browser checks each of
+/// its requests against the grants it made itself (`docs/GUEST.md`), not against values the
+/// page holds.
 #[doc(hidden)]
 pub mod __runtime_only {
     use super::{CapabilityValue, GrantId, sealed::Sealed};

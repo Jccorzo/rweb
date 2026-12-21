@@ -1,0 +1,289 @@
+//! The guest side of the SDK, run natively: a page declared with `#[page]` started from a
+//! start record, clicked by node id, its server function call made as a request and resumed
+//! by the answer, a resync answered with a snapshot, and every call out of order refused.
+
+// `#[page]` and `#[server]` test the app's `ssr` feature, which this crate does not have: here
+// the code is always the client build's.
+#![allow(unexpected_cfgs)]
+
+use std::num::NonZeroU32;
+
+use rweb::guest::{GuestFault, GuestPageDef, GuestRuntime, PageInput};
+use rweb::prelude::*;
+use rweb_view::guest::{Command, Input, Output, Response, Start, decode_output, encode_input};
+use rweb_view::vocab::Outcome;
+use rweb_view::{BatchKind, Event, Limits, NodeId, Tree, encode_events};
+
+/// Doubles a number on the server.
+#[server]
+pub async fn double(n: u64) -> Result<u64, RpcError> {
+    Ok(n * 2)
+}
+
+struct Shown {
+    text: String,
+}
+
+/// A counter page: a text, a `+` button, and a `double` button that calls the server.
+#[page("/count/{start}")]
+pub fn counter(start: u64, window: &mut Window, cx: &mut App) -> Div {
+    let state = window.use_keyed_state("n", cx, |_, _| Shown {
+        text: start.to_string(),
+    });
+    let text = state.read(cx).text.clone();
+    let add = state.clone();
+    let dbl = state.clone();
+    v_flex()
+        .id("root")
+        .child(div().id("n").child(text))
+        .child(div().id("add").child("+").on_click(move |_, _, cx| {
+            add.update(cx, |s, cx| {
+                let n: u64 = s.text.parse().unwrap_or(0);
+                s.text = (n + 1).to_string();
+                cx.notify();
+            });
+        }))
+        .child(div().id("double").child("x2").on_click(move |_, _, cx| {
+            let state = dbl.clone();
+            cx.spawn(async move |cx| {
+                let n: u64 = state.update(cx, |s, _| s.text.parse().unwrap_or(0));
+                let text = match double(n).await {
+                    Ok(v) => v.to_string(),
+                    Err(e) => format!("failed: {e}"),
+                };
+                state.update(cx, |s, cx| {
+                    s.text = text;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }))
+}
+
+static PAGES: &[GuestPageDef] = &[__rweb_guest_page_counter];
+
+fn start_input(route: &str, start: &str, schemas: Vec<(String, u64)>) -> Vec<u8> {
+    encode_input(&[Input::Start(Start {
+        contract: 1,
+        level: rweb_view::vocab::LEVEL,
+        origin: "https://example.com".into(),
+        route: route.into(),
+        path: format!("/count/{start}"),
+        params: vec![("start".into(), start.into())],
+        grants: vec![],
+        input: postcard::to_allocvec(&PageInput {
+            props: Vec::new(),
+            schemas,
+        })
+        .unwrap(),
+    })])
+}
+
+/// Applies each output's batch to `tree`, as a reader would.
+fn apply(tree: &mut Tree, bytes: &[u8]) -> Output {
+    let out = decode_output(bytes, 64).unwrap();
+    if let Some((kind, batch)) = &out.batch {
+        match kind {
+            BatchKind::Snapshot => {
+                *tree = Tree::new();
+                tree.apply_snapshot(batch, &Limits::DEFAULT).unwrap();
+            }
+            BatchKind::Patch => {
+                tree.apply_patch(batch, &Limits::DEFAULT).unwrap();
+            }
+        }
+    }
+    out
+}
+
+fn node(tree: &Tree, key: &str) -> NodeId {
+    tree.walk()
+        .find(|(_, n, _)| n.props().key() == Some(key))
+        .map(|(id, _, _)| id)
+        .unwrap()
+}
+
+fn click(node: NodeId) -> Vec<u8> {
+    encode_input(&[Input::Events(encode_events(&[Event::Click { node }]))])
+}
+
+fn schemas() -> Vec<(String, u64)> {
+    vec![("double".into(), 0xabc)]
+}
+
+#[test]
+fn a_page_starts_from_its_start_record_and_clicks_give_patches() {
+    let mut rt = GuestRuntime::new(PAGES);
+    let mut tree = Tree::new();
+    let out = apply(
+        &mut tree,
+        &rt.start(&start_input("/count/{start}", "4", schemas()))
+            .unwrap(),
+    );
+    assert!(matches!(out.batch, Some((BatchKind::Snapshot, _))));
+    assert!(out.requests.is_empty());
+    assert!(tree.dump().contains("\"4\""), "{}", tree.dump());
+
+    let target = node(&tree, "add");
+    let out = apply(&mut tree, &rt.input(&click(target)).unwrap());
+    assert!(matches!(out.batch, Some((BatchKind::Patch, _))));
+    assert!(tree.dump().contains("\"5\""), "{}", tree.dump());
+
+    // Nothing asked for a render: no batch.
+    let out = rt
+        .input(&encode_input(&[Input::Unknown { tag: 9 }]))
+        .unwrap();
+    assert_eq!(decode_output(&out, 64).unwrap(), Output::default());
+}
+
+#[test]
+fn a_server_function_call_is_a_request_and_its_answer_resumes_the_task() {
+    let mut rt = GuestRuntime::new(PAGES);
+    let mut tree = Tree::new();
+    apply(
+        &mut tree,
+        &rt.start(&start_input("/count/{start}", "21", schemas()))
+            .unwrap(),
+    );
+    let target = node(&tree, "double");
+    let out = apply(&mut tree, &rt.input(&click(target)).unwrap());
+    assert!(out.batch.is_none(), "nothing changed yet");
+    let [request] = out.requests.as_slice() else {
+        panic!("{out:?}")
+    };
+    let Command::Call { name, schema, body } = &request.command else {
+        panic!("{request:?}")
+    };
+    assert_eq!(name, "double");
+    assert_eq!(*schema, 0xabc);
+    assert_eq!(postcard::from_bytes::<(u64,)>(body).unwrap(), (21,));
+    assert_eq!(rt.live_tasks(), 1);
+
+    let reply = postcard::to_allocvec(&Ok::<u64, RpcError>(42)).unwrap();
+    let answer = encode_input(&[Input::Response(Response::new(
+        request.number,
+        Outcome::Ok,
+        reply,
+    ))]);
+    let out = apply(&mut tree, &rt.input(&answer).unwrap());
+    assert!(matches!(out.batch, Some((BatchKind::Patch, _))));
+    assert!(tree.dump().contains("\"42\""), "{}", tree.dump());
+    assert_eq!(rt.live_tasks(), 0);
+}
+
+#[test]
+fn a_failed_call_reaches_the_page_as_its_error() {
+    let mut rt = GuestRuntime::new(PAGES);
+    let mut tree = Tree::new();
+    apply(
+        &mut tree,
+        &rt.start(&start_input("/count/{start}", "1", schemas()))
+            .unwrap(),
+    );
+    let out = rt.input(&click(node(&tree, "double"))).unwrap();
+    let number = decode_output(&out, 64).unwrap().requests[0].number;
+    let answer = encode_input(&[Input::Response(Response::status(number, 503, "down"))]);
+    apply(&mut tree, &rt.input(&answer).unwrap());
+    assert!(
+        tree.dump().contains("server error 503: down"),
+        "{}",
+        tree.dump()
+    );
+
+    // A function without a schema in the table fails without a request.
+    let mut rt = GuestRuntime::new(PAGES);
+    let mut tree = Tree::new();
+    apply(
+        &mut tree,
+        &rt.start(&start_input("/count/{start}", "1", vec![]))
+            .unwrap(),
+    );
+    let target = node(&tree, "double");
+    let out = apply(&mut tree, &rt.input(&click(target)).unwrap());
+    assert!(out.requests.is_empty());
+    assert!(tree.dump().contains("no schema hash"), "{}", tree.dump());
+}
+
+#[test]
+fn a_resync_is_answered_with_a_snapshot() {
+    let mut rt = GuestRuntime::new(PAGES);
+    let mut tree = Tree::new();
+    apply(
+        &mut tree,
+        &rt.start(&start_input("/count/{start}", "1", schemas()))
+            .unwrap(),
+    );
+    let out = apply(
+        &mut tree,
+        &rt.input(&encode_input(&[Input::Resync])).unwrap(),
+    );
+    assert!(matches!(out.batch, Some((BatchKind::Snapshot, _))));
+    // A click and a resync in one call: one batch, the snapshot.
+    let input = encode_input(&[
+        Input::Events(encode_events(&[Event::Click {
+            node: node(&tree, "add"),
+        }])),
+        Input::Resync,
+    ]);
+    let out = apply(&mut tree, &rt.input(&input).unwrap());
+    assert!(matches!(out.batch, Some((BatchKind::Snapshot, _))));
+    assert!(tree.dump().contains("\"2\""), "{}", tree.dump());
+}
+
+#[test]
+fn calls_out_of_order_and_unknown_pages_are_refused() {
+    let mut rt = GuestRuntime::new(PAGES);
+    assert_eq!(
+        rt.input(&click(NodeId::new(1).unwrap())),
+        Err(GuestFault::OutOfOrder)
+    );
+    assert!(matches!(
+        rt.start(&start_input("/nowhere", "1", vec![])),
+        Err(GuestFault::NoPage(_))
+    ));
+    assert!(matches!(
+        rt.start(&start_input("/count/{start}", "x", vec![])),
+        Err(GuestFault::Page(rweb::guest::PageError::BadParam { .. }))
+    ));
+    let mut rt = GuestRuntime::new(PAGES);
+    rt.start(&start_input("/count/{start}", "1", vec![]))
+        .unwrap();
+    assert_eq!(
+        rt.start(&start_input("/count/{start}", "1", vec![])),
+        Err(GuestFault::OutOfOrder)
+    );
+    assert!(matches!(
+        rt.input(&[0x0a, 0x00]),
+        Err(GuestFault::BadInput(_))
+    ));
+    assert_eq!(GuestFault::OutOfOrder.code(), 2);
+}
+
+#[test]
+fn an_answer_to_no_waiting_request_is_ignored() {
+    let mut rt = GuestRuntime::new(PAGES);
+    rt.start(&start_input("/count/{start}", "1", vec![]))
+        .unwrap();
+    let stray = Response::new(NonZeroU32::new(77).unwrap(), Outcome::Ok, vec![]);
+    let out = rt.input(&encode_input(&[Input::Response(stray)])).unwrap();
+    assert_eq!(decode_output(&out, 64).unwrap(), Output::default());
+}
+
+#[test]
+fn capability_methods_outside_a_guest_answer_an_error() {
+    let net: OriginHttp = rweb::caps::__runtime_only::grant(0, "https://example.com");
+    let got = poll_ready(net.get("/x"));
+    assert!(
+        got.unwrap_err()
+            .contains("only available to a page in the browser")
+    );
+}
+
+fn poll_ready<F: std::future::Future>(f: F) -> F::Output {
+    let mut f = std::pin::pin!(f);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    match f.as_mut().poll(&mut cx) {
+        std::task::Poll::Ready(v) => v,
+        std::task::Poll::Pending => panic!("pending"),
+    }
+}
