@@ -108,6 +108,8 @@ fn echo() -> Handler {
 struct Served {
     addr: SocketAddr,
     accepts: Arc<AtomicUsize>,
+    /// One permit for each connection an [`https_server`] is done with.
+    ended: Arc<tokio::sync::Semaphore>,
 }
 
 impl Served {
@@ -117,6 +119,11 @@ impl Served {
 
     fn accepts(&self) -> usize {
         self.accepts.load(Ordering::SeqCst)
+    }
+
+    /// Waits until the server is done with one more connection (an [`https_server`] only).
+    async fn connection_ended(&self) {
+        self.ended.acquire().await.unwrap().forget();
     }
 }
 
@@ -138,13 +145,16 @@ async fn https_server(tls: Arc<rustls::ServerConfig>, handler: Handler, mode: Mo
     let addr = listener.local_addr().unwrap();
     let accepts = Arc::new(AtomicUsize::new(0));
     let counter = accepts.clone();
+    let ended = Arc::new(tokio::sync::Semaphore::new(0));
+    let end = ended.clone();
     let acceptor = tokio_rustls::TlsAcceptor::from(tls);
     tokio::spawn(async move {
         while let Ok((tcp, _)) = listener.accept().await {
             counter.fetch_add(1, Ordering::SeqCst);
             let acceptor = acceptor.clone();
             let handler = handler.clone();
-            tokio::spawn(async move {
+            let end = end.clone();
+            let connection = async move {
                 let Ok(tls) = acceptor.accept(tcp).await else {
                     return;
                 };
@@ -187,10 +197,18 @@ async fn https_server(tls: Arc<rustls::ServerConfig>, handler: Handler, mode: Mo
                         .serve_connection(TokioIo::new(tls), service)
                         .await;
                 }
+            };
+            tokio::spawn(async move {
+                connection.await;
+                end.add_permits(1);
             });
         }
     });
-    Served { addr, accepts }
+    Served {
+        addr,
+        accepts,
+        ended,
+    }
 }
 
 /// A request as a raw HTTP/1.1 server sees it.
@@ -275,7 +293,11 @@ where
             });
         }
     });
-    Served { addr, accepts }
+    Served {
+        addr,
+        accepts,
+        ended: Arc::new(tokio::sync::Semaphore::new(0)),
+    }
 }
 
 /// What a stalled server does before it stops answering.
@@ -479,6 +501,9 @@ async fn a_closed_pooled_connection_is_dropped_and_never_reused() {
             .await
             .unwrap();
         assert_eq!(text(&mut r).await, path);
+        // A graceful shutdown still serves a request that reaches the server before the
+        // client has read the GOAWAY, so the next one waits for the connection to be closed.
+        server.connection_ended().await;
     }
     assert_eq!(server.accepts(), 3);
 }
@@ -652,7 +677,11 @@ where
         }
     });
     KeptServer {
-        served: Served { addr, accepts },
+        served: Served {
+            addr,
+            accepts,
+            ended: Arc::new(tokio::sync::Semaphore::new(0)),
+        },
         seen,
         ended,
     }
