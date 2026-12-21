@@ -7,7 +7,7 @@
 //! a guest that stops after it ran, its log lines in the console, and the server's first frame:
 //! shown before the module arrives, taken over by the guest or (when the guest cannot run) the
 //! interpreted page, its clicks delivered once or dropped, and gone with a navigation, a stop
-//! or a close.
+//! or a close; and the same frame fetched ahead, shown at the click before any answer.
 
 #[allow(dead_code)]
 #[path = "../../../examples/orders/tests/support/mod.rs"]
@@ -1293,4 +1293,62 @@ fn nothing_of_a_framed_page_lands_after_a_navigation_a_stop_or_a_close() {
     assert_eq!(t.frame_phase(), None);
     assert!(matches!(t.load_state(), LoadState::Blank));
     assert!(matches!(t.render(), PageView::Blank));
+}
+
+#[test]
+fn a_frame_fetched_ahead_shows_at_the_click_and_its_clicks_reach_the_guest_once() {
+    let served = Served::start(orders_server());
+    let mut t = tab(true);
+    let nav = t.submit(&served.url("/orders/1"));
+    drive(&mut t, nav);
+    // The actions page's first frame, fetched ahead from the order's page: held, nothing run.
+    let held = block_on(t.fetch_ahead(ACTIONS).unwrap());
+    assert!(
+        matches!(held, rweb_runtime::ahead::AheadPhase::Held { .. }),
+        "{held:?}"
+    );
+    assert!(t.guest_page().is_none());
+    assert!(
+        !served.seen().contains(&Seen::Module),
+        "{:?}",
+        served.seen()
+    );
+    assert_eq!(calls(&served), 0);
+
+    // Followed: the held frame shows at once, before any answer; a click on it waits.
+    served.module_gate.close();
+    let mut nav = t.follow_link(ACTIONS).unwrap();
+    assert_eq!(t.frame_phase(), Some(FramePhase::Ahead { waiting: 0 }));
+    let (frame, banner) = element(&mut t);
+    assert_eq!(banner, None);
+    assert!(
+        frame.find("status").unwrap().text().contains("Order #1"),
+        "{}",
+        frame.text()
+    );
+    click_framed(&mut t, "refresh");
+    assert_eq!(t.frame_phase(), Some(FramePhase::Ahead { waiting: 1 }));
+
+    // The load's own first frame is the same: nothing replaced, the click still waits.
+    let reached = poll_until(&mut nav.future, || {
+        t.frame_phase() == Some(FramePhase::Shown { waiting: 1 })
+    });
+    assert!(reached.is_none(), "the navigation ended before its frame");
+    assert_eq!(t.frames_replaced(), 0);
+    assert_eq!(calls(&served), 0);
+
+    // The guest takes over and gets the click, once.
+    served.module_gate.open();
+    drive_never_blank(&mut t, nav);
+    run_tasks(&mut t);
+    assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
+    assert_eq!(
+        t.frame_phase(),
+        Some(FramePhase::TakenOver(Takeover::Matched {
+            by: TakenBy::Guest,
+            delivered: 1
+        }))
+    );
+    assert_eq!(calls(&served), 1);
+    assert_eq!(t.frames_replaced(), 0);
 }
