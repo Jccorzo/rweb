@@ -399,6 +399,33 @@ Nothing is on crates.io; every crate has `publish = false`.
   `dom` module, which re-exports it), with one escape for element text and one for attribute
   values, which the server's document HTML uses too. A page whose first render fails keeps
   the document HTML.
+- Connections kept open, and pages fetched ahead of a link being followed:
+  - `rweb-runtime`, feature `native`: the fetcher keeps HTTP/1.1 connections per origin and
+    reuses them (as it did HTTP/2), within `NativeLimits::max_connections_per_origin`,
+    `max_connections` and `idle_timeout`; one pool moves each connection (idle, in use,
+    shared). Only credentialed requests to the same origin share a connection. A request that
+    failed on a kept connection is sent once more only when no byte of its answer came and it
+    was never sent or is repeatable (`GET`, or `transport::Request::idempotent`, set for
+    `#[server(idempotent)]` calls). `NativeFetcher::pool` counts connections;
+    `transport::Response::reused` says whether an answer came on a kept one, and the transfer
+    log (`TransferKind::Answer`) and devtools show it.
+  - `rweb-protocol`: `HEADER_PURPOSE` (`X-Rweb-Purpose`), `PURPOSE_AHEAD`,
+    `STATUS_AHEAD_DECLINED`; the page `Vary` value names `X-Rweb-Purpose`.
+  - `rweb-server`: a frame-only request marked as fetched ahead is served (default) or declined
+    with `503` before its loader runs (`ServerConfig::with_fetch_ahead`, `FetchAhead`), and
+    counted (`Server::fetch_ahead`); the marker on any other request is a `400`.
+  - `rweb-runtime`: `TabHandle::fetch_ahead`, `take_ahead` and `ahead`, module `ahead`
+    (`AheadLimits` in `RuntimeLimits::ahead`, one store and one mover per held target, keyed by
+    tab and generation), `Credentials::Ahead`, `transport::ahead_request`,
+    `Runtime::with_fetch_ahead` / `set_fetch_ahead`; held answers count in the tab's memory
+    (`MemoryUse::ahead`) and are dropped first when it is over its soft bound.
+  - `rweb-flow`: `DocumentFlowEvent::LinkHovered`, `DocumentFlow::visible_links`,
+    `Flow::visible_links`, `FlatBlock::link_targets`.
+  - `apps/rweb-browser`: the window fetches ahead the link the pointer rests on and the first
+    links in view once a document loaded, in the tab in front only; following a held link
+    draws it at once and the load takes over (`guest::FrameMove::Hold`,
+    `FramePhase::Ahead`, `TakenBy::Load`); `--no-fetch-ahead`, `--smoke-links`; devtools list
+    what is held. `tools/rweb-bench` times link navigation with and without fetching ahead.
 
 ### Changed
 
@@ -494,6 +521,10 @@ Nothing is on crates.io; every crate has `publish = false`.
 
 - `apps/rweb-browser`: devtools have no source to show or edit for a document or 3D page
   drawn from data; local edits are for pages that come with their code.
+- `rweb-runtime`: `transport::Request` has `idempotent` and `Response` has `reused`;
+  `transport::rpc_exchange` takes whether the call is idempotent. `apps/rweb-browser`:
+  `guest::FrameMove::TakeOver` carries a `guest::First`; `cli::Command::{Window, Smoke}` carry
+  `fetch_ahead` (and `Smoke` the `SmokeLoads`), and `BrowserWindow::smoke` takes them.
 - The Markdown renderer and its escapes moved from `rweb-server` into `rweb::doc::markdown`,
   so the server and the document view's copy share one definition (`blocks_markdown` renders
   a list of blocks).
@@ -517,3 +548,5 @@ Nothing is on crates.io; every crate has `publish = false`.
   `Bgra8UnormSrgb` surface failed with multisampling.
 - `rweb-runtime`, feature `native`: it built only when another crate turned on hyper's `server`
   feature.
+- `apps/rweb-browser` guest tests: the test of an older navigation's module fetch decided which
+  fetch the server saw first by timing; it now waits until the first one reached the server.

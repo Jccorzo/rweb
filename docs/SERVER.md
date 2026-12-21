@@ -166,8 +166,9 @@ retries automatically only when the response says `X-Rweb-Idempotent: true`.
 ## 5. Serving
 
 `Server` holds one immutable `AppBundle` and a `ServerConfig` (RPC body limit, argument decode
-limits, public origin, zstd level, the wasm shell's files, the guest module). Its only other
-state is a record, per route, of how the last first frame went (below). `Server::router` is an axum router
+limits, public origin, zstd level, the wasm shell's files, the guest module, the answer to
+fetches ahead). Its only other state is a record, per route, of how the last first frame went,
+and two counters of fetches ahead (below). `Server::router` is an axum router
 with one handler; `Server::serve` serves HTTP/1.1 and HTTP/2 (cleartext with prior knowledge,
 or behind a TLS terminator) and shuts down gracefully, finishing open responses.
 
@@ -238,6 +239,19 @@ or behind a TLS terminator) and shuts down gracefully, finishing open responses.
   without a guest module: an interactive page answers with its first frame, a document page
   with its document, a 3D page with its scene; a page whose render fails with the route header
   alone.
+- **Fetches ahead**: a frame-only request marked `X-Rweb-Purpose: ahead` is a browser fetching
+  the page before the user follows a link to it (`docs/PROTOCOL.md` section 4.8). By default it
+  is answered like any frame-only request. An app whose loaders cost something per call can
+  decline them all with `ServerConfig::with_fetch_ahead(FetchAhead::Decline)`: such a request
+  gets `503` (plain text, `Cache-Control: no-store`) before its loader runs, and the browser
+  drops it quietly. `Server::fetch_ahead()` counts the requests served and declined. The marker
+  on any other request, or with another value, is a `400`.
+- **Connections**: `Server::serve` (and the example server, which calls `axum::serve`) keeps
+  HTTP/1.1 connections open between requests and serves HTTP/2 with prior knowledge, so a
+  browser that keeps its connections pays one handshake per origin. It sets no idle timeout and
+  no bound on open connections of its own: an idle connection stays open until the client
+  closes it (the browser does after its own idle timeout). A deployment that needs those
+  bounds puts them in front, in the proxy or load balancer.
 - **Errors** never show internals: a loader's `4xx` shows its message, everything else is a
   generic message, and the detail goes to `tracing`.
 

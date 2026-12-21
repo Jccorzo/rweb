@@ -89,6 +89,19 @@ The options set the HTML fallback policy for the process (see [`WEBVIEW.md`](WEB
 The policy is checked before the window opens; a bad one prints what is wrong and the usage,
 and exits with status 2.
 
+`--no-fetch-ahead` turns fetching ahead off for the process (see
+[Fetching ahead](#fetching-ahead)). `--smoke-links` makes a smoke run follow each URL after the
+first as a link of the page shown, instead of typing it; with fetching ahead on, the link's
+answer is fetched ahead first, as a pointer resting on the link has it, and the URL's clock
+starts when the link is followed, once that fetch ended:
+
+```sh
+cargo run -p rweb-browser --features gpui -- --smoke-links \
+  --smoke http://127.0.0.1:3000/orders/1 --smoke http://127.0.0.1:3000/orders
+cargo run -p rweb-browser --features gpui -- --smoke-links --no-fetch-ahead \
+  --smoke http://127.0.0.1:3000/orders/1 --smoke http://127.0.0.1:3000/orders
+```
+
 `--interpreted` runs every page interpreted, also one whose server announces a guest module:
 the process makes no guest engine. The smoke line is the same either way (`ready` once the
 page is interactive); devtools say which produced the page. To compare the two:
@@ -123,6 +136,42 @@ synchronous and every capability method is `async`, so in Rust it can only build
 The interpreter is more lenient (it starts a capability call when the call is made, even if
 it is never awaited, and lets the page print to the console); a page drawn from data does
 neither, which is what the same page compiled natively does.
+
+## Fetching ahead
+
+The browser fetches a page before the user follows a link to it, so that following it draws at
+once, and only from the page's own origin:
+
+- **When.** When the pointer has rested on a link of a document for a moment (80 ms), and, half
+  a second after a document finished loading, for the first four links in view, one after the
+  other. Only in the tab in front: a tab behind another fetches nothing ahead. Never for the
+  page shown, a link to another origin, or anything but a page (no code, module, server call
+  or form); interactive pages have no links in the view vocabulary, and the document view has
+  no keyboard focus on links, so neither starts a fetch.
+- **What.** The page's frame-only answer, marked as fetched ahead (`PROTOCOL.md` section 4.8):
+  a document or scene page's data, or an interactive page's first frame. The request carries
+  the cookies a navigation by that link would carry; what its answer sets is not stored. A
+  server may decline it, and the browser drops that quietly.
+- **Following the link.** The held answer is drawn at once, before any request, and the load
+  starts as it would have: the held answer is never the page. When the load brings the page,
+  it takes over. A document or scene: the load's value replaces the held one only if it
+  differs, and the place in the page is kept. An interactive page: the held frame is treated as
+  the server's first frame (below): the load's own first frame, if the same, changes nothing,
+  and if not replaces it, the clicks that waited being dropped; clicks on the held frame wait,
+  and what takes over gets them or drops them by the same rules. Devtools count every
+  replacement.
+- **Never.** A held answer runs nothing, starts no guest, compiles nothing, prompts for
+  nothing, changes neither the history nor the URL bar nor the console, and is never written to
+  disk. It never answers a reload, back or forward, or a typed address, and it goes when the tab
+  leaves the page it was fetched from, when the tab closes, and first when the tab is over its
+  soft memory bound.
+- **Limits.** Always on (`RUNTIME.md`, Limits): per tab at most 2 fetches in flight and 8
+  answers held (1 MiB), in all 6 and 32 (4 MiB); an answer is held 30 s at most; a link is
+  fetched again no sooner than 10 s after; over a bound the oldest held answer goes first.
+
+`--no-fetch-ahead` turns it off. Devtools list what the tab fetched ahead from the page shown
+(`fetched ahead: /orders/2  held  1.2 KB`), or say `fetch ahead: off`. What a site can learn
+from it is in [`SECURITY.md`](SECURITY.md#fetching-ahead).
 
 ## Guest pages
 
@@ -361,8 +410,10 @@ and grants the page nothing:
   **Apply here** compiles the edit and runs it in this tab only. A compile error is shown and
   the page is left as it was. An applied edit keeps the page's state, is never sent anywhere,
   marks the page "locally modified", and is dropped by reload.
-- **Network.** Each request and each frame received, with its time since the load began and its
-  size on the wire.
+- **Network.** Each request, its answer (status, and whether it came on a connection kept open
+  from an earlier request: `reused connection` or `new connection`) and each frame received,
+  with its time since the load began and its size on the wire. Pages fetched ahead are not
+  here: the Engine section lists them.
 - **Resources.** Symbol cache hits and misses (bundled and fetched) and the bytes the cache
   saved; the tab's memory against the soft and hard limits; GPU memory for the tab and its
   origin against the origin's budget; bytes received.
@@ -375,7 +426,9 @@ and grants the page nothing:
   and how many origins are known to serve rweb frames; for a Rust page, what produces it:
   `page: drawn from the server's data (no code)`, `page: interpreted`, `page: guest module
   <hash> (running)` (or how far it came), or
-  `page: interpreted (guest module <hash> could not be compiled: …)` after a fallback.
+  `page: interpreted (guest module <hash> could not be compiled: …)` after a fallback; the
+  pages fetched ahead from the page shown and how each stands (`fetching`, `held` with its
+  size, `used`, `dropped` with why, `declined`), or `fetch ahead: off`.
 
 The console of a guest page shows its `log` records: lines of output as `out`, lines of error
 output and panic messages (`panicked: …`) as `err`, at most 64 lines per call and 4096 bytes per
@@ -413,7 +466,7 @@ The only things written to disk are the symbol cache (verified code items, per o
 
 The partition name is derived from the origin, so one origin's items never serve another's.
 Each origin's cache is held to its budget, and the guest modules to 128 MiB in all. Compiled
-code is never written. Grants, history, cookies and each origin's key-value
+code and pages fetched ahead are never written. Grants, history, cookies and each origin's key-value
 store live in memory and end with the browser.
 
 Web views on macOS keep their own storage, apart from all of that: with `--web-ephemeral` each
@@ -445,7 +498,9 @@ nodes nested at most 128 deep, a text node counting as a node and a level; a pag
 keeps its last good frame with a banner, or shows the error page), at most 64 queued clipboard, file or
 system-browser requests, at most 64 diagnostics kept per tab, at most 10 redirects across
 origins per navigation, at most 8 hidden web views live per window and at most 256 web view
-events waiting for their tabs. Guest pages: a module of at most 16 MiB, at most two compiling
+events waiting for their tabs. Fetching ahead: the runtime's bounds (above, and
+[Fetching ahead](#fetching-ahead)); the native fetcher keeps at most 6 connections open per
+origin and 32 in all, each closed after 30 s unused. Guest pages: a module of at most 16 MiB, at most two compiling
 at once per process, and the guest contract's limits per page (`GUEST.md`, section 6). The
 cookie jar holds at most 50 cookies per domain and 3000
 in all.

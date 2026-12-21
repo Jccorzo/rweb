@@ -133,7 +133,35 @@ values as the frame has bytes, no trailing bytes; anything else is a load error,
 Such a page has no code, so nothing of it runs in the tab.
 The native fetcher speaks TLS (rustls, platform roots) and plain HTTP only to loopback, follows
 redirects only within the origin, and bounds every phase in time and size. With a cookie jar it
-applies cookies at every hop (see Cookies below).
+applies cookies at every hop (see Cookies below). It keeps connections open per origin, within
+bounds (per origin, in all, and an idle timeout): a kept connection only ever carries
+credentialed requests to the origin it was opened to, a request without credentials always gets
+one of its own, and a request is sent a second time only when no byte of its answer came and
+it was never sent or is repeatable (a `GET`, or a server function marked idempotent), so a
+non-repeatable call is never made twice by the fetcher.
+
+## Fetching ahead
+
+The browser fetches a page before the user follows a link to it (`docs/BROWSER.md`, Fetching
+ahead). Plainly, what that costs and shows:
+
+- **Who is contacted.** Only the origin of the page shown, for a page it links to. Never
+  another origin, never code, a module or a server function, so no third party learns that the
+  user looked at a link, and nothing with a side effect is asked for beyond the page's loader.
+- **What the site learns.** That the pointer rested on a link (or that a link was in view
+  half a second after the page loaded), even if the user never follows it: the request
+  arrives with the cookies a navigation by that link would carry, marked
+  `X-Rweb-Purpose: ahead`. A site can tell these requests from navigations, count them, and
+  decline them (`503`, dropped quietly). The bytes are spent whether or not the link is
+  followed; bounds keep them small (a frame-only answer, at most 1 MiB held per tab).
+- **What it cannot do.** A held answer is not authority: it runs nothing, starts no guest,
+  compiles nothing, prompts for nothing, sets no cookie (what its answer sets is not stored),
+  touches neither history nor the URL bar nor the console, is never written to disk, and never
+  answers a reload, back, forward or a typed address. When the link is followed, the load is
+  made as always and replaces what was held if it differs; the held answer goes when the tab
+  leaves the page it came from. A tab behind another fetches nothing ahead.
+- **Turning it off.** `--no-fetch-ahead` (and `Runtime::with_fetch_ahead(false)` for an
+  embedder); devtools list what the tab holds, or say it is off.
 
 ## Cookies
 

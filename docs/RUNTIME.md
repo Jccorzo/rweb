@@ -335,6 +335,7 @@ diagnostic with a location; the tab and the runtime stay usable.
 | history entries | 50 |
 | symbol cache per origin | 32 MiB, in memory and per process on disk (least recently used unpinned items go first) |
 | tab memory, soft / hard | 48 MiB / 96 MiB |
+| pages fetched ahead (`AheadLimits`): in flight per tab / in all; held per tab / in all, by count and by bytes; how long one is held; how soon a target is fetched again; targets tracked | 2 / 6; 8 and 1 MiB / 32 and 4 MiB; 30 s; 10 s; 256 (see Fetching ahead below) |
 | frame stream and wire decoding | `FrameLimits::DEFAULT`, `WireLimits::DEFAULT` |
 | GPU memory per origin (all its tabs' 3D views) | 64 MiB |
 | one 3D model file | 32 MiB |
@@ -347,10 +348,11 @@ again starts a new chain, so a loop paced by the host is bounded by its evaluati
 step, not by a step count. The live bound is per page: a tab's pages kept in history may each
 have tasks of their own alive.
 
-Tab memory counts the code and props of every page the tab keeps, its history and its share of
-the symbol cache. Over the soft bound the tab drops the pages of history entries it is not
-showing (back loads them again), then trims the cache; over the hard bound the page fails with
-an out-of-memory error page.
+Tab memory counts the code and props of every page the tab keeps, its history, its share of
+the symbol cache and the answers it holds fetched ahead (`MemoryUse::ahead`). Over the soft
+bound the tab first drops what it fetched ahead (the oldest first), then the pages of history
+entries it is not showing (back loads them again), then trims the cache; over the hard bound
+the page fails with an out-of-memory error page.
 
 GPU memory is a separate class. The runtime keeps one `rweb_3d::quota::VramLedger` per origin
 (`Runtime::gpu_ledger`) and gives each tab an account on it (`TabContext::gpu`); the 3D view
@@ -372,10 +374,19 @@ an error value naming the URL:
 | TLS handshake | 10 s |
 | from sending the request to the response head | 60 s |
 | idle time between body chunks | 60 s |
+| connections kept open: per origin / in all | 6 / 32 |
+| how long an unused connection stays open | 30 s |
 
 It speaks HTTPS (rustls on aws-lc-rs, TLS 1.2 and 1.3, post-quantum key exchange first; ALPN
-`h2` then `http/1.1`) and keeps one HTTP/2 connection per origin; HTTP/1.1 is one connection
-per request. Certificates are checked by the operating system's verifier and trust store
+`h2` then `http/1.1`) and keeps connections open per origin: one HTTP/2 connection that carries
+every request to it, or HTTP/1.1 connections (one request at a time each) that go back to the
+pool once an answer is read to its end. Page loads, fetches ahead, module and asset fetches and
+server calls to an origin share them; a request without credentials never does. A request that
+fails on a kept connection before any byte of its answer came is sent once more on a new
+connection when nothing of it was sent or it is repeatable (a `GET`, or a server call marked
+`#[server(idempotent)]`); never after a timeout or a partial answer. `NativeFetcher::pool`
+counts the connections, and each `Response::reused` says whether it came on a kept one (the
+transfer log shows it). The module documentation of `native` has the states. Certificates are checked by the operating system's verifier and trust store
 (`TrustRoots::Platform`); `TrustRoots::PlatformAnd` adds roots and `TrustRoots::Only` replaces
 them. Plain `http://` is allowed only to `localhost`, `127.0.0.0/8` and `[::1]`; any other
 scheme or host is refused before connecting, and a malformed URL is an error. Redirects are
@@ -468,10 +479,43 @@ the same update install it once; the second finds the page already current.
 Compiled (native) client code calls through `transport::ServerRpc`, the SDK's `RpcTransport`
 over a fetcher: it cannot take new code, so a `409` is `RpcError::SchemaConflict`.
 
+## Fetching ahead
+
+A tab can fetch the page a link of the page shown points to before the user follows it
+(`TabHandle::fetch_ahead(href)`), and hold the answer so that following the link draws at once
+(`TabHandle::take_ahead(path)`). What is fetched is the page's frame-only answer
+(`X-Rweb-Mode: frame`, PROTOCOL section 4.8), marked `X-Rweb-Purpose: ahead`: an interactive
+page's first frame, or a document or scene page's data, and nothing else. No code, module or
+server call is fetched ahead, and nothing held runs, compiles, prompts, changes the history or
+the URL bar, or prints to the console.
+
+It is refused (`ahead::NotFetched`, with why) when fetching ahead is off
+(`Runtime::with_fetch_ahead(false)`, `Runtime::set_fetch_ahead`), when the runtime has no clock
+to bound it by (`Runtime::with_clock`), when the tab shows no page or is loading one, when the
+link leaves the page's origin, is to the page shown or is not a link, and when a bound or the
+target's state says no. The request carries what a navigation by that link would carry: the
+same headers but for the cache digest and data kinds it leaves out, plus the marker, and the
+same cookies (`Credentials::Ahead`: the jar's cookies as for a navigation; whatever its answer
+sets is not stored). A server may decline it with `503`; the tab drops that quietly.
+
+Each target of a tab is in one state, kept in one store (`ahead::AheadStore`) and moved in one
+place keyed by tab and path, with the tab's generation: `fetching`, `held`, `used`, `dropped`
+(failed, too large, expired, displaced by a newer one, dropped for memory, abandoned) or
+`declined`. An answer that lands after its tab left the page lands nowhere. A held answer is
+never authority: it lives in memory only, is never written to disk, never answers a reload or a
+typed address, is dropped when the tab leaves the page it was fetched from (any navigation,
+close or failure), when the switch goes off, once older than its lifetime, and first when the
+tab is over its soft memory bound. Limits are always on (see Limits above): over the held
+bounds the oldest held answer goes first; past the in-flight bounds a fetch is refused; a target
+fetched lately is not fetched again before the refetch interval.
+
+`TabHandle::ahead()` lists a tab's targets and their states, for devtools.
+
 ## Devtools support
 
-`Runtime::with_clock(clock)` stamps each tab's transfer log (`TransferStats::log()`: requests and
-frames with their wire sizes, at most 256 events). `TabHandle::edit_locally(page, module,
+`Runtime::with_clock(clock)` stamps each tab's transfer log (`TransferStats::log()`: requests,
+answers (their status, and whether they came on a kept connection) and frames with their wire
+sizes, at most 256 events). Fetches ahead are not in it: `TabHandle::ahead()` lists them. `TabHandle::edit_locally(page, module,
 source)` recompiles one module of the shown page from edited text in that tab only: nothing is
 sent, a compile error leaves the tab untouched, keyed state is kept, the page is marked
 `locally_modified`, and a reload drops the edit. `TabContext::console` holds what the tab's

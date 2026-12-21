@@ -32,9 +32,10 @@ Examples: `text/html,application/xhtml+xml,*/*;q=0.8` is HTML; `*/*` is HTML;
 `text/markdown, */*` is Markdown; `application/x-rweb-frame` is the frame stream;
 `text/*, text/html;q=0` is Markdown; `application/json` is `406`.
 
-Every page response carries `Vary: Accept, X-Rweb-Mode, X-Rweb-Cache, X-Rweb-Data`: the body
-depends on all four (the last two only for frame streams, whose code part depends on the
-client's cache and whose shape on what the client draws from data).
+Every page response carries `Vary: Accept, X-Rweb-Mode, X-Rweb-Cache, X-Rweb-Data,
+X-Rweb-Purpose`: the body depends on all five (the last three only for frame streams, whose
+code part depends on the client's cache, whose shape on what the client draws from data, and
+which a server may decline when fetched ahead).
 
 ## 2. Request headers
 
@@ -43,12 +44,13 @@ client's cache and whose shape on what the client draws from data).
 | `X-Rweb-Mode` | page `GET` with the frame media type | `full` (or absent): route header, missing code, props. `code`: route header and code only; the stream has the `CODE_ONLY` flag. `frame`: route header and the page's first frame only (section 4.8); the stream has the `FRAME_ONLY` flag. Anything else is a `400`. |
 | `X-Rweb-Cache` | page `GET` with the frame media type; RPC `POST` (optional, used only for a `409`'s code) | The cache digest (section 6) as exactly 342 characters of unpadded base64url (RFC 4648 section 5, alphabet `A-Z a-z 0-9 - _`). Padding, other alphabets, other lengths and non-zero trailing bits are refused (`400`). Leading and trailing whitespace is ignored. |
 | `X-Rweb-Schema` | RPC `POST` | The schema hash (section 8) the calling code was built with: `0x` then exactly 16 hex digits. Written in uppercase; read in either case. |
+| `X-Rweb-Purpose` | page `GET` with `X-Rweb-Mode: frame` (optional) | `ahead`: the client fetches the page before the user follows a link to it, and may never show it (section 4.8). On any other request, or with another value, it is a `400`. |
 | `X-Rweb-Data` | page `GET` with the frame media type (optional) | The kinds of page the client draws from their data rather than from their code: a comma-separated list of `document` and `scene` (section 4.9). Tokens are trimmed and compared case-insensitively; unknown and empty tokens are ignored, so a later kind is no error for an older server, and a server that does not know the header at all ignores it. Only a full load (`X-Rweb-Mode: full` or absent) reads it. |
 
 Each of these headers appears at most once; a repeated one, or one that is not visible ASCII,
 is a `400`. Header names are case-insensitive; the crate's constants are lowercase
-(`x-rweb-mode`, `x-rweb-cache`, `x-rweb-schema`, `x-rweb-data`, and the response header
-`x-rweb-idempotent`).
+(`x-rweb-mode`, `x-rweb-cache`, `x-rweb-schema`, `x-rweb-data`, `x-rweb-purpose`, and the
+response header `x-rweb-idempotent`).
 
 ## 3. Paths
 
@@ -83,7 +85,9 @@ Markdown error page, or a frame stream holding only a `SERVER_ERROR` frame with 
    segment by segment, a literal before a parameter before a catch-all.
 4. The captured values are percent-decoded (`%XX`, UTF-8): a bad escape or bytes that are not
    UTF-8 are `400`.
-5. For the frame stream, `X-Rweb-Mode`, `X-Rweb-Cache` and `X-Rweb-Data` (section 2): `400`.
+5. For the frame stream, `X-Rweb-Mode`, `X-Rweb-Cache`, `X-Rweb-Data` and `X-Rweb-Purpose`
+   (section 2): `400`. A fetch ahead the server declines is answered here, before the loader
+   runs: `503` with a plain-text body and `Cache-Control: no-store` (section 4.8).
 6. The loader runs. A loader that fails with a `4xx` (a missing record is `404`; a route value
    its parameter type does not parse is `404`) is shown with its own message; any other failure,
    or a panic, is `500` with a generic message (the detail goes to the server's log).
@@ -394,6 +398,16 @@ frame is its first frame; a document page's is its `DOCUMENT_ZSTD` and a 3D page
 `SCENE_ZSTD` (section 4.9). A page whose render fails ends after the route header; a loader
 that fails sends its `SERVER_ERROR` instead of the frame. The flag tells the server's logs and a reader that this is
 not a load. Nothing with a side effect runs beyond the loader.
+
+**Fetching ahead.** A client may ask for a page's frame-only stream before the user follows a
+link to it, so that following it draws at once; such a request carries `X-Rweb-Purpose: ahead`
+and otherwise what a navigation by that link would carry (the same cookies). Only frame-only
+requests to the origin of the page shown are made this way; never code, a module or a server
+function. A server may decline them all (for load, or because its loaders cost something):
+it answers `503` before running the loader, and the client drops that quietly and loads the
+page as usual when the link is followed. A served answer is the same stream a frame-only
+request without the header gets. The client treats what it holds as a hint, never as the page:
+the load that follows the click is made as always, and what it brings takes over.
 
 ### 4.9 Page data
 
