@@ -188,7 +188,7 @@ or behind a TLS terminator) and shuts down gracefully, finishing open responses.
   Markdown, page-data streams and frame-only answers all take the page's value from this one
   call, so no reader is told something the others are not.
 - **HTML and Markdown** come from the document that render gives for the same loader result as
-  the frame stream's props. HTML is semantic HTML5 with OpenGraph tags and the boot hook; every
+  the frame stream's props. HTML is semantic HTML5 with OpenGraph tags; every
   value is escaped for its position by one module (`render::escape`, whose HTML escapes are the
   view format's, `rweb_view::html`), tested with hostile strings in each position. An
   interactive page's HTML has its first frame in `<main>` (rendered as a frame stream's is,
@@ -196,11 +196,17 @@ or behind a TLS terminator) and shuts down gracefully, finishing open responses.
   `data-rweb-node` ids the wasm shell builds from the same frame, through the same definition. A
   page whose first render fails, or whose frame does not read back, is the document HTML.
 - **The wasm shell** (optional): `ServerConfig::with_shell(ShellAssets::from_dir(dir)?)` reads
-  the files the shell build writes (`boot.js`, the glue and the module; see `docs/WEB.md`) once,
-  at startup, or `ShellAssets::from_files` takes them from memory. They are served immutable
-  under `/_rweb/shell/<hash>/` (`docs/PROTOCOL.md` section 3.3), and every page with boot data
-  loads `boot.js` as a module script. Without a shell, pages carry no script but the boot data.
-  The example server takes the directory from `RWEB_SHELL_DIR`.
+  the files the shell build writes (`boot.js`, `worker.js`, the glue and the module; see
+  `docs/WEB.md`) once, at startup, or `ShellAssets::from_files` takes them from memory. They are
+  served immutable under `/_rweb/shell/<hash>/` (`docs/PROTOCOL.md` section 3.3). Only a page
+  the shell can run loads it: an interactive page whose first frame rendered, whose route the
+  guest module serves, and whose guest input encodes. Its head preloads the guest module and
+  the shell's files and loads `boot.js`; its body ends with the boot data, which names the
+  guest (the module's hash and size, its contract and vocabulary levels, the page's guest
+  input) and carries the first frame as the view format's snapshot (`docs/PROTOCOL.md` section
+  3.2). Every other page (documents, scenes, interactive pages without a module, errors), and
+  every page of a server without a shell, carries no script at all. The example server takes
+  the directory from `RWEB_SHELL_DIR`.
 - **The guest module** (optional): `ServerConfig::with_guest(GuestModule::from_path(path,
   &bundle)?)` (or `GuestModule::from_bytes`) reads an app's guest module once, at startup, from
   its self-description (`docs/GUEST.md`, section 10), and refuses one it cannot offer: no
@@ -209,8 +215,12 @@ or behind a TLS terminator) and shuts down gracefully, finishing open responses.
   `GUEST_MODULE` frame (the module's hash, size, contract and vocabulary levels) and carries a
   `GUEST_INPUT` frame right before the props, with the page's input (its props and the schema
   hash of each server function its code can reach), and the module is served immutable at
-  `/_rweb/guest/<hash>` (`docs/PROTOCOL.md`, sections 3.4 and 4.7). The server never runs the
-  module and links no WebAssembly engine.
+  `/_rweb/guest/<hash>` (`docs/PROTOCOL.md`, sections 3.4 and 4.7), zstd-compressed to a client
+  whose `Accept-Encoding` takes `zstd` (the form compressed once at startup, below). The server
+  never runs the module and links no WebAssembly engine; so it does **not** refuse a module that
+  uses WebAssembly features outside the contract's set (`docs/GUEST.md`, section 1), which it
+  would need a validator for: that is the build tool's to keep, and the rweb browser's engine
+  refuses such a module, while an ordinary browser may run it.
 - **The guest module in the page's stream**: at startup the server compresses the module once
   (zstd level 19, `GUEST_MODULE_ZSTD_LEVEL`) and holds both forms. A full load from a client
   that lists the origin's guest modules it holds (`X-Rweb-Guests`) and not this one gets an
@@ -286,8 +296,8 @@ that speaks HTTP/3.
 loopback port with the real client runtime (`NativeFetcher`) as its client, for `/orders/42`:
 the frame stream has its route header and code on the wire before the props, and a runtime
 tab's first rendered tree is the order's page; the Markdown is a document with the order; the
-HTML is semantic, varies on `Accept`, carries boot data with the same props as the frame stream,
-and loads the wasm shell only when one is configured; no source text a client receives (page
+HTML is semantic, varies on `Accept` and loads no script (the example has no guest module
+there); no source text a client receives (page
 streams, symbol answers, `409` updates) holds a server-only token (the store, server crates,
 secrets, lines of server function bodies); and a server updated under a running interactive
 page answers its next call with `409` and code only, after which the tab upgrades in place,

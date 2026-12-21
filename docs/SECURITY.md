@@ -36,7 +36,8 @@ tab's page code and shows it as that tab's error).
 
 A guest page is a core WebAssembly module following the guest contract ([`GUEST.md`](GUEST.md)).
 A server announces it in a page's frame stream and serves it by hash; the desktop browser
-runs it ([`BROWSER.md`](BROWSER.md#guest-pages)).
+runs it ([`BROWSER.md`](BROWSER.md#guest-pages)), and so does the wasm shell in an ordinary
+browser (below, and [`WEB.md`](WEB.md)).
 
 - **What the server is trusted with.** The module comes from the page's origin, like the page's
   code, and runs with that origin's grants and no more: a server can make its pages do whatever
@@ -106,6 +107,28 @@ runs it ([`BROWSER.md`](BROWSER.md#guest-pages)).
 - **What is not defended yet.** The time budget is per call, so a guest can keep a core busy for
   that long on every input; the browser decides how many guests to run, not the runtime. There
   is no fuel metering, so how far a guest gets within its budget depends on the machine.
+- **In an ordinary browser (the wasm shell).** The page's boot data names the module (its
+  hash, size, contract and vocabulary levels) and is checked as hostile input before anything
+  is fetched; the module is fetched from the page's own origin at its hash's address, its
+  length must be the boot data's size, and its imports, exports, memories and tables are read
+  from its bytes and checked as the native engine checks them, before it is instantiated. **The
+  shell does not hash the bytes again.** They come from the same origin as the page, the boot
+  data and the shell itself, at an immutable content address the browser caches as such; an
+  attacker who could serve other bytes there could serve another page or another shell just as
+  well, so hashing them in the page would cost a pass over every module and defend against
+  nothing the origin does not already control. The guest runs in a dedicated worker with the
+  browser's own WebAssembly isolation, and reaches the page only through the shell's messages:
+  bytes and numbers, each checked against its limit. A call that runs past its time ends the
+  worker, which stops the guest wherever it is. What the web cannot bound as Wasmtime does:
+  the WebAssembly feature set (the browser compiles what it supports), memory growth during a
+  call (the size is checked after each call, so a guest can briefly hold more, up to what the
+  browser allows a page), and `table.grow`. The shell grants the capabilities the boot data
+  lists, the server's choice for its own page, and shows no prompt; it carries out only what
+  needs none: server function calls and `GET` on the page's origin (same-origin credentials),
+  a store kept in the page's memory, and navigations to a checked target as full page loads.
+  Another origin's `GET`, the clipboard and the file picker are answered `unsupported`. A site
+  that sets a Content Security Policy needs `script-src 'self' 'wasm-unsafe-eval'`,
+  `worker-src 'self'` and `connect-src 'self'` for the shell.
 - **Compiling is bounded by the module's size and by how many run at once.** The browser
   process has one engine, and the engine compiles one module at a time, on all cores but one
   (one stays free for drawing); the others
@@ -343,5 +366,7 @@ check that nothing the page wrote becomes markup.
   converted from Unicode (a non-ASCII `Domain` is refused).
 - **Platforms not tested**: the native fetcher, the disk cache and the browser are tested on
   macOS only; Linux, Windows and Android are not verified.
-- **The web shell** inherits the hosting browser's security model; it adds the same VM sandbox
-  and capability checks, but the hosting page's other scripts are outside rweb's control.
+- **The web shell** inherits the hosting browser's security model; it adds the guest contract's
+  checks and limits where the web lets it (above: not the feature set, memory growth during a
+  call or table growth), but the hosting page's other scripts are outside rweb's control. It
+  has been run only in Chrome.

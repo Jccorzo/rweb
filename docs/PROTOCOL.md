@@ -118,29 +118,43 @@ canonical link only when the server is configured with its public origin; and
 `<link rel="alternate" type="text/markdown">` to the same URL. Every value is escaped for its
 position; URLs other than relative, `http:`, `https:` and `mailto:` are dropped.
 
-The body ends with the boot hook, which lets a wasm shell start the page without another request:
+When the server has a wasm shell (section 3.3) and a guest module (section 3.4) for an
+interactive page's route, and the page's first frame rendered, the page loads the shell. Its
+head, after the `alternate` link, preloads the module and the shell and loads the shell's
+entry:
 
 ```html
-<script type="application/json" id="rweb-boot">{"route":"/orders/{id}","entry":{"module":"orders","function":"order_detail"},"capabilities":0,"props":"<base64url>"}</script>
-```
-
-`props` is the same postcard bytes as the frame stream's props, as unpadded base64url. Strings
-in the JSON escape `<`, `>`, `&`, U+2028 and U+2029 as `\uXXXX`, so no value can close the
-element. The shell then requests the code with `X-Rweb-Mode: code`.
-
-When the server has a wasm shell (section 3.3), the head of every page with boot data also
-loads it, after the `alternate` link:
-
-```html
+<link rel="preload" href="/_rweb/guest/<module hash>" as="fetch" type="application/wasm" crossorigin>
 <link rel="modulepreload" href="/_rweb/shell/<hash>/rweb_wasm_shell.js">
 <link rel="preload" href="/_rweb/shell/<hash>/rweb_wasm_shell_bg.wasm" as="fetch" type="application/wasm" crossorigin>
 <script type="module" src="/_rweb/shell/<hash>/boot.js"></script>
 ```
 
-one `modulepreload` per other script and one `preload` per module of the shell, then the entry
-`boot.js`. Module scripts run after the document is parsed, so the boot data is there when the
-shell starts. Error pages have no boot data and load nothing. Without a shell the page has no
-script but its boot data; with one, the page's HTML is still complete without scripting.
+one `modulepreload` per other script of the shell but `worker.js` (which the entry starts as a
+worker) and one `preload` per module of the shell, then the entry `boot.js`. Its body ends with
+the boot data:
+
+```html
+<script type="application/json" id="rweb-boot">{"route":"/orders/{id}/actions","capabilities":0,"frame":"<base64url>","guest":{"module":"<64 hex digits>","size":<bytes>,"contract":1,"level":2,"input":"<base64url>"}}</script>
+```
+
+- `route`: the page's route pattern (section 10), which the location's path must match;
+- `capabilities`: the page's capability mask (section 9), what the shell grants the guest;
+- `frame` (absent when the server has none): the page's first frame, the one in `<main>`, as
+  the view format's snapshot bytes (the payload of the `FIRST_FRAME_ZSTD` frame, section 4.8,
+  uncompressed), so the shell can take the DOM over without rendering it;
+- `guest`: the module (its BLAKE3 hash as 64 lowercase hex digits, its size in bytes, its
+  contract and vocabulary levels, as in the `GUEST_MODULE` frame, section 4.7) and `input`, the
+  page's guest input (the `GUEST_INPUT` frame's payload, section 4.7).
+
+Byte strings are unpadded base64url. Strings in the JSON escape `<`, `>`, `&`, U+2028 and U+2029
+as `\uXXXX`, so no value can close the element. The shell reads the page's module and input
+from here and never asks for the page's code. Module scripts run after the document is parsed,
+so the boot data is there when the shell starts.
+
+Every other page has no script at all: documents, scenes, interactive pages without a guest
+module or whose first render failed, error pages, and every page of a server without a shell.
+With or without the shell, the page's HTML is complete without scripting.
 
 ### 3.3 The wasm shell's files
 
@@ -149,7 +163,7 @@ script but its boot data; with one, the page's HTML is still complete without sc
 order, its name's length (u64, little-endian), its name, its length (u64, little-endian) and
 its bytes. One hash names every file, so the files load each other by relative URLs and a page
 never mixes two builds. Names are ASCII letters, digits, `_`, `-` and `.`, end in `.js` or
-`.wasm`, and one of them is `boot.js`.
+`.wasm`, and one of them is `boot.js`; the shell's build also has `worker.js`.
 
 The response is `200` with `Content-Type: text/javascript; charset=utf-8` or
 `application/wasm`, `Cache-Control: public, max-age=31536000, immutable`, `ETag: "<BLAKE3 hash
@@ -170,10 +184,12 @@ would otherwise.
 
 `GET /_rweb/guest/<hash>` serves the module's bytes, `<hash>` being their BLAKE3 hash as 64
 lowercase hex digits. The response is `200` with `Content-Type: application/wasm`,
-`Cache-Control: public, max-age=31536000, immutable`, `ETag: "<hash>"` and
-`X-Content-Type-Options: nosniff`, and the bytes as they are (no content coding); a request
-whose `If-None-Match` lists that tag (or `*`) gets `304` with no body. Another hash, any other
-spelling and a server without a module are `404`. Other methods are `405` with
+`Cache-Control: public, max-age=31536000, immutable`, `ETag: "<hash>"`,
+`X-Content-Type-Options: nosniff` and `Vary: Accept-Encoding`. A request whose
+`Accept-Encoding` takes `zstd` (a nonzero `q`, or `*`) gets the bytes zstd-compressed, with
+`Content-Encoding: zstd` and `ETag: "<hash>.zst"`; any other gets them as they are. A request
+whose `If-None-Match` lists the tag of the form it would get (or `*`) gets `304` with no body.
+Another hash, any other spelling and a server without a module are `404`. Other methods are `405` with
 `Allow: GET, HEAD`. The hash names the bytes, so a new build is a new address and a client never
 needs to revalidate one it holds.
 

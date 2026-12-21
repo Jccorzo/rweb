@@ -32,9 +32,11 @@ jobs:
       - run: cargo doc --no-deps --workspace
         env:
           RUSTDOCFLAGS: -D warnings
-      - run: cargo check -p rweb-protocol -p rweb-sdk -p rweb-runtime -p rweb-flow -p rweb-3d -p rweb-view --target wasm32-unknown-unknown
-      # The wasm shell, with the runtime's `fetch` fetcher (`web` feature), as it ships.
+      - run: cargo check -p rweb-protocol -p rweb-sdk -p rweb-runtime -p rweb-flow -p rweb-3d -p rweb-view -p rweb-host --target wasm32-unknown-unknown
+      # The wasm shell: its browser glue builds only for wasm32, so it is linted there too.
+      - run: cargo clippy -p rweb-wasm-shell --target wasm32-unknown-unknown -- -D warnings
       - run: cargo build -p rweb-wasm-shell --target wasm32-unknown-unknown --release
+      - run: cargo build -p rweb-wasm-shell --target wasm32-unknown-unknown --profile shell
       - run: cargo clippy -p rweb-example-orders --no-default-features --all-targets -- -D warnings
       # The web fallback's scripted surface (feature `test-support`) on its own.
       - run: cargo clippy -p rweb-webview --features test-support --all-targets -- -D warnings
@@ -58,6 +60,10 @@ jobs:
       - name: no WebAssembly engine in the runtime or the wasm shell
         run: |
           ! grep -i -E 'wasmtime|cranelift|rweb-guest' runtime-tree.txt shell-tree.txt
+      # The wasm shell is a host for guest modules: it links no interpreter.
+      - name: no interpreter in the wasm shell
+        run: |
+          ! grep -i -E 'hot-ui' shell-tree.txt
       # The server reads a guest module's self-description and serves its bytes; it never
       # links an engine.
       - name: no WebAssembly engine in the server

@@ -448,8 +448,37 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `apps/rweb-browser`: the guest run takes its module from what it holds, the stream or a
     fetch, fetches once when streamed bytes do not arrive or do not check, and shows where the
     module came from in devtools.
+- The wasm shell runs guest modules:
+  - `rweb-host`: the guest host's core, out of `rweb-runtime` (which re-exports it at the old
+    paths): the lifecycle, the limits, the interface checks, `GuestDriver` (one guest page
+    over any `GuestEngine` and a `GuestHost` that carries out its requests),
+    `module::read_interface` (a module's imports, exports, memories and tables from its bytes)
+    and the view reader;
+  - `apps/rweb-wasm-shell`: a host that adopts the first frame in the server's HTML (its DOM
+    nodes taken over by node id when they are the frame, built again from it when not), runs
+    the page's guest module with the browser's WebAssembly (`compileStreaming`) in a dedicated
+    worker (`js/worker.js`) under the contract's limits (a timer per call that ends the
+    worker; memory checked after each call), keeps the clicks made before the guest is ready
+    (at most 64) and delivers or drops them by the rweb browser's takeover rules, carries out
+    server function calls, origin `GET`s, the store and navigations, answers the rest
+    `unsupported`, loads the page again once on a `stale` answer, and keeps the last frame (or
+    the server's HTML) with a notice when the guest stops; it sets the `rweb-interactive`
+    performance mark when the guest takes the page over;
+  - `rweb-server`: the guest module served zstd-compressed to a client that accepts it;
+  - the workspace's `shell` profile, for a small shell;
+  - `tools/rweb-bench`: Chrome's "interactive" clock (the shell's mark) and `--shell-check`,
+    the shell in headless Chrome against the example server and a guest that loops forever.
 
 ### Changed
+
+- The wasm shell no longer interprets pages: it links no interpreter (no `hot-ui` in its
+  dependency tree), never asks for code (`X-Rweb-Mode: code` is still answered, for the rweb
+  browser), and runs only pages that have a guest module. Only those pages load it; documents,
+  scenes, error pages and interactive pages without a module load no script. The HTML's boot
+  data names the guest (module hash and size, contract and vocabulary levels, the page's guest
+  input) and carries the first frame's snapshot instead of the page's entry and props
+  (`docs/PROTOCOL.md` section 3.2), and the head preloads the guest module first.
+  `rweb-runtime`: `Runtime::open_compiled_guest_page` takes no engine (the module carries it).
 
 - The minimum Rust version is 1.100, for every crate and feature (it was 1.94, with the GPUI
   features needing the current stable toolchain). CI checks 1.100 and stable.

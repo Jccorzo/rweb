@@ -43,10 +43,11 @@ pub fn order_page(order: &Order, net: OriginHttp, window: &mut Window, cx: &mut 
 | `crates/rweb-view` | The view format: a UI tree as bytes (records with tag, length and payload; a snapshot, then keyed patches; events), its vocabulary in one file with generated tables and a registry of assigned tags, a bounded decoder with typed errors at byte offsets, a retained tree that applies a batch whole or not at all, a producer that turns descriptions into batches, the mapping from today's elements and style calls, and conformance vectors. No dependencies; builds for `wasm32-unknown-unknown`. Interactive pages reach the desktop browser and the wasm shell in it, in one process. See [`docs/VIEW.md`](docs/VIEW.md). | built |
 | `crates/rweb-guest` | The native engine for guest pages, whose logic is a core WebAssembly module following the guest contract instead of Rust source: Wasmtime with Cranelift, no WASI, no code cache on disk; each call with a time budget, memory and output bounded, every instance on a thread of its own. Not a dependency of the runtime or the server; the desktop browser runs announced guest pages on it. See [`docs/GUEST.md`](docs/GUEST.md). | built |
 | `apps/rweb-browser` | The desktop browser on GPUI: tabs, history across origins with scroll restore, a URL bar with security state and retry, permission prompts in the chrome with revocable grant pills, find and copy, a devtools drawer (source with local hot edit, transfers, cache, memory, GPU, diagnostics, console, cookies), an in-memory cookie jar per process, a tab router that sends HTML answers through the HTML fallback policy (set on the command line) and hands a sign-in back to the Rust page with its session, HTML pages in WebKit web views over the page area on macOS with an engine badge in the URL bar, links' pages fetched ahead from the page's own origin when the pointer rests on them (`--no-fetch-ahead` turns it off) and drawn at once when followed, `--smoke`. The window needs feature `gpui`. See [`docs/BROWSER.md`](docs/BROWSER.md). | built |
-| `apps/rweb-wasm-shell` | The WebAssembly shell that runs rweb pages in ordinary browsers: boots from the HTML's inline state, keeps an interactive page's view tree and changes the DOM in place on each render, over the same runtime, fetches with `fetch`. See [`docs/WEB.md`](docs/WEB.md). | built |
-| `tools/rweb-shell-build` | Builds the shell's served files (wasm-bindgen as a library). | built |
+| `crates/rweb-host` | The guest host's core, without an engine or an interpreter: the guest lifecycle and its one mover, the limits, the interface checks (also read from a module's bytes), the driver that runs a guest page and the view reader. The client runtime and the wasm shell both use it. Builds for `wasm32-unknown-unknown`. See [`docs/GUEST.md`](docs/GUEST.md). | built |
+| `apps/rweb-wasm-shell` | The WebAssembly shell that makes interactive pages interactive in ordinary browsers: a small host that takes over the first frame in the server's HTML, runs the page's guest module with the browser's WebAssembly in a dedicated worker, applies its view batches to the DOM in place and carries out its requests with `fetch`. It links no interpreter. See [`docs/WEB.md`](docs/WEB.md). | built |
+| `tools/rweb-shell-build` | Builds the shell's served files (wasm-bindgen as a library), its loader and its worker. | built |
 | `tools/rweb-guest-build` | Builds an app's guest module (its client build for `wasm32-unknown-unknown`) and prints its hash and size. | built |
-| `tools/rweb-bench` | Times page loads of the orders example behind a loopback proxy that adds a round-trip time: the desktop browser's `--smoke` run and, for reference, the server's HTML in headless Chrome over the DevTools protocol. Reports only. | built |
+| `tools/rweb-bench` | Times page loads of the orders example behind a loopback proxy that adds a round-trip time: the desktop browser's `--smoke` run and, for reference, the server's HTML in headless Chrome over the DevTools protocol, with the wasm shell's own "interactive" clock; `--shell-check` checks the shell in Chrome. Reports only. | built |
 
 `examples/orders` is a complete app: a list page and a page per order with loaders, an
 interactive page that calls both server functions from click handlers, a 25,000-word handbook
@@ -60,16 +61,18 @@ curl -H 'Accept: text/markdown' http://127.0.0.1:3000/orders
 curl -H 'Accept: application/x-rweb-frame' http://127.0.0.1:3000/orders/1 | xxd | head
 ```
 
-Open it in the desktop browser, or in any web browser with the wasm shell. The first build takes
+Open it in the desktop browser, or in any web browser with the wasm shell (which runs the
+actions page's guest module, so build that first). The first build takes
 a while: debug builds optimize the dependencies and the two drawing crates, because an
 unoptimized browser redraws 3D pages and scrolls long documents with visible lag.
 
 ```sh
 cargo run -p rweb-browser --features gpui -- localhost:3000/orders
 
-cargo build -p rweb-wasm-shell --target wasm32-unknown-unknown --release
+cargo run -p rweb-guest-build -- rweb-example-orders-guest
+cargo build -p rweb-wasm-shell --target wasm32-unknown-unknown --profile shell
 cargo run -p rweb-shell-build -- \
-    target/wasm32-unknown-unknown/release/rweb_wasm_shell.wasm target/rweb-shell
+    target/wasm32-unknown-unknown/shell/rweb_wasm_shell.wasm target/rweb-shell
 RWEB_SHELL_DIR=target/rweb-shell cargo run -p rweb-example-orders
 # then open http://127.0.0.1:3000/orders/1/actions
 ```
@@ -146,14 +149,24 @@ cargo test --workspace --all-features
 cargo test -p rweb-server --test e2e_fullstack_negotiation                # the end-to-end gate
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --all-features
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace                 # without GPUI
-cargo check -p rweb-protocol -p rweb-sdk -p rweb-runtime -p rweb-flow -p rweb-3d -p rweb-view --target wasm32-unknown-unknown
+cargo check -p rweb-protocol -p rweb-sdk -p rweb-runtime -p rweb-flow -p rweb-3d -p rweb-view -p rweb-host --target wasm32-unknown-unknown
+cargo clippy -p rweb-wasm-shell --target wasm32-unknown-unknown -- -D warnings
 cargo build -p rweb-wasm-shell --target wasm32-unknown-unknown --release
+cargo build -p rweb-wasm-shell --target wasm32-unknown-unknown --profile shell     # as it is served
 cargo clippy -p rweb-example-orders --no-default-features --all-targets -- -D warnings
 cargo clippy -p rweb-webview --features test-support --all-targets -- -D warnings
 cargo clippy -p rweb-webview --features os-webview --all-targets -- -D warnings   # macOS backend
 cargo tree -p rweb-runtime --all-features | grep -i -E 'rweb-webview|wry|webview'   # must print nothing
 cargo tree -p rweb-runtime --all-features -e normal,build | grep -i -E 'wasmtime|cranelift|rweb-guest'   # must print nothing
 cargo tree -p rweb-server --all-features -e normal,build | grep -i -E 'wasmtime|cranelift|rweb-guest'    # must print nothing
+cargo tree -p rweb-wasm-shell --target wasm32-unknown-unknown -e normal,build | grep -i -E 'hot-ui|wasmtime|cranelift|rweb-guest'   # must print nothing
+```
+
+The wasm shell's browser glue is checked in headless Chrome, locally (CI has no browser), after
+building the example server, its guest module and the shell's files as `docs/WEB.md` says:
+
+```sh
+cargo run --release -p rweb-bench -- --shell-check --shell-dir target/rweb-shell
 ```
 
 CI runs everything except the GPUI and GPU builds (`--all-features` turns on the `gpui` and
@@ -206,8 +219,8 @@ cargo run --release -p rweb-bench -- --json /tmp/runs.json      # --help: option
 The end-to-end gate (`crates/rweb-server/tests/e2e_fullstack_negotiation.rs`) runs the orders
 example's real server and the native client runtime over loopback: code frames before props and
 the first rendered tree (the time to it is printed, about 3–4 ms in a debug build and 1 ms in
-release on the development Mac), Markdown, semantic HTML whose inline state decodes to the same
-props, no server-only token in any client source, and a schema change while a tab is open that
+release on the development Mac), Markdown, semantic HTML that loads no script, no server-only
+token in any client source, and a schema change while a tab is open that
 upgrades the page in place. `crates/rweb-runtime/tests/capabilities.rs` drives every capability
 method from page code through the prompts, including refusals and revocation. The browser's
 headless window tests browse the example, follow links and `Navigator.go`, go back with scroll

@@ -5,9 +5,12 @@ the browser (the **host**): what the module exports and imports, how bytes cross
 the records they exchange, the requests a guest can make, and every way a guest ends. It is
 precise enough to write a guest in any language that compiles to core WebAssembly, or a host
 over another engine. The reference implementations are the codec in `rweb-view`
-(`crates/rweb-view/src/guest.rs`), the host in `rweb-runtime` (`crates/rweb-runtime/src/guest.rs`),
-the native engine `rweb-guest` (Wasmtime) and the guest side of the SDK (`rweb::guest`). Where
-this document and the code disagree, that is a bug in one of them.
+(`crates/rweb-view/src/guest.rs`), the host core in `rweb-host` (`crates/rweb-host/src/guest.rs`:
+the lifecycle, the limits and the checks, with no engine and no interpreter), the client
+runtime's use of it (`crates/rweb-runtime/src/guest.rs`), the native engine `rweb-guest`
+(Wasmtime), the web host in the wasm shell (`apps/rweb-wasm-shell`, the browser's WebAssembly in
+a worker; `docs/WEB.md`) and the guest side of the SDK (`rweb::guest`). Where this document and
+the code disagree, that is a bug in one of them.
 
 **Where things stand.** The contract, the host, the native engine and the SDK's guest side
 exist and are tested end to end against a loopback server. A server given an app's module at
@@ -19,8 +22,9 @@ takes the module from what it holds, from the stream, or fetches it, verifies an
 while the rest of the stream arrives, runs it, and falls back to the interpreted page when it
 cannot, compiling the page's interpreted code only then (`docs/BROWSER.md`, guest pages). It
 holds verified module bytes in memory and keeps them on disk for its next process, never
-compiled code. The wasm shell does not run guests: it shows every page
-interpreted. Document and scene pages are never guests.
+compiled code. The wasm shell runs the same guests in an ordinary browser, taking over the
+first frame the server wrote into the page's HTML (`docs/WEB.md`); it links no interpreter, so
+a page it cannot run stays the server's HTML. Document and scene pages are never guests.
 
 Words used below: a **record** is the view format's `tag, length, payload`; an **integer** is
 the view format's unsigned LEB128 (at most five bytes, one accepted encoding;
@@ -72,7 +76,9 @@ memory, custom page sizes, tail calls, extended constant expressions, exception 
 and new), typed function references, garbage collection, wide arithmetic and stack switching.
 Some of them every current major browser has; they come in when a compiler's default output
 needs them. A host checks the set itself, whatever its engine accepts. **The set only grows
-with a new contract level.**
+with a new contract level.** (The web host cannot: a browser's WebAssembly API compiles
+whatever the browser supports and has no way to refuse a feature, so in an ordinary browser a
+module outside the set may run. Section 6 says what each host enforces.)
 
 ### Calls and buffers
 
@@ -271,22 +277,26 @@ the same bytes from the same arguments otherwise, since both sides use `NativeVi
 
 ## 6. Limits
 
-Every limit is always on. The host's defaults (`GuestLimits::DEFAULT` in `rweb-runtime`):
+Every limit is always on. The host's defaults (`GuestLimits::DEFAULT` in `rweb-host`, used
+by the rweb browser and the wasm shell alike):
 
-| Limit | Default | Enforced by |
-|---|---|---|
-| module size | 16 MiB | the host, before compiling |
-| time per call | 1 second | the engine (Wasmtime: epoch interruption) |
-| linear memory (one memory) | 64 MiB | the engine (Wasmtime: a resource limiter) |
-| tables | at most 4, with at most 100,000 elements between them (fixed by the contract) | the engine: the count when compiling, the elements when instantiating and growing |
-| output of one call | 16 MiB + 64 KiB (a whole batch and its requests) | the engine while the guest calls `output`, and the host again |
-| requests in the output of one call | 64 | the host |
-| requests waiting for their answer | 64 | the host |
-| queued event records | 64 (more clicks are dropped while the guest is busy) | the host |
-| log lines of one call | 64, each cut at 4096 bytes | the host (`rweb_view::guest::log`) |
-| modules compiling at once | 2 per engine (one engine per browser process); the others wait their turn, first come first served | the engine |
-| self-description (section 10) | 64 KiB, at most 256 routes | the server, when it loads the module |
-| one call's input | twice the server function response bound plus 1 MiB | the engine, before `rweb_alloc` |
+| Limit | Default | Enforced by (the rweb browser: Wasmtime) | In an ordinary browser (the wasm shell) |
+|---|---|---|---|
+| module size | 16 MiB | the host, before compiling | the same, on the boot data's size before fetching and on the bytes before compiling |
+| the module's hash | BLAKE3 | the host, before compiling | not checked again: the module comes from its content address on the page's origin (`docs/SECURITY.md`) |
+| WebAssembly features | section 1 | the engine's configuration | **not enforced**: the browser compiles what it supports |
+| imports and exports | section 1 | the engine, when compiling | the host, from the module's bytes (the browser's API has no signatures), before instantiating |
+| time per call | 1 second | the engine (Wasmtime: epoch interruption) | a timer per call; when it fires first the guest's worker is ended. A busy or throttled page may fire it late, never early |
+| linear memory (one memory) | 64 MiB | the engine (Wasmtime: a resource limiter) | the declared initial size before instantiating, then the size after each call: a guest can grow past the limit **during** a call, as far as the browser lets it, and is stopped when the call ends |
+| tables | at most 4, with at most 100,000 elements between them (fixed by the contract) | the engine: the count when compiling, the elements when instantiating and growing | the count and the initial elements, from the bytes; **`table.grow` is not bounded** |
+| output of one call | 16 MiB + 64 KiB (a whole batch and its requests) | the engine while the guest calls `output`, and the host again | the same (the worker while the guest calls `output`) |
+| requests in the output of one call | 64 | the host | the same |
+| requests waiting for their answer | 64 | the host | the same |
+| queued event records | 64 (more clicks are dropped while the guest is busy) | the host | the same; clicks made before the guest starts wait in a queue of the same size |
+| log lines of one call | 64, each cut at 4096 bytes | the host (`rweb_view::guest::log`) | the same (to the developer console) |
+| modules compiling at once | 2 per engine (one engine per browser process); the others wait their turn, first come first served | the engine | one per page |
+| self-description (section 10) | 64 KiB, at most 256 routes | the server, when it loads the module | the same |
+| one call's input | twice the server function response bound plus 1 MiB | the engine, before `rweb_alloc` | the same |
 
 The view format's limits (`docs/VIEW.md`, section 4) apply to every batch, and the client
 runtime's bounds to every request (a body is bounded like an interpreted page's).

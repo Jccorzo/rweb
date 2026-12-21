@@ -12,7 +12,7 @@ and has no GPUI, tokio, threads or clocks in its core, so it builds for
 | `cache::CacheStore` | persistence for verified items and their order of use | `cache::MemoryStore`, `cache::disk::DiskStore` (not on wasm32) |
 | `caps::Embedder` | permission decisions, the clipboard, the file picker | `caps::DefaultEmbedder` (ordinary capabilities allowed, elevated denied without a prompt, services unavailable) |
 | `bridge::TabBackend` | which tab a running call belongs to | `tree::TreeBackend` (headless), `gpui::GpuiBackend` (feature `gpui`) |
-| `guest::GuestEngine` (with `GuestModule`, `GuestInstance`) | compiling and running a guest page's WebAssembly module | `rweb_guest::WasmtimeEngine` (crate `rweb-guest`, native only), test engines |
+| `guest::GuestEngine` (with `GuestModule`, `GuestInstance`; defined in `rweb-host` and re-exported) | compiling and running a guest page's WebAssembly module | `rweb_guest::WasmtimeEngine` (crate `rweb-guest`, native only), the wasm shell's web engine (the browser's WebAssembly in a worker), test engines |
 
 Futures are plain `Future`s polled by whatever executor the embedder has; nothing in the core
 spawns.
@@ -152,8 +152,8 @@ decoder (`rweb::data`); a frame that does not decode, a data frame outside a pag
 a page-data header that bundles code, and a page-data answer to a code-only request are load
 errors. Without `with_page_data` the runtime sends no header and loads every page as before.
 
-`TabHandle::open_with_props(path, props)` starts a page from props the embedder already has:
-the boot data in the page's HTML, which the wasm shell starts from (`docs/WEB.md`). It sends
+`TabHandle::open_with_props(path, props)` starts a page from props the embedder already has
+(the wasm shell used to start pages this way; it now runs guest modules, `docs/WEB.md`). It sends
 `X-Rweb-Mode: code`, so the stream carries the route header and code but no props, and the
 load goes through the same states and navigation guard as `navigate`, with `props` decoded at
 the end exactly as a stream's props would be: props that do not decode are a props error, a
@@ -539,7 +539,7 @@ pages printed (see Console above).
 ## Backends
 
 - `tree::TreeBackend`: a headless element tree (`TreeTab` renders, clicks, runs tasks). Always
-  built; used by the tests, the desktop browser and the wasm shell. `TreeTab::run_tasks` drives
+  built; used by the tests and the desktop browser. `TreeTab::run_tasks` drives
   the queued tasks while borrowing the tab; `TreeTab::tasks_detached` returns the same work as a
   future that does not, so an embedder with an event loop spawns it and keeps rendering and
   clicking while the tasks wait on the network.

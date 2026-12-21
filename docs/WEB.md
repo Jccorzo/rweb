@@ -1,20 +1,188 @@
 # rweb on the web
 
 Every rweb page is complete HTML (`docs/PROTOCOL.md` section 3.2). In an ordinary browser, the
-**wasm shell** (`apps/rweb-wasm-shell`) makes it interactive: a small WebAssembly program that
-runs the page's code with the same client runtime a native browser uses, and shows interactive
-pages in the DOM. A server opts in by serving the shell's files; without them, or with
-scripting off, the HTML is the page.
+**wasm shell** (`apps/rweb-wasm-shell`) makes an interactive page interactive: a small host
+that runs the page's **guest module** (`docs/GUEST.md`) with the browser's own WebAssembly, in
+a dedicated worker, and applies the view batches it hands back to the DOM the server wrote. It
+links no interpreter. A server opts in by serving the shell's files and a guest module; without
+them, or with scripting off, the HTML is the page.
 
 ```text
-cargo build -p rweb-wasm-shell --target wasm32-unknown-unknown --release
+cargo run -p rweb-guest-build -- rweb-example-orders-guest
+cargo build -p rweb-wasm-shell --target wasm32-unknown-unknown --profile shell
 cargo run -p rweb-shell-build -- \
-    target/wasm32-unknown-unknown/release/rweb_wasm_shell.wasm target/rweb-shell
+    target/wasm32-unknown-unknown/shell/rweb_wasm_shell.wasm target/rweb-shell
 RWEB_SHELL_DIR=target/rweb-shell cargo run -p rweb-example-orders
 # then open http://127.0.0.1:3000/orders/1/actions
 ```
 
-In a server of your own: `ServerConfig::default().with_shell(ShellAssets::from_dir(dir)?)`.
+In a server of your own: `ServerConfig::default().with_shell(ShellAssets::from_dir(dir)?)` and
+`.with_guest(GuestModule::from_path(file, &bundle)?)` (`docs/SERVER.md`).
+
+## Which pages load it
+
+The server puts the shell on a page only when the shell would run there: an interactive page
+whose first frame the server rendered into `<main>` (`docs/PROTOCOL.md` section 4.8), whose
+route the guest module serves. Everything else loads no script at all:
+
+| Page | What the browser gets |
+|---|---|
+| Interactive, with a guest module for its route | The first frame in `<main>`; the head preloads the guest module and the shell; the shell takes the page over. |
+| Interactive, no guest module | The first frame, no script. Its buttons do nothing in an ordinary browser. |
+| Document | The document, no script. |
+| 3D scene | The server's HTML, no script (the shell does not draw scenes). |
+| Error page | The server's HTML, no script. |
+
+The rweb browser is not affected: it asks for frame streams, and still gets code
+(`X-Rweb-Mode: code`) when it interprets a page. The shell never asks for code.
+
+## How a page starts
+
+1. The head preloads the guest module (`<link rel="preload" href="/_rweb/guest/<hash>"
+   as="fetch" type="application/wasm" crossorigin>`), then the shell's glue and module, then
+   loads `/_rweb/shell/<hash>/boot.js` as a module script.
+2. `boot.js` (hand-written, `apps/rweb-wasm-shell/js/boot.js`) runs once the document is
+   parsed. Before the shell's own module is in, it:
+   - listens for clicks, Enter and Space on `<main>`'s buttons (elements with
+     `data-rweb-node` and `role="button"`) and keeps the first 64 node ids, counting the rest;
+   - starts the guest's worker (`worker.js`);
+   - starts compiling the guest module with `WebAssembly.compileStreaming(fetch(url))`, which
+     compiles as the bytes arrive, on the preload's response, and keeps the bytes too (a clone
+     of the same response, read once);
+   - then instantiates the shell's module and calls its `boot` with the worker, the compile
+     function and the clicks it kept; every later click goes to the shell.
+3. The shell reads `<script id="rweb-boot">` and checks it as hostile input (`boot::BootData`):
+   at most 8 MiB, exactly the expected fields, a route that parses and matches the location's
+   path, only known capability bits, canonical unpadded base64url for the frame and the input,
+   a module hash of 64 lowercase hex digits, a module size from 1 byte to the module limit, the
+   contract level this shell speaks and a vocabulary level it reads. Anything else keeps the
+   server's HTML, untouched, and fetches nothing.
+4. The frame is **adopted**: the shell decodes the snapshot the boot data carries into a tree
+   (within the view format's limits) and walks `<main>` beside it. When every element has the
+   node id, child count and text the tree says, the shell takes those DOM nodes over as they
+   are, by node id; nothing is built or replaced, so the page keeps what the reader sees,
+   focus and selection. When they differ (a script or extension changed the page, or the
+   parser merged two texts), the shell builds `<main>` again from the frame, in one task, so
+   no empty `<main>` is ever painted.
+5. The guest compiles and starts (`docs/GUEST.md`, section 5) with the boot data's input. The
+   clicks made meanwhile wait (at most 64; more are dropped, counted). When `rweb_start`
+   returns, its snapshot is compared with the frame, byte for byte as the view format encodes
+   them, as the rweb browser does:
+   - **the same**: nothing is redrawn, and the clicks that waited are delivered once each, in
+     order;
+   - **different**: the guest's snapshot replaces the frame, and the clicks that waited are
+     dropped (they were made on another page) and counted.
+   Either way the shell sets `performance.mark("rweb-interactive")`.
+6. From then on, each click on a button goes to the guest as an event record; its batches are
+   applied to the tree and replayed on the DOM; its requests are carried out (below).
+
+The shell's life is one value (`shell::ShellState`: idle, kept, waiting, running, stopped,
+reloading, leaving) moved in one place (`ShellState::apply`); the guest's own life is the
+contract's (`rweb_host::guest::GuestState`), moved by the same driver the rweb browser uses
+(`rweb_host::guest::GuestDriver`). Every failure ends in a state with the page still usable:
+
+| What happens | What the page shows |
+|---|---|
+| No boot data, or boot data that does not check | The server's HTML, untouched. |
+| The module cannot be fetched, compiled or does not keep the contract's interface | The server's HTML, with a notice ("This page could not start: …"). Its buttons do nothing. |
+| The guest stops before its first snapshot (time, memory, a trap, bad output) | The same. |
+| The guest stops later | Its last good frame, with a notice ("This page stopped: …"). |
+| A patch the view reader refuses | The last good frame, with the reader's banner; the guest is asked for a snapshot. |
+| A server function answers `stale` | The page is loaded again, once per module per browser tab session; after that, a notice that the page is out of date. |
+| The guest asks to navigate | A full page load of the target once the call that asked returns. |
+
+A notice is a `<div class="rweb-notice" role="status">` put before `<main>`. The classes are
+there for the site's own CSS; the shell adds no stylesheet.
+
+## The worker
+
+The guest runs in a dedicated worker (`apps/rweb-wasm-shell/js/worker.js`, hand-written), so a
+guest that never returns cannot block the page. The worker holds one instance and runs one call
+at a time; the shell sends:
+
+| Message | Answer |
+|---|---|
+| `{t: "init", module, max}`: the compiled `WebAssembly.Module`, and the output limit | `{t: "ready", memory}` once `new WebAssembly.Instance` made the instance (its memory's size in bytes), or `{t: "failed", message}` |
+| `{t: "call", export, input}`: `rweb_start` or `rweb_input`, and the input bytes (transferred) | `{t: "done", code, message, over, output, memory}`: the export's return value, why it failed (`null` when it did not), whether it failed for output past `max`, the output bytes (transferred), and the memory's size after the call |
+
+The worker calls `rweb_alloc(len)`, checks the buffer lies in memory, copies the input and
+calls the export. `rweb.output` copies each range out at once, checking it lies in memory, that
+a call is running and that the output stays within `max`; anything else throws into the guest,
+which traps it. The shell sets a timer of the page's time per call around `init` and every
+`call`: when it fires first, the shell ends the worker (`terminate`), which stops the guest
+wherever it is, and the guest stops with `budget`. A call that failed also ends the worker.
+The worker is the shell's own code; what the guest controls reaches the shell only as the
+bytes and numbers above, each checked against its limit.
+
+## Limits on the web
+
+The web host keeps the contract's limits (`GuestLimits::DEFAULT`, `docs/GUEST.md` section 6)
+with the browser's means; where the browser cannot do what Wasmtime does, it says so here and
+in `docs/GUEST.md`:
+
+| Limit | How the web host keeps it |
+|---|---|
+| module size | the boot data's size is checked against the limit before anything is fetched, and the bytes against the boot data's size |
+| the module's identity | its address is its BLAKE3 hash; the shell does **not** hash the bytes again (`docs/SECURITY.md`) |
+| WebAssembly features | the browser's compiler decides; it accepts features outside the contract's set (SIMD, threads' atomics without shared memory, tail calls, and others). The server or the build tool is where conformance is checked |
+| imports, exports, signatures | read from the module's bytes (`rweb_host::module::read_interface`; the browser's API has no signatures) and checked as the native engine checks them |
+| one memory, at most 4 tables, at most 100,000 initial table elements | read from the bytes, before instantiating |
+| time per call | a timer per call; the worker is ended when it fires first. A busy or throttled page may fire it late, never early |
+| linear memory | the declared initial size before instantiating; the size after each call. A guest may grow past the limit **during** a call (up to what the browser allows) before it is stopped |
+| table elements | the initial count only: `table.grow` is not bounded on the web |
+| output of one call | the worker, while the guest calls `output`, and the host again |
+| requests, requests in flight, queued events, log lines | the host, as on every host |
+| one call's input | the host, before the call |
+| modules compiling at once | one page compiles one module |
+
+## Requests
+
+What the guest asks (`docs/GUEST.md`, section 4), on the web. The capability is the one the
+request needs; the shell grants those the boot data lists (the server's choice for the page)
+and shows no prompt. A request without its capability stops the guest (`ungranted`), as on
+every host.
+
+| Command | Capability | On the web |
+|---|---|---|
+| `call` (a server function) | none | `POST` to the function's path on the page's origin with its schema hash, as the client runtime sends it; `409` with the server's schema is `stale` |
+| `origin get` | `OriginHttp` | `GET` of a path on the page's origin, credentials same-origin; the body as text |
+| `cross-origin get` | `CrossOriginHttp` | `unsupported` |
+| `store get`, `store set`, `store remove` | `OriginKvStore` | the page's memory, bounded as the client runtime's store; it lasts as long as the page |
+| `navigate` | `Navigator` | a full page load (`location.assign`) once the call returns; a path, `https`, or `http` to this machine only |
+| `clipboard read`, `clipboard write` | `ClipboardRead`, `ClipboardWrite` | `unsupported` |
+| `pick file` | `FilePickerRead` | `unsupported` |
+| a command the shell does not know | none | `unsupported` |
+
+Response bodies are bounded as the client runtime bounds them; the answers are the client
+runtime's, byte for byte.
+
+## The files and the loader
+
+The module `cargo` builds imports its JavaScript side from a placeholder module,
+`__wbindgen_placeholder__`, that no browser can load; the `wasm-bindgen` command normally
+rewrites it. The repository does the same without an installed command: `tools/rweb-shell-build`
+runs `wasm-bindgen-cli-support` (the library behind the command, pinned to the exact version of
+`wasm-bindgen`) with `--target web` semantics, without the name and producers sections, and
+writes, as one directory replaced whole:
+
+| File | What it is |
+|---|---|
+| `rweb_wasm_shell_bg.wasm` | The shell's module, its imports rewritten. |
+| `rweb_wasm_shell.js` | The generated glue (an ES module). |
+| `boot.js` | The loader (above). |
+| `worker.js` | The guest's worker (above). |
+
+Build the shell with the `shell` profile (the workspace's `Cargo.toml`: optimized for size,
+link-time optimization, one codegen unit, panics abort after the shell's panic hook logs them),
+which is what the server is meant to serve; a `--release` build works too, larger. `wasm-opt`
+is not used; running it on `rweb_wasm_shell_bg.wasm` after the tool is optional and safe.
+
+The shell's module holds the host core (`rweb-host`), the view format, the DOM replay and the
+glue; no interpreter, parser or compiler. `cargo tree -p rweb-wasm-shell --target
+wasm32-unknown-unknown` shows no `hot-ui`, `wasmtime`, `cranelift` or `rweb-guest`; the README's
+checks and CI keep it so. What a first visit fetches is the HTML, the shell's four files and the
+guest module (the server sends the module zstd-compressed to a browser that accepts it); after
+that every one of them is cached as immutable. `tools/rweb-bench` counts the bytes of a load.
 
 ## What builds for the web
 
@@ -22,80 +190,44 @@ Checked with `cargo check --target wasm32-unknown-unknown`, on Rust 1.100 (the m
 
 | Crate or build | wasm32 | Notes |
 |---|---|---|
-| `rweb-protocol`, `rweb-sdk`, `rweb-runtime`, `rweb-flow`, `rweb-3d` | yes | No clock, thread or GPU in their cores. |
+| `rweb-protocol`, `rweb-sdk`, `rweb-runtime`, `rweb-flow`, `rweb-3d`, `rweb-view`, `rweb-host` | yes | No clock, thread or GPU in their cores. |
 | `rweb-runtime --features web` | yes | `web::WebFetcher` over the browser's `fetch`. |
 | `rweb-3d --features wgpu` | yes | WebGPU and WebGL 2 back ends; `PresentSurface` draws into a canvas (`docs/THREE_D.md`). |
-| `rweb-wasm-shell` (release) | yes | The shell itself. |
+| `rweb-wasm-shell` (`shell` profile or release) | yes | The shell itself. |
 | GPUI through `gpui-kit = "=0.10.0"`, with or without `gpui-fast` | **no** | `gpui-kit` turns on its web platforms' default `multithreaded` feature, which pulls `wasm_thread` 0.3.3, and that crate needs `#![feature(stdarch_wasm_atomic_wait)]`: `error[E0554]: #![feature] may not be used on the stable release channel`. A dependent cannot turn the feature off. |
 | `gpui-fast` and `gpui-fast-platform` 0.1.17 directly, without default features | yes | The single-threaded web platform builds. rweb's bridge is generated for `gpui-kit`'s API, so this is not a usable path without changes to `gpui-kit`. |
 
-With a nightly compiler for the same crates (tried only as evidence, through
-`RUSTC_BOOTSTRAP=1`), `gpui-kit` and `rweb-runtime --features gpui` do build for wasm32. GPUI's
-web platform would then need, from the embedder: a page that gives up the whole body (it
-appends its own full-window `<canvas>` and supports one window), fonts loaded into its text
-system before the first window (its font database starts empty; a canvas-2D fallback covers
-missing glyphs), and, for its multithreaded executor, `SharedArrayBuffer` (cross-origin
-isolation headers); without them it falls back to one thread.
-
 ## Why the shell draws with the DOM
-
-The shell runs pages on the runtime's headless backend (`tree::TreeBackend`) and turns the
-element tree into DOM nodes, instead of running GPUI in a canvas:
 
 - GPUI for the web does not build with the repository's toolchains (above).
 - The DOM is what the page already is: text stays selectable, searchable and readable by
   assistive technology; the browser lays out and scrolls; the HTML the server sent remains the
-  page for every reader that does not run the shell.
-- The shell is one module of a few megabytes (below), with no fonts to ship.
+  page for every reader that does not run the shell, and the shell takes that HTML over
+  instead of drawing its own.
+- The shell is small and ships no fonts.
 
-The cost: an interactive page shows with the tree backend's elements and styles (below), not
+The cost: an interactive page shows with the view format's elements and styles (below), not
 pixel for pixel as in a GPUI browser.
-
-## How a page starts
-
-1. The page's head loads `/_rweb/shell/<hash>/boot.js` as a module script; module scripts run
-   after the document is parsed.
-2. `boot.js` imports the generated glue and instantiates the module, whose start function reads
-   `<script id="rweb-boot">`. The boot data is checked as hostile input (`boot::BootData`): at
-   most 4 MiB, exactly the expected fields, a route that parses, entry names that are
-   identifiers, known capability bits, canonical base64url props. The location's path must match
-   the route. Anything else keeps the HTML (with a notice for bad boot data).
-3. The shell asks only for the code (`X-Rweb-Mode: code`) and starts the page from the boot
-   data's props (`TabHandle::open_with_props`), so the loader does not run twice. The request
-   goes through the runtime's verified symbol cache like any other.
-4. What it shows depends on the page:
-
-| Page | What the browser shows |
-|---|---|
-| Element (interactive) | The server's HTML already shows the page's first frame in `<main>` (below); the shell replaces it with the page's DOM, changed in place on each render; clicks and tasks run. |
-| Document | The server's HTML, untouched (it is the same document). |
-| 3D scene | The server's HTML, with a notice that the shell does not draw scenes yet. |
-| Fails to load, compile or decode | The server's HTML, with a notice saying why. |
-| Error page (no boot data) | The server's HTML. |
-
-The shell's life is one state (`shell::ShellState`: idle, loading, interactive, kept, broken)
-changed in one place (`Shell::apply`).
 
 ## Interactive pages in the DOM
 
-An interactive page's renders arrive as view batches (`docs/VIEW.md`): a snapshot, then
-patches. The shell keeps the tree they build (`rweb_runtime::view::ViewReader`) and a map from
-node id to DOM node. Each batch is applied to the tree first, within the format's limits (at
-most 128 levels, a text node counting as one, and 20,000 nodes); only a batch the tree accepts
-is replayed on the DOM (`dom::replay`), with `createElement`, `createTextNode`, `setAttribute`,
-`removeAttribute`, `insertBefore` and `remove` (never markup): elements are created with their
-final attributes, existing ones get only the attributes their changed properties affect, a
-removed subtree's ids are forgotten, and `<main>` is not replaced, so elements keep their
-identity, focus and text selection across renders. A snapshot (the first frame, or the whole
-frame after a refused batch) starts from an empty `<main>`. A refused batch changes nothing on
-the page; a notice says why.
+The guest's batches are view batches (`docs/VIEW.md`): a snapshot, then patches. The shell
+keeps the tree they build (`rweb_host::view::ViewReader`) and a map from node id to DOM node.
+Each batch is applied to the tree first, within the format's limits (at most 128 levels, a text
+node counting as one, and 20,000 nodes); only a batch the tree accepts is replayed on the DOM
+(`dom::replay`), with `createElement`, `createTextNode`, `setAttribute`, `removeAttribute`,
+`insertBefore` and `remove` (never markup): elements are created with their final attributes,
+existing ones get only the attributes their changed properties affect, a removed subtree's ids
+are forgotten, and `<main>` is not replaced, so elements keep their identity, focus and text
+selection across batches. A snapshot after the takeover starts from an empty `<main>`, built
+and put in within one task.
 
 What each node is is defined once, in the view format's crate (`rweb_view::html`), and the
-server writes an interactive page's first frame as HTML with the same definition (`docs/SERVER.md`):
-the server's `<main>` is the elements, classes, inline styles and `data-rweb-node` ids the shell
-builds from the same frame. The shell owns the DOM calls and the replay; the server owns the
-page around `<main>`. What each node is (`rweb_view::html::attrs`, re-exported as `dom::attrs`,
-one function of its properties):
+server writes an interactive page's first frame as HTML with the same definition
+(`docs/SERVER.md`): the server's `<main>` is the elements, classes, inline styles and
+`data-rweb-node` ids the shell builds from the same frame, which is what lets the shell adopt
+it. What each node is (`rweb_view::html::attrs`, re-exported as `dom::attrs`, one function of
+its properties):
 
 - a box is a `div` with `class` `rweb-box` (`rweb-error` for a failure shown in place, which
   also has `role="alert"`); text is a text node; an element the shell does not know and has no
@@ -104,72 +236,20 @@ one function of its properties):
 - `.id(..)` is `data-rweb-id`; `.aria_label(..)` is `aria-label`; an element with a click
   handler, with or without an id, gets `role="button"` and `tabindex="0"`; every element has
   `data-rweb-node`, its node id;
-- the style properties become inline CSS (`rweb_view::html::css`), in pixels, one group per property in the
-  format's order: `flow` (`display:flex` with a direction), padding (one `padding` when all four
-  sides are equal), `gap`, `grow` (`flex:1 1 0%`), full width and height, `align`, `justify`,
-  text size, bold, border width (with `border-style:solid`), corner radius, cursor, and the
-  three colors in hex (`#rrggbb`, or `#rrggbbaa` when not opaque). The style methods map to
-  those properties as `docs/VIEW.md` section 9 says; anything else is left out.
+- the style properties become inline CSS (`rweb_view::html::css`), in pixels, one group per
+  property in the format's order: `flow` (`display:flex` with a direction), padding (one
+  `padding` when all four sides are equal), `gap`, `grow` (`flex:1 1 0%`), full width and
+  height, `align`, `justify`, text size, bold, border width (with `border-style:solid`), corner
+  radius, cursor, and the three colors in hex (`#rrggbb`, or `#rrggbbaa` when not opaque). The
+  style methods map to those properties as `docs/VIEW.md` section 9 says; anything else is
+  left out.
 
-**Taking over from the server's frame.** The shell takes over as before: its first batch is a
-snapshot, which empties `<main>` and builds the page's DOM, then puts it in. That happens in
-one synchronous call, inside one task of the page's event loop, so the browser never paints
-the empty `<main>` between the two: what was visible is the server's first frame, and the next
-paint is the shell's, built from the same render of the same props, so the same elements in
-the same place. Until the shell's module has loaded, compiled and fetched the page's code, the
-server's frame is what shows: it draws, but its buttons do nothing (they have `role="button"`
-and `tabindex` but no listener yet). A shell that cannot start keeps the server's frame with
-a notice.
+## Content Security Policy
 
-One click listener and one key listener sit on `<main>`. A click inside an element with
-`data-rweb-node` and `role="button"`, or Enter or Space on a focused one, sends that node id to
-the page as an event (`Shell::click_node`, `TreeTab::dispatch_events`) and renders again; a node
-that left the page meanwhile runs nothing and shows a notice.
-Tasks the handler spawned run on the page's event loop (`TreeTab::tasks_detached` on
-`wasm_bindgen_futures::spawn_local`, under the runtime's task bounds) while the page keeps
-taking clicks; the page renders again when they finish. A navigation page code asks for with
-its `Navigator` is a full page load (`location.assign`), so the next page arrives as HTML with
-its own boot data.
-
-A notice (`<div class="rweb-notice" role="status">`) is put before `<main>` for a banner the
-runtime shows over a page (a later failure), or for why the page stays HTML. The classes are
-there for the site's own CSS; the shell adds no stylesheet.
-
-## The files and the loader
-
-The module `cargo` builds imports its JavaScript side from a placeholder module,
-`__wbindgen_placeholder__`, that no browser can load; the `wasm-bindgen` command normally
-rewrites it. The repository does the same without an installed command: `tools/rweb-shell-build`
-runs `wasm-bindgen-cli-support` (the library behind the command, pinned to the exact version of
-`wasm-bindgen`) with `--target web` semantics and writes, as one directory replaced whole:
-
-| File | What it is |
-|---|---|
-| `rweb_wasm_shell_bg.wasm` | The module, its imports rewritten. |
-| `rweb_wasm_shell.js` | The generated glue (an ES module). |
-| `boot.js` | The loader (`apps/rweb-wasm-shell/js/boot.js`, hand-written): imports the glue and instantiates the module from a URL relative to itself. |
-
-The tool's own build is about 7 seconds (debug, from a warm dependency cache): `walrus`,
-`wasmparser`, `wasm-encoder`, `gimli` and a few small crates, none of them in any library's
-dependency graph.
-
-`wasm-opt` is not used. Running `wasm-opt -Oz` on `rweb_wasm_shell_bg.wasm` after the tool is
-optional and safe; the server serves whatever the directory holds.
-
-## Sizes
-
-Release build, Rust 1.100, no `wasm-opt`:
-
-| File | Bytes | Brotli (`-q 11`) |
-|---|---|---|
-| `rweb_wasm_shell.wasm` (cargo's output) | 5,016,591 | 776,776 |
-| `rweb_wasm_shell_bg.wasm` (after the tool) | 3,978,632 | 662,208 |
-| `rweb_wasm_shell.js` | 25,759 | 4,608 |
-| `boot.js` | 581 | 292 |
-
-The module is the client runtime with everything it links: the `hot-ui` VM and the `syn`
-parser it compiles page code with, the frame decoder and zstd decoder. It has not been broken
-down by crate (no size profiler is installed).
+The shell adds no policy. A site that sets one needs, for the shell: `script-src 'self'
+'wasm-unsafe-eval'` (the shell's module and the guest's are compiled by the page),
+`worker-src 'self'` (the guest's worker), and `connect-src 'self'` (the module, server
+functions and origin requests).
 
 ## `unsafe` and the generated glue
 
@@ -180,38 +260,37 @@ source has no `unsafe`; the glue's is wasm-bindgen's, as in every crate that use
 
 ## Tests
 
-Everything but the entry module is plain Rust and tested natively (`cargo test -p
-rweb-wasm-shell`): boot data parsing with hostile input, the CSS of every style method and the
-attributes of a node, that what the mount builds, written out, is the HTML the server writes
-for the same tree (hostile ids, labels and text included), and the shell driver against a
-scripted server, with a mount that builds
-a DOM in memory from the shell's calls and checks it against the shell's tree after each render
-(element pages mount and take clicks, a click that changes one text makes one text change and
-nothing else, a refused batch reaches the mount as nothing, tasks run detached, documents and
-scenes keep the HTML, bad boot data makes no request, a page that breaks shows its error,
-navigation requests are handed on). The server's side is tested in
-`examples/orders/tests/shell.rs`, and `examples/orders/tests/html_frame.rs` checks that the
-interactive page's HTML is the tree the interpreted page builds on its first render.
+Everything but the browser glue (`src/web.rs`, `boot.js`, `worker.js`) is plain Rust and tested
+natively (`cargo test -p rweb-wasm-shell`). `tests/shell.rs` gets each page from the example's
+server, builds the DOM a browser's parser builds from its HTML in a recording mount (so node
+identity can be watched), and runs the guest on the native engine (Wasmtime, a dev-dependency
+only): the example's real guest, built once per test process, and hostile guests written as
+WebAssembly text. It checks the takeover (the server's nodes kept, a click's answer changing
+one text node in place; clicks that waited delivered once; a different frame replacing the
+page with the clicks dropped and counted; a changed DOM built again), hostile boot data (every
+field), a module that is not served, does not compile, keeps another interface or has another
+size, a guest that loops at start or in a click, grows past the memory limit or hands back
+malformed output, requests the web answers `unsupported`, navigation with and without its
+capability, and a `stale` answer loading the page again once. The shell's state and the DOM
+model have unit tests. The server's side is tested in `crates/rweb-server/tests/guest_module.rs`
+and `examples/orders/tests/shell.rs`.
 
-The entry module and `web::WebFetcher` are browser glue with no native test. They were run by
-hand in a browser against the example server: `/orders/1/actions` mounts, Refresh and Cancel
-call their server functions and show the result, Enter on a focused button clicks it,
-`/orders/2` keeps its HTML, `/showroom` shows the scene notice. `wasm-bindgen-test` is not set
-up; with `wasm-bindgen-test-runner` and a browser driver installed, a test crate on
-`wasm-bindgen-test` could drive `WebFetcher` against the example server.
+The browser glue is checked in headless Chrome: `cargo run --release -p rweb-bench --
+--shell-check --shell-dir target/rweb-shell` (after building the example server, the guest and
+the shell as above) loads the interactive page, checks the first frame is there before the
+guest runs, the takeover keeps the server's nodes, a mouse click calls the server function and
+changes the text node in place, a document page loads no script, and a guest that loops forever
+on a click is stopped with its frame and a notice while the page still answers. It skips, saying
+so, when Chrome is not installed. CI does not run it (no browser there). It has been run only in
+Chrome; other browsers are not checked by any tool here.
 
 ## Gaps
 
-- 3D scene pages are not drawn by the shell. `rweb-3d`'s `PresentSurface` presents to a canvas
-  and builds for wasm32, but the shell does not include the 3D view (its input, model fetching
-  and frame loop live in the GPUI element today) and it has not been run in a browser.
-- Element pages use the tree backend's element surface: `div`, `h_flex`, `v_flex`, the style
-  methods above, `id`, `aria_label`, `child`, `children` and `on_click`. A page that uses other
-  GPUI methods fails to render in the shell (it shows its error) while it works in a GPUI
-  browser.
-- Tasks show their result when every task of a click has finished, not at each intermediate
-  `cx.notify()`.
-- Links and history inside the shell are full page loads; the symbol cache lives as long as
-  the page (nothing persists it across loads yet).
-- The boot data's capability mask is checked but not used: the runtime grants from the code
-  stream's route header, as for any load.
+- 3D scene pages are not drawn by the shell; their HTML is the page.
+- A page that has no guest module is HTML only in an ordinary browser.
+- The store lasts as long as the page, not across loads.
+- Links and history are full page loads.
+- `cross-origin get`, the clipboard and the file picker are `unsupported` (they would need a
+  prompt of the shell's own).
+- Memory growth during a call, table growth and the WebAssembly feature set are not bounded by
+  the web host (above).
