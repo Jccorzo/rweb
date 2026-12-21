@@ -14,7 +14,9 @@
 //!   the server has them;
 //! - the app's guest module ([`guest`]): its pages compiled to WebAssembly, checked once at
 //!   startup from its self-description, served immutable and announced in the pages' frame
-//!   streams. The server reads the module's bytes only; it never compiles or runs them.
+//!   streams. The server reads the module's bytes only; it never compiles or runs them;
+//! - interactive pages' first frames ([`first_frame`], feature `http`): rendered natively once
+//!   the loader has finished, and sent in the page's frame stream as data.
 //!
 //! `docs/SERVER.md` in the repository describes the rules; `docs/PROTOCOL.md` the wire format.
 
@@ -24,6 +26,8 @@
 pub mod build;
 mod cfg;
 pub mod diag;
+#[cfg(feature = "http")]
+pub mod first_frame;
 mod graph;
 pub mod guest;
 #[cfg(feature = "http")]

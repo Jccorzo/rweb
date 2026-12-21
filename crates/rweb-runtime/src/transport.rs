@@ -357,7 +357,7 @@ pub fn decompress(c: &Compressed, limits: &FrameLimits) -> Result<Vec<u8>, LoadE
     let declared = c.uncompressed_len as usize;
     if declared > limits.max_uncompressed_bytes as usize {
         return Err(LoadError::TooLarge {
-            what: "a code frame's declared length",
+            what: "a compressed frame's declared length",
             limit: limits.max_uncompressed_bytes as usize,
         });
     }
@@ -420,6 +420,9 @@ pub enum StreamItem {
     GuestModule(GuestModule),
     /// That module's input for the page (`GUEST_INPUT`), right before the props.
     GuestInput(GuestInput),
+    /// The page's first frame, rendered by the server (`FIRST_FRAME_ZSTD`): the bytes of a
+    /// view snapshot batch, decompressed but not yet applied to a tree.
+    FirstFrame(Vec<u8>),
     /// The server failed after the header (the stream ends here).
     ServerError(ServerError),
 }
@@ -532,6 +535,7 @@ impl PageStream {
             Frame::StreamDelta(d) => StreamItem::Delta(d),
             Frame::GuestModule(g) => StreamItem::GuestModule(g),
             Frame::GuestInput(i) => StreamItem::GuestInput(i),
+            Frame::FirstFrame(c) => StreamItem::FirstFrame(decompress(&c, &self.limits)?),
             Frame::ServerError(e) => StreamItem::ServerError(e),
         })
     }
@@ -552,6 +556,7 @@ fn frame_kind(frame: &Frame) -> &'static str {
         Frame::StreamDelta(_) => "delta",
         Frame::GuestModule(_) => "guest module",
         Frame::GuestInput(_) => "guest input",
+        Frame::FirstFrame(_) => "first frame",
         Frame::ServerError(_) => "server error",
     }
 }

@@ -69,10 +69,32 @@ pub struct PageArgs {
     origin: String,
     params: Vec<(String, String)>,
     props: Vec<u8>,
-    grants: Vec<Capability>,
+    grants: Grants,
+}
+
+/// Where a page's capabilities come from.
+#[derive(Debug)]
+enum Grants {
+    /// A guest in the browser: the capabilities the host granted (it checks every use
+    /// against its own grants).
+    Granted(Vec<Capability>),
+    /// A first render on the server ([`first_frame`]): every capability is an inert value
+    /// (grant `0`, which a browser never issues), so it authorizes nothing anywhere.
+    Inert,
 }
 
 impl PageArgs {
+    /// The arguments of a page rendered on the server for its first frame: its route
+    /// parameters and props, no origin, and inert capabilities.
+    fn for_first_frame(params: Vec<(String, String)>, props: Vec<u8>) -> Self {
+        Self {
+            origin: String::new(),
+            params,
+            props,
+            grants: Grants::Inert,
+        }
+    }
+
     /// Route parameter `name`, parsed.
     pub fn route_param<T: FromStr>(&self, name: &str) -> Result<T, PageError> {
         let value = self
@@ -92,17 +114,21 @@ impl PageArgs {
         postcard::from_bytes(&self.props).map_err(|e| PageError::Props(e.to_string()))
     }
 
-    /// Capability `C`, if the page was granted it.
+    /// Capability `C`, if the page was granted it. On the server (a first frame) every
+    /// capability is an inert value that authorizes nothing.
     pub fn capability<C: CapabilityValue>(&self) -> Result<C, PageError> {
-        if !self.grants.contains(&C::KIND) {
-            return Err(PageError::NotGranted(C::KIND));
+        match &self.grants {
+            Grants::Granted(grants) if !grants.contains(&C::KIND) => {
+                Err(PageError::NotGranted(C::KIND))
+            }
+            // In a guest, the host checks every use against its own grant; the id is the
+            // capability's bit number.
+            Grants::Granted(_) => Ok(__runtime_only::grant(
+                u64::from(C::KIND.bit()),
+                &self.origin,
+            )),
+            Grants::Inert => Ok(__runtime_only::grant(0, "")),
         }
-        // In a guest, the host checks every use against its own grant; the id is the
-        // capability's bit number.
-        Ok(__runtime_only::grant(
-            u64::from(C::KIND.bit()),
-            &self.origin,
-        ))
     }
 }
 
@@ -146,7 +172,7 @@ impl std::error::Error for PageError {}
 pub type RenderFn = fn(&PageArgs, &mut Window, &mut App) -> Result<Div, PageError>;
 
 /// One page a guest exposes: its route pattern and its render. `#[page]` writes one per
-/// interactive page (as `__rweb_guest_page_<name>`) in client builds.
+/// interactive page (as `__rweb_guest_page_<name>`).
 #[derive(Clone, Copy)]
 pub struct GuestPageDef {
     /// The route pattern (`/orders/{id}/actions`).
@@ -212,6 +238,53 @@ impl fmt::Display for GuestFault {
 }
 
 impl std::error::Error for GuestFault {}
+
+/// Why a page's first frame could not be rendered on the server ([`first_frame`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FirstFrameError {
+    /// The page cannot be given its arguments.
+    Page(PageError),
+    /// Its render cannot be drawn.
+    Render(crate::view::RenderError),
+}
+
+impl fmt::Display for FirstFrameError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Page(e) => e.fmt(f),
+            Self::Render(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for FirstFrameError {}
+
+/// The first frame of an interactive page, rendered natively (on the server): the bytes of
+/// the view snapshot batch its first render gives, the same bytes a guest's first render of
+/// the page gives from the same arguments.
+///
+/// `render` is the page's adapter (`#[page]` writes it), `params` its route parameters and
+/// `props` its loader's result (postcard; empty for a page without a loader). Only the first
+/// synchronous render counts: the tasks it spawns are dropped without being polled, so no
+/// server function, capability use or timer runs; capabilities are inert values that
+/// authorize nothing; the page sees no origin. A page that renders differently in its first
+/// guest call (a task that finishes at once, a render that asks for another) gives a frame
+/// the guest's first snapshot replaces.
+pub fn first_frame(
+    render: RenderFn,
+    params: Vec<(String, String)>,
+    props: Vec<u8>,
+) -> Result<Vec<u8>, FirstFrameError> {
+    let args = PageArgs::for_first_frame(params, props);
+    let (mut window, mut app) = (Window::new(), App::new());
+    let root = render(&args, &mut window, &mut app).map_err(FirstFrameError::Page)?;
+    let produced = NativeView::new(Limits::DEFAULT)
+        .render(&root)
+        .map_err(FirstFrameError::Render)?;
+    // What the render spawned never runs.
+    drop(app.take_spawned());
+    Ok(encode(&produced.ops))
+}
 
 /// The most renders in one call before the guest gives up.
 const MAX_RENDERS_PER_CALL: u32 = 16;
@@ -452,12 +525,14 @@ impl GuestRuntime {
                 origin: start.origin.clone().unwrap_or_default(),
                 params,
                 props: page_input.props,
-                grants: start
-                    .grants
-                    .iter()
-                    .flatten()
-                    .filter_map(|b| u8::try_from(*b).ok().and_then(Capability::from_bit))
-                    .collect(),
+                grants: Grants::Granted(
+                    start
+                        .grants
+                        .iter()
+                        .flatten()
+                        .filter_map(|b| u8::try_from(*b).ok().and_then(Capability::from_bit))
+                        .collect(),
+                ),
             },
             render: def.render,
             view: NativeView::new(self.limits),

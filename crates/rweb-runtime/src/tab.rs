@@ -314,10 +314,31 @@ pub struct HeldPage {
     pub module: GuestOffer,
     /// The module's input for the page.
     pub input: Vec<u8>,
+    /// The page's first frame, if the stream sent one (its id is the page's).
+    pub frame: Option<FirstFrame>,
     /// The code bundle, as it came (not parsed).
     bundle: CodeBundle,
     /// The props' postcard bytes, not decoded.
     props: Vec<u8>,
+}
+
+/// A page's first frame, rendered by the server (`FIRST_FRAME_ZSTD`): what an embedder that
+/// runs guests may draw until the page's own producer takes over. The tab never applies it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FirstFrame {
+    /// The id the page gets when it is held (and keeps when it is compiled).
+    pub page: PageId,
+    /// The view snapshot batch's bytes, as the server sent them (not checked yet).
+    pub bytes: Rc<[u8]>,
+}
+
+/// What a navigation's stream brought ahead of its props for an embedder that runs guests:
+/// the guest module it announced, then the page's first frame once that arrived.
+#[derive(Debug)]
+struct Ahead {
+    nav: NavId,
+    module: GuestOffer,
+    frame: Option<FirstFrame>,
 }
 
 /// What moves a tab. Load events carry their navigation's id.
@@ -593,9 +614,10 @@ pub struct TabInstance<B: TabBackend> {
     page_errors: Vec<Diagnostic>,
     waiters: Vec<Waker>,
     trimmed: usize,
-    /// The guest module the stream of a navigation announced, as soon as it arrived (before
-    /// the rest of the stream): read through [`TabInstance::announced_module`].
-    announced: Option<(NavId, GuestOffer)>,
+    /// What the stream of a navigation brought ahead of its props: the guest module it
+    /// announced, as soon as it arrived, and the page's first frame (read through
+    /// [`TabInstance::announced_module`] and [`TabInstance::first_frame`]).
+    ahead: Option<Ahead>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -640,10 +662,23 @@ impl<B: TabBackend> TabInstance<B> {
     /// (it is the stream's first frame, so it is known before the code and the props).
     pub fn announced_module(&self) -> Option<&GuestOffer> {
         let nav = self.state.nav()?;
-        self.announced
+        self.ahead
             .as_ref()
-            .filter(|(n, _)| *n == nav)
-            .map(|(_, m)| m)
+            .filter(|a| a.nav == nav)
+            .map(|a| &a.module)
+    }
+
+    /// The first frame of the page the navigation in flight loads (once its stream sent one),
+    /// or of the page the tab holds.
+    pub fn first_frame(&self) -> Option<&FirstFrame> {
+        if let TabState::Held { held, .. } = &self.state {
+            return held.frame.as_ref();
+        }
+        let nav = self.state.nav()?;
+        self.ahead
+            .as_ref()
+            .filter(|a| a.nav == nav)
+            .and_then(|a| a.frame.as_ref())
     }
 
     /// Notes that navigation `nav`'s stream announced `module` (dropped for one no longer in
@@ -652,7 +687,35 @@ impl<B: TabBackend> TabInstance<B> {
         if !self.is_current(nav) {
             return;
         }
-        self.announced = Some((nav, module));
+        self.ahead = Some(Ahead {
+            nav,
+            module,
+            frame: None,
+        });
+        for w in self.waiters.drain(..) {
+            w.wake();
+        }
+    }
+
+    /// Notes that navigation `nav`'s stream sent the page's first frame, `bytes`: the page's
+    /// id is reserved now, so the frame and the page it becomes are one. Dropped for a
+    /// navigation no longer in flight, one that announced no module, or a second frame.
+    fn frame(&mut self, nav: NavId, bytes: Vec<u8>) {
+        if !self.is_current(nav)
+            || !self
+                .ahead
+                .as_ref()
+                .is_some_and(|a| a.nav == nav && a.frame.is_none())
+        {
+            return;
+        }
+        let page = self.reserve_page();
+        if let Some(a) = self.ahead.as_mut() {
+            a.frame = Some(FirstFrame {
+                page,
+                bytes: bytes.into(),
+            });
+        }
         for w in self.waiters.drain(..) {
             w.wake();
         }
@@ -1403,7 +1466,7 @@ impl<B: TabBackend> TabHandle<B> {
                 notices: Vec::new(),
                 page_errors: Vec::new(),
                 waiters: Vec::new(),
-                announced: None,
+                ahead: None,
                 trimmed: 0,
             }),
         });
@@ -1464,6 +1527,27 @@ impl<B: TabBackend> TabHandle<B> {
                     std::task::Poll::Pending
                 }
                 _ => std::task::Poll::Ready(None),
+            }
+        })
+        .await
+    }
+
+    /// Resolves with the first frame of the page the navigation in flight loads, as soon as its
+    /// stream sends one (before the page's input and props), or of the page the tab holds; or
+    /// with `None` once none can come (no navigation is in flight and no page is held, or the
+    /// held page came without one). An embedder that runs guests draws it until the guest (or,
+    /// when the guest cannot run, the compiled page) takes over.
+    pub async fn first_frame(&self) -> Option<FirstFrame> {
+        std::future::poll_fn(|cx| {
+            let mut tab = self.0.inner.borrow_mut();
+            if let Some(f) = tab.first_frame() {
+                return std::task::Poll::Ready(Some(f.clone()));
+            }
+            if tab.state.nav().is_some() {
+                tab.waiters.push(cx.waker().clone());
+                std::task::Poll::Pending
+            } else {
+                std::task::Poll::Ready(None)
             }
         })
         .await
@@ -1753,6 +1837,13 @@ impl<B: TabBackend> TabHandle<B> {
                     guest = Some(g);
                 }
                 Some(StreamItem::GuestInput(i)) => guest_input = Some(i.input),
+                // For an embedder that runs the page's guest, to draw until it takes over;
+                // anyone else draws the page from its own code, as without the frame.
+                Some(StreamItem::FirstFrame(bytes)) => {
+                    if runs_guests && guest.is_some() {
+                        self.borrow_mut().frame(nav, bytes);
+                    }
+                }
                 Some(StreamItem::Delta(_)) => {}
                 Some(StreamItem::ServerError(e)) => {
                     return Err(TabError::Server {
@@ -1830,7 +1921,16 @@ impl<B: TabBackend> TabHandle<B> {
         input: &[u8],
     ) -> Result<(), TabError> {
         let mut tab = self.borrow_mut();
-        let page = tab.reserve_page();
+        // The page the first frame showed keeps the frame's id.
+        let frame = tab
+            .ahead
+            .as_ref()
+            .filter(|a| a.nav == nav)
+            .and_then(|a| a.frame.clone());
+        let page = match &frame {
+            Some(f) => f.page,
+            None => tab.reserve_page(),
+        };
         let route = route_values(&header.target, path);
         tab.apply(TabEvent::Held {
             nav,
@@ -1841,6 +1941,7 @@ impl<B: TabBackend> TabHandle<B> {
                 route,
                 module,
                 input: input.to_vec(),
+                frame,
                 bundle,
                 props,
             }),

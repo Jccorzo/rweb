@@ -1,6 +1,7 @@
 //! The guest side of the SDK, run natively: a page declared with `#[page]` started from a
 //! start record, clicked by node id, its server function call made as a request and resumed
-//! by the answer, a resync answered with a snapshot, and every call out of order refused.
+//! by the answer, a resync answered with a snapshot, and every call out of order refused; and
+//! the same page rendered natively for its first frame, as the server renders it.
 
 // `#[page]` and `#[server]` test the app's `ssr` feature, which this crate does not have: here
 // the code is always the client build's.
@@ -8,7 +9,9 @@
 
 use std::num::NonZeroU32;
 
-use rweb::guest::{GuestFault, GuestPageDef, GuestRuntime, PageInput};
+use rweb::guest::{
+    FirstFrameError, GuestFault, GuestPageDef, GuestRuntime, PageInput, first_frame,
+};
 use rweb::prelude::*;
 use rweb_view::guest::{Command, Input, Output, Response, Start, decode_output, encode_input};
 use rweb_view::vocab::Outcome;
@@ -356,4 +359,80 @@ fn the_self_description_guest_pages_writes_reads_back() {
     assert_eq!(d.contract, rweb_view::guest::CONTRACT);
     assert_eq!(d.level, Some(rweb_view::vocab::LEVEL));
     assert_eq!(d.routes, ROUTES);
+}
+
+/// A page that starts a task in its render and asks for the network: neither may happen on
+/// the server.
+#[page("/eager/{n}")]
+pub fn eager(n: u64, net: OriginHttp, window: &mut Window, cx: &mut App) -> Div {
+    let state = window.use_keyed_state("eager", cx, |_, _| Shown {
+        text: format!("n = {n}"),
+    });
+    let text = state.read(cx).text.clone();
+    let later = state.clone();
+    cx.spawn(async move |cx| {
+        let got = net.get("/x").await;
+        later.update(cx, |s, cx| {
+            s.text = format!("{got:?}");
+            cx.notify();
+        });
+    })
+    .detach();
+    v_flex().id("root").child(div().id("n").child(text))
+}
+
+#[test]
+fn a_first_frame_is_the_bytes_of_the_guest_s_first_snapshot() {
+    let frame = first_frame(
+        __rweb_guest_page_counter.render,
+        vec![("start".into(), "4".into())],
+        Vec::new(),
+    )
+    .unwrap();
+    let mut rt = GuestRuntime::new(PAGES);
+    let out = decode_output(
+        &rt.start(&start_input("/count/{start}", "4", schemas()))
+            .unwrap(),
+        64,
+    )
+    .unwrap();
+    let Some((BatchKind::Snapshot, first)) = out.batch else {
+        panic!("{out:?}")
+    };
+    assert_eq!(frame, first);
+    // The page's route parameter is its argument there too.
+    let other = first_frame(
+        __rweb_guest_page_counter.render,
+        vec![("start".into(), "5".into())],
+        Vec::new(),
+    )
+    .unwrap();
+    assert_ne!(other, frame);
+    // A parameter that does not parse is the page's error, as in a guest.
+    assert!(matches!(
+        first_frame(
+            __rweb_guest_page_counter.render,
+            vec![("start".into(), "x".into())],
+            Vec::new()
+        ),
+        Err(FirstFrameError::Page(
+            rweb::guest::PageError::BadParam { .. }
+        ))
+    ));
+}
+
+#[test]
+fn a_first_frame_runs_no_task_and_its_capabilities_are_inert() {
+    // The task the render spawned is dropped unpolled (it would use the capability and change
+    // the text), and the capability is there without a grant: the frame renders.
+    let frame = first_frame(
+        __rweb_guest_page_eager.render,
+        vec![("n".into(), "3".into())],
+        Vec::new(),
+    )
+    .unwrap();
+    let mut tree = Tree::new();
+    tree.apply_snapshot(&frame, &Limits::DEFAULT).unwrap();
+    assert!(tree.dump().contains("n = 3"), "{}", tree.dump());
+    assert!(!tree.dump().contains("Err"), "{}", tree.dump());
 }

@@ -18,7 +18,10 @@
 //! aborts the loader. When the server has a guest module serving the page's route, a
 //! `GUEST_MODULE` frame announcing it comes first, before the route header, and a
 //! `GUEST_INPUT` frame (the page's input: the props and the schema hashes of the server
-//! functions the page may call) goes right before the props.
+//! functions the page may call) goes right before the props. An interactive page with a guest
+//! module also gets its first frame, rendered natively once the loader has finished
+//! ([`crate::first_frame`]), right before the input. A `frame` mode request
+//! (`X-Rweb-Mode: frame`) gets the route header, with no code, and that frame only.
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -52,6 +55,7 @@ use rweb_protocol::route::RouteParams;
 use tokio::task::JoinHandle;
 
 use crate::build::{AppBundle, BoundRoute, BoundRpc};
+use crate::first_frame::{FirstFrameOutcome, FirstFrames};
 use crate::guest::GuestModule;
 use crate::render::{self, Boot, HtmlPage};
 use crate::shell::ShellAssets;
@@ -134,6 +138,9 @@ impl ServerConfig {
 struct App {
     bundle: AppBundle,
     config: ServerConfig,
+    /// What the server knows about its pages' first frames (their last outcome, whether a
+    /// failure was logged): the only state requests write.
+    frames: FirstFrames,
 }
 
 /// An rweb server for one app.
@@ -146,13 +153,23 @@ impl Server {
     /// A server for `bundle`.
     pub fn new(bundle: AppBundle, config: ServerConfig) -> Self {
         Self {
-            app: Arc::new(App { bundle, config }),
+            app: Arc::new(App {
+                bundle,
+                config,
+                frames: FirstFrames::default(),
+            }),
         }
     }
 
     /// The app it serves.
     pub fn bundle(&self) -> &AppBundle {
         &self.app.bundle
+    }
+
+    /// What the latest first frame of the page at route pattern `route` (`/orders/{id}`) came
+    /// to (sent, with its size, or failed), if the server rendered one since it started.
+    pub fn first_frame(&self, route: &str) -> Option<FirstFrameOutcome> {
+        self.app.frames.outcome(route)
     }
 
     /// The router: every path goes to one handler.
@@ -430,7 +447,7 @@ fn percent_decode(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-async fn page(app: &App, req: &Parts, path: &str) -> Response {
+async fn page(app: &Arc<App>, req: &Parts, path: &str) -> Response {
     let accept = match header_str(req, "accept") {
         Ok(a) => a.map(str::to_owned),
         Err(()) => {
@@ -472,6 +489,12 @@ async fn page(app: &App, req: &Parts, path: &str) -> Response {
             &PageFailure::new(StatusCode::NOT_FOUND, "not found"),
         );
     };
+    // The route values as the browser's page gets them (the path's text): a first frame is
+    // rendered from these, so it matches the guest's first render.
+    let raw: Vec<(String, String)> = params
+        .iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
     let mut decoded = Vec::with_capacity(params.len());
     for (name, value) in params.iter() {
         match percent_decode(value) {
@@ -491,7 +514,7 @@ async fn page(app: &App, req: &Parts, path: &str) -> Response {
     let params: RouteParams = decoded.into_iter().collect();
     let head = req.method == Method::HEAD;
     match repr {
-        Representation::Frame => frame_page(app, req, path, route, params, head),
+        Representation::Frame => frame_page(app, req, path, route, (params, raw), head),
         Representation::Html | Representation::Markdown => {
             document_page(app, repr, path, route, params).await
         }
@@ -636,14 +659,17 @@ fn cache_digest(req: &Parts) -> Result<Option<CacheDigest>, String> {
     }
 }
 
+/// A page's frame stream. `params` are its route values decoded (the loader's) and as the
+/// path has them (the first frame's).
 fn frame_page(
-    app: &App,
+    app: &Arc<App>,
     req: &Parts,
     path: &str,
     route: &BoundRoute,
-    params: RouteParams,
+    params: (RouteParams, Vec<(String, String)>),
     head: bool,
 ) -> Response {
+    let (params, raw) = params;
     let bad = |message: String| {
         failure(
             Representation::Frame,
@@ -669,28 +695,51 @@ fn frame_page(
         return res;
     }
     let code_only = mode == RequestMode::CodeOnly;
+    let frame_only = mode == RequestMode::FrameOnly;
     // Start the loader first, so it runs while the code is compressed and sent.
     let loading = (!code_only).then(|| spawn_load(route, params, Wants::Props));
     let mut flags = StreamFlags::NONE;
-    if digest.is_some() {
+    if digest.is_some() && !frame_only {
         flags = flags | StreamFlags::SYMBOL_SLICED;
     }
     if code_only {
         flags = flags | StreamFlags::CODE_ONLY;
     }
+    if frame_only {
+        flags = flags | StreamFlags::FRAME_ONLY;
+    }
     let mut encoder = FrameEncoder::new(flags);
     let pattern = route.pattern.as_str();
-    let frames = code_frames(
-        app,
-        pattern,
-        Some(route.build.entry.clone()),
-        route.meta.capabilities,
-        &route.build.slice,
-        digest.as_ref(),
-    );
+    let frames = if frame_only {
+        Ok((frame_only_header(pattern, route), None))
+    } else {
+        code_frames(
+            app,
+            pattern,
+            Some(route.build.entry.clone()),
+            route.meta.capabilities,
+            &route.build.slice,
+            digest.as_ref(),
+        )
+    };
     // The guest module first, so a client starts fetching and compiling it while the code and
-    // the props are on their way; its input goes right before the props.
-    let guest = loading.as_ref().and_then(|_| guest_offer(app, route));
+    // the props are on their way; its input goes right before the props. A frame-only stream
+    // announces none.
+    let guest = loading
+        .as_ref()
+        .filter(|_| !frame_only)
+        .and_then(|_| guest_offer(app, route));
+    // An interactive page's first frame, for a client that runs its guest module, or that
+    // asked for the frame only.
+    let first_frame = route
+        .meta
+        .first_frame
+        .filter(|_| frame_only || guest.is_some())
+        .map(|render| FirstFrameJob {
+            app: app.clone(),
+            render,
+            params: raw,
+        });
     let pushed = frames.and_then(|(header, code)| {
         if let Some(offer) = &guest {
             encoder
@@ -731,6 +780,8 @@ fn frame_page(
                     encoder,
                     route: pattern.to_owned(),
                     guest,
+                    first_frame,
+                    frame_only,
                 }),
             }
         }
@@ -746,6 +797,46 @@ struct Loading {
     route: String,
     /// The guest module the stream announced, whose input goes before the props.
     guest: Option<GuestOffer>,
+    /// The page's first frame, rendered once the loader has finished, if it gets one.
+    first_frame: Option<FirstFrameJob>,
+    /// The stream is frame-only: after the first frame (or the loader's failure) it ends.
+    frame_only: bool,
+}
+
+/// What rendering a page's first frame needs once its loader has finished.
+struct FirstFrameJob {
+    app: Arc<App>,
+    /// The page's render (`#[page]`'s adapter).
+    render: rweb::guest::RenderFn,
+    /// Its route values as the path has them.
+    params: Vec<(String, String)>,
+}
+
+/// The route header of a frame-only stream: the page's route, entry and manifest, with no
+/// item bundled.
+fn frame_only_header(target: &str, route: &BoundRoute) -> RouteHeader {
+    RouteHeader {
+        target: target.to_owned(),
+        entry: Some(route.build.entry.clone()),
+        capabilities: route.meta.capabilities,
+        modules: route
+            .build
+            .slice
+            .modules
+            .iter()
+            .map(|m| ModuleManifest {
+                name: m.name.clone(),
+                items: m
+                    .items
+                    .iter()
+                    .map(|hash| ManifestItem {
+                        hash: *hash,
+                        bundled: false,
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
 }
 
 /// The guest module a page's stream announces, and what its input needs besides the props.
@@ -865,6 +956,29 @@ impl http_body::Body for FrameBody {
                 Poll::Ready(outcome) => {
                     let frame = props_frame(&loading.route, outcome);
                     let mut encoder = loading.encoder;
+                    if let (Some(job), Frame::InitialProps(props)) = (loading.first_frame, &frame) {
+                        // A page whose render fails sends no frame (logged once per route).
+                        let rendered = job.app.frames.render(
+                            &loading.route,
+                            job.render,
+                            job.params,
+                            props.clone(),
+                            job.app.config.zstd_level,
+                        );
+                        if let Some(Err(e)) = rendered.map(|f| encoder.push(&Frame::FirstFrame(f)))
+                        {
+                            tracing::error!(route = loading.route, error = %e, "cannot send the first frame");
+                        }
+                    }
+                    if loading.frame_only {
+                        // Nothing else but the loader's failure.
+                        if let Frame::ServerError(_) = &frame {
+                            let _ = encoder.push(&frame);
+                        }
+                        return Poll::Ready(Some(Ok(http_body::Frame::data(Bytes::from(
+                            encoder.take_bytes(),
+                        )))));
+                    }
                     if let (Some(offer), Frame::InitialProps(props)) = (&loading.guest, &frame) {
                         // Refused (too large, say): the props come without it, and a client
                         // shows the page interpreted.

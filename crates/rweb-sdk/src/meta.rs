@@ -143,6 +143,10 @@ pub struct PageMeta {
     pub renders_document: bool,
     /// Loads it.
     pub load: LoadFn,
+    /// An interactive page's render from its arguments (the adapter `#[page]` writes), which
+    /// the server runs once for the page's first frame ([`crate::guest::first_frame`]);
+    /// `None` for a page that does not render an element tree.
+    pub first_frame: Option<crate::guest::RenderFn>,
     /// Source file of the declaration.
     pub file: &'static str,
     /// Source line of the declaration.
