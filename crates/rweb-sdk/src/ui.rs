@@ -1,7 +1,9 @@
 //! Interactive elements, natively: the types an interactive page's source is written against.
 //!
-//! In the browser an interactive page runs interpreted, and the client runtime supplies every
-//! name here. Natively, the app crate still compiles the page's source (the server build
+//! In the browser an interactive page runs as its guest module: the app's crate compiled to
+//! WebAssembly against these same types. A runtime that interprets the page's source supplies
+//! every name here itself.
+//! Natively (and in the guest), the app crate compiles the page's source (the server build
 //! projects it from the same crate), so the same names exist here as a small retained element
 //! tree with keyed state:
 //!

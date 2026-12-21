@@ -1,5 +1,6 @@
 //! A natively compiled interactive page as the view format (`docs/VIEW.md`): the same batches
-//! the browser runtime produces when it runs the page's source interpreted.
+//! a runtime produces when it runs the page's source interpreted, and what a guest module
+//! sends.
 //!
 //! [`describe`] turns a [`Div`] into a [`Desc`] with the mapping the runtime uses
 //! ([`rweb_view::style::element_props`]); a [`NativeView`] feeds each render to a

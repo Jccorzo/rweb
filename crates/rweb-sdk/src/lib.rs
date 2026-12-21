@@ -8,9 +8,11 @@
 //!
 //! - the server build (the app's own `ssr` feature on) runs loaders and server functions and
 //!   serves pages, listed in an [`AppManifest`](meta::AppManifest);
-//! - the browser runs the page functions from source on the `hot-ui` bytecode VM, after the
-//!   server has projected the source so that it holds no server code: `#[server]` bodies
-//!   become [`rpc::call`]s.
+//! - the client build (the app's guest module, built with `rweb::guest_pages!`) runs the
+//!   interactive pages in the browser, where `#[server]` bodies become [`rpc::call`]s. The
+//!   server also projects the source so that it holds no server code, for the code bundle its
+//!   streams carry to a runtime that interprets pages on the `hot-ui` bytecode VM; the desktop
+//!   browser and the wasm shell interpret none.
 //!
 //! ```
 //! use rweb::prelude::*;
@@ -89,7 +91,7 @@ pub mod __private;
 pub use rweb_macros::{guest_pages, manifest, page, server};
 pub use rweb_protocol as protocol;
 
-/// The `hot-ui` crate the browser runs pages on, for its derives' generated code.
+/// The `hot-ui` crate an interpreting runtime runs pages on, for its derives' generated code.
 pub use hot_ui;
 /// The `serde` crate, for `#[serde(crate = "rweb::serde")]` when an app does not depend on it.
 pub use serde;
