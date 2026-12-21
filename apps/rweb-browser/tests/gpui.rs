@@ -315,7 +315,7 @@ async fn browse_find_and_devtools_against_the_example(cx: &mut TestAppContext) {
     h.frame(cx, |w, _| {
         let network = w.find("devtools-network").label().unwrap_or("").to_owned();
         assert!(network.contains("/orders/1/actions"), "{network}");
-        assert!(network.contains(" props "), "{network}");
+        assert!(network.contains(" guest input "), "{network}");
         let stats = w.find("devtools-stats").label().unwrap_or("").to_owned();
         assert!(
             stats.contains("page: guest module ") && stats.contains("running"),

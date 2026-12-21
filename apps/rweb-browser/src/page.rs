@@ -1,7 +1,7 @@
 //! What an interactive page shows in the browser: the retained tree of the view format
 //! (`docs/VIEW.md`) its renders built, and how each node is drawn.
 //!
-//! Pages run on the runtime's headless backend ([`rweb_runtime::tree`]). Each render arrives
+//! Pages run as their guest modules ([`crate::guest`]). Each render arrives
 //! as a batch (a snapshot, then patches) that the tab's [`rweb_runtime::view::ViewReader`]
 //! applies to its tree, within the format's limits; a [`PageFrame`] is that tree as last
 //! applied, which the window draws. What a node draws is one function of its properties,

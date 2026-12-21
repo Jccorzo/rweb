@@ -1,9 +1,10 @@
 //! The rweb desktop browser.
 //!
 //! A window with tabs, a URL bar, back, forward, reload and stop, permission prompts, find in
-//! page and devtools, around the client runtime (`rweb_runtime`). Every tab runs its page in
-//! a headless runtime tab ([`rweb_runtime::tree`]) and the browser draws what the page built:
-//! element trees through its own translation ([`page`]), documents in `rweb_flow`'s
+//! page and devtools, around the client runtime (`rweb_runtime`). Every tab loads its page in
+//! a runtime tab ([`rweb_runtime::TabHandle`]) and the browser draws what the page is:
+//! an interactive page's view tree, which its guest module builds, through its own translation
+//! ([`page`]), documents in `rweb_flow`'s
 //! document view, scenes in `rweb_3d`'s scene view. See `docs/BROWSER.md`.
 //!
 //! A page whose frame stream announces a guest module runs that module (`rweb_runtime::guest`)
