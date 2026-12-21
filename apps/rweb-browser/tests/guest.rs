@@ -232,6 +232,8 @@ struct Served {
     props_gate: Arc<Gate>,
     /// The module's bytes in the actions page's stream wait here.
     bytes_gate: Arc<Gate>,
+    /// Server function calls wait here.
+    call_gate: Arc<Gate>,
     /// What happens to them.
     bytes: Arc<Mutex<StreamBytes>>,
     /// Every request's path and `X-Rweb-Guests` value, in order.
@@ -260,6 +262,7 @@ impl Served {
         let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (module_gate, props_gate) = (Gate::opened(), Gate::opened());
         let bytes_gate = Gate::opened();
+        let call_gate = Gate::opened();
         let bytes = Arc::new(Mutex::new(StreamBytes::Serve));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -273,6 +276,7 @@ impl Served {
             seen_changed.clone(),
         );
         let (bg, bm, rq) = (bytes_gate.clone(), bytes.clone(), requests.clone());
+        let cg = call_gate.clone();
         rt.spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
@@ -282,6 +286,7 @@ impl Served {
                 let (mg, pg, sn, sc) = (mg.clone(), pg.clone(), sn.clone(), sc.clone());
                 let (bg, bm, rq) = (bg.clone(), bm.clone(), rq.clone());
                 let passed = passed.clone();
+                let cg = cg.clone();
                 let service = hyper::service::service_fn(move |req: hyper::Request<Incoming>| {
                     let router = shared.lock().unwrap().clone();
                     rq.lock().unwrap().push((
@@ -309,13 +314,19 @@ impl Served {
                         sn.lock().unwrap().push(Seen::Module);
                         sc.notify_all();
                     }
-                    if req.uri().path().starts_with("/_rweb/rpc/") {
+                    let call = req.uri().path().starts_with("/_rweb/rpc/");
+                    if call {
                         sn.lock().unwrap().push(Seen::Call);
+                        sc.notify_all();
                     }
                     let (mg, pg, sn) = (mg.clone(), pg.clone(), sn.clone());
                     let passed = passed.clone();
+                    let cg = cg.clone();
                     async move {
                         let req = req.map(axum::body::Body::new);
+                        if call {
+                            cg.pass().await;
+                        }
                         if module {
                             mg.pass().await;
                             let _seen = sn.lock().unwrap();
@@ -369,6 +380,7 @@ impl Served {
             module_gate,
             props_gate,
             bytes_gate,
+            call_gate,
             bytes,
             requests,
             seen,
@@ -741,6 +753,42 @@ fn the_actions_page_runs_as_its_guest_from_the_server_s_first_frame() {
     open(&mut guest, &served, "/orders/1");
     assert_eq!(guest.guest_phase(), None);
     assert_eq!(guest.producer(), Some(Producer::Data));
+}
+
+#[test]
+fn a_call_in_flight_when_the_tab_navigates_lands_nowhere() {
+    let served = Served::start(orders_server());
+    let mut t = tab();
+    open(&mut t, &served, ACTIONS);
+    assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
+    // A click calls a server function, whose answer is held.
+    served.call_gate.close();
+    let Tasks { tab: id, future } = t.click("refresh").unwrap_or_else(|d| panic!("{d}"));
+    let mut future: LocalFuture<_> = future;
+    let sent = poll_until(&mut future, || calls(&served) == 1);
+    assert!(sent.is_none(), "the call ended before the server saw it");
+    // The user goes to another page while the answer is on its way.
+    open(&mut t, &served, "/orders/1");
+    assert_eq!(t.guest_phase(), None);
+    served.call_gate.open();
+    let result = block_on(future);
+    assert_eq!(t.tasks_done(id, result).map(|n| n.generation), None);
+    run_tasks(&mut t);
+    // Only the new page shows; the answer reached no guest.
+    assert!(
+        matches!(
+            t.render(),
+            PageView::Page {
+                output: PageOutput::Document(_),
+                banner: None,
+                ..
+            }
+        ),
+        "{:?}",
+        t.render()
+    );
+    assert_eq!(t.producer(), Some(Producer::Data));
+    assert_eq!(calls(&served), 1);
 }
 
 // ---- a guest that cannot run --------------------------------------------------------------------
