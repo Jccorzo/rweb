@@ -77,10 +77,10 @@ const TICK: Duration = Duration::from_millis(5);
 const INSTANCE_STACK_BYTES: usize = 8 * 1024 * 1024;
 
 /// The most tables a guest may declare (`docs/GUEST.md`, section 6).
-pub const MAX_TABLES: usize = 4;
+pub const MAX_TABLES: usize = contract::MAX_TABLES;
 
 /// The most elements a guest's tables may hold between them.
-pub const MAX_TABLE_ELEMENTS: usize = 100_000;
+pub const MAX_TABLE_ELEMENTS: usize = contract::MAX_TABLE_ELEMENTS;
 
 /// The guest contract's WebAssembly features (`docs/GUEST.md`, section 1): WebAssembly 1.0
 /// with mutable globals, and sign extension, saturating float-to-int conversion, multiple

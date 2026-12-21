@@ -1,5 +1,6 @@
 //! Which DOM calls replay an accepted batch of an interactive page's view tree
-//! (`docs/VIEW.md`) ([`replay`]).
+//! (`docs/VIEW.md`) ([`replay`]), and which DOM nodes the server's HTML of a frame holds for
+//! its nodes ([`adoption`]).
 //!
 //! What a node is in the DOM (its element, attributes and style) is not defined here but in
 //! [`rweb_view::html`], which a server also writes a page's first frame as HTML from, so the
@@ -180,13 +181,72 @@ impl DomNode {
     }
 }
 
-/// A `role="alert"` element with `message`.
-pub fn alert(message: &str) -> DomNode {
-    DomNode::Element(DomElement {
-        tag: html::TAG,
-        attrs: vec![("class", "rweb-error".into()), ("role", "alert".into())],
-        children: vec![DomNode::Text(message.to_owned())],
-    })
+/// What a DOM node is, as [`adoption`] reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DomItem {
+    /// An element, with its [`html::NODE_ATTRIBUTE`] if it has one.
+    Element(Option<String>),
+    /// A text node, with its text.
+    Text(String),
+    /// Anything else (a comment).
+    Other,
+}
+
+/// What [`adoption`] reads of a DOM.
+pub trait DomRead {
+    /// A DOM node.
+    type Node: Clone;
+    /// Its children, in order.
+    fn children(&self, node: &Self::Node) -> Vec<Self::Node>;
+    /// What it is.
+    fn item(&self, node: &Self::Node) -> DomItem;
+}
+
+/// The DOM node for each node of `tree` under `main` (the page's content area), if the DOM there
+/// is exactly what [`html::tree`] writes for `tree` as an HTML parser builds it: `main` holds
+/// the root's node and nothing else but white space; each element has the node's id in
+/// [`html::NODE_ATTRIBUTE`] and exactly one child per child node, in order; each text node has
+/// exactly the node's text. `None` otherwise: adjacent texts the parser merged, an empty text it
+/// dropped, a character it replaced (`\0`, `\r`), a node a script added or changed. Only the
+/// structure is read: the attributes are the server's, written from the same frame. Walked
+/// without recursion.
+pub fn adoption<D: DomRead>(
+    dom: &D,
+    main: &D::Node,
+    tree: &Tree,
+) -> Option<Vec<(NodeId, D::Node)>> {
+    let root = tree.root()?;
+    let mut top = dom
+        .children(main)
+        .into_iter()
+        .filter(|c| match dom.item(c) {
+            DomItem::Text(t) => !t.chars().all(|c| c.is_ascii_whitespace()),
+            _ => true,
+        });
+    let first = top.next()?;
+    if top.next().is_some() {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut stack = vec![(root, first)];
+    while let Some((id, node)) = stack.pop() {
+        let view = tree.get(id)?;
+        match (attrs(view), dom.item(&node)) {
+            (None, DomItem::Text(t)) if Some(t.as_str()) == view.text() => {}
+            (Some(_), DomItem::Element(Some(attr))) if attr == id.to_string() => {
+                let children = dom.children(&node);
+                if children.len() != view.children().len() {
+                    return None;
+                }
+                for (child, dom_child) in view.children().iter().zip(children).rev() {
+                    stack.push((*child, dom_child));
+                }
+            }
+            _ => return None,
+        }
+        out.push((id, node));
+    }
+    Some(out)
 }
 
 #[cfg(test)]

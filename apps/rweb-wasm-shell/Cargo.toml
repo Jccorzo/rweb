@@ -1,6 +1,6 @@
 [package]
 name = "rweb-wasm-shell"
-description = "The rweb wasm shell: makes rweb pages interactive in ordinary browsers, on the client runtime's headless backend and the DOM."
+description = "The rweb wasm shell: makes rweb pages interactive in ordinary browsers by running their guest modules with the browser's WebAssembly."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,9 +13,11 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+# The host core every rweb host shares: the guest's lifecycle, limits, output checks and driver,
+# and the interface read from a module's bytes.
+rweb-host.workspace = true
 rweb-protocol.workspace = true
-rweb-runtime = { workspace = true, features = ["web"] }
-# The tree an interactive page's view batches build, replayed on the DOM.
+# The tree a guest's view batches build, replayed on the DOM.
 rweb-view.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -23,25 +25,42 @@ serde_json.workspace = true
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
+js-sys.workspace = true
 web-sys = { workspace = true, features = [
     "console",
     "Document",
     "Element",
-    "Event",
-    "EventTarget",
-    "HtmlElement",
-    "KeyboardEvent",
+    "Headers",
     "Location",
+    "MessageEvent",
     "Node",
     "NodeList",
+    "Performance",
+    "ReadableStream",
+    "ReadableStreamDefaultReader",
+    "Request",
+    "RequestCredentials",
+    "RequestInit",
+    "Response",
+    "Storage",
     "Text",
     "Window",
+    "Worker",
 ] }
 
 [dev-dependencies]
-futures-core.workspace = true
+# The shell's tests run the real example guest on the native engine, against the example's
+# server, and hostile guests written by hand.
+rweb-guest.workspace = true
+rweb-guest-build.workspace = true
+rweb-example-orders = { path = "../../examples/orders" }
+rweb-server = { workspace = true, features = ["http"] }
+axum.workspace = true
+http-body-util.workspace = true
+tower = { workspace = true, features = ["util"] }
+tokio = { workspace = true, features = ["rt", "macros"] }
 postcard.workspace = true
-zstd.workspace = true
+wat.workspace = true
 
 [lints]
 workspace = true

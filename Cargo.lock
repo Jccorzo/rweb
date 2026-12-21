@@ -7384,17 +7384,25 @@ dependencies = [
 name = "rweb-wasm-shell"
 version = "0.1.0"
 dependencies = [
- "futures-core",
+ "axum",
+ "http-body-util",
+ "js-sys",
  "postcard",
+ "rweb-example-orders",
+ "rweb-guest",
+ "rweb-guest-build",
+ "rweb-host",
  "rweb-protocol",
- "rweb-runtime",
+ "rweb-server",
  "rweb-view",
  "serde",
  "serde_json",
+ "tokio",
+ "tower",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wat",
  "web-sys",
- "zstd",
 ]
 
 [[package]]

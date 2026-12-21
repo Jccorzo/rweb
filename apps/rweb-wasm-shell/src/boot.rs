@@ -1,21 +1,22 @@
 //! A page's boot data: the `<script type="application/json" id="rweb-boot">` element the server
-//! writes into every page's HTML, read back strictly.
+//! writes into the HTML of a page a guest runs, read back strictly.
 //!
 //! It is the server's own output, but it arrives through the network and a page's markup, so it
-//! is read as hostile: a bounded size, exactly the expected fields, a route that parses, entry
-//! names that are identifiers, capability bits that exist and props in canonical base64url.
-//! Anything else is a [`BootError`], and the shell leaves the page's HTML as it is.
+//! is read as hostile: a bounded size, exactly the expected fields, a route that parses,
+//! capability bits that exist, bytes in canonical base64url, a module hash of 64 lowercase hex
+//! digits, a module no larger than a guest may be, the contract this shell implements and a
+//! vocabulary level it reads. Anything else is a [`BootError`], and the shell leaves the page's
+//! HTML as it is.
 
 use std::fmt;
 
+use rweb_host::guest::{GuestLimits, ModuleHash};
 use rweb_protocol::caps::CapabilityMask;
 use rweb_protocol::route::RoutePattern;
 use serde::Deserialize;
 
-/// The most bytes the boot element's text may have (the props are most of it).
-pub const MAX_BOOT_BYTES: usize = 4 << 20;
-/// The most bytes a module or function name may have.
-pub const MAX_NAME: usize = 256;
+/// The most bytes the boot element's text may have (the frame and the input are most of it).
+pub const MAX_BOOT_BYTES: usize = 8 << 20;
 
 /// Why the boot data cannot start the page.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,12 +27,20 @@ pub enum BootError {
     Json(String),
     /// Its route does not parse.
     Route(String),
-    /// Its entry module or function is not an identifier path.
-    Entry(String),
     /// Its capability mask has bits no capability has.
     Capabilities(u32),
-    /// Its props are not unpadded base64url.
-    Props,
+    /// Its frame is not unpadded base64url.
+    Frame,
+    /// Its module hash is not 64 lowercase hex digits.
+    Module,
+    /// Its module is larger than a guest may be.
+    Size(u64),
+    /// Its module was built for another contract.
+    Contract(u32),
+    /// Its module needs a vocabulary level this shell does not read.
+    Level(u32),
+    /// Its input is not unpadded base64url.
+    Input,
     /// The page's location is not a path its route matches.
     Location {
         /// The route.
@@ -49,11 +58,26 @@ impl fmt::Display for BootError {
             }
             Self::Json(m) => write!(f, "the boot data is not valid: {m}"),
             Self::Route(m) => write!(f, "the boot data's route is not valid: {m}"),
-            Self::Entry(m) => write!(f, "`{m}` is not a valid entry point name"),
             Self::Capabilities(bits) => {
                 write!(f, "the boot data asks for unknown capabilities ({bits:#x})")
             }
-            Self::Props => f.write_str("the boot data's props are not base64url"),
+            Self::Frame => f.write_str("the boot data's frame is not base64url"),
+            Self::Module => f.write_str("the boot data's module is not a module hash"),
+            Self::Size(n) => write!(
+                f,
+                "the boot data's module is {n} bytes, more than a guest may be"
+            ),
+            Self::Contract(c) => write!(
+                f,
+                "the page's guest was built for contract {c}; this shell implements contract {}",
+                rweb_view::guest::CONTRACT
+            ),
+            Self::Level(l) => write!(
+                f,
+                "the page's guest needs view vocabulary level {l}; this shell reads up to {}",
+                rweb_view::vocab::LEVEL
+            ),
+            Self::Input => f.write_str("the boot data's input is not base64url"),
             Self::Location { route, path } => {
                 write!(f, "the page at `{path}` is not on its route `{route}`")
             }
@@ -63,36 +87,60 @@ impl fmt::Display for BootError {
 
 impl std::error::Error for BootError {}
 
+/// The guest a page's boot data names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BootGuest {
+    /// The module's hash: its address is `/_rweb/guest/<hash>`.
+    pub module: ModuleHash,
+    /// The module's size in bytes.
+    pub size: u32,
+    /// The contract it was built for (this shell's, [`rweb_view::guest::CONTRACT`]).
+    pub contract: u32,
+    /// The view vocabulary level it needs (at most [`rweb_view::vocab::LEVEL`]).
+    pub level: u32,
+    /// The page's input bytes.
+    pub input: Vec<u8>,
+}
+
+impl BootGuest {
+    /// The module's address (`/_rweb/guest/<hash>`).
+    pub fn path(&self) -> String {
+        rweb_protocol::http::guest_path(&self.module.0)
+    }
+}
+
 /// A page's boot data, checked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BootData {
-    /// The route pattern the page answered (`/orders/{id}`).
+    /// The route pattern the page answered (`/orders/{id}/actions`).
     pub route: RoutePattern,
-    /// The entry module.
-    pub module: String,
-    /// The entry function.
-    pub function: String,
-    /// The capabilities the page asks for (the code stream's route header is what the runtime
-    /// grants from; this is what the HTML said, for the shell's own checks).
+    /// The capabilities the page asks for.
     pub capabilities: CapabilityMask,
-    /// The props' postcard bytes.
-    pub props: Vec<u8>,
+    /// The first frame's snapshot bytes, which the server wrote `<main>` from (`None`: `<main>`
+    /// holds the document).
+    pub frame: Option<Vec<u8>>,
+    /// The guest that runs the page.
+    pub guest: BootGuest,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawBoot {
     route: String,
-    entry: RawEntry,
     capabilities: u32,
-    props: String,
+    #[serde(default)]
+    frame: Option<String>,
+    guest: RawGuest,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawEntry {
+struct RawGuest {
     module: String,
-    function: String,
+    size: u64,
+    contract: u32,
+    level: u32,
+    input: String,
 }
 
 impl BootData {
@@ -104,29 +152,48 @@ impl BootData {
         let raw: RawBoot =
             serde_json::from_str(text).map_err(|e| BootError::Json(e.to_string()))?;
         let route = RoutePattern::parse(&raw.route).map_err(|e| BootError::Route(e.to_string()))?;
-        for name in [&raw.entry.module, &raw.entry.function] {
-            if !is_name(name) {
-                return Err(BootError::Entry(name.chars().take(MAX_NAME).collect()));
-            }
-        }
         let capabilities = CapabilityMask::from_bits(raw.capabilities)
             .map_err(|_| BootError::Capabilities(raw.capabilities))?;
-        let props = rweb_protocol::base64::decode(&raw.props).ok_or(BootError::Props)?;
+        let frame = match raw.frame {
+            None => None,
+            Some(f) => Some(rweb_protocol::base64::decode(&f).ok_or(BootError::Frame)?),
+        };
+        let g = raw.guest;
+        let module = parse_hash(&g.module).ok_or(BootError::Module)?;
+        let size = u32::try_from(g.size)
+            .ok()
+            .filter(|s| *s as usize <= GuestLimits::DEFAULT.max_module_bytes)
+            .ok_or(BootError::Size(g.size))?;
+        if g.contract != rweb_view::guest::CONTRACT {
+            return Err(BootError::Contract(g.contract));
+        }
+        if g.level > rweb_view::vocab::LEVEL {
+            return Err(BootError::Level(g.level));
+        }
+        let input = rweb_protocol::base64::decode(&g.input).ok_or(BootError::Input)?;
         Ok(Self {
             route,
-            module: raw.entry.module,
-            function: raw.entry.function,
             capabilities,
-            props,
+            frame,
+            guest: BootGuest {
+                module,
+                size,
+                contract: g.contract,
+                level: g.level,
+                input,
+            },
         })
     }
 
-    /// Checks that `path` (the location's path, without query) is on the page's route: the
-    /// boot data belongs to the document it is in, and a page moved by `history.pushState` or
-    /// served under another path is not started from it.
-    pub fn check_location(&self, path: &str) -> Result<(), BootError> {
+    /// The route parameters of `path` (the location's path, without query), in route order,
+    /// as the path has them: the boot data belongs to the document it is in, and a page moved
+    /// by `history.pushState` or served under another path is not started from it.
+    pub fn params(&self, path: &str) -> Result<Vec<(String, String)>, BootError> {
         match self.route.matches(path) {
-            Some(_) => Ok(()),
+            Some(params) => Ok(params
+                .iter()
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect()),
             None => Err(BootError::Location {
                 route: self.route.as_str().to_owned(),
                 path: path.chars().take(2048).collect(),
@@ -135,138 +202,169 @@ impl BootData {
     }
 }
 
-/// A module path (`orders` or `orders::detail`) or function name: ASCII identifiers.
-fn is_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= MAX_NAME
-        && name.split("::").all(|part| {
-            let mut chars = part.chars();
-            matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
-                && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-        })
+/// A module hash: exactly 64 lowercase hex digits.
+fn parse_hash(hex: &str) -> Option<ModuleHash> {
+    let bytes = hex.as_bytes();
+    if bytes.len() != 64 {
+        return None;
+    }
+    let digit = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    };
+    let mut out = [0u8; 32];
+    for (i, pair) in bytes.chunks(2).enumerate() {
+        out[i] = digit(pair[0])? << 4 | digit(pair[1])?;
+    }
+    Some(ModuleHash(out))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const GOOD: &str = r#"{"route":"/orders/{id}","entry":{"module":"orders","function":"order_detail"},"capabilities":0,"props":"AQ"}"#;
+    const HASH: &str = "7f9118011d82c4fd32e9b62a80cc565a2ce1f4d740d6ecf1b2ea4526111935d5";
+
+    fn good() -> String {
+        format!(
+            r#"{{"route":"/orders/{{id}}/actions","capabilities":0,"frame":"AQ","guest":{{"module":"{HASH}","size":152243,"contract":{},"level":{},"input":"AgM"}}}}"#,
+            rweb_view::guest::CONTRACT,
+            rweb_view::vocab::LEVEL
+        )
+    }
 
     #[test]
     fn the_servers_boot_data_reads_back() {
-        let b = BootData::parse(GOOD).unwrap();
-        assert_eq!(b.route.as_str(), "/orders/{id}");
-        assert_eq!(
-            (b.module.as_str(), b.function.as_str()),
-            ("orders", "order_detail")
-        );
+        let b = BootData::parse(&good()).unwrap();
+        assert_eq!(b.route.as_str(), "/orders/{id}/actions");
         assert_eq!(b.capabilities, CapabilityMask::EMPTY);
-        assert_eq!(b.props, [1]);
-        b.check_location("/orders/7").unwrap();
+        assert_eq!(b.frame.as_deref(), Some(&[1][..]));
+        assert_eq!(b.guest.module.to_string(), HASH);
+        assert_eq!(b.guest.path(), format!("/_rweb/guest/{HASH}"));
+        assert_eq!(b.guest.size, 152243);
+        assert_eq!(b.guest.input, [2, 3]);
+        assert_eq!(
+            b.params("/orders/7/actions").unwrap(),
+            [("id".to_owned(), "7".to_owned())]
+        );
         assert!(matches!(
-            b.check_location("/orders/7/actions"),
+            b.params("/orders/7"),
             Err(BootError::Location { .. })
         ));
-        assert!(b.check_location("/orders/").is_err());
-        // The server escapes `<` and friends in JSON strings; they read back.
-        let escaped = GOOD.replace("orders/{id}", "orders/{id}\\u003c");
-        assert!(matches!(
-            BootData::parse(&escaped),
-            Err(BootError::Route(_))
-        ));
+        // Without a frame.
+        let none = good().replace(r#""frame":"AQ","#, "");
+        assert_eq!(BootData::parse(&none).unwrap().frame, None);
     }
 
     type Expect = fn(&BootError) -> bool;
 
     #[test]
     fn hostile_boot_data_is_an_error_not_a_panic() {
-        let cases: &[(&str, Expect)] = &[
-            ("", |e| matches!(e, BootError::Json(_))),
-            ("null", |e| matches!(e, BootError::Json(_))),
-            ("[]", |e| matches!(e, BootError::Json(_))),
-            ("{", |e| matches!(e, BootError::Json(_))),
-            (r#"{"route":"/a"}"#, |e| matches!(e, BootError::Json(_))),
+        let g = good();
+        let with = |from: &str, to: &str| {
+            assert!(g.contains(from), "{from}");
+            g.replace(from, to)
+        };
+        let upper = HASH.to_uppercase();
+        let cases: Vec<(String, Expect)> = vec![
+            (String::new(), |e| matches!(e, BootError::Json(_))),
+            ("null".into(), |e| matches!(e, BootError::Json(_))),
+            ("[]".into(), |e| matches!(e, BootError::Json(_))),
+            ("{".into(), |e| matches!(e, BootError::Json(_))),
+            // The old shape: no guest.
             (
-                r#"{"route":"/a","entry":{"module":"m","function":"f"},"capabilities":0,"props":"","extra":1}"#,
+                r#"{"route":"/a","entry":{"module":"m","function":"f"},"capabilities":0,"props":""}"#
+                    .into(),
+                |e| matches!(e, BootError::Json(_)),
+            ),
+            // Every field, missing or of another type, or one more.
+            (with(r#""route":"/orders/{id}/actions","#, ""), |e| {
+                matches!(e, BootError::Json(_))
+            }),
+            (with(r#""capabilities":0,"#, ""), |e| {
+                matches!(e, BootError::Json(_))
+            }),
+            (with(r#""capabilities":0"#, r#""capabilities":-1"#), |e| {
+                matches!(e, BootError::Json(_))
+            }),
+            (
+                with(r#""capabilities":0"#, r#""capabilities":4294967296"#),
                 |e| matches!(e, BootError::Json(_)),
             ),
             (
-                r#"{"route":"/a","entry":{"module":"m","function":"f"},"capabilities":-1,"props":""}"#,
-                |e| matches!(e, BootError::Json(_)),
+                with(r#""capabilities":0"#, r#""capabilities":2147483648"#),
+                |e| matches!(e, BootError::Capabilities(_)),
+            ),
+            (with(r#""frame":"AQ""#, r#""frame":1"#), |e| {
+                matches!(e, BootError::Json(_))
+            }),
+            (with(r#""frame":"AQ""#, r#""frame":"AQ==""#), |e| {
+                *e == BootError::Frame
+            }),
+            (with(r#""frame":"AQ""#, r#""frame":"A+""#), |e| {
+                *e == BootError::Frame
+            }),
+            (with(r#""route":"/orders"#, r#""route":"orders"#), |e| {
+                matches!(e, BootError::Route(_))
+            }),
+            (with(&format!(r#""module":"{HASH}""#), r#""module":"ab""#), |e| {
+                *e == BootError::Module
+            }),
+            (with(HASH, &upper), |e| *e == BootError::Module),
+            (with(HASH, &format!("{}g", &HASH[..63])), |e| {
+                *e == BootError::Module
+            }),
+            (with(HASH, &format!("{HASH}00")), |e| *e == BootError::Module),
+            (with(r#""size":152243"#, r#""size":16777217"#), |e| {
+                *e == BootError::Size(16777217)
+            }),
+            (with(r#""size":152243"#, r#""size":-1"#), |e| {
+                matches!(e, BootError::Json(_))
+            }),
+            (with(r#""size":152243"#, r#""size":1.5"#), |e| {
+                matches!(e, BootError::Json(_))
+            }),
+            (
+                with(
+                    &format!(r#""contract":{}"#, rweb_view::guest::CONTRACT),
+                    r#""contract":2"#,
+                ),
+                |e| *e == BootError::Contract(2),
             ),
             (
-                r#"{"route":"/a","entry":{"module":"m","function":"f"},"capabilities":4294967296,"props":""}"#,
-                |e| matches!(e, BootError::Json(_)),
+                with(
+                    &format!(r#""level":{}"#, rweb_view::vocab::LEVEL),
+                    r#""level":4000"#,
+                ),
+                |e| *e == BootError::Level(4000),
             ),
+            (with(r#""input":"AgM""#, r#""input":"AgM=""#), |e| {
+                *e == BootError::Input
+            }),
+            (with(r#""input":"AgM""#, r#""input":null"#), |e| {
+                matches!(e, BootError::Json(_))
+            }),
+            (with(r#","input":"AgM""#, ""), |e| {
+                matches!(e, BootError::Json(_))
+            }),
+            (with(r#""input":"AgM""#, r#""input":"AgM","extra":1"#), |e| {
+                matches!(e, BootError::Json(_))
+            }),
+            (with(r#""capabilities":0"#, r#""capabilities":0,"props":"""#), |e| {
+                matches!(e, BootError::Json(_))
+            }),
             (
-                r#"{"route":"a","entry":{"module":"m","function":"f"},"capabilities":0,"props":""}"#,
-                |e| matches!(e, BootError::Route(_)),
-            ),
-            (
-                r#"{"route":"/_rweb/x","entry":{"module":"m","function":"f"},"capabilities":0,"props":""}"#,
-                |e| matches!(e, BootError::Route(_)),
-            ),
-            (
-                r#"{"route":"/a","entry":{"module":"","function":"f"},"capabilities":0,"props":""}"#,
-                |e| matches!(e, BootError::Entry(_)),
-            ),
-            (
-                r#"{"route":"/a","entry":{"module":"m","function":"f()"},"capabilities":0,"props":""}"#,
-                |e| matches!(e, BootError::Entry(_)),
-            ),
-            (
-                r#"{"route":"/a","entry":{"module":"a::","function":"f"},"capabilities":0,"props":""}"#,
-                |e| matches!(e, BootError::Entry(_)),
-            ),
-            (
-                r#"{"route":"/a","entry":{"module":"m","function":"1f"},"capabilities":0,"props":""}"#,
-                |e| matches!(e, BootError::Entry(_)),
-            ),
-            (
-                r#"{"route":"/a","entry":{"module":"m","function":"f"},"capabilities":4026531840,"props":""}"#,
-                |e| matches!(e, BootError::Capabilities(0xf000_0000)),
-            ),
-            (
-                r#"{"route":"/a","entry":{"module":"m","function":"f"},"capabilities":0,"props":"AQ=="}"#,
-                |e| *e == BootError::Props,
-            ),
-            (
-                r#"{"route":"/a","entry":{"module":"m","function":"f"},"capabilities":0,"props":"A"}"#,
-                |e| *e == BootError::Props,
-            ),
-            (
-                r#"{"route":"/a","entry":{"module":"m","function":"f"},"capabilities":0,"props":"A+"}"#,
-                |e| *e == BootError::Props,
+                format!("{}{}", g, " ".repeat(MAX_BOOT_BYTES)),
+                |e| matches!(e, BootError::TooLarge(_)),
             ),
         ];
-        for (text, ok) in cases {
-            let err = BootData::parse(text).unwrap_err();
-            assert!(ok(&err), "{text}: {err:?}");
-            assert!(!err.to_string().is_empty());
+        for (text, expect) in cases {
+            let short: String = text.chars().take(200).collect();
+            match BootData::parse(&text) {
+                Ok(b) => panic!("accepted {short}: {b:?}"),
+                Err(e) => assert!(expect(&e), "{short}: {e:?}"),
+            }
         }
-        let long = format!(
-            r#"{{"route":"/a","entry":{{"module":"m","function":"{}"}},"capabilities":0,"props":""}}"#,
-            "f".repeat(MAX_NAME + 1)
-        );
-        assert!(matches!(BootData::parse(&long), Err(BootError::Entry(_))));
-        let huge = " ".repeat(MAX_BOOT_BYTES + 1);
-        assert_eq!(
-            BootData::parse(&huge),
-            Err(BootError::TooLarge(MAX_BOOT_BYTES + 1))
-        );
-        let deep = "[".repeat(100_000);
-        assert!(matches!(BootData::parse(&deep), Err(BootError::Json(_))));
-    }
-
-    #[test]
-    fn module_paths_are_names() {
-        let b = BootData::parse(
-            r#"{"route":"/","entry":{"module":"app::orders","function":"_list"},"capabilities":1,"props":""}"#,
-        )
-        .unwrap();
-        assert_eq!(b.module, "app::orders");
-        assert!(b.props.is_empty());
-        b.check_location("/").unwrap();
-        assert!(b.check_location("").is_err());
     }
 }

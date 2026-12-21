@@ -163,6 +163,12 @@ pub enum ValKind {
     Other,
 }
 
+/// The most tables a guest may have.
+pub const MAX_TABLES: usize = 4;
+
+/// The most elements a guest's tables may hold between them.
+pub const MAX_TABLE_ELEMENTS: usize = 100_000;
+
 /// What an import or export is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExternKind {

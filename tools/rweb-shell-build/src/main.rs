@@ -1,9 +1,9 @@
 //! Turns the wasm shell's compiled module into the files a server serves.
 //!
 //! ```text
-//! cargo build -p rweb-wasm-shell --target wasm32-unknown-unknown --release
+//! cargo build -p rweb-wasm-shell --target wasm32-unknown-unknown --profile shell
 //! cargo run -p rweb-shell-build -- \
-//!     target/wasm32-unknown-unknown/release/rweb_wasm_shell.wasm target/rweb-shell
+//!     target/wasm32-unknown-unknown/shell/rweb_wasm_shell.wasm target/rweb-shell
 //! RWEB_SHELL_DIR=target/rweb-shell cargo run -p rweb-example-orders
 //! ```
 //!
@@ -15,7 +15,8 @@
 //!
 //! - `rweb_wasm_shell_bg.wasm`, the module;
 //! - `rweb_wasm_shell.js`, its glue (an ES module);
-//! - `boot.js`, the loader every page's HTML loads.
+//! - `boot.js`, the loader a page a guest runs loads;
+//! - `worker.js`, the worker the guest runs in.
 //!
 //! The directory is written whole: the files go to a sibling directory first, which then takes
 //! its place, so a server never reads a mix of two builds.
@@ -28,6 +29,8 @@ use std::process::ExitCode;
 
 /// The loader, from the shell's crate.
 const BOOT_JS: &str = include_str!("../../../apps/rweb-wasm-shell/js/boot.js");
+/// The guest's worker, from the shell's crate.
+const WORKER_JS: &str = include_str!("../../../apps/rweb-wasm-shell/js/worker.js");
 /// The glue's file stem, which `boot.js` imports.
 const STEM: &str = "rweb_wasm_shell";
 
@@ -57,6 +60,10 @@ fn build(input: &Path, out: &Path) -> Result<Vec<(String, usize)>, String> {
         .input_path(input)
         .out_name(STEM)
         .typescript(false)
+        // Function names and the producers' list are for debuggers: the served module goes
+        // without them.
+        .remove_name_section(true)
+        .remove_producers_section(true)
         .web(true)
         .map_err(|e| e.to_string())?
         .generate_output()
@@ -71,6 +78,7 @@ fn build(input: &Path, out: &Path) -> Result<Vec<(String, usize)>, String> {
         (format!("{STEM}_bg.wasm"), output.wasm_mut().emit_wasm()),
         (format!("{STEM}.js"), output.js().as_bytes().to_vec()),
         ("boot.js".to_owned(), BOOT_JS.as_bytes().to_vec()),
+        ("worker.js".to_owned(), WORKER_JS.as_bytes().to_vec()),
     ];
     replace_dir(out, &files)?;
     Ok(files.into_iter().map(|(n, b)| (n, b.len())).collect())
@@ -147,9 +155,14 @@ mod tests {
     }
 
     #[test]
-    fn the_loader_imports_the_glue_by_its_name() {
+    fn the_loader_imports_the_glue_and_the_worker_by_their_names() {
         assert!(BOOT_JS.contains(&format!("\"./{STEM}.js\"")));
         assert!(BOOT_JS.contains(&format!("\"./{STEM}_bg.wasm\"")));
+        assert!(BOOT_JS.contains("\"./worker.js\""));
+        // The worker answers the messages the shell sends.
+        for t in ["\"init\"", "\"ready\"", "\"failed\"", "\"done\""] {
+            assert!(WORKER_JS.contains(t), "{t}");
+        }
     }
 
     #[test]

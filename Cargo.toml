@@ -198,6 +198,17 @@ opt-level = 2
 [profile.dev.package.rweb-flow]
 opt-level = 2
 
+# The wasm shell as it is served (`tools/rweb-shell-build`, `docs/WEB.md`): small, since every
+# first visit to a page a guest runs downloads it. Panics abort (the shell's panic hook logs
+# them first).
+[profile.shell]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"
+
 # A guest page's module (`tools/rweb-guest-build`): small and whole-program. Panics abort (a
 # guest that panics traps, which stops it, as docs/GUEST.md says).
 [profile.guest]
