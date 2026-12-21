@@ -186,13 +186,21 @@ fn inputs() -> Vec<(&'static str, Input)> {
             "start",
             Input::Start(Start {
                 contract: CONTRACT,
-                level: rweb_view::vocab::LEVEL,
-                origin: "https://example.com".into(),
-                route: "/orders/{id}/actions".into(),
-                path: "/orders/7/actions".into(),
-                params: vec![("id".into(), "7".into())],
-                grants: vec![0, 2],
-                input: vec![0x00, 0x00],
+                level: Some(rweb_view::vocab::LEVEL),
+                origin: Some("https://example.com".into()),
+                route: Some("/orders/{id}/actions".into()),
+                path: Some("/orders/7/actions".into()),
+                params: Some(vec![("id".into(), "7".into())]),
+                grants: Some(vec![0, 2]),
+                input: Some(vec![0x00, 0x00]),
+            }),
+        ),
+        (
+            "start with only the contract level and a route",
+            Input::Start(Start {
+                contract: CONTRACT,
+                route: Some("/".into()),
+                ..Start::default()
             }),
         ),
         (
@@ -395,6 +403,20 @@ proptest! {
                 .collect(),
         };
         prop_assert_eq!(decode_output(&out.encode(), 8).unwrap(), out);
+    }
+
+    #[test]
+    fn starts_round_trip(
+        level in proptest::option::of(any::<u32>()),
+        origin in proptest::option::of(text()),
+        route in proptest::option::of(text()),
+        path in proptest::option::of(text()),
+        params in proptest::option::of(proptest::collection::vec((text(), text()), 0..4)),
+        grants in proptest::option::of(proptest::collection::vec(any::<u32>(), 0..4)),
+        input in proptest::option::of(proptest::collection::vec(any::<u8>(), 0..16)),
+    ) {
+        let s = Input::Start(Start { contract: CONTRACT, level, origin, route, path, params, grants, input });
+        prop_assert_eq!(decode_input(&encode_input(std::slice::from_ref(&s))).unwrap(), [s]);
     }
 
     #[test]

@@ -363,13 +363,19 @@ fn starting_compiles_instantiates_and_calls_start_with_the_page_then_draws_its_s
     let [Input::Start(start)] = records.as_slice() else {
         panic!("{records:?}")
     };
-    assert_eq!(start.origin, ORIGIN);
-    assert_eq!(start.route, "/counter/{id}");
-    assert_eq!(start.path, "/counter/7");
-    assert_eq!(start.params, [("id".to_owned(), "7".to_owned())]);
-    assert_eq!(start.grants, [u32::from(Capability::OriginKvStore.bit())]);
-    assert_eq!(start.input, [1, 2, 3]);
-    assert_eq!(start.level, rweb_view::vocab::LEVEL);
+    assert_eq!(start.origin.as_deref(), Some(ORIGIN));
+    assert_eq!(start.route.as_deref(), Some("/counter/{id}"));
+    assert_eq!(start.path.as_deref(), Some("/counter/7"));
+    assert_eq!(
+        start.params.as_deref(),
+        Some(&[("id".to_owned(), "7".to_owned())][..])
+    );
+    assert_eq!(
+        start.grants.as_deref(),
+        Some(&[u32::from(Capability::OriginKvStore.bit())][..])
+    );
+    assert_eq!(start.input.as_deref(), Some(&[1, 2, 3][..]));
+    assert_eq!(start.level, Some(rweb_view::vocab::LEVEL));
     assert!(text_of(&page).contains("\"0\""), "{}", text_of(&page));
     let limits = fake.limits.get().unwrap();
     assert_eq!(

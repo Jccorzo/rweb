@@ -172,6 +172,8 @@ pub enum GuestFault {
     Render(String),
     /// Renders kept asking for more renders within one call.
     RenderLoop,
+    /// The start record lacks a field this guest needs (its name).
+    MissingField(&'static str),
 }
 
 impl GuestFault {
@@ -184,6 +186,7 @@ impl GuestFault {
             Self::Page(_) => 4,
             Self::Render(_) => 5,
             Self::RenderLoop => 6,
+            Self::MissingField(_) => 7,
         }
     }
 }
@@ -197,6 +200,7 @@ impl fmt::Display for GuestFault {
             Self::Page(e) => e.fmt(f),
             Self::Render(e) => e.fmt(f),
             Self::RenderLoop => f.write_str("the page kept asking to be rendered again"),
+            Self::MissingField(name) => write!(f, "the start record has no `{name}` field"),
         }
     }
 }
@@ -409,15 +413,26 @@ impl GuestRuntime {
                 "the start call holds one start record".into(),
             ));
         };
+        // What this guest needs: the route and its parameters. The rest may be missing (an
+        // empty origin, no grants, no input); fields it does not know were skipped.
+        let route = start
+            .route
+            .as_ref()
+            .ok_or(GuestFault::MissingField("route"))?;
+        let params = start
+            .params
+            .clone()
+            .ok_or(GuestFault::MissingField("params"))?;
         let def = self
             .pages
             .iter()
-            .find(|p| p.route == start.route)
-            .ok_or_else(|| GuestFault::NoPage(start.route.clone()))?;
-        let page_input: PageInput = if start.input.is_empty() {
+            .find(|p| p.route == *route)
+            .ok_or_else(|| GuestFault::NoPage(route.clone()))?;
+        let input = start.input.as_deref().unwrap_or_default();
+        let page_input: PageInput = if input.is_empty() {
             PageInput::default()
         } else {
-            postcard::from_bytes(&start.input)
+            postcard::from_bytes(input)
                 .map_err(|e| GuestFault::BadInput(format!("the page input: {e}")))?
         };
         let rpc: Rc<dyn RpcTransport> = Rc::new(GuestRpc {
@@ -428,12 +443,13 @@ impl GuestRuntime {
         REQUESTS.with(|r| *r.borrow_mut() = Some(requests.clone()));
         self.page = Some(Page {
             args: PageArgs {
-                origin: start.origin.clone(),
-                params: start.params.clone(),
+                origin: start.origin.clone().unwrap_or_default(),
+                params,
                 props: page_input.props,
                 grants: start
                     .grants
                     .iter()
+                    .flatten()
                     .filter_map(|b| u8::try_from(*b).ok().and_then(Capability::from_bit))
                     .collect(),
             },

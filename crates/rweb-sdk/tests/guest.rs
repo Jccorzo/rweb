@@ -65,17 +65,19 @@ static PAGES: &[GuestPageDef] = &[__rweb_guest_page_counter];
 fn start_input(route: &str, start: &str, schemas: Vec<(String, u64)>) -> Vec<u8> {
     encode_input(&[Input::Start(Start {
         contract: 1,
-        level: rweb_view::vocab::LEVEL,
-        origin: "https://example.com".into(),
-        route: route.into(),
-        path: format!("/count/{start}"),
-        params: vec![("start".into(), start.into())],
-        grants: vec![],
-        input: postcard::to_allocvec(&PageInput {
-            props: Vec::new(),
-            schemas,
-        })
-        .unwrap(),
+        level: Some(rweb_view::vocab::LEVEL),
+        origin: Some("https://example.com".into()),
+        route: Some(route.into()),
+        path: Some(format!("/count/{start}")),
+        params: Some(vec![("start".into(), start.into())]),
+        grants: Some(vec![]),
+        input: Some(
+            postcard::to_allocvec(&PageInput {
+                props: Vec::new(),
+                schemas,
+            })
+            .unwrap(),
+        ),
     })])
 }
 
@@ -257,6 +259,48 @@ fn calls_out_of_order_and_unknown_pages_are_refused() {
         Err(GuestFault::BadInput(_))
     ));
     assert_eq!(GuestFault::OutOfOrder.code(), 2);
+}
+
+#[test]
+fn a_start_record_needs_the_route_and_its_parameters_and_nothing_else() {
+    // Only what this guest needs: it starts.
+    let minimal = Start {
+        contract: 1,
+        route: Some("/count/{start}".into()),
+        params: Some(vec![("start".into(), "9".into())]),
+        ..Start::default()
+    };
+    let mut rt = GuestRuntime::new(PAGES);
+    let mut tree = Tree::new();
+    apply(
+        &mut tree,
+        &rt.start(&encode_input(&[Input::Start(minimal.clone())]))
+            .unwrap(),
+    );
+    assert!(tree.dump().contains("\"9\""), "{}", tree.dump());
+    // Without either, it gives up.
+    for (missing, start) in [
+        (
+            "route",
+            Start {
+                route: None,
+                ..minimal.clone()
+            },
+        ),
+        (
+            "params",
+            Start {
+                params: None,
+                ..minimal.clone()
+            },
+        ),
+    ] {
+        let mut rt = GuestRuntime::new(PAGES);
+        assert_eq!(
+            rt.start(&encode_input(&[Input::Start(start)])),
+            Err(GuestFault::MissingField(missing))
+        );
+    }
 }
 
 #[test]

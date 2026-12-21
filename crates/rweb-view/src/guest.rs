@@ -42,6 +42,27 @@ pub mod input {
     pub const RESYNC: u32 = 8;
 }
 
+/// The field tags of a start record. Each field is a record of the format's form (`tag,
+/// length, payload`); every tag is odd, so a guest skips a field it does not know. Each field
+/// appears at most once, in increasing tag order.
+pub mod start {
+    /// `level`: the view vocabulary level the reader understands (an integer).
+    pub const LEVEL: u32 = 1;
+    /// `origin`: the page's origin (UTF-8).
+    pub const ORIGIN: u32 = 3;
+    /// `route`: the page's route pattern (UTF-8).
+    pub const ROUTE: u32 = 5;
+    /// `path`: the path that matched it (UTF-8).
+    pub const PATH: u32 = 7;
+    /// `params`: the route parameters, each a length-prefixed name then a length-prefixed
+    /// value, in route order.
+    pub const PARAMS: u32 = 9;
+    /// `grants`: the capabilities granted, each its protocol bit number as an integer.
+    pub const GRANTS: u32 = 11;
+    /// `input`: the page's input bytes, opaque to the host.
+    pub const INPUT: u32 = 13;
+}
+
 /// The record tags of a guest's output.
 pub mod output {
     /// `snapshot`: a view batch applied to an empty tree.
@@ -53,24 +74,124 @@ pub mod output {
 }
 
 /// What a guest is started with: the page, where it runs, and what it was granted.
+///
+/// On the wire: the contract level, then one field record per field present ([`start`]). A
+/// host of this contract level sends every field; a field is `None` here when the start record
+/// did not hold it, and a guest gives up if one it needs is missing. Fields this reader does
+/// not know are skipped.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Start {
     /// The contract level the host speaks ([`CONTRACT`]).
     pub contract: u32,
     /// The view vocabulary level the reader understands.
-    pub level: u32,
+    pub level: Option<u32>,
     /// The page's origin (`https://example.com`).
-    pub origin: String,
+    pub origin: Option<String>,
     /// The page's route pattern (`/orders/{id}/actions`).
-    pub route: String,
+    pub route: Option<String>,
     /// The path that matched it (`/orders/7/actions`).
-    pub path: String,
+    pub path: Option<String>,
     /// The route parameters, by name, in route order.
-    pub params: Vec<(String, String)>,
+    pub params: Option<Vec<(String, String)>>,
     /// The capabilities the page was granted, by their protocol bit numbers.
-    pub grants: Vec<u32>,
+    pub grants: Option<Vec<u32>>,
     /// The page's input bytes: opaque to the host, as the page's own server produced them.
-    pub input: Vec<u8>,
+    pub input: Option<Vec<u8>>,
+}
+
+impl Start {
+    /// Its payload: the contract level, then each field present, in tag order.
+    fn encode(&self) -> Vec<u8> {
+        let mut p = Vec::new();
+        put_uleb(&mut p, self.contract);
+        if let Some(level) = self.level {
+            let mut f = Vec::new();
+            put_uleb(&mut f, level);
+            put_record(&mut p, start::LEVEL, &f);
+        }
+        for (tag, text) in [
+            (start::ORIGIN, &self.origin),
+            (start::ROUTE, &self.route),
+            (start::PATH, &self.path),
+        ] {
+            if let Some(text) = text {
+                put_record(&mut p, tag, text.as_bytes());
+            }
+        }
+        if let Some(params) = &self.params {
+            let mut f = Vec::new();
+            for (k, v) in params {
+                put_bytes(&mut f, k.as_bytes());
+                put_bytes(&mut f, v.as_bytes());
+            }
+            put_record(&mut p, start::PARAMS, &f);
+        }
+        if let Some(grants) = &self.grants {
+            let mut f = Vec::new();
+            for g in grants {
+                put_uleb(&mut f, *g);
+            }
+            put_record(&mut p, start::GRANTS, &f);
+        }
+        if let Some(input) = &self.input {
+            put_record(&mut p, start::INPUT, input);
+        }
+        p
+    }
+
+    /// The start record whose payload `p` reads.
+    fn decode(p: &mut Reader<'_>) -> Result<Self, GuestError> {
+        let mut out = Self {
+            contract: p.uleb()?,
+            ..Self::default()
+        };
+        let mut last = None;
+        while !p.is_empty() {
+            let rec = p.record()?;
+            if last.is_some_and(|l| rec.tag <= l) {
+                return Err(GuestError {
+                    offset: rec.offset,
+                    kind: GuestErrorKind::FieldOrder { tag: rec.tag },
+                });
+            }
+            last = Some(rec.tag);
+            let mut f = rec.payload;
+            match rec.tag {
+                start::LEVEL => {
+                    out.level = Some(f.uleb()?);
+                    if !f.is_empty() {
+                        return Err(f.error(ErrorKind::TrailingBytes).into());
+                    }
+                }
+                start::ORIGIN => out.origin = Some(utf8(f.offset(), f.rest())?),
+                start::ROUTE => out.route = Some(utf8(f.offset(), f.rest())?),
+                start::PATH => out.path = Some(utf8(f.offset(), f.rest())?),
+                start::PARAMS => {
+                    let mut params = Vec::new();
+                    while !f.is_empty() {
+                        params.push((string(&mut f)?, string(&mut f)?));
+                    }
+                    out.params = Some(params);
+                }
+                start::GRANTS => {
+                    let mut grants = Vec::new();
+                    while !f.is_empty() {
+                        grants.push(f.uleb()?);
+                    }
+                    out.grants = Some(grants);
+                }
+                start::INPUT => out.input = Some(f.rest().to_vec()),
+                tag if skippable(tag) => {}
+                tag => {
+                    return Err(GuestError {
+                        offset: rec.offset,
+                        kind: GuestErrorKind::View(ErrorKind::UnknownRecord { tag }),
+                    });
+                }
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// The answer to a request.
@@ -449,25 +570,7 @@ pub fn encode_input(inputs: &[Input]) -> Vec<u8> {
     let mut out = Vec::new();
     for i in inputs {
         match i {
-            Input::Start(s) => {
-                let mut p = Vec::new();
-                put_uleb(&mut p, s.contract);
-                put_uleb(&mut p, s.level);
-                put_bytes(&mut p, s.origin.as_bytes());
-                put_bytes(&mut p, s.route.as_bytes());
-                put_bytes(&mut p, s.path.as_bytes());
-                put_uleb(&mut p, len_u32(s.params.len()));
-                for (k, v) in &s.params {
-                    put_bytes(&mut p, k.as_bytes());
-                    put_bytes(&mut p, v.as_bytes());
-                }
-                put_uleb(&mut p, len_u32(s.grants.len()));
-                for g in &s.grants {
-                    put_uleb(&mut p, *g);
-                }
-                p.extend_from_slice(&s.input);
-                put_record(&mut out, input::START, &p);
-            }
+            Input::Start(s) => put_record(&mut out, input::START, &s.encode()),
             Input::Events(e) => put_record(&mut out, input::EVENTS, e),
             Input::Response(r) => {
                 let mut p = Vec::new();
@@ -492,33 +595,7 @@ pub fn decode_input(bytes: &[u8]) -> Result<Vec<Input>, GuestError> {
         let rec = r.record()?;
         let mut p = rec.payload;
         out.push(match rec.tag {
-            input::START => {
-                let contract = p.uleb()?;
-                let level = p.uleb()?;
-                let origin = string(&mut p)?;
-                let route = string(&mut p)?;
-                let path = string(&mut p)?;
-                let n = p.uleb()?;
-                let mut params = Vec::new();
-                for _ in 0..n {
-                    params.push((string(&mut p)?, string(&mut p)?));
-                }
-                let n = p.uleb()?;
-                let mut grants = Vec::new();
-                for _ in 0..n {
-                    grants.push(p.uleb()?);
-                }
-                Input::Start(Start {
-                    contract,
-                    level,
-                    origin,
-                    route,
-                    path,
-                    params,
-                    grants,
-                    input: p.rest().to_vec(),
-                })
-            }
+            input::START => Input::Start(Start::decode(&mut p)?),
             input::EVENTS => Input::Events(p.rest().to_vec()),
             input::RESPONSE => {
                 let at = p.offset();
@@ -580,6 +657,11 @@ pub enum GuestErrorKind {
         /// The tag.
         tag: u32,
     },
+    /// A start record's field repeated, or after a field with a greater tag.
+    FieldOrder {
+        /// The field's tag.
+        tag: u32,
+    },
 }
 
 impl From<Error> for GuestError {
@@ -601,6 +683,9 @@ impl fmt::Display for GuestErrorKind {
             }
             Self::ZeroRequest => f.write_str("a request number is zero"),
             Self::UnknownCommand { tag } => write!(f, "command {tag} is unknown and not skippable"),
+            Self::FieldOrder { tag } => {
+                write!(f, "start field {tag} is repeated or out of order")
+            }
         }
     }
 }
@@ -755,17 +840,58 @@ mod tests {
     }
 
     #[test]
+    fn start_fields_are_optional_skippable_and_in_order() {
+        // Only the contract level and a route; then an unknown odd field between known ones.
+        let only = Start {
+            contract: CONTRACT,
+            route: Some("/".into()),
+            ..Start::default()
+        };
+        let bytes = encode_input(&[Input::Start(only.clone())]);
+        assert_eq!(decode_input(&bytes).unwrap(), [Input::Start(only)]);
+        // Contract 1, level 2, route "/", then a field this reader does not know (tag 15).
+        let with_unknown = [
+            0x02, 0x0a, 0x01, 0x01, 0x01, 0x02, 0x05, 0x01, b'/', 0x0f, 0x01, 0x00,
+        ];
+        let Input::Start(s) = &decode_input(&with_unknown).unwrap()[0] else {
+            panic!()
+        };
+        assert_eq!((s.level, s.route.as_deref()), (Some(2), Some("/")));
+        // A repeated field, a field out of order, an even field tag, a level with bytes after.
+        for (bytes, kind) in [
+            (
+                vec![0x02, 0x07, 0x01, 0x05, 0x01, b'a', 0x05, 0x01, b'b'],
+                GuestErrorKind::FieldOrder { tag: 5 },
+            ),
+            (
+                vec![0x02, 0x07, 0x01, 0x05, 0x01, b'a', 0x03, 0x01, b'b'],
+                GuestErrorKind::FieldOrder { tag: 3 },
+            ),
+            (
+                vec![0x02, 0x04, 0x01, 0x04, 0x01, 0x00],
+                GuestErrorKind::View(ErrorKind::UnknownRecord { tag: 4 }),
+            ),
+            (
+                vec![0x02, 0x05, 0x01, 0x01, 0x02, 0x02, 0x00],
+                GuestErrorKind::View(ErrorKind::TrailingBytes),
+            ),
+        ] {
+            assert_eq!(decode_input(&bytes).unwrap_err().kind, kind, "{bytes:02x?}");
+        }
+    }
+
+    #[test]
     fn input_round_trips() {
         let inputs = vec![
             Input::Start(Start {
                 contract: CONTRACT,
-                level: crate::vocab::LEVEL,
-                origin: "http://127.0.0.1:3000".into(),
-                route: "/orders/{id}/actions".into(),
-                path: "/orders/7/actions".into(),
-                params: vec![("id".into(), "7".into())],
-                grants: vec![0, 1],
-                input: vec![9, 9],
+                level: Some(crate::vocab::LEVEL),
+                origin: Some("http://127.0.0.1:3000".into()),
+                route: Some("/orders/{id}/actions".into()),
+                path: Some("/orders/7/actions".into()),
+                params: Some(vec![("id".into(), "7".into())]),
+                grants: Some(vec![0, 1]),
+                input: Some(vec![9, 9]),
             }),
             Input::Events(crate::encode_events(&[crate::Event::Click {
                 node: crate::NodeId::new(3).unwrap(),

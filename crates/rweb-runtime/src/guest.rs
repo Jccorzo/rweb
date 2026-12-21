@@ -684,13 +684,14 @@ impl GuestPage {
         }
         let start = Start {
             contract: contract::CONTRACT,
-            level: rweb_view::vocab::LEVEL,
-            origin: ctx.origin.clone(),
-            route: info.route,
-            path: info.path,
-            params: info.params,
-            grants: granted.iter().map(|(c, _)| u32::from(c.bit())).collect(),
-            input: info.input,
+            // Every field of this contract level.
+            level: Some(rweb_view::vocab::LEVEL),
+            origin: Some(ctx.origin.clone()),
+            route: Some(info.route),
+            path: Some(info.path),
+            params: Some(info.params),
+            grants: Some(granted.iter().map(|(c, _)| u32::from(c.bit())).collect()),
+            input: Some(info.input),
         };
         Self {
             inner: Rc::new(RefCell::new(Inner {
