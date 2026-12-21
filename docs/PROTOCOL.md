@@ -130,9 +130,9 @@ entry:
 <script type="module" src="/_rweb/shell/<hash>/boot.js"></script>
 ```
 
-one `modulepreload` per other script of the shell but `worker.js` (which the entry starts as a
-worker) and one `preload` per module of the shell, then the entry `boot.js`. Its body ends with
-the boot data:
+one `modulepreload` per other script of the shell and one `preload` per module of the shell,
+then the entry `boot.js`: everything the shell loads, so none of it waits for a script to run.
+Its body ends with the boot data:
 
 ```html
 <script type="application/json" id="rweb-boot">{"route":"/orders/{id}/actions","capabilities":0,"frame":"<base64url>","guest":{"module":"<64 hex digits>","size":<bytes>,"contract":1,"level":2,"input":"<base64url>"}}</script>
@@ -163,12 +163,15 @@ With or without the shell, the page's HTML is complete without scripting.
 order, its name's length (u64, little-endian), its name, its length (u64, little-endian) and
 its bytes. One hash names every file, so the files load each other by relative URLs and a page
 never mixes two builds. Names are ASCII letters, digits, `_`, `-` and `.`, end in `.js` or
-`.wasm`, and one of them is `boot.js`; the shell's build also has `worker.js`.
+`.wasm`, and one of them is `boot.js`.
 
 The response is `200` with `Content-Type: text/javascript; charset=utf-8` or
 `application/wasm`, `Cache-Control: public, max-age=31536000, immutable`, `ETag: "<BLAKE3 hash
-of the file>"` and `X-Content-Type-Options: nosniff`; a request whose `If-None-Match` lists that
-tag (or `*`) gets `304` with no body. Another hash (an older build), a name not in the set, any
+of the file>"`, `X-Content-Type-Options: nosniff` and `Vary: Accept-Encoding`. A request whose
+`Accept-Encoding` takes `zstd` gets the file zstd-compressed, as the guest module (section 3.4),
+with `Content-Encoding: zstd` and `ETag: "<hash>.zst"`, when that form is smaller than the file;
+any other request gets it as it is. A request whose `If-None-Match` lists the tag of the form it
+would get (or `*`) gets `304` with no body. Another hash (an older build), a name not in the set, any
 other spelling (uppercase hex, a trailing slash, `.` or `..` segments, percent escapes) and a
 server without a shell are `404`. Other methods are `405` with `Allow: GET, HEAD`.
 

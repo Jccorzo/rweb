@@ -196,9 +196,12 @@ or behind a TLS terminator) and shuts down gracefully, finishing open responses.
   `data-rweb-node` ids the wasm shell builds from the same frame, through the same definition. A
   page whose first render fails, or whose frame does not read back, is the document HTML.
 - **The wasm shell** (optional): `ServerConfig::with_shell(ShellAssets::from_dir(dir)?)` reads
-  the files the shell build writes (`boot.js`, `worker.js`, the glue and the module; see
-  `docs/WEB.md`) once, at startup, or `ShellAssets::from_files` takes them from memory. They are
-  served immutable under `/_rweb/shell/<hash>/` (`docs/PROTOCOL.md` section 3.3). Only a page
+  the files the shell build writes (`boot.js`, with the worker's source in it, the glue and the
+  module; see `docs/WEB.md`) once, at startup, or `ShellAssets::from_files` takes them from
+  memory. They are served immutable under `/_rweb/shell/<hash>/` (`docs/PROTOCOL.md` section
+  3.3); `Server::new` compresses each once (zstd, at the guest module's level) and keeps the
+  form where it is smaller, sent to a client that takes `zstd` through the one function that
+  serves the guest module too (`immutable`). Only a page
   the shell can run loads it: an interactive page whose first frame rendered, whose route the
   guest module serves, and whose guest input encodes. Its head preloads the guest module and
   the shell's files and loads `boot.js`; its body ends with the boot data, which names the

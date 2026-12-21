@@ -457,17 +457,22 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `apps/rweb-wasm-shell`: a host that adopts the first frame in the server's HTML (its DOM
     nodes taken over by node id when they are the frame, built again from it when not), runs
     the page's guest module with the browser's WebAssembly (`compileStreaming`) in a dedicated
-    worker (`js/worker.js`) under the contract's limits (a timer per call that ends the
+    worker (`js/worker.js`, written into the served loader by `tools/rweb-shell-build` and
+    started from a `blob:` URL, so the shell makes no request the head did not name) under the
+    contract's limits (a timer per call that ends the
     worker; memory checked after each call), keeps the clicks made before the guest is ready
     (at most 64) and delivers or drops them by the rweb browser's takeover rules, carries out
     server function calls, origin `GET`s, the store and navigations, answers the rest
     `unsupported`, loads the page again once on a `stale` answer, and keeps the last frame (or
     the server's HTML) with a notice when the guest stops; it sets the `rweb-interactive`
     performance mark when the guest takes the page over;
-  - `rweb-server`: the guest module served zstd-compressed to a client that accepts it;
+  - `rweb-server`: the guest module and the shell's files served zstd-compressed to a client
+    that accepts it (compressed once at startup; a shell file only where that makes it
+    smaller), through one function;
   - the workspace's `shell` profile, for a small shell;
   - `tools/rweb-bench`: Chrome's "interactive" clock (the shell's mark) and `--shell-check`,
-    the shell in headless Chrome against the example server and a guest that loops forever.
+    the shell in headless Chrome against the example server and a guest that loops forever,
+    with a cold load's requests from Chrome's network log and the keyboard path.
 
 ### Changed
 

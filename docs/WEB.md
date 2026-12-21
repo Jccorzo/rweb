@@ -40,12 +40,15 @@ The rweb browser is not affected: it asks for frame streams, and still gets code
 
 1. The head preloads the guest module (`<link rel="preload" href="/_rweb/guest/<hash>"
    as="fetch" type="application/wasm" crossorigin>`), then the shell's glue and module, then
-   loads `/_rweb/shell/<hash>/boot.js` as a module script.
+   loads `/_rweb/shell/<hash>/boot.js` as a module script. That is every request the shell
+   needs: nothing it loads is discovered later, so none waits for the loader to run.
 2. `boot.js` (hand-written, `apps/rweb-wasm-shell/js/boot.js`) runs once the document is
    parsed. Before the shell's own module is in, it:
    - listens for clicks, Enter and Space on `<main>`'s buttons (elements with
      `data-rweb-node` and `role="button"`) and keeps the first 64 node ids, counting the rest;
-   - starts the guest's worker (`worker.js`);
+   - starts the guest's worker from its own text: the source of `js/worker.js` is written into
+     the served `boot.js` when the shell is built, and the worker starts from a `blob:` URL,
+     with no request;
    - starts compiling the guest module with `WebAssembly.compileStreaming(fetch(url))`, which
      compiles as the bytes arrive, on the preload's response, and keeps the bytes too (a clone
      of the same response, read once);
@@ -96,7 +99,8 @@ there for the site's own CSS; the shell adds no stylesheet.
 
 ## The worker
 
-The guest runs in a dedicated worker (`apps/rweb-wasm-shell/js/worker.js`, hand-written), so a
+The guest runs in a dedicated worker (`apps/rweb-wasm-shell/js/worker.js`, hand-written, the one
+source of it; `tools/rweb-shell-build` writes it into the served loader as a string), so a
 guest that never returns cannot block the page. The worker holds one instance and runs one call
 at a time; the shell sends:
 
@@ -162,15 +166,16 @@ The module `cargo` builds imports its JavaScript side from a placeholder module,
 `__wbindgen_placeholder__`, that no browser can load; the `wasm-bindgen` command normally
 rewrites it. The repository does the same without an installed command: `tools/rweb-shell-build`
 runs `wasm-bindgen-cli-support` (the library behind the command, pinned to the exact version of
-`wasm-bindgen`) with `--target web` semantics, without the name and producers sections, and
-writes, as one directory replaced whole:
+`wasm-bindgen`) with `--target web` semantics, without the name and producers sections, writes
+the worker's source into the loader in place of its placeholder (once, as one escaped string
+literal; a loader without exactly one placeholder is an error), and writes, as one directory
+replaced whole:
 
 | File | What it is |
 |---|---|
 | `rweb_wasm_shell_bg.wasm` | The shell's module, its imports rewritten. |
 | `rweb_wasm_shell.js` | The generated glue (an ES module). |
-| `boot.js` | The loader (above). |
-| `worker.js` | The guest's worker (above). |
+| `boot.js` | The loader (above), with the worker's source in it. |
 
 Build the shell with the `shell` profile (the workspace's `Cargo.toml`: optimized for size,
 link-time optimization, one codegen unit, panics abort after the shell's panic hook logs them),
@@ -180,9 +185,11 @@ is not used; running it on `rweb_wasm_shell_bg.wasm` after the tool is optional 
 The shell's module holds the host core (`rweb-host`), the view format, the DOM replay and the
 glue; no interpreter, parser or compiler. `cargo tree -p rweb-wasm-shell --target
 wasm32-unknown-unknown` shows no `hot-ui`, `wasmtime`, `cranelift` or `rweb-guest`; the README's
-checks and CI keep it so. What a first visit fetches is the HTML, the shell's four files and the
-guest module (the server sends the module zstd-compressed to a browser that accepts it); after
-that every one of them is cached as immutable. `tools/rweb-bench` counts the bytes of a load.
+checks and CI keep it so. What a first visit fetches is the HTML, the shell's three files and
+the guest module, all named in the head. The server compresses the module and each shell file
+once, when it loads them (zstd, kept only where it makes the file smaller), and sends that form
+to a browser whose `Accept-Encoding` takes `zstd`; after that every one of them is cached as
+immutable. `tools/rweb-bench` counts the bytes of a load.
 
 ## What builds for the web
 
@@ -248,8 +255,8 @@ its properties):
 
 The shell adds no policy. A site that sets one needs, for the shell: `script-src 'self'
 'wasm-unsafe-eval'` (the shell's module and the guest's are compiled by the page),
-`worker-src 'self'` (the guest's worker), and `connect-src 'self'` (the module, server
-functions and origin requests).
+`worker-src blob:` (the guest's worker starts from a `blob:` URL of the loader's own text), and
+`connect-src 'self'` (the module, server functions and origin requests).
 
 ## `unsafe` and the generated glue
 
@@ -260,8 +267,8 @@ source has no `unsafe`; the glue's is wasm-bindgen's, as in every crate that use
 
 ## Tests
 
-Everything but the browser glue (`src/web.rs`, `boot.js`, `worker.js`) is plain Rust and tested
-natively (`cargo test -p rweb-wasm-shell`). `tests/shell.rs` gets each page from the example's
+Everything but the browser glue (`src/web.rs`, `js/boot.js`, `js/worker.js`) is plain Rust and
+tested natively (`cargo test -p rweb-wasm-shell`). `tests/shell.rs` gets each page from the example's
 server, builds the DOM a browser's parser builds from its HTML in a recording mount (so node
 identity can be watched), and runs the guest on the native engine (Wasmtime, a dev-dependency
 only): the example's real guest, built once per test process, and hostile guests written as
@@ -277,10 +284,14 @@ and `examples/orders/tests/shell.rs`.
 
 The browser glue is checked in headless Chrome: `cargo run --release -p rweb-bench --
 --shell-check --shell-dir target/rweb-shell` (after building the example server, the guest and
-the shell as above) loads the interactive page, checks the first frame is there before the
-guest runs, the takeover keeps the server's nodes, a mouse click calls the server function and
-changes the text node in place, a document page loads no script, and a guest that loops forever
-on a click is stopped with its frame and a notice while the page still answers. It skips, saying
+the shell as above) loads the interactive page cold, checks the first frame is there before the
+guest runs; that the load's requests, in Chrome's network log, are exactly the page, the guest
+module and the shell's files its head names, each once, every one started before the loader ran
+(it sets the `rweb-loader` mark first); that the takeover keeps the server's nodes; that a mouse
+click calls the server function and changes the text node in place; that Enter and Space on a
+focused button each act as one click and a held key's repeats do nothing; that a document page
+loads no script; and that a guest that loops forever on a click is stopped with its frame and a
+notice while the page still answers. It skips, saying
 so, when Chrome is not installed. CI does not run it (no browser there). It has been run only in
 Chrome; other browsers are not checked by any tool here.
 
