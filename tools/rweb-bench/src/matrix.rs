@@ -82,7 +82,7 @@ pub fn run(
             if let Some((from, to)) = &settings.nav {
                 if let Some(bin) = &settings.rweb {
                     progress(&format!("rtt {rtt} ms, run {run}: rweb {from} -> {to}"));
-                    out.samples.push(ctx.rweb_nav(bin, from, to)?);
+                    out.samples.extend(ctx.rweb_nav(bin, from, to)?);
                 }
                 if let Some(bin) = &settings.chrome {
                     progress(&format!("rtt {rtt} ms, run {run}: Chrome {from} -> {to}"));
@@ -116,6 +116,7 @@ fn warm_up(
             &home,
             std::slice::from_ref(&url),
             settings.interpreted,
+            &[],
             settings.guard,
             &Counts::default,
         )?;
@@ -177,10 +178,26 @@ impl Ctx<'_> {
     }
 
     fn rweb_smoke(&self, bin: &Path, home: &Path, urls: &[String]) -> Result<(Counts, Smoked)> {
+        self.rweb_smoke_with(bin, home, urls, &[])
+    }
+
+    fn rweb_smoke_with(
+        &self,
+        bin: &Path,
+        home: &Path,
+        urls: &[String],
+        flags: &[&str],
+    ) -> Result<(Counts, Smoked)> {
         let before = self.proxy.counts();
-        let smoked = smoke(bin, home, urls, self.interpreted, self.guard, &|| {
-            self.proxy.counts()
-        })?;
+        let smoked = smoke(
+            bin,
+            home,
+            urls,
+            self.interpreted,
+            flags,
+            self.guard,
+            &|| self.proxy.counts(),
+        )?;
         Ok((before, smoked))
     }
 
@@ -268,17 +285,31 @@ impl Ctx<'_> {
         Ok(vec![cold, warm, second])
     }
 
-    fn rweb_nav(&self, bin: &Path, from: &str, to: &str) -> Result<Sample> {
-        let home = self.tmp.child("rweb-home")?;
-        let (before, smoked) = self.rweb_smoke(bin, &home, &[self.url(from), self.url(to)])?;
+    /// The navigation three ways: the second URL typed, followed as a link, and followed as a
+    /// link after its answer was fetched ahead.
+    fn rweb_nav(&self, bin: &Path, from: &str, to: &str) -> Result<Vec<Sample>> {
         let page = format!("{from} -> {to}");
-        Ok(Self::rweb_line(
-            self.sample(Browser::Rweb, Case::Navigation, &page),
-            &smoked,
-            1,
-            &before,
-            false,
-        ))
+        let urls = [self.url(from), self.url(to)];
+        let mut out = Vec::new();
+        for (case, flags) in [
+            (Case::Navigation, &[][..]),
+            (
+                Case::LinkNavigation,
+                &["--smoke-links", "--no-fetch-ahead"][..],
+            ),
+            (Case::LinkNavigationAhead, &["--smoke-links"][..]),
+        ] {
+            let home = self.tmp.child("rweb-home")?;
+            let (before, smoked) = self.rweb_smoke_with(bin, &home, &urls, flags)?;
+            out.push(Self::rweb_line(
+                self.sample(Browser::Rweb, case, &page),
+                &smoked,
+                1,
+                &before,
+                false,
+            ));
+        }
+        Ok(out)
     }
 
     /// Fills `sample` from Chrome's timings `t`; `launch` adds launch to FCP.

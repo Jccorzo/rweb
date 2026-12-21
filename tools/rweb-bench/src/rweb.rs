@@ -85,14 +85,16 @@ pub struct Smoked {
     pub failure: Option<String>,
 }
 
-/// Runs `binary --smoke URL ...` (with `--interpreted` when `interpreted`) with `home` as its
-/// home directory (so its symbol cache lives there), reading each smoke line as it comes and
-/// taking `counts` then. The process is killed if it has not finished within `guard`.
+/// Runs `binary --smoke URL ...` (with `--interpreted` when `interpreted`, and `flags`) with
+/// `home` as its home directory (so its symbol cache lives there), reading each smoke line as
+/// it comes and taking `counts` then. The process is killed if it has not finished within
+/// `guard`.
 pub fn smoke(
     binary: &Path,
     home: &Path,
     urls: &[String],
     interpreted: bool,
+    flags: &[&str],
     guard: Duration,
     counts: &dyn Fn() -> Counts,
 ) -> Result<Smoked> {
@@ -100,6 +102,7 @@ pub fn smoke(
     if interpreted {
         cmd.arg("--interpreted");
     }
+    cmd.args(flags);
     for url in urls {
         cmd.arg("--smoke").arg(url);
     }

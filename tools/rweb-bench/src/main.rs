@@ -77,6 +77,12 @@ Cases, each for every page at every round-trip time:
   warm, same process the same URL again in the same tab, right after the cold load
   warm, new process  a second process on the cold run's cache (rweb) or profile (Chrome)
   navigation         the second page in the same tab of a browser that loaded the first
+  link navigation    rweb only: the same, the second page followed as a link of the first
+                     (--smoke-links --no-fetch-ahead)
+  link navigation, fetched ahead
+                     rweb only: the same, the link's answer fetched ahead first, as a
+                     pointer resting on it has it (--smoke-links); the clock starts at
+                     the follow
 
 What each clock covers:
   rweb launch to line  this tool's clock, from starting the browser process to reading

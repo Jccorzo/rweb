@@ -38,15 +38,23 @@ pub enum Case {
     WarmNewProcess,
     /// From one page to another in the same tab of a running browser.
     Navigation,
+    /// rweb: from one page to another by following a link of the first, without fetching
+    /// ahead.
+    LinkNavigation,
+    /// rweb: the same, the link's page fetched ahead first (as a pointer resting on the link
+    /// has it).
+    LinkNavigationAhead,
 }
 
 impl Case {
     /// Every case, in report order.
-    pub const ALL: [Case; 4] = [
+    pub const ALL: [Case; 6] = [
         Case::Cold,
         Case::WarmSameProcess,
         Case::WarmNewProcess,
         Case::Navigation,
+        Case::LinkNavigation,
+        Case::LinkNavigationAhead,
     ];
 
     /// Its key in JSON.
@@ -56,6 +64,8 @@ impl Case {
             Self::WarmSameProcess => "warm_same_process",
             Self::WarmNewProcess => "warm_new_process",
             Self::Navigation => "navigation",
+            Self::LinkNavigation => "link_navigation",
+            Self::LinkNavigationAhead => "link_navigation_ahead",
         }
     }
 
@@ -66,6 +76,8 @@ impl Case {
             Self::WarmSameProcess => "Warm repeat, same process",
             Self::WarmNewProcess => "Warm repeat, new process",
             Self::Navigation => "In-site navigation",
+            Self::LinkNavigation => "Link navigation",
+            Self::LinkNavigationAhead => "Link navigation, fetched ahead",
         }
     }
 
@@ -87,6 +99,15 @@ impl Case {
             Self::Navigation => {
                 "A running browser that has loaded the first page loads the second in the \
                  same tab, by URL (rweb: a second `--smoke URL`; Chrome: `Page.navigate`)."
+            }
+            Self::LinkNavigation => {
+                "rweb only: a running browser that has loaded the first page follows a link \
+                 to the second, nothing fetched ahead (`--smoke-links --no-fetch-ahead`)."
+            }
+            Self::LinkNavigationAhead => {
+                "rweb only: the same, the second page's answer fetched ahead first, as a \
+                 pointer resting on the link has it (`--smoke-links`). The clock starts at the \
+                 follow; the fetch ahead's bytes and connection count with this line."
             }
         }
     }
