@@ -82,6 +82,8 @@ enum ModuleAnswer {
     NotFound,
     /// The module with its last byte changed.
     Corrupt,
+    /// `404` to the first module request, the module to the others.
+    NotFoundFirst,
 }
 
 /// The example's server on a loopback port, whose app can be swapped and whose module endpoint
@@ -107,16 +109,25 @@ impl Served {
             .unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let (shared, mode) = (app.clone(), answer.clone());
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         rt.spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
                     return;
                 };
-                let (shared, mode) = (shared.clone(), mode.clone());
+                let (shared, mode, asked) = (shared.clone(), mode.clone(), asked.clone());
                 let service = hyper::service::service_fn(move |req: hyper::Request<Incoming>| {
                     let router = shared.lock().unwrap().clone();
                     let module = req.uri().path().starts_with("/_rweb/guest/");
-                    let answer = *mode.lock().unwrap();
+                    let mut answer = *mode.lock().unwrap();
+                    if module && answer == ModuleAnswer::NotFoundFirst {
+                        let n = asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        answer = if n == 0 {
+                            ModuleAnswer::NotFound
+                        } else {
+                            ModuleAnswer::Serve
+                        };
+                    }
                     async move {
                         let req = req.map(axum::body::Body::new);
                         match (module, answer) {
@@ -672,4 +683,23 @@ fn a_stale_answer_reloads_the_page_once_and_never_in_a_loop() {
     );
     served.swap(next_server());
     assert!(refresh(&mut t).is_some());
+}
+
+#[test]
+fn an_older_navigations_module_fetch_never_lands_on_a_newer_one() {
+    // The first load's module fetch is answered 404, the second one's with the module; the
+    // first fetch's answer is taken while the second fetch is still out.
+    let served = Served::start(orders_server());
+    served.answer(ModuleAnswer::NotFoundFirst);
+    let mut first = started_until(&served, "fetching");
+    let mut second = first.tab.reload().unwrap();
+    let reached = poll_until(&mut second.future, || {
+        first.tab.guest_phase() == Some(GuestPhase::Fetching)
+    });
+    assert!(reached.is_none(), "the reload ended before fetching");
+    let old = first.nav.take().unwrap();
+    finish_overtaken(&mut first.tab, old);
+    assert_eq!(first.tab.guest_phase(), Some(GuestPhase::Fetching));
+    drive(&mut first.tab, Some(second));
+    assert_eq!(first.tab.guest_phase(), Some(GuestPhase::Running));
 }

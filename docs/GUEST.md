@@ -10,9 +10,12 @@ the native engine `rweb-guest` (Wasmtime) and the guest side of the SDK (`rweb::
 this document and the code disagree, that is a bug in one of them.
 
 **Where things stand.** The contract, the host, the native engine and the SDK's guest side
-exist and are tested end to end against a loopback server. No server sends a guest page yet,
-and the desktop browser does not load one yet: today a guest page is opened by code that
-already holds the module's bytes (the tests, and the build tool's output).
+exist and are tested end to end against a loopback server. A server given an app's module at
+startup announces it in the frame stream of each page the module serves and serves its bytes
+by hash (`docs/PROTOCOL.md`, the `GUEST_PAGE` frame); the desktop browser fetches, verifies,
+compiles and runs it, and falls back to the interpreted page when it cannot
+(`docs/BROWSER.md`, guest pages). The wasm shell does not run guests: it shows every page
+interpreted. Document and scene pages are never guests.
 
 Words used below: a **record** is the view format's `tag, length, payload`; an **integer** is
 the view format's unsigned LEB128 (at most five bytes, one accepted encoding;
@@ -128,6 +131,7 @@ for the user's answer, and is answered `refused` if the user says no.
 
 | Tag | Record | Payload |
 |---|---|---|
+| 1 | `log` | `kind` (an integer: 0 a line of output, 1 a line of error output, 2 a panic's message), then the line, UTF-8 (the rest) |
 | 2 | `snapshot` | a view batch to apply to an empty tree (the rest) |
 | 4 | `patch` | a view batch to apply to the tree the earlier batches left (the rest) |
 | 6 | `request` | `number` (an integer, not 0), `command` (an integer tag), then the command's payload (the rest) |
@@ -143,6 +147,13 @@ The output of one call holds:
 
 An unknown record with an odd tag is skipped (and not kept); one with an even tag is malformed
 output. Anything malformed stops the guest, before any of the output takes effect.
+
+**Log lines** are diagnostics, not part of what the page does: a reader of the view skips them
+(their tag is odd). The host shows them in the page's console (`docs/BROWSER.md`, devtools):
+at most 64 lines of one call, each cut at 4096 bytes (a line that was cut ends in `…`; the
+lines past 64 are counted, not kept), bytes that are not UTF-8 replaced. The host reads them
+up to the first malformed record, and also from the output of a call that failed: a guest that
+writes its panic's message (kind 2) and then traps has the message shown, as `panicked: …`.
 
 **Request numbers** are chosen by the guest: each is greater than every number it used before
 (they need not be consecutive). The answer to a request is a `response` record carrying its
@@ -248,6 +259,9 @@ Every limit is always on. The host's defaults (`GuestLimits::DEFAULT` in `rweb-r
 | requests in the output of one call | 64 | the host |
 | requests waiting for their answer | 64 | the host |
 | queued event records | 64 (more clicks are dropped while the guest is busy) | the host |
+| log lines of one call | 64, each cut at 4096 bytes | the host (`rweb_view::guest::log`) |
+| modules compiling at once | 2 per engine (one engine per browser process); the others wait their turn, first come first served | the engine |
+| self-description (section 10) | 64 KiB, at most 256 routes | the server, when it loads the module |
 | one call's input | twice the server function response bound plus 1 MiB | the engine, before `rweb_alloc` |
 
 The view format's limits (`docs/VIEW.md`, section 4) apply to every batch, and the client
@@ -259,7 +273,8 @@ A host reads no clock of its own: time is the engine's to measure.
 
 `crates/rweb-view/vectors/06-guest.json` lists each command as a request record inside an
 output, each kind of response record and each input record a host sends (a start record with
-every field, and one with only a route), with their bytes, and one whole output. A guest's encoder must produce each `bytes` from its fields; a host must
+every field, and one with only a route), with their bytes, one whole output, a `log` record
+of each kind, and a self-description payload (section 10). A guest's encoder must produce each `bytes` from its fields; a host must
 decode each to its fields.
 
 ## 8. Guests written with rweb
@@ -270,6 +285,10 @@ An rweb app's guest is its client build (no `ssr` feature) compiled to
 ```rust
 rweb::guest_pages!(my_app::orders::order_actions);
 ```
+
+The declaration also writes the module's self-description (section 10), listing the routes
+of the pages it names, and makes a panic hand its message to the host as a `log` record of
+kind 2 before the guest aborts.
 
 `#[page]` already wrote, for each interactive page (one returning `Div` whose only contexts are
 the window and the app), the adapter the declaration lists; page and server function code is
@@ -387,3 +406,28 @@ data segment.
 ```
 
 <!-- /guest-example -->
+
+A guest that an rweb server is to serve also carries its self-description (section 10). In
+WebAssembly text that is one annotation, for instance
+`(@custom "rweb.guest" "\01\01\01\02\03\08/counter")` (contract 1, vocabulary level 2, the
+route `/counter`).
+
+## 10. Self-description
+
+A module says what it is in a custom section named `rweb.guest` (at most one), so a server
+needs no second list beside it. Its payload has the form of a start record: the contract level
+(an integer), then field records, every tag odd so that a reader skips a field it does not
+know:
+
+| Tag | Field | Payload |
+|---|---|---|
+| 1 | `level` | the view vocabulary level the module needs (an integer); once, first |
+| 3 | `route` | a route pattern the module serves (UTF-8, not empty); once per page, after `level` |
+
+At most 64 KiB and 256 routes; a field repeated or out of order, an unknown field with an even
+tag, or bytes after the last record refuse it (`rweb_view::guest::section`). A server reading a
+module at startup (`docs/PROTOCOL.md`) refuses one without the section, one whose contract
+level is not its own or that names no level, and one that lists no route, a route twice, a
+route the app does not have, or a document page. It announces the module for exactly the
+routes listed. The section is read by walking the module's section headers; nothing else of
+the module is parsed, and the server links no WebAssembly engine.

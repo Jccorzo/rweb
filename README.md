@@ -41,7 +41,7 @@ pub fn order_page(order: &Order, net: OriginHttp, window: &mut Window, cx: &mut 
 | `crates/rweb-3d` | The 3D view: a gate for page-written WGSL (parse, validate, interface, static cost bound), per-origin GPU memory quotas charged before anything is created, glTF 2.0 loading for hostile input, an orbit camera, BVH picking, a wgpu PBR renderer with MSAA and instancing (feature `wgpu`), and the `Scene3dView` GPUI element (feature `gpui`). Its core builds for `wasm32-unknown-unknown`. See [`docs/THREE_D.md`](docs/THREE_D.md). | built |
 | `crates/rweb-webview` | The rules of an HTML fallback, without a window: the origin policy (three modes, host patterns, downgrade protection), the known Rust origins, the web surface seam, the navigation rule, the cookie bridge rules, the surfaces' lifecycle and their hand-over to a window; behind feature `os-webview`, the macOS backend on WebKit (through wry). The browser's tab model applies them. See [`docs/WEBVIEW.md`](docs/WEBVIEW.md). | built; macOS backend only |
 | `crates/rweb-view` | The view format: a UI tree as bytes (records with tag, length and payload; a snapshot, then keyed patches; events), its vocabulary in one file with generated tables and a registry of assigned tags, a bounded decoder with typed errors at byte offsets, a retained tree that applies a batch whole or not at all, a producer that turns descriptions into batches, the mapping from today's elements and style calls, and conformance vectors. No dependencies; builds for `wasm32-unknown-unknown`. Interactive pages reach the desktop browser and the wasm shell in it, in one process. See [`docs/VIEW.md`](docs/VIEW.md). | built |
-| `crates/rweb-guest` | The native engine for guest pages, whose logic is a core WebAssembly module following the guest contract instead of Rust source: Wasmtime with Cranelift, no WASI, no code cache on disk; each call with a time budget, memory and output bounded, every instance on a thread of its own. Not a dependency of the runtime. See [`docs/GUEST.md`](docs/GUEST.md). No server sends a guest page yet and the browser does not load one yet. | built; tested, not wired into the browser |
+| `crates/rweb-guest` | The native engine for guest pages, whose logic is a core WebAssembly module following the guest contract instead of Rust source: Wasmtime with Cranelift, no WASI, no code cache on disk; each call with a time budget, memory and output bounded, every instance on a thread of its own. Not a dependency of the runtime or the server; the desktop browser runs announced guest pages on it. See [`docs/GUEST.md`](docs/GUEST.md). | built |
 | `apps/rweb-browser` | The desktop browser on GPUI: tabs, history across origins with scroll restore, a URL bar with security state and retry, permission prompts in the chrome with revocable grant pills, find and copy, a devtools drawer (source with local hot edit, transfers, cache, memory, GPU, diagnostics, console, cookies), an in-memory cookie jar per process, a tab router that sends HTML answers through the HTML fallback policy (set on the command line) and hands a sign-in back to the Rust page with its session, HTML pages in WebKit web views over the page area on macOS with an engine badge in the URL bar, `--smoke`. The window needs feature `gpui`. See [`docs/BROWSER.md`](docs/BROWSER.md). | built |
 | `apps/rweb-wasm-shell` | The WebAssembly shell that runs rweb pages in ordinary browsers: boots from the HTML's inline state, keeps an interactive page's view tree and changes the DOM in place on each render, over the same runtime, fetches with `fetch`. See [`docs/WEB.md`](docs/WEB.md). | built |
 | `tools/rweb-shell-build` | Builds the shell's served files (wasm-bindgen as a library). | built |
@@ -83,10 +83,14 @@ a late response is dropped, and the showroom's scene and models load.
 
 `examples/orders-guest` declares the actions page as a guest page, and `tests/guest.rs` runs
 it both ways, interpreted and as a guest on the Wasmtime engine, against the same server, and
-compares the trees at every step:
+compares the trees at every step. The example's server offers the module the build tool wrote,
+when it is there, and the desktop browser then runs the actions page as a guest
+(`--interpreted` turns that off):
 
 ```sh
 cargo run -p rweb-guest-build -- rweb-example-orders-guest   # prints the hash, size and path
+RWEB_ADDR=127.0.0.1:3000 cargo run -p rweb-example-orders    # says which module it offers
+cargo run -p rweb-browser --features gpui -- localhost:3000/orders/1/actions
 ```
 
 `tests/fixture-server` and `tests/fixture-client` compile one small app (`tests/fixture-app`)
@@ -141,6 +145,7 @@ cargo clippy -p rweb-webview --features test-support --all-targets -- -D warning
 cargo clippy -p rweb-webview --features os-webview --all-targets -- -D warnings   # macOS backend
 cargo tree -p rweb-runtime --all-features | grep -i -E 'rweb-webview|wry|webview'   # must print nothing
 cargo tree -p rweb-runtime --all-features -e normal,build | grep -i -E 'wasmtime|cranelift|rweb-guest'   # must print nothing
+cargo tree -p rweb-server --all-features -e normal,build | grep -i -E 'wasmtime|cranelift|rweb-guest'    # must print nothing
 ```
 
 CI runs everything except the GPUI and GPU builds (`--all-features` turns on the `gpui` and

@@ -289,8 +289,9 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `tools/rweb-bench`: times page loads of the orders example behind a loopback delay proxy, in
   the desktop browser (its `--smoke` run) and, for reference, in headless Chrome on the server's
   HTML (over the DevTools protocol); Markdown tables and the raw runs as JSON. Reports only.
-- Guest pages: a page's logic as a core WebAssembly module (`docs/GUEST.md`, the contract). No
-  server sends one yet and the browser does not load one yet.
+- Guest pages: a page's logic as a core WebAssembly module (`docs/GUEST.md`, the contract),
+  announced by the server and run by the desktop browser, which falls back to the interpreted
+  page when the module cannot run.
   - `rweb-view`: the vocabulary's commands (`call`, `origin_get`, `store_get`, `store_set`,
     `store_remove`, `navigate`, `clipboard_read`, `clipboard_write`, `pick_file`,
     `cross_origin_get`) with their answers' outcomes, at vocabulary level 2; `rweb_view::guest`,
@@ -316,6 +317,26 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `tools/rweb-guest-build`: builds an app's guest module and prints its hash and size.
   - `examples/orders-guest`: the actions page as a guest; the example's `tests/guest.rs` runs it
     interpreted and as a guest against one server and compares every step.
+  - The module's self-description, a custom section `rweb.guest` that `guest_pages!` writes
+    (contract level, vocabulary level, routes); `log` output records (lines, error lines, a
+    panic's message, which the SDK writes from a panic hook), shown in the page's console and
+    kept when the call then traps.
+  - `rweb-protocol`: the `GUEST_PAGE` frame (`0x40`, an optional extension, right before the
+    props: the module's hash, size, levels and the page's input), the `/_rweb/guest/<hash>`
+    path. A reader that does not know the frame sees the same stream without it.
+  - `rweb-server`: `ServerConfig::with_guest` and `guest::GuestModule` (loaded at startup from
+    its self-description, refused when the server cannot offer it); the frame for each page the
+    module serves; the module at `/_rweb/guest/<hash>`, immutable. The server links no engine
+    (a `cargo tree` check in CI). The orders example offers the module the build tool wrote.
+  - `rweb-runtime`: `LoadedPage::guest`, `Runtime::with_guest_engine`,
+    `Runtime::fetch_guest_module`, `CallFailed` (a failed call's output), `GuestPage::started`,
+    `has_work` and `stale_answers`.
+  - `rweb-guest`: at most two compiles at once per engine, the rest first come first served
+    (`CompileGate`).
+  - `apps/rweb-browser`: runs announced guest pages on one engine per process
+    (`rweb_browser::guest`: one state per tab, one mover, an epoch per navigation); fallbacks to
+    the interpreted page; a guest that stopped keeps its last frame; a `stale` answer reloads
+    the page once; `--interpreted`; devtools show what produces the page.
 - `apps/rweb-browser`: `--smoke` may be repeated; the URLs load one after another in one tab of
   one process, one line each (`cli::SmokeRun`).
 

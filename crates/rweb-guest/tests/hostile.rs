@@ -907,3 +907,36 @@ fn a_call_after_its_instance_thread_ended_runs_no_deadline() {
     ));
     assert_eq!(engine.running_deadlines(), 0);
 }
+
+#[test]
+fn the_self_description_annotation_in_the_docs_reads_back() {
+    use rweb_view::guest::section::{self, Description};
+    let wat = guest(
+        r#"(@custom "rweb.guest" "\01\01\01\02\03\08/counter")"#,
+        SNAPSHOT_OK,
+        "(i32.const 0)",
+    );
+    let bytes = wat::parse_str(wat).unwrap();
+    let payload = section::find(&bytes).unwrap().expect("the section");
+    assert_eq!(
+        Description::decode(payload).unwrap(),
+        Description {
+            contract: 1,
+            level: Some(2),
+            routes: vec!["/counter".into()],
+        }
+    );
+    // The module runs as before: the section is for servers.
+    let s = setup();
+    let page = open(
+        &s,
+        &guest(
+            r#"(@custom "rweb.guest" "\01\01\01\02\03\08/counter")"#,
+            SNAPSHOT_OK,
+            "(i32.const 0)",
+        ),
+        &[],
+    );
+    block_on(page.settle());
+    assert_eq!(page.state(), GuestState::Idle);
+}

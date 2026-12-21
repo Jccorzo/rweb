@@ -29,6 +29,9 @@ pub struct Settings {
     pub chrome: Option<PathBuf>,
     /// How long one browser process may take.
     pub guard: Duration,
+    /// Whether the rweb browser runs every page interpreted (`--interpreted`), also a page
+    /// whose server announces a guest module.
+    pub interpreted: bool,
 }
 
 /// What the runs found.
@@ -63,6 +66,7 @@ pub fn run(
                 run,
                 tmp,
                 guard: settings.guard,
+                interpreted: settings.interpreted,
             };
             for page in &settings.pages {
                 if let Some(bin) = &settings.rweb {
@@ -111,6 +115,7 @@ fn warm_up(
             bin,
             &home,
             std::slice::from_ref(&url),
+            settings.interpreted,
             settings.guard,
             &Counts::default,
         )?;
@@ -145,6 +150,7 @@ struct Ctx<'a> {
     run: usize,
     tmp: &'a TempDir,
     guard: Duration,
+    interpreted: bool,
 }
 
 fn ms(d: Duration) -> f64 {
@@ -172,7 +178,9 @@ impl Ctx<'_> {
 
     fn rweb_smoke(&self, bin: &Path, home: &Path, urls: &[String]) -> Result<(Counts, Smoked)> {
         let before = self.proxy.counts();
-        let smoked = smoke(bin, home, urls, self.guard, &|| self.proxy.counts())?;
+        let smoked = smoke(bin, home, urls, self.interpreted, self.guard, &|| {
+            self.proxy.counts()
+        })?;
         Ok((before, smoked))
     }
 

@@ -331,3 +331,29 @@ fn poll_ready<F: std::future::Future>(f: F) -> F::Output {
         std::task::Poll::Pending => panic!("pending"),
     }
 }
+
+#[test]
+fn a_panic_is_handed_over_as_a_panic_log_record() {
+    let record = rweb::guest::__export::panic_record("index out of bounds");
+    // Skipped by a reader of view output, read by a reader of log lines.
+    let output = decode_output(&record, 8).unwrap();
+    assert!(output.batch.is_none() && output.requests.is_empty());
+    let logs = rweb_view::guest::decode_logs(&record);
+    assert_eq!(logs.lines.len(), 1);
+    assert_eq!(logs.lines[0].kind, rweb_view::guest::log::PANIC);
+    assert_eq!(logs.lines[0].text, "index out of bounds");
+}
+
+#[test]
+fn the_self_description_guest_pages_writes_reads_back() {
+    use rweb::guest::__export::{section, section_len};
+    use rweb_view::guest::section::{Description, NAME};
+    // The custom section's name the macro writes with `link_section`.
+    assert_eq!(NAME, "rweb.guest");
+    const ROUTES: &[&str] = &["/count/{start}", "/orders/{id}/actions"];
+    const BYTES: [u8; section_len(ROUTES)] = section::<{ section_len(ROUTES) }>(ROUTES);
+    let d = Description::decode(&BYTES).unwrap();
+    assert_eq!(d.contract, rweb_view::guest::CONTRACT);
+    assert_eq!(d.level, Some(rweb_view::vocab::LEVEL));
+    assert_eq!(d.routes, ROUTES);
+}

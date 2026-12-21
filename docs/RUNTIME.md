@@ -33,6 +33,11 @@ decodes the stream as it arrives:
 3. The props, decoded against the page's props type; route values converted to their parameter
    types; capabilities obtained (see below).
 
+A `GUEST_PAGE` frame before the props (`docs/PROTOCOL.md`, section 4.7) is kept with the page
+(`LoadedPage::guest`): the module's hash, size, contract and vocabulary levels, and the page's
+input. The tab never runs it; an embedder with a guest engine may (see [Guest pages](#guest-pages)).
+The page loads and runs interpreted exactly as without the frame.
+
 A wrong hash, a malformed stream, a non-UTF-8 item or a server error never puts anything in the
 cache that was not verified; a server error after the code keeps the verified code cached.
 
@@ -497,9 +502,12 @@ accepts only `200`, and stops reading at the size limit.
 
 A guest page's logic is a core WebAssembly module that follows the guest contract
 (`docs/GUEST.md`), not Rust source the runtime interprets. `guest` holds everything about one
-except running its code, which is an engine's (`GuestEngine`). No server sends a guest page
-yet and the browser does not load one yet; the embedder (today, tests) opens one with
-`Runtime::open_guest_page(origin, engine, module, info)`, in a tab context of its own.
+except running its code, which is an engine's (`GuestEngine`). The embedder gives the runtime
+its engine (`Runtime::with_guest_engine`; one for every tab), fetches an announced module with
+`Runtime::fetch_guest_module` (from the origin's `/_rweb/guest/<hash>`, at most the announced
+size, verified) and opens the page with `Runtime::open_guest_page(origin, engine, module,
+info)`, in a tab context of its own. The desktop browser does this for a page whose stream
+announced a module (`docs/BROWSER.md`, guest pages).
 
 - **Identity.** A module is its BLAKE3 hash (`ModuleHash`). `VerifiedModule::verify` checks the
   bytes against the announced hash and the size limit; an engine is only ever given a
@@ -522,6 +530,14 @@ yet and the browser does not load one yet; the embedder (today, tests) opens one
 - **The view.** A patch the reader refuses keeps the last good frame, and the guest is sent
   `resync`; a refused snapshot stops it. `GuestPage::tree` is the frame to draw and
   `GuestPage::banner` (one function, from the state) what to show over it.
+- **Log lines.** The `log` records of every call's output (also of a call that failed, which
+  is how a panic's message survives the trap that follows it) go to the page's console: lines
+  of output to `out`, lines of error output and panic messages (`panicked: …`) to `err`, at
+  most 64 per call, each cut at 4096 bytes.
+- **What the embedder reads.** `GuestPage::started` (its start call returned: it ran),
+  `GuestPage::has_work` (input or answers wait and nothing drives it: call `settle`), and
+  `GuestPage::stale_answers` (server function calls answered `stale`: the server runs another
+  build, and the page should be loaded again).
 - **Requests** are carried out by the code interpreted pages use: a `call` by the same server
   function exchange (a `409` is answered `stale` with the server's schema, and no upgrade
   happens); the capability commands by the same checks and work as the capability methods
@@ -547,7 +563,11 @@ deadlines, behind the lock the thread waits on, `WasmtimeEngine::running_deadlin
 resource limiter bounds the whole instance: one memory, growing no further than the limit; at
 most four tables, with at most 100,000 elements between them; one instance per store. Every
 length the guest gives is checked before anything is copied, and compiled modules are kept by
-hash, at most 16.
+hash, at most 16. At most two modules compile at once per engine (`MAX_CONCURRENT_COMPILES`,
+`CompileGate`): the others wait their turn in the order they asked, a compile whose caller went
+away while it waited never starts, and one that started keeps its turn until its thread ends.
+A call that fails hands back what the guest wrote before the failure (`CallFailed`), so its
+log lines are not lost.
 
 ## SDK modules
 

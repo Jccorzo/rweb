@@ -166,7 +166,7 @@ retries automatically only when the response says `X-Rweb-Idempotent: true`.
 ## 5. Serving
 
 `Server` holds one immutable `AppBundle` and a `ServerConfig` (RPC body limit, argument decode
-limits, public origin, zstd level, the wasm shell's files). There is no other state. `Server::router` is an axum router
+limits, public origin, zstd level, the wasm shell's files, the guest module). There is no other state. `Server::router` is an axum router
 with one handler; `Server::serve` serves HTTP/1.1 and HTTP/2 (cleartext with prior knowledge,
 or behind a TLS terminator) and shuts down gracefully, finishing open responses.
 
@@ -187,6 +187,18 @@ or behind a TLS terminator) and shuts down gracefully, finishing open responses.
   under `/_rweb/shell/<hash>/` (`docs/PROTOCOL.md` section 3.3), and every page with boot data
   loads `boot.js` as a module script. Without a shell, pages carry no script but the boot data.
   The example server takes the directory from `RWEB_SHELL_DIR`.
+- **The guest module** (optional): `ServerConfig::with_guest(GuestModule::from_path(path,
+  &bundle)?)` (or `GuestModule::from_bytes`) reads an app's guest module once, at startup, from
+  its self-description (`docs/GUEST.md`, section 10), and refuses one it cannot offer: no
+  self-description, another contract level, a route the app does not have or that renders a
+  document, more than 16 MiB. The frame stream of each page the module lists carries a
+  `GUEST_PAGE` frame right before the props, with the page's input (its props and the schema
+  hash of each server function its code can reach), and the module is served immutable at
+  `/_rweb/guest/<hash>` (`docs/PROTOCOL.md`, sections 3.4 and 4.7). The server never runs the
+  module and links no WebAssembly engine. The example server offers
+  `target/wasm32-unknown-unknown/guest/rweb_example_orders_guest.wasm` when the build tool
+  wrote it, or the file `RWEB_GUEST_MODULE` names (empty: none), and refuses to start with one
+  it cannot offer.
 - **Errors** never show internals: a loader's `4xx` shows its message, everything else is a
   generic message, and the detail goes to `tracing`.
 

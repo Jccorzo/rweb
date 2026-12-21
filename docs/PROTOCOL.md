@@ -65,6 +65,8 @@ Every path the protocol serves starts with `/_rweb/`. Routes of an app may not s
   written as `/`.
 - `GET /_rweb/shell/<hash>/<name>` (and `HEAD`): a file of the wasm shell, when the server is
   configured with one (section 3.3).
+- `GET /_rweb/guest/<hash>` (and `HEAD`): the app's guest module, when the server was given
+  one (section 3.4).
 - Any other path under `/_rweb/`, and `/_rweb` itself, is `404`.
 
 ### 3.1 Page responses
@@ -141,6 +143,25 @@ tag (or `*`) gets `304` with no body. Another hash (an older build), a name not 
 other spelling (uppercase hex, a trailing slash, `.` or `..` segments, percent escapes) and a
 server without a shell are `404`. Other methods are `405` with `Allow: GET, HEAD`.
 
+### 3.4 The guest module
+
+An app may give its server a guest module at startup: its interactive pages compiled to
+WebAssembly, following the guest contract (`docs/GUEST.md`). The server reads the module's
+self-description (`docs/GUEST.md`, section 10) when it starts, refuses to start with a module
+it cannot offer (no self-description, another contract level, a route the app does not have, a
+document page, more than 16 MiB), and announces the module in the frame stream of each page
+whose route the module lists (section 4.7). Without a module the server behaves exactly as it
+would otherwise.
+
+`GET /_rweb/guest/<hash>` serves the module's bytes, `<hash>` being their BLAKE3 hash as 64
+lowercase hex digits. The response is `200` with `Content-Type: application/wasm`,
+`Cache-Control: public, max-age=31536000, immutable`, `ETag: "<hash>"` and
+`X-Content-Type-Options: nosniff`, and the bytes as they are (no content coding); a request
+whose `If-None-Match` lists that tag (or `*`) gets `304` with no body. Another hash, any other
+spelling and a server without a module are `404`. Other methods are `405` with
+`Allow: GET, HEAD`. The hash names the bytes, so a new build is a new address and a client never
+needs to revalidate one it holds.
+
 ## 4. Frame streams
 
 ### 4.1 Stream header
@@ -186,6 +207,7 @@ allocates for a payload only as its bytes arrive.
 | `0x03` | `INITIAL_PROPS_POSTCARD` | no | the page's props, postcard-encoded |
 | `0x04` | `DEFERRED_CODE_ZSTD` | zstd | code bundle (4.5) not needed for the first render |
 | `0x05` | `STREAM_DELTA_POSTCARD` | no | an update of a live stream, postcard-encoded |
+| `0x40` | `GUEST_PAGE` | no | the guest module that may run the page instead of its code (4.7); an optional extension |
 | `0x7F` | `SERVER_ERROR` | no | server error (4.6) |
 
 Unknown kinds in `0x40..=0x7E` are optional extensions: a reader that does not know one skips
@@ -205,6 +227,8 @@ A stream moves through these phases; a frame not allowed in the current phase is
 | awaiting route header | `ROUTE_HEADER` | awaiting code if the header marks any item as bundled; else (`CODE_ONLY`) tail; else awaiting props |
 | awaiting code | `CODE_BUNDLE_ZSTD` | tail if `CODE_ONLY`, else awaiting props |
 | awaiting props | `INITIAL_PROPS_POSTCARD` | tail |
+| awaiting props | `GUEST_PAGE` (a reader that knows it) | awaiting guest props |
+| awaiting guest props | `INITIAL_PROPS_POSTCARD` | tail |
 | tail | `DEFERRED_CODE_ZSTD` (only with `HAS_DEFERRED_CODE`), `STREAM_DELTA_POSTCARD` (only with `LIVE_STREAM`) | tail |
 | failed | nothing | |
 
@@ -212,7 +236,9 @@ A stream moves through these phases; a frame not allowed in the current phase is
 only in tail or failed; ending anywhere else (or inside a frame) is a truncated stream. So:
 exactly one route header, first; exactly one code bundle when the route header announces bundled
 items and none otherwise; the code before the props; exactly one props frame unless
-`CODE_ONLY`, where there is none; nothing after an error.
+`CODE_ONLY`, where there is none; nothing after an error. A reader that knows `GUEST_PAGE`
+allows at most one, right before the props; one that does not skips it (section 4.2), so for
+it the stream is the same stream without that frame, byte for byte.
 
 ### 4.4 Route header
 
@@ -261,6 +287,29 @@ u16               status, with HTTP meanings (500, 404, 503 ...)
 The reference server sends it for a page that does not exist or whose request is bad (then it is
 the only frame, with the same HTTP status), and for a loader that fails after the code went out
 (then it follows the code, and the HTTP status was already `200`).
+
+### 4.7 Guest page
+
+```text
+[u8; 32]          module: the BLAKE3 hash of the module's bytes (its address, section 3.4)
+u32               size: the module's length in bytes
+u32               contract: the guest contract level it speaks
+u32               level: the view vocabulary level it needs
+u32 len, [u8]     input: the start record's `input` for this page
+```
+
+All integers little-endian. Bytes after `input` are ignored, so later fields can be added
+without a new major. For an rweb app `input` is a postcard `PageInput { props, schemas }`
+(`docs/GUEST.md`, section 8): the props, as the props frame carries them, and the schema hash
+(section 8) of each server function the page's code can reach.
+
+The server sends it only in a full stream (not `CODE_ONLY`) of a page whose route the module
+lists, after the code and right before the props, once the page's loader produced them. The
+interpreted page is complete without it: the code and the props are all there, so a client
+that runs the module and one that does not read the same stream, and a client that cannot run
+the module (or chose not to) shows the page interpreted. A client that runs it fetches the
+module from `/_rweb/guest/<module>` on the page's origin, checks its length and hash before
+any engine sees it, and checks `contract` and `level` against its own before fetching.
 
 ## 5. Items and their hashes
 

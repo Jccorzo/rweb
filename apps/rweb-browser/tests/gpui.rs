@@ -55,14 +55,19 @@ struct Harness {
 }
 
 fn open(cx: &mut TestAppContext, fetcher: Rc<dyn Fetcher>) -> Harness {
+    open_with(cx, fetcher, false)
+}
+
+/// A window over `fetcher`, whose runtime runs guest pages when `guests`.
+fn open_with(cx: &mut TestAppContext, fetcher: Rc<dyn Fetcher>, guests: bool) -> Harness {
     cx.executor().allow_parking();
     let embedder = Rc::new(BrowserEmbedder::new());
-    let runtime = Rc::new(rweb_browser::runtime(
-        fetcher,
-        embedder.clone(),
-        RuntimeLimits::DEFAULT,
-        None,
-    ));
+    let runtime = rweb_browser::runtime(fetcher, embedder.clone(), RuntimeLimits::DEFAULT, None);
+    let runtime = Rc::new(if guests {
+        runtime.with_guest_engine(rweb_browser::guest_engine().unwrap())
+    } else {
+        runtime
+    });
     let rt = runtime.clone();
     let window = cx.update(move |cx| {
         rweb_browser::gpui::init(cx);
@@ -343,6 +348,59 @@ async fn browse_find_devtools_and_hot_edit_against_the_example(cx: &mut TestAppC
         .await;
     let text = h.update(cx, |w, _| status(w));
     assert!(text.contains("for $"), "{text}");
+}
+
+/// The example's server offering its guest module (built by the build tool), on a loopback
+/// port.
+fn serve_guest_example() -> (tokio::runtime::Runtime, String) {
+    let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let module = rweb_guest_build::build("rweb-example-orders-guest", &workspace)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .bytes;
+    let bundle = orders::server().bundle().clone();
+    let module = rweb_server::guest::GuestModule::from_bytes(module, &bundle).unwrap();
+    let server = rweb_server::http::Server::new(
+        bundle,
+        rweb_server::http::ServerConfig::default().with_guest(module),
+    );
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let running = rt.block_on(orders::Running::start(server));
+    let origin = running.origin();
+    (rt, origin)
+}
+
+#[gpui_kit::test]
+async fn the_actions_page_runs_as_a_guest_in_the_window(cx: &mut TestAppContext) {
+    let (_server, origin) = serve_guest_example();
+    let h = open_with(cx, network(), true);
+    h.update(cx, |w, cx| {
+        w.submit(&format!("{origin}/orders/1/actions"), cx)
+    });
+    h.ready(cx).await;
+    assert_eq!(
+        h.update(cx, |w, _| w.active().guest_phase()),
+        Some(rweb_browser::guest::GuestPhase::Running)
+    );
+    assert_eq!(h.update(cx, |w, _| status(w)), "Order #1");
+    // A real click in the page area goes to the guest; its server function's answer is drawn.
+    h.frame(cx, |w, cx| w.within("page").click("refresh", cx));
+    h.until(cx, "the refresh to finish", |w, _| status(w) != "Order #1")
+        .await;
+    let text = h.update(cx, |w, _| status(w));
+    assert!(text.contains("for $"), "{text}");
+    let producer = h.update(cx, |w, _| {
+        rweb_browser::devtools::Snapshot::of(w.active()).producer_line()
+    });
+    assert!(
+        producer
+            .as_deref()
+            .is_some_and(|p| p.starts_with("page: guest module ") && p.ends_with("(running)")),
+        "{producer:?}"
+    );
 }
 
 /// The text of the active page's `status` element.

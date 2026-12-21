@@ -6,14 +6,16 @@ page's tree as the view format builds it (`VIEW.md`) and draws it, draws documen
 `rweb-flow`'s `DocumentFlow` and scenes with `rweb-3d`'s `Scene3dView`, and runs page tasks on
 GPUI's foreground executor. Network I/O runs
 on one background thread. A page a server answers with HTML instead goes to the HTML fallback
-(see [HTML pages](#html-pages)).
+(see [HTML pages](#html-pages)). An interactive page whose server announces a guest module runs
+that module instead of its interpreted code (see [Guest pages](#guest-pages)).
 
 The crate builds in two layers:
 
 - Without features (the workspace's minimum Rust): the model. Addresses, the URL bar, history,
   tabs, prompts and pills, find, devtools snapshots, the network thread, the command line, and
   which engine shows a page. Its tests (`tests/controller.rs` against a scripted server,
-  `tests/example.rs` against the orders example, and over real HTTP `tests/navigation.rs`,
+  `tests/example.rs` against the orders example, `tests/guest.rs` with guest pages on the real
+  engine against the orders example, and over real HTTP `tests/navigation.rs`,
   `tests/router.rs`, `tests/surfaces.rs` and `tests/e2e_dual_engine_oauth_handoff.rs`) run with
   plain `cargo test`.
 - Feature `gpui`: the window (`rweb_browser::gpui`) and the
@@ -81,6 +83,75 @@ The options set the HTML fallback policy for the process (see [`WEBVIEW.md`](WEB
 
 The policy is checked before the window opens; a bad one prints what is wrong and the usage,
 and exits with status 2.
+
+`--interpreted` runs every page interpreted, also one whose server announces a guest module:
+the process makes no guest engine. The smoke line is the same either way (`ready` is the
+runtime tab's state); devtools say which produced the page. To compare the two:
+
+```sh
+cargo run -p rweb-guest-build -- rweb-example-orders-guest
+RWEB_ADDR=127.0.0.1:3000 cargo run -p rweb-example-orders
+cargo run -p rweb-browser --features gpui -- --smoke http://127.0.0.1:3000/orders/1/actions
+cargo run -p rweb-browser --features gpui -- --interpreted --smoke http://127.0.0.1:3000/orders/1/actions
+```
+
+The example's server offers the module the build tool wrote, if it is there
+(`target/wasm32-unknown-unknown/guest/`, or the path in `RWEB_GUEST_MODULE`), and says so when
+it starts. With a guest the smoke run's milliseconds also cover fetching, verifying, compiling
+and starting the module.
+
+## Guest pages
+
+When the frame stream of the page a navigation lands on announces a guest module (the
+`GUEST_PAGE` frame, `PROTOCOL.md`), the navigation goes on after the runtime's load: the tab
+fetches the module from `/_rweb/guest/<hash>` on the page's origin (with the origin's cookies,
+at most the announced size, and no more than the 16 MiB module limit), verifies its length and
+BLAKE3 hash before the engine sees it, compiles it, makes an instance and calls its start with
+the page's input from the announcement (`GUEST.md`). The navigation finishes when the start
+call returned (the guest drew its first frame) or the guest fell back; the requests its start
+made are answered afterwards, as the page's tasks. Meanwhile the URL bar's progress says
+"loading the page's module", then "starting the page's module", and the page area is blank:
+the interpreted page is not rendered, so it never makes the requests the guest makes.
+
+The process has one guest engine (Wasmtime, crate `rweb-guest`), shared by every tab, made at
+startup unless `--interpreted` is given. It keeps the last 16 modules it compiled, by hash, so
+a module already compiled in this process starts without compiling again. At most two modules
+compile at once; the others wait their turn, in order. Compiled code is never written to disk,
+and the module's bytes are fetched again in each new process.
+
+A running guest produces the page: its tree is drawn, clicks in the page area go to it, its
+requests (server functions, origin fetches, the store, navigation) are carried out by the same
+code as an interpreted page's, its log lines and panic messages go to the page's console, and
+its prompts and pills are the page's. Its state lives in the guest: back and forward to its
+page start the guest again from the page's input.
+
+A tab moves its guest through one state, kept in one place (`rweb_browser::guest`):
+
+```text
+announced ──▶ fetching ──▶ verified ──▶ compiling ──▶ starting ──▶ running ──▶ stopped
+    │             │            │             │             │
+    └─────────────┴────────────┴─────────────┴─────────────┴──▶ fell back (interpreted)
+```
+
+- **Fell back.** The announcement asks for another contract or a newer vocabulary level than
+  this browser has, the module cannot be fetched, its bytes do not verify, it does not compile
+  or instantiate, or its start call fails: the tab shows the interpreted page (its code and
+  props came in the same stream) and the notice line says why.
+- **Stopped.** The guest ran, then stopped (a trap, its time or memory ran out, a request it
+  had no grant for, malformed output): its last frame stays with a banner saying why, clicks
+  do nothing, and it is not started again. The interpreted page does not take over, since the
+  page's state was the guest's; reload loads the page again.
+- **Closed or left in the middle.** Each navigation begins a new epoch of the tab's guest, and
+  every step writes with the epoch it began in: a tab closed, stopped or navigated while its
+  module is fetched or compiled drops what the fetch or compile brings back, and the guest it
+  was starting is stopped.
+
+**Stale.** A server function the guest calls may be answered `stale`: the server runs a build
+whose schema of that function is not the one in the page's input. The tab then loads the page
+again, once, which brings the server's current announcement and input. If the page that
+reload brought is answered `stale` too, the notice line says so and nothing reloads; the next
+navigation of the user's starts afresh. (An interpreted page handles the same answer in place,
+see `RUNTIME.md`.)
 
 ## Chrome
 
@@ -227,7 +298,13 @@ and grants the page nothing:
 - **Cookies.** The cookies that go to the page's host: name, host-only or `Domain`, path,
   `Secure`, `HttpOnly`, `SameSite` and expiry, and the value unless the cookie is `HttpOnly`.
 - **Engine.** Which engine shows the page (`rust` or `web`), the HTML fallback policy's mode,
-  and how many origins are known to serve rweb frames.
+  and how many origins are known to serve rweb frames; for a Rust page, what produces it:
+  `page: interpreted`, `page: guest module <hash> (running)` (or how far it came), or
+  `page: interpreted (guest module <hash> could not be compiled: …)` after a fallback.
+
+The console of a guest page shows its `log` records: lines of output as `out`, lines of error
+output and panic messages (`panicked: …`) as `err`, at most 64 lines per call and 4096 bytes per
+line, within the tab's console bound.
 
 ## Shortcuts
 
@@ -291,7 +368,9 @@ nodes nested at most 128 deep, a text node counting as a node and a level; a pag
 keeps its last good frame with a banner, or shows the error page), at most 64 queued clipboard, file or
 system-browser requests, at most 64 diagnostics kept per tab, at most 10 redirects across
 origins per navigation, at most 8 hidden web views live per window and at most 256 web view
-events waiting for their tabs. The cookie jar holds at most 50 cookies per domain and 3000
+events waiting for their tabs. Guest pages: a module of at most 16 MiB, at most two compiling
+at once per process, and the guest contract's limits per page (`GUEST.md`, section 6). The
+cookie jar holds at most 50 cookies per domain and 3000
 in all.
 
 Closing a tab closes its runtime tab or its web view: its memory is released, its prompts go,

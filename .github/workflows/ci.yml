@@ -58,6 +58,12 @@ jobs:
       - name: no WebAssembly engine in the runtime or the wasm shell
         run: |
           ! grep -i -E 'wasmtime|cranelift|rweb-guest' runtime-tree.txt shell-tree.txt
+      # The server reads a guest module's self-description and serves its bytes; it never
+      # links an engine.
+      - name: no WebAssembly engine in the server
+        run: |
+          cargo tree -p rweb-server --all-features -e normal,build > server-tree.txt
+          ! grep -i -E 'wasmtime|cranelift|rweb-guest' server-tree.txt
       - run: cargo clippy -p rweb-example-orders-guest --target wasm32-unknown-unknown -- -D warnings
       - run: cargo run -p rweb-guest-build -- rweb-example-orders-guest
 

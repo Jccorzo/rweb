@@ -8,7 +8,7 @@ of each mechanism are in the document named with it.
 | Boundary | Untrusted side | Trusted side | Enforced by |
 |---|---|---|---|
 | Page code | Rust source a server sends | the runtime, the embedder | the hot-ui VM and the runtime's host table ([`RUNTIME.md`](RUNTIME.md)) |
-| Guest page code | a WebAssembly module (no server sends one yet) | the runtime, the embedder, the browser's process | the module's hash, the engine's sandbox and limits, the runtime's checks on every output ([`GUEST.md`](GUEST.md)) |
+| Guest page code | a WebAssembly module a server announces | the runtime, the embedder, the browser's process | the module's hash, the engine's sandbox and limits, the runtime's checks on every output ([`GUEST.md`](GUEST.md)) |
 | The wire | every byte from the network | the decoders | `rweb-protocol`'s frame decoder, the runtime's transport limits ([`PROTOCOL.md`](PROTOCOL.md)) |
 | Capabilities | page code | the user's clipboard, files, other origins | tokens, the grant table, prompts ([`RUNTIME.md`](RUNTIME.md#capabilities), [`BROWSER.md`](BROWSER.md#permissions)) |
 | The GPU | page-written WGSL, glTF files | the driver, other tabs' memory | the shader gate, the glTF loader, per-origin quotas ([`THREE_D.md`](THREE_D.md)) |
@@ -35,8 +35,20 @@ tab's page code and shows it as that tab's error).
 ## Guest page code
 
 A guest page is a core WebAssembly module following the guest contract ([`GUEST.md`](GUEST.md)).
-No server sends one yet and the browser does not load one yet; the runtime and the engine that
-run it are built and tested.
+A server announces it in a page's frame stream and serves it by hash; the desktop browser
+runs it ([`BROWSER.md`](BROWSER.md#guest-pages)).
+
+- **What the server is trusted with.** The module comes from the page's origin, like the page's
+  code, and runs with that origin's grants and no more: a server can make its pages do whatever
+  its interpreted code could, and nothing else. The server checks only what it can without an
+  engine (the module's self-description: the contract level, the routes it serves, that none is
+  a document page); it links no WebAssembly engine, so a module it serves cannot run on it.
+- **What the browser checks before running it.** The announcement's contract level and
+  vocabulary level against its own, and the announced size against the 16 MiB module limit,
+  before fetching anything; the module is fetched from the page's own origin only, at its hash's
+  address, reading at most the announced size; its length and BLAKE3 hash must match the
+  announcement before an engine sees a byte. A module that fails any of these, or does not
+  compile, or whose start fails, is not run, and the page shows interpreted.
 
 - **What it can reach.** One import, `rweb.output`, through which it hands the host bytes. A
   module that imports anything else (WASI, a table, a memory, another function) is refused
@@ -67,10 +79,14 @@ run it are built and tested.
 - **What is not defended yet.** The time budget is per call, so a guest can keep a core busy for
   that long on every input; the browser decides how many guests to run, not the runtime. There
   is no fuel metering, so how far a guest gets within its budget depends on the machine.
-- **Compiling is bounded only by the module's size.** The time and memory a compile takes are
-  not bounded, a compile cannot be cancelled once it starts (its thread runs to the end even
-  when the page has gone), and nothing limits how many compiles run at once. The step that
-  loads guests in the browser has to decide how many it compiles at a time and from whom.
+- **Compiling is bounded by the module's size and by how many run at once.** The browser
+  process has one engine, and the engine compiles at most two modules at a time; the others
+  wait their turn, first come first served, and a page closed while its compile waits never
+  compiles. A compile that started cannot be cancelled: its thread runs to the end even when
+  the page has gone (the result is kept in the engine's cache, by hash, and the page that asked
+  for it drops it), and it keeps its turn until then. The time and memory one compile takes are
+  bounded only by the 16 MiB module limit; there is no limit per origin, so one site can keep
+  both turns busy with its own modules.
 
 ## Capabilities and prompts
 
