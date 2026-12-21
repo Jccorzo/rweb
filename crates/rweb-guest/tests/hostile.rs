@@ -86,6 +86,7 @@ impl Fetcher for Gated {
             })
             .await;
             Ok(Response {
+                reused: None,
                 url: request.url,
                 status: 200,
                 headers: vec![("content-type".into(), "text/plain".into())],

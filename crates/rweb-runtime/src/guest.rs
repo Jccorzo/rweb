@@ -390,6 +390,7 @@ pub async fn fetch_module(
             headers: Vec::new(),
             body: Vec::new(),
             credentials: Credentials::Include(rweb_protocol::cookie::SiteContext::SameSite),
+            idempotent: false,
         })
         .await
         .map_err(|e| ModuleFetchError::Fetch(e.0))?;
@@ -1434,6 +1435,8 @@ fn call(
             &rpc_name,
             rweb_protocol::SchemaHash::from_u64(schema),
             body,
+            // A guest's call does not say whether its function is idempotent: never sent twice.
+            false,
             None,
             &shared.limits,
             &tab.stats,

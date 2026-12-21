@@ -319,6 +319,7 @@ async fn http_get(
             headers: Vec::new(),
             body: Vec::new(),
             credentials,
+            idempotent: false,
         })
         .await;
     match response {

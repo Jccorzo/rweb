@@ -68,6 +68,7 @@ impl Fetcher for WebFetcher {
             // response it did not get from the network).
             let url = response.url();
             Ok(Response {
+                reused: None,
                 url: if url.is_empty() {
                     request.url.clone()
                 } else {

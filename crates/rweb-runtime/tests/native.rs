@@ -329,6 +329,7 @@ fn get(url: impl Into<String>) -> Request {
         headers: vec![("accept".into(), "*/*".into())],
         body: Vec::new(),
         credentials: Credentials::Include(SiteContext::SameSite),
+        idempotent: false,
     }
 }
 
@@ -440,6 +441,7 @@ async fn https_speaks_http2_when_offered_and_keeps_one_connection_per_origin() {
             ],
             body: b"hello".to_vec(),
             credentials: Credentials::Include(SiteContext::SameSite),
+            idempotent: false,
         })
         .await
         .unwrap();
@@ -460,8 +462,8 @@ async fn https_speaks_http1_when_the_server_offers_only_http1() {
             assert_eq!(r.header("x-http-version"), Some("HTTP/1.1"));
             assert_eq!(text(&mut r).await, path);
         }
-        // HTTP/1.1 is one connection per request.
-        assert_eq!(server.accepts(), 2);
+        // The HTTP/1.1 connection is kept and reused.
+        assert_eq!(server.accepts(), 1);
     }
 }
 
@@ -502,6 +504,7 @@ async fn a_get_that_breaks_a_pooled_connection_is_sent_again_and_a_post_is_not()
             headers: Vec::new(),
             body: b"once".to_vec(),
             credentials: Credentials::Include(SiteContext::SameSite),
+            idempotent: false,
         })
         .await
         .unwrap_err();
@@ -548,6 +551,376 @@ async fn an_extra_root_is_trusted_alongside_the_os_store() {
         .await
         .unwrap();
     assert_eq!(r.header("x-http-version"), Some("HTTP/2.0"));
+}
+
+// --- Kept connections -----------------------------------------------------------------------
+
+/// What a keep-alive test server does with one request.
+enum Reply {
+    /// Answers it and keeps the connection open.
+    Answer(Vec<u8>),
+    /// Closes the connection without answering.
+    Close,
+    /// Sends these bytes (part of an answer), then closes the connection.
+    Partial(Vec<u8>),
+}
+
+/// An HTTP/1.1 answer that keeps the connection open.
+fn kept_answer(body: &str) -> Reply {
+    Reply::Answer(
+        format!(
+            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes(),
+    )
+}
+
+/// A plain HTTP/1.1 keep-alive server on an ephemeral loopback port, answering each request as
+/// `reply(connection, request, seen)` says (both counted from 0), and logging what it saw.
+struct KeptServer {
+    served: Served,
+    /// Each request seen: its connection, method and path.
+    seen: Arc<std::sync::Mutex<Vec<(usize, String, String)>>>,
+    /// Fires each time the server sees a connection end (the client closed it, or the server
+    /// did as told).
+    ended: Arc<tokio::sync::Semaphore>,
+}
+
+impl KeptServer {
+    fn url(&self, host: &str, path: &str) -> String {
+        format!("http://{host}:{}{path}", self.served.port())
+    }
+
+    fn accepts(&self) -> usize {
+        self.served.accepts()
+    }
+
+    fn seen(&self) -> Vec<(usize, String, String)> {
+        self.seen.lock().unwrap().clone()
+    }
+
+    /// Waits (bounded, so a regression fails rather than hangs) until `n` connections ended.
+    async fn ended(&self, n: u32) {
+        let wait = self.ended.acquire_many(n);
+        let permit = tokio::time::timeout(Duration::from_secs(60), wait)
+            .await
+            .expect("the connections never ended")
+            .unwrap();
+        permit.forget();
+    }
+}
+
+async fn kept_server<F>(reply: F) -> KeptServer
+where
+    F: Fn(usize, usize, &Seen) -> Reply + Send + Sync + 'static,
+{
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let ended = Arc::new(tokio::sync::Semaphore::new(0));
+    let (counter, log, end) = (accepts.clone(), seen.clone(), ended.clone());
+    let reply = Arc::new(reply);
+    tokio::spawn(async move {
+        while let Ok((mut tcp, _)) = listener.accept().await {
+            let connection = counter.fetch_add(1, Ordering::SeqCst);
+            let (reply, log, end) = (reply.clone(), log.clone(), end.clone());
+            tokio::spawn(async move {
+                let mut request = 0;
+                while let Some(s) = read_request(&mut tcp).await {
+                    log.lock()
+                        .unwrap()
+                        .push((connection, s.method.clone(), s.path.clone()));
+                    match reply(connection, request, &s) {
+                        Reply::Answer(bytes) => {
+                            if tcp.write_all(&bytes).await.is_err() {
+                                break;
+                            }
+                        }
+                        Reply::Close => break,
+                        Reply::Partial(bytes) => {
+                            let _ = tcp.write_all(&bytes).await;
+                            break;
+                        }
+                    }
+                    request += 1;
+                }
+                drop(tcp);
+                end.add_permits(1);
+            });
+        }
+    });
+    KeptServer {
+        served: Served { addr, accepts },
+        seen,
+        ended,
+    }
+}
+
+fn post(url: impl Into<String>) -> Request {
+    Request {
+        method: Method::Post,
+        url: url.into(),
+        headers: Vec::new(),
+        body: b"args".to_vec(),
+        credentials: Credentials::Include(SiteContext::SameSite),
+        idempotent: false,
+    }
+}
+
+/// A fetcher whose kept connections never expire during a test.
+fn keeping(limits: NativeLimits) -> NativeFetcher {
+    NativeFetcher::new(
+        NativeConfig::default().with_limits(limits.with_idle_timeout(Duration::from_secs(86_400))),
+    )
+}
+
+#[tokio::test]
+async fn http1_connections_are_kept_and_reused_by_every_kind_of_request() {
+    let server = kept_server(|_, _, s| kept_answer(&s.path)).await;
+    let fetcher = keeping(NativeLimits::DEFAULT);
+    let mut first = fetcher
+        .fetch(get(server.url("127.0.0.1", "/a")))
+        .await
+        .unwrap();
+    assert_eq!(first.reused, Some(false));
+    assert_eq!(text(&mut first).await, "/a");
+    assert_eq!(fetcher.pool().idle, 1);
+
+    // A page's frame-only answer, a guest module and a server function call: all on the
+    // connection the first request opened.
+    let mut frame = get(server.url("127.0.0.1", "/orders/2"));
+    frame.headers.push(("x-rweb-mode".into(), "frame".into()));
+    frame.credentials = Credentials::Navigation(SiteContext::SameSite);
+    let mut call = post(server.url("127.0.0.1", "/_rweb/rpc/get_order"));
+    call.idempotent = true;
+    for request in [frame, get(server.url("127.0.0.1", "/_rweb/guest/ab")), call] {
+        let mut r = fetcher.fetch(request).await.unwrap();
+        assert_eq!(r.reused, Some(true));
+        read_all(&mut r.body).await.unwrap();
+    }
+    assert_eq!(server.accepts(), 1);
+    assert_eq!(server.seen().len(), 4);
+    assert!(server.seen().iter().all(|(c, _, _)| *c == 0));
+
+    // Over TLS too, when the server offers only HTTP/1.1.
+    let pki = pki();
+    let tls = https_server(server_tls(&pki, &[b"http/1.1"]), echo(), Mode::Normal).await;
+    let fetcher = trusting(&pki, NativeLimits::DEFAULT);
+    for (path, reused) in [("/one", false), ("/two", true)] {
+        let mut r = fetcher
+            .fetch(get(format!("https://localhost:{}{path}", tls.port())))
+            .await
+            .unwrap();
+        assert_eq!(r.header("x-http-version"), Some("HTTP/1.1"));
+        assert_eq!(r.reused, Some(reused));
+        assert_eq!(text(&mut r).await, path);
+    }
+    assert_eq!(tls.accepts(), 1);
+}
+
+#[tokio::test]
+async fn no_connection_crosses_origins_or_carries_a_request_without_credentials() {
+    let server = kept_server(|_, _, s| kept_answer(&s.path)).await;
+    let other = kept_server(|_, _, s| kept_answer(&s.path)).await;
+    let fetcher = keeping(NativeLimits::DEFAULT);
+    let fetch = |request: Request| {
+        let fetcher = fetcher.clone();
+        async move {
+            let mut r = fetcher.fetch(request).await.unwrap();
+            read_all(&mut r.body).await.unwrap();
+            r.reused
+        }
+    };
+    assert_eq!(fetch(get(server.url("127.0.0.1", "/a"))).await, Some(false));
+    // Another port, and another name for the same address, are other origins.
+    assert_eq!(fetch(get(other.url("127.0.0.1", "/b"))).await, Some(false));
+    assert_eq!(fetch(get(server.url("localhost", "/c"))).await, Some(false));
+    assert_eq!(server.accepts(), 2);
+    assert_eq!(other.accepts(), 1);
+
+    // A request without credentials (a page's fetch of another origin) gets a connection of
+    // its own, which is not kept: the next one opens another.
+    let mut omit = get(server.url("127.0.0.1", "/d"));
+    omit.credentials = Credentials::Omit;
+    assert_eq!(fetch(omit.clone()).await, Some(false));
+    assert_eq!(fetch(omit).await, Some(false));
+    assert_eq!(server.accepts(), 4);
+    // Both of them closed; the kept ones are still there and still reused.
+    server.ended(2).await;
+    assert_eq!(fetch(get(server.url("127.0.0.1", "/e"))).await, Some(true));
+    assert_eq!(server.accepts(), 4);
+    assert_eq!(fetcher.pool().idle, 3);
+}
+
+#[tokio::test]
+async fn the_pool_bounds_hold_per_origin_and_in_all() {
+    let server = kept_server(|_, _, s| kept_answer(&s.path)).await;
+    let other = kept_server(|_, _, s| kept_answer(&s.path)).await;
+    let limits = NativeLimits::DEFAULT
+        .with_max_connections_per_origin(1)
+        .with_max_connections(1);
+    let fetcher = keeping(limits);
+    // Two answers open at once: the second request finds the one kept connection in use and
+    // gets one that is not kept.
+    let mut a = fetcher
+        .fetch(get(server.url("127.0.0.1", "/a")))
+        .await
+        .unwrap();
+    let mut b = fetcher
+        .fetch(get(server.url("127.0.0.1", "/b")))
+        .await
+        .unwrap();
+    assert_eq!(server.accepts(), 2);
+    assert_eq!(fetcher.pool().in_use, 1);
+    read_all(&mut a.body).await.unwrap();
+    read_all(&mut b.body).await.unwrap();
+    server.ended(1).await;
+    assert_eq!(fetcher.pool().idle, 1);
+    let mut c = fetcher
+        .fetch(get(server.url("127.0.0.1", "/c")))
+        .await
+        .unwrap();
+    assert_eq!(c.reused, Some(true));
+    read_all(&mut c.body).await.unwrap();
+
+    // The total bound: the other origin's connection is not kept while this one is.
+    for _ in 0..2 {
+        let mut r = fetcher
+            .fetch(get(other.url("127.0.0.1", "/x")))
+            .await
+            .unwrap();
+        assert_eq!(r.reused, Some(false));
+        read_all(&mut r.body).await.unwrap();
+    }
+    assert_eq!(other.accepts(), 2);
+    assert_eq!(server.accepts(), 2);
+
+    // No connection is kept at all with a bound of 0.
+    let fetcher = keeping(NativeLimits::DEFAULT.with_max_connections_per_origin(0));
+    for _ in 0..2 {
+        let mut r = fetcher
+            .fetch(get(other.url("127.0.0.1", "/y")))
+            .await
+            .unwrap();
+        assert_eq!(r.reused, Some(false));
+        read_all(&mut r.body).await.unwrap();
+    }
+    assert_eq!(other.accepts(), 4);
+    assert_eq!(fetcher.pool(), Default::default());
+}
+
+#[tokio::test]
+async fn a_kept_connection_closes_once_idle_past_the_idle_timeout() {
+    let server = kept_server(|_, _, s| kept_answer(&s.path)).await;
+    let limits = NativeLimits::DEFAULT.with_idle_timeout(Duration::from_millis(1));
+    let fetcher = NativeFetcher::new(NativeConfig::default().with_limits(limits));
+    let mut r = fetcher
+        .fetch(get(server.url("127.0.0.1", "/a")))
+        .await
+        .unwrap();
+    read_all(&mut r.body).await.unwrap();
+    // The fetcher closes it: the server sees it end, and the pool no longer has it.
+    server.ended(1).await;
+    assert_eq!(fetcher.pool(), Default::default());
+    let mut r = fetcher
+        .fetch(get(server.url("127.0.0.1", "/b")))
+        .await
+        .unwrap();
+    assert_eq!(r.reused, Some(false));
+    read_all(&mut r.body).await.unwrap();
+    assert_eq!(server.accepts(), 2);
+}
+
+#[tokio::test]
+async fn an_answer_dropped_before_its_end_closes_its_connection() {
+    let server = kept_server(|_, _, s| kept_answer(&s.path)).await;
+    let fetcher = keeping(NativeLimits::DEFAULT);
+    let r = fetcher
+        .fetch(get(server.url("127.0.0.1", "/long")))
+        .await
+        .unwrap();
+    drop(r);
+    server.ended(1).await;
+    assert_eq!(fetcher.pool(), Default::default());
+}
+
+#[tokio::test]
+async fn a_kept_connection_closed_without_an_answer_is_retried_once_only_if_repeatable() {
+    // Each connection answers its first request and closes at its second, unanswered: the
+    // second request on a kept connection gets no byte back.
+    let closing = || {
+        kept_server(|_, n, s| {
+            if n == 0 {
+                kept_answer(&s.path)
+            } else {
+                Reply::Close
+            }
+        })
+    };
+    for (request, retried) in [
+        (get as fn(String) -> Request, true),
+        (post, false),
+        (
+            |url| {
+                let mut call = post(url);
+                call.idempotent = true;
+                call
+            },
+            true,
+        ),
+    ] {
+        let server = closing().await;
+        let fetcher = keeping(NativeLimits::DEFAULT);
+        let mut r = fetcher
+            .fetch(get(server.url("127.0.0.1", "/a")))
+            .await
+            .unwrap();
+        read_all(&mut r.body).await.unwrap();
+        let outcome = fetcher.fetch(request(server.url("127.0.0.1", "/b"))).await;
+        let to_b = server.seen().iter().filter(|(_, _, p)| p == "/b").count();
+        if retried {
+            let mut r = outcome.unwrap();
+            assert_eq!(r.reused, Some(false));
+            assert_eq!(text(&mut r).await, "/b");
+            assert_eq!((server.accepts(), to_b), (2, 2));
+        } else {
+            let err = outcome.unwrap_err();
+            assert!(err.0.contains("/b"), "{err}");
+            assert_eq!((server.accepts(), to_b), (1, 1));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_half_received_answer_is_never_retried() {
+    for part in [
+        &b"HTTP/1.1 200 OK\r\ncontent-le"[..],
+        &b"HTTP/1.1 200 OK\r\ncontent-length: 10\r\n\r\nhalf"[..],
+    ] {
+        let server = kept_server(move |_, n, s| {
+            if n == 0 {
+                kept_answer(&s.path)
+            } else {
+                Reply::Partial(part.to_vec())
+            }
+        })
+        .await;
+        let fetcher = keeping(NativeLimits::DEFAULT);
+        let mut r = fetcher
+            .fetch(get(server.url("127.0.0.1", "/a")))
+            .await
+            .unwrap();
+        read_all(&mut r.body).await.unwrap();
+        let failed = match fetcher.fetch(get(server.url("127.0.0.1", "/b"))).await {
+            Err(e) => e,
+            Ok(mut r) => read_all(&mut r.body).await.unwrap_err(),
+        };
+        assert!(failed.0.contains("/b"), "{failed}");
+        assert_eq!(server.accepts(), 1);
+        assert_eq!(server.seen().len(), 2);
+    }
 }
 
 // --- Plain HTTP -----------------------------------------------------------------------------
@@ -761,6 +1134,7 @@ async fn same_origin_redirects_are_followed_for_get() {
             headers: Vec::new(),
             body: b"x".to_vec(),
             credentials: Credentials::Include(SiteContext::SameSite),
+            idempotent: false,
         })
         .await
         .unwrap();

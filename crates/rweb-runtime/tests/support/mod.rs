@@ -158,6 +158,7 @@ impl Fetcher for Server {
         Box::pin(async move {
             let a = found.ok_or_else(|| FetchError(format!("no answer for {}", request.url)))?;
             Ok(Response {
+                reused: None,
                 url: request.url,
                 status: a.status,
                 headers: a.headers,

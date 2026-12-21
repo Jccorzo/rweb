@@ -2635,6 +2635,7 @@ impl<B: TabBackend> TabHandle<B> {
                 &rpc_name,
                 stub.schema,
                 body,
+                stub.idempotent,
                 Some(&digest),
                 &shared.limits,
                 &ctx.stats,

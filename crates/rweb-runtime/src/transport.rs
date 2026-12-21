@@ -65,6 +65,11 @@ pub enum Credentials {
     /// cookies of its own. The context says who started the navigation (see
     /// [`SiteContext`]).
     Navigation(SiteContext),
+    /// A request for a page fetched ahead of a navigation the user may start (see
+    /// [`crate::ahead`]): the jar's cookies go exactly as with the navigation's `Navigation`,
+    /// and none of the answer's `Set-Cookie` headers are stored: a page the user did not open
+    /// sets nothing; the navigation's own request, if it comes, stores what it gets.
+    Ahead(SiteContext),
     /// No cookies go, and none are stored from the response: `CrossOriginHttp` requests.
     Omit,
 }
@@ -82,6 +87,11 @@ pub struct Request {
     pub body: Vec<u8>,
     /// Whether cookies go with it.
     pub credentials: Credentials,
+    /// Whether sending it twice has the effect of sending it once, beyond what its method
+    /// says: a server function call marked `#[server(idempotent)]`. A fetcher that keeps
+    /// connections sends a `GET` or such a request once more when a kept connection failed it
+    /// before any byte of the answer arrived, and no other.
+    pub idempotent: bool,
 }
 
 impl Request {
@@ -105,6 +115,10 @@ pub struct Response {
     pub headers: Vec<(String, String)>,
     /// The body.
     pub body: Body,
+    /// Whether it came on a connection kept from an earlier request (`Some(true)`) or on a
+    /// new one (`Some(false)`); `None` from a fetcher that cannot tell (the browser's
+    /// `fetch`). When redirects were followed, it is the last hop's.
+    pub reused: Option<bool>,
 }
 
 impl fmt::Debug for Response {
@@ -113,6 +127,7 @@ impl fmt::Debug for Response {
             .field("url", &self.url)
             .field("status", &self.status)
             .field("headers", &self.headers)
+            .field("reused", &self.reused)
             .finish_non_exhaustive()
     }
 }
@@ -407,6 +422,7 @@ pub fn page_request(
         headers,
         body: Vec::new(),
         credentials: Credentials::Navigation(site),
+        idempotent: false,
     }
 }
 
@@ -679,6 +695,7 @@ pub async fn fetch_asset(
             headers: Vec::new(),
             body: Vec::new(),
             credentials: Credentials::Include(SiteContext::SameSite),
+            idempotent: false,
         })
         .await
         .map_err(|e| LoadError::Fetch(e.0))?;
@@ -719,6 +736,7 @@ pub async fn fetch_symbols(
                 headers: Vec::new(),
                 body: Vec::new(),
                 credentials: Credentials::Include(SiteContext::SameSite),
+                idempotent: false,
             })
             .await
             .map_err(|e| LoadError::Fetch(e.0))?;
@@ -818,6 +836,7 @@ impl rweb::rpc::RpcTransport for ServerRpc {
                 &request.name,
                 request.schema,
                 request.body,
+                request.idempotent,
                 None,
                 &limits,
                 &stats,
@@ -850,7 +869,9 @@ pub enum RpcOutcome {
 }
 
 /// One server function exchange: `POST` the argument bytes with the schema hash and the cache
-/// digest, and read the answer within the response bound. Failures are typed [`RpcError`]s.
+/// digest, and read the answer within the response bound. `idempotent` says the function was
+/// declared `#[server(idempotent)]` ([`Request::idempotent`]). Failures are typed
+/// [`RpcError`]s.
 #[allow(clippy::too_many_arguments)]
 pub async fn rpc_exchange(
     fetcher: &dyn Fetcher,
@@ -858,6 +879,7 @@ pub async fn rpc_exchange(
     name: &RpcName,
     schema: SchemaHash,
     body: Vec<u8>,
+    idempotent: bool,
     digest: Option<&CacheDigest>,
     limits: &RuntimeLimits,
     stats: &TransferStats,
@@ -878,6 +900,7 @@ pub async fn rpc_exchange(
             headers,
             body,
             credentials: Credentials::Include(SiteContext::SameSite),
+            idempotent,
         })
         .await
         .map_err(|e| RpcError::Transport(e.0))?;
@@ -1065,6 +1088,7 @@ pub(crate) mod test_support {
                 let c =
                     found.ok_or_else(|| FetchError(format!("no answer for {}", request.url)))?;
                 Ok(Response {
+                    reused: None,
                     url: request.url.clone(),
                     status: c.status,
                     headers: c.headers,
@@ -1133,6 +1157,7 @@ mod tests {
         }
         pipe.close();
         let response = Response {
+            reused: None,
             url: "http://o/p".into(),
             status: 200,
             headers: vec![("content-type".into(), http::MEDIA_FRAME.into())],
@@ -1162,6 +1187,7 @@ mod tests {
         }
         pipe.close();
         let response = Response {
+            reused: None,
             url: "http://o/p".into(),
             status: 200,
             headers: vec![("content-type".into(), http::MEDIA_FRAME.into())],
@@ -1222,6 +1248,7 @@ mod tests {
         let bytes = stream_bytes(&["fn a() {}"], &[1]);
         for cut in [3, bytes.len() - 1] {
             let r = Response {
+                reused: None,
                 url: "http://o/p".into(),
                 status: 200,
                 headers: vec![("content-type".into(), http::MEDIA_FRAME.into())],
@@ -1242,6 +1269,7 @@ mod tests {
         let mut garbled = bytes.clone();
         garbled[0] = b'X';
         let r = Response {
+            reused: None,
             url: "http://o/p".into(),
             status: 200,
             headers: vec![("content-type".into(), http::MEDIA_FRAME.into())],
@@ -1374,6 +1402,7 @@ mod tests {
                 &name,
                 SchemaHash::from_u64(1),
                 vec![],
+                false,
                 None,
                 &limits,
                 &stats,
@@ -1487,6 +1516,7 @@ mod tests {
                 &name,
                 SchemaHash::from_u64(1),
                 vec![1],
+                false,
                 None,
                 &limits,
                 &stats,
@@ -1518,6 +1548,7 @@ mod tests {
                 &name,
                 SchemaHash::from_u64(1),
                 vec![],
+                false,
                 None,
                 &small,
                 &stats

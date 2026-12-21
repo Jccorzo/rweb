@@ -151,6 +151,7 @@ impl Fetcher for ThreadedFetcher {
                 .map_err(|_| FetchError("the network thread dropped the request".into()))??;
             let body: Body = Box::pin(ChannelBody(head.body));
             Ok(Response {
+                reused: None,
                 url: head.url,
                 status: head.status,
                 headers: head.headers,
@@ -222,6 +223,7 @@ mod tests {
                     Poll::Ready(Some(Ok(url.clone().into_bytes())))
                 });
                 Ok(Response {
+                    reused: None,
                     url: request.url,
                     status: 200,
                     headers: vec![("x-test".into(), "1".into())],
@@ -251,6 +253,7 @@ mod tests {
             headers: vec![],
             body: vec![],
             credentials: rweb_runtime::transport::Credentials::Omit,
+            idempotent: false,
         }
     }
 
