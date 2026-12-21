@@ -635,6 +635,13 @@ Nothing is on crates.io; every crate has `publish = false`.
 
 ### Fixed
 
+- `rweb-browser`: a load that ends without the page after its stream announced a guest
+  module (the stream fails or is cut short, the server answers an error, the connection dies)
+  ends the page's guest run in the same move (`GuestStep::Load`): nothing stays fetching or
+  compiling, the work preparing the module is dropped, a late answer lands nowhere, and the
+  notice line and devtools say what the tab's error says. `rweb-runtime` adds
+  `TabInstance::last_announced`, the module the newest navigation's stream announced, also
+  after its load failed.
 - `apps/rweb-browser`: the keyboard focus no longer stays in a text field that is not drawn (the
   URL bar of a tab that closed while it was being edited), which left the shortcuts dead; a late
   blur of the URL bar no longer ends the typing in a new tab's URL bar.

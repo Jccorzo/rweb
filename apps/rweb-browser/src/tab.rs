@@ -1072,7 +1072,7 @@ impl BrowserTab {
                     join(prepare, frame).await;
                 }
             };
-            join(load, early).await;
+            load_and(&h, load, early).await;
             if let Some((cell, runtime)) = guest {
                 after_load(&h, cell, epoch, runtime).await;
             }
@@ -1569,7 +1569,10 @@ impl BrowserTab {
                     banner: Some(not_interactive()),
                 };
             }
-            if let Some((step, reason)) = self.guest_failure() {
+            // A load that failed shows the tab's own error (its heading, its last good page).
+            if let Some((step, reason)) =
+                self.guest_failure().filter(|(s, _)| *s != GuestStep::Load)
+            {
                 return PageView::Error(guest_error(crate::guest::failure_notice(step, &reason)));
             }
             if self.guest_phase().is_some_and(|p| p.pending()) {
@@ -1598,16 +1601,23 @@ impl BrowserTab {
     }
 
     /// Why the guest of the page shown could not run, if it could not: the run bound to the
-    /// page the runtime tab holds, or the one refused for the page its load failed on. The one
-    /// definition the page area, the URL bar and the notice line read.
+    /// page the runtime tab holds, or the one ended for the load that failed (refused at its
+    /// offer, or failed with the load, [`GuestStep::Load`]). The one definition the page area,
+    /// the URL bar and the notice line read.
     pub fn guest_failure(&self) -> Option<(GuestStep, String)> {
         if let Some(GuestPhase::Failed { step, reason }) = self.guest_phase() {
             return Some((step, reason));
         }
-        if self.no_guest_offered() {
+        if self.runtime_failed() {
             return self.guest.borrow().failure();
         }
         None
+    }
+
+    /// Whether the runtime tab's load failed.
+    fn runtime_failed(&self) -> bool {
+        self.runtime_tab()
+            .is_some_and(|t| matches!(t.borrow().state(), TabState::Failed { .. }))
     }
 
     /// Whether the runtime tab is loading a page (or holds one for its guest).
@@ -1979,6 +1989,15 @@ impl BrowserTab {
         if self.no_guest_offered() {
             return Some(Producer::NoModule);
         }
+        if let Some((step @ GuestStep::Load, reason)) = self.guest_failure()
+            && let Some(module) = self.guest.borrow().announced()
+        {
+            return Some(Producer::Guest {
+                module,
+                phase: GuestPhase::Failed { step, reason },
+                from: None,
+            });
+        }
         let key = self.shown_key()?;
         let module = {
             let instance = t.borrow();
@@ -2105,6 +2124,15 @@ impl Producer {
             Self::Data => "drawn from the server's data (no code)".into(),
             Self::NoModule => "none (the server offered no guest module for it)".into(),
             Self::Guest {
+                phase:
+                    GuestPhase::Failed {
+                        step: GuestStep::Load,
+                        reason,
+                    },
+                module,
+                ..
+            } => format!("guest module {module} (not run: the page's load failed: {reason})"),
+            Self::Guest {
                 phase: GuestPhase::Failed { step, reason },
                 module,
                 ..
@@ -2130,9 +2158,12 @@ impl Producer {
     }
 }
 
-/// What follows a load: a held page's guest starts (its module prepared now if the stream's
-/// announcement was not seen early); a page that came with no module, or with no input for
-/// it, fails its run at the offer.
+/// What follows a load: the one place that decides how its guest's run goes on. A held page's
+/// guest starts (its module prepared now if the stream's announcement was not seen early); a
+/// page that came with no module the tab can run fails its run at the offer; a load that ended
+/// any other way without the page (its stream failed, was cut short or was of another protocol
+/// major, the server answered an error, the connection died) fails the run it announced, with
+/// what the tab's error says (see [`crate::guest`]).
 async fn after_load(h: &TabHandle, cell: Rc<RefCell<GuestCell>>, epoch: u64, runtime: Rc<Runtime>) {
     let tab = h.context().tab;
     let held = {
@@ -2143,15 +2174,23 @@ async fn after_load(h: &TabHandle, cell: Rc<RefCell<GuestCell>>, epoch: u64, run
         }
     };
     let Some((page, held)) = held else {
-        let refused = match h.borrow().state() {
+        let instance = h.borrow();
+        let (refused, reason) = match instance.state() {
             TabState::Failed {
                 error: e @ TabError::NoGuest(_),
                 ..
-            } => Some(e.to_string()),
-            _ => None,
+            } => (true, e.to_string()),
+            TabState::Failed { error, .. } => (false, error.to_string()),
+            _ => (false, "the load ended without the page".to_owned()),
         };
-        if let Some(reason) = refused {
-            cell.borrow_mut().refuse(epoch, reason);
+        let module = instance
+            .last_announced()
+            .map(|offer| rweb_runtime::guest::ModuleHash(offer.module));
+        let mut cell = cell.borrow_mut();
+        if refused {
+            cell.refuse(epoch, reason);
+        } else {
+            cell.load_failed(epoch, module, reason);
         }
         return;
     };
@@ -2185,6 +2224,33 @@ async fn after_load(h: &TabHandle, cell: Rc<RefCell<GuestCell>>, epoch: u64, run
     };
     let origin = h.context().origin.clone();
     crate::guest::start(cell, epoch, runtime, &origin, (tab, page), info).await;
+}
+
+/// Runs the load and `early` (the work that began with its stream: the module's preparation and
+/// the first frame) together. When the load ends with the page held for its guest, `early` goes
+/// on to its end; when it ends any other way, `early` is dropped there and then, with the fetch
+/// or the compile it was waiting for, and [`after_load`] ends the run.
+async fn load_and(h: &TabHandle, load: impl Future<Output = ()>, early: impl Future<Output = ()>) {
+    let mut load = std::pin::pin!(load);
+    let mut early = std::pin::pin!(early);
+    let (mut loaded, mut early_done) = (false, false);
+    std::future::poll_fn(|cx| {
+        if !loaded {
+            loaded = load.as_mut().poll(cx).is_ready();
+        }
+        if loaded && !matches!(h.borrow().state(), TabState::Held { .. }) {
+            return Poll::Ready(());
+        }
+        if !early_done {
+            early_done = early.as_mut().poll(cx).is_ready();
+        }
+        if loaded && early_done {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await
 }
 
 /// Runs `a` and `b` together; resolves when both did.

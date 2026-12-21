@@ -248,6 +248,17 @@ holds it, and the guest starts once it is compiled and bound. Each move is made 
   | compile | It is not valid WebAssembly, imports what the host does not offer, lacks an export, or does not instantiate |
   | start | Its start call traps, gives up (a code other than 0), runs out of time or memory, or hands over output the view format refuses, before it returned: the guest stopped before its first frame |
   | interrupted | The user stopped the load before the guest ran |
+  | load | The load ended without the page after its stream announced the module: the stream failed or was cut short, the server answered an error, or the connection died |
+
+  A run belongs to one load. When the load ends without the page held, the run fails at
+  `load` in the same move, decided in one place (`after_load` in `rweb_browser::tab`, reached
+  however the load failed): the work preparing its module is dropped with it (a compile
+  waiting for its turn never starts), and an answer that comes later is refused, since the run
+  no longer fetches or compiles. The page area shows the tab's own error, as for any load that
+  failed, not the server's first frame; the notice line (`This page could not be loaded: …`)
+  and devtools (`page: guest module <hash> (not run: the page's load failed: …)`) say what the
+  tab's error says. A stream of another major is refused at its header, before any module is
+  announced, so no guest is ever on its way for it.
 
 - **Stopped.** The guest ran, then stopped (a trap, its time or memory ran out, a request it
   had no grant for, malformed output): its last frame stays with a banner saying why, clicks

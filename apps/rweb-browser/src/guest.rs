@@ -27,6 +27,7 @@
 //!   Page ──Fail(compile | start)──▶ Failed    (it stopped before it ran; the guest page closes)
 //!   any before Page ──Fail(offer)──▶ Failed   (the runtime tab cannot run the module)
 //!   any before it ran ──Fail(interrupted)──▶ Failed  (the user stopped the load)
+//!   any unbound ──Fail(load)──▶ Failed        (the load ended without the page: see below)
 //!   any unbound ──Bind(page)──▶ same          (the page was held: its key and path)
 //!   any ──begin──▶ (none)                     (a new navigation, a reload, close)
 //! ```
@@ -65,6 +66,8 @@
 //!                                                (the load brought another kind of page)
 //!   Shown ──the run fails──▶ Inert               (the clicks that waited are dropped)
 //!   None | Shown (ahead) ──Arrive, the run failed──▶ Inert
+//!   Shown | Data | Inert ──the load fails──▶ TakenOver(Replaced by the load)
+//!                                                (the tab's error shows; nothing arrives later)
 //! ```
 //!
 //! A held frame shows as the page of the navigation that follows the link, whatever id the
@@ -97,6 +100,14 @@
 //!   instantiate, or its start call fails or it stops before that call returned (before its
 //!   first frame);
 //! - the user stopped the load before it ran.
+//!
+//! A run belongs to one load. When that load ends without the page held (its stream fails or
+//! is cut short, the server answers an error, the connection dies), the run fails in the same move ([`GuestStep::Load`], with what the tab's error says),
+//! from the one place the browser tab decides how a load ended: nothing of it stays on its way,
+//! the work that was preparing its module is dropped with the navigation's early half (a
+//! compile waiting for its turn never starts), and whatever an answer brings later is refused,
+//! since the run is no longer fetching or compiling. The page area then shows the tab's own
+//! error, as for any load that failed; the notice line and devtools say it.
 //!
 //! The page then shows the server's first frame when there is one (`Inert`), marked as not
 //! interactive: clicks on it do nothing and are not queued. Without a frame the page area is
@@ -141,6 +152,8 @@ pub enum GuestStep {
     Start,
     /// The user stopped the load before it ran.
     Interrupted,
+    /// The page's load ended without the page (the tab's error says why).
+    Load,
 }
 
 impl GuestStep {
@@ -152,7 +165,7 @@ impl GuestStep {
             Self::Verify => "verified",
             Self::Compile => "compiled",
             Self::Start => "started",
-            Self::Interrupted => "run",
+            Self::Interrupted | Self::Load => "run",
         }
     }
 }
@@ -164,6 +177,7 @@ pub fn failure_notice(step: GuestStep, reason: &str) -> String {
         GuestStep::Offer => {
             format!("This page cannot run here: {reason}. It does not respond to input.")
         }
+        GuestStep::Load => format!("This page could not be loaded: {reason}."),
         GuestStep::Interrupted => "The load was stopped before this page's module ran; it does not respond to input. Load \
              the page again to run it."
             .to_owned(),
@@ -646,6 +660,8 @@ impl GuestCell {
                     (_, GuestMove::Fail { step, .. }) => match (&r.run, step) {
                         (_, GuestStep::Offer) => before_page,
                         (_, GuestStep::Interrupted) => before_page || not_started,
+                        // Whatever the run was doing: its page never came.
+                        (_, GuestStep::Load) => r.bound.is_none(),
                         // Bytes from the stream that fail are fetched again (`Refetch`): only
                         // the fetch from the module's address fails a run.
                         (
@@ -689,6 +705,34 @@ impl GuestCell {
                     return Advanced::Refused;
                 }
             },
+            GuestMove::Fail {
+                step: GuestStep::Load,
+                reason,
+            } => {
+                // The tab's error replaces what showed of the page.
+                let dropped = match std::mem::replace(&mut self.framing, Framing::None) {
+                    Framing::Shown { clicks, .. } => Some(clicks.len()),
+                    Framing::Data { .. } | Framing::Inert { .. } => Some(0),
+                    other => {
+                        self.framing = other;
+                        None
+                    }
+                };
+                if let Some(dropped) = dropped {
+                    self.framing = Framing::TakenOver {
+                        takeover: Takeover::Replaced {
+                            by: TakenBy::Load,
+                            dropped,
+                        },
+                        continued: None,
+                    };
+                    self.replaced += 1;
+                }
+                GuestRun::Failed {
+                    step: GuestStep::Load,
+                    reason,
+                }
+            }
             GuestMove::Fail { step, reason } => {
                 // The frame that shows stays, and no longer takes clicks.
                 self.framing = match std::mem::replace(&mut self.framing, Framing::None) {
@@ -714,7 +758,18 @@ impl GuestCell {
     /// [`GuestCell::apply`] for the epoch's first frame: where a `Framing` moves. See the
     /// module documentation.
     fn frame_move(&mut self, epoch: u64, mv: FrameMove) -> Advanced {
-        if epoch != self.epoch {
+        // Nothing of a page shows once its load failed.
+        let load_failed = matches!(
+            &self.run,
+            Some(Run {
+                run: GuestRun::Failed {
+                    step: GuestStep::Load,
+                    ..
+                },
+                ..
+            })
+        );
+        if epoch != self.epoch || load_failed {
             return Advanced::Refused;
         }
         let started = matches!(
@@ -1031,6 +1086,36 @@ impl GuestCell {
                 reason,
             },
         )
+    }
+
+    /// The load of epoch `epoch` ended without the page, for `reason` (what the tab's error
+    /// says), after its stream announced `module`: its run fails ([`GuestStep::Load`]) unless
+    /// the page was held and bound; one is made for it when the load ended before the
+    /// navigation saw the announcement, so how the load ended does not depend on that. Returns
+    /// whether it applied (`false` also when the load announced no module).
+    pub fn load_failed(&mut self, epoch: u64, module: Option<ModuleHash>, reason: String) -> bool {
+        if epoch == self.epoch
+            && self.run.is_none()
+            && let Some(module) = module
+        {
+            self.run = Some(Run {
+                module: Some(module),
+                bound: None,
+                run: GuestRun::Announced,
+            });
+        }
+        self.advance(
+            epoch,
+            GuestMove::Fail {
+                step: GuestStep::Load,
+                reason,
+            },
+        )
+    }
+
+    /// The module this epoch's load announced, bound to a page or not.
+    pub fn announced(&self) -> Option<ModuleHash> {
+        self.run.as_ref()?.module
     }
 
     /// The user stopped the load of epoch `epoch` while its guest was on its way: it fails
@@ -1399,6 +1484,90 @@ mod tests {
             step,
             reason: "no".into(),
         }
+    }
+
+    #[test]
+    fn a_load_that_ends_without_the_page_ends_its_run_whatever_it_was_doing() {
+        let failed = |cell: &GuestCell| {
+            matches!(
+                cell.progress(),
+                Some(GuestPhase::Failed { step: GuestStep::Load, ref reason }) if reason == "cut"
+            )
+        };
+        // Fetching from the stream or the address, or compiling, its frame shown and clicked.
+        for steps in [
+            &[GuestMove::Fetch(Awaiting::Stream)][..],
+            &[GuestMove::Fetch(Awaiting::Address)],
+            &[
+                GuestMove::Fetch(Awaiting::Address),
+                GuestMove::Verified(ModuleFrom::Fetched),
+            ],
+        ] {
+            let (mut cell, epoch) = announced();
+            for step in steps.iter().map(|m| match m {
+                GuestMove::Fetch(a) => GuestMove::Fetch(*a),
+                GuestMove::Verified(f) => GuestMove::Verified(*f),
+                _ => unreachable!(),
+            }) {
+                assert!(cell.advance(epoch, step));
+            }
+            assert!(cell.advance(epoch, arrive(b"frame", 4)));
+            assert!(cell.advance(epoch, click(2)));
+            assert!(cell.load_failed(epoch, None, "cut".into()));
+            assert!(failed(&cell), "{:?}", cell.progress());
+            assert!(!cell.progress().unwrap().pending());
+            // The tab's error replaces the frame; the click that waited is dropped.
+            assert_eq!(
+                cell.frame_phase(),
+                Some(FramePhase::TakenOver(Takeover::Replaced {
+                    by: TakenBy::Load,
+                    dropped: 1
+                }))
+            );
+            assert!(cell.frame_shown().is_none() && cell.frame_inert().is_none());
+            // Whatever the fetch or the compile brings back, or the stream, lands nowhere.
+            assert!(!cell.advance(epoch, GuestMove::Refetch));
+            assert!(!cell.advance(epoch, GuestMove::Verified(ModuleFrom::Fetched)));
+            assert!(!cell.advance(epoch, GuestMove::Verified(ModuleFrom::Stream)));
+            assert!(!cell.advance(epoch, fail(GuestStep::Compile)));
+            assert!(!cell.advance(epoch, arrive(b"frame", 4)));
+            assert!(!cell.advance(epoch, click(3)));
+            assert!(failed(&cell));
+            // A new navigation starts over.
+            let next = cell.begin();
+            assert_eq!(cell.progress(), None);
+            assert!(cell.announce(next, ModuleHash::of(b"m")));
+        }
+
+        // A run that failed before (its fetch) says the load's error instead: its page never
+        // came. Its inert frame goes too.
+        let (mut cell, epoch) = announced();
+        assert!(cell.advance(epoch, GuestMove::Fetch(Awaiting::Address)));
+        assert!(cell.advance(epoch, fail(GuestStep::Fetch)));
+        assert!(cell.advance(epoch, arrive(b"frame", 4)));
+        assert_eq!(cell.frame_phase(), Some(FramePhase::Inert));
+        assert!(cell.load_failed(epoch, None, "cut".into()));
+        assert!(failed(&cell));
+        assert!(cell.frame_inert().is_none());
+
+        // The load ended before the navigation saw the announcement: a run is made for it, and
+        // ends the same way. Without an announcement there is none to end.
+        let mut cell = GuestCell::default();
+        let epoch = cell.begin();
+        assert!(cell.load_failed(epoch, Some(ModuleHash::of(b"m")), "cut".into()));
+        assert!(failed(&cell));
+        assert_eq!(cell.announced(), Some(ModuleHash::of(b"m")));
+        let mut cell = GuestCell::default();
+        let epoch = cell.begin();
+        assert!(!cell.load_failed(epoch, None, "cut".into()));
+        assert_eq!(cell.progress(), None);
+
+        // An older navigation's load ends nothing of a newer one.
+        let (mut cell, old) = announced();
+        let new = cell.begin();
+        assert!(cell.announce(new, ModuleHash::of(b"n")));
+        assert!(!cell.load_failed(old, None, "cut".into()));
+        assert_eq!(cell.progress(), Some(GuestPhase::Announced));
     }
 
     #[test]
