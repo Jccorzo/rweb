@@ -439,3 +439,71 @@ fn a_fetch_ahead_never_compiles_runs_or_stores_anything() {
     assert_eq!(h.context().console.borrow().lines().count(), 0);
     assert_eq!(s.server.requests.borrow().len(), 2, "no symbol fetch");
 }
+
+#[test]
+fn nothing_fetched_ahead_is_written_to_disk() {
+    let dir = std::env::temp_dir().join(format!("rweb-ahead-disk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let server = Server::default();
+    for _ in 0..2 {
+        server.answer("/", Answer::frames(&data_page("/", "Home")));
+    }
+    server.answer(
+        "/next",
+        Answer::frames(&frame_only("/next", Some(document_frame("Next")))),
+    );
+    let code = PageSpec::page(
+        "/code",
+        ("pages", "page"),
+        &[(
+            "pages",
+            "use rweb::prelude::*;\n// item\npub fn page() -> Document { Document::new() }",
+        )],
+    )
+    .props(Vec::new())
+    .encode()
+    .all();
+    server.answer("/code", Answer::frames(&code));
+    let rt = Runtime::new(
+        Rc::new(server.clone()),
+        Rc::new(DefaultEmbedder),
+        RuntimeLimits::DEFAULT,
+    )
+    .with_page_data(DataKinds::ALL)
+    .with_clock(Rc::new(|| Duration::ZERO))
+    .with_cache_dir(&dir);
+    let tab = rt.open_tree_tab(ORIGIN).unwrap();
+    run(tab.handle().navigate("/"));
+    let files = |dir: &std::path::Path| {
+        let mut n = 0;
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                if e.path().is_dir() {
+                    stack.push(e.path());
+                } else {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+    let before = files(&dir);
+    assert!(matches!(
+        run(tab.handle().fetch_ahead("/next").unwrap()),
+        AheadPhase::Held { .. }
+    ));
+    assert_eq!(
+        run(tab.handle().fetch_ahead("/code").unwrap()).name(),
+        "dropped"
+    );
+    // Leaving the page (and closing the tab) flushes whatever the tab writes: still nothing
+    // of what was fetched ahead.
+    run(tab.handle().navigate("/"));
+    assert_eq!(tab.handle().state_name(), "ready");
+    drop(tab);
+    drop(rt);
+    assert_eq!(files(&dir), before);
+    let _ = std::fs::remove_dir_all(&dir);
+}

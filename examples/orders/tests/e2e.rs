@@ -329,7 +329,7 @@ async fn three_audiences_over_http1_and_http2() {
     assert_eq!(parts.headers["content-type"], "text/html; charset=utf-8");
     assert_eq!(
         parts.headers["vary"],
-        "Accept, X-Rweb-Mode, X-Rweb-Cache, X-Rweb-Data"
+        "Accept, X-Rweb-Mode, X-Rweb-Cache, X-Rweb-Data, X-Rweb-Purpose"
     );
     assert!(html.starts_with("<!DOCTYPE html>"), "{html}");
     assert!(html.contains("<title>Order #1</title>"), "{html}");
@@ -579,7 +579,7 @@ async fn code_only_mode_and_head() {
         assert!(reply.body.is_empty(), "{accept}");
         assert_eq!(
             reply.header("vary"),
-            "Accept, X-Rweb-Mode, X-Rweb-Cache, X-Rweb-Data"
+            "Accept, X-Rweb-Mode, X-Rweb-Cache, X-Rweb-Data, X-Rweb-Purpose"
         );
     }
 }
@@ -740,7 +740,7 @@ async fn page_requests_are_checked() {
     assert_eq!(not_acceptable.status, StatusCode::NOT_ACCEPTABLE);
     assert_eq!(
         not_acceptable.header("vary"),
-        "Accept, X-Rweb-Mode, X-Rweb-Cache, X-Rweb-Data"
+        "Accept, X-Rweb-Mode, X-Rweb-Cache, X-Rweb-Data, X-Rweb-Purpose"
     );
 
     for accept in [BROWSER, MARKDOWN] {
@@ -749,7 +749,7 @@ async fn page_requests_are_checked() {
             assert_eq!(reply.status, StatusCode::NOT_FOUND, "{path} {accept}");
             assert_eq!(
                 reply.header("vary"),
-                "Accept, X-Rweb-Mode, X-Rweb-Cache, X-Rweb-Data"
+                "Accept, X-Rweb-Mode, X-Rweb-Cache, X-Rweb-Data, X-Rweb-Purpose"
             );
         }
     }
