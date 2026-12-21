@@ -420,12 +420,15 @@ pub struct GuestLimits {
     pub max_in_flight: usize,
     /// The most event records waiting to be delivered (more are dropped, newest first).
     pub max_queued_events: usize,
+    /// The most module bytes kept on disk across every origin, where the runtime keeps them
+    /// ([`crate::Runtime::with_cache_dir`]); the least recently used go first.
+    pub max_stored_module_bytes: usize,
 }
 
 impl GuestLimits {
     /// The defaults: 16 MiB modules, one second per call, 64 MiB of memory, 16 MiB of output
-    /// per call (a whole view batch), 64 requests per call, 64 requests in flight and 64
-    /// queued events.
+    /// per call (a whole view batch), 64 requests per call, 64 requests in flight, 64
+    /// queued events and 128 MiB of modules kept on disk.
     pub const DEFAULT: Self = Self {
         max_module_bytes: 16 * 1024 * 1024,
         time_per_call: Duration::from_secs(1),
@@ -434,6 +437,7 @@ impl GuestLimits {
         max_requests_per_call: 64,
         max_in_flight: 64,
         max_queued_events: 64,
+        max_stored_module_bytes: 128 * 1024 * 1024,
     };
 
     fn instance(&self, max_input_bytes: usize) -> InstanceLimits {

@@ -154,49 +154,66 @@ impl DiskStore {
 
     /// Writes `source` whole under `hash`'s name with modification time `stamp`.
     fn write(&self, hash: &SymbolHash, source: &str, stamp: SystemTime) -> io::Result<()> {
-        let path = self.path_of(hash);
-        let Some(sub) = path.parent() else {
-            return Err(io::Error::other("an item path has no directory"));
-        };
-        let temp = sub.join(format!(
-            "{TEMP_PREFIX}{}-{}",
-            std::process::id(),
-            TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        let mut file = match OpenOptions::new().write(true).create_new(true).open(&temp) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                // The partition or its subdirectory is gone (removed by hand or by another
-                // process): make it again.
-                fs::create_dir_all(sub)?;
-                OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&temp)?
-            }
-            other => other?,
-        };
-        let written = file
-            .write_all(source.as_bytes())
-            .and_then(|()| file.set_modified(stamp));
-        drop(file);
-        let renamed = written.and_then(|()| fs::rename(&temp, &path));
-        if renamed.is_err() {
-            let _ = fs::remove_file(&temp);
-        }
-        renamed
+        write_whole(&self.path_of(hash), source.as_bytes(), stamp)
     }
 
     /// Removes this store's temporary files in `sub` that are older than [`STALE_TEMP`].
     fn sweep_temp(path: &Path, now: SystemTime) {
-        let stale = fs::symlink_metadata(path)
-            .ok()
-            .filter(|m| m.is_file())
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| now.duration_since(t).ok())
-            .is_some_and(|age| age >= STALE_TEMP);
-        if stale {
-            let _ = fs::remove_file(path);
+        sweep_temp(path, now);
+    }
+}
+
+/// Writes `bytes` whole at `path` with modification time `stamp`: to a temporary file
+/// ([`TEMP_PREFIX`]) in the same directory, made again if it is gone, then renamed over
+/// `path`, so a reader sees the old file, the new one or none, never a part.
+pub(crate) fn write_whole(path: &Path, bytes: &[u8], stamp: SystemTime) -> io::Result<()> {
+    let Some(sub) = path.parent() else {
+        return Err(io::Error::other("an item path has no directory"));
+    };
+    let temp = sub.join(format!(
+        "{TEMP_PREFIX}{}-{}",
+        std::process::id(),
+        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut file = match OpenOptions::new().write(true).create_new(true).open(&temp) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            // The partition or its subdirectory is gone (removed by hand or by another
+            // process): make it again.
+            fs::create_dir_all(sub)?;
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp)?
         }
+        other => other?,
+    };
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| file.set_modified(stamp));
+    drop(file);
+    let renamed = written.and_then(|()| fs::rename(&temp, path));
+    if renamed.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    renamed
+}
+
+/// Whether `name` is a store's temporary file's.
+pub(crate) fn is_temp(name: &str) -> bool {
+    name.starts_with(TEMP_PREFIX)
+}
+
+/// Removes the temporary file at `path` if it is older than [`STALE_TEMP`] (what a crash in
+/// the middle of a write leaves; another process's write in progress is younger).
+pub(crate) fn sweep_temp(path: &Path, now: SystemTime) {
+    let stale = fs::symlink_metadata(path)
+        .ok()
+        .filter(|m| m.is_file())
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| now.duration_since(t).ok())
+        .is_some_and(|age| age >= STALE_TEMP);
+    if stale {
+        let _ = fs::remove_file(path);
     }
 }
 

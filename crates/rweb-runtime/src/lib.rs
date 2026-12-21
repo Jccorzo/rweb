@@ -74,6 +74,9 @@ pub struct Runtime {
     next_tab: Cell<u64>,
     clock: Option<transport::Clock>,
     guest_engine: Option<Rc<dyn guest::GuestEngine>>,
+    /// Where verified guest module bytes are kept between runs, if anywhere.
+    #[cfg(not(target_arch = "wasm32"))]
+    modules: Option<RefCell<cache::modules::ModuleStore>>,
 }
 
 impl fmt::Debug for Runtime {
@@ -138,6 +141,8 @@ impl Runtime {
             next_tab: Cell::new(0),
             clock: None,
             guest_engine: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            modules: None,
         }
     }
 
@@ -154,8 +159,10 @@ impl Runtime {
         self.guest_engine.as_ref()
     }
 
-    /// Fetches the module with hash `hash`, announced at `size` bytes, from `origin` over the
-    /// runtime's fetcher, counted in `stats`, and verifies it (see [`guest::fetch_module`]).
+    /// The module with hash `hash`, announced at `size` bytes, of `origin`: read from the
+    /// runtime's module store if it keeps it and the bytes pass the fetch's check (see
+    /// [`cache::modules`]), else fetched over the runtime's fetcher, counted in `stats`, and
+    /// verified (see [`guest::fetch_module`]), then kept in the store.
     pub async fn fetch_guest_module(
         &self,
         origin: &str,
@@ -163,15 +170,31 @@ impl Runtime {
         size: usize,
         stats: &TransferStats,
     ) -> Result<guest::VerifiedModule, guest::ModuleFetchError> {
-        guest::fetch_module(
-            &*self.shared.fetcher,
-            origin,
-            hash,
-            size,
-            &self.shared.limits.guest,
-            stats,
-        )
-        .await
+        let limits = &self.shared.limits.guest;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(store) = &self.modules
+            && size <= limits.max_module_bytes
+            && let cache::modules::StoredModule::Found(module) =
+                store.borrow_mut().read(origin, hash, size)
+        {
+            return Ok(module);
+        }
+        let module =
+            guest::fetch_module(&*self.shared.fetcher, origin, hash, size, limits, stats).await?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(store) = &self.modules {
+            store.borrow_mut().put(origin, &module);
+        }
+        Ok(module)
+    }
+
+    /// Where verified guest module bytes are kept between runs, if anywhere (see
+    /// [`Runtime::with_cache_dir`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn module_store_dir(&self) -> Option<std::path::PathBuf> {
+        self.modules
+            .as_ref()
+            .map(|s| s.borrow().dir().to_path_buf())
     }
 
     /// The same runtime, timing the entries of each tab's transfer log
@@ -214,10 +237,18 @@ impl Runtime {
     }
 
     /// The same runtime, keeping every origin's symbol cache on disk under `root`, each in its
-    /// own partition (see [`cache::disk`]): a browser passes its platform cache directory.
+    /// own partition (see [`cache::disk`]), and the guest module bytes it fetched and verified
+    /// beside them (see [`cache::modules`]; where that directory cannot be used, modules are
+    /// fetched every time): a browser passes its platform cache directory.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn with_cache_dir(self, root: impl Into<std::path::PathBuf>) -> Self {
+    pub fn with_cache_dir(mut self, root: impl Into<std::path::PathBuf>) -> Self {
         let root = root.into();
+        self.modules = cache::modules::ModuleStore::open(
+            &root,
+            self.shared.limits.guest.max_stored_module_bytes,
+        )
+        .ok()
+        .map(RefCell::new);
         let max_item = self.shared.limits.cache_budget_bytes;
         self.with_cache_stores(Box::new(move |origin| {
             cache::disk::DiskStore::open(&root, origin)

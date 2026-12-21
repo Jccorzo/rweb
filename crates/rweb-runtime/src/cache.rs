@@ -12,9 +12,13 @@
 //! every use). A cache over a store loads the items least recently used first, so its order in
 //! memory is the order on the store, and trims back to its budget as it loads; whatever it
 //! evicts, then or later, it removes from the store. [`disk::DiskStore`] keeps items on disk.
+//!
+//! [`modules::ModuleStore`] keeps guest module bytes on disk beside them, by hash.
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod disk;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod modules;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;

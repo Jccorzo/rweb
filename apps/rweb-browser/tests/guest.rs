@@ -1,7 +1,8 @@
 //! Guest pages in a browser tab without a window, against the orders example's real server on
 //! a loopback port, over the browser's network thread, with the real guest engine: the actions
 //! page as a guest and interpreted, the module fetched while the page's props are held back,
-//! the interpreted code compiled only for a fallback, each fallback, a tab closed, navigated or
+//! the interpreted code compiled only for a fallback, the module's bytes kept on disk for the
+//! next process (and refetched when they fail the check), each fallback, a tab closed, navigated or
 //! stopped while its module is fetched or compiled, the reload a `stale` answer starts (once),
 //! a guest that stops after it ran, and its log lines in the console.
 
@@ -395,6 +396,21 @@ fn runtime() -> rweb_runtime::Runtime {
         RuntimeLimits::DEFAULT,
         None,
     )
+}
+
+/// A tab of a new process (a fresh runtime and engine) running guests, keeping its caches
+/// and module bytes under `dir`.
+fn process_tab(dir: &Path) -> (BrowserTab, Rc<WasmtimeEngine>) {
+    let fetcher = ThreadedFetcher::native(NativeConfig::default(), CookieJar::default()).unwrap();
+    let engine = Rc::new(WasmtimeEngine::new().unwrap());
+    let runtime = rweb_browser::runtime(
+        Rc::new(fetcher),
+        Rc::new(BrowserEmbedder::new()),
+        RuntimeLimits::DEFAULT,
+        Some(dir.to_path_buf()),
+    )
+    .with_guest_engine(engine.clone());
+    (BrowserTab::new(Rc::new(runtime)), engine)
 }
 
 /// A tab running guests on a fresh engine, and the engine (to see what it compiled).
@@ -920,4 +936,86 @@ fn a_guest_load_never_compiles_the_interpreted_code_and_a_fallback_does() {
     let instance = rt.handle().borrow();
     let shown = instance.current_page().expect("a loaded page");
     assert!(instance.page(shown).is_some_and(|p| p.guest.is_some()));
+}
+
+// ---- module bytes kept on disk ----------------------------------------------------------------
+
+/// A directory of its own under the system's temporary directory, removed when dropped.
+struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "rweb-browser-guest-{name}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The module requests the server saw.
+fn module_requests(served: &Served) -> usize {
+    served.seen().iter().filter(|s| **s == Seen::Module).count()
+}
+
+#[test]
+fn a_new_process_starts_the_guest_from_the_bytes_on_disk_and_refetches_bad_ones() {
+    let served = Served::start(orders_server());
+    let dir = TempDir::new("kept");
+    let module = orders_module();
+    let hash = rweb_runtime::guest::ModuleHash::of(&module);
+
+    // The first process fetches the module and keeps its bytes.
+    let (mut first, _) = process_tab(&dir.0);
+    open(&mut first, &served, ACTIONS);
+    assert_eq!(first.guest_phase(), Some(GuestPhase::Running));
+    assert_eq!(module_requests(&served), 1);
+    let store = first.runtime().module_store_dir().expect("a module store");
+    let origin = served.origin.clone();
+    let path = rweb_runtime::cache::modules::ModuleStore::open(&dir.0, usize::MAX)
+        .unwrap()
+        .path_of(&origin, &hash);
+    assert!(path.starts_with(&store));
+    assert_eq!(std::fs::read(&path).unwrap(), module);
+    drop(first);
+
+    // The next process starts the guest from them: no request for the module, and it runs.
+    let (mut second, engine) = process_tab(&dir.0);
+    open(&mut second, &served, ACTIONS);
+    assert_eq!(second.guest_phase(), Some(GuestPhase::Running));
+    assert_eq!(module_requests(&served), 1, "read from disk");
+    assert_eq!(
+        engine.cached_modules(),
+        1,
+        "compiled again in the new process"
+    );
+    click(&mut second, "refresh");
+    let (frame, _) = element(&mut second);
+    assert!(
+        frame.find("status").unwrap().text().contains("Ada"),
+        "{}",
+        frame.text()
+    );
+    drop(second);
+
+    // Bytes that no longer match their hash are removed, the module is fetched, and the
+    // fetched bytes are kept in their place.
+    let mut bytes = module.clone();
+    bytes[100] ^= 0xFF;
+    std::fs::write(&path, &bytes).unwrap();
+    let (mut third, _) = process_tab(&dir.0);
+    open(&mut third, &served, ACTIONS);
+    assert_eq!(third.guest_phase(), Some(GuestPhase::Running));
+    assert_eq!(module_requests(&served), 2, "fetched again");
+    assert_eq!(std::fs::read(&path).unwrap(), module);
 }
