@@ -317,8 +317,15 @@ fn a_held_link_draws_at_once_and_the_same_page_from_the_load_changes_nothing() {
         served.seen(),
         [seen("/", false), seen("/next", true), seen("/next", false)]
     );
-    // Every request went on the one connection the first opened.
+    // Every request went on the one connection the first opened, and the transfer log says
+    // so of the load's answer (the fetch ahead is not in it).
     assert_eq!(served.accepts.load(Ordering::SeqCst), 1);
+    let log = Snapshot::of(&tab).transfer_lines();
+    assert!(
+        log.iter()
+            .any(|l| l.contains("answer  200  reused connection")),
+        "{log:?}"
+    );
     // Leaving the page dropped what was fetched from it.
     assert!(tab.ahead().is_empty());
 }
