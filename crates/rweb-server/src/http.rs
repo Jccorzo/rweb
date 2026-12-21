@@ -8,6 +8,7 @@
 //!
 //! - `/_rweb/guest/<hash>`: the app's guest module, immutable, when the server has one
 //!   ([`ServerConfig::with_guest`]);
+//! - `/_rweb/shell/<hash>/<name>`: a file of the wasm shell, when the server has one;
 //! - `/_rweb/rpc/<name>`: a server function;
 //! - anything else under `/_rweb/`: `404`;
 //! - anything else: a page, negotiated from `Accept` (`Vary` always set).

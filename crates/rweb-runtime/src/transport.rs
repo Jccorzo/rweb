@@ -42,8 +42,7 @@ pub enum Method {
 }
 
 /// Whether a request carries cookies. A fetcher with a cookie jar (the native fetcher given one,
-/// feature `native`) follows it; the browser's `fetch` (feature `web`) leaves cookies to the
-/// host browser, whose default sends them to the page's own origin only.
+/// feature `native`) follows it; a fetcher without one sends none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Credentials {
     /// The jar's cookies for the URL go with it, matched for this kind of request, and the

@@ -6,7 +6,7 @@ the records they exchange, the requests a guest can make, and every way a guest 
 precise enough to write a guest in any language that compiles to core WebAssembly, or a host
 over another engine. The reference implementations are the codec in `rweb-view`
 (`crates/rweb-view/src/guest.rs`), the host core in `rweb-host` (`crates/rweb-host/src/guest.rs`:
-the lifecycle, the limits and the checks, with no engine and no interpreter), the client
+the lifecycle, the limits and the checks, with no engine), the client
 runtime's use of it (`crates/rweb-runtime/src/guest.rs`), the native engine `rweb-guest`
 (Wasmtime), the web host in the wasm shell (`apps/rweb-wasm-shell`, the browser's WebAssembly in
 a worker; `docs/WEB.md`) and the guest side of the SDK (`rweb::guest`). Where this document and
@@ -18,15 +18,16 @@ guest: a server whose app has an interactive page that no module it was given se
 start, and says which pages and the command that builds a module. A server given an app's
 module at startup announces it in the frame stream of each page the module serves and serves its bytes
 by hash (`docs/PROTOCOL.md`, the `GUEST_MODULE` and `GUEST_INPUT` frames); to a client that
-says it lacks the module, it sends the module's bytes in the page's own stream, after the props
-(`GUEST_BYTES_ZSTD`), so a first visit needs no request of its own for them. The desktop browser
-takes the module from what it holds, from the stream, or fetches it, verifies and compiles it
-while the rest of the stream arrives, and runs it; it interprets no page code, so a page whose
+says it lacks the module, it sends the module's bytes in the page's own stream, as its last
+frame, after the page's input (`GUEST_BYTES_ZSTD`), so a first visit needs no request of its own
+for them. The desktop browser takes the module from what it holds, from the stream, or fetches
+it, verifies and compiles it while the rest of the stream arrives, and runs it; a page whose
 guest cannot run is shown as the server's first frame, not interactive, or the error page,
-with why (`docs/BROWSER.md`, guest pages). It holds verified module bytes in memory and keeps them on disk for its next process, never
-compiled code. The wasm shell runs the same guests in an ordinary browser, taking over the
-first frame the server wrote into the page's HTML (`docs/WEB.md`); it links no interpreter, so
-a page it cannot run stays the server's HTML. Document and scene pages are never guests.
+with why (`docs/BROWSER.md`, guest pages). It holds verified module bytes in memory and keeps
+them on disk for its next process, never compiled code. The wasm shell runs the same guests in
+an ordinary browser, taking over the first frame the server wrote into the page's HTML
+(`docs/WEB.md`); a page it cannot run stays the server's HTML. Document and scene pages are
+never guests: they come as data.
 
 Words used below: a **record** is the view format's `tag, length, payload`; an **integer** is
 the view format's unsigned LEB128 (at most five bytes, one accepted encoding;
@@ -152,8 +153,8 @@ for the user's answer, and is answered `refused` if the user says no.
 The output of one call holds:
 
 - **at most one batch** (a `snapshot` or a `patch`). The batch's bytes are exactly what a
-  reader applies (`docs/VIEW.md`): the same bytes a page compiled natively or interpreted would
-  produce for the same render;
+  reader applies (`docs/VIEW.md`): the same bytes the page compiled natively would produce for
+  the same render;
 - a snapshot in the output of `rweb_start`, and in the output of a call that delivered
   `resync`;
 - any number of requests, up to the limit (section 6), in the order the guest made them.
@@ -176,7 +177,7 @@ number, in a later call. Every request is answered exactly once, unless the gues
 
 A request's command is one of the vocabulary's commands (`docs/VIEW.md`, section 12: the
 commands table gives each one's tag, payload, the capability it needs and its answer). They
-start with exactly what an interpreted page can do today:
+are:
 
 | Command | Needs | Answer body on `ok` |
 |---|---|---|
@@ -203,10 +204,13 @@ little-endian, or empty) and `status` (the server answered an error status: the 
 integer, then its message). An unknown outcome is to be treated as `error`.
 
 A `call` is a server function call (`docs/PROTOCOL.md`): a `POST` of the argument bytes to
-the function's path on the page's origin, with the schema hash. On `stale`, a host does not
-upgrade a guest's code in place; the guest decides what to do with the outcome. The desktop
-browser and the wasm shell also load the page again, once per module, and after that say the
-page is out of date (`rweb_host::guest::stale_step`, `docs/BROWSER.md`).
+the function's path on the page's origin, with the schema hash. The server answers a hash
+that is not its current one with a `409` and a short plain-text body, which the host gives
+the guest as `stale`; the guest decides what to do with the outcome. The rweb server derives
+each function's hash from its name and the guest module it offers (`docs/PROTOCOL.md`,
+section 8), so a new module makes every page loaded before it stale on its next call. The
+desktop browser and the wasm shell also load the page again, once per module, and after that
+say the page is out of date (`rweb_host::guest::stale_step`, `docs/BROWSER.md`).
 
 ## 5. Lifecycle
 
@@ -296,12 +300,13 @@ by the rweb browser and the wasm shell alike):
 | requests waiting for their answer | 64 | the host | the same |
 | queued event records | 64 (more clicks are dropped while the guest is busy) | the host | the same; clicks made before the guest starts wait in a queue of the same size |
 | log lines of one call | 64, each cut at 4096 bytes | the host (`rweb_view::guest::log`) | the same (to the developer console) |
-| modules compiling at once | 2 per engine (one engine per browser process); the others wait their turn, first come first served | the engine | one per page |
+| modules compiling at once | 1 per engine (one engine per browser process); the others wait their turn, first come first served | the engine | one per page |
 | self-description (section 10) | 64 KiB, at most 256 routes | the server, when it loads the module | the same |
 | one call's input | twice the server function response bound plus 1 MiB | the engine, before `rweb_alloc` | the same |
 
 The view format's limits (`docs/VIEW.md`, section 4) apply to every batch, and the client
-runtime's bounds to every request (a body is bounded like an interpreted page's).
+runtime's bounds to every request (a body is bounded as the runtime bounds every response,
+`docs/RUNTIME.md`).
 
 A host reads no clock of its own: time is the engine's to measure.
 
@@ -329,8 +334,9 @@ kind 2 before the guest aborts.
 `#[page]` already wrote, for each interactive page (one returning `Div` whose only contexts are
 the window and the app), the adapter the declaration lists; page and server function code is
 unchanged. The declaration sits in a small crate of its own that depends on the app without
-`ssr` (`examples/orders-guest`), because the app's source is also what the server projects for
-the code bundles its streams carry, and the projector refuses item macros. `cargo run -p rweb-guest-build --
+`ssr` (`examples/orders-guest`): the app's library is the same in every build, and this crate
+is what the guest build compiles (natively, in a workspace build where the app has `ssr`, it
+is empty). `cargo run -p rweb-guest-build --
 <crate>` builds it with the `guest` profile (size-optimized, LTO, `panic = "abort"`) and prints
 its hash and size.
 
@@ -347,8 +353,8 @@ never gives two batches. Capability values gained asynchronous methods for this
 `CrossOriginHttp::get`).
 
 What follows is the SDK's convention, not part of the contract: the start record's `input` is
-a postcard `PageInput { props: Vec<u8>, schemas: Vec<(String, u64)> }`, the page's props and
-the schema hash of each server function the page may call.
+a postcard `PageInput { props: Vec<u8>, schemas: Vec<(String, u64)> }`, the page's props and,
+by name, the schema hash of every server function of the app (`docs/PROTOCOL.md`, section 8).
 
 ## 9. A guest without the SDK
 

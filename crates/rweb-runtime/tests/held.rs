@@ -1,7 +1,7 @@
 //! What a tab does with an interactive page: holds the guest module's announcement, first
 //! frame and input for the embedder that runs the guest, counting them in the tab's memory;
-//! or fails with why the page cannot run (no module offered, no input for it, no engine to run
-//! it). And what it does with a cache directory an older version of the runtime filled.
+//! or fails with why the page cannot run (no module offered, no engine to run it, a stream
+//! that ends before the input or is of another protocol major). And what it does with a cache directory an older version of the runtime filled.
 
 mod support;
 

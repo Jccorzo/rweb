@@ -178,7 +178,7 @@ pub fn failure_notice(step: GuestStep, reason: &str) -> String {
 /// Where a run that is fetching its module waits for the bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Awaiting {
-    /// In the page's own stream, after its props (the announcement said they follow).
+    /// In the page's own stream, after its input (the announcement said they follow).
     Stream,
     /// At the module's address (`/_rweb/guest/<hash>`).
     Address,
@@ -1011,7 +1011,7 @@ impl GuestCell {
     }
 
     /// Notes that the page of the navigation of epoch `epoch` cannot run as a guest, for
-    /// `reason` (it came with no module, or with no input for it): the run fails at its offer,
+    /// `reason` (it came with no module, or the tab cannot run one): the run fails at its offer,
     /// one made for it when no module was announced. Returns whether it applied.
     pub fn refuse(&mut self, epoch: u64, reason: String) -> bool {
         if epoch != self.epoch {
@@ -1141,7 +1141,7 @@ pub fn check_offer(offer: &Offer, max_module_bytes: usize) -> Result<(), String>
 /// Has, verifies and compiles the module `offer` announced for the navigation of epoch
 /// `epoch` in the runtime tab `ctx`, writing each step into `cell`: run as soon as the stream
 /// announces it, alongside the rest of the stream. The bytes are those the runtime holds
-/// (memory, then disk), else those the page's stream carries after its props when the
+/// (memory, then disk), else those the page's stream carries after its input when the
 /// announcement says they follow (`bytes`, polled only then), else fetched from the module's
 /// address: once, also when the stream's did not come or did not check. Does nothing when the
 /// epoch is over or a module was announced already.

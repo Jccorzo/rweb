@@ -1,8 +1,13 @@
 # The rweb protocol
 
 This document describes every byte and header a browser and an rweb server exchange, precisely
-enough to write a second implementation. The reference implementation is the `rweb-protocol`
-crate; where this document and the crate disagree, that is a bug in one of them.
+enough to write a second implementation. It is protocol major 2. The reference implementation is
+the `rweb-protocol` crate; where this document and the crate disagree, that is a bug in one of
+them.
+
+The only code a client runs is WebAssembly: an interactive page is a guest module
+(`docs/GUEST.md`) that the server names in the page's stream, and every other page travels as
+data (a document or a 3D scene) that the client draws. No page source ever reaches a client.
 
 Conventions: integers are unsigned and little-endian unless stated otherwise. `u32 len, UTF-8`
 means a 4-byte length followed by that many bytes of valid UTF-8. A reader treats all input as
@@ -32,48 +37,40 @@ Examples: `text/html,application/xhtml+xml,*/*;q=0.8` is HTML; `*/*` is HTML;
 `text/markdown, */*` is Markdown; `application/x-rweb-frame` is the frame stream;
 `text/*, text/html;q=0` is Markdown; `application/json` is `406`.
 
-Every page response carries `Vary: Accept, X-Rweb-Mode, X-Rweb-Cache, X-Rweb-Data,
-X-Rweb-Purpose, X-Rweb-Guests`: the body depends on all six (the last four only for frame
-streams, whose code part depends on the client's cache, whose shape on what the client draws
-from data, which a server may decline when fetched ahead, and which carry a guest module's
-bytes only to a client that lacks them).
+Every page response carries `Vary: Accept, X-Rweb-Mode, X-Rweb-Purpose, X-Rweb-Guests`: the
+body depends on all four (the last three only for frame streams, which a server may decline
+when fetched ahead, and which carry a guest module's bytes only to a client that lacks them).
 
 ## 2. Request headers
 
 | Header | On | Value |
 |---|---|---|
-| `X-Rweb-Mode` | page `GET` with the frame media type | `full` (or absent): route header, missing code, props. `code`: route header and code only; the stream has the `CODE_ONLY` flag. `frame`: route header and the page's first frame only (section 4.8); the stream has the `FRAME_ONLY` flag. Anything else is a `400`. |
-| `X-Rweb-Cache` | page `GET` with the frame media type; RPC `POST` (optional, used only for a `409`'s code) | The cache digest (section 6) as exactly 342 characters of unpadded base64url (RFC 4648 section 5, alphabet `A-Z a-z 0-9 - _`). Padding, other alphabets, other lengths and non-zero trailing bits are refused (`400`). Leading and trailing whitespace is ignored. |
-| `X-Rweb-Schema` | RPC `POST` | The schema hash (section 8) the calling code was built with: `0x` then exactly 16 hex digits. Written in uppercase; read in either case. |
+| `X-Rweb-Mode` | page `GET` with the frame media type | `full` (or absent): the whole stream (section 4.3). `frame`: the route header and the page's first frame only (section 4.8); the stream has the `FRAME_ONLY` flag. Anything else is a `400`, `code` (a mode of major 1) included. |
+| `X-Rweb-Schema` | RPC `POST` | The schema hash (section 8) the page got in its input for the function it calls: `0x` then exactly 16 hex digits. Written in uppercase; read in either case. |
 | `X-Rweb-Purpose` | page `GET` with `X-Rweb-Mode: frame` (optional) | `ahead`: the client fetches the page before the user follows a link to it, and may never show it (section 4.8). On any other request, or with another value, it is a `400`. |
-| `X-Rweb-Data` | page `GET` with the frame media type (optional) | The kinds of page the client draws from their data rather than from their code: a comma-separated list of `document` and `scene` (section 4.9). Tokens are trimmed and compared case-insensitively; unknown and empty tokens are ignored, so a later kind is no error for an older server, and a server that does not know the header at all ignores it. Only a full load (`X-Rweb-Mode: full` or absent) reads it. |
 | `X-Rweb-Guests` | page `GET` with the frame media type (optional) | The guest modules of the page's origin the client holds (section 4.7): a comma-separated list of tokens, each the first 8 bytes of a module's BLAKE3 hash as 16 lowercase hex digits; an empty value is an empty list (the client runs guest modules and holds none of this origin's). A client sends it only if it runs guest modules, and lists at most 16. A server reads it leniently: a value longer than 1,024 bytes is ignored whole, as if absent; tokens are trimmed; a token that is not exactly 16 lowercase hex digits is ignored; only the first 16 tokens are read. Only a full load reads it. |
 
 Each of these headers appears at most once; a repeated one, or one that is not visible ASCII,
 is a `400`. Header names are case-insensitive; the crate's constants are lowercase
-(`x-rweb-mode`, `x-rweb-cache`, `x-rweb-schema`, `x-rweb-data`, `x-rweb-purpose`,
-`x-rweb-guests`, and the response header `x-rweb-idempotent`).
+(`x-rweb-mode`, `x-rweb-schema`, `x-rweb-purpose`, `x-rweb-guests`, and the response header
+`x-rweb-idempotent`).
+
+`X-Rweb-Cache` and `X-Rweb-Data` are retired with major 1 (section 5): a server ignores them,
+and they are never given another meaning.
 
 ## 3. Paths
 
 Every path the protocol serves starts with `/_rweb/`. Routes of an app may not start with
 `/_rweb/` or be `/_rweb`.
 
-- `GET /_rweb/sym/<hash>` (and `HEAD`): the source text of one item (section 5), `<hash>` as 64
-  lowercase hex digits. Uppercase hex, a trailing slash or anything after the hash is not this
-  path, so every item has exactly one URL. The response is `200` with
-  `Content-Type: text/plain; charset=utf-8`, `Cache-Control: public, max-age=31536000,
-  immutable` and `ETag: "<hash>"`; a request whose `If-None-Match` lists that tag (or `*`) gets
-  `304` with no body. A hash the server has no client item for is `404`: the endpoint serves
-  only items some client of the app can receive, never anything server-only. Other methods are
-  `405` with `Allow: GET, HEAD`.
 - `POST /_rweb/rpc/<segment>/<segment>/...`: a server function (section 7), its name's `::`
   written as `/`.
 - `GET /_rweb/shell/<hash>/<name>` (and `HEAD`): a file of the wasm shell, when the server is
   configured with one (section 3.3).
 - `GET /_rweb/guest/<hash>` (and `HEAD`): the app's guest module, when the server was given
   one (section 3.4).
-- Any other path under `/_rweb/`, and `/_rweb` itself, is `404`.
+- Any other path under `/_rweb/`, and `/_rweb` itself, is `404`; so is `/_rweb/sym/`, major
+  1's path of page source items (section 5).
 
 ### 3.1 Page responses
 
@@ -87,20 +84,21 @@ Markdown error page, or a frame stream holding only a `SERVER_ERROR` frame with 
    segment by segment, a literal before a parameter before a catch-all.
 4. The captured values are percent-decoded (`%XX`, UTF-8): a bad escape or bytes that are not
    UTF-8 are `400`.
-5. For the frame stream, `X-Rweb-Mode`, `X-Rweb-Cache`, `X-Rweb-Data`, `X-Rweb-Purpose` and
-   `X-Rweb-Guests` (section 2): `400`. A fetch ahead the server declines is answered here, before the loader
-   runs: `503` with a plain-text body and `Cache-Control: no-store` (section 4.8).
+5. For the frame stream, `X-Rweb-Mode`, `X-Rweb-Purpose` and `X-Rweb-Guests` (section 2):
+   `400`. A fetch ahead the server declines is answered here, before the loader runs: `503`
+   with a plain-text body and `Cache-Control: no-store` (section 4.8).
 6. The loader runs. A loader that fails with a `4xx` (a missing record is `404`; a route value
    its parameter type does not parse is `404`) is shown with its own message; any other failure,
    or a panic, is `500` with a generic message (the detail goes to the server's log).
 
-A frame stream's status and headers are sent before the loader finishes (section 4.3: the code
-goes first), so a loader failure after that point is not a status but a `SERVER_ERROR` frame
-after the code (in a page-data stream, section 4.9, the only frame). `HEAD` gets the status and headers of a `GET` and no body; for the frame stream
-it does not run the loader.
+A frame stream's status and headers are sent before the loader finishes (section 4.3: the guest
+module's announcement and the route header go first), so a loader failure after that point is
+not a status but a `SERVER_ERROR` frame after the route header (in a page-data stream, section
+4.9, the only frame). `HEAD` gets the status and headers of a `GET` and no body; for the frame
+stream it does not run the loader.
 
-HTML, Markdown and the frame stream's props come from the same loader result: a page has one
-content, whoever asks. A document or scene page is rendered once per request, natively, from
+HTML, Markdown, the first frame and the guest's input come from the same loader result: a page
+has one content, whoever asks. A document or scene page is rendered once per request, natively, from
 that result, and every representation (HTML, Markdown, a page-data stream, a frame-only stream)
 uses that one render.
 
@@ -119,7 +117,7 @@ canonical link only when the server is configured with its public origin; and
 position; URLs other than relative, `http:`, `https:` and `mailto:` are dropped.
 
 When the server has a wasm shell (section 3.3) and a guest module (section 3.4) for an
-interactive page's route, and the page's first frame rendered, the page loads the shell. Its
+interactive page's route, and the page's input encodes, the page loads the shell. Its
 head, after the `alternate` link, preloads the module and the shell and loads the shell's
 entry:
 
@@ -140,7 +138,7 @@ Its body ends with the boot data:
 
 - `route`: the page's route pattern (section 10), which the location's path must match;
 - `capabilities`: the page's capability mask (section 9), what the shell grants the guest;
-- `frame` (absent when the server has none): the page's first frame, the one in `<main>`, as
+- `frame` (absent when the page's first render failed): the page's first frame, the one in `<main>`, as
   the view format's snapshot bytes (the payload of the `FIRST_FRAME_ZSTD` frame, section 4.8,
   uncompressed), so the shell can take the DOM over without rendering it;
 - `guest`: the module (its BLAKE3 hash as 64 lowercase hex digits, its size in bytes, its
@@ -149,11 +147,11 @@ Its body ends with the boot data:
 
 Byte strings are unpadded base64url. Strings in the JSON escape `<`, `>`, `&`, U+2028 and U+2029
 as `\uXXXX`, so no value can close the element. The shell reads the page's module and input
-from here and never asks for the page's code. Module scripts run after the document is parsed,
-so the boot data is there when the shell starts.
+from here. Module scripts run after the document is parsed, so the boot data is there when the
+shell starts.
 
 Every other page has no script at all: documents, scenes, interactive pages without a guest
-module or whose first render failed, error pages, and every page of a server without a shell.
+module, error pages, and every page of a server without a shell.
 With or without the shell, the page's HTML is complete without scripting.
 
 ### 3.3 The wasm shell's files
@@ -182,8 +180,8 @@ WebAssembly, following the guest contract (`docs/GUEST.md`). The server reads th
 self-description (`docs/GUEST.md`, section 10) when it starts, refuses to start with a module
 it cannot offer (no self-description, another contract level, a route the app does not have, a
 document page, more than 16 MiB), and announces the module in the frame stream of each page
-whose route the module lists (section 4.7). Without a module the server behaves exactly as it
-would otherwise.
+whose route the module lists (section 4.7). The reference server does not start while an
+interactive page of the app has no module serving it: no client could run that page.
 
 `GET /_rweb/guest/<hash>` serves the module's bytes, `<hash>` being their BLAKE3 hash as 64
 lowercase hex digits. The response is `200` with `Content-Type: application/wasm`,
@@ -206,24 +204,22 @@ it asks when the bytes the stream promised do not arrive or do not check.
 
 ```text
 [u8; 4]  magic "RWEB" (0x52 0x57 0x45 0x42)
-u8       protocol major = 1
+u8       protocol major = 2
 u8       stream flags
 ```
 
-A reader refuses another magic and another major. Stream flags:
+A reader refuses another magic, and another major at once, before any frame (section 6).
+Stream flags:
 
 | Bit | Name | Meaning |
 |---|---|---|
-| 0 | `SYMBOL_SLICED` | The code bundle leaves out items the client's cache digest claims. Informational. |
-| 1 | `HAS_DEFERRED_CODE` | `DEFERRED_CODE_ZSTD` frames may follow the props. |
-| 2 | `LIVE_STREAM` | `STREAM_DELTA_POSTCARD` frames may follow the props. |
-| 3 | `CODE_ONLY` | The stream has no props frame. |
-| 4 | `FRAME_ONLY` | The stream is a route header and at most the page's first frame, or its document or scene (section 4.8): no code, no props, no guest frames. |
-| 5 | `PAGE_DATA` | The stream is a route header and the page's document or scene (section 4.9): no code, no props, no guest frames. |
+| 0..3 | retired | Major 1's code flags (section 5). Must be 0; a reader refuses a stream that sets one. |
+| 4 | `FRAME_ONLY` | The stream is a route header and at most the page's first frame, or its document or scene (section 4.8): no guest frames. |
+| 5 | `PAGE_DATA` | The stream is a route header and the page's document or scene (section 4.9): no guest frames. |
 | 6..7 | reserved | Must be 0; a reader refuses a stream that sets one. |
 
-At most one of `CODE_ONLY`, `FRAME_ONLY` and `PAGE_DATA` is set: a reader refuses a stream that
-sets two.
+At most one of `FRAME_ONLY` and `PAGE_DATA` is set: a reader refuses a stream that sets both. A
+stream with neither is an interactive page's full stream.
 
 ### 4.2 Frames
 
@@ -238,116 +234,87 @@ u32      payload length on the wire
 
 Both lengths are at most 16 MiB (16,777,216). For a kind that is not compressed the two lengths
 must be equal. A reader may set lower limits; the reference reader's defaults are 16 MiB per
-frame (both lengths), 64 MiB per stream (headers included), 1,024 modules and 65,536 items in a
-route header or bundle, and 4 KiB per name. It checks the kind, both lengths, the stream limit
-and the frame order (section 4.3) on the header alone, before reading the payload, and it
-allocates for a payload only as its bytes arrive.
+frame (both lengths), 64 MiB per stream (headers included) and 4 KiB for the route header's
+target. It checks the kind, both lengths, the stream limit and the frame order (section 4.3) on
+the header alone, before reading the payload, and it allocates for a payload only as its bytes
+arrive.
 
 | Kind | Name | Compressed | Payload |
 |---|---|---|---|
 | `0x01` | `ROUTE_HEADER` | no | route header (4.4) |
-| `0x02` | `CODE_BUNDLE_ZSTD` | zstd | code bundle (4.5) of the items the client lacks |
-| `0x03` | `INITIAL_PROPS_POSTCARD` | no | the page's props, postcard-encoded |
-| `0x04` | `DEFERRED_CODE_ZSTD` | zstd | code bundle (4.5) not needed for the first render |
-| `0x05` | `STREAM_DELTA_POSTCARD` | no | an update of a live stream, postcard-encoded |
-| `0x40` | `GUEST_MODULE` | no | the guest module that may run the page instead of its code (4.7); an optional extension |
-| `0x41` | `GUEST_INPUT` | no | the page's input for that module (4.7); an optional extension |
-| `0x42` | `FIRST_FRAME_ZSTD` | zstd | the page's first frame, rendered by the server (4.8); an optional extension |
-| `0x43` | `DOCUMENT_ZSTD` | zstd | a document page's document, rendered by the server (4.9); an optional extension |
-| `0x44` | `SCENE_ZSTD` | zstd | a 3D page's scene, rendered by the server (4.9); an optional extension |
-| `0x45` | `GUEST_BYTES_ZSTD` | zstd | the bytes of the guest module the stream announced (4.7); an optional extension |
+| `0x40` | `GUEST_MODULE` | no | the guest module that runs the page (4.7) |
+| `0x41` | `GUEST_INPUT` | no | the page's input for that module (4.7) |
+| `0x42` | `FIRST_FRAME_ZSTD` | zstd | the page's first frame, rendered by the server (4.8) |
+| `0x43` | `DOCUMENT_ZSTD` | zstd | a document page's document, rendered by the server (4.9) |
+| `0x44` | `SCENE_ZSTD` | zstd | a 3D page's scene, rendered by the server (4.9) |
+| `0x45` | `GUEST_BYTES_ZSTD` | zstd | the bytes of the guest module the stream announced (4.7) |
 | `0x7F` | `SERVER_ERROR` | no | server error (4.6) |
 
-Unknown kinds in `0x40..=0x7E` are optional extensions: a reader that does not know one skips
-its payload (without buffering it; the limits still apply) and it does not count in the frame
-order. Any other unknown kind (`0x00`, `0x06..=0x3F`, `0x80..=0xFF`) is an error. A change that
-an older reader must not misread increments the protocol major.
+Kinds `0x02` to `0x05` are retired (section 5). Unknown kinds in `0x40..=0x7E` are optional
+extensions: a reader that does not know one skips its payload (without buffering it; the limits
+still apply) and it does not count in the frame order. Any other unknown kind (`0x00`,
+`0x02..=0x3F`, `0x80..=0xFF`), the retired ones included, is an error. A change that an older
+reader must not misread increments the protocol major.
 
 A compressed payload is a zstd frame. A decompressor must stop at the declared uncompressed
 length and treat more output, or less, as an error.
 
 ### 4.3 Frame order
 
+An interactive page's full stream (no flag) is, in this order:
+
+```text
+GUEST_MODULE        at most once, first: the module that runs the page (4.7)
+ROUTE_HEADER        exactly once (4.4)
+FIRST_FRAME_ZSTD    at most once: the page's first frame (4.8)
+GUEST_INPUT         exactly once after a GUEST_MODULE, never without one (4.7)
+                    end, unless the GUEST_MODULE said the module's bytes follow:
+GUEST_BYTES_ZSTD    exactly once then, and last (4.7)
+```
+
+So the client learns which module to fetch and compile before anything else, draws the page's
+first frame before the module runs, and gets the module's bytes, when they come in the stream,
+after everything the page shows first. A stream without a `GUEST_MODULE` is the route header and
+at most a first frame: the server has no module for the page, and a client cannot run it.
+
 A stream moves through these phases; a frame not allowed in the current phase is an error:
 
 | Phase | Allowed next | Then |
 |---|---|---|
-| awaiting route header | `ROUTE_HEADER` | (`PAGE_DATA`) awaiting data, and an error if the header marks any item as bundled; else awaiting code if the header marks any item as bundled; else (`CODE_ONLY`) tail; else (`FRAME_ONLY`) awaiting frame; else awaiting props |
-| awaiting route header | `GUEST_MODULE` (a reader that knows it; not with `CODE_ONLY`) | awaiting guest header |
-| awaiting code | `CODE_BUNDLE_ZSTD` | tail if `CODE_ONLY`, else awaiting props |
-| awaiting props | `INITIAL_PROPS_POSTCARD` | tail |
-| awaiting props | `FIRST_FRAME_ZSTD` (a reader that knows it) | framed, awaiting props |
-| framed, awaiting props | `INITIAL_PROPS_POSTCARD` | tail |
-| awaiting guest header | `ROUTE_HEADER` | awaiting guest code if the header marks any item as bundled, else awaiting guest input |
-| awaiting guest code | `CODE_BUNDLE_ZSTD` | awaiting guest input |
-| awaiting guest input | `GUEST_INPUT` | awaiting guest props |
-| awaiting guest input | `FIRST_FRAME_ZSTD` (a reader that knows it) | guest framed |
-| awaiting guest input | `INITIAL_PROPS_POSTCARD` | as from awaiting guest props |
-| guest framed | `GUEST_INPUT` | awaiting guest props |
-| guest framed | `INITIAL_PROPS_POSTCARD` | as from awaiting guest props |
+| awaiting route header | `GUEST_MODULE` (a full stream only) | awaiting guest header |
+| awaiting route header | `ROUTE_HEADER` | (`FRAME_ONLY`) awaiting frame; (`PAGE_DATA`) awaiting data; else unannounced |
+| awaiting guest header | `ROUTE_HEADER` | awaiting guest input |
+| awaiting guest input | `FIRST_FRAME_ZSTD` | guest framed |
+| awaiting guest input, guest framed | `GUEST_INPUT` | awaiting guest bytes when the `GUEST_MODULE` said its bytes follow, else tail |
+| awaiting guest bytes | `GUEST_BYTES_ZSTD` | tail |
+| unannounced | `FIRST_FRAME_ZSTD` | tail |
 | awaiting frame (`FRAME_ONLY`) | `FIRST_FRAME_ZSTD`, `DOCUMENT_ZSTD`, `SCENE_ZSTD` | tail |
 | awaiting data (`PAGE_DATA`) | `DOCUMENT_ZSTD`, `SCENE_ZSTD` | tail |
-| awaiting guest props | `INITIAL_PROPS_POSTCARD` | tail, or awaiting guest bytes when the `GUEST_MODULE` said its bytes follow |
-| awaiting guest bytes | `GUEST_BYTES_ZSTD` | tail |
-| tail | `DEFERRED_CODE_ZSTD` (only with `HAS_DEFERRED_CODE`), `STREAM_DELTA_POSTCARD` (only with `LIVE_STREAM`) | tail |
+| tail | nothing but ignorable kinds | |
 | failed | nothing | |
 
-`SERVER_ERROR` is allowed in every phase except failed, and moves to failed. A stream may end
-only in tail, failed or (`FRAME_ONLY`) awaiting frame; ending anywhere else (or inside a frame,
-or in a `PAGE_DATA` stream before its data) is a truncated stream. `GUEST_MODULE` is not
-allowed in a `PAGE_DATA` stream. So:
-exactly one route header, first; exactly one code bundle when the route header announces bundled
-items and none otherwise; the code before the props; exactly one props frame unless
-`CODE_ONLY`, where there is none; nothing after an error. A reader that knows the guest frames
-allows at most one `GUEST_MODULE`, first (before the route header), and at most one
-`GUEST_INPUT`, only after a `GUEST_MODULE` and right before the props; one that does not know
-them skips them (section 4.2), so for it the stream is the same stream without those frames,
-byte for byte. The same holds for `FIRST_FRAME_ZSTD`: at most one, after the code and before
-the guest input and the props; a reader that does not know it reads the stream without it.
-`DOCUMENT_ZSTD` and `SCENE_ZSTD` come only in `FRAME_ONLY` and `PAGE_DATA` streams, which the
-server sends only to a client that asked for them (section 4.9). `GUEST_BYTES_ZSTD` comes
-exactly once in a stream whose `GUEST_MODULE` says the module's bytes follow, never in any
-other, and as the stream's last frame: in such a stream the props are not the last frame, and a
-stream whose announcement promised the bytes is truncated without them. A reader that does not
-know it skips it, and reads the announcement's flags (bytes after the fields it knows) not at
-all.
+`SERVER_ERROR` is allowed in every phase except failed, and moves to failed: it may replace any
+frame, and nothing follows it. A stream may end only in tail, failed, unannounced or (`FRAME_ONLY`)
+awaiting frame; ending anywhere else (or inside a frame) is a truncated stream. In particular a
+stream that announced a module is truncated without its `GUEST_INPUT`, and one whose
+announcement promised the module's bytes is truncated without them. The reference encoder
+follows the same table, so a stream it writes is one its decoder reads.
 
 ### 4.4 Route header
 
 ```text
-u32 len, UTF-8    target: the route pattern the request matched (/orders/{id}), or in an RPC
-                  conflict response the server function's name
-u8                0 = no entry point, 1 = entry point follows (other values are an error)
-  u32 len, UTF-8  entry module
-  u32 len, UTF-8  entry function
+u32 len, UTF-8    target: the route pattern the request matched (/orders/{id})
 u32               capability mask (section 9); unknown bits are an error
-u32               module count
-  u32 len, UTF-8  module name
-  u32             item count
-    [u8; 32]      item hash (section 5)
-    u8            item flags: bit 0 = bundled; other bits must be 0
 ```
 
-No bytes may follow. Each module's items are listed in source order, all of them, cached or
-not: the cache digest has false positives, so the client must always learn every item it needs.
-An item marked bundled is carried by this stream's code bundle; any other item the client takes
-from its cache, or fetches from `/_rweb/sym/<hash>` when it does not have it.
+No bytes may follow. The target is at most the reader's name limit (4 KiB by default).
 
-The source of a module is every item's source in manifest order, each followed by one `\n`.
-A module name is the module's path in the crate (`orders`, `pages::orders`); the crate root is
-`crate`.
+### 4.5 Retired kinds
 
-### 4.5 Code bundle (after decompression)
-
-```text
-u32               item count
-  [u8; 32]        item hash
-  u32 len, UTF-8  item source
-```
-
-No bytes may follow. Each hash must equal the BLAKE3 hash of its source, and no hash may appear
-twice. The set of hashes in a `CODE_BUNDLE_ZSTD` must equal the set the route header marks as
-bundled.
+Major 1 carried page source in its streams, and these kinds with it: `0x02`
+(`CODE_BUNDLE_ZSTD`), `0x03` (`INITIAL_PROPS_POSTCARD`), `0x04` (`DEFERRED_CODE_ZSTD`) and
+`0x05` (`STREAM_DELTA_POSTCARD`). A major 2 reader refuses them as unknown kinds (section 4.2);
+section 5 lists everything else major 2 retired.
 
 ### 4.6 Server error
 
@@ -357,14 +324,16 @@ u16               status, with HTTP meanings (500, 404, 503 ...)
 ```
 
 The reference server sends it for a page that does not exist or whose request is bad (then it is
-the only frame, with the same HTTP status), and for a loader that fails after the code went out
-(then it follows the code, and the HTTP status was already `200`).
+the only frame, with the same HTTP status); for a loader that fails after the route header went
+out (then it follows the route header, and the HTTP status was already `200`); for a page whose
+input it cannot send (in place of the `GUEST_INPUT`); and for a document or scene page whose
+render fails (then it is the only frame, `500`).
 
 ### 4.7 Guest page
 
 A guest page is announced in two frames: the module first, so a client can fetch and compile
-it while the rest of the stream arrives, and the page's input where the props are, once the
-page's loader produced it.
+it while the rest of the stream arrives, and the page's input last, once the page's loader
+produced it.
 
 `GUEST_MODULE`:
 
@@ -374,11 +343,11 @@ u32               size: the module's length in bytes
 u32               contract: the guest contract level it speaks
 u32               level: the view vocabulary level it needs
 u32               flags (optional): bit 0 = the module's bytes follow in this stream, in a
-                  GUEST_BYTES_ZSTD frame after the props; other bits are written 0 and ignored
+                  GUEST_BYTES_ZSTD frame after the input; other bits are written 0 and ignored
 ```
 
-The flags are written only when a bit is set: an announcement whose bytes do not follow is the
-44 bytes it always was.
+The flags are written only when a bit is set: an announcement whose bytes do not follow is 44
+bytes.
 
 `GUEST_BYTES_ZSTD`: the module's bytes, zstd-compressed; its uncompressed length is `size`.
 
@@ -390,35 +359,29 @@ u32 len, [u8]     input: the start record's `input` for this page
 
 All integers little-endian. Bytes after the last field of either frame are ignored, so later
 fields can be added without a new major. For an rweb app `input` is a postcard
-`PageInput { props, schemas }` (`docs/GUEST.md`, section 8): the props, as the props frame
-carries them, and the schema hash (section 8) of each server function the page's code can
-reach.
+`PageInput { props, schemas }` (`docs/GUEST.md`, section 8): the props, the postcard bytes the
+page's loader produced, and the schema hash (section 8) of each of the app's server functions,
+which the page's calls carry.
 
-The server sends `GUEST_MODULE` only in a full stream (not `CODE_ONLY`) of a page whose route
-the module lists, as the stream's first frame, before the route header: it knows the module
-from the route alone, before the loader runs. It sends `GUEST_INPUT` after the code and right
-before the props. If it cannot write the input (the props do not encode), it sends the props
-without it, and a client that runs only guests cannot run the page (the desktop browser shows
-why).
+The server sends `GUEST_MODULE` only in a full stream of a page whose route the module lists, as
+the stream's first frame, before the route header: it knows the module from the route alone,
+before the loader runs. It sends `GUEST_INPUT` once the loader has finished, after the first
+frame. If it cannot send the input (it would be larger than a frame), it sends a
+`SERVER_ERROR` (`500`) in its place, and the stream ends there.
 
 **The module in the stream.** A client that runs guest modules lists, on each full load, those
 of the page's origin it holds (`X-Rweb-Guests`, section 2: hash prefixes, at most 16). When the
 page's module is not in the list, a server may put the module's bytes in the stream: the
 announcement says they follow (flags bit 0) and `GUEST_BYTES_ZSTD` carries them as the stream's
-last frame, after the props, so nothing the page shows first waits for them. The reference
+last frame, after the input, so nothing the page shows first waits for them. The reference
 server compresses the module once, when it starts, and sends it this way only when the
 compressed bytes are at most its bound (`ServerConfig::module_in_stream_limit`, 256 KiB by
 default); a larger module is announced only. It never sends the bytes to a client that did not
-send the header (that client gets the stream it always got, byte for byte), to one that listed
-the module, in a `CODE_ONLY`, `FRAME_ONLY` or `PAGE_DATA` stream (so never in a fetch ahead),
-or after a loader failure (the `SERVER_ERROR` ends the stream).
+send the header, to one that listed the module, in a `FRAME_ONLY` or `PAGE_DATA` stream (so
+never in a fetch ahead), or after a failure (the `SERVER_ERROR` ends the stream).
 
-The stream with these frames still carries the page's code and props, as every full stream
-does, so a client that interprets code reads the same stream as one that runs the module. The
-reference server serves an interactive page only with a module (it does not start otherwise),
-and the desktop browser and the wasm shell run only guests: they read past the code bundle and
-drop it unread, and a page whose guest cannot run is not run (`docs/BROWSER.md`). A client that
-runs the module checks `contract` and `level` against its own and `size` against its module limit as soon as
+A page whose guest cannot run is not run (`docs/BROWSER.md`). A client that runs the module
+checks `contract` and `level` against its own and `size` against its module limit as soon as
 `GUEST_MODULE` arrives. It takes the module from those it holds (in memory, or bytes it kept on
 disk, through the same check), else from the stream when the bytes follow, else fetches it from
 `/_rweb/guest/<module>` on the page's origin. Bytes from the stream pass the fetch's checks: the
@@ -433,9 +396,9 @@ starts once both the compiled module and the input are there.
 
 `FIRST_FRAME_ZSTD` carries an interactive page's first frame as the server renders it: after
 decompression, the bytes of a view snapshot batch (`docs/VIEW.md`), exactly what the page's
-code produces on its first render from the same route values and props. A client may draw it
-at once, before it has fetched or compiled anything, and keep it until what produces the page
-takes over (`docs/BROWSER.md`). The guest is complete without it: a reader may ignore it.
+guest produces on its first render from the same route values and props. A client may draw it
+at once, before it has fetched or compiled anything, and keep it until the guest takes over
+(`docs/BROWSER.md`). The guest is complete without it: a reader may ignore it.
 
 The reference server renders the page natively when the loader has produced the props: it calls
 the page's render function once with the route values (as the client's page gets them: the
@@ -444,14 +407,12 @@ guest uses. No task runs, no capability is granted (a page that asks for one get
 handle), and nothing but the loader's result and the route values reaches the render. A render
 that fails or panics sends no frame and the stream goes on; the server logs it once per route.
 
-In a full stream the server sends it only for a page whose guest module it announces
-(section 4.7), after the code and before `GUEST_INPUT`; a reader that runs no guests ignores
-it. A `CODE_ONLY` stream never has one.
+In a full stream the server sends it after the route header and before `GUEST_INPUT`
+(section 4.3).
 
 **Frame-only streams.** A page `GET` with `X-Rweb-Mode: frame` gets a stream with the
-`FRAME_ONLY` flag: the route header, with its manifest (every item marked not bundled, the
-entry point and the capabilities as in a full stream), then the page's frame, if it has one,
-and nothing else: no code, no `GUEST_MODULE`, no `GUEST_INPUT`, no props. An interactive page's
+`FRAME_ONLY` flag: the route header, then the page's frame, if it has one, and nothing else: no
+`GUEST_MODULE`, no `GUEST_INPUT`. An interactive page's
 frame is its first frame; a document page's is its `DOCUMENT_ZSTD` and a 3D page's its
 `SCENE_ZSTD` (section 4.9). A page whose render fails ends after the route header; a loader
 that fails sends its `SERVER_ERROR` instead of the frame. The flag tells the server's logs and a reader that this is
@@ -460,7 +421,7 @@ not a load. Nothing with a side effect runs beyond the loader.
 **Fetching ahead.** A client may ask for a page's frame-only stream before the user follows a
 link to it, so that following it draws at once; such a request carries `X-Rweb-Purpose: ahead`
 and otherwise what a navigation by that link would carry (the same cookies). Only frame-only
-requests to the origin of the page shown are made this way; never code, a module or a server
+requests to the origin of the page shown are made this way; never a module or a server
 function. A server may decline them all (for load, or because its loaders cost something):
 it answers `503` before running the loader, and the client drops that quietly and loads the
 page as usual when the link is followed. A served answer is the same stream a frame-only
@@ -470,24 +431,20 @@ the load that follows the click is made as always, and what it brings takes over
 ### 4.9 Page data
 
 A document page (one whose function returns `Document`) and a 3D page (one returning
-`Scene3dDesc`) can travel as their value instead of their code: the server calls the page
-natively with its loader's result, and the client draws what comes. A client says it can draw
-such pages from their data with `X-Rweb-Data` (section 2). A server answers a full load of a
-page whose kind the client listed with a stream that has the `PAGE_DATA` flag:
+`Scene3dDesc`) travel as their value: the server calls the page natively with its loader's
+result, and the client draws what comes. A full load of such a page gets a stream with the
+`PAGE_DATA` flag:
 
 ```text
-ROUTE_HEADER      the route, entry point and capabilities as in a full stream, and no module
+ROUTE_HEADER      the route and the capabilities
 DOCUMENT_ZSTD     or SCENE_ZSTD: the page's value
 ```
 
-and nothing else: no code, no props, no guest frames. The data frame comes as soon as the
-loader has finished and the page has rendered; nothing is sent before. A loader that fails
-gets a stream holding its `SERVER_ERROR` alone (no flag). A page whose render fails (a route
-value that does not parse as the page takes it, a panic) gets exactly the stream a client
-without the header gets: the code and the props, and the client runs the page. Every other
-request (no header, a kind the page is not, `X-Rweb-Mode: code` or `frame`, an interactive
-page) gets exactly the stream it would get without the header, byte for byte, so an older
-client sees no change and an older server ignores the header.
+and nothing else: no guest frames. Nothing is sent before the loader has finished and the page
+has rendered. A loader that fails gets a stream holding its `SERVER_ERROR` alone (no flag), and
+so does a page whose render fails (a route value that does not parse as the page takes it, a
+panic): `500`, with a generic message. A frame-only request for such a page gets its value in a
+`FRAME_ONLY` stream (section 4.8).
 
 `DOCUMENT_ZSTD` and `SCENE_ZSTD` are zstd frames whose decompressed bytes are the postcard
 encoding of the SDK's `rweb::doc::Document` and `rweb::scene::Scene3dDesc` (the `rweb::data`
@@ -500,51 +457,38 @@ trailing bytes.
 The size of each data frame is recorded as a first frame's is: raw and compressed, against the
 same first-flight budget, and never enforced. A long document is not split.
 
-## 5. Items and their hashes
+## 5. Retired numbers
 
-The server splits a module's projected source into top-level items (`use` declarations, structs,
-enums, type aliases, consts, traits, impls, functions, and inline modules as one item), each
-printed in a normalized form: the syntax tree printed again, so no comment survives, with
-documentation and attributes clients do not need removed. An item's hash is the plain, unkeyed
-BLAKE3 hash of its source's UTF-8 bytes (32 bytes; 64 lowercase hex digits in text). A client
-verifies every item it receives, from a bundle or from `/_rweb/sym/`, against its hash.
+Protocol major 1 carried page source to clients, which interpreted it. Major 2 retired everything
+that served that, and never gives any of these numbers or names another meaning:
 
-A route's modules hold only the items its page reaches (see `docs/SERVER.md`), so two
-routes may list different items for the same module name; the client assembles each route's
-modules from that route's header. A `use` item lists only the names the route's items use, so
-its text, and its hash, may differ between routes.
+| What | Retired |
+|---|---|
+| Frame kinds | `0x02` `CODE_BUNDLE_ZSTD`, `0x03` `INITIAL_PROPS_POSTCARD`, `0x04` `DEFERRED_CODE_ZSTD`, `0x05` `STREAM_DELTA_POSTCARD`: refused as unknown kinds |
+| Stream flags | bit 0 `SYMBOL_SLICED`, bit 1 `HAS_DEFERRED_CODE`, bit 2 `LIVE_STREAM`, bit 3 `CODE_ONLY`: refused as reserved |
+| Route header fields | the entry point and the module manifest (module names, item hashes, bundled flags) |
+| Request headers | `X-Rweb-Cache` (the cache digest of items a client held) and `X-Rweb-Data` (the kinds of page a client drew from data): ignored |
+| Request mode | `X-Rweb-Mode: code`: a `400` |
+| Paths | `/_rweb/sym/<hash>` (an item's source): a `404` |
+| Payloads | the code bundle, the cache digest (a 256-byte cuckoo filter) and the source-derived schema hash (context `rweb schema hash v1`) |
+| `409` body | a code-only frame stream: now a short plain text (section 7) |
 
-## 6. The cache digest
+## 6. Another major
 
-A cuckoo filter of item hashes in exactly 256 bytes: 32 buckets of 4 slots, each slot a `u16`
-fingerprint (0 = empty), stored bucket 0 slot 0, bucket 0 slot 1, ..., bucket 31 slot 3,
-little-endian. Every 256-byte string is a valid digest.
+There is no compatibility between majors: a client reads only streams of its own major, and a
+server writes only its own.
 
-For an item hash `h` (bytes `h[0..32]`):
-
-```text
-fp      = u16 from h[0], h[1] (little-endian); if it is 0, fp = 1
-i1      = h[2] & 31
-alt(fp) = ((fp as u32) * 0x9E3779B1 mod 2^32) >> 27
-i2      = i1 xor alt(fp)
-```
-
-`contains(h)`: `fp` is in bucket `i1` or bucket `i2`.
-
-`insert(h)` (the client's side; any algorithm that only ever stores `fp` in bucket `i1` or `i2`
-produces a digest the server reads correctly): the reference implementation does nothing if
-`contains(h)`; otherwise stores `fp` in the first empty slot of `i1`, else of `i2`; otherwise
-starts at bucket `i1` if `fp` is even, else `i2`, and up to 64 times writes the carried
-fingerprint into slot `(fp + kick) mod 4` of the current bucket (`fp` being the fingerprint
-carried at that step, `kick` counting from 0), carries the fingerprint it replaced to that one's
-other bucket (`bucket xor alt(evicted)`), and stops at the first empty slot there. If 64 moves
-find no empty slot, every move is undone and the insertion fails.
-
-There are no false negatives. The false-positive rate is about `2 * (n / 32) / 65535` for `n`
-stored items: measured 0.006% at 50 items and 0.0095% at 100 items over 200,000 probes. The
-reference insertion fills 124 of the 128 slots before its first failure on a typical sequence.
-The server sends an item whenever the digest does not contain it; a false positive costs the
-client one fetch of `/_rweb/sym/<hash>`.
+- **A client meets a stream of another major.** It refuses the stream at its header, before any
+  frame, so nothing of the page is shown. An older major means the site's server is out of date
+  (`VersionSkew::SiteOutOfDate`); a newer one that the client is (`ClientOutOfDate`). The client
+  shows an error page saying which, in place of the page; the reference browser offers to try
+  again only when it is the site. A tab whose last page was good keeps that page, with the error
+  as its banner.
+- **A major 1 client meets a major 2 server.** A major 1 reader refuses another major at the
+  header too, so it shows its own error, never part of a major 2 stream.
+- **A server.** It has no header to learn a client's major from; it answers every client with
+  major 2. A page's HTML representation (section 3.2) needs no major: it is complete without
+  scripting.
 
 ## 7. Server functions (RPC)
 
@@ -563,15 +507,13 @@ X-Rweb-Schema: 0x8F2A19C04411B002
 
 The success response (`200`, `Content-Type: application/x-rweb-rpc`) is the postcard encoding
 of the function's return value, a `Result<T, E>`; a function's own error is an `Err` inside a
-`200`. When the request's schema hash is not the server's current one, the server answers `409
-Conflict` with a code-only frame stream (`Content-Type: application/x-rweb-frame`, flag
-`CODE_ONLY`) whose route header has the function's name as its target, no entry point, no
-capabilities, and the modules the function's client stub needs, with every item the request's
-optional `X-Rweb-Cache` digest does not claim bundled. The modules of a `409` are partial: they
-hold what the stub needs, not the whole page, so the client merges them into the calling page's
-modules of the same names (an item replaces the item that declares the same name; items the
-response does not mention stay). The client loads that code and retries the call by itself only
-if the function is idempotent; otherwise it tells the user the page was updated.
+`200`. When the request's schema hash is not the server's current one, the page was loaded from
+an older build: the server answers `409 Conflict` with a short plain-text body
+(`the server function changed; load the page again`), its current hash in `X-Rweb-Schema`, and
+nothing else. The answer carries no code. The client loads the page again, once per module: the
+first stale answer of a module reloads the page (with a notice), and a second one, after that
+reload, shows that the page is out of date instead of reloading again (`docs/GUEST.md`; the host
+core's `stale_step` decides it, for the browser and the wasm shell alike).
 
 Every response for a function that exists carries `X-Rweb-Schema` (the server's current hash)
 and `X-Rweb-Idempotent` (`true` or `false`, as the function is declared). The server checks, in
@@ -583,67 +525,33 @@ this order, each failure ending the request:
 | the path names a function of the app | `404` |
 | `Content-Type` is `application/x-rweb-rpc` (parameters ignored) | `415` |
 | `X-Rweb-Schema` is present, once, and well formed | `400` |
-| the schema hash is current (before any of the body is read) | `409` with the code above |
+| the schema hash is current (before any of the body is read) | `409`, as above |
 | the body is within the server's limit (1 MiB by default), by `Content-Length` and as it streams | `413` |
 | the body decodes as the argument tuple, within depth and value-count limits, with no bytes left over | `400`, a generic message |
 | the function runs and its result encodes | `500`, a generic message (a panic too) |
 
 Error bodies are short plain text; they never carry the function's error detail, which goes to
-the server's log. A client stub carries its schema hash as a `u64` literal (`0x8F2A19C04411B002u64`);
-the header carries section 8's text form.
+the server's log. A page gets each function's schema hash in its input (section 4.7) as a
+`u64`; the header carries section 8's text form.
 
 ## 8. The schema hash
 
-A 64-bit hash of a server function's name, argument types and return type, and of the
-definitions of every named type they reach, computed by the server's build step from the parsed
-source and written both into the client stub and into the server's check table. It is the first
-8 bytes (as a little-endian `u64`) of a BLAKE3 hash in key-derivation mode with context
-`rweb schema hash v1`, over this byte form:
+A 64-bit value that names one server function as one server build serves it. Clients never
+compute it: a page gets the hash of each server function in its input, and sends it back with
+each call. The reference server computes it, in one place (`rweb_server::build::schema_hash`),
+as the first 8 bytes (as a little-endian `u64`) of a BLAKE3 hash in key-derivation mode with
+context `rweb schema hash v2`, over:
 
 ```text
-str(name)                         the RPC name
-list(argument types)              in order; argument names are not hashed
-type(return type)                 `()` when the function returns nothing
-u64 count                         number of reached definitions
-  str(path) def(definition)       sorted by path, byte-wise
+u64      the length of the function's name (section 7), little-endian
+[u8]     the name
+[u8; 32] the BLAKE3 hash of the guest module the server offers (32 zero bytes without one)
 ```
 
-with the leading numbers below (tags) one byte each, `u64` 8 bytes little-endian, `str(s)` = `u64` byte length then the bytes, `strs` = `u64`
-count then each `str`, `list` = `u64` count then each `type`, and:
-
-```text
-type   = 1 str(std name) list(args)                  primitive or standard library type
-       | 2 str(path) list(args)                       declared struct or enum
-       | 3 str(path) str(fingerprint) list(args)      registered external type
-       | 4 u64(index)                                  generic parameter of the definition
-       | 5 list(items)                                 tuple; () is the empty tuple
-       | 6 type(element) str(length)                   array
-       | 7 str(text)                                   const generic argument
-def    = 1 u64(generic count) strs(serde) fields       struct
-       | 2 u64(generic count) strs(serde) u64(count) { str(name) strs(serde) fields }   enum
-fields = 1 u64(count) { str(name) strs(serde) type }  named
-       | 2 u64(count) { strs(serde) type }             tuple
-       | 3                                             unit
-```
-
-Normalizations: references, `Box`, `Rc`, `Arc` and `Cow` are their content; `str` is `String`;
-`[T]` is `Vec<T>`; type aliases are replaced by what they name; standard types (primitives, the
-prelude's `String`, `Vec`, `Option`, `Result`, `Box`, and any path starting with `std`, `core` or
-`alloc`) are named by their last path segment; an integer array length is its decimal value; a
-declared type's path is its module path inside the crate and its name (`models::Order`, or
-`Order` at the root); lifetimes are dropped; identifiers lose `r#`.
-
-`serde` strings are the options of every `#[serde(..)]` attribute on the item, field or variant,
-except `bound`, `borrow`, `crate` and `expecting`, each written canonically and the whole list
-sorted byte-wise: a path as its segments joined by `::`; `name = "string"` as `name=` followed by
-the string's value in Rust's debug formatting (double quotes, `escape_debug`); any other value as
-its tokens (identifiers and literals each followed by a space, punctuation characters followed
-by a space unless joined to the next, groups as their delimiters around their content); a list
-`name(a, b)` as `name(` + its options canonical, sorted and joined by `,` + `)`. An attribute
-whose content does not parse as a list of options is written as its tokens.
-
-A type that cannot be resolved (not declared in the files given, not standard, not registered
-as external with a fingerprint) is an error, never skipped.
+So every new guest module changes every hash: a page loaded before a deployment gets a `409` on
+its next call and is loaded again, and a server restarted with the same module keeps its hashes.
+Another server may compute it otherwise; the protocol only requires that a hash changes whenever
+a page loaded before might misread the function's arguments or result.
 
 ## 9. Capabilities
 

@@ -1,12 +1,12 @@
 # The desktop browser
 
 `apps/rweb-browser` is a desktop browser for rweb sites, on GPUI. Each browser tab drives one
-runtime tab (`Runtime::open_tree_tab`, see `RUNTIME.md`): the browser keeps an interactive
-page's tree as the view format builds it (`VIEW.md`) and draws it, draws documents with
+runtime tab (`Runtime::open_tab`, see `RUNTIME.md`): the browser runs an interactive page's
+guest module, keeps the page's tree as the view format builds it (`VIEW.md`) and draws it, draws documents with
 `rweb-flow`'s `DocumentFlow` and scenes with `rweb-3d`'s `Scene3dView`, and runs page tasks on
 GPUI's foreground executor. Network I/O runs
 on one background thread. A page a server answers with HTML instead goes to the HTML fallback
-(see [HTML pages](#html-pages)). The browser interprets no page code: a document or 3D page
+(see [HTML pages](#html-pages)). A document or 3D page
 comes as its data (see [Pages drawn from data](#pages-drawn-from-data)), and an interactive
 page runs as the guest module its server announces, or does not run (see
 [Guest pages](#guest-pages)).
@@ -118,22 +118,17 @@ cargo run -p rweb-browser --features gpui -- --smoke http://127.0.0.1:3000/order
 The example's server offers the module the build tool wrote (`target/wasm32-unknown-unknown/
 guest/`, or the path in `RWEB_GUEST_MODULE`), says so when it starts, and does not start
 without it. The smoke run's milliseconds also cover fetching, verifying, compiling and starting
-the module; its first-frame time is when the server's first frame was drawn. There is no switch
-to run a page interpreted.
+the module; its first-frame time is when the server's first frame was drawn.
 
 ## Pages drawn from data
 
-The browser's runtime asks for document and 3D pages as data (`X-Rweb-Data: document, scene`,
-`PROTOCOL.md` section 4.9). A server that knows the header answers such a page with its route
-header and its `Document` or `Scene3dDesc`, rendered on the server from the loader's result,
-and the tab draws it as it draws a page whose code ran: the document flow for a document, the
-scene view for a scene, with the same scroll, find, links, back and forward. No code is
-requested, fetched, compiled or run for these pages, on a first load or a repeat (a repeat asks
-the server again, as a page with code does); the URL bar's progress shows the load as waiting
-for the page's data. A server that does not know the header, or a page whose render failed on
-the server, sends the page's code instead: the browser does not run it, and the page fails
-with why (`the server sent this page's code, and this browser runs no page code`, or the
-server's own error).
+A document or 3D page comes as its data (`PROTOCOL.md` section 4.9): the server answers it with
+a stream of its route header and its `Document` or `Scene3dDesc`, rendered on the server from
+the loader's result, and the tab draws it: the document flow for a document, the scene view for
+a scene, with scroll, find, links, back and forward. Nothing is fetched, compiled or run for
+these pages, on a first load or a repeat (a repeat asks the server again); the URL bar's
+progress says `loading the page` until the data is in. A page whose render failed on the
+server comes as the server's error alone (`500`), which the error page shows.
 
 Page code of a document or 3D page has nothing to do but produce its value: its function is
 synchronous and every capability method is `async`, so in Rust it can only build the value,
@@ -147,8 +142,8 @@ once, and only from the page's own origin:
 - **When.** When the pointer has rested on a link of a document for a moment (80 ms), and, half
   a second after a document finished loading, for the first four links in view, one after the
   other. Only in the tab in front: a tab behind another fetches nothing ahead. Never for the
-  page shown, a link to another origin, or anything but a page (no code, module, server call
-  or form); interactive pages have no links in the view vocabulary, and the document view has
+  page shown, a link to another origin, or anything but a page (no module, server call or
+  form); interactive pages have no links in the view vocabulary, and the document view has
   no keyboard focus on links, so neither starts a fetch.
 - **What.** The page's frame-only answer, marked as fetched ahead (`PROTOCOL.md` section 4.8):
   a document or scene page's data, or an interactive page's first frame. The request carries
@@ -177,10 +172,13 @@ from it is in [`SECURITY.md`](SECURITY.md#fetching-ahead).
 
 ## Guest pages
 
-When the frame stream of the page a navigation lands on announces a guest module (the
-`GUEST_MODULE` frame, the stream's first, `PROTOCOL.md`), the tab starts on the module at
-once, while the rest of the stream arrives. It takes the module from those it holds in memory,
-or reads the bytes it kept from an earlier process (below); else, when the stream says the
+An interactive page's frame stream is, in this order (`PROTOCOL.md` section 4.3): the guest
+module's announcement (`GUEST_MODULE`), the route header, the server's first frame when it
+rendered one (`FIRST_FRAME_ZSTD`), the page's input (`GUEST_INPUT`), and, when the announcement
+says so, the module's bytes (`GUEST_BYTES_ZSTD`). When the stream of the page a navigation
+lands on announces a guest module, the tab starts on the module at once, while the rest of the
+stream arrives. It takes the module from those it holds in memory, or reads the bytes it kept
+from an earlier process (below); else, when the stream says the
 module's bytes follow, it waits for them there; else it fetches the module from
 `/_rweb/guest/<hash>` on the page's origin (with the origin's cookies, at most the announced
 size, and no more than the 16 MiB module limit). It verifies their length and BLAKE3 hash
@@ -188,16 +186,15 @@ before the engine sees them, and compiles them.
 
 **The module in the page's stream.** Each full page request lists the origin's guest modules
 the browser holds (`X-Rweb-Guests`: at most 16 hash prefixes, nothing about other origins), and
-a server may answer a first visit with the module's bytes in the page's own stream, after the
-props (`PROTOCOL.md` section 4.7). The page then becomes interactive without a request of its
-own for the module. Bytes the stream promised and did not bring (it ended, failed or was cut,
-or another navigation overtook it) or that do not check are fetched from the module's address
-once; after that the failures are as below. Bytes of an older navigation never reach a newer
-one's guest. The page's code, which the stream still carries for every client (its format puts
-the code bundle there), is read past and dropped unread: nothing of it is parsed, compiled,
-kept or counted, and no code item is ever asked for. The runtime holds the page once its input
-(`GUEST_INPUT`) and props arrived. The guest starts when both the compiled module and the held
-page are there: the tab makes an instance and calls its start with the page's input
+a server may answer a first visit with the module's bytes in the page's own stream, as its
+last frame, after the page's input (`PROTOCOL.md` section 4.7). The page then becomes
+interactive without a request of its own for the module. Bytes the stream promised and did not
+bring (it ended, failed or was cut, or another navigation overtook it) or that do not check are
+fetched from the module's address once; after that the failures are as below. Bytes of an
+older navigation never reach a newer one's guest. The runtime holds the page once its input
+(`GUEST_INPUT`) arrived; a stream that announced a module and ended without its input is a
+truncated stream, and the load fails. The guest starts when both the compiled module and the
+held page are there: the tab makes an instance and calls its start with the page's input
 (`GUEST.md`). The navigation finishes when the start call returned (the guest drew its first
 frame) or the guest failed; the requests its start made are answered afterwards, as the page's
 tasks. Meanwhile the URL bar's progress says "loading the page's module", then "starting the
@@ -210,10 +207,10 @@ a module already compiled in this process starts without compiling again. A comp
 over all cores but one; one module compiles at a time, and the others wait their turn, in
 order. Compiled code is never written to disk.
 
-Verified modules are held in memory, per origin (the last 16, at most 32 MiB), and their bytes
-are kept on disk (`<cache dir>/rweb/modules/v1`,
-one directory per origin, a file per module named by its hash), so a new process reads them
-instead of fetching the module again. They are written whole (a temporary file, then a
+Verified modules are held in memory, by origin (the last 16 of every origin together, at most
+32 MiB), and their bytes are kept on disk (`modules/v1` in the browser's cache directory, see
+[Storage](#storage); one directory per origin, a file per module named by its hash), so a new
+process reads them instead of fetching the module again. They are written whole (a temporary file, then a
 rename), at most 128 MiB in all, the least recently used dropped first. Bytes read back pass
 the same check as a fetched module (at most the announced size, then the hash); a file that
 fails it is removed and the module is fetched. Where the browser keeps no cache directory (no
@@ -245,7 +242,7 @@ holds it, and the guest starts once it is compiled and bound. Each move is made 
 
   | Step | When |
   | --- | --- |
-  | offer | The page came with no module (only code to interpret), or with one this browser cannot use: another contract, a newer vocabulary level, over the size limit, no input for it |
+  | offer | The page came with no module, or with one this browser cannot use: another contract, a newer vocabulary level, over the size limit |
   | fetch | The module's address does not answer it (a status, a network error, more bytes than announced) |
   | verify | Its bytes do not hash to the announced hash |
   | compile | It is not valid WebAssembly, imports what the host does not offer, lacks an export, or does not instantiate |
@@ -262,8 +259,8 @@ holds it, and the guest starts once it is compiled and bound. Each move is made 
   stopped before, the tab goes back to the page it showed.
 
 **The server's first frame.** The stream of a guest page may carry the page's first frame, as
-the server rendered it (`FIRST_FRAME_ZSTD`, `PROTOCOL.md` section 4.8), after the code and
-before the page's input. The tab draws it as soon as it arrives, before the module is fetched
+the server rendered it (`FIRST_FRAME_ZSTD`, `PROTOCOL.md` section 4.8), after the route header
+and before the page's input. The tab draws it as soon as it arrives, before the module is fetched
 or compiled, and the page counts as shown from then (the smoke run's first-frame time). A
 frame whose bytes are not a snapshot the view format accepts is not drawn. It moves through
 one state, part of the guest's run and moved in the same place:
@@ -287,14 +284,17 @@ shown (clicks wait) ──▶ taken over: the same frame (clicks delivered) | re
 
 Devtools show the frame's state (`server first frame: …`) and the count.
 
-**Stale.** A server function the guest calls may be answered `stale`: the server runs a build
-whose schema of that function is not the one in the page's input. The tab then loads the page
-again, once per module, which brings the server's current announcement and input. If a page
-of a module the tab reloaded for already is answered `stale` again, the notice line says the
-page is out of date (`This page's code is older than its server's; load the page again to
-update it.`) and nothing reloads by itself. The rule and its words are the host core's
-(`rweb_host::guest::stale_step`, `OUTDATED`), which the wasm shell follows too. The browser
-never upgrades a page in place.
+**Stale.** A server function the guest calls may be answered `stale` (a `409` with a short
+plain-text body, `PROTOCOL.md` section 7): the schema hash the call carries, from the page's
+input, is not the server's current one. The server derives each function's hash from its name
+and the guest module it offers (`PROTOCOL.md` section 8), so a new module makes every page
+loaded before it stale on its next call. The tab then loads the page again, once per module,
+which brings the server's current announcement and input, and the notice line says `The site
+was updated; the page was loaded again.` If a page of a module the tab reloaded for already is
+answered `stale` again, the notice line says the page is out of date (`This page's code is
+older than its server's; load the page again to update it.`) and nothing reloads by itself.
+The rule and its words are the host core's (`rweb_host::guest::stale_step`, `OUTDATED`), which
+the browser follows in `BrowserTab::reload_if_stale` and the wasm shell follows too.
 
 ## Chrome
 
@@ -312,14 +312,15 @@ From the top of the window:
    the user is typing and how the tab's load stands, never stored:
    - `Idle`: the page's address.
    - `Editing { text }`: the user is typing; enter opens it, escape goes back.
-   - `Loading { progress }`: connecting, then loading code, then loading data (or loading the
-     HTML page in a web surface), with a bar.
+   - `Loading { progress }`: connecting, then loading the page, then, for an interactive page,
+     loading and starting the page's module (or loading the HTML page in a web surface), with
+     a bar.
    - `Failed { error }`: why the load failed or the page was blocked, with Retry.
 4. **Permission prompt and pills** (see below).
-5. **Notice line.** Says the page's code was updated by its server, that a call was not retried
-   after an update, or that a version skew (a 409 from the server) reset the page's state; that
-   an address opened in the system browser; that an HTML page's navigation or frame was not
-   allowed.
+5. **Notice line.** Says that the site was updated and the page loaded again, or that the page
+   is out of date (see [Guest pages](#guest-pages), Stale); why a page's module did not run;
+   that an address opened in the system browser; that an HTML page's navigation or frame was
+   not allowed.
 6. **Find bar**, while open.
 7. **Page area.** Documents scroll; interactive pages are laid out in the area's flow; scenes
    fill it. An interactive page's renders arrive as view batches (a snapshot, then patches),
@@ -332,6 +333,13 @@ From the top of the window:
    reads as failed until a render draws again; a page past a limit on its first frame shows
    the error page. While the page has failed since it last showed, the last good version stays with a
    banner saying what failed. A page with no good version shows an error page with Try again.
+   A stream of another protocol major is refused at its header, before any frame
+   (`PROTOCOL.md` section 6), so nothing of the page shows; the error page's heading says
+   which side is out of date: `This site is out of date` for an older major, with Try again
+   (the site may be updated meanwhile), or `This browser is out of date` for a newer one,
+   without it, above the runtime's message (`VersionSkew::message`). A tab whose last page was
+   good keeps that page, with the message as its banner. The heading and whether Try again is
+   offered are decided in one place, `rweb_browser::tab::error_heading`, which the window uses.
    A page whose code panicked the browser shows "The page crashed"; other tabs are unaffected.
    An HTML page shows in a web view placed exactly over the area (on macOS; elsewhere a page
    saying this build cannot show it); under the web view, and while it is hidden, the area
@@ -435,8 +443,7 @@ and grants the page nothing:
   engine shows the page (`rust` or `web`), the HTML fallback policy's mode, and how many
   origins are known to serve rweb frames; the server's first frame and how it stands; and the
   pages fetched ahead from the page shown and how each stands (`fetching`, `held` with its
-  size, `used`, `dropped` with why, `declined`), or `fetch ahead: off`. There is no page source
-  to show or edit: the browser holds none.
+  size, `used`, `dropped` with why, `declined`), or `fetch ahead: off`.
 - **Console.** What the page's guest logged, oldest first, with a count of the lines dropped to
   keep the tab's console within its bound.
 - **Network.** Each request, its answer (status, and whether it came on a connection kept open
@@ -481,9 +488,11 @@ The only things written to disk are the bytes of verified guest modules (per ori
 - Windows: `%LOCALAPPDATA%\rweb`
 
 The partition name is derived from the origin, so one origin's modules never serve another's.
-The guest modules are held to 128 MiB in all. The browser keeps no page code: it has no symbol
-cache. Compiled
-code and pages fetched ahead are never written. Grants, history, cookies and each origin's key-value
+The guest modules are held to 128 MiB in all. Files an older version of the runtime kept in
+the same directory, under `v1/`, are removed when the browser starts
+(`rweb_runtime::cache::sweep_old_layout`): exactly those files and the directories they leave
+empty, at most 4096 entries looked at per start, so a large tree goes over several starts.
+Compiled code and pages fetched ahead are never written. Grants, history, cookies and each origin's key-value
 store live in memory and end with the browser.
 
 Web views on macOS keep their own storage, apart from all of that: with `--web-ephemeral` each
@@ -516,8 +525,8 @@ system-browser requests, at most 64 diagnostics kept per tab, at most 10 redirec
 origins per navigation, at most 8 hidden web views live per window and at most 256 web view
 events waiting for their tabs. Fetching ahead: the runtime's bounds (above, and
 [Fetching ahead](#fetching-ahead)); the native fetcher keeps at most 6 connections open per
-origin and 32 in all, each closed after 30 s unused. Guest pages: a module of at most 16 MiB, at most two compiling
-at once per process, and the guest contract's limits per page (`GUEST.md`, section 6). The
+origin and 32 in all, each closed after 30 s unused. Guest pages: a module of at most 16 MiB, one compiling at a
+time per process, and the guest contract's limits per page (`GUEST.md`, section 6). The
 cookie jar holds at most 50 cookies per domain and 3000
 in all.
 

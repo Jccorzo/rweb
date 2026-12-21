@@ -137,7 +137,7 @@ enum Seen {
     Module,
     /// The rest of the actions page's stream (its first frame, input and props) went out.
     Props,
-    /// The module's bytes went out in the actions page's stream, after its props.
+    /// The module's bytes went out in the actions page's stream, after its input.
     Bytes,
     /// A server function call.
     Call,

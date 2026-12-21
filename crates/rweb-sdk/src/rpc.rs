@@ -129,8 +129,8 @@ pub type RpcFuture = Pin<Box<dyn Future<Output = Result<Vec<u8>, RpcError>>>>;
 
 /// What the runtime provides to carry calls to the server.
 pub trait RpcTransport {
-    /// The schema hash the build step recorded for `name`, for calls from compiled stubs,
-    /// which do not carry it themselves.
+    /// The schema hash of `name` the server gave the page (in its input), for calls from
+    /// stubs, which do not carry it themselves.
     fn schema_of(&self, name: &RpcName) -> Option<SchemaHash>;
 
     /// Sends a request and resolves to the response body (the postcard encoding of the

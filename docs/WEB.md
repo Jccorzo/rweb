@@ -3,8 +3,8 @@
 Every rweb page is complete HTML (`docs/PROTOCOL.md` section 3.2). In an ordinary browser, the
 **wasm shell** (`apps/rweb-wasm-shell`) makes an interactive page interactive: a small host
 that runs the page's **guest module** (`docs/GUEST.md`) with the browser's own WebAssembly, in
-a dedicated worker, and applies the view batches it hands back to the DOM the server wrote. It
-links no interpreter. A server opts in by serving the shell's files (it serves an app with
+a dedicated worker, and applies the view batches it hands back to the DOM the server wrote. A
+server opts in by serving the shell's files (it serves an app with
 interactive pages only with a guest module for them); without the shell's files, or with
 scripting off, the HTML is the page.
 
@@ -29,13 +29,16 @@ route the guest module serves. Everything else loads no script at all:
 | Page | What the browser gets |
 |---|---|
 | Interactive, with a guest module for its route | The first frame in `<main>`; the head preloads the guest module and the shell; the shell takes the page over. |
-| Interactive, no guest module | Not served: the reference server does not start while an interactive page has no module (an older server's page: the first frame, no script, its buttons doing nothing). |
+| Interactive, no guest module | Not served by the reference server, which does not start while an interactive page has no module. Another server's such page is the first frame, with no script; its buttons do nothing. |
 | Document | The document, no script. |
 | 3D scene | The server's HTML, no script (the shell does not draw scenes). |
 | Error page | The server's HTML, no script. |
 
-The rweb browser is not affected: it asks for frame streams, and runs the same guest modules.
-Neither it nor the shell asks for code.
+The rweb browser asks for frame streams instead (`docs/PROTOCOL.md` section 4.3) and runs the
+same guest modules. The shell decodes no frame stream: it starts from the page's HTML and its
+boot data (below), so it has no outcome for a stream of another protocol major
+(`docs/PROTOCOL.md` section 6). Boot data it cannot read, from any server, keeps the server's
+HTML.
 
 ## How a page starts
 
@@ -149,7 +152,7 @@ every host.
 
 | Command | Capability | On the web |
 |---|---|---|
-| `call` (a server function) | none | `POST` to the function's path on the page's origin with its schema hash, as the client runtime sends it; `409` with the server's schema is `stale` |
+| `call` (a server function) | none | `POST` to the function's path on the page's origin with its schema hash, as the client runtime sends it; a `409` (a short plain-text body, the server's schema in `X-Rweb-Schema`) is `stale` |
 | `origin get` | `OriginHttp` | `GET` of a path on the page's origin, credentials same-origin; the body as text |
 | `cross-origin get` | `CrossOriginHttp` | `unsupported` |
 | `store get`, `store set`, `store remove` | `OriginKvStore` | the page's memory, bounded as the client runtime's store; it lasts as long as the page |
@@ -184,8 +187,9 @@ which is what the server is meant to serve; a `--release` build works too, large
 is not used; running it on `rweb_wasm_shell_bg.wasm` after the tool is optional and safe.
 
 The shell's module holds the host core (`rweb-host`), the view format, the DOM replay and the
-glue; no interpreter, parser or compiler. `cargo tree -p rweb-wasm-shell --target
-wasm32-unknown-unknown` shows no `hot-ui`, `wasmtime`, `cranelift` or `rweb-guest`; the README's
+glue; no WebAssembly engine or compiler of its own (the browser's compiles the guest).
+`cargo tree -p rweb-wasm-shell --target wasm32-unknown-unknown` shows no `wasmtime`,
+`cranelift` or `rweb-guest`; the README's
 checks and CI keep it so. What a first visit fetches is the HTML, the shell's three files and
 the guest module, all named in the head. The server compresses the module and each shell file
 once, when it loads them (zstd, kept only where it makes the file smaller), and sends that form

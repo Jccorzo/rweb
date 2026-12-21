@@ -75,7 +75,7 @@ impl std::error::Error for LoadError {}
 /// What a page load must produce besides the props.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Wants {
-    /// Only the props bytes (a frame stream that carries the page's code).
+    /// Only the props bytes (an interactive page's guest input).
     Props,
     /// The props bytes and the page rendered on the server from the same value ([`Rendered`]):
     /// for HTML and Markdown, and for a client that draws document and scene pages from data.

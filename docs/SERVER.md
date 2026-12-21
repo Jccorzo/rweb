@@ -1,13 +1,18 @@
 # The rweb server
 
-`crates/rweb-server` turns an app's Rust sources into what clients receive and serves it. This
-document gives its rules in prose; [`PROTOCOL.md`](PROTOCOL.md) gives the bytes and headers.
+`crates/rweb-server` serves an app: every page in three representations, the app's guest
+module, and its server functions. This document gives its rules in prose;
+[`PROTOCOL.md`](PROTOCOL.md) gives the bytes and headers, and [`GUEST.md`](GUEST.md) the guest
+contract.
 
 ## 1. Using it
 
-An app crate has an `ssr` feature (the server build) and a build script:
+An app is one library crate compiled two ways, told apart by its own `ssr` feature: the server
+build (with `ssr`) runs loaders and server functions; a client build (without it) is what the
+guest module is compiled from.
 
 ```toml
+# the app's Cargo.toml
 [features]
 default = ["ssr"]
 ssr = ["dep:rweb-server", "dep:tokio"]
@@ -15,303 +20,403 @@ ssr = ["dep:rweb-server", "dep:tokio"]
 [dependencies]
 rweb-sdk = "..."
 rweb-server = { version = "...", optional = true }
-
-[build-dependencies]
-rweb-server = { version = "...", default-features = false }
+tokio = { version = "...", optional = true }
 ```
 
+The server build lists what it serves in a manifest and checks it once:
+
 ```rust,ignore
-// build.rs
-fn main() {
-    if let Err(e) = rweb_server::build::prepare("src/lib.rs") {
-        eprintln!("{e}");
-        std::process::exit(1);
+// src/lib.rs
+#[cfg(feature = "ssr")]
+pub fn manifest() -> rweb::meta::AppManifest {
+    rweb::manifest! {
+        pages: [orders::order_list, orders::order_detail, orders::order_actions],
+        server_fns: [orders::load_order, orders::cancel_order],
     }
 }
+
+#[cfg(feature = "ssr")]
+pub fn bundle() -> Result<rweb_server::AppBundle, rweb_server::BuildError> {
+    rweb_server::AppBundle::new(manifest())
+}
+```
+
+The app's interactive pages run in the browser as a guest module. Their declaration sits in a
+small crate of its own that depends on the app without `ssr` (`docs/GUEST.md`, section 8):
+
+```toml
+# the guest crate's Cargo.toml
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+rweb-sdk = "..."
+my-app = { path = "../my-app", default-features = false }
 ```
 
 ```rust,ignore
-// src/lib.rs (server build)
-#[cfg(feature = "ssr")]
-pub fn bundle() -> Result<rweb_server::AppBundle, rweb_server::BuildError> {
-    rweb_server::AppBundle::new(
-        &rweb_server::sources!(),
-        &rweb_server::BuildConfig::default(),
-        rweb::manifest! { pages: [orders::order_list], server_fns: [orders::load_order] },
-    )
-}
+// the guest crate's src/lib.rs
+#[cfg(target_arch = "wasm32")]
+rweb::guest_pages!(my_app::orders::order_actions);
+```
 
+`cargo run -p rweb-guest-build -- <the guest crate>` builds the module and prints its hash, size
+and path. The server is given the bundle and the module at startup:
+
+```rust,ignore
 // src/main.rs
-let server = rweb_server::http::Server::new(bundle()?, ServerConfig::default());
+let bundle = my_app::bundle()?;
+let module = rweb_server::guest::GuestModule::from_path(path, &bundle)?;
+let config = rweb_server::http::ServerConfig::default().with_guest(module);
+let server = rweb_server::http::Server::new(bundle, config)?;
 server.serve(tokio::net::TcpListener::bind(addr).await?, shutdown).await?;
 ```
 
-`examples/orders` is a complete app.
+`examples/orders` is a complete app and `examples/orders-guest` its guest crate:
 
-### Build at startup from embedded sources
+```text
+cargo run -p rweb-guest-build -- rweb-example-orders-guest
+cargo run -p rweb-example-orders
+```
 
-`prepare` runs the whole client build in the build script, so any problem fails `cargo build`
-with its file, line and column, and then embeds the source files (`include_str!`) into the
-binary. At startup, `AppBundle::new` runs the same build again on the embedded text and binds it
-to the binary's `manifest!`. The alternative, generating the client source and tables as Rust
-code in `OUT_DIR`, was not chosen:
+The example server listens on `127.0.0.1:3000` (or `RWEB_ADDR`). It offers the module the build
+tool wrote into its target directory
+(`wasm32-unknown-unknown/guest/rweb_example_orders_guest.wasm`), or the file `RWEB_GUEST_MODULE`
+names (empty: none), and loads the wasm shell from `RWEB_SHELL_DIR` when it is set
+([`WEB.md`](WEB.md)). Its interactive page runs only as a guest, so without a module it does not
+start: it says so, and names the command that builds one. It serves `Server::router` with the
+3D showroom's model files added (`rweb_example_orders::router`).
 
-- there is one code path, the same in the build script, at startup and in tests (which build
-  from in-memory sources, and build a changed version of an app to test schema skew);
-- the symbol endpoint needs every item's text at run time anyway;
-- only the binary has the registrations (loader and handler function pointers), so binding
-  happens at startup whatever is generated;
-- the build is deterministic, so the startup result equals what the build script checked.
+## 2. What the server is built from
 
-The cost is the build's time at startup (milliseconds for the example) and the source files in
-the binary. Server-only files (a module `#[cfg(feature = "ssr")]`'d out) are not embedded.
+The server reads no source. It is built from three things, each checked once, at startup:
 
-### Stages
+- **The manifest** (`rweb::manifest!`, an `AppManifest`): the pages and server functions the
+  binary serves. Each path in it names a function with `#[page]` or `#[server]`; the macro
+  refers to the metadata constant the attribute generated next to the function, so a path to
+  anything else is a compile error.
+- **The native pages and server functions** the manifest's entries point at, compiled into the
+  binary. `#[page]` checks the route and the page's signature at compile time (the same route
+  parser the server uses), and `#[server]` checks the function's signature
+  (`rweb_protocol::server::check_signature`: a free `async fn` with owned, concrete arguments
+  bound to plain names and a concrete return type). In the server build each one gets a
+  metadata constant: a page's `PageMeta` (route, capabilities, whether it has a loader, whether
+  its output is a document or a scene, its load function, its first-frame render, its file and
+  line), a server function's `ServerFnMeta` (its handler, whether it is idempotent, its file and
+  line).
+- **The guest module**, when the app has interactive pages (section 5).
 
-A build moves through explicit stages, and a failure names the stage and every problem found:
-load (follow `mod` declarations from the root), parse, project, check `manifest!`, slice, bind.
-`ClientBuild` is the result of the first five, `AppBundle` of all six. Both are immutable; there
-is no half-built bundle, since a failed stage returns an error and nothing else.
+`AppBundle::new(manifest)` checks the manifest (`AppManifest::validate`: every route parses, no
+route twice, every server function name is valid, no name twice) and every route, and orders
+the routes most specific first. A problem is a `BuildError` holding every `Diagnostic` found,
+each naming the page or function and, where known, its `Location` (the file and line the binary
+recorded with `file!()` and `line!()`). There is no half-built bundle: `AppBundle::new` returns
+the bundle or the error. The bundle is immutable; `AppBundle::server_fns` lists the server
+functions' names, and `AppBundle::with_page` replaces one page's registration (for tests that
+hold a loader back).
 
-Binding checks the binary's registrations against the source in both directions: every page and
-server function `manifest!` lists must be one the source declares, with the same route,
-capabilities, loader presence and idempotency, and every page and server function clients can
-see must be listed.
+`GuestModule::from_path(path, &bundle)` (or `GuestModule::from_bytes`) reads the module's bytes,
+hashes them (BLAKE3) and reads its self-description (its `rweb.guest` custom section,
+`docs/GUEST.md` section 10), without compiling or running anything. It refuses, with a
+`GuestModuleError` that says why, a module that cannot be read, is empty or is larger than
+`MAX_GUEST_MODULE_BYTES` (16 MiB); that is not a WebAssembly module or has no self-description
+or a malformed one; that speaks another contract level than the server's or does not say which
+vocabulary level it needs; or that names no route, names one twice, names a route the app does
+not have, or names a document or scene page.
 
-## 2. Projection: what clients see
+`Server::new(bundle, config)` returns `StartError::UnservedPages` when an interactive page of
+the app has no module serving it (none given, or one whose routes leave it out): such a page
+runs only as a guest. The error names those routes and the command that builds a module
+(`GUEST_BUILD_COMMAND`). An app with no interactive page needs no module.
 
-The projector reads the app's modules and produces the client source. It fails closed: when it
-cannot tell whether something is meant for clients, the build stops.
+That is everything checked at startup. Nothing checks that the module was built from the same
+version of the app as the server binary: the server knows the module only by its bytes, its
+hash and the routes it lists. A module built from an older version of the app, whose props or
+server function types differ, is served as long as its routes match.
 
-- **`#[server]` functions become stubs.** The signature is kept (minus `mut` on parameters);
-  the body becomes one call, `::rweb::rpc::call("orders::load_order", 0x8F2A19C04411B002u64,
-  true, (id,)).await`, carrying the name, the schema hash (a `u64` literal) and whether the
-  function is idempotent. The body never leaves the server.
-- **Only what pages and stubs reach is kept** (section 3). Helpers that only server bodies use,
-  their constants, loaders, statics and server-only imports are dropped.
-- **`#[cfg]` is evaluated for clients**: `feature = "ssr"` is false, `test` is false,
-  `all`/`any`/`not` combine; any other predicate (`unix`, `target_os`, another feature) is an
-  error, because the client is not built for the server's target. `cfg_attr` is expanded the
-  same way.
-- **Comments never reach clients.** The client source is printed from the syntax tree, which
-  holds no `//` comments; doc comments are removed.
-- **Attributes**: `derive`, `serde`, `default` and `repr` are kept on items, `serde` and
-  `default` on fields and variants. Documentation and hints (`inline`, `must_use`, lint levels,
-  `rustfmt::`, `clippy::` ...) are removed. Any other attribute is an error.
+## 3. What keeps server-only code away from clients
 
-### What the projector refuses
+No page source reaches a client: a client gets a guest module, data, HTML or Markdown. What
+keeps server-only code out of the guest module is how the module is compiled.
 
-Each is a diagnostic at the file, line and column, naming both sides where there are two:
+- **Two builds of one crate.** In the server build `#[server]` keeps the function as written and
+  adds its handler; in a client build the function's body is replaced by a call through the
+  SDK's RPC transport, carrying the function's module path, its name, whether it is idempotent
+  and its arguments. The body exists only in the server build. `#[page]` keeps the page
+  function in both builds; its load function and its metadata, which name the loader, exist
+  only in the server build. Server-only modules and items sit behind `#[cfg(feature = "ssr")]`
+  (the example's store module `db`, its model files, its list loader).
+- **A separate guest crate.** The module is compiled from a crate that depends on the app with
+  `default-features = false`. `rweb-guest-build` runs `cargo rustc -p <crate> --lib --target
+  wasm32-unknown-unknown --profile guest --no-default-features --crate-type cdylib`. The
+  workspace's `guest` profile (`[profile.guest]` in its `Cargo.toml`) optimizes for size with
+  link-time optimization, one codegen unit, `panic = "abort"` and `strip = true`.
+- **Dead code is not code that is compiled out.** An item that both builds have and only server
+  function bodies use (the example's receipt key and `receipt_signature`) is in the client
+  build's source, and the optimizer drops it from the module because nothing the pages reach
+  uses it. Anything an interactive page's code reaches is in the module.
+- **Document and scene pages never leave the server as code.** They are called natively, in the
+  server build, and only their value is sent (section 5).
+- **The server never sees the guest crate.** It reads the module's bytes and self-description
+  only, and links no WebAssembly engine.
 
-| Refused | Why |
-|---|---|
-| A client item naming a static, a loader, an item or module `#[cfg]`'d out, a server-only crate, or `std::{env, fs, process, net, os}` | Clients would get a name they cannot resolve, or the item is server code reaching into the client. The error names the client item and what it names. |
-| `include!`, `include_str!`, `include_bytes!`, `env!`, `option_env!` in client code | They read the server's files and environment at compile time. |
-| Any other macro in client code that is not a standard expression macro (`format!`, `vec!`, `assert!`, `matches!`, `write!`, `panic!` ...) | The projector cannot see what an unknown macro expands to. |
-| Item macros, `macro_rules!`, `extern crate`, `extern` blocks, unions, trait aliases anywhere not `#[cfg]`'d out | It cannot see what they define. Put server-only ones behind `#[cfg(feature = "ssr")]`. |
-| A `#[server]` function that is not `async`, is generic, `unsafe` or has an ABI, takes `self`, a pattern, a reference or an `impl Trait` as a parameter, or does not return a concrete `Result` | Stubs need a plain call with owned arguments; the macro refuses the same signatures (one shared definition). |
-| A `#[cfg]` it cannot decide (`unix`, `feature = "other"`) on anything clients might see, and a `#[cfg]` on fields, variants or expressions | Clients are not built for the server's target or features. |
-| A `cfg_attr` whose server-only side changes `serde`, `repr` or a `Serialize`/`Deserialize` derive | Server and client would encode differently. |
-| `#[path = ..]` on a module, a module file that does not exist | The layout must be the standard one so the build can find every file. |
-| `manifest!` that misses a page or server function, lists one twice, or names something that is not one | The binary and the source must agree. |
+Tests check the result; they are scans for listed text, not a proof:
 
-Server-only crates are configurable with `BuildConfig`; the default list holds common database,
-HTTP server, crypto and cloud crates (`sqlx`, `diesel`, `tokio`, `axum`, `reqwest`, `ring`,
-`aws_sdk_*` ...). External types used in server function signatures are registered with a
-fingerprint in `BuildConfig` too.
-
-## 3. Reachability and slicing
-
-One item graph serves both the projector (what may clients see at all) and the slicer (what does
-one route need). Its rules:
-
-- An item reaches every item a path in it resolves to: paths in types, expressions, patterns,
-  struct literals, bounds, `derive` lists, `#[serde(with = "..")]`, and paths and `{name}`
-  arguments in macro invocations. Paths resolve as `rustc` resolves them: `crate::`, `self::`,
-  `super::`, `use` (with renames and globs of the crate's own modules), and inline modules.
-- A path through an enum variant or associated item (`OrderStatus::Open`, `Order::new`)
-  reaches the type.
-- A server function reaches only its signature's types.
-- An `impl` block is reached when every item of the crate its self type names is reached; when
-  its self type names nothing of the crate (a blanket impl), when an item of the crate in its
-  header is reached. An `impl` whose header names anything server-only is server code.
-- Method calls reach nothing by themselves: the value's type was already reached through a path
-  or signature, and following bare method names would pull in methods of unrelated types.
-- A one-segment name of a local binding (parameter, `let`, pattern, generic) is soft: it reaches
-  a same-named item of the module when there is one (so constants in patterns work) but never
-  counts as naming a server-only item.
-- The rules are conservative: when in doubt an item is kept, never dropped. Keeping too much
-  costs bytes; dropping too little is caught by the leak check; dropping too much would break a
-  page, which the end-to-end tests compile on the VM to rule out.
-
-A route's slice is the closure of its page; a server function's slice is the closure of its stub
-(what a client rebuilds after a `409`). The slice is taken a whole top-level item at a time:
-reaching a function in an inline module brings the whole module item. Each module lists its
-items in source order, and a `use` item keeps only the bindings the slice needs. Every item is
-printed in one normalized form (`prettyplease`) and named by the BLAKE3 hash of that text;
-manifests are deterministic (modules by name, items in source order).
-
-The symbol endpoint serves exactly the items of the client source and of the slices. Nothing
-server-only has a hash the server knows.
+- `tools/rweb-guest-build/tests/server_only.rs` finds every workspace member that declares guest
+  pages (`rweb::guest_pages!`), fails unless each one is listed with its server-only text, builds
+  each module with the build tool and checks that no listed text is in its bytes. A second test
+  checks that every listed text is in the source, so the scan cannot pass by looking for text
+  that does not exist.
+- `crates/rweb-server/tests/e2e_fullstack_negotiation.rs`, `no_server_only_token_reaches_a_client`,
+  checks the frame streams of every page of the example, the `409` answers of both server
+  functions and the module's bytes at its address against the example's server-only tokens
+  (the store's module and tables, the server crates, the secrets and their names, the
+  server-only helpers, and the distinctive lines of both server function bodies), after
+  checking that each token is in the example's server code.
+- `examples/orders/tests/e2e.rs`, `canary_over_real_responses`, checks the HTML, Markdown and
+  frame answers of the example's pages (error pages included), their headers, the guest module
+  and the `409` answers against the example's secrets.
 
 ## 4. Schema hashes
 
-The build step computes each server function's schema hash once, from the projected client
-source (so it covers exactly the types clients encode), with
-`rweb_protocol::schema::schema_hash`. The same value is written into the client stub (as a
-`u64` literal) and kept in the server's table. A request whose `X-Rweb-Schema` differs gets
-`409` and the code-only stream for that function's stub, before the body is read. The client
-retries automatically only when the response says `X-Rweb-Idempotent: true`.
+A guest calls a server function with the function's schema hash, which the server gave it in
+the page's input. `rweb_server::build::schema_hash(name, module)` is the one definition: the
+first 8 bytes, as a little-endian `u64`, of a BLAKE3 key derivation (context
+`rweb schema hash v2`) over the name's length (`u64`, little-endian), the name, and the BLAKE3
+hash of the guest module the server offers (32 zero bytes without one). `Server::schema(name)`
+gives the current hash of a function, and every page's input carries the hash of each of the
+app's server functions (`docs/PROTOCOL.md`, section 8).
+
+So a new module changes every hash: a page loaded before it was deployed calls with an old hash,
+gets `409`, and is loaded again once. A server restarted with the same module keeps its hashes.
+A module built from changed types is a different module, so the hash follows the types only as
+far as the module is rebuilt with them: a server binary whose server function types changed,
+deployed with the old module, keeps the old hashes.
+
+A call whose `X-Rweb-Schema` is not the current hash gets `409` before its body is read, with a
+short plain-text body (`the server function changed; load the page again`), the current hash in
+`X-Rweb-Schema` and `X-Rweb-Idempotent`. It carries no code. The client loads the page again
+(`docs/PROTOCOL.md`, section 7).
 
 ## 5. Serving
 
-`Server` holds one immutable `AppBundle` and a `ServerConfig` (RPC body limit, argument decode
-limits, public origin, zstd level, the wasm shell's files, the guest module, the answer to
-fetches ahead, the bound on a guest module in a page's stream). Its only other state is the
-guest module and the shell's files compressed once at startup, a record, per route, of how the last first frame
-went, two counters of fetches ahead and a counter of streams that carried the guest module
-(below). `Server::router` is an axum router
-with one handler; `Server::serve` serves HTTP/1.1 and HTTP/2 (cleartext with prior knowledge,
-or behind a TLS terminator) and shuts down gracefully, finishing open responses.
+`Server` holds one immutable `AppBundle` and a `ServerConfig`: the server function body limit
+(`rpc_body_limit`, 1 MiB by default), the argument decode limits (`DecodeLimits::DEFAULT`), the
+public origin, the zstd level of frames compressed per request (`zstd_level`, 3 by default), the
+wasm shell's files, the guest module, the answer to fetches ahead and the bound on the module in
+a page's stream. Its only other state is what it computes once at startup (the module and the
+shell's files compressed) and what requests record: per route, how the last first frame or page
+data went; two counters of fetches ahead; a counter of streams that carried the module.
+`Server::router` is an axum router with one handler; `Server::serve` serves HTTP/1.1 and HTTP/2
+(cleartext with prior knowledge, or behind a TLS terminator) and shuts down gracefully,
+finishing open responses.
 
-- **Negotiation**: one URL per page, `Representation::negotiate` on `Accept`, `Vary` on every
-  page response.
-- **Frame streams**: the loader starts first, then the route header and the code (zstd, with the
-  exact uncompressed length declared) are written while it runs; the props follow when it
-  finishes, or a `SERVER_ERROR` frame if it fails or panics. A client that goes away aborts the
-  loader. With `X-Rweb-Cache`, items the digest claims are listed but not bundled.
-- **One render per page**: `#[page]` gives every page one load function, `PageMeta::load`,
-  that runs the loader and, when asked (`Wants::PropsAndRender`), calls the page natively with
-  the result: a document page's `Document`, a 3D page's `Scene3dDesc` (with a description of its
-  props for HTML), any other page a structural description of its props (`Rendered`). A route
-  value that does not parse and a panic are typed errors (`RenderError`), never a crash. HTML,
-  Markdown, page-data streams and frame-only answers all take the page's value from this one
-  call, so no reader is told something the others are not.
-- **HTML and Markdown** come from the document that render gives for the same loader result as
-  the frame stream's props. HTML is semantic HTML5 with OpenGraph tags; every
-  value is escaped for its position by one module (`render::escape`, whose HTML escapes are the
-  view format's, `rweb_view::html`), tested with hostile strings in each position. An
-  interactive page's HTML has its first frame in `<main>` (rendered as a frame stream's is,
-  below), written by `rweb_view::html::tree`: the elements, classes, inline styles and
-  `data-rweb-node` ids the wasm shell builds from the same frame, through the same definition. A
-  page whose first render fails, or whose frame does not read back, is the document HTML.
-- **The wasm shell** (optional): `ServerConfig::with_shell(ShellAssets::from_dir(dir)?)` reads
-  the files the shell build writes (`boot.js`, with the worker's source in it, the glue and the
-  module; see `docs/WEB.md`) once, at startup, or `ShellAssets::from_files` takes them from
-  memory. They are served immutable under `/_rweb/shell/<hash>/` (`docs/PROTOCOL.md` section
-  3.3); `Server::new` compresses each once (zstd, at the guest module's level) and keeps the
-  form where it is smaller, sent to a client that takes `zstd` through the one function that
-  serves the guest module too (`immutable`). Only a page
-  the shell can run loads it: an interactive page whose first frame rendered, whose route the
-  guest module serves, and whose guest input encodes. Its head preloads the guest module and
-  the shell's files and loads `boot.js`; its body ends with the boot data, which names the
-  guest (the module's hash and size, its contract and vocabulary levels, the page's guest
-  input) and carries the first frame as the view format's snapshot (`docs/PROTOCOL.md` section
-  3.2). Every other page (documents, scenes, errors), and
-  every page of a server without a shell, carries no script at all. The example server takes
-  the directory from `RWEB_SHELL_DIR`.
-- **The guest module** (required for an app with interactive pages):
-  `ServerConfig::with_guest(GuestModule::from_path(path, &bundle)?)` (or
-  `GuestModule::from_bytes`) reads an app's guest module once, at startup, from
-  its self-description (`docs/GUEST.md`, section 10), and refuses one it cannot offer: no
-  self-description, another contract level, a route the app does not have or that renders a
-  document, more than 16 MiB. The frame stream of each page the module lists starts with a
-  `GUEST_MODULE` frame (the module's hash, size, contract and vocabulary levels) and carries a
-  `GUEST_INPUT` frame right before the props, with the page's input (its props and the schema
-  hash of each server function its code can reach), and the module is served immutable at
-  `/_rweb/guest/<hash>` (`docs/PROTOCOL.md`, sections 3.4 and 4.7), zstd-compressed to a client
-  whose `Accept-Encoding` takes `zstd` (the form compressed once at startup, below). The server
-  never runs the module and links no WebAssembly engine; so it does **not** refuse a module that
-  uses WebAssembly features outside the contract's set (`docs/GUEST.md`, section 1), which it
-  would need a validator for: that is the build tool's to keep, and the rweb browser's engine
-  refuses such a module, while an ordinary browser may run it. An interactive page runs only as
-  a guest, so `Server::new` returns `StartError::UnservedPages` when the app has an interactive
-  page that no module given serves (none given, or one whose routes leave it out): the error
-  names those routes and the command that builds a module (`GUEST_BUILD_COMMAND`), and there is
-  no switch to serve them interpreted. An app with no interactive page needs no module.
-- **The guest module in the page's stream**: at startup the server compresses the module once
-  (zstd level 19, `GUEST_MODULE_ZSTD_LEVEL`) and holds both forms. A full load from a client
-  that lists the origin's guest modules it holds (`X-Rweb-Guests`) and not this one gets an
-  announcement saying the bytes follow, and the compressed bytes as the stream's last frame
-  (`GUEST_BYTES_ZSTD`), after the props, as a chunk of their own: the first frame, the input
-  and the props go out exactly when they would without them. Only a module whose compressed
-  bytes are at most `ServerConfig::module_in_stream_limit` goes this way
-  (`with_module_in_stream_limit`; default `DEFAULT_MODULE_IN_STREAM_LIMIT`, 256 KiB): on a
-  first visit the module crosses the network either way, so the bytes cost nothing a client
-  would not fetch and save it a round trip; what they can cost is a client that held the
-  module and could not say so (its list is bounded), for which 256 KiB is about one round trip
-  of a slow link. A larger module, `0`, a client without the header and one that listed the
-  module get the announcement only, and the stream they always got. Code-only, frame-only
-  (so fetches ahead) and page-data streams never carry it, nor does a stream whose loader
-  failed. `stream_shape`, the one function that decides a stream's shape, decides this too.
-  `Server::modules_in_stream()` counts the streams that carried the bytes, and
-  `Server::module_in_stream_size()` says their compressed size. The header is read leniently
-  (`docs/PROTOCOL.md` section 2): too long is as if absent, tokens that are not hash prefixes
-  and any past the 16th are ignored, a repeated or non-text header is a `400`. The example server offers
-  `target/wasm32-unknown-unknown/guest/rweb_example_orders_guest.wasm` when the build tool
-  wrote it, or the file `RWEB_GUEST_MODULE` names, and refuses to start without one (it has an
-  interactive page) or with one it cannot offer, saying why.
-- **First frames**: for each page the guest module lists, the server renders the page's first
-  frame itself once the loader produced the props, and sends it (`FIRST_FRAME_ZSTD`) after the
-  code and before the `GUEST_INPUT` frame (`docs/PROTOCOL.md`, section 4.8). `#[page]` gives
-  every interactive page a render function for this (`PageMeta::first_frame`), the same adapter
-  the guest build uses, so the server calls the page natively, through `NativeView`, with the
-  route values as the client's page gets them and the props. Only the first render counts: no
-  task runs and no capability is granted (`rweb::guest::first_frame`). A render that fails or
-  panics sends no frame and the load goes on; the error is logged once per route. Each frame's
-  size, raw and compressed, is logged at debug level against a 14 KiB first-flight budget
-  (`first_frame::FIRST_FLIGHT_BUDGET`) and kept for `Server::first_frame(route)`: reported,
-  never enforced.
-- **Page data**: a full load that says `X-Rweb-Data: document, scene` (either or both) of a
-  document or 3D page of a listed kind gets a `PAGE_DATA` stream: nothing until the loader and
-  the render finish, then the route header (no module) and the page's value, postcard and zstd
-  (`DOCUMENT_ZSTD` or `SCENE_ZSTD`, `docs/PROTOCOL.md` section 4.9). A loader failure sends its
-  `SERVER_ERROR` alone; a render failure falls back to the stream any other client gets, byte
-  for byte (the code, then the props), and is logged once per route. One function decides a
-  stream's shape (`stream_shape`): every other request gets exactly the stream it got before
-  the header existed. Each data frame's size, raw and compressed, is kept with the first
-  frames' (`Server::first_frame(route)`, `FrameSize::kind`), against the same budget, never
-  enforced. A long document is not split.
-- **Frame-only requests**: `X-Rweb-Mode: frame` answers with the route header (no item
-  bundled) and the page's frame, nothing else, under the `FRAME_ONLY` flag, so the server can
-  tell it from a load. It runs the loader and the render and nothing else. It works with or
-  without a guest module: an interactive page answers with its first frame, a document page
-  with its document, a 3D page with its scene; a page whose render fails with the route header
-  alone.
-- **Fetches ahead**: a frame-only request marked `X-Rweb-Purpose: ahead` is a browser fetching
-  the page before the user follows a link to it (`docs/PROTOCOL.md` section 4.8). By default it
-  is answered like any frame-only request. An app whose loaders cost something per call can
-  decline them all with `ServerConfig::with_fetch_ahead(FetchAhead::Decline)`: such a request
-  gets `503` (plain text, `Cache-Control: no-store`) before its loader runs, and the browser
-  drops it quietly. `Server::fetch_ahead()` counts the requests served and declined. The marker
-  on any other request, or with another value, is a `400`.
-- **Connections**: `Server::serve` (and the example server, which calls `axum::serve`) keeps
-  HTTP/1.1 connections open between requests and serves HTTP/2 with prior knowledge, so a
-  browser that keeps its connections pays one handshake per origin. It sets no idle timeout and
-  no bound on open connections of its own: an idle connection stays open until the client
-  closes it (the browser does after its own idle timeout). A deployment that needs those
-  bounds puts them in front, in the proxy or load balancer.
-- **Errors** never show internals: a loader's `4xx` shows its message, everything else is a
-  generic message, and the detail goes to `tracing`.
+The handler classifies the path: `/_rweb/rpc/<name>` is a server function, `/_rweb/shell/...` a
+file of the wasm shell, `/_rweb/guest/<hash>` the guest module, any other path under `/_rweb/`
+(and `/_rweb` itself) `404`, and anything else a page.
 
-HTTP/3 is not included: it needs QUIC and TLS stacks (`quinn`, `h3`, `rustls`) that are large
-for what it would add before there is a client to use it. A server can be put behind a proxy
-that speaks HTTP/3.
+### Pages
+
+One URL per page; `Representation::negotiate` picks HTML, Markdown or a frame stream from
+`Accept`, and every page response carries `Vary: Accept, X-Rweb-Mode, X-Rweb-Purpose,
+X-Rweb-Guests` (`VARY_PAGE`). The checks before the loader (method, route, percent-decoding of
+the route values, the protocol headers) and their answers are `docs/PROTOCOL.md` section 3.1.
+
+**One load per request.** `#[page]` gives every page one load function, `PageMeta::load`, that
+runs the loader and, when asked (`Wants::PropsAndRender`), calls the page natively with the
+result: a document page's `Document`, a 3D page's `Scene3dDesc` with a description of its props
+for HTML and Markdown, any other page a description of its props (`Rendered`). A route value
+that does not parse and a panic are typed errors (`RenderError`), never a crash. HTML,
+Markdown, page-data streams and frame-only answers take the page's value from this one call, so
+no reader is told something the others are not.
+
+### Frame streams
+
+`stream_shape` is the one function that decides which stream a frame request gets:
+
+| Request | Page | Stream |
+|---|---|---|
+| `X-Rweb-Mode: frame` | any | frame-only: the route header and the page's frame |
+| full (`full`, or no header) | document or 3D | page data: the route header and the page's value |
+| full | interactive | the full stream: the module, the route header, the first frame, the input, and the module's bytes when the client lacks them |
+
+`X-Rweb-Mode: code`, or any other value, is a `400`. `HEAD` gets the status and headers of a
+`GET` and runs no loader. A client that goes away aborts the loader. Every stream is protocol
+major 2.
+
+**The full stream** of an interactive page (`docs/PROTOCOL.md`, sections 4.3 and 4.7). The loader
+starts first; while it runs, the stream header, the `GUEST_MODULE` frame (the module's hash,
+size, contract and vocabulary levels) and the `ROUTE_HEADER` (`{target, capabilities}`: the
+route pattern and the page's capability mask) are sent. When the loader finishes come the
+page's `FIRST_FRAME_ZSTD` (when it renders) and the `GUEST_INPUT` frame: a postcard
+`PageInput { props, schemas }`, the loader's props and the schema hash of each server function.
+A loader that fails or panics sends its `SERVER_ERROR` after the route header and nothing else.
+If the input cannot be sent, the stream ends with a `SERVER_ERROR` (`500`) in its place, and
+the module's bytes are not sent. `Server::new` makes sure every interactive page has a module
+serving it, so every full stream announces one.
+
+**The module in the stream.** At startup the server compresses the module once (zstd level 19,
+`GUEST_MODULE_ZSTD_LEVEL`) and holds both forms. A full load from a client that lists the
+origin's modules it holds (`X-Rweb-Guests`) and not this one gets an announcement saying the
+bytes follow, and the compressed bytes as the stream's last frame (`GUEST_BYTES_ZSTD`), after
+the input, as a chunk of their own: the first frame and the input go out exactly when they would
+without them. Only a module whose compressed bytes are at most
+`ServerConfig::module_in_stream_limit` goes this way (`with_module_in_stream_limit`; default
+`DEFAULT_MODULE_IN_STREAM_LIMIT`, 256 KiB; `0` never). On a first visit the module crosses the
+network either way, so the bytes in the stream cost a client nothing it would not fetch and save
+it a round trip; what they can cost is a client that held the module and could not say so (its
+list is bounded), and the bound keeps that to about one round trip of a slow link. A larger
+module, a client without the header and one that listed the module get the announcement only.
+Frame-only and page-data streams never carry the bytes, nor does a stream that failed.
+`Server::modules_in_stream()` counts the streams that carried them, and
+`Server::module_in_stream_size()` gives their compressed size. The header is read leniently
+(`docs/PROTOCOL.md`, section 2): a value over 1,024 bytes is as if absent, tokens that are not
+hash prefixes and any past the 16th are ignored; a repeated or non-text header is a `400`.
+
+**First frames** (`docs/PROTOCOL.md`, section 4.8). Once the loader has produced the props, the
+server renders an interactive page's first frame itself, through the render function `#[page]`
+gives every interactive page (`PageMeta::first_frame`), the same adapter the guest build uses:
+the page is called natively, through `NativeView`, with the route values as the client's page
+gets them (not percent-decoded) and the props. Only the first render counts: no task runs, no
+capability is granted and the page sees no origin (`rweb::guest::first_frame`). A render that
+fails or panics sends no frame and the load goes on; the failure is logged once per route. Each
+frame's size, raw and compressed, is logged at debug level against a 14 KiB first-flight budget
+(`first_frame::FIRST_FLIGHT_BUDGET`) and kept for `Server::first_frame(route)`: reported, never
+enforced.
+
+**Page data** (`docs/PROTOCOL.md`, section 4.9). A full load of a document or 3D page gets a
+stream with the `PAGE_DATA` flag: nothing until the loader and the render finish, then the route
+header and the page's value, postcard and zstd (`DOCUMENT_ZSTD` or `SCENE_ZSTD`). A loader
+failure gives a stream of its `SERVER_ERROR` alone, with the loader's status and message; a
+render failure gives a stream of a `SERVER_ERROR` `500` alone, with a generic message, and is
+logged once per route. Each data frame's size is kept with the first frames'
+(`Server::first_frame(route)`, `FrameSize::kind`), against the same budget, never enforced. A
+long document is not split.
+
+**Frame-only streams.** `X-Rweb-Mode: frame` answers with the route header and the page's frame,
+nothing else, under the `FRAME_ONLY` flag, so the server can tell it from a load. It runs the
+loader and the render and nothing else. An interactive page answers with its first frame, a
+document page with its document and a 3D page with its scene; a page whose render fails with the
+route header alone; a loader that fails with its `SERVER_ERROR` after the route header.
+
+**Fetches ahead.** A frame-only request marked `X-Rweb-Purpose: ahead` is a browser fetching the
+page before the user follows a link to it (`docs/PROTOCOL.md`, section 4.8). By default it is
+answered like any frame-only request. An app whose loaders cost something per call can decline
+them all with `ServerConfig::with_fetch_ahead(FetchAhead::Decline)`: such a request gets `503`
+(plain text, `Cache-Control: no-store`) before its loader runs, and the browser drops it
+quietly. `Server::fetch_ahead()` counts the requests served and declined. The marker on any
+other request, or with another value, is a `400`.
+
+### HTML and Markdown
+
+Both come from the document the page's load rendered for the same loader result as the stream's
+props: a document page's own document, otherwise a description of the props. HTML is semantic
+HTML5 with OpenGraph tags (`og:url` and a canonical link only with `ServerConfig::public_origin`,
+since the `Host` header is the client's to choose); every value is escaped for its position by
+one module (`render::escape`, whose HTML escapes are the view format's, `rweb_view::html`),
+tested with hostile strings in each position. An interactive page's `<main>` holds its first
+frame, written by `rweb_view::html::tree`: the elements, classes, inline styles and
+`data-rweb-node` ids the wasm shell builds from the same frame, through the same definition. A
+page whose first render fails, or whose frame does not read back as a tree, gets the document
+HTML. A route value that does not parse is a `404`.
+
+### The wasm shell
+
+`ServerConfig::with_shell(ShellAssets::from_dir(dir)?)` reads the files the shell build writes
+(`boot.js`, the glue and the shell's module; [`WEB.md`](WEB.md)) once, at startup, or
+`ShellAssets::from_files` takes them from memory. They are served immutable under
+`/_rweb/shell/<hash>/` (`docs/PROTOCOL.md`, section 3.3). `Server::new` compresses each once
+(zstd, at the module's level) and keeps the compressed form where it is smaller. An interactive
+page loads the shell when the server has one, the module serves the page's route and the page's
+input encodes: its head preloads the module and the shell's files and loads `boot.js`, and its
+body ends with the boot data, which names the guest (the module's hash and size, its contract and
+vocabulary levels, the page's input) and carries the first frame as the view format's snapshot
+when it rendered (`docs/PROTOCOL.md`, section 3.2). Every other page (documents, scenes,
+errors), and every page of a server without a shell, carries no script at all.
+
+### The guest module
+
+The module is served at `/_rweb/guest/<hash>` (`docs/PROTOCOL.md`, section 3.4): immutable, with
+the hash as its entity tag, and in its zstd form to a client whose `Accept-Encoding` takes
+`zstd`. One function (`immutable`) serves it and the shell's files. The server never runs the
+module and links no WebAssembly engine, so it does **not** refuse a module that uses WebAssembly
+features outside the contract's set (`docs/GUEST.md`, section 1), which would need a validator:
+that is the build tool's to keep. The rweb browser's engine refuses such a module; an ordinary
+browser may run it.
+
+### Server functions
+
+`POST /_rweb/rpc/<name>`, the name's `::` written as `/` (`docs/PROTOCOL.md`, section 7). The
+server checks, in this order: the method, the name, the media type, `X-Rweb-Schema` (present,
+once, well formed, current: a stale one is the `409` of section 4, before the body is read), the
+body limit (by `Content-Length` and as the body streams), then decodes the arguments within the
+decode limits, runs the function and encodes its result. Every response for a function that
+exists carries `X-Rweb-Schema` (the current hash) and `X-Rweb-Idempotent` (`true` or `false`, as
+the current function is declared). Error bodies are short plain text; a decode failure, a failed
+encoding and a panic are generic messages, and the detail goes to `tracing`.
+
+### Errors
+
+Errors never show internals: a loader's `4xx` shows its message, everything else is a generic
+message, and the detail goes to `tracing`. An error in a page's representation is an HTML or
+Markdown error page, or a frame stream of a `SERVER_ERROR` alone.
+
+### Retired paths and headers
+
+Protocol major 2 has no page source on the wire (`docs/PROTOCOL.md`, section 5). `/_rweb/sym/`
+and anything under it is a `404`; `X-Rweb-Mode: code` is a `400`; `X-Rweb-Cache` and
+`X-Rweb-Data` are ignored.
+
+### Connections
+
+`Server::serve` (and the example server, which calls `axum::serve`) keeps HTTP/1.1 connections
+open between requests and serves HTTP/2 with prior knowledge, so a browser that keeps its
+connections pays one handshake per origin. It sets no idle timeout and no bound on open
+connections of its own: an idle connection stays open until the client closes it (the browser
+does after its own idle timeout). A deployment that needs those bounds puts them in front, in
+the proxy or load balancer.
+
+HTTP/3 is not included: it needs QUIC and TLS stacks (`quinn`, `h3`, `rustls`) that are large for
+what it would add before there is a client to use it. A server can be put behind a proxy that
+speaks HTTP/3.
 
 ## 6. The end-to-end gate
 
-`crates/rweb-server/tests/e2e_fullstack_negotiation.rs` runs the example app's real server
-(with its guest module) on a loopback port with the real client runtime as the browser makes it
-(`NativeFetcher`; document pages drawn from their data, the interactive page run only as its
-guest module on the Wasmtime engine) as its client, for `/orders/42`: the page's data answer is
-its route header and its document, the full stream still has its route header and code on the
-wire before the props, and a runtime tab's first rendered tree is the order's page, from one
-request and holding no code; the Markdown is a document with the order; the HTML is semantic,
-varies on `Accept` and loads the wasm shell only when the server has one; no source text a
-client receives (page streams, symbol answers, `409` updates, the guest module's bytes) holds a
-server-only token (the store, server crates, secrets, lines of server function bodies); and a
-server updated under a running guest page answers its next call with `409` and code only, the
-guest's call ends `stale` and is never sent again, and the page stays as it was for the browser
-to load again. It prints the time to the
-first rendered tree and asserts none. The example's crate is a dev-dependency of this one, so
-`cargo test -p rweb-server` runs it.
+`crates/rweb-server/tests/e2e_fullstack_negotiation.rs` runs the example app's real server, with
+its guest module, on a loopback port, and the real client runtime as the browser makes it as its
+client (`NativeFetcher`; document pages drawn from their data, the interactive page run only as
+its guest module on the Wasmtime engine). It checks:
+
+- **Frame streams.** `/orders/42`'s stream is its route header and its document, and a runtime
+  tab's first rendered tree is the order's page, from one request; `/orders/42/actions`'s stream,
+  for a client that holds none of the origin's modules, is the module's announcement, the route
+  header, the first frame, the input and the module's bytes, in that order, and a runtime tab
+  holds the page with its first frame while the module's bytes are still to come.
+- **Markdown.** A Markdown document with the order, holding no HTML and one well-formed table.
+- **HTML.** Semantic HTML that varies on `Accept`, written from the same document as the frame
+  stream carries, with no script, boot data or shell for a document page, whether the server has
+  a shell or not.
+- **Nothing server-only reaches a client** (section 3).
+- **Schema skew.** A server updated under a running guest page (its `Order` gained a field and
+  its module differs) answers the guest's next call with a short plain-text `409` and a new hash;
+  the call ends `stale` and is never sent again; the page is loaded again once, and when it is
+  stale again for the same module the host core's rule (`stale_step`) says it is out of date
+  instead of loading it again.
+
+It prints the time to the first rendered tree and asserts none. The example's crate is a
+dev-dependency of the server crate, so `cargo test -p rweb-server` runs it. The tests that need
+the example's guest module build it once per test process with the build tool, so the
+`wasm32-unknown-unknown` target must be installed.
+
+The other suites:
+
+- `crates/rweb-server/tests`: `guest_module.rs` (every refusal of a module at startup, the server
+  that does not start while an interactive page has no module, the guest frames in the streams
+  of the pages the module serves and only those, the module endpoint, the HTML that loads the
+  shell), `module_in_stream.rs`, `first_frame.rs`, `page_data.rs` and `fetch_ahead.rs`.
+- `examples/orders/tests`: `e2e.rs` (HTTP/1.1 and HTTP/2 over a socket, the start of a stream on
+  the wire before the loader finishes, graceful shutdown, the checks on page and server function
+  requests, the retired mode and path, the short `409`, the canary of section 3), `client.rs`
+  (the runtime against the example's server: pages from data, a late response of an older
+  navigation dropped, the guest calling both server functions, a server built from changed types
+  answering `stale` and never running a call twice, the showroom's scene and models), `guest.rs`
+  (every interactive page's first frame as the server renders it is, byte for byte, the guest's
+  first snapshot), `html_frame.rs`, `page_data.rs` and `shell.rs`.
+- `tools/rweb-guest-build/tests/server_only.rs` (section 3).

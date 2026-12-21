@@ -48,8 +48,9 @@ pub fn page(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// In the server build the function stays as written, and a hidden constant
 /// `__rweb_server_<name>` (a `rweb::meta::ServerFnMeta`) carries a handler that decodes the
 /// arguments, runs it and encodes the result. In a client build the body is replaced by a call
-/// through the RPC transport; the schema hash for the call comes from the table the build step
-/// generated, looked up by the function's name.
+/// through the RPC transport; the schema hash for the call comes from the transport, looked up
+/// by the function's name (a guest's transport has it from the page's input, which the server
+/// wrote).
 #[proc_macro_attribute]
 pub fn server(attr: TokenStream, item: TokenStream) -> TokenStream {
     server_attr::expand(attr.into(), item.into())

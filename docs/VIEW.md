@@ -288,9 +288,10 @@ batch. They must produce the same snapshot for the same tree (section 7).
 
 ## 9. Today's elements and styles
 
-The vocabulary covers what interactive pages build today (`docs/RUNTIME.md`): `div`, `h_flex`
-and `v_flex` are all a `box`; text is a `text` node. `style::box_props(kind, styles)` turns a
-node's kind and its style calls, as the runtime's tree records them (`p_2`, `bg(#ff0000)`), into
+The vocabulary covers what interactive pages build today with the SDK's `rweb::ui`
+(`docs/RUNTIME.md`): `div`, `h_flex` and `v_flex` are all a `box`; text is a `text` node.
+`style::box_props(kind, styles)` turns a node's kind and its style calls, as the SDK records
+them (`p_2`, `bg(#ff0000)`), into
 properties carrying exactly what the browser computes from the same record: a later call wins,
 `flex` after `flex_col` keeps the column, a malformed color keeps the earlier one, unknown or
 malformed calls are left out, and a property is set only when it differs from its default.

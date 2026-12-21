@@ -1,7 +1,7 @@
 //! Builds an rweb app's guest module and prints its hash, size and path.
 //!
 //! ```text
-//! cargo run -p rweb-guest-build -- rweb-example-orders
+//! cargo run -p rweb-guest-build -- rweb-example-orders-guest
 //! ```
 
 #![forbid(unsafe_code)]
