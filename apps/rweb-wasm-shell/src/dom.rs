@@ -1,173 +1,21 @@
-//! What a node of an interactive page's view tree (`docs/VIEW.md`) is in the DOM, and which
-//! DOM calls replay an accepted batch ([`replay`]).
+//! Which DOM calls replay an accepted batch of an interactive page's view tree
+//! (`docs/VIEW.md`) ([`replay`]).
 //!
-//! A node that draws a box is a `div`; a node that draws text is a text node (never markup); an
-//! element the shell does not know and has no fallback for is a `div` with `display:contents`,
-//! so its children stand in its place. Attributes come from a fixed list, each one function of
-//! the node's properties ([`attrs`]), with values the page cannot turn into markup or URLs:
-//! `class` (`rweb-box`, `rweb-error` for an alert, `rweb-unknown`), `style` (only declarations
-//! [`css`] writes; colors only in hex form), `data-rweb-id` (the author's id), `role`,
-//! `tabindex="0"` on a node with a click handler (so it is reachable from the keyboard) and
-//! `aria-label`. The mount also gives every element `data-rweb-node`, its node id, which clicks
-//! carry back.
+//! What a node is in the DOM (its element, attributes and style) is not defined here but in
+//! [`rweb_view::html`], which a server also writes a page's first frame as HTML from, so the
+//! server's HTML and the shell's DOM are the same elements. The shell owns the replay: a
+//! snapshot builds the elements, a patch changes only what it touched, and the mount gives
+//! every element [`html::NODE_ATTRIBUTE`], its node id, which clicks carry back.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 
-use rweb_view::vocab::{Align, Cursor, Flow, Justify, Prop, Role};
-use rweb_view::{Applied, Color, Element, Length, Node, NodeId, Op, PropEntry, Props, Tree};
+use rweb_view::html;
+use rweb_view::vocab::Prop;
+use rweb_view::{Applied, Node, NodeId, Op, PropEntry, Tree};
 
 use crate::mount::Mount;
 
-/// The attributes [`attrs`] may give an element, in the order it gives them.
-pub const ATTRIBUTES: [&str; 6] = [
-    "class",
-    "style",
-    "data-rweb-id",
-    "role",
-    "tabindex",
-    "aria-label",
-];
-
-/// The attributes of the element for `node`, in [`ATTRIBUTES`] order (`None` for a node that
-/// is a text node).
-pub fn attrs(node: &Node) -> Option<Vec<(&'static str, String)>> {
-    match node.kind().drawn() {
-        Some(Element::Text) => None,
-        None => Some(vec![
-            ("class", "rweb-unknown".to_owned()),
-            ("style", "display:contents;".to_owned()),
-        ]),
-        Some(Element::Box) => Some(box_attrs(node.props())),
-    }
-}
-
-fn box_attrs(p: &Props) -> Vec<(&'static str, String)> {
-    let clickable = p.clickable() == Some(true);
-    let role = p.role().or(clickable.then_some(Role::Button));
-    let class = if role == Some(Role::Alert) {
-        "rweb-error"
-    } else {
-        "rweb-box"
-    };
-    let mut out = vec![("class", class.to_owned())];
-    let style = css(p);
-    if !style.is_empty() {
-        out.push(("style", style));
-    }
-    if let Some(key) = p.key() {
-        out.push(("data-rweb-id", key.to_owned()));
-    }
-    if let Some(role) = role {
-        out.push(("role", role.name().to_owned()));
-    }
-    if clickable {
-        out.push(("tabindex", "0".to_owned()));
-    }
-    if let Some(label) = p.label() {
-        out.push(("aria-label", label.to_owned()));
-    }
-    out
-}
-
-/// The attributes a change to property `prop` can change.
-fn affected(prop: Prop) -> &'static [&'static str] {
-    match prop {
-        Prop::Key => &["data-rweb-id"],
-        Prop::Label => &["aria-label"],
-        Prop::Role => &["class", "role"],
-        Prop::Clickable => &["class", "role", "tabindex"],
-        _ => &["style"],
-    }
-}
-
-/// The inline style of a box with properties `p`: one declaration group per property, in tag
-/// order, in pixels.
-pub fn css(p: &Props) -> String {
-    let mut out = String::new();
-    match p.flow() {
-        Some(Flow::Row) => out.push_str("display:flex;flex-direction:row;"),
-        Some(Flow::Column) => out.push_str("display:flex;flex-direction:column;"),
-        Some(Flow::Block) | None => {}
-    }
-    let sides = [
-        p.padding_top(),
-        p.padding_right(),
-        p.padding_bottom(),
-        p.padding_left(),
-    ];
-    if sides.iter().all(|s| *s == sides[0]) {
-        if let Some(l) = sides[0] {
-            px(&mut out, "padding", l);
-        }
-    } else {
-        for (side, l) in ["top", "right", "bottom", "left"].iter().zip(sides) {
-            if let Some(l) = l {
-                px(&mut out, &format!("padding-{side}"), l);
-            }
-        }
-    }
-    if let Some(l) = p.gap() {
-        px(&mut out, "gap", l);
-    }
-    if p.grow() == Some(true) {
-        out.push_str("flex:1 1 0%;");
-    }
-    if p.full_width() == Some(true) {
-        out.push_str("width:100%;");
-    }
-    if p.full_height() == Some(true) {
-        out.push_str("height:100%;");
-    }
-    if p.align() == Some(Align::Center) {
-        out.push_str("align-items:center;");
-    }
-    match p.justify() {
-        Some(Justify::Between) => out.push_str("justify-content:space-between;"),
-        Some(Justify::Center) => out.push_str("justify-content:center;"),
-        None => {}
-    }
-    if let Some(l) = p.text_size() {
-        px(&mut out, "font-size", l);
-    }
-    if p.bold() == Some(true) {
-        out.push_str("font-weight:700;");
-    }
-    if let Some(l) = p.border_width() {
-        px(&mut out, "border-width", l);
-        out.push_str("border-style:solid;");
-    }
-    if let Some(l) = p.corner_radius() {
-        px(&mut out, "border-radius", l);
-    }
-    if p.cursor() == Some(Cursor::Pointer) {
-        out.push_str("cursor:pointer;");
-    }
-    for (name, c) in [
-        ("background-color", p.background()),
-        ("color", p.text_color()),
-        ("border-color", p.border_color()),
-    ] {
-        if let Some(c) = c {
-            let _ = write!(out, "{name}:{};", hex(c));
-        }
-    }
-    out
-}
-
-fn px(out: &mut String, name: &str, l: Length) {
-    let _ = write!(out, "{name}:{}px;", l.value());
-}
-
-/// A color as CSS hex: `#rrggbb` when opaque, `#rrggbbaa` otherwise.
-fn hex(c: Color) -> String {
-    let v = c.rgba();
-    if v & 0xff == 0xff {
-        format!("#{:06x}", v >> 8)
-    } else {
-        format!("#{v:08x}")
-    }
-}
+pub use rweb_view::html::{ATTRIBUTES, attrs, css};
 
 /// Replays `applied`, a batch `tree` accepted (and now shows), on `mount`: what changes in the
 /// DOM. A snapshot starts from an empty page area. Structure is replayed in order (create,
@@ -203,13 +51,13 @@ pub fn replay(mount: &mut dyn Mount, tree: &Tree, applied: &Applied, snapshot: b
                         PropEntry::Value(prop, _) => Some(*prop),
                         PropEntry::Raw { tag, .. } => Prop::from_tag(*tag),
                     };
-                    names.extend(prop.map_or(&[][..], affected));
+                    names.extend(prop.map_or(&[][..], html::affected));
                 }
             }
             Op::Clear { id, tags } => {
                 let names = changed.entry(*id).or_default();
                 for tag in tags {
-                    names.extend(Prop::from_tag(*tag).map_or(&[][..], affected));
+                    names.extend(Prop::from_tag(*tag).map_or(&[][..], html::affected));
                 }
             }
             Op::Text { id, .. } => {
@@ -264,7 +112,7 @@ pub enum DomNode {
 /// An element, as plain data.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DomElement {
-    /// Its tag: always `div`.
+    /// Its tag: always [`html::TAG`].
     pub tag: &'static str,
     /// Its attributes, in the order they were set.
     pub attrs: Vec<(&'static str, String)>,
@@ -296,6 +144,27 @@ impl DomNode {
         }
     }
 
+    /// Its HTML, written with [`rweb_view::html`]'s writer: for a node the shell built from a
+    /// view tree, what the server writes for that tree ([`html::tree`]).
+    pub fn html(&self) -> String {
+        let mut out = String::new();
+        self.write_html(&mut out);
+        out
+    }
+
+    fn write_html(&self, out: &mut String) {
+        match self {
+            Self::Text(t) => html::text(out, t),
+            Self::Element(e) => {
+                html::start_tag(out, e.attrs.iter().map(|(n, v)| (*n, v.as_str())));
+                for c in &e.children {
+                    c.write_html(out);
+                }
+                html::end_tag(out);
+            }
+        }
+    }
+
     /// All text, depth first, joined with spaces.
     pub fn text(&self) -> String {
         let mut out = Vec::new();
@@ -314,7 +183,7 @@ impl DomNode {
 /// A `role="alert"` element with `message`.
 pub fn alert(message: &str) -> DomNode {
     DomNode::Element(DomElement {
-        tag: "div",
+        tag: html::TAG,
         attrs: vec![("class", "rweb-error".into()), ("role", "alert".into())],
         children: vec![DomNode::Text(message.to_owned())],
     })
@@ -323,7 +192,9 @@ pub fn alert(message: &str) -> DomNode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rweb_view::Props;
     use rweb_view::style::{box_props, element_props};
+    use rweb_view::vocab::Role;
 
     fn declarations(css: &str) -> BTreeSet<&str> {
         css.split_terminator(';').collect()

@@ -438,6 +438,7 @@ fn failure(repr: Representation, path: &str, f: &PageFailure) -> Response {
                         origin: None,
                         boot: None,
                         shell: None,
+                        frame: None,
                     },
                 ))
             } else {
@@ -539,7 +540,7 @@ async fn page(app: &Arc<App>, req: &Parts, path: &str) -> Response {
     match repr {
         Representation::Frame => frame_page(app, req, path, index, (params, raw), head),
         Representation::Html | Representation::Markdown => {
-            document_page(app, repr, path, route, params).await
+            document_page(app, repr, path, route, (params, raw)).await
         }
     }
 }
@@ -557,7 +558,7 @@ async fn document_page(
     repr: Representation,
     path: &str,
     route: &BoundRoute,
-    params: RouteParams,
+    (params, raw): (RouteParams, Vec<(String, String)>),
 ) -> Response {
     let pattern = route.pattern.as_str();
     let loaded = match spawn_load(route, params, Wants::PropsAndRender).await {
@@ -583,6 +584,12 @@ async fn document_page(
     let document = rendered.document();
     let body = if repr == Representation::Html {
         let entry = &route.build.entry;
+        // An interactive page's body is its first frame; one whose render fails is the
+        // document HTML it always was.
+        let frame = route
+            .meta
+            .first_frame
+            .and_then(|render| first_frame_tree(app, pattern, render, raw, &loaded.props));
         render::html(
             document,
             &HtmlPage {
@@ -596,6 +603,7 @@ async fn document_page(
                     props: &loaded.props,
                 }),
                 shell: app.config.shell.as_ref(),
+                frame: frame.as_ref(),
             },
         )
     } else {
@@ -604,6 +612,28 @@ async fn document_page(
     let mut res = Response::new(Body::from(body));
     set(res.headers_mut(), "content-type", repr.content_type());
     with_vary(res)
+}
+
+/// The first frame of the interactive page at `route` as a view tree, rendered with `render`
+/// from its route values as the path has them and its loader's `props`: what the shell builds
+/// in `<main>` when it starts. `None` when it cannot be rendered (recorded, and logged once per
+/// route) or read back.
+fn first_frame_tree(
+    app: &App,
+    route: &str,
+    render: rweb::guest::RenderFn,
+    raw: Vec<(String, String)>,
+    props: &[u8],
+) -> Option<rweb_view::Tree> {
+    let bytes = app.frames.render(route, render, raw, props.to_vec())?;
+    let mut tree = rweb_view::Tree::new();
+    match tree.apply_snapshot(&bytes, &rweb_view::Limits::DEFAULT) {
+        Ok(_) => Some(tree),
+        Err(e) => {
+            tracing::error!(route, error = %e, "the first frame does not read back as a tree");
+            None
+        }
+    }
 }
 
 /// The route header and code bundle for `slice`, given what the client holds.

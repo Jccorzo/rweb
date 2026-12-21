@@ -72,5 +72,9 @@ required-features = ["ssr"]
 name = "page_data"
 required-features = ["ssr"]
 
+[[test]]
+name = "html_frame"
+required-features = ["ssr"]
+
 [lints]
 workspace = true

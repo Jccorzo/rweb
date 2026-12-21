@@ -662,3 +662,45 @@ fn a_refused_batch_reaches_the_mount_as_nothing() {
         assert!(notice.contains("cannot be drawn"), "{notice}");
     }
 }
+
+const HOSTILE: &str = "\
+use rweb::prelude::*;
+// item
+pub fn hostile(window: &mut Window, cx: &mut App) -> Div {
+    let evil = \"</div><script>alert(1)</script>\\\"' ` & <!--\";
+    v_flex()
+        .id(evil)
+        .child(div().id(\"t\").aria_label(evil).child(evil).on_click(move |_, _, _| {}))
+        .child(div().id(\"plain\").child(\"plain\"))
+}";
+
+/// The server writes an interactive page's first frame as HTML with the same definition the
+/// shell builds the DOM from: what the mount holds, written out, is that HTML exactly, and
+/// nothing the page wrote becomes markup.
+#[test]
+fn what_the_mount_builds_is_the_html_the_server_writes() {
+    let server = Server::default();
+    server.answer(
+        "/counter",
+        Answer::frames(&code_only("/counter", ("pages", "counter"), COUNTER)),
+    );
+    server.answer(
+        "/hostile",
+        Answer::frames(&code_only("/hostile", ("pages", "hostile"), HOSTILE)),
+    );
+    for (path, function) in [("/counter", "counter"), ("/hostile", "hostile")] {
+        let s = shell(&server);
+        let boot = boot_json(path, "pages", function, 0, &[]);
+        run(s.boot(Some(&boot), path));
+        assert_eq!(s.state(), ShellState::Interactive, "{path}");
+        let built = page(&s).html();
+        let tree = s.tree();
+        assert_eq!(built, rweb_view::html::tree(&tree), "{path}");
+        assert_eq!(
+            built.matches("<div ").count(),
+            if path == "/counter" { 5 } else { 3 }
+        );
+        assert!(!built.contains("<script"), "{built}");
+        assert!(!built.contains("<!--"), "{built}");
+    }
+}

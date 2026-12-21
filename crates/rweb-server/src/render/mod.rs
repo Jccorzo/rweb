@@ -5,7 +5,9 @@
 //!
 //! The HTML is semantic HTML5 (`main`, `article`, headings, `figure` ...) with the title,
 //! description and OpenGraph tags in its head, a `link rel="alternate"` to the Markdown, and
-//! the boot data a wasm shell will start from: a `<script type="application/json"
+//! the boot data a wasm shell will start from (an interactive page's `<main>` holds its first
+//! frame instead of the document's blocks, written as [`rweb_view::html`] defines, which is
+//! what the shell builds from the same frame): a `<script type="application/json"
 //! id="rweb-boot">` element holding the route, the entry point, the capability mask and the
 //! props (postcard bytes, base64url). With a wasm shell configured ([`ShellAssets`]), a page's
 //! head also loads the shell's entry as a module script (and preloads the rest), which enhances
@@ -51,6 +53,10 @@ pub struct HtmlPage<'a> {
     /// The wasm shell the page loads, if the server has one (only pages with boot data load
     /// it).
     pub shell: Option<&'a ShellAssets>,
+    /// An interactive page's first frame: when given, `<main>` holds it, written as
+    /// [`rweb_view::html`] defines (what the shell builds from the same frame), in place of
+    /// the document's blocks; the document still gives the head.
+    pub frame: Option<&'a rweb_view::Tree>,
 }
 
 /// The plain text of spans.
@@ -130,11 +136,20 @@ pub fn html(doc: &Document, page: &HtmlPage<'_>) -> String {
     if let (Some(shell), Some(_)) = (page.shell, &page.boot) {
         shell_tags(shell, &mut out);
     }
-    out.push_str("</head>\n<body>\n<main>\n<article>\n");
-    for block in &doc.blocks {
-        html_block(block, &mut out);
+    match page.frame {
+        Some(frame) => {
+            out.push_str("</head>\n<body>\n<main>\n");
+            out.push_str(&rweb_view::html::tree(frame));
+            out.push_str("\n</main>\n");
+        }
+        None => {
+            out.push_str("</head>\n<body>\n<main>\n<article>\n");
+            for block in &doc.blocks {
+                html_block(block, &mut out);
+            }
+            out.push_str("</article>\n</main>\n");
+        }
     }
-    out.push_str("</article>\n</main>\n");
     if let Some(boot) = &page.boot {
         out.push_str(&format!(
             "<script type=\"application/json\" id=\"rweb-boot\">{{\"route\":{},\"entry\":{{\"module\":{},\"function\":{}}},\"capabilities\":{},\"props\":{}}}</script>\n",
@@ -347,6 +362,7 @@ mod tests {
                 props: b"\x00<>",
             }),
             shell: None,
+            frame: None,
         };
         let out = html(&hostile_doc(), &page);
         assert_eq!(
@@ -438,6 +454,7 @@ mod tests {
             origin: None,
             boot: None,
             shell: None,
+            frame: None,
         };
         let out = html(&doc, &page);
         assert!(out.contains("<title>Orders</title>"));
@@ -476,6 +493,7 @@ mod tests {
             origin: None,
             boot,
             shell,
+            frame: None,
         };
         let base = format!("/_rweb/shell/{}", shell.hash());
         let out = html(&doc, &page(Some(boot), Some(&shell)));

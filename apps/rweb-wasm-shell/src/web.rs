@@ -14,6 +14,7 @@ use std::rc::Rc;
 use rweb_runtime::web::WebFetcher;
 use rweb_runtime::{DefaultEmbedder, Runtime, RuntimeLimits};
 use rweb_view::NodeId;
+use rweb_view::html;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use web_sys::{Document, Element, Event, KeyboardEvent, Node};
@@ -169,8 +170,8 @@ impl Mount for DomMount {
     }
 
     fn create_element(&mut self, node: NodeId) {
-        if let Ok(el) = self.document.create_element("div") {
-            let _ = el.set_attribute("data-rweb-node", &node.to_string());
+        if let Ok(el) = self.document.create_element(html::TAG) {
+            let _ = el.set_attribute(html::NODE_ATTRIBUTE, &node.to_string());
             self.nodes.insert(node, el.into());
         }
     }

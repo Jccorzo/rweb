@@ -13,13 +13,14 @@ pub trait Mount {
     /// Forgets every node and empties the page's content area: a whole frame follows.
     fn reset(&mut self);
 
-    /// Creates a detached element (`div`) for node `node`, with `data-rweb-node` set to its id.
+    /// Creates a detached element ([`rweb_view::html::TAG`]) for node `node`, with
+    /// [`rweb_view::html::NODE_ATTRIBUTE`] set to its id.
     fn create_element(&mut self, node: NodeId);
 
     /// Creates a detached text node for node `node`.
     fn create_text(&mut self, node: NodeId, text: &str);
 
-    /// Sets attribute `name` (one of [`crate::dom::ATTRIBUTES`]) of node `node`'s element.
+    /// Sets attribute `name` (one of [`rweb_view::html::ATTRIBUTES`]) of node `node`'s element.
     fn set_attribute(&mut self, node: NodeId, name: &'static str, value: &str);
 
     /// Removes attribute `name` of node `node`'s element.

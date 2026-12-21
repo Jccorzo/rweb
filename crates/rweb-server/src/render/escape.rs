@@ -1,45 +1,22 @@
 //! Escaping, written once for every position a value can land in: HTML text, an HTML attribute
 //! value, a URL in an attribute, a string inside a JSON document inside a `<script>` element,
 //! and Markdown text, code and link targets. The URL and Markdown escapes are the SDK's
-//! ([`rweb::doc::markdown`]), so the server and the document view share one definition.
+//! ([`rweb::doc::markdown`]), so the server and the document view share one definition; the
+//! HTML text and attribute escapes are the view format's ([`rweb_view::html`]), so the server
+//! writes documents and first frames with the same ones.
 
 pub use rweb::doc::markdown::{
     MARKDOWN_SPECIAL, markdown_code_block, markdown_code_span, markdown_inline, markdown_text,
     markdown_url, safe_url,
 };
 
-/// Text content of an HTML element.
-pub fn html_text(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '\0' => out.push('\u{FFFD}'),
-            c => out.push(c),
-        }
-    }
-    out
-}
+/// Text content of an HTML element (the view format's definition, which a page's first frame
+/// is written with too).
+pub use rweb_view::html::escape_text as html_text;
 
-/// The value of an HTML attribute written between double quotes.
-pub fn html_attr(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            '`' => out.push_str("&#96;"),
-            '\0' => out.push('\u{FFFD}'),
-            c => out.push(c),
-        }
-    }
-    out
-}
+/// The value of an HTML attribute written between double quotes (the view format's
+/// definition, which a page's first frame is written with too).
+pub use rweb_view::html::escape_attribute as html_attr;
 
 /// A string as a JSON string literal that is also safe inside a `<script>` element: besides
 /// JSON's own escapes, `<`, `>`, `&`, U+2028 and U+2029 are written as `\uXXXX`, so the text
