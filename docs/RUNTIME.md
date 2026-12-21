@@ -51,6 +51,14 @@ as a load that replaces the history entry and keeps the page id, so the page sho
 exactly as a load that compiled it at once. A stream that announced a module but sent no input
 is compiled at once. Going back to a held page loads it again.
 
+A `FIRST_FRAME_ZSTD` frame (`docs/PROTOCOL.md`, section 4.8) after the code is decompressed
+under the reader's limits and, in a runtime with a guest engine and a stream that announced a
+module, kept for the load in flight with the page id reserved then (`tab::FirstFrame`; the
+held page keeps that id and the frame, `HeldPage::frame`). The embedder gets it as soon as it
+arrives (`TabHandle::first_frame`, which is about the navigation in flight when first polled
+and resolves `None` once that one is overtaken; `TabInstance::first_frame`). The tab never
+applies it. Any other tab ignores it.
+
 A wrong hash, a malformed stream, a non-UTF-8 item or a server error never puts anything in the
 cache that was not verified; a server error after the code keeps the verified code cached.
 

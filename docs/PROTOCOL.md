@@ -39,7 +39,7 @@ three (the last only for frame streams, whose code part depends on the client's 
 
 | Header | On | Value |
 |---|---|---|
-| `X-Rweb-Mode` | page `GET` with the frame media type | `full` (or absent): route header, missing code, props. `code`: route header and code only; the stream has the `CODE_ONLY` flag. Anything else is a `400`. |
+| `X-Rweb-Mode` | page `GET` with the frame media type | `full` (or absent): route header, missing code, props. `code`: route header and code only; the stream has the `CODE_ONLY` flag. `frame`: route header and the page's first frame only (section 4.8); the stream has the `FRAME_ONLY` flag. Anything else is a `400`. |
 | `X-Rweb-Cache` | page `GET` with the frame media type; RPC `POST` (optional, used only for a `409`'s code) | The cache digest (section 6) as exactly 342 characters of unpadded base64url (RFC 4648 section 5, alphabet `A-Z a-z 0-9 - _`). Padding, other alphabets, other lengths and non-zero trailing bits are refused (`400`). Leading and trailing whitespace is ignored. |
 | `X-Rweb-Schema` | RPC `POST` | The schema hash (section 8) the calling code was built with: `0x` then exactly 16 hex digits. Written in uppercase; read in either case. |
 
@@ -180,7 +180,8 @@ A reader refuses another magic and another major. Stream flags:
 | 1 | `HAS_DEFERRED_CODE` | `DEFERRED_CODE_ZSTD` frames may follow the props. |
 | 2 | `LIVE_STREAM` | `STREAM_DELTA_POSTCARD` frames may follow the props. |
 | 3 | `CODE_ONLY` | The stream has no props frame. |
-| 4..7 | reserved | Must be 0; a reader refuses a stream that sets one. |
+| 4 | `FRAME_ONLY` | The stream is a route header and at most the page's first frame (section 4.8): no code, no props, no guest frames. Not with `CODE_ONLY`: a reader refuses a stream that sets both. |
+| 5..7 | reserved | Must be 0; a reader refuses a stream that sets one. |
 
 ### 4.2 Frames
 
@@ -209,6 +210,7 @@ allocates for a payload only as its bytes arrive.
 | `0x05` | `STREAM_DELTA_POSTCARD` | no | an update of a live stream, postcard-encoded |
 | `0x40` | `GUEST_MODULE` | no | the guest module that may run the page instead of its code (4.7); an optional extension |
 | `0x41` | `GUEST_INPUT` | no | the page's input for that module (4.7); an optional extension |
+| `0x42` | `FIRST_FRAME_ZSTD` | zstd | the page's first frame, rendered by the server (4.8); an optional extension |
 | `0x7F` | `SERVER_ERROR` | no | server error (4.6) |
 
 Unknown kinds in `0x40..=0x7E` are optional extensions: a reader that does not know one skips
@@ -225,27 +227,35 @@ A stream moves through these phases; a frame not allowed in the current phase is
 
 | Phase | Allowed next | Then |
 |---|---|---|
-| awaiting route header | `ROUTE_HEADER` | awaiting code if the header marks any item as bundled; else (`CODE_ONLY`) tail; else awaiting props |
+| awaiting route header | `ROUTE_HEADER` | awaiting code if the header marks any item as bundled; else (`CODE_ONLY`) tail; else (`FRAME_ONLY`) awaiting frame; else awaiting props |
 | awaiting route header | `GUEST_MODULE` (a reader that knows it; not with `CODE_ONLY`) | awaiting guest header |
 | awaiting code | `CODE_BUNDLE_ZSTD` | tail if `CODE_ONLY`, else awaiting props |
 | awaiting props | `INITIAL_PROPS_POSTCARD` | tail |
+| awaiting props | `FIRST_FRAME_ZSTD` (a reader that knows it) | framed, awaiting props |
+| framed, awaiting props | `INITIAL_PROPS_POSTCARD` | tail |
 | awaiting guest header | `ROUTE_HEADER` | awaiting guest code if the header marks any item as bundled, else awaiting guest input |
 | awaiting guest code | `CODE_BUNDLE_ZSTD` | awaiting guest input |
 | awaiting guest input | `GUEST_INPUT` | awaiting guest props |
+| awaiting guest input | `FIRST_FRAME_ZSTD` (a reader that knows it) | guest framed |
 | awaiting guest input | `INITIAL_PROPS_POSTCARD` | tail |
+| guest framed | `GUEST_INPUT` | awaiting guest props |
+| guest framed | `INITIAL_PROPS_POSTCARD` | tail |
+| awaiting frame (`FRAME_ONLY`) | `FIRST_FRAME_ZSTD` | tail |
 | awaiting guest props | `INITIAL_PROPS_POSTCARD` | tail |
 | tail | `DEFERRED_CODE_ZSTD` (only with `HAS_DEFERRED_CODE`), `STREAM_DELTA_POSTCARD` (only with `LIVE_STREAM`) | tail |
 | failed | nothing | |
 
 `SERVER_ERROR` is allowed in every phase except failed, and moves to failed. A stream may end
-only in tail or failed; ending anywhere else (or inside a frame) is a truncated stream. So:
+only in tail, failed or (`FRAME_ONLY`) awaiting frame; ending anywhere else (or inside a frame)
+is a truncated stream. So:
 exactly one route header, first; exactly one code bundle when the route header announces bundled
 items and none otherwise; the code before the props; exactly one props frame unless
 `CODE_ONLY`, where there is none; nothing after an error. A reader that knows the guest frames
 allows at most one `GUEST_MODULE`, first (before the route header), and at most one
 `GUEST_INPUT`, only after a `GUEST_MODULE` and right before the props; one that does not know
 them skips them (section 4.2), so for it the stream is the same stream without those frames,
-byte for byte.
+byte for byte. The same holds for `FIRST_FRAME_ZSTD`: at most one, after the code and before
+the guest input and the props; a reader that does not know it reads the stream without it.
 
 ### 4.4 Route header
 
@@ -336,6 +346,34 @@ checks `contract` and `level` against its own and `size` against its module limi
 origin (or reads bytes it kept, through the same check), checks its length and hash before
 any engine sees it, and compiles it, all while the stream goes on. The guest starts once both
 the compiled module and the input are there.
+
+### 4.8 First frame
+
+`FIRST_FRAME_ZSTD` carries an interactive page's first frame as the server renders it: after
+decompression, the bytes of a view snapshot batch (`docs/VIEW.md`), exactly what the page's
+code produces on its first render from the same route values and props. A client may draw it
+at once, before it has fetched or compiled anything, and keep it until what produces the page
+takes over (`docs/BROWSER.md`). The interpreted page and the guest are complete without it: a
+reader may ignore it.
+
+The reference server renders the page natively when the loader has produced the props: it calls
+the page's render function once with the route values (as the client's page gets them: the
+path's segments as they are, not percent-decoded) and the props, through the same producer a
+guest uses. No task runs, no capability is granted (a page that asks for one gets an inert
+handle), and nothing but the loader's result and the route values reaches the render. A render
+that fails or panics sends no frame and the stream goes on; the server logs it once per route.
+
+In a full stream the server sends it only for a page whose guest module it announces
+(section 4.7), after the code and before `GUEST_INPUT`; a reader that runs no guests ignores
+it. A `CODE_ONLY` stream never has one.
+
+**Frame-only streams.** A page `GET` with `X-Rweb-Mode: frame` gets a stream with the
+`FRAME_ONLY` flag: the route header, with its manifest (every item marked not bundled, the
+entry point and the capabilities as in a full stream), then the first frame, if the page has
+one, and nothing else: no code, no `GUEST_MODULE`, no `GUEST_INPUT`, no props. A page without a
+first frame (a document page) ends after the route header; a loader that fails sends its
+`SERVER_ERROR` instead of the frame. The flag tells the server's logs and a reader that this is
+not a load. Nothing with a side effect runs beyond the loader.
 
 ## 5. Items and their hashes
 

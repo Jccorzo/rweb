@@ -166,7 +166,8 @@ retries automatically only when the response says `X-Rweb-Idempotent: true`.
 ## 5. Serving
 
 `Server` holds one immutable `AppBundle` and a `ServerConfig` (RPC body limit, argument decode
-limits, public origin, zstd level, the wasm shell's files, the guest module). There is no other state. `Server::router` is an axum router
+limits, public origin, zstd level, the wasm shell's files, the guest module). Its only other
+state is a record, per route, of how the last first frame went (below). `Server::router` is an axum router
 with one handler; `Server::serve` serves HTTP/1.1 and HTTP/2 (cleartext with prior knowledge,
 or behind a TLS terminator) and shuts down gracefully, finishing open responses.
 
@@ -200,6 +201,22 @@ or behind a TLS terminator) and shuts down gracefully, finishing open responses.
   `target/wasm32-unknown-unknown/guest/rweb_example_orders_guest.wasm` when the build tool
   wrote it, or the file `RWEB_GUEST_MODULE` names (empty: none), and refuses to start with one
   it cannot offer.
+- **First frames**: for each page the guest module lists, the server renders the page's first
+  frame itself once the loader produced the props, and sends it (`FIRST_FRAME_ZSTD`) after the
+  code and before the `GUEST_INPUT` frame (`docs/PROTOCOL.md`, section 4.8). `#[page]` gives
+  every interactive page a render function for this (`PageMeta::first_frame`), the same adapter
+  the guest build uses, so the server calls the page natively, through `NativeView`, with the
+  route values as the client's page gets them and the props. Only the first render counts: no
+  task runs and no capability is granted (`rweb::guest::first_frame`). A render that fails or
+  panics sends no frame and the load goes on; the error is logged once per route. Each frame's
+  size, raw and compressed, is logged at debug level against a 14 KiB first-flight budget
+  (`first_frame::FIRST_FLIGHT_BUDGET`) and kept for `Server::first_frame(route)`: reported,
+  never enforced.
+- **Frame-only requests**: `X-Rweb-Mode: frame` answers with the route header (no item
+  bundled) and the first frame, nothing else, under the `FRAME_ONLY` flag, so the server can
+  tell it from a load. It runs the loader and the render and nothing else. It works with or
+  without a guest module, for any interactive page; a document page answers with the route
+  header alone.
 - **Errors** never show internals: a loader's `4xx` shows its message, everything else is a
   generic message, and the detail goes to `tracing`.
 

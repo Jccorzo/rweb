@@ -110,7 +110,9 @@ as a server build and as a client build, and test the macros' output in both.
   runtime registers and authority comes only from opaque capability values the runtime creates.
 - **Code before data.** A frame stream sends the route header (every module's item list), then
   the items the client's cache digest says it lacks, then the props, so the browser compiles
-  while the server is still loading data. Items are content-addressed (BLAKE3) and also served
+  while the server is still loading data. For a page that runs as a guest, the server also
+  renders the page's first frame itself and sends it before the props, so the desktop browser
+  draws the page before the module is fetched or compiled. Items are content-addressed (BLAKE3) and also served
   one by one from immutable URLs, so a false positive of the digest costs one fetch, never a
   broken page.
 - **One schema hash.** `rweb_protocol::schema::schema_hash` is the only definition of when a

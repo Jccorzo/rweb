@@ -85,6 +85,12 @@ runs it ([`BROWSER.md`](BROWSER.md#guest-pages)).
   interpreted page's: the format's limits, a patch only on top of the frame it follows. A
   refused patch keeps the last good frame and the guest is asked for a snapshot; a refused
   snapshot stops it.
+- **The server's first frame.** A frame the server sends ahead of the guest
+  (`FIRST_FRAME_ZSTD`) is applied as a snapshot under the same view format limits before it is
+  drawn; one that fails is not drawn. It carries no code and no authority: clicks on it only
+  wait, and are delivered to the guest (or the interpreted page) only when that one's own first
+  frame is the same tree. It comes from the page's origin, so it can show nothing the page
+  itself could not.
 - **What is not defended yet.** The time budget is per call, so a guest can keep a core busy for
   that long on every input; the browser decides how many guests to run, not the runtime. There
   is no fuel metering, so how far a guest gets within its budget depends on the machine.
@@ -244,6 +250,18 @@ macros, `include!`, undecidable `#[cfg]`) is a build error at file:line:col. An 
 checks on the example that no server-only token (store names, secrets, server function bodies)
 reaches any client source. Server function arguments are decoded under depth and size limits,
 and the schema is checked before the body is read.
+
+**The server's first frame** of an interactive page (`docs/PROTOCOL.md`, section 4.8) is the
+page's client code run natively on the server, once. It may use the loader's result (the props
+the client also gets) and the route values, nothing else: it runs no task, so no server
+function, fetch or store use happens, and the capabilities it asks for are inert handles
+(grant 0, no origin) that refuse every use. Server-only code is not reachable from it any more
+than from the client: it is the same adapter the guest build compiles. What it renders is what
+the client would render from the same inputs, so the frame tells the client nothing the props
+did not. A render that panics is caught; the page loads without a frame, the server logs that
+it failed (once per route), and the panic's message goes where the process's panic hook puts
+it (standard error by default), never to the client. A frame-only request runs the loader
+and this render and nothing else.
 
 ## Not defended against
 

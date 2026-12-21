@@ -350,6 +350,30 @@ Nothing is on crates.io; every crate has `publish = false`.
     page.
 - `apps/rweb-browser`: `--smoke` may be repeated; the URLs load one after another in one tab of
   one process, one line each (`cli::SmokeRun`).
+- The server's first frame of an interactive page:
+  - `rweb-protocol`: the `FIRST_FRAME_ZSTD` frame (`0x42`, an optional extension: a view
+    snapshot batch, after the code and before the guest input and the props), the
+    `FRAME_ONLY` stream flag (bit 4; refused together with `CODE_ONLY`) and
+    `RequestMode::FrameOnly` (`X-Rweb-Mode: frame`), with their phases in `StreamPhase`. A
+    reader that does not know the frame sees the same stream without it.
+  - `rweb-sdk`/`rweb-macros`: `#[page]` writes the guest adapter of each interactive page in
+    every build and lists it as `PageMeta::first_frame`; `rweb::guest::first_frame` renders a
+    page's first frame from its route values and props, through `NativeView`, running no task
+    and granting no capability (`FirstFrameError`).
+  - `rweb-server`: renders the first frame of each page the guest module serves and sends it
+    in the page's stream; a render that fails or panics sends none (logged once per route);
+    the frame's size, raw and compressed, at debug level against a first-flight budget and in
+    `Server::first_frame` (`first_frame::FrameSize`, `FirstFrameOutcome`); frame-only requests
+    (the route header and the frame, nothing else).
+  - `rweb-runtime`: `StreamItem::FirstFrame`; a tab that runs guests keeps the frame with the
+    page's id (`tab::FirstFrame`, `HeldPage::frame`, `TabInstance::first_frame`,
+    `TabHandle::first_frame`, which resolves for the navigation that brought the frame only).
+  - `apps/rweb-browser`: draws the frame as soon as it arrives, before the module is fetched;
+    clicks on it wait (at most the guest's event bound) and go to the guest, or the
+    interpreted page after a fallback, when its first frame is the same, and are dropped when
+    it differs (counted and shown in devtools); a navigation, stop or close drops it
+    (`guest::Framing`, moved by `GuestCell::apply` with the rest of the run). The smoke line
+    adds `first-frame <ms>`; `rweb-bench` reads it (`first_frame_ms`).
 
 ### Changed
 

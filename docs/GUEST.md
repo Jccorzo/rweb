@@ -248,6 +248,23 @@ and the host queues `resync`: the guest's next output must be a whole snapshot. 
 reader refuses stops the guest (asking again could loop). When a guest stops, its last good
 frame stays, with the reason as a banner (none when the page was simply closed).
 
+**The server's first frame.** A host may draw a frame before the guest starts: the page's
+first frame as the server rendered it (`docs/PROTOCOL.md`, section 4.8), shown before the
+module is fetched or compiled. The guest needs to do nothing about it. When its `rweb_start`
+returns, the host compares the tree of its snapshot with the frame's, byte for byte as the
+view format encodes them: the same, and nothing is redrawn, and the clicks made on the frame
+(at most the queued-event limit, section 6) are the guest's first event records, in order, each
+once; not the same, and the guest's snapshot replaces the frame and those clicks are dropped.
+Neither is an error. A guest that cannot start leaves the frame to the interpreted page, by the
+same rules.
+
+What makes a guest's first snapshot differ from the server's frame: a task the page spawns
+that changes state synchronously on the first turn (the start call then folds a second render
+into its snapshot), a `notify` during the render, code that renders differently in the server
+build than in the client build, and a render that depends on something other than the route
+values and the props (the time, a random number, a capability's answer). An SDK page renders
+the same bytes from the same arguments otherwise, since both sides use `NativeView`.
+
 ## 6. Limits
 
 Every limit is always on. The host's defaults (`GuestLimits::DEFAULT` in `rweb-runtime`):

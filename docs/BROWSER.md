@@ -41,12 +41,16 @@ An address typed without a scheme gets `http://` for loopback hosts (`localhost`
 line and exits:
 
 ```text
-ok http://127.0.0.1:3000/orders ready 37
+ok http://127.0.0.1:3000/orders ready 37 first-frame 37
 error http://127.0.0.1:3000/missing http://127.0.0.1:3000/missing answered 404
 ```
 
-The fields are the URL, the runtime tab's state and the milliseconds from start to the drawn
-frame. The exit status is 0 for `ok` and 1 for `error`. The frame is drawn directly rather than
+The fields are the URL, the runtime tab's state, the milliseconds from start to the drawn
+frame of the settled page (interactive: `ready`), and after `first-frame` the milliseconds
+from start to the first drawn frame that showed the page. The two are the same unless the
+server's first frame of a guest page (below) was drawn before the page settled; then the smoke
+run draws a frame as soon as that frame shows, and the first time is that draw's. The exit
+status is 0 for `ok` and 1 for `error`. The frame is drawn directly rather than
 waiting for the display, which does not draw a covered or hidden window. If nothing settles in
 60 seconds the line says how far the load came.
 
@@ -55,7 +59,8 @@ after the process, GPUI, the network thread and the window itself have started; 
 one frame of the settled page has been laid out and painted into the window's scene
 (`Window::draw`). It includes the request, the response stream, compiling the page's code,
 rendering it and that first layout and paint (text shaping included); it does not include
-presenting the frame on the display.
+presenting the frame on the display, which GPUI does not report to the application (and does
+not do for a hidden window at all), so neither time is a presentation time.
 
 `--smoke` may be given more than once. The URLs load one after another in the same tab of the
 same process, each once the previous one's frame is drawn, as if typed into the URL bar; each
@@ -65,8 +70,8 @@ see [`RUNTIME.md`](RUNTIME.md)). The first failure prints its line and ends the 
 status is 0 only when every line is `ok`:
 
 ```text
-ok http://127.0.0.1:3000/orders ready 37
-ok http://127.0.0.1:3000/orders/1 ready 9
+ok http://127.0.0.1:3000/orders ready 37 first-frame 37
+ok http://127.0.0.1:3000/orders/1 ready 9 first-frame 9
 ```
 
 The options set the HTML fallback policy for the process (see [`WEBVIEW.md`](WEBVIEW.md)):
@@ -98,7 +103,7 @@ cargo run -p rweb-browser --features gpui -- --interpreted --smoke http://127.0.
 The example's server offers the module the build tool wrote, if it is there
 (`target/wasm32-unknown-unknown/guest/`, or the path in `RWEB_GUEST_MODULE`), and says so when
 it starts. With a guest the smoke run's milliseconds also cover fetching, verifying, compiling
-and starting the module.
+and starting the module; its first-frame time is when the server's first frame was drawn.
 
 ## Guest pages
 
@@ -114,8 +119,9 @@ the held page are there: the tab makes an instance and calls its start with the 
 (`GUEST.md`). The navigation finishes when the start call returned (the guest drew its first
 frame) or the guest fell back; the requests its start made are answered afterwards, as the
 page's tasks. Meanwhile the URL bar's progress says "loading the page's module", then
-"starting the page's module", and the page area is blank: the interpreted page is not
-rendered, so it never makes the requests the guest makes.
+"starting the page's module", and the page area shows the server's first frame when the stream
+brought one (below), and is blank otherwise: the interpreted page is not rendered, so it never
+makes the requests the guest makes.
 
 The page's interpreted code is parsed and compiled only when the guest cannot run: a
 fallback compiles the held code and props then (the same page, under the same history entry),
@@ -167,6 +173,33 @@ holds it, and the guest starts once it is compiled and bound. Each move is made 
   module is fetched or compiled drops what the fetch or compile brings back, and the guest it
   was starting is stopped. A held page whose load was stopped is compiled and shown
   interpreted.
+
+**The server's first frame.** The stream of a guest page may carry the page's first frame, as
+the server rendered it (`FIRST_FRAME_ZSTD`, `PROTOCOL.md` section 4.8), after the code and
+before the page's input. The tab draws it as soon as it arrives, before the module is fetched
+or compiled, and the page counts as shown from then (the smoke run's first-frame time). A
+frame whose bytes are not a snapshot the view format accepts is not drawn. It moves through
+one state, part of the guest's run and moved in the same place:
+
+```text
+shown (clicks wait) ──▶ taken over: the same frame (clicks delivered) | replaced (clicks dropped)
+```
+
+- **Shown.** A click on the frame waits in a queue (at most 64, the guest's own bound on
+  queued events; one more is refused with a diagnostic). Links, the URL bar, back and forward
+  are navigations and never wait.
+- **Taken over.** When the guest's start call returns, its first frame is compared with the
+  server's, byte for byte as the view format encodes their trees. The same: nothing is redrawn,
+  and the waiting clicks go to the guest, in order, each once. Not the same: the guest's frame
+  replaces the server's and the clicks are dropped; devtools show it and count the
+  replacements in the tab. Neither is an error. When the guest cannot run, the frame stays
+  until the interpreted page (compiled from the held code and props) renders, which then takes
+  over by the same rules, so the page area is never blank between the two.
+- **Gone.** A navigation, a stop or a close begins a new epoch: the frame goes with the run,
+  its clicks are dropped, and nothing of the old page's frame lands on the new one.
+
+A browser started with `--interpreted` never draws the frame: it reads the stream as before.
+Devtools show the frame's state (`server first frame: …`) and the count.
 
 **Stale.** A server function the guest calls may be answered `stale`: the server runs a build
 whose schema of that function is not the one in the page's input. The tab then loads the page
