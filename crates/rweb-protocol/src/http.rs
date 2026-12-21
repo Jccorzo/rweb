@@ -48,12 +48,141 @@ pub const PURPOSE_AHEAD: &str = "ahead";
 /// link then loads the page as it would have anyway.
 pub const STATUS_AHEAD_DECLINED: u16 = 503;
 
+/// Request header on a full page `GET` that accepts frames (optional): the guest modules of the
+/// page's origin the client already holds ([`HeldGuests`]), so a server can put the bytes of a
+/// page's module in the page's own stream for a client that lacks them, and leave them out for
+/// one that has them. A client sends it only if it runs guest modules; without it a client
+/// gets the stream it always got, and a server that predates the header ignores it.
+pub const HEADER_GUESTS: &str = "x-rweb-guests";
+
 /// The `Vary` value of every page response. The body depends on the representation (`Accept`),
 /// on the mode (`X-Rweb-Mode`), for sliced frame streams on the cache digest (`X-Rweb-Cache`),
-/// on the kinds of page the client draws from data (`X-Rweb-Data`), and on whether the request
-/// is a fetch ahead (`X-Rweb-Purpose`: a server may decline those), so shared caches must key
-/// on all five.
-pub const VARY_PAGE: &str = "Accept, X-Rweb-Mode, X-Rweb-Cache, X-Rweb-Data, X-Rweb-Purpose";
+/// on the kinds of page the client draws from data (`X-Rweb-Data`), on whether the request is
+/// a fetch ahead (`X-Rweb-Purpose`: a server may decline those), and on the guest modules the
+/// client holds (`X-Rweb-Guests`: a module's bytes come in the stream only for a client that
+/// lacks it), so shared caches must key on all six.
+pub const VARY_PAGE: &str =
+    "Accept, X-Rweb-Mode, X-Rweb-Cache, X-Rweb-Data, X-Rweb-Purpose, X-Rweb-Guests";
+
+/// The guest modules of one origin a client holds, as [`HEADER_GUESTS`] lists them: each named
+/// by the first [`HeldGuests::PREFIX_BYTES`] bytes of its BLAKE3 hash, written as 16 lowercase
+/// hex digits, the tokens separated by commas (`9f86d081884c7d65, 2c26b46b68ffc68f`); an empty
+/// value is an empty list (the client holds none, and takes a module's bytes in the stream).
+///
+/// A prefix keeps the header a quarter of the size of whole hashes. Two modules whose hashes
+/// share a prefix (one chance in 2^64 for a pair) only make the server leave the bytes out: the
+/// client then finds it does not hold the module (it looks it up by the whole hash) and fetches
+/// it from its address, as without the header.
+///
+/// Reading is lenient and bounded, so a hostile or newer value is never an error: a value
+/// longer than [`HeldGuests::MAX_HEADER_BYTES`] is ignored whole (the request is answered as
+/// one without the header); tokens are trimmed; a token that is not exactly 16 lowercase hex
+/// digits is ignored; at most [`HeldGuests::MAX_MODULES`] tokens are read, and any after them
+/// are ignored.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct HeldGuests {
+    prefixes: Vec<[u8; HeldGuests::PREFIX_BYTES]>,
+}
+
+impl HeldGuests {
+    /// How many bytes of a module's hash name it in the list.
+    pub const PREFIX_BYTES: usize = 8;
+    /// The most modules a list holds (and a reader reads).
+    pub const MAX_MODULES: usize = 16;
+    /// The longest header value a reader reads; a longer one is ignored whole.
+    pub const MAX_HEADER_BYTES: usize = 1024;
+
+    /// An empty list.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds the module whose BLAKE3 hash is `hash`, unless the list holds it or is full;
+    /// returns whether it is in the list now.
+    pub fn push(&mut self, hash: &[u8; 32]) -> bool {
+        let prefix = Self::prefix(hash);
+        if self.prefixes.contains(&prefix) {
+            return true;
+        }
+        if self.prefixes.len() >= Self::MAX_MODULES {
+            return false;
+        }
+        self.prefixes.push(prefix);
+        true
+    }
+
+    /// Whether the list names the module whose BLAKE3 hash is `hash`.
+    pub fn contains(&self, hash: &[u8; 32]) -> bool {
+        self.prefixes.contains(&Self::prefix(hash))
+    }
+
+    /// How many modules it names.
+    pub fn len(&self) -> usize {
+        self.prefixes.len()
+    }
+
+    /// Whether it names none.
+    pub fn is_empty(&self) -> bool {
+        self.prefixes.is_empty()
+    }
+
+    /// The header value (empty for an empty list).
+    pub fn to_header(&self) -> String {
+        let mut out = String::with_capacity(self.prefixes.len() * 18);
+        for (i, prefix) in self.prefixes.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            for b in prefix {
+                out.push_str(&format!("{b:02x}"));
+            }
+        }
+        out
+    }
+
+    /// Reads the header value: `None` when the header is absent or its value is too long (the
+    /// client gets the stream it would get without the header), else the list. See the type's
+    /// documentation for what is ignored.
+    pub fn from_header(value: Option<&str>) -> Option<Self> {
+        let value = value?;
+        if value.len() > Self::MAX_HEADER_BYTES {
+            return None;
+        }
+        let mut held = Self::new();
+        for token in value.split(',').take(Self::MAX_MODULES) {
+            if let Some(prefix) = parse_prefix(token.trim())
+                && !held.prefixes.contains(&prefix)
+            {
+                held.prefixes.push(prefix);
+            }
+        }
+        Some(held)
+    }
+
+    fn prefix(hash: &[u8; 32]) -> [u8; Self::PREFIX_BYTES] {
+        let mut prefix = [0; Self::PREFIX_BYTES];
+        prefix.copy_from_slice(&hash[..Self::PREFIX_BYTES]);
+        prefix
+    }
+}
+
+/// Exactly 16 lowercase hex digits, as bytes.
+fn parse_prefix(token: &str) -> Option<[u8; HeldGuests::PREFIX_BYTES]> {
+    let digits = token.as_bytes();
+    if digits.len() != HeldGuests::PREFIX_BYTES * 2 {
+        return None;
+    }
+    let nibble = |d: u8| match d {
+        b'0'..=b'9' => Some(d - b'0'),
+        b'a'..=b'f' => Some(d - b'a' + 10),
+        _ => None,
+    };
+    let mut prefix = [0; HeldGuests::PREFIX_BYTES];
+    for (i, [high, low]) in digits.as_chunks::<2>().0.iter().enumerate() {
+        prefix[i] = (nibble(*high)? << 4) | nibble(*low)?;
+    }
+    Some(prefix)
+}
 
 /// A kind of page whose output a client can draw from data: what its function returns, sent
 /// as a frame instead of the code that builds it.
@@ -703,6 +832,71 @@ mod tests {
         assert_eq!(DataKind::Scene.frame_kind(), crate::frame::FrameKind::Scene);
         assert!(VARY_PAGE.contains("X-Rweb-Data"));
         assert!(VARY_PAGE.contains("X-Rweb-Purpose"));
+    }
+
+    #[test]
+    fn guests_header_round_trips_and_ignores_what_it_cannot_read() {
+        let hash = |n: u8| {
+            let mut h = [n; 32];
+            h[8] = 0xEE;
+            h
+        };
+        let mut held = HeldGuests::new();
+        assert_eq!(held.to_header(), "");
+        assert!(held.push(&hash(0x9f)));
+        assert!(held.push(&hash(0x01)));
+        assert!(held.push(&hash(0x9f)), "already in it");
+        assert_eq!(held.len(), 2);
+        assert_eq!(held.to_header(), "9f9f9f9f9f9f9f9f, 0101010101010101");
+        assert_eq!(
+            HeldGuests::from_header(Some(&held.to_header())),
+            Some(held.clone())
+        );
+        assert!(held.contains(&hash(0x9f)) && !held.contains(&hash(0x02)));
+        // Only the prefix names a module: another hash with the same first 8 bytes matches.
+        let mut same_prefix = hash(0x9f);
+        same_prefix[31] = 0;
+        assert!(held.contains(&same_prefix));
+
+        // Absent is none; empty is an empty list.
+        assert_eq!(HeldGuests::from_header(None), None);
+        assert_eq!(HeldGuests::from_header(Some("")), Some(HeldGuests::new()));
+        assert_eq!(
+            HeldGuests::from_header(Some(" , ,")),
+            Some(HeldGuests::new())
+        );
+        // Not hashes: ignored, the rest still read.
+        let one = HeldGuests::from_header(Some("0101010101010101")).unwrap();
+        for value in [
+            "0101010101010101, 9F9F9F9F9F9F9F9F",
+            "zz, 0101010101010101, 01010101010101",
+            "0101010101010101,9f9f9f9f9f9f9f9f9f, \u{e9}",
+            " 0101010101010101 ,0101010101010101",
+        ] {
+            assert_eq!(
+                HeldGuests::from_header(Some(value)),
+                Some(one.clone()),
+                "{value}"
+            );
+        }
+        // Too many: the first 16 tokens only.
+        let many: Vec<String> = (0..40u8).map(|n| format!("{n:02x}").repeat(8)).collect();
+        let read = HeldGuests::from_header(Some(&many.join(","))).unwrap();
+        assert_eq!(read.len(), HeldGuests::MAX_MODULES);
+        assert!(read.contains(&[0x0f; 32]) && !read.contains(&[0x10; 32]));
+        let mut full = HeldGuests::new();
+        for n in 0..16u8 {
+            assert!(full.push(&[n; 32]));
+        }
+        assert!(!full.push(&[16; 32]), "a full list takes no more");
+        assert!(full.to_header().len() <= HeldGuests::MAX_HEADER_BYTES);
+        // Too long: ignored whole, as if absent.
+        let long = format!(
+            "0101010101010101,{}",
+            " ".repeat(HeldGuests::MAX_HEADER_BYTES)
+        );
+        assert_eq!(HeldGuests::from_header(Some(&long)), None);
+        assert!(VARY_PAGE.contains("X-Rweb-Guests"));
     }
 
     #[test]

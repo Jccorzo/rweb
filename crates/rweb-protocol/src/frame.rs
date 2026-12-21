@@ -49,7 +49,15 @@
 //!   `INITIAL_PROPS_POSTCARD`), so a client can draw the page while the rest of the stream and
 //!   the module arrive.
 //!
-//! Being in the extension range, all three are skipped by a decoder that predates them, which
+//! A fourth carries the announced module's own bytes, for a client that does not hold them:
+//!
+//! - `GUEST_BYTES_ZSTD` (`0x45`, [`Frame::GuestBytes`]): exactly once when the `GUEST_MODULE`
+//!   frame says its bytes follow ([`GuestBytes::Stream`]), never otherwise, and as the stream's
+//!   last frame: after `INITIAL_PROPS_POSTCARD`, so everything the page shows first comes
+//!   before it. Its payload is the module's bytes, zstd-compressed. A stream whose
+//!   announcement promised them is truncated without it.
+//!
+//! Being in the extension range, all four are skipped by a decoder that predates them, which
 //! then reads the stream exactly as without them.
 //!
 //! Two more carry what a document page or a 3D scene page renders, for a client that draws
@@ -90,7 +98,7 @@
 
 use core::fmt;
 
-use crate::payload::{GuestInput, GuestModule, PayloadError, RouteHeader, ServerError};
+use crate::payload::{GuestBytes, GuestInput, GuestModule, PayloadError, RouteHeader, ServerError};
 
 /// The first four bytes of every stream.
 pub const MAGIC: [u8; 4] = *b"RWEB";
@@ -212,6 +220,9 @@ pub enum FrameKind {
     Document = 0x43,
     /// `0x44`: a 3D scene page's data: zstd-compressed postcard bytes of its `Scene3dDesc`.
     Scene = 0x44,
+    /// `0x45`: an optional extension with the bytes of the guest module the stream announced,
+    /// zstd-compressed, after the props.
+    GuestBytes = 0x45,
     /// `0x7F`: the server failed ([`ServerError`]); the stream ends.
     ServerError = 0x7F,
 }
@@ -229,7 +240,7 @@ pub enum KindClass {
 
 impl FrameKind {
     /// Every known kind.
-    pub const ALL: [FrameKind; 11] = [
+    pub const ALL: [FrameKind; 12] = [
         Self::RouteHeader,
         Self::CodeBundle,
         Self::InitialProps,
@@ -240,6 +251,7 @@ impl FrameKind {
         Self::FirstFrame,
         Self::Document,
         Self::Scene,
+        Self::GuestBytes,
         Self::ServerError,
     ];
 
@@ -261,7 +273,12 @@ impl FrameKind {
     pub const fn is_compressed(self) -> bool {
         matches!(
             self,
-            Self::CodeBundle | Self::DeferredCode | Self::FirstFrame | Self::Document | Self::Scene
+            Self::CodeBundle
+                | Self::DeferredCode
+                | Self::FirstFrame
+                | Self::Document
+                | Self::Scene
+                | Self::GuestBytes
         )
     }
 }
@@ -299,6 +316,8 @@ pub enum Frame {
     Document(Compressed),
     /// `SCENE_ZSTD`: a scene page's data, compressed.
     Scene(Compressed),
+    /// `GUEST_BYTES_ZSTD`: the announced guest module's bytes, compressed.
+    GuestBytes(Compressed),
     /// `SERVER_ERROR`.
     ServerError(ServerError),
 }
@@ -317,6 +336,7 @@ impl Frame {
             Self::FirstFrame(_) => FrameKind::FirstFrame,
             Self::Document(_) => FrameKind::Document,
             Self::Scene(_) => FrameKind::Scene,
+            Self::GuestBytes(_) => FrameKind::GuestBytes,
             Self::ServerError(_) => FrameKind::ServerError,
         }
     }
@@ -420,19 +440,23 @@ pub enum StreamPhase {
     AwaitingCode,
     /// The props come next.
     AwaitingProps,
-    /// A `GUEST_MODULE` came first: the route header comes next.
-    AwaitingGuestHeader,
+    /// A `GUEST_MODULE` came first: the route header comes next. Each guest phase carries
+    /// where the announcement said the module's bytes are.
+    AwaitingGuestHeader(GuestBytes),
     /// A guest stream's route header announced bundled items: the code bundle comes next.
-    AwaitingGuestCode,
+    AwaitingGuestCode(GuestBytes),
     /// A guest stream's `GUEST_INPUT` (or, without one, the props) comes next.
-    AwaitingGuestInput,
+    AwaitingGuestInput(GuestBytes),
     /// A guest stream's input arrived: the props come next.
-    AwaitingGuestProps,
+    AwaitingGuestProps(GuestBytes),
     /// A stream's first frame arrived where the props were next: the props come next.
     FramedProps,
     /// A guest stream's first frame arrived: its `GUEST_INPUT` (or, without one, the props)
     /// comes next.
-    GuestFramed,
+    GuestFramed(GuestBytes),
+    /// A guest stream whose announcement said the module's bytes follow sent its props: the
+    /// `GUEST_BYTES_ZSTD` comes next, and last.
+    AwaitingGuestBytes,
     /// A frame-only stream's route header arrived: its first frame (or, for a document or
     /// scene page, its data) comes next, or the stream ends.
     AwaitingFrame,
@@ -493,7 +517,9 @@ impl StreamPhase {
         let allowed = match (self, kind) {
             (Self::Failed, _) => false,
             (_, FrameKind::ServerError) => true,
-            (Self::AwaitingRouteHeader | Self::AwaitingGuestHeader, FrameKind::RouteHeader) => true,
+            (Self::AwaitingRouteHeader | Self::AwaitingGuestHeader(_), FrameKind::RouteHeader) => {
+                true
+            }
             // A guest module is for a page's first render, so never in a code-only stream, and
             // frame-only and page-data streams carry no code to run.
             (Self::AwaitingRouteHeader, FrameKind::GuestModule) => {
@@ -504,20 +530,21 @@ impl StreamPhase {
             (Self::AwaitingFrame | Self::AwaitingData, FrameKind::Document | FrameKind::Scene) => {
                 true
             }
-            (Self::AwaitingCode | Self::AwaitingGuestCode, FrameKind::CodeBundle) => true,
-            (Self::AwaitingGuestInput | Self::GuestFramed, FrameKind::GuestInput) => true,
+            (Self::AwaitingCode | Self::AwaitingGuestCode(_), FrameKind::CodeBundle) => true,
+            (Self::AwaitingGuestInput(_) | Self::GuestFramed(_), FrameKind::GuestInput) => true,
             (
-                Self::AwaitingProps | Self::AwaitingGuestInput | Self::AwaitingFrame,
+                Self::AwaitingProps | Self::AwaitingGuestInput(_) | Self::AwaitingFrame,
                 FrameKind::FirstFrame,
             ) => true,
             (
                 Self::AwaitingProps
-                | Self::AwaitingGuestInput
-                | Self::AwaitingGuestProps
+                | Self::AwaitingGuestInput(_)
+                | Self::AwaitingGuestProps(_)
                 | Self::FramedProps
-                | Self::GuestFramed,
+                | Self::GuestFramed(_),
                 FrameKind::InitialProps,
             ) => true,
+            (Self::AwaitingGuestBytes, FrameKind::GuestBytes) => true,
             (Self::Tail, FrameKind::DeferredCode) => {
                 return if flags.contains(StreamFlags::HAS_DEFERRED_CODE) {
                     Ok(())
@@ -550,7 +577,15 @@ impl StreamPhase {
         } else {
             Self::AwaitingProps
         };
-        let guest = matches!(self, Self::AwaitingGuestHeader | Self::AwaitingGuestCode);
+        // Where the announced module's bytes are, in a guest stream (`None` in any other).
+        let guest = match self {
+            Self::AwaitingGuestHeader(b)
+            | Self::AwaitingGuestCode(b)
+            | Self::AwaitingGuestInput(b)
+            | Self::AwaitingGuestProps(b)
+            | Self::GuestFramed(b) => Some(b),
+            _ => None,
+        };
         Ok(match frame {
             Frame::ServerError(_) => Self::Failed,
             Frame::RouteHeader(header) if flags.contains(StreamFlags::FRAME_ONLY) => {
@@ -566,18 +601,29 @@ impl StreamPhase {
                 Self::AwaitingData
             }
             Frame::Document(_) | Frame::Scene(_) => Self::Tail,
-            Frame::FirstFrame(_) => match self {
-                Self::AwaitingGuestInput => Self::GuestFramed,
-                Self::AwaitingFrame => Self::Tail,
-                _ => Self::FramedProps,
+            Frame::FirstFrame(_) => match (self, guest) {
+                (Self::AwaitingFrame, _) => Self::Tail,
+                (_, Some(b)) => Self::GuestFramed(b),
+                (_, None) => Self::FramedProps,
             },
-            Frame::GuestModule(_) => Self::AwaitingGuestHeader,
-            Frame::RouteHeader(header) if header.bundles_code() && guest => Self::AwaitingGuestCode,
-            Frame::RouteHeader(header) if header.bundles_code() => Self::AwaitingCode,
-            Frame::RouteHeader(_) | Frame::CodeBundle(_) if guest => Self::AwaitingGuestInput,
-            Frame::RouteHeader(_) | Frame::CodeBundle(_) => after_code,
-            Frame::GuestInput(_) => Self::AwaitingGuestProps,
-            Frame::InitialProps(_) | Frame::DeferredCode(_) | Frame::StreamDelta(_) => Self::Tail,
+            Frame::GuestModule(g) => Self::AwaitingGuestHeader(g.bytes),
+            Frame::RouteHeader(header) => match (header.bundles_code(), guest) {
+                (true, Some(b)) => Self::AwaitingGuestCode(b),
+                (true, None) => Self::AwaitingCode,
+                (false, Some(b)) => Self::AwaitingGuestInput(b),
+                (false, None) => after_code,
+            },
+            Frame::CodeBundle(_) => match guest {
+                Some(b) => Self::AwaitingGuestInput(b),
+                None => after_code,
+            },
+            Frame::GuestInput(_) => Self::AwaitingGuestProps(guest.unwrap_or_default()),
+            // The module's bytes, when they follow, are the stream's last frame.
+            Frame::InitialProps(_) if guest == Some(GuestBytes::Stream) => Self::AwaitingGuestBytes,
+            Frame::InitialProps(_)
+            | Frame::DeferredCode(_)
+            | Frame::StreamDelta(_)
+            | Frame::GuestBytes(_) => Self::Tail,
         })
     }
 
@@ -1003,6 +1049,10 @@ impl FrameDecoder {
                 uncompressed_len,
                 bytes: payload,
             }),
+            FrameKind::GuestBytes => Frame::GuestBytes(Compressed {
+                uncompressed_len,
+                bytes: payload,
+            }),
             FrameKind::ServerError => {
                 Frame::ServerError(ServerError::decode(&payload).map_err(payload_error)?)
             }
@@ -1083,7 +1133,8 @@ impl FrameEncoder {
             | Frame::DeferredCode(c)
             | Frame::FirstFrame(c)
             | Frame::Document(c)
-            | Frame::Scene(c) => (c.uncompressed_len as usize, &c.bytes),
+            | Frame::Scene(c)
+            | Frame::GuestBytes(c) => (c.uncompressed_len as usize, &c.bytes),
             Frame::InitialProps(bytes) | Frame::StreamDelta(bytes) => (bytes.len(), bytes),
         };
         let too_large = |len: usize| u32::try_from(len).ok().filter(|l| *l <= MAX_FRAME_BYTES);
@@ -1379,6 +1430,25 @@ mod tests {
             size: 100,
             contract: 1,
             level: 2,
+            bytes: GuestBytes::Address,
+        })
+    }
+
+    /// The announcement of a module whose bytes follow in the stream.
+    fn module_with_bytes() -> Frame {
+        Frame::GuestModule(GuestModule {
+            module: [9; 32],
+            size: 100,
+            contract: 1,
+            level: 2,
+            bytes: GuestBytes::Stream,
+        })
+    }
+
+    fn guest_bytes() -> Frame {
+        Frame::GuestBytes(Compressed {
+            uncompressed_len: 100,
+            bytes: vec![6; 30],
         })
     }
 
@@ -1798,11 +1868,163 @@ mod tests {
     fn with_first_byte(frame: Frame) -> u8 {
         let mut enc = FrameEncoder::new(StreamFlags::NONE);
         enc.phase = match frame {
-            Frame::GuestInput(_) => StreamPhase::AwaitingGuestInput,
+            Frame::GuestInput(_) => StreamPhase::AwaitingGuestInput(GuestBytes::Address),
             _ => StreamPhase::AwaitingRouteHeader,
         };
         enc.push(&frame).unwrap();
         enc.take_bytes()[STREAM_HEADER_LEN]
+    }
+
+    #[test]
+    fn a_module_s_bytes_come_last_and_only_when_its_announcement_says_they_follow() {
+        let props = Frame::InitialProps(vec![7]);
+        let code = Frame::CodeBundle(Compressed {
+            uncompressed_len: 0,
+            bytes: Vec::new(),
+        });
+        for frames in [
+            vec![
+                module_with_bytes(),
+                route(false),
+                first_frame(),
+                input(),
+                props.clone(),
+                guest_bytes(),
+            ],
+            vec![
+                module_with_bytes(),
+                route(true),
+                code.clone(),
+                first_frame(),
+                input(),
+                props.clone(),
+                guest_bytes(),
+            ],
+            // No first frame, no input: the bytes still come last.
+            vec![
+                module_with_bytes(),
+                route(false),
+                props.clone(),
+                guest_bytes(),
+            ],
+        ] {
+            let with = stream(StreamFlags::NONE, &frames).unwrap();
+            assert_eq!(decode_all(&with, FrameLimits::DEFAULT).unwrap(), frames);
+            // A decoder that predates the frame skips it, and reads the announcement (its
+            // flags are bytes after the fields it knows) and the rest as they were.
+            let plain: Vec<Frame> = frames
+                .iter()
+                .filter(|f| !matches!(f, Frame::GuestBytes(_)))
+                .map(|f| match f {
+                    Frame::GuestModule(_) => module(),
+                    f => f.clone(),
+                })
+                .collect();
+            let plain = stream(StreamFlags::NONE, &plain).unwrap();
+            let stripped = strip(&with, &[0x45]);
+            assert_eq!(stripped.len(), plain.len() + 4, "the announcement's flags");
+            assert_eq!(strip(&stripped, &[0x40]), strip(&plain, &[0x40]));
+            // And the bytes frame is the stream's last.
+            let last = with.len() - FRAME_HEADER_LEN - 30;
+            assert_eq!(with[last], 0x45);
+        }
+        assert_eq!(
+            FrameKind::classify(0x45),
+            KindClass::Known(FrameKind::GuestBytes)
+        );
+        assert!(FrameKind::GuestBytes.is_compressed());
+
+        let refused = |flags, frames: &[Frame]| stream(flags, frames).is_err();
+        // Promised and not sent: truncated.
+        assert_eq!(
+            stream(
+                StreamFlags::NONE,
+                &[module_with_bytes(), route(false), input(), props.clone()]
+            ),
+            Err(FrameError::Sequence(SequenceError::Truncated(
+                StreamPhase::AwaitingGuestBytes
+            )))
+        );
+        // Not promised, not before the props, not twice, nothing after them but an error.
+        assert!(refused(
+            StreamFlags::NONE,
+            &[
+                module(),
+                route(false),
+                input(),
+                props.clone(),
+                guest_bytes()
+            ]
+        ));
+        assert!(refused(
+            StreamFlags::NONE,
+            &[route(false), props.clone(), guest_bytes()]
+        ));
+        assert!(refused(
+            StreamFlags::NONE,
+            &[
+                module_with_bytes(),
+                route(false),
+                guest_bytes(),
+                props.clone()
+            ]
+        ));
+        assert!(refused(
+            StreamFlags::NONE,
+            &[
+                module_with_bytes(),
+                route(false),
+                input(),
+                guest_bytes(),
+                props.clone()
+            ]
+        ));
+        assert!(refused(
+            StreamFlags::NONE,
+            &[
+                module_with_bytes(),
+                route(false),
+                props.clone(),
+                guest_bytes(),
+                guest_bytes()
+            ]
+        ));
+        assert!(refused(
+            StreamFlags::LIVE_STREAM,
+            &[
+                module_with_bytes(),
+                route(false),
+                props.clone(),
+                Frame::StreamDelta(vec![]),
+                guest_bytes()
+            ]
+        ));
+        let failed = stream(
+            StreamFlags::NONE,
+            &[
+                module_with_bytes(),
+                route(false),
+                props.clone(),
+                Frame::ServerError(ServerError {
+                    status: 500,
+                    message: String::new(),
+                }),
+            ],
+        );
+        assert!(failed.is_ok());
+        // Never in a code-only, frame-only or page-data stream (they announce no module).
+        for flags in [
+            StreamFlags::CODE_ONLY,
+            StreamFlags::FRAME_ONLY,
+            StreamFlags::PAGE_DATA,
+        ] {
+            assert!(refused(flags, &[module_with_bytes(), route(false)]));
+            assert!(refused(flags, &[route(false), guest_bytes()]));
+        }
+        assert!(refused(
+            StreamFlags::FRAME_ONLY,
+            &[route(false), first_frame(), guest_bytes()]
+        ));
     }
 
     #[test]

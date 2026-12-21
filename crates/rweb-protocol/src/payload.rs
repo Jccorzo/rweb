@@ -489,8 +489,13 @@ impl CodeBundle {
 /// u32 LE    size: the module's length in bytes
 /// u32 LE    contract: the guest contract level the module speaks
 /// u32 LE    level: the view vocabulary level the module needs
-/// ...       later versions may append fields; a reader ignores bytes after the level
+/// u32 LE    flags (optional): bit 0 set = the module's bytes follow in this stream
+///           (`GUEST_BYTES_ZSTD`); other bits are written 0 and ignored when read
+/// ...       later versions may append fields; a reader ignores bytes after the last it knows
 /// ```
+///
+/// The flags are written only when a bit is set, so an announcement whose bytes do not follow
+/// is the 44 bytes it always was.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct GuestModule {
     /// The BLAKE3 hash of the module's bytes.
@@ -501,23 +506,43 @@ pub struct GuestModule {
     pub contract: u32,
     /// The view vocabulary level the module needs.
     pub level: u32,
+    /// Where the client finds the module's bytes.
+    pub bytes: GuestBytes,
+}
+
+/// Where a client finds the bytes of a module a `GUEST_MODULE` frame announces.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum GuestBytes {
+    /// At its address (`/_rweb/guest/<hash>`), or among those the client kept: the stream
+    /// does not carry them.
+    #[default]
+    Address,
+    /// In this stream: its last frame is a `GUEST_BYTES_ZSTD` holding them, after the props.
+    Stream,
 }
 
 impl GuestModule {
-    /// The payload's length.
+    /// The payload's length without its flags.
     pub const LEN: usize = 32 + 12;
+
+    /// Flags bit 0: the module's bytes follow in this stream.
+    const BYTES_FOLLOW: u32 = 1;
 
     /// The payload bytes.
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(Self::LEN);
+        let mut out = Vec::with_capacity(Self::LEN + 4);
         out.extend_from_slice(&self.module);
         out.extend_from_slice(&self.size.to_le_bytes());
         out.extend_from_slice(&self.contract.to_le_bytes());
         out.extend_from_slice(&self.level.to_le_bytes());
+        if self.bytes == GuestBytes::Stream {
+            out.extend_from_slice(&Self::BYTES_FOLLOW.to_le_bytes());
+        }
         out
     }
 
-    /// Reads the payload; bytes after the level are ignored.
+    /// Reads the payload; without flags (fewer than 4 bytes after the level) the bytes are at
+    /// the module's address, and bytes after the flags are ignored.
     pub fn decode(bytes: &[u8]) -> Result<Self, PayloadError> {
         let mut r = Reader::new(bytes);
         let mut module = [0u8; 32];
@@ -525,11 +550,17 @@ impl GuestModule {
         let size = r.u32()?;
         let contract = r.u32()?;
         let level = r.u32()?;
+        let flags = r.u32().unwrap_or(0);
         Ok(Self {
             module,
             size,
             contract,
             level,
+            bytes: if flags & Self::BYTES_FOLLOW != 0 {
+                GuestBytes::Stream
+            } else {
+                GuestBytes::Address
+            },
         })
     }
 }
@@ -605,16 +636,34 @@ mod tests {
             size: 1234,
             contract: 1,
             level: 2,
+            bytes: GuestBytes::Address,
         };
         let mut bytes = g.encode();
         assert_eq!(bytes.len(), GuestModule::LEN);
         assert_eq!(GuestModule::decode(&bytes).unwrap(), g);
-        bytes.extend_from_slice(b"later");
+        // Too few bytes for the flags: there are none.
+        bytes.extend_from_slice(b"lat");
         assert_eq!(GuestModule::decode(&bytes).unwrap(), g);
         assert_eq!(
             GuestModule::decode(&bytes[..40]).unwrap_err(),
             PayloadError::Truncated
         );
+
+        // Bytes that follow: the flags are written, and read back; other bits are ignored.
+        let streamed = GuestModule {
+            bytes: GuestBytes::Stream,
+            ..g.clone()
+        };
+        let mut bytes = streamed.encode();
+        assert_eq!(bytes.len(), GuestModule::LEN + 4);
+        assert_eq!(&bytes[..GuestModule::LEN], &g.encode()[..]);
+        assert_eq!(&bytes[GuestModule::LEN..], &1u32.to_le_bytes());
+        assert_eq!(GuestModule::decode(&bytes).unwrap(), streamed);
+        bytes.extend_from_slice(b"later");
+        assert_eq!(GuestModule::decode(&bytes).unwrap(), streamed);
+        let mut other_bits = g.encode();
+        other_bits.extend_from_slice(&0xFFFF_FFFEu32.to_le_bytes());
+        assert_eq!(GuestModule::decode(&other_bits).unwrap(), g);
 
         let i = GuestInput {
             input: vec![1, 2, 3],
