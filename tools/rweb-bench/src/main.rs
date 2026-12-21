@@ -36,9 +36,11 @@ round-trip time, in the rweb browser and, for reference, in Chrome (the server's
 It prints Markdown tables on stdout and writes every run as JSON to the --json file. It
 asserts nothing, and writes nothing into the repository.
 
-Build first (release):
+Build first (release), and the example's guest module (its server does not start without
+it: its interactive page runs only as its guest):
   cargo build --release -p rweb-example-orders
   cargo build --release -p rweb-browser --features gpui
+  cargo run -p rweb-guest-build -- rweb-example-orders-guest
 then, from the repository's top directory:
   cargo run --release -p rweb-bench -- --json /tmp/runs.json
 
@@ -56,11 +58,6 @@ Options:
   --shell-dir DIR       start the server with RWEB_SHELL_DIR=DIR (the wasm shell)
   --browser FILE        the rweb browser (default target/release/rweb-browser)
   --no-rweb             leave the rweb browser out
-  --interpreted         run the rweb browser with --interpreted: every page interpreted,
-                        also one whose server announces a guest module (by default a
-                        page with a guest module runs it; the example server offers its
-                        module when `cargo run -p rweb-guest-build -- rweb-example-orders-guest`
-                        built it). Run twice, with and without, to compare the two.
   --chrome FILE         Chrome (default /Applications/Google Chrome.app/Contents/MacOS/Google Chrome)
   --no-chrome           leave Chrome out
   --guard SECONDS       the longest one browser process may take (default 120)
@@ -155,7 +152,6 @@ fn parse(args: impl IntoIterator<Item = String>) -> std::result::Result<Option<A
     let mut rweb = Some(PathBuf::from("target/release/rweb-browser"));
     let mut chrome = Some(PathBuf::from(chrome::DEFAULT_CHROME));
     let mut guard = 120;
-    let mut interpreted = false;
     let mut shell_check = false;
     while let Some(arg) = args.next() {
         let mut value = |name: &str| args.next().ok_or_else(|| format!("{name} needs a value"));
@@ -205,7 +201,6 @@ fn parse(args: impl IntoIterator<Item = String>) -> std::result::Result<Option<A
             "--shell-dir" => shell_dir = Some(PathBuf::from(value("--shell-dir")?)),
             "--browser" => rweb = Some(PathBuf::from(value("--browser")?)),
             "--no-rweb" => rweb = None,
-            "--interpreted" => interpreted = true,
             "--chrome" => chrome = Some(PathBuf::from(value("--chrome")?)),
             "--no-chrome" => chrome = None,
             "--guard" => {
@@ -254,7 +249,6 @@ fn parse(args: impl IntoIterator<Item = String>) -> std::result::Result<Option<A
             rweb,
             chrome,
             guard: Duration::from_secs(guard),
-            interpreted,
         },
         server,
     }))
@@ -358,7 +352,6 @@ fn bench(mut args: Args) -> Result<()> {
             "pages": s.pages,
             "navigation": s.nav.as_ref().map(|(a, b)| json!([a, b])),
             "rweb_browser": path(&s.rweb),
-            "rweb_interpreted": s.interpreted,
             "chrome": path(&s.chrome),
             "shell": matches!(&args.server, ServerChoice::Start { shell_dir: Some(_), .. }),
             "chrome_poll_ms": chrome::POLL.as_millis() as u64,
@@ -398,7 +391,6 @@ mod tests {
             Some(("/orders".to_owned(), "/orders/1".to_owned()))
         );
         assert!(a.settings.rweb.is_some() && a.settings.chrome.is_some());
-        assert!(!a.settings.interpreted);
         assert!(matches!(
             a.server,
             ServerChoice::Start {
@@ -423,7 +415,6 @@ mod tests {
             "/handbook",
             "--no-nav",
             "--no-chrome",
-            "--interpreted",
             "--server-addr",
             "127.0.0.1:3000",
         ])
@@ -434,7 +425,8 @@ mod tests {
         assert_eq!(a.settings.pages, ["/handbook"]);
         assert_eq!(a.settings.nav, None);
         assert!(a.settings.chrome.is_none());
-        assert!(a.settings.interpreted);
+        // There is no switch to run pages interpreted.
+        assert!(args(&["--json", "o", "--interpreted"]).is_err());
         assert!(matches!(a.server, ServerChoice::Running(addr) if addr.port() == 3000));
         assert!(args(&["--help"]).unwrap().is_none());
         let c = args(&["--shell-check", "--shell-dir", "d"])
