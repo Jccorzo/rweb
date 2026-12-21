@@ -1,7 +1,7 @@
-//! The server's guest module: loading it at startup (every refusal), the `GUEST_PAGE` frame
-//! in the frame streams of the pages it serves (and only those), the frame stream that
-//! remains byte for byte the one a server without a module sends once that frame is taken
-//! out, and the module endpoint.
+//! The server's guest module: loading it at startup (every refusal), the `GUEST_MODULE` and
+//! `GUEST_INPUT` frames in the frame streams of the pages it serves (and only those), the frame
+//! stream that remains byte for byte the one a server without a module sends once those frames
+//! are taken out, and the module endpoint.
 //!
 //! The module here is a minimal WebAssembly binary holding only a self-description: the
 //! server reads the bytes and that section, never compiles them.
@@ -9,7 +9,7 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
-use rweb_protocol::frame::{FRAME_HEADER_LEN, Frame, FrameDecoder, FrameLimits};
+use rweb_protocol::frame::{FRAME_HEADER_LEN, Frame, FrameDecoder, FrameLimits, STREAM_HEADER_LEN};
 use rweb_protocol::http::{MEDIA_FRAME, RpcName, guest_path};
 use rweb_server::AppBundle;
 use rweb_server::guest::{GuestModule, GuestModuleError, MAX_GUEST_MODULE_BYTES};
@@ -91,20 +91,22 @@ fn decode(bytes: &[u8]) -> Vec<Frame> {
 }
 
 #[tokio::test]
-async fn the_page_it_serves_is_announced_right_before_its_props() {
+async fn the_page_it_serves_announces_the_module_first_and_its_input_before_the_props() {
     let module = loaded();
     let server = Server::new(bundle(), ServerConfig::default().with_guest(module.clone()));
     let frames = decode(&frames_of(&server, "/orders/1/actions").await);
     let kinds: Vec<u8> = frames.iter().map(|f| f.kind().as_u8()).collect();
-    assert_eq!(kinds, [0x01, 0x02, 0x40, 0x03]);
-    let (Frame::GuestPage(g), Frame::InitialProps(props)) = (&frames[2], &frames[3]) else {
-        panic!("expected the announcement then the props: {frames:?}")
+    assert_eq!(kinds, [0x40, 0x01, 0x02, 0x41, 0x03]);
+    let (Frame::GuestModule(g), Frame::GuestInput(i), Frame::InitialProps(props)) =
+        (&frames[0], &frames[3], &frames[4])
+    else {
+        panic!("expected the module first, then the input and the props: {frames:?}")
     };
     assert_eq!(&g.module, module.hash());
     assert_eq!(g.size as usize, module.bytes().len());
     assert_eq!(g.contract, rweb_view::guest::CONTRACT);
     assert_eq!(g.level, rweb_view::vocab::LEVEL);
-    let input: rweb::guest::PageInput = postcard::from_bytes(&g.input).unwrap();
+    let input: rweb::guest::PageInput = postcard::from_bytes(&i.input).unwrap();
     assert_eq!(&input.props, props, "the props the interpreted page gets");
     let b = bundle();
     let schema = |name: &str| b.schema(&RpcName::parse(name).unwrap()).unwrap().as_u64();
@@ -132,7 +134,9 @@ async fn other_pages_and_code_only_streams_are_not_announced() {
     for path in ["/orders", "/orders/1"] {
         let frames = decode(&frames_of(&server, path).await);
         assert!(
-            !frames.iter().any(|f| matches!(f, Frame::GuestPage(_))),
+            !frames
+                .iter()
+                .any(|f| matches!(f, Frame::GuestModule(_) | Frame::GuestInput(_))),
             "{path}: {frames:?}"
         );
     }
@@ -146,7 +150,7 @@ async fn other_pages_and_code_only_streams_are_not_announced() {
     assert!(
         !decode(&body)
             .iter()
-            .any(|f| matches!(f, Frame::GuestPage(_)))
+            .any(|f| matches!(f, Frame::GuestModule(_) | Frame::GuestInput(_)))
     );
 }
 
@@ -156,21 +160,20 @@ async fn without_the_announcement_the_stream_is_byte_for_byte_a_plain_servers() 
     let with = Server::new(bundle(), ServerConfig::default().with_guest(loaded()));
     let plain_bytes = frames_of(&plain, "/orders/1/actions").await;
     let with_bytes = frames_of(&with, "/orders/1/actions").await;
-    // Take the 0x40 frame out by its header, as a reader that skips it would.
-    let frames = decode(&with_bytes);
-    let Frame::GuestPage(g) = &frames[2] else {
-        panic!("no announcement")
-    };
-    let guest_len = FRAME_HEADER_LEN + g.encode().len();
-    let props_len = FRAME_HEADER_LEN
-        + match &frames[3] {
-            Frame::InitialProps(p) => p.len(),
-            other => panic!("expected the props, got {other:?}"),
-        };
-    let at = with_bytes.len() - props_len - guest_len;
-    assert_eq!(with_bytes[at], 0x40);
-    let mut stripped = with_bytes[..at].to_vec();
-    stripped.extend_from_slice(&with_bytes[at + guest_len..]);
+    // Take the 0x40 and 0x41 frames out by their headers, as a reader that skips them would.
+    let mut stripped = with_bytes[..STREAM_HEADER_LEN].to_vec();
+    let mut skipped = Vec::new();
+    let mut at = STREAM_HEADER_LEN;
+    while at < with_bytes.len() {
+        let len = u32::from_le_bytes(with_bytes[at + 5..at + 9].try_into().unwrap()) as usize;
+        let end = at + FRAME_HEADER_LEN + len;
+        match with_bytes[at] {
+            kind @ (0x40 | 0x41) => skipped.push(kind),
+            _ => stripped.extend_from_slice(&with_bytes[at..end]),
+        }
+        at = end;
+    }
+    assert_eq!(skipped, [0x40, 0x41]);
     assert_eq!(stripped, plain_bytes);
     // And a server without a module serves no endpoint.
     let req = Request::get(guest_path(loaded().hash()))

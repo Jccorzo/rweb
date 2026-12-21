@@ -676,7 +676,7 @@ struct Inner {
     /// Bumped when the guest stops: work begun before (a call, a request) carries the old
     /// value, and what it brings back is dropped.
     generation: u64,
-    module: Option<VerifiedModule>,
+    module: Option<ModuleSource>,
     instance: Option<Rc<dyn GuestInstance>>,
     start: Option<Start>,
     granted: Vec<(Capability, CapabilityHandle)>,
@@ -746,6 +746,13 @@ impl Drop for Driving {
     }
 }
 
+/// What a guest page starts from: verified bytes it compiles, or a module its embedder
+/// compiled already (while the page's stream was still arriving).
+enum ModuleSource {
+    Verified(VerifiedModule),
+    Compiled(Rc<dyn GuestModule>),
+}
+
 /// A page whose logic is a guest module. See the module documentation.
 ///
 /// Drive it with [`GuestPage::settle`]: after opening it (to compile, instantiate and start it)
@@ -777,6 +784,30 @@ impl GuestPage {
         module: VerifiedModule,
         info: GuestPageInfo,
     ) -> Self {
+        Self::from_source(ctx, engine, ModuleSource::Verified(module), info)
+    }
+
+    /// The page as [`GuestPage::new`] makes it, from a module `engine` already compiled: it
+    /// starts in [`GuestState::Compiled`], and settling it makes its instance and starts it.
+    pub(crate) fn compiled(
+        ctx: Rc<TabContext>,
+        engine: Rc<dyn GuestEngine>,
+        module: Rc<dyn GuestModule>,
+        info: GuestPageInfo,
+    ) -> Self {
+        Self::from_source(ctx, engine, ModuleSource::Compiled(module), info)
+    }
+
+    fn from_source(
+        ctx: Rc<TabContext>,
+        engine: Rc<dyn GuestEngine>,
+        module: ModuleSource,
+        info: GuestPageInfo,
+    ) -> Self {
+        let state = match module {
+            ModuleSource::Verified(_) => GuestState::Verified,
+            ModuleSource::Compiled(_) => GuestState::Compiled,
+        };
         let page = PageId(1);
         ctx.page.set(Some(page));
         let shared = ctx.shared.clone();
@@ -805,7 +836,7 @@ impl GuestPage {
         };
         Self {
             inner: Rc::new(RefCell::new(Inner {
-                state: GuestState::Verified,
+                state,
                 generation: 0,
                 module: Some(module),
                 instance: None,
@@ -975,7 +1006,9 @@ impl GuestPage {
             };
             match state {
                 GuestState::Stopped(_) => return,
-                GuestState::Verified => self.boot().await,
+                // Compiled is also a state `boot` passes through, but then this loop waits in
+                // `boot`: here it is a page made from a compiled module, not started yet.
+                GuestState::Verified | GuestState::Compiled => self.boot().await,
                 GuestState::Idle if has_input => self.deliver().await,
                 GuestState::Idle if has_flights => self.wait_for_answers().await,
                 // Nothing to do (or a state only `boot` and `deliver` pass through).
@@ -984,24 +1017,36 @@ impl GuestPage {
         }
     }
 
-    /// Compiles, instantiates and starts the guest.
+    /// Compiles (unless it was made from a compiled module), instantiates and starts the guest.
     async fn boot(&self) {
-        let (generation, module) = {
+        let (generation, source) = {
             let mut inner = self.inner.borrow_mut();
-            if inner.apply(GuestEvent::Compile) != Moved::Yes {
-                return;
-            }
-            let Some(module) = inner.module.take() else {
+            let source = inner.module.take();
+            let applies = match (&inner.state, &source) {
+                (GuestState::Compiled, Some(ModuleSource::Compiled(_))) => true,
+                (_, Some(ModuleSource::Verified(_))) => {
+                    inner.apply(GuestEvent::Compile) == Moved::Yes
+                }
+                _ => false,
+            };
+            if !applies {
                 inner.apply(GuestEvent::Stop(StopReason::Engine("no module".into())));
                 return;
-            };
-            (inner.generation, module)
+            }
+            (inner.generation, source)
         };
-        let compiled = self.engine.compile(module).await;
-        let Some(compiled) = self.resume(generation, compiled) else {
-            return;
+        let compiled = match source {
+            Some(ModuleSource::Compiled(compiled)) => compiled,
+            Some(ModuleSource::Verified(module)) => {
+                let compiled = self.engine.compile(module).await;
+                let Some(compiled) = self.resume(generation, compiled) else {
+                    return;
+                };
+                self.inner.borrow_mut().apply(GuestEvent::Compiled);
+                compiled
+            }
+            None => return,
         };
-        self.inner.borrow_mut().apply(GuestEvent::Compiled);
         let limits = self.limits.instance(self.max_input_bytes());
         let instance = compiled.instantiate(limits).await;
         let Some(instance) = self.resume(generation, instance) else {

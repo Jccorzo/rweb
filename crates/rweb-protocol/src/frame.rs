@@ -31,10 +31,18 @@
 //! `SERVER_ERROR` may replace any frame and ends the stream: nothing may follow it. A stream
 //! that ends before step 3 is complete (or before step 2 in a code-only stream) is truncated.
 //!
-//! One extension this crate knows, `GUEST_PAGE` (`0x40`, [`GuestPage`]): at most once, right
-//! before `INITIAL_PROPS_POSTCARD` (so never in a code-only stream). It announces a guest
-//! module the page can run instead of its code. Being in the extension range, it is skipped by
-//! a decoder that predates it, which then reads the stream exactly as without it.
+//! Two extensions this crate knows announce a guest module the page can run instead of its
+//! code (never in a code-only stream):
+//!
+//! - `GUEST_MODULE` (`0x40`, [`GuestModule`]): at most once, the stream's first frame (before
+//!   the route header), so a client can fetch and compile the module while the rest arrives.
+//! - `GUEST_INPUT` (`0x41`, [`GuestInput`]): at most once, only after a `GUEST_MODULE`, right
+//!   before `INITIAL_PROPS_POSTCARD`: what the module starts the page with. A stream may
+//!   announce a module and send no input (the server could not make it); the client then
+//!   cannot run the module.
+//!
+//! Being in the extension range, both are skipped by a decoder that predates them, which then
+//! reads the stream exactly as without them.
 //!
 //! # Unknown frame kinds
 //!
@@ -46,7 +54,7 @@
 
 use core::fmt;
 
-use crate::payload::{GuestPage, PayloadError, RouteHeader, ServerError};
+use crate::payload::{GuestInput, GuestModule, PayloadError, RouteHeader, ServerError};
 
 /// The first four bytes of every stream.
 pub const MAGIC: [u8; 4] = *b"RWEB";
@@ -145,8 +153,10 @@ pub enum FrameKind {
     DeferredCode = 0x04,
     /// `0x05`: a postcard-encoded update of a live stream.
     StreamDelta = 0x05,
-    /// `0x40`: an optional extension announcing a guest module ([`GuestPage`]).
-    GuestPage = 0x40,
+    /// `0x40`: an optional extension announcing a guest module ([`GuestModule`]).
+    GuestModule = 0x40,
+    /// `0x41`: an optional extension with the announced guest module's input ([`GuestInput`]).
+    GuestInput = 0x41,
     /// `0x7F`: the server failed ([`ServerError`]); the stream ends.
     ServerError = 0x7F,
 }
@@ -164,13 +174,14 @@ pub enum KindClass {
 
 impl FrameKind {
     /// Every known kind.
-    pub const ALL: [FrameKind; 7] = [
+    pub const ALL: [FrameKind; 8] = [
         Self::RouteHeader,
         Self::CodeBundle,
         Self::InitialProps,
         Self::DeferredCode,
         Self::StreamDelta,
-        Self::GuestPage,
+        Self::GuestModule,
+        Self::GuestInput,
         Self::ServerError,
     ];
 
@@ -217,8 +228,10 @@ pub enum Frame {
     DeferredCode(Compressed),
     /// `STREAM_DELTA_POSTCARD`: postcard bytes of an update.
     StreamDelta(Vec<u8>),
-    /// `GUEST_PAGE`: the guest module the page may run.
-    GuestPage(GuestPage),
+    /// `GUEST_MODULE`: the guest module the page may run.
+    GuestModule(GuestModule),
+    /// `GUEST_INPUT`: what that module starts the page with.
+    GuestInput(GuestInput),
     /// `SERVER_ERROR`.
     ServerError(ServerError),
 }
@@ -232,7 +245,8 @@ impl Frame {
             Self::InitialProps(_) => FrameKind::InitialProps,
             Self::DeferredCode(_) => FrameKind::DeferredCode,
             Self::StreamDelta(_) => FrameKind::StreamDelta,
-            Self::GuestPage(_) => FrameKind::GuestPage,
+            Self::GuestModule(_) => FrameKind::GuestModule,
+            Self::GuestInput(_) => FrameKind::GuestInput,
             Self::ServerError(_) => FrameKind::ServerError,
         }
     }
@@ -336,7 +350,13 @@ pub enum StreamPhase {
     AwaitingCode,
     /// The props come next.
     AwaitingProps,
-    /// A `GUEST_PAGE` arrived; the props come next.
+    /// A `GUEST_MODULE` came first: the route header comes next.
+    AwaitingGuestHeader,
+    /// A guest stream's route header announced bundled items: the code bundle comes next.
+    AwaitingGuestCode,
+    /// A guest stream's `GUEST_INPUT` (or, without one, the props) comes next.
+    AwaitingGuestInput,
+    /// A guest stream's input arrived: the props come next.
     AwaitingGuestProps,
     /// Everything the first render needs has arrived; only optional frames may follow.
     Tail,
@@ -383,14 +403,17 @@ impl StreamPhase {
         let allowed = match (self, kind) {
             (Self::Failed, _) => false,
             (_, FrameKind::ServerError) => true,
-            (Self::AwaitingRouteHeader, FrameKind::RouteHeader) => true,
-            (Self::AwaitingCode, FrameKind::CodeBundle) => true,
-            (Self::AwaitingProps, FrameKind::InitialProps) => true,
-            (Self::AwaitingProps, FrameKind::GuestPage) => {
-                // Before the props, once: the phase after it says it was seen.
-                return Ok(());
+            (Self::AwaitingRouteHeader | Self::AwaitingGuestHeader, FrameKind::RouteHeader) => true,
+            // A guest module is for a page's first render, so never in a code-only stream.
+            (Self::AwaitingRouteHeader, FrameKind::GuestModule) => {
+                !flags.contains(StreamFlags::CODE_ONLY)
             }
-            (Self::AwaitingGuestProps, FrameKind::InitialProps) => true,
+            (Self::AwaitingCode | Self::AwaitingGuestCode, FrameKind::CodeBundle) => true,
+            (Self::AwaitingGuestInput, FrameKind::GuestInput) => true,
+            (
+                Self::AwaitingProps | Self::AwaitingGuestInput | Self::AwaitingGuestProps,
+                FrameKind::InitialProps,
+            ) => true,
             (Self::Tail, FrameKind::DeferredCode) => {
                 return if flags.contains(StreamFlags::HAS_DEFERRED_CODE) {
                     Ok(())
@@ -423,12 +446,15 @@ impl StreamPhase {
         } else {
             Self::AwaitingProps
         };
+        let guest = matches!(self, Self::AwaitingGuestHeader | Self::AwaitingGuestCode);
         Ok(match frame {
             Frame::ServerError(_) => Self::Failed,
+            Frame::GuestModule(_) => Self::AwaitingGuestHeader,
+            Frame::RouteHeader(header) if header.bundles_code() && guest => Self::AwaitingGuestCode,
             Frame::RouteHeader(header) if header.bundles_code() => Self::AwaitingCode,
-            Frame::RouteHeader(_) => after_code,
-            Frame::CodeBundle(_) => after_code,
-            Frame::GuestPage(_) => Self::AwaitingGuestProps,
+            Frame::RouteHeader(_) | Frame::CodeBundle(_) if guest => Self::AwaitingGuestInput,
+            Frame::RouteHeader(_) | Frame::CodeBundle(_) => after_code,
+            Frame::GuestInput(_) => Self::AwaitingGuestProps,
             Frame::InitialProps(_) | Frame::DeferredCode(_) | Frame::StreamDelta(_) => Self::Tail,
         })
     }
@@ -829,8 +855,11 @@ impl FrameDecoder {
                 bytes: payload,
             }),
             FrameKind::StreamDelta => Frame::StreamDelta(payload),
-            FrameKind::GuestPage => {
-                Frame::GuestPage(GuestPage::decode(&payload).map_err(payload_error)?)
+            FrameKind::GuestModule => {
+                Frame::GuestModule(GuestModule::decode(&payload).map_err(payload_error)?)
+            }
+            FrameKind::GuestInput => {
+                Frame::GuestInput(GuestInput::decode(&payload).map_err(payload_error)?)
             }
             FrameKind::ServerError => {
                 Frame::ServerError(ServerError::decode(&payload).map_err(payload_error)?)
@@ -899,8 +928,12 @@ impl FrameEncoder {
                 encoded = error.encode();
                 (encoded.len(), &encoded)
             }
-            Frame::GuestPage(guest) => {
+            Frame::GuestModule(guest) => {
                 encoded = guest.encode();
+                (encoded.len(), &encoded)
+            }
+            Frame::GuestInput(input) => {
+                encoded = input.encode();
                 (encoded.len(), &encoded)
             }
             Frame::CodeBundle(c) | Frame::DeferredCode(c) => {
@@ -1174,7 +1207,7 @@ mod tests {
         let mut enc = FrameEncoder::new(StreamFlags::NONE);
         enc.push(&route(false)).unwrap();
         let mut bytes = enc.take_bytes();
-        bytes.push(0x41);
+        bytes.push(0x42);
         bytes.extend_from_slice(&3u32.to_le_bytes());
         bytes.extend_from_slice(&3u32.to_le_bytes());
         bytes.extend_from_slice(b"xyz");
@@ -1195,61 +1228,125 @@ mod tests {
         assert_eq!(frames, [route(false), Frame::InitialProps(vec![7])]);
     }
 
-    fn guest() -> Frame {
-        Frame::GuestPage(GuestPage {
+    fn module() -> Frame {
+        Frame::GuestModule(GuestModule {
             module: [9; 32],
             size: 100,
             contract: 1,
             level: 2,
-            input: vec![1, 2],
         })
     }
 
-    #[test]
-    fn a_guest_page_comes_once_right_before_the_props() {
-        let mut enc = FrameEncoder::new(StreamFlags::NONE);
-        enc.push(&route(false)).unwrap();
-        enc.push(&guest()).unwrap();
-        assert_eq!(enc.phase(), StreamPhase::AwaitingGuestProps);
-        assert!(enc.push(&guest()).is_err());
-        enc.push(&Frame::InitialProps(vec![7])).unwrap();
-        assert!(enc.push(&guest()).is_err());
-        let with = enc.finish().unwrap();
-        let frames = decode_all(&with, FrameLimits::DEFAULT).unwrap();
-        assert_eq!(
-            frames,
-            [route(false), guest(), Frame::InitialProps(vec![7])]
-        );
+    fn input() -> Frame {
+        Frame::GuestInput(GuestInput { input: vec![1, 2] })
+    }
 
-        // Without the frame, the stream is the one a server without a module sends: a reader
-        // that skips the extension reads the same frames from both.
-        let mut plain = FrameEncoder::new(StreamFlags::NONE);
-        plain.push(&route(false)).unwrap();
-        plain.push(&Frame::InitialProps(vec![7])).unwrap();
-        let plain = plain.finish().unwrap();
-        let guest_len = FRAME_HEADER_LEN + 32 + 16 + 2;
-        let at = plain.len() - (FRAME_HEADER_LEN + 1);
-        let mut stripped = with[..at].to_vec();
-        stripped.extend_from_slice(&with[at + guest_len..]);
-        assert_eq!(stripped, plain);
-        assert_eq!(with[at], 0x40);
+    fn stream(flags: StreamFlags, frames: &[Frame]) -> Result<Vec<u8>, FrameError> {
+        let mut enc = FrameEncoder::new(flags);
+        for f in frames {
+            enc.push(f)?;
+        }
+        enc.finish()
+    }
+
+    #[test]
+    fn a_guest_module_comes_first_and_its_input_right_before_the_props() {
+        let props = Frame::InitialProps(vec![7]);
+        let code = Frame::CodeBundle(Compressed {
+            uncompressed_len: 0,
+            bytes: Vec::new(),
+        });
+        for frames in [
+            vec![module(), route(false), input(), props.clone()],
+            vec![module(), route(true), code.clone(), input(), props.clone()],
+            // A module whose input the server could not make: the props follow at once.
+            vec![module(), route(false), props.clone()],
+            vec![module(), route(true), code.clone(), props.clone()],
+        ] {
+            let with = stream(StreamFlags::NONE, &frames).unwrap();
+            assert_eq!(decode_all(&with, FrameLimits::DEFAULT).unwrap(), frames);
+            // Without the two frames, the stream is the one a server without a module sends:
+            // a reader that skips the extensions reads the same frames from both.
+            let plain: Vec<Frame> = frames
+                .iter()
+                .filter(|f| !matches!(f, Frame::GuestModule(_) | Frame::GuestInput(_)))
+                .cloned()
+                .collect();
+            let plain = stream(StreamFlags::NONE, &plain).unwrap();
+            let mut stripped = with[..STREAM_HEADER_LEN].to_vec();
+            let mut at = STREAM_HEADER_LEN;
+            while at < with.len() {
+                let len = u32::from_le_bytes(with[at + 5..at + 9].try_into().unwrap()) as usize;
+                let end = at + FRAME_HEADER_LEN + len;
+                if !matches!(with[at], 0x40 | 0x41) {
+                    stripped.extend_from_slice(&with[at..end]);
+                }
+                at = end;
+            }
+            assert_eq!(stripped, plain);
+        }
+        assert_eq!(with_first_byte(module()), 0x40);
+        assert_eq!(with_first_byte(input()), 0x41);
         assert_eq!(
             FrameKind::classify(0x40),
-            KindClass::Known(FrameKind::GuestPage)
+            KindClass::Known(FrameKind::GuestModule)
+        );
+        assert_eq!(
+            FrameKind::classify(0x41),
+            KindClass::Known(FrameKind::GuestInput)
         );
 
-        // Never in a code-only stream, never before the code.
-        let mut code_only = FrameEncoder::new(StreamFlags::CODE_ONLY);
-        code_only.push(&route(false)).unwrap();
-        assert!(code_only.push(&guest()).is_err());
-        let mut early = FrameEncoder::new(StreamFlags::NONE);
-        early.push(&route(true)).unwrap();
-        assert!(early.push(&guest()).is_err());
-        // A stream that ends after it is truncated.
-        let mut cut = FrameEncoder::new(StreamFlags::NONE);
-        cut.push(&route(false)).unwrap();
-        cut.push(&guest()).unwrap();
-        assert!(cut.finish().is_err());
+        let refused = |flags, frames: &[Frame]| stream(flags, frames).is_err();
+        // Only first, only once, never in a code-only stream.
+        assert!(refused(
+            StreamFlags::NONE,
+            &[route(false), module(), props.clone()]
+        ));
+        assert!(refused(
+            StreamFlags::NONE,
+            &[module(), module(), route(false), props.clone()]
+        ));
+        assert!(refused(
+            StreamFlags::CODE_ONLY,
+            &[module(), route(true), code.clone()]
+        ));
+        // The input only after a module, only right before the props, only once.
+        assert!(refused(
+            StreamFlags::NONE,
+            &[route(false), input(), props.clone()]
+        ));
+        assert!(refused(
+            StreamFlags::NONE,
+            &[module(), input(), route(false), props.clone()]
+        ));
+        assert!(refused(
+            StreamFlags::NONE,
+            &[module(), route(true), input(), code.clone()]
+        ));
+        assert!(refused(
+            StreamFlags::NONE,
+            &[module(), route(false), input(), input(), props.clone()]
+        ));
+        assert!(refused(
+            StreamFlags::NONE,
+            &[module(), route(false), props.clone(), input()]
+        ));
+        // A stream that ends before the props is truncated.
+        assert!(refused(
+            StreamFlags::NONE,
+            &[module(), route(false), input()]
+        ));
+        assert!(refused(StreamFlags::NONE, &[module()]));
+    }
+
+    fn with_first_byte(frame: Frame) -> u8 {
+        let mut enc = FrameEncoder::new(StreamFlags::NONE);
+        enc.phase = match frame {
+            Frame::GuestInput(_) => StreamPhase::AwaitingGuestInput,
+            _ => StreamPhase::AwaitingRouteHeader,
+        };
+        enc.push(&frame).unwrap();
+        enc.take_bytes()[STREAM_HEADER_LEN]
     }
 
     #[test]

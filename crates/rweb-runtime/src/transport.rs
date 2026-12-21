@@ -25,7 +25,7 @@ use rweb::rpc::RpcError;
 use rweb_protocol::cookie::SiteContext;
 use rweb_protocol::frame::{Compressed, StreamFlags};
 use rweb_protocol::http::{self, RequestMode};
-use rweb_protocol::payload::{CodeBundle, GuestPage, RouteHeader, ServerError};
+use rweb_protocol::payload::{CodeBundle, GuestInput, GuestModule, RouteHeader, ServerError};
 use rweb_protocol::{
     CacheDigest, Frame, FrameDecoder, FrameLimits, RpcName, SchemaHash, SymbolHash,
 };
@@ -416,8 +416,10 @@ pub enum StreamItem {
     DeferredCode(CodeBundle),
     /// The postcard bytes of a stream update.
     Delta(Vec<u8>),
-    /// The guest module the server offers for the page (`GUEST_PAGE`), before its props.
-    Guest(GuestPage),
+    /// The guest module the server offers for the page (`GUEST_MODULE`), first.
+    GuestModule(GuestModule),
+    /// That module's input for the page (`GUEST_INPUT`), right before the props.
+    GuestInput(GuestInput),
     /// The server failed after the header (the stream ends here).
     ServerError(ServerError),
 }
@@ -528,7 +530,8 @@ impl PageStream {
             Frame::InitialProps(p) => StreamItem::Props(p),
             Frame::DeferredCode(c) => StreamItem::DeferredCode(self.bundle(&c)?),
             Frame::StreamDelta(d) => StreamItem::Delta(d),
-            Frame::GuestPage(g) => StreamItem::Guest(g),
+            Frame::GuestModule(g) => StreamItem::GuestModule(g),
+            Frame::GuestInput(i) => StreamItem::GuestInput(i),
             Frame::ServerError(e) => StreamItem::ServerError(e),
         })
     }
@@ -547,7 +550,8 @@ fn frame_kind(frame: &Frame) -> &'static str {
         Frame::InitialProps(_) => "props",
         Frame::DeferredCode(_) => "deferred code",
         Frame::StreamDelta(_) => "delta",
-        Frame::GuestPage(_) => "guest page",
+        Frame::GuestModule(_) => "guest module",
+        Frame::GuestInput(_) => "guest input",
         Frame::ServerError(_) => "server error",
     }
 }

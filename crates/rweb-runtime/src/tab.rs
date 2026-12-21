@@ -40,7 +40,7 @@ use rweb::scene::Scene3dDesc;
 use rweb_protocol::cookie::SiteContext;
 use rweb_protocol::http::RequestMode;
 use rweb_protocol::page::PageParam;
-use rweb_protocol::payload::{CodeBundle, GuestPage, ModuleManifest, RouteHeader};
+use rweb_protocol::payload::{CodeBundle, GuestModule as GuestOffer, ModuleManifest, RouteHeader};
 use rweb_protocol::{Capability, RoutePattern, SymbolHash};
 
 use crate::arena::{self, MemoryUse, Pressure};
@@ -198,6 +198,19 @@ pub enum TabState {
         /// The last good page, shown meanwhile.
         last_good: Option<PageId>,
     },
+    /// A page whose stream announced a guest module, held for the embedder that runs it: its
+    /// code is kept as it came, not compiled, while the guest shows the page. When the guest
+    /// cannot run, [`TabHandle::compile_held`] compiles it and the page loads as any other.
+    /// Only for an embedder that runs guests ([`crate::Runtime::with_guest_engine`]), and only
+    /// when the stream also sent the module's input.
+    Held {
+        /// The id the page has (and keeps when it is compiled).
+        page: PageId,
+        /// What the stream brought.
+        held: Box<HeldPage>,
+        /// The last page that rendered.
+        last_good: Option<PageId>,
+    },
     /// A page is loaded and can render.
     Ready {
         /// The page.
@@ -238,6 +251,7 @@ impl TabState {
             Self::Fetching { .. } => "fetching",
             Self::Compiling { .. } => "compiling",
             Self::AwaitingProps { .. } => "awaiting-props",
+            Self::Held { .. } => "held",
             Self::Ready { .. } => "ready",
             Self::Rendering { .. } => "rendering",
             Self::Upgrading { .. } => "upgrading",
@@ -266,7 +280,8 @@ impl TabState {
             | Self::Compiling { last_good, .. }
             | Self::AwaitingProps { last_good, .. }
             | Self::Failed { last_good, .. } => *last_good,
-            Self::Idle | Self::Closed => None,
+            // The guest shows it, not the tab.
+            Self::Held { .. } | Self::Idle | Self::Closed => None,
         }
     }
 
@@ -278,10 +293,31 @@ impl TabState {
             | Self::Fetching { last_good, .. }
             | Self::Compiling { last_good, .. }
             | Self::AwaitingProps { last_good, .. }
+            | Self::Held { last_good, .. }
             | Self::Failed { last_good, .. } => *last_good,
             Self::Idle | Self::Closed => None,
         }
     }
+}
+
+/// What a held page's stream brought ([`TabState::Held`]): its code as it came, its props,
+/// and the guest module with its input.
+#[derive(Clone, Debug)]
+pub struct HeldPage {
+    /// The path it was loaded from (where the fetcher's redirects ended).
+    pub path: String,
+    /// Its route header.
+    pub header: RouteHeader,
+    /// Its route values.
+    pub route: Vec<(String, String)>,
+    /// The guest module the stream announced.
+    pub module: GuestOffer,
+    /// The module's input for the page.
+    pub input: Vec<u8>,
+    /// The code bundle, as it came (not parsed).
+    bundle: CodeBundle,
+    /// The props' postcard bytes, not decoded.
+    props: Vec<u8>,
 }
 
 /// What moves a tab. Load events carry their navigation's id.
@@ -320,7 +356,17 @@ pub enum TabEvent {
         /// The capabilities granted to the page.
         caps: Vec<CapabilityHandle>,
         /// The guest module the stream announced for the page, if any.
-        guest: Option<GuestPage>,
+        guest: Option<GuestOffer>,
+    },
+    /// The props arrived for a page whose guest module the embedder runs: the page is held,
+    /// its code not compiled.
+    Held {
+        /// The navigation.
+        nav: NavId,
+        /// The id the page gets.
+        page: PageId,
+        /// What the stream brought.
+        held: Box<HeldPage>,
     },
     /// The navigation failed.
     LoadFailed {
@@ -412,9 +458,11 @@ pub struct LoadedPage {
     /// the server's: until it is loaded again (a reload is a new page) or a server update
     /// replaces its code.
     pub locally_modified: bool,
-    /// The guest module its frame stream announced (`GUEST_PAGE`), with the page's input: an
-    /// embedder that runs guests may run it instead of this code. The tab itself never does.
-    pub guest: Option<GuestPage>,
+    /// The guest module its frame stream announced (`GUEST_MODULE`). The tab never runs it: a
+    /// page whose module the embedder runs is held ([`TabState::Held`]) instead, so a loaded
+    /// page with one is a page whose module was not run (guests are off, the stream sent no
+    /// input, or the guest could not run and the held page was compiled).
+    pub guest: Option<GuestOffer>,
 }
 
 impl fmt::Debug for LoadedPage {
@@ -545,6 +593,9 @@ pub struct TabInstance<B: TabBackend> {
     page_errors: Vec<Diagnostic>,
     waiters: Vec<Waker>,
     trimmed: usize,
+    /// The guest module the stream of a navigation announced, as soon as it arrived (before
+    /// the rest of the stream): read through [`TabInstance::announced_module`].
+    announced: Option<(NavId, GuestOffer)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -583,6 +634,28 @@ impl<B: TabBackend> TabInstance<B> {
     /// Its state.
     pub fn state(&self) -> &TabState {
         &self.state
+    }
+
+    /// The guest module the navigation in flight announced, if its stream has announced one
+    /// (it is the stream's first frame, so it is known before the code and the props).
+    pub fn announced_module(&self) -> Option<&GuestOffer> {
+        let nav = self.state.nav()?;
+        self.announced
+            .as_ref()
+            .filter(|(n, _)| *n == nav)
+            .map(|(_, m)| m)
+    }
+
+    /// Notes that navigation `nav`'s stream announced `module` (dropped for one no longer in
+    /// flight), and wakes whoever waits on the tab.
+    fn announce(&mut self, nav: NavId, module: GuestOffer) {
+        if !self.is_current(nav) {
+            return;
+        }
+        self.announced = Some((nav, module));
+        for w in self.waiters.drain(..) {
+            w.wake();
+        }
     }
 
     /// A loaded page.
@@ -747,6 +820,20 @@ impl<B: TabBackend> TabInstance<B> {
                 self.record_history(page);
                 (S::Ready { page, last_good }, Applied::Yes)
             }
+            (S::Compiling { nav, last_good, .. }, TabEvent::Held { nav: n, page, held })
+                if n == nav =>
+            {
+                // An entry without a kept page: going back to it loads it again.
+                self.record_history_entry(held.path.clone(), None);
+                (
+                    S::Held {
+                        page,
+                        held,
+                        last_good,
+                    },
+                    Applied::Yes,
+                )
+            }
             (
                 S::Fetching { nav, last_good, .. }
                 | S::Compiling { nav, last_good, .. }
@@ -896,14 +983,15 @@ impl<B: TabBackend> TabInstance<B> {
 
     fn record_history(&mut self, page: PageId) {
         let path = self.pages[&page].path.clone();
+        self.record_history_entry(path, Some(page));
+    }
+
+    fn record_history_entry(&mut self, path: String, page: Option<PageId>) {
         match self.pending_target.take().unwrap_or(HistoryTarget::Push) {
             HistoryTarget::Push => {
                 let keep = self.cursor.map_or(0, |c| c + 1);
                 self.history.truncate(keep);
-                self.history.push(HistoryEntry {
-                    path,
-                    page: Some(page),
-                });
+                self.history.push(HistoryEntry { path, page });
                 let max = self.ctx.shared.limits.max_history.max(1);
                 if self.history.len() > max {
                     let excess = self.history.len() - max;
@@ -912,25 +1000,14 @@ impl<B: TabBackend> TabInstance<B> {
                 self.cursor = Some(self.history.len() - 1);
             }
             HistoryTarget::Replace => match self.cursor {
-                Some(c) => {
-                    self.history[c] = HistoryEntry {
-                        path,
-                        page: Some(page),
-                    }
-                }
+                Some(c) => self.history[c] = HistoryEntry { path, page },
                 None => {
-                    self.history.push(HistoryEntry {
-                        path,
-                        page: Some(page),
-                    });
+                    self.history.push(HistoryEntry { path, page });
                     self.cursor = Some(0);
                 }
             },
             HistoryTarget::At(i) if i < self.history.len() => {
-                self.history[i] = HistoryEntry {
-                    path,
-                    page: Some(page),
-                };
+                self.history[i] = HistoryEntry { path, page };
                 self.cursor = Some(i);
             }
             HistoryTarget::At(_) => {}
@@ -1184,6 +1261,20 @@ impl<B: TabBackend> TabInstance<B> {
     }
 }
 
+/// The route values of `path` under route `target` (none when it does not match).
+fn route_values(target: &str, path: &str) -> Vec<(String, String)> {
+    RoutePattern::parse(target)
+        .ok()
+        .and_then(|r| r.matches(path.split('?').next().unwrap_or("")))
+        .map(|params| {
+            params
+                .iter()
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn last_good_or(page: PageId, last_good: Option<PageId>) -> Option<PageId> {
     last_good.or(Some(page))
 }
@@ -1312,6 +1403,7 @@ impl<B: TabBackend> TabHandle<B> {
                 notices: Vec::new(),
                 page_errors: Vec::new(),
                 waiters: Vec::new(),
+                announced: None,
                 trimmed: 0,
             }),
         });
@@ -1352,6 +1444,61 @@ impl<B: TabBackend> TabHandle<B> {
             }
         })
         .await
+    }
+
+    /// Resolves with the guest module the navigation in flight announced, as soon as its stream
+    /// does (before its code and props), or with `None` once it cannot announce one any more:
+    /// its route header came without one, or no navigation is in flight (it ended, failed,
+    /// was overtaken, or the tab went back to a page it kept). An embedder that runs guests
+    /// starts fetching and compiling the module then, while the rest of the stream arrives.
+    pub async fn announced_module(&self) -> Option<GuestOffer> {
+        std::future::poll_fn(|cx| {
+            let mut tab = self.0.inner.borrow_mut();
+            if let Some(m) = tab.announced_module() {
+                return std::task::Poll::Ready(Some(m.clone()));
+            }
+            match tab.state {
+                // The module comes first: once the header is in, none is coming.
+                TabState::Fetching { .. } => {
+                    tab.waiters.push(cx.waker().clone());
+                    std::task::Poll::Pending
+                }
+                _ => std::task::Poll::Ready(None),
+            }
+        })
+        .await
+    }
+
+    /// Compiles the held page ([`TabState::Held`]): its code and props as the stream brought
+    /// them go through the same steps as a stream's, as a navigation that replaces the held
+    /// entry, and the page keeps its id. For an embedder whose guest could not run (or that
+    /// let it go): the page then shows interpreted. Resolves when the page loaded, failed, or
+    /// a newer navigation overtook it; does nothing when the tab holds no page.
+    pub async fn compile_held(&self) {
+        let (nav, page, held) = {
+            let mut tab = self.borrow_mut();
+            let TabState::Held { page, held, .. } = &tab.state else {
+                return;
+            };
+            let (page, held) = (*page, held.clone());
+            let nav = tab.begin(held.path.clone(), HistoryTarget::Replace);
+            tab.apply(TabEvent::Header { nav });
+            (nav, page, held)
+        };
+        let path = held.path.clone();
+        let done = async {
+            self.compile(nav, &path, &held.header, &held.bundle).await?;
+            self.finish(
+                nav,
+                Some(&held.props),
+                Some(held.module.clone()),
+                Some(page),
+            )
+        };
+        if let Err(error) = done.await {
+            self.borrow_mut().apply(TabEvent::LoadFailed { nav, error });
+        }
+        self.settle();
     }
 
     /// Navigates to `path` (a new history entry), as a navigation the user or a page of the
@@ -1520,7 +1667,11 @@ impl<B: TabBackend> TabHandle<B> {
         let load_err = |e: LoadError| TabError::Load(Diagnostic::general(path, e.to_string()));
         let mut header: Option<RouteHeader> = None;
         let mut bundle = CodeBundle::default();
-        let mut guest: Option<GuestPage> = None;
+        let mut guest: Option<GuestOffer> = None;
+        let mut guest_input: Option<Vec<u8>> = None;
+        // A page whose module the embedder runs is held, its code not compiled: the module
+        // is announced first, so this is known when the header arrives.
+        let runs_guests = inline_props.is_none() && shared.runs_guests.get();
         loop {
             let item = stream.next().await.map_err(load_err)?;
             if !self.borrow().is_current(nav) {
@@ -1536,7 +1687,8 @@ impl<B: TabBackend> TabHandle<B> {
                     }
                     header = Some(h);
                     self.borrow_mut().apply(TabEvent::Header { nav });
-                    if !header.as_ref().is_some_and(RouteHeader::bundles_code) {
+                    let holds = runs_guests && guest.is_some();
+                    if !holds && !header.as_ref().is_some_and(RouteHeader::bundles_code) {
                         self.compile(
                             nav,
                             path,
@@ -1551,8 +1703,11 @@ impl<B: TabBackend> TabHandle<B> {
                     let Some(h) = header.as_ref() else {
                         return Err(load_err(LoadError::Frames("code before the header".into())));
                     };
-                    // The code is complete: compile it now, while the props are on their way.
-                    self.compile(nav, path, h, &bundle).await?;
+                    // The code is complete: compile it now, while the props are on their way
+                    // (unless the page will be held).
+                    if !(runs_guests && guest.is_some()) {
+                        self.compile(nav, path, h, &bundle).await?;
+                    }
                 }
                 Some(StreamItem::DeferredCode(b)) => {
                     let tab = self.borrow();
@@ -1567,12 +1722,29 @@ impl<B: TabBackend> TabHandle<B> {
                     )));
                 }
                 Some(StreamItem::Props(bytes)) => {
-                    if !compiled {
+                    let Some(h) = header.as_ref() else {
+                        return Err(load_err(LoadError::Frames("props before the code".into())));
+                    };
+                    if runs_guests && let (Some(module), Some(input)) = (&guest, &guest_input) {
+                        return self.hold(nav, path, h, bundle, bytes, module.clone(), input);
+                    }
+                    if runs_guests && guest.is_some() && !compiled {
+                        // Announced without its input: the module cannot run, so the code
+                        // the page was held for is compiled now.
+                        self.compile(nav, path, h, &bundle).await?;
+                        if !self.borrow().is_current(nav) {
+                            return Ok(());
+                        }
+                    } else if !compiled {
                         return Err(load_err(LoadError::Frames("props before the code".into())));
                     }
-                    return self.finish(nav, Some(&bytes), guest.take());
+                    return self.finish(nav, Some(&bytes), guest.take(), None);
                 }
-                Some(StreamItem::Guest(g)) => guest = Some(g),
+                Some(StreamItem::GuestModule(g)) => {
+                    self.borrow_mut().announce(nav, g.clone());
+                    guest = Some(g);
+                }
+                Some(StreamItem::GuestInput(i)) => guest_input = Some(i.input),
                 Some(StreamItem::Delta(_)) => {}
                 Some(StreamItem::ServerError(e)) => {
                     return Err(TabError::Server {
@@ -1582,7 +1754,7 @@ impl<B: TabBackend> TabHandle<B> {
                 }
                 None => {
                     if compiled {
-                        return self.finish(nav, inline_props, None);
+                        return self.finish(nav, inline_props, None, None);
                     }
                     return Err(load_err(LoadError::Frames(
                         "the stream ended before the code".into(),
@@ -1636,19 +1808,53 @@ impl<B: TabBackend> TabHandle<B> {
         Ok(())
     }
 
+    /// Holds the page navigation `nav` loaded ([`TabState::Held`]): its code and props as they
+    /// came, with the guest module and its input.
+    #[allow(clippy::too_many_arguments)]
+    fn hold(
+        &self,
+        nav: NavId,
+        path: &str,
+        header: &RouteHeader,
+        bundle: CodeBundle,
+        props: Vec<u8>,
+        module: GuestOffer,
+        input: &[u8],
+    ) -> Result<(), TabError> {
+        let mut tab = self.borrow_mut();
+        let page = tab.reserve_page();
+        let route = route_values(&header.target, path);
+        tab.apply(TabEvent::Held {
+            nav,
+            page,
+            held: Box::new(HeldPage {
+                path: path.to_owned(),
+                header: header.clone(),
+                route,
+                module,
+                input: input.to_vec(),
+                bundle,
+                props,
+            }),
+        });
+        tab.enforce_memory();
+        Ok(())
+    }
+
     /// Decodes the props for the staged code, and moves the tab to the loaded page (with the
-    /// guest module the stream announced for it, if any).
+    /// guest module the stream announced for it, if any), under id `page` or a new one.
     fn finish(
         &self,
         nav: NavId,
         props: Option<&[u8]>,
-        guest: Option<GuestPage>,
+        guest: Option<GuestOffer>,
+        page: Option<PageId>,
     ) -> Result<(), TabError> {
         let mut tab = self.borrow_mut();
         let ctx = tab.ctx.clone();
         let limits = ctx.shared.limits;
         // The id the page will have (an unused id when the event turns out stale is harmless).
-        let page = tab.reserve_page();
+        let page = page.unwrap_or_else(|| tab.reserve_page());
         let TabState::AwaitingProps { nav: n, staged, .. } = &tab.state else {
             return Ok(());
         };
@@ -1687,16 +1893,7 @@ impl<B: TabBackend> TabHandle<B> {
             }
             (None, _) => None,
         };
-        let route = RoutePattern::parse(&staged.header.target)
-            .ok()
-            .and_then(|r| r.matches(staged.path.split('?').next().unwrap_or("")))
-            .map(|params| {
-                params
-                    .iter()
-                    .map(|(k, v)| (k.to_owned(), v.to_owned()))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let route = route_values(&staged.header.target, &staged.path);
         let mut caps = Vec::new();
         for cap in staged.header.capabilities.iter() {
             let id = ctx.shared.grants.borrow_mut().mint(

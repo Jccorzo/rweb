@@ -90,6 +90,7 @@
 //! the page again, once: if the page that reload brought is stale too, the notice line says so
 //! and nothing reloads, until the user navigates.
 
+use std::cell::RefCell;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
@@ -340,7 +341,7 @@ pub struct Nav {
     /// it announced one; `Err` if it panicked.
     pub future: LocalFuture<Result<(), String>>,
     handle: Option<rweb_runtime::TabHandle<rweb_runtime::tree::TreeBackend>>,
-    guest: Option<Rc<std::cell::RefCell<GuestCell>>>,
+    guest: Option<Rc<RefCell<GuestCell>>>,
 }
 
 impl std::fmt::Debug for Nav {
@@ -456,7 +457,7 @@ pub struct BrowserTab {
     notice: Option<String>,
     diagnostics: Vec<Diagnostic>,
     /// The guest of the page shown, if it announced one (see [`crate::guest`]).
-    guest: Rc<std::cell::RefCell<GuestCell>>,
+    guest: Rc<RefCell<GuestCell>>,
     /// The generation of the reload a `stale` answer started: while it is the current one, a
     /// `stale` answer does not reload again.
     stale_reload: Option<u64>,
@@ -635,6 +636,27 @@ impl BrowserTab {
             TabState::AwaitingProps { .. } => LoadState::Loading {
                 address,
                 progress: Progress::Props,
+            },
+            // The page is the guest's; when it has none (it fell back, or the load was
+            // stopped), its code is about to be compiled.
+            TabState::Held { .. } => match self.guest_phase() {
+                Some(phase) if phase.pending() => LoadState::Loading {
+                    address,
+                    progress: match phase {
+                        GuestPhase::Announced | GuestPhase::Fetching => Progress::GuestModule,
+                        _ => Progress::GuestStart,
+                    },
+                },
+                Some(GuestPhase::Stopped(reason)) => LoadState::Failed {
+                    address,
+                    error: guest_error(reason),
+                    last_good: self.guest_page().is_some_and(|p| !p.tree().is_empty()),
+                },
+                Some(GuestPhase::Running) => LoadState::Ready { address },
+                _ => LoadState::Loading {
+                    address,
+                    progress: Progress::Code,
+                },
             },
             TabState::Ready { .. } | TabState::Rendering { .. } | TabState::Upgrading { .. } => {
                 match self.guest_phase() {
@@ -819,7 +841,8 @@ impl BrowserTab {
     pub fn stop(&mut self) {
         self.generation += 1;
         self.started = None;
-        // A guest on its way stops too: the interpreted page shows.
+        // A guest on its way stops too: the held page is compiled as the tab's next task and
+        // shows interpreted.
         self.guest.borrow_mut().begin();
         match &self.slot {
             Slot::Open(t) => t.handle().cancel(),
@@ -903,20 +926,31 @@ impl BrowserTab {
             .then(|| (self.guest.clone(), self.runtime.clone()));
         let cell = guest.as_ref().map(|(c, _)| c.clone());
         let future: LocalFuture<()> = Box::pin(async move {
-            match runtime_step {
-                Some(0) => h.reload().await,
-                Some(d) if d < 0 => {
-                    h.back().await;
+            let load = async {
+                match runtime_step {
+                    Some(0) => h.reload().await,
+                    Some(d) if d < 0 => {
+                        h.back().await;
+                    }
+                    Some(_) => {
+                        h.forward().await;
+                    }
+                    None => h.navigate_as(&path, site).await,
                 }
-                Some(_) => {
-                    h.forward().await;
+            };
+            // The module comes first in the stream: fetched and compiled while the code and
+            // the props arrive.
+            let early = async {
+                if let Some((cell, runtime)) = &guest
+                    && let Some(offer) = h.announced_module().await
+                {
+                    crate::guest::prepare(cell.clone(), epoch, runtime.clone(), h.context(), offer)
+                        .await;
                 }
-                None => h.navigate_as(&path, site).await,
-            }
-            if let Some((cell, runtime)) = guest
-                && let Some((page, offer, info)) = announced(&h)
-            {
-                crate::guest::boot(cell, epoch, runtime, h.context(), page, offer, info).await;
+            };
+            join(load, early).await;
+            if let Some((cell, runtime)) = guest {
+                after_load(&h, cell, epoch, runtime).await;
             }
         });
         // Started here, not at the window's first poll: the runtime tab is fetching (or back
@@ -969,6 +1003,7 @@ impl BrowserTab {
                         .map(|e| e.path.clone());
                     (Some((*page, landed)), None)
                 }
+                TabState::Held { page, held, .. } => (Some((*page, Some(held.path.clone()))), None),
                 TabState::Failed { error, .. } => (None, Some(error.clone())),
                 _ => (None, None),
             }
@@ -1617,6 +1652,18 @@ impl BrowserTab {
                 future: Box::pin(async { Ok(Vec::new()) }),
             };
         }
+        if self.held_without_guest()
+            && let Some(t) = self.runtime_tab()
+        {
+            let h = t.handle().clone();
+            return Tasks {
+                tab: Some(h.context().tab),
+                future: Box::pin(Guarded(Box::pin(async move {
+                    h.compile_held().await;
+                    Vec::new()
+                }))),
+            };
+        }
         match self.runtime_tab() {
             Some(t) => Tasks {
                 tab: Some(t.handle().context().tab),
@@ -1665,6 +1712,9 @@ impl BrowserTab {
         if self.guest_phase().is_some_and(|p| p.pending()) {
             return false;
         }
+        if self.held_without_guest() {
+            return true;
+        }
         self.runtime_tab().is_some_and(|t| t.queued_tasks() > 0)
     }
 
@@ -1692,8 +1742,20 @@ impl BrowserTab {
     /// The shown page's key: its runtime tab and page.
     fn shown_key(&self) -> Option<(TabId, PageId)> {
         let t = self.runtime_tab()?;
-        let page = t.handle().borrow().current_page()?;
+        let instance = t.handle().borrow();
+        let page = match instance.state() {
+            TabState::Held { page, .. } => *page,
+            _ => instance.current_page()?,
+        };
         Some((t.handle().context().tab, page))
+    }
+
+    /// Whether the runtime tab holds a page whose guest went (or never came to this tab): its
+    /// code is compiled as the tab's next task.
+    fn held_without_guest(&self) -> bool {
+        self.runtime_tab()
+            .is_some_and(|t| matches!(t.handle().borrow().state(), TabState::Held { .. }))
+            && !self.guest.borrow().is_live()
     }
 
     /// How the guest of the page shown stands, if the page announced one and this browser
@@ -1702,8 +1764,14 @@ impl BrowserTab {
         self.guest.borrow().phase(self.shown_key()?)
     }
 
-    /// The guest page that produces the page shown: once its module verified, and unless it
-    /// fell back.
+    /// How this tab's guest stands, whether or not its page is held yet: while the stream
+    /// still arrives, its module is already fetched and compiled (see
+    /// [`crate::guest::GuestCell::progress`]).
+    pub fn guest_progress(&self) -> Option<GuestPhase> {
+        self.guest.borrow().progress()
+    }
+
+    /// The guest page that produces the page shown: once it started, and unless it fell back.
     pub fn guest_page(&self) -> Option<Rc<GuestPage>> {
         let key = self.shown_key()?;
         let cell = self.guest.borrow();
@@ -1719,10 +1787,13 @@ impl BrowserTab {
         let key = self.shown_key()?;
         let announced = {
             let instance = t.handle().borrow();
-            instance
-                .page(key.1)
-                .and_then(|p| p.guest.as_ref())
-                .map(|g| g.module)
+            match instance.state() {
+                TabState::Held { held, .. } => Some(held.module.module),
+                _ => instance
+                    .page(key.1)
+                    .and_then(|p| p.guest.as_ref())
+                    .map(|g| g.module),
+            }
         };
         let Some(module) = announced else {
             return Some(Producer::Interpreted);
@@ -1885,26 +1956,88 @@ impl Producer {
     }
 }
 
-/// The page's guest offer and what to start it with, if the page the runtime tab shows
-/// announced one.
-fn announced(
+/// What follows a load when this browser runs guests: a held page's guest starts (its module
+/// prepared now if the stream's announcement was not seen early), and the page is compiled
+/// when the guest cannot run; a module announced without input marks the loaded page as one
+/// whose module could not be used.
+async fn after_load(
     h: &rweb_runtime::TabHandle<rweb_runtime::tree::TreeBackend>,
-) -> Option<(PageId, rweb_protocol::payload::GuestPage, GuestPageInfo)> {
-    let instance = h.borrow();
-    if !matches!(instance.state(), TabState::Ready { .. }) {
-        return None;
-    }
-    let page = instance.current_page()?;
-    let loaded = instance.page(page)?;
-    let offer = loaded.guest.clone()?;
-    let info = GuestPageInfo {
-        route: loaded.header.target.clone(),
-        path: loaded.path.clone(),
-        params: loaded.route.clone(),
-        capabilities: loaded.header.capabilities.iter().collect(),
-        input: offer.input.clone(),
+    cell: Rc<RefCell<GuestCell>>,
+    epoch: u64,
+    runtime: Rc<Runtime>,
+) {
+    let tab = h.context().tab;
+    let held = {
+        let instance = h.borrow();
+        match instance.state() {
+            TabState::Held { page, held, .. } => Some((*page, held.clone())),
+            _ => None,
+        }
     };
-    Some((page, offer, info))
+    let Some((page, held)) = held else {
+        let loaded = {
+            let instance = h.borrow();
+            match instance.state() {
+                TabState::Ready { page, .. } => {
+                    instance.page(*page).map(|p| (*page, p.path.clone()))
+                }
+                _ => None,
+            }
+        };
+        if cell.borrow().has_run(epoch)
+            && let Some((page, path)) = loaded
+        {
+            crate::guest::no_input(&cell, epoch, (tab, page), path);
+        }
+        return;
+    };
+    if !cell.borrow().has_run(epoch) {
+        crate::guest::prepare(
+            cell.clone(),
+            epoch,
+            runtime.clone(),
+            h.context(),
+            held.module.clone(),
+        )
+        .await;
+    }
+    let info = GuestPageInfo {
+        route: held.header.target.clone(),
+        path: held.path.clone(),
+        params: held.route.clone(),
+        capabilities: held.header.capabilities.iter().collect(),
+        input: held.input.clone(),
+    };
+    let origin = h.context().origin.clone();
+    crate::guest::start(cell.clone(), epoch, runtime, &origin, (tab, page), info).await;
+    let fell_back = {
+        let c = cell.borrow();
+        c.is_current(epoch) && matches!(c.phase((tab, page)), Some(GuestPhase::FellBack { .. }))
+    };
+    if fell_back {
+        h.compile_held().await;
+    }
+}
+
+/// Runs `a` and `b` together; resolves when both did.
+async fn join(a: impl Future<Output = ()>, b: impl Future<Output = ()>) {
+    let mut a = std::pin::pin!(a);
+    let mut b = std::pin::pin!(b);
+    let (mut a_done, mut b_done) = (false, false);
+    std::future::poll_fn(|cx| {
+        if !a_done {
+            a_done = a.as_mut().poll(cx).is_ready();
+        }
+        if !b_done {
+            b_done = b.as_mut().poll(cx).is_ready();
+        }
+        if a_done && b_done {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await
 }
 
 /// A guest's banner, as the tab's error.

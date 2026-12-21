@@ -61,6 +61,9 @@ pub struct Shared {
     pub grants: RefCell<GrantTable>,
     /// Key-value stores by origin.
     pub kv: RefCell<HashMap<String, KvStore>>,
+    /// Whether the embedder runs guest pages (it gave the runtime an engine): a page whose
+    /// stream announces a module is then held, its code not compiled (see `TabState::Held`).
+    pub runs_guests: Cell<bool>,
 }
 
 impl Shared {

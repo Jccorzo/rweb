@@ -1,7 +1,7 @@
 //! Payload formats of the structured frames: the route header (with the route manifest), the
-//! decompressed code bundle, the guest page announcement and the server error. All integers are little-endian; every length
-//! is checked against the bytes that remain and against [`FrameLimits`] before anything is
-//! allocated for it.
+//! decompressed code bundle, the guest module announcement, the guest input and the server
+//! error. All integers are little-endian; every length is checked against the bytes that
+//! remain and against [`FrameLimits`] before anything is allocated for it.
 
 use core::fmt;
 use std::collections::BTreeSet;
@@ -479,19 +479,20 @@ impl CodeBundle {
     }
 }
 
-/// The payload of a `GUEST_PAGE` frame: a guest module (`docs/GUEST.md`) the client may run
-/// for this page instead of its code, and the input to start it with.
+/// The payload of a `GUEST_MODULE` frame: a guest module (`docs/GUEST.md`) the client may run
+/// for this page instead of its code. It is the stream's first frame, so a client can fetch
+/// and compile the module while the rest of the stream arrives; the input to start it with
+/// comes later, in [`GuestInput`].
 ///
 /// ```text
 /// [u8; 32]  module: the BLAKE3 hash of the module's bytes (served at /_rweb/guest/<hex>)
 /// u32 LE    size: the module's length in bytes
 /// u32 LE    contract: the guest contract level the module speaks
 /// u32 LE    level: the view vocabulary level the module needs
-/// u32 LE    input length, then the input bytes (the start record's `input` field)
-/// ...       later versions may append fields; a reader ignores bytes after the input
+/// ...       later versions may append fields; a reader ignores bytes after the level
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct GuestPage {
+pub struct GuestModule {
     /// The BLAKE3 hash of the module's bytes.
     pub module: [u8; 32],
     /// The module's length in bytes.
@@ -500,18 +501,56 @@ pub struct GuestPage {
     pub contract: u32,
     /// The view vocabulary level the module needs.
     pub level: u32,
-    /// The page's input bytes, opaque to the client.
-    pub input: Vec<u8>,
 }
 
-impl GuestPage {
+impl GuestModule {
+    /// The payload's length.
+    pub const LEN: usize = 32 + 12;
+
     /// The payload bytes.
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(48 + self.input.len());
+        let mut out = Vec::with_capacity(Self::LEN);
         out.extend_from_slice(&self.module);
         out.extend_from_slice(&self.size.to_le_bytes());
         out.extend_from_slice(&self.contract.to_le_bytes());
         out.extend_from_slice(&self.level.to_le_bytes());
+        out
+    }
+
+    /// Reads the payload; bytes after the level are ignored.
+    pub fn decode(bytes: &[u8]) -> Result<Self, PayloadError> {
+        let mut r = Reader::new(bytes);
+        let mut module = [0u8; 32];
+        module.copy_from_slice(r.take(32)?);
+        let size = r.u32()?;
+        let contract = r.u32()?;
+        let level = r.u32()?;
+        Ok(Self {
+            module,
+            size,
+            contract,
+            level,
+        })
+    }
+}
+
+/// The payload of a `GUEST_INPUT` frame: the input the module a `GUEST_MODULE` frame announced
+/// starts this page with (the start record's `input` field), right before the props.
+///
+/// ```text
+/// u32 LE    input length, then the input bytes, opaque to the client
+/// ...       later versions may append fields; a reader ignores bytes after the input
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct GuestInput {
+    /// The page's input bytes.
+    pub input: Vec<u8>,
+}
+
+impl GuestInput {
+    /// The payload bytes.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(4 + self.input.len());
         put_u32(&mut out, self.input.len());
         out.extend_from_slice(&self.input);
         out
@@ -520,20 +559,9 @@ impl GuestPage {
     /// Reads the payload (bounded by the frame it came in); bytes after the input are ignored.
     pub fn decode(bytes: &[u8]) -> Result<Self, PayloadError> {
         let mut r = Reader::new(bytes);
-        let mut module = [0u8; 32];
-        module.copy_from_slice(r.take(32)?);
-        let size = r.u32()?;
-        let contract = r.u32()?;
-        let level = r.u32()?;
         let len = r.u32()? as usize;
         let input = r.take(len)?.to_vec();
-        Ok(Self {
-            module,
-            size,
-            contract,
-            level,
-            input,
-        })
+        Ok(Self { input })
     }
 }
 
@@ -571,27 +599,35 @@ mod tests {
     use crate::caps::Capability;
 
     #[test]
-    fn guest_page_round_trips_and_ignores_later_fields() {
-        let g = GuestPage {
+    fn guest_frames_round_trip_and_ignore_later_fields() {
+        let g = GuestModule {
             module: [7; 32],
             size: 1234,
             contract: 1,
             level: 2,
-            input: vec![1, 2, 3],
         };
         let mut bytes = g.encode();
-        assert_eq!(bytes.len(), 32 + 16 + 3);
-        assert_eq!(GuestPage::decode(&bytes).unwrap(), g);
+        assert_eq!(bytes.len(), GuestModule::LEN);
+        assert_eq!(GuestModule::decode(&bytes).unwrap(), g);
         bytes.extend_from_slice(b"later");
-        assert_eq!(GuestPage::decode(&bytes).unwrap(), g);
+        assert_eq!(GuestModule::decode(&bytes).unwrap(), g);
         assert_eq!(
-            GuestPage::decode(&bytes[..40]).unwrap_err(),
+            GuestModule::decode(&bytes[..40]).unwrap_err(),
             PayloadError::Truncated
         );
-        let mut long = g.encode();
-        long[44..48].copy_from_slice(&u32::MAX.to_le_bytes());
+
+        let i = GuestInput {
+            input: vec![1, 2, 3],
+        };
+        let mut bytes = i.encode();
+        assert_eq!(bytes.len(), 4 + 3);
+        assert_eq!(GuestInput::decode(&bytes).unwrap(), i);
+        bytes.extend_from_slice(b"later");
+        assert_eq!(GuestInput::decode(&bytes).unwrap(), i);
+        let mut long = i.encode();
+        long[..4].copy_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(
-            GuestPage::decode(&long).unwrap_err(),
+            GuestInput::decode(&long).unwrap_err(),
             PayloadError::Truncated
         );
     }

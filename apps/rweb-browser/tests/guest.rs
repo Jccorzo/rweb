@@ -1,8 +1,9 @@
 //! Guest pages in a browser tab without a window, against the orders example's real server on
 //! a loopback port, over the browser's network thread, with the real guest engine: the actions
-//! page as a guest and interpreted, each fallback, a tab closed or navigated while its module
-//! is fetched or compiled, the reload a `stale` answer starts (once), a guest that stops after
-//! it ran, and its log lines in the console.
+//! page as a guest and interpreted, the module fetched while the page's props are held back,
+//! the interpreted code compiled only for a fallback, each fallback, a tab closed, navigated or
+//! stopped while its module is fetched or compiled, the reload a `stale` answer starts (once),
+//! a guest that stops after it ran, and its log lines in the console.
 
 #[allow(dead_code)]
 #[path = "../../../examples/orders/tests/support/mod.rs"]
@@ -26,9 +27,8 @@ use rweb_browser::tab::{BrowserTab, LoadState, Nav, PageView, Producer, Tasks};
 use rweb_guest::WasmtimeEngine;
 use rweb_runtime::RuntimeLimits;
 use rweb_runtime::cookies::CookieJar;
-use rweb_runtime::guest::{GuestPage, GuestState};
 use rweb_runtime::native::NativeConfig;
-use rweb_runtime::tab::PageOutput;
+use rweb_runtime::tab::{PageOutput, TabState};
 use rweb_runtime::transport::LocalFuture;
 use rweb_server::guest::GuestModule;
 use rweb_server::http::{Server, ServerConfig};
@@ -86,13 +86,81 @@ enum ModuleAnswer {
     NotFoundFirst,
 }
 
-/// The example's server on a loopback port, whose app can be swapped and whose module endpoint
-/// can be told to fail.
+/// A door the server's answers wait at until the test opens it.
+#[derive(Default)]
+struct Gate {
+    open: Mutex<bool>,
+    opened: tokio::sync::Notify,
+}
+
+impl Gate {
+    fn closed() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    fn opened() -> Arc<Self> {
+        let g = Self::closed();
+        g.open();
+        g
+    }
+
+    fn open(&self) {
+        *self.open.lock().unwrap() = true;
+        self.opened.notify_waiters();
+    }
+
+    fn close(&self) {
+        *self.open.lock().unwrap() = false;
+    }
+
+    async fn pass(&self) {
+        loop {
+            let opened = self.opened.notified();
+            if *self.open.lock().unwrap() {
+                return;
+            }
+            opened.await;
+        }
+    }
+}
+
+/// What the server saw, in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Seen {
+    /// A request for the module.
+    Module,
+    /// The rest of the actions page's stream (its input and props) went out.
+    Props,
+}
+
+/// The rest of a body after its first chunk waits at `gate`: the actions page's first chunk
+/// (the module's announcement, the route header and the code) goes at once, its props when
+/// the test lets them.
+struct Rest(tokio::sync::mpsc::Receiver<Result<axum::body::Bytes, axum::Error>>);
+
+impl futures_core::Stream for Rest {
+    type Item = Result<axum::body::Bytes, axum::Error>;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Self::Item>> {
+        self.0.poll_recv(cx)
+    }
+}
+
+/// The example's server on a loopback port, whose app can be swapped, whose module endpoint
+/// can be told to fail or to wait, and whose actions page can hold its props back.
 struct Served {
     _rt: tokio::runtime::Runtime,
     origin: String,
     app: Arc<Mutex<axum::Router>>,
     answer: Arc<Mutex<ModuleAnswer>>,
+    /// The module's answers wait here.
+    module_gate: Arc<Gate>,
+    /// The actions page's props wait here.
+    props_gate: Arc<Gate>,
+    seen: Arc<Mutex<Vec<Seen>>>,
 }
 
 impl Served {
@@ -110,15 +178,24 @@ impl Served {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let (shared, mode) = (app.clone(), answer.clone());
         let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (module_gate, props_gate) = (Gate::opened(), Gate::opened());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (mg, pg, sn) = (module_gate.clone(), props_gate.clone(), seen.clone());
         rt.spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
                     return;
                 };
                 let (shared, mode, asked) = (shared.clone(), mode.clone(), asked.clone());
+                let (mg, pg, sn) = (mg.clone(), pg.clone(), sn.clone());
                 let service = hyper::service::service_fn(move |req: hyper::Request<Incoming>| {
                     let router = shared.lock().unwrap().clone();
                     let module = req.uri().path().starts_with("/_rweb/guest/");
+                    let actions = req.uri().path() == ACTIONS;
+                    if module {
+                        sn.lock().unwrap().push(Seen::Module);
+                    }
+                    let (mg, pg, sn) = (mg.clone(), pg.clone(), sn.clone());
                     let mut answer = *mode.lock().unwrap();
                     if module && answer == ModuleAnswer::NotFoundFirst {
                         let n = asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -130,6 +207,14 @@ impl Served {
                     }
                     async move {
                         let req = req.map(axum::body::Body::new);
+                        if module {
+                            mg.pass().await;
+                        }
+                        if actions {
+                            let response = router.oneshot(req).await?;
+                            let (parts, body) = response.into_parts();
+                            return Ok(hyper::Response::from_parts(parts, hold_rest(body, pg, sn)));
+                        }
                         match (module, answer) {
                             (true, ModuleAnswer::NotFound) => Ok(hyper::Response::builder()
                                 .status(404)
@@ -165,7 +250,15 @@ impl Served {
             origin,
             app,
             answer,
+            module_gate,
+            props_gate,
+            seen,
         }
+    }
+
+    /// What the server saw so far.
+    fn seen(&self) -> Vec<Seen> {
+        self.seen.lock().unwrap().clone()
     }
 
     fn swap(&self, server: Server) {
@@ -179,6 +272,37 @@ impl Served {
     fn url(&self, path: &str) -> String {
         format!("{}{path}", self.origin)
     }
+}
+
+/// `body` with everything after its first chunk held at `gate` (noted in `seen` when it goes).
+fn hold_rest(
+    body: axum::body::Body,
+    gate: Arc<Gate>,
+    seen: Arc<Mutex<Vec<Seen>>>,
+) -> axum::body::Body {
+    let (tx, rx) = tokio::sync::mpsc::channel(16);
+    tokio::spawn(async move {
+        let mut data = body.into_data_stream();
+        let mut first = true;
+        loop {
+            let next = std::future::poll_fn(|cx| {
+                futures_core::Stream::poll_next(std::pin::Pin::new(&mut data), cx)
+            })
+            .await;
+            let Some(chunk) = next else {
+                return;
+            };
+            if !first {
+                gate.pass().await;
+                seen.lock().unwrap().push(Seen::Props);
+            }
+            first = false;
+            if tx.send(chunk).await.is_err() {
+                return;
+            }
+        }
+    });
+    axum::body::Body::from_stream(Rest(rx))
 }
 
 /// The orders example's guest module, built once per test process by the build tool.
@@ -533,46 +657,40 @@ struct Middle {
     tab: BrowserTab,
     nav: Option<Nav>,
     engine: Rc<WasmtimeEngine>,
-    /// The guest page, once the module verified.
-    page: Option<Rc<GuestPage>>,
 }
 
-/// Starts the actions page in a fresh guest tab and polls its navigation until `phase` holds
-/// while it is pending.
+/// Starts the actions page in a fresh guest tab and polls its navigation until its guest is
+/// at `phase` (the page may still be arriving: the module is prepared alongside).
 fn started_until(served: &Served, phase: &str) -> Middle {
     let (mut t, engine) = tab_and_engine();
     let mut nav = t.submit(&served.url(ACTIONS)).unwrap();
     let reached = poll_until(&mut nav.future, || {
-        t.guest_phase().is_some_and(|p| p.name() == phase)
+        t.guest_progress().is_some_and(|p| p.name() == phase)
     });
     assert!(reached.is_none(), "the navigation ended before `{phase}`");
-    let page = t.guest_page();
     Middle {
         tab: t,
         nav: Some(nav),
         engine,
-        page,
     }
 }
 
 /// What the guest left in the middle came to, once its navigation's work ended: nothing was
-/// compiled after a fetch was left, and a guest page whose compile was left never started.
+/// compiled after a fetch was left, and nothing the fetch or the compile brought back was
+/// taken (no guest page started).
 fn left_alone(m: &Middle, phase: &str) {
-    match phase {
-        "fetching" => {
-            assert!(m.page.is_none());
-            assert_eq!(m.engine.cached_modules(), 0, "nothing was compiled");
-        }
-        _ => {
-            let page = m.page.as_ref().expect("the guest page compiling");
-            assert!(
-                matches!(page.state(), GuestState::Stopped(_)),
-                "{:?}",
-                page.state()
-            );
-            assert_eq!(page.calls(), 0, "it never started");
-        }
+    if phase == "fetching" {
+        assert_eq!(m.engine.cached_modules(), 0, "nothing was compiled");
     }
+    assert!(m.tab.guest_page().is_none());
+    assert!(
+        !matches!(
+            m.tab.guest_progress(),
+            Some(GuestPhase::Starting | GuestPhase::Running)
+        ),
+        "{:?}",
+        m.tab.guest_progress()
+    );
 }
 
 /// The rest of `nav`'s work runs to its end: it changes nothing.
@@ -694,30 +812,112 @@ fn an_older_navigations_module_fetch_never_lands_on_a_newer_one() {
     let mut first = started_until(&served, "fetching");
     let mut second = first.tab.reload().unwrap();
     let reached = poll_until(&mut second.future, || {
-        first.tab.guest_phase() == Some(GuestPhase::Fetching)
+        first.tab.guest_progress() == Some(GuestPhase::Fetching)
     });
     assert!(reached.is_none(), "the reload ended before fetching");
     let old = first.nav.take().unwrap();
     finish_overtaken(&mut first.tab, old);
-    assert_eq!(first.tab.guest_phase(), Some(GuestPhase::Fetching));
+    assert_eq!(first.tab.guest_progress(), Some(GuestPhase::Fetching));
     drive(&mut first.tab, Some(second));
     assert_eq!(first.tab.guest_phase(), Some(GuestPhase::Running));
 }
 
 #[test]
 fn stopping_the_load_while_the_module_is_fetched_leaves_the_interpreted_page() {
+    // The page arrives and is held; its module's answer waits.
     let served = Served::start(orders_server());
-    let mut m = started_until(&served, "fetching");
-    m.tab.stop();
-    let nav = m.nav.take().unwrap();
-    finish_overtaken(&mut m.tab, nav);
-    left_alone(&m, "fetching");
-    assert_eq!(m.tab.guest_phase(), None);
-    assert!(matches!(
-        m.tab.producer(),
-        Some(Producer::NotStarted { .. })
-    ));
-    let (frame, banner) = element(&mut m.tab);
+    served.module_gate.close();
+    let (mut t, engine) = tab_and_engine();
+    let mut nav = t.submit(&served.url(ACTIONS)).unwrap();
+    let held = poll_until(&mut nav.future, || {
+        held_page(&t).is_some() && t.guest_progress() == Some(GuestPhase::Fetching)
+    });
+    assert!(
+        held.is_none(),
+        "the navigation ended before the page was held"
+    );
+    t.stop();
+    served.module_gate.open();
+    finish_overtaken(&mut t, nav);
+    assert_eq!(engine.cached_modules(), 0, "nothing was compiled");
+    assert_eq!(t.guest_phase(), None);
+    // The held page is compiled as the tab's next task, and shows interpreted.
+    assert!(t.has_tasks());
+    run_tasks(&mut t);
+    assert!(held_page(&t).is_none());
+    assert!(matches!(t.producer(), Some(Producer::NotStarted { .. })));
+    let (frame, banner) = element(&mut t);
     assert_eq!(banner, None);
     assert!(frame.find("refresh").is_some(), "{}", frame.text());
+}
+
+/// The page the runtime tab holds for its guest, if it holds one.
+fn held_page(t: &BrowserTab) -> Option<rweb_runtime::PageId> {
+    let rt = t.runtime_tab()?;
+    let instance = rt.handle().borrow();
+    match instance.state() {
+        TabState::Held { page, .. } => Some(*page),
+        _ => None,
+    }
+}
+
+// ---- the module first, the interpreted code only for a fallback ----------------------------
+
+#[test]
+fn the_module_is_fetched_while_the_pages_props_are_held_back() {
+    let served = Served::start(orders_server());
+    served.props_gate.close();
+    let mut t = tab(true);
+    let mut nav = t.submit(&served.url(ACTIONS)).unwrap();
+    // The module is asked for, and compiled, while the props have not left the server.
+    let compiled = poll_until(&mut nav.future, || {
+        t.guest_progress() == Some(GuestPhase::Starting)
+    });
+    assert!(
+        compiled.is_none(),
+        "the navigation ended with its props held back"
+    );
+    assert_eq!(served.seen(), [Seen::Module]);
+    assert!(held_page(&t).is_none(), "the page has not arrived");
+    served.props_gate.open();
+    let result = poll_until(&mut nav.future, || false).unwrap();
+    let next = t.finished(nav.generation, result).next();
+    drive(&mut t, next);
+    assert_eq!(served.seen(), [Seen::Module, Seen::Props]);
+    assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
+    let (frame, _) = element(&mut t);
+    assert!(frame.find("refresh").is_some(), "{}", frame.text());
+}
+
+#[test]
+fn a_guest_load_never_compiles_the_interpreted_code_and_a_fallback_does() {
+    let served = Served::start(orders_server());
+    let mut t = tab(true);
+    open(&mut t, &served, ACTIONS);
+    assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
+    // The page is held: its code was kept as it came, and no loaded page (which compiling
+    // makes) exists for it.
+    let page = held_page(&t).expect("the page is held while its guest runs");
+    {
+        let rt = t.runtime_tab().unwrap();
+        let instance = rt.handle().borrow();
+        assert!(instance.page(page).is_none(), "no compiled page");
+    }
+
+    // A fallback compiles it: the same page, now loaded.
+    served.answer(ModuleAnswer::NotFound);
+    let mut f = tab(true);
+    open(&mut f, &served, ACTIONS);
+    assert!(matches!(
+        f.guest_phase(),
+        Some(GuestPhase::FellBack {
+            step: GuestStep::Fetch,
+            ..
+        })
+    ));
+    assert!(held_page(&f).is_none());
+    let rt = f.runtime_tab().unwrap();
+    let instance = rt.handle().borrow();
+    let shown = instance.current_page().expect("a loaded page");
+    assert!(instance.page(shown).is_some_and(|p| p.guest.is_some()));
 }

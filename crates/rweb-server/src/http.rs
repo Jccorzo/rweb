@@ -16,8 +16,9 @@
 //! (started before the code is compressed) is still running; then the props, or a
 //! `SERVER_ERROR` frame if the loader fails. Dropping the response (the client went away)
 //! aborts the loader. When the server has a guest module serving the page's route, a
-//! `GUEST_PAGE` frame announcing it (with the page's input: the props and the schema hashes of
-//! the server functions the page may call) goes right before the props.
+//! `GUEST_MODULE` frame announcing it comes first, before the route header, and a
+//! `GUEST_INPUT` frame (the page's input: the props and the schema hashes of the server
+//! functions the page may call) goes right before the props.
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -44,8 +45,8 @@ use rweb_protocol::http::{
     parse_guest_path, parse_schema_header, parse_symbol_path,
 };
 use rweb_protocol::payload::{
-    BundleItem, CodeBundle, EntryPoint, GuestPage, ManifestItem, ModuleManifest, RouteHeader,
-    ServerError,
+    BundleItem, CodeBundle, EntryPoint, GuestInput, GuestModule as GuestModuleFrame, ManifestItem,
+    ModuleManifest, RouteHeader, ServerError,
 };
 use rweb_protocol::route::RouteParams;
 use tokio::task::JoinHandle;
@@ -687,7 +688,15 @@ fn frame_page(
         &route.build.slice,
         digest.as_ref(),
     );
+    // The guest module first, so a client starts fetching and compiling it while the code and
+    // the props are on their way; its input goes right before the props.
+    let guest = loading.as_ref().and_then(|_| guest_offer(app, route));
     let pushed = frames.and_then(|(header, code)| {
+        if let Some(offer) = &guest {
+            encoder
+                .push(&Frame::GuestModule(offer.frame.clone()))
+                .map_err(|e| e.to_string())?;
+        }
         encoder
             .push(&Frame::RouteHeader(header))
             .map_err(|e| e.to_string())?;
@@ -721,7 +730,7 @@ fn frame_page(
                     task,
                     encoder,
                     route: pattern.to_owned(),
-                    guest: guest_offer(app, route),
+                    guest,
                 }),
             }
         }
@@ -735,16 +744,14 @@ struct Loading {
     task: JoinHandle<Result<Loaded, LoadError>>,
     encoder: FrameEncoder,
     route: String,
-    /// The guest module to announce before the props, if one serves the route.
+    /// The guest module the stream announced, whose input goes before the props.
     guest: Option<GuestOffer>,
 }
 
-/// What a page's `GUEST_PAGE` frame says besides its input.
+/// The guest module a page's stream announces, and what its input needs besides the props.
 struct GuestOffer {
-    module: [u8; 32],
-    size: u32,
-    contract: u32,
-    level: u32,
+    /// The `GUEST_MODULE` frame's payload.
+    frame: GuestModuleFrame,
     /// The server functions the page may call, with their schema hashes.
     schemas: Vec<(String, u64)>,
 }
@@ -757,10 +764,12 @@ fn guest_offer(app: &App, route: &BoundRoute) -> Option<GuestOffer> {
     }
     let d = module.description();
     Some(GuestOffer {
-        module: *module.hash(),
-        size: u32::try_from(module.bytes().len()).ok()?,
-        contract: d.contract,
-        level: d.level?,
+        frame: GuestModuleFrame {
+            module: *module.hash(),
+            size: u32::try_from(module.bytes().len()).ok()?,
+            contract: d.contract,
+            level: d.level?,
+        },
         schemas: route
             .build
             .calls
@@ -770,22 +779,16 @@ fn guest_offer(app: &App, route: &BoundRoute) -> Option<GuestOffer> {
     })
 }
 
-/// The `GUEST_PAGE` frame of a page whose loader produced `props`: the offer, and the page's
-/// input, the bytes an rweb guest expects ([`rweb::guest::PageInput`]): the props, as the
-/// interpreted page gets them, and the schema hashes its stubs carry.
-fn guest_frame(offer: &GuestOffer, props: &[u8]) -> Result<Frame, String> {
+/// The `GUEST_INPUT` frame of a page whose loader produced `props`: the bytes an rweb guest
+/// expects ([`rweb::guest::PageInput`]): the props, as the interpreted page gets them, and the
+/// schema hashes its stubs carry.
+fn guest_input(offer: &GuestOffer, props: &[u8]) -> Result<Frame, String> {
     let input = postcard::to_allocvec(&rweb::guest::PageInput {
         props: props.to_vec(),
         schemas: offer.schemas.clone(),
     })
     .map_err(|e| e.to_string())?;
-    Ok(Frame::GuestPage(GuestPage {
-        module: offer.module,
-        size: offer.size,
-        contract: offer.contract,
-        level: offer.level,
-        input,
-    }))
+    Ok(Frame::GuestInput(GuestInput { input }))
 }
 
 /// Where a frame stream response body is.
@@ -863,12 +866,12 @@ impl http_body::Body for FrameBody {
                     let frame = props_frame(&loading.route, outcome);
                     let mut encoder = loading.encoder;
                     if let (Some(offer), Frame::InitialProps(props)) = (&loading.guest, &frame) {
-                        // Refused (too large, say): the page goes without, as for a client
-                        // that cannot run guests.
-                        let pushed = guest_frame(offer, props)
+                        // Refused (too large, say): the props come without it, and a client
+                        // shows the page interpreted.
+                        let pushed = guest_input(offer, props)
                             .and_then(|f| encoder.push(&f).map_err(|e| e.to_string()));
                         if let Err(e) = pushed {
-                            tracing::error!(route = loading.route, error = %e, "cannot announce the guest module");
+                            tracing::error!(route = loading.route, error = %e, "cannot send the guest module's input");
                         }
                     }
                     if let Err(e) = encoder.push(&frame) {

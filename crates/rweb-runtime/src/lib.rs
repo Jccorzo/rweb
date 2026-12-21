@@ -130,6 +130,7 @@ impl Runtime {
                 embedder,
                 grants: RefCell::new(GrantTable::new()),
                 kv: RefCell::new(HashMap::new()),
+                runs_guests: Cell::new(false),
             }),
             stores: None,
             caches: RefCell::new(HashMap::new()),
@@ -144,6 +145,7 @@ impl Runtime {
     /// see [`guest`]). Without one, an embedder shows every page interpreted.
     pub fn with_guest_engine(mut self, engine: Rc<dyn guest::GuestEngine>) -> Self {
         self.guest_engine = Some(engine);
+        self.shared.runs_guests.set(true);
         self
     }
 
@@ -313,6 +315,20 @@ impl Runtime {
     ) -> Result<guest::GuestPage, BadOrigin> {
         let ctx = self.new_context(origin)?;
         Ok(guest::GuestPage::new(ctx, engine, module, info))
+    }
+
+    /// A new guest page for `origin`, as [`Runtime::open_guest_page`] makes it, from a module
+    /// `engine` compiled already (the embedder compiled it while the page's stream arrived):
+    /// settling it makes its instance and starts it.
+    pub fn open_compiled_guest_page(
+        &self,
+        origin: &str,
+        engine: Rc<dyn guest::GuestEngine>,
+        module: Rc<dyn guest::GuestModule>,
+        info: guest::GuestPageInfo,
+    ) -> Result<guest::GuestPage, BadOrigin> {
+        let ctx = self.new_context(origin)?;
+        Ok(guest::GuestPage::compiled(ctx, engine, module, info))
     }
 
     /// The context of a new tab for `origin`.
