@@ -51,9 +51,11 @@ run it are built and tested.
 - **What stops it.** The module must match its BLAKE3 hash and the size limit before an engine
   sees it. The engine (`rweb-guest`, Wasmtime with Cranelift) runs it with WebAssembly's own
   isolation and bounds checks, without WASI, the component model, a code cache on disk or
-  loading of precompiled code. Each call has a time budget, enforced by epoch interruption;
-  memory and tables grow only up to their limits; output per call, requests per call, requests
-  in flight and queued events are bounded. A guest that runs out of time, memory or output,
+  loading of precompiled code, and with exactly the contract's WebAssembly features (a module
+  using anything else is invalid; relaxed SIMD, whose results differ by machine, is out). Each
+  call has a time budget, enforced by epoch interruption; one memory and at most four tables,
+  bounded for the whole instance, grow only up to their limits; output per call, requests per
+  call, requests in flight and queued events are bounded. A guest that runs out of time, memory or output,
   traps, writes malformed output, asks out of turn or gives up is stopped, for good: a stopped
   guest is never called again, and an answer that arrives after the stop is dropped. Its
   neighbours, other guests and the browser keep running (tested with hostile modules in
@@ -65,6 +67,10 @@ run it are built and tested.
 - **What is not defended yet.** The time budget is per call, so a guest can keep a core busy for
   that long on every input; the browser decides how many guests to run, not the runtime. There
   is no fuel metering, so how far a guest gets within its budget depends on the machine.
+- **Compiling is bounded only by the module's size.** The time and memory a compile takes are
+  not bounded, a compile cannot be cancelled once it starts (its thread runs to the end even
+  when the page has gone), and nothing limits how many compiles run at once. The step that
+  loads guests in the browser has to decide how many it compiles at a time and from whom.
 
 ## Capabilities and prompts
 

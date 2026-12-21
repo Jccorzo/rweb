@@ -294,7 +294,8 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `rweb-view`: the vocabulary's commands (`call`, `origin_get`, `store_get`, `store_set`,
     `store_remove`, `navigate`, `clipboard_read`, `clipboard_write`, `pick_file`,
     `cross_origin_get`) with their answers' outcomes, at vocabulary level 2; `rweb_view::guest`,
-    the codec of the records a guest and its host exchange; `vectors/06-guest.json`.
+    the codec of the records a guest and its host exchange (the start record's fields are
+    records with odd tags, so later levels can add fields); `vectors/06-guest.json`.
   - `rweb-runtime`: `guest`, the host side: `GuestState` with one transition function,
     `GuestPage` (the driver, the view through a `ViewReader`, requests carried out by the
     server function exchange and the capability code interpreted pages use), `ModuleHash` and
@@ -302,8 +303,10 @@ Nothing is on crates.io; every crate has `publish = false`.
     `Runtime::open_guest_page`. The runtime still builds for `wasm32-unknown-unknown` and has
     no engine.
   - `rweb-guest`: the native engine on Wasmtime (Cranelift; no WASI, component model or disk
-    cache), each call with an epoch deadline, memory and output limits, compiled modules
-    cached by hash; tested with hostile modules written in WebAssembly text.
+    cache) with the contract's WebAssembly feature set and no other (`FEATURES`), each call
+    with an epoch deadline (the epoch advances only while a deadline runs), memory and tables
+    bounded for the whole instance, output limits, compiled modules cached by hash; tested
+    with hostile modules written in WebAssembly text.
   - `rweb-sdk`: `rweb::guest`, an app's client build as a guest (a small executor, server
     function calls and capability uses as requests, renders through `NativeView`);
     `guest_pages!`; `#[page]` writes each interactive page's guest adapter; capability values

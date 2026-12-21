@@ -539,10 +539,15 @@ yet and the browser does not load one yet; the embedder (today, tests) opens one
 `rweb-guest` is the native engine: Wasmtime with Cranelift, default features off (no WASI, no
 component model, no async, no code cache on disk, no loading of precompiled code). Compiling
 runs on a thread of its own and each instance on a thread that owns its store, answering
-futures, so nothing blocks the thread that drives the page. Each call has an epoch deadline
-(a ticker thread advances the epoch), a resource limiter refuses memory growth past the limit,
-every length the guest gives is checked before anything is copied, and compiled modules are
-kept by hash, at most 16.
+futures, so nothing blocks the thread that drives the page. Every WebAssembly feature switch is
+set explicitly to the contract's set (`rweb_guest::FEATURES`), so a module using anything else
+is invalid. Each call (and instantiation) has an epoch deadline; a ticker thread advances the
+epoch while any deadline runs and sleeps without waking while none does (one count of running
+deadlines, behind the lock the thread waits on, `WasmtimeEngine::running_deadlines`). A
+resource limiter bounds the whole instance: one memory, growing no further than the limit; at
+most four tables, with at most 100,000 elements between them; one instance per store. Every
+length the guest gives is checked before anything is copied, and compiled modules are kept by
+hash, at most 16.
 
 ## SDK modules
 

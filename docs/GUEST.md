@@ -21,11 +21,11 @@ Where a field is "the rest", it runs to the end of the payload.
 
 ## 1. The module
 
-A guest is a core WebAssembly module (the MVP binary format with the features the engine
-enables by default; no component model, no WASI). It must:
+A guest is a core WebAssembly module (no component model, no WASI) that uses only the
+contract's WebAssembly features (below). It must:
 
-- export its linear memory as `memory` (a 32-bit memory; addresses are `i32`, read as
-  unsigned);
+- have exactly one linear memory, export it as `memory` (a 32-bit memory; addresses are
+  `i32`, read as unsigned), and declare at most four tables;
 - export the three functions below with exactly these signatures;
 - import nothing but `rweb.output`, with exactly its signature. Any other import (a function,
   a memory, a table, a global), from any module, refuses the module before any of its code
@@ -43,6 +43,28 @@ enables by default; no component model, no WASI). It must:
 
 `rweb_start` and `rweb_input` return 0 when the guest handled its input. Any other value says
 the guest gives up: it is stopped and never called again.
+
+### WebAssembly features
+
+A guest may use WebAssembly 1.0 (2017: the MVP with importable and exportable mutable globals)
+and these features, all of them finished standards:
+
+| Feature | Why it is in |
+|---|---|
+| sign extension (`i32.extend8_s` and the like) | Rust and AssemblyScript emit it by default for `wasm32`; every current major browser has it |
+| saturating float-to-int conversion (`i32.trunc_sat_f32_s` and the like) | the same |
+| bulk memory (`memory.copy`, `memory.fill`, `memory.init`, `data.drop`, `table.copy`, `table.init`, `elem.drop`) | the same |
+| multiple values (functions and blocks with several results, blocks with parameters) | Rust emits it by default; every current major browser has it |
+| reference types, with `funcref` only (`ref.func`, `ref.null func`, `ref.is_null`, `table.get`/`set`/`grow`/`size`/`fill`, several tables, `call_indirect` on any of them) | Rust emits it by default (for `call_indirect`'s table index); every current major browser has it. `externref` is not in: the only import passes integers, so no host reference can reach a guest |
+
+Everything else is out, and a module that uses any of it is refused as invalid before any of
+its code runs: fixed-width and relaxed SIMD (no default compiler emits them, and relaxed SIMD's
+results differ by machine), threads (atomics, shared memory), multiple memories, 64-bit
+memory, custom page sizes, tail calls, extended constant expressions, exception handling (old
+and new), typed function references, garbage collection, wide arithmetic and stack switching.
+Some of them every current major browser has; they come in when a compiler's default output
+needs them. A host checks the set itself, whatever its engine accepts. **The set only grows
+with a new contract level.**
 
 ### Calls and buffers
 
@@ -78,18 +100,25 @@ An unknown record with an odd tag is ignored; one with an even tag may be refuse
 
 ### The start record
 
-In order:
+The payload is `contract` (an integer: the contract level the host speaks, 1 for this
+document), then **field records**, each a record of the usual form (`tag, length, payload`).
+Every field tag is odd; each field appears at most once, in increasing tag order (one accepted
+encoding, as everywhere in the format). A guest skips a field it does not know, so a later
+contract level can add fields; it gives up if a field it needs is missing. A field record with
+an even tag, a repeated field or one out of order is malformed: the guest gives up. A host of
+this level sends every field below.
 
-| Field | Form | Meaning |
-|---|---|---|
-| `contract` | integer | The contract level the host speaks: 1 for this document. |
-| `level` | integer | The view vocabulary level the reader understands (`docs/VIEW.md`, section 12). |
-| `origin` | string | The page's origin (`https://example.com`). |
-| `route` | string | The page's route pattern (`/orders/{id}/actions`). |
-| `path` | string | The path that matched it (`/orders/7/actions`). |
-| `params` | integer count, then that many pairs of strings | The route parameters, by name, in route order. |
-| `grants` | integer count, then that many integers | The capabilities the page was granted, by their bit numbers (`docs/PROTOCOL.md`; 0 `OriginHttp`, 1 `OriginKvStore`, 2 `Navigator`, 3 `ClipboardRead`, 4 `ClipboardWrite`, 5 `FilePickerRead`, 6 `CrossOriginHttp`). |
-| `input` | the rest | The page's input bytes, as the page's own server produced them. The host does not read them. |
+| Tag | Field | Payload | Meaning |
+|---|---|---|---|
+| 1 | `level` | an integer | The view vocabulary level the reader understands (`docs/VIEW.md`, section 12). |
+| 3 | `origin` | UTF-8 | The page's origin (`https://example.com`). |
+| 5 | `route` | UTF-8 | The page's route pattern (`/orders/{id}/actions`). |
+| 7 | `path` | UTF-8 | The path that matched it (`/orders/7/actions`). |
+| 9 | `params` | pairs of strings, to the end | The route parameters, by name, in route order. |
+| 11 | `grants` | integers, to the end | The capabilities the page was granted, by their bit numbers (`docs/PROTOCOL.md`; 0 `OriginHttp`, 1 `OriginKvStore`, 2 `Navigator`, 3 `ClipboardRead`, 4 `ClipboardWrite`, 5 `FilePickerRead`, 6 `CrossOriginHttp`). |
+| 13 | `input` | bytes | The page's input bytes, as the page's own server produced them. The host does not read them. |
+
+The field tags are contract constants, like the record tags (`rweb_view::guest::start`).
 
 A capability the page asked for but the browser refused at the start is not in `grants`. An
 elevated capability (3 to 6) that the user has not decided on yet is in `grants`: its use waits
@@ -182,11 +211,11 @@ Every way a guest ends:
 | Reason | When |
 |---|---|
 | hash mismatch, too large | the bytes are not the announced module, or larger than the limit |
-| invalid | the bytes are not a valid module |
+| invalid | the bytes are not a valid module, use a WebAssembly feature outside the contract's set (section 1), or declare more than four tables |
 | refused import | an import other than `rweb.output`, or `rweb.output` with another signature |
 | missing export, wrong export | `memory`, `rweb_alloc`, `rweb_start` or `rweb_input` is missing or has another kind or signature |
 | budget | a call ran longer than the time per call |
-| memory | the guest grew its memory past the limit (a `memory.grow` past it traps) |
+| memory | the guest's memory (at instantiation or growing) went past the limit, or its tables' elements together went past theirs (a `memory.grow` or `table.grow` past a limit traps) |
 | trap | the guest trapped (`unreachable`, an access out of bounds, a stack overflow, a bad buffer from `rweb_alloc`, `output` out of bounds) |
 | output too large | the output of one call went past its limit |
 | malformed output | the output breaks section 3 (records, two batches, no snapshot when one was due, a request number that does not increase, a command payload of the wrong shape) |
@@ -213,7 +242,8 @@ Every limit is always on. The host's defaults (`GuestLimits::DEFAULT` in `rweb-r
 |---|---|---|
 | module size | 16 MiB | the host, before compiling |
 | time per call | 1 second | the engine (Wasmtime: epoch interruption) |
-| linear memory | 64 MiB | the engine (Wasmtime: a resource limiter) |
+| linear memory (one memory) | 64 MiB | the engine (Wasmtime: a resource limiter) |
+| tables | at most 4, with at most 100,000 elements between them (fixed by the contract) | the engine: the count when compiling, the elements when instantiating and growing |
 | output of one call | 16 MiB + 64 KiB (a whole batch and its requests) | the engine while the guest calls `output`, and the host again |
 | requests in the output of one call | 64 | the host |
 | requests waiting for their answer | 64 | the host |
@@ -228,8 +258,8 @@ A host reads no clock of its own: time is the engine's to measure.
 ## 7. Conformance vectors
 
 `crates/rweb-view/vectors/06-guest.json` lists each command as a request record inside an
-output, each kind of response record and each input record a host sends, with their bytes, and
-one whole output. A guest's encoder must produce each `bytes` from its fields; a host must
+output, each kind of response record and each input record a host sends (a start record with
+every field, and one with only a route), with their bytes, and one whole output. A guest's encoder must produce each `bytes` from its fields; a host must
 decode each to its fields.
 
 ## 8. Guests written with rweb
@@ -248,6 +278,9 @@ unchanged. The declaration sits in a small crate of its own that depends on the 
 interpreted clients, and the projector refuses item macros. `cargo run -p rweb-guest-build --
 <crate>` builds it with the `guest` profile (size-optimized, LTO, `panic = "abort"`) and prints
 its hash and size.
+
+The SDK's guest needs the start record's `route` and `params` fields and gives up without
+them; a missing `origin`, `grants` or `input` reads as empty.
 
 The SDK's guest side runs each page's render through `rweb::view::NativeView`, so its batches
 are the bytes the interpreted page gives, and turns server function calls and capability uses
