@@ -76,9 +76,8 @@
 //!
 //! # Guest pages
 //!
-//! The browser interprets no page code: its runtime has none
-//! (`rweb_runtime::Runtime::without_interpreter`). A document or scene page comes as its data;
-//! an interactive page runs as the guest module its stream announces. The navigation's future
+//! A document or scene page comes as its data; an interactive page runs as the guest module its
+//! stream announces. The navigation's future
 //! goes on after the runtime's load: it fetches, verifies, compiles and starts the module
 //! ([`crate::guest`]), and the navigation finishes once the guest runs or failed. Meanwhile the
 //! URL bar shows the progress and the page area the server's first frame, when it sent one
@@ -108,11 +107,10 @@ use rweb_runtime::ahead::{Held, HeldPage};
 use rweb_runtime::caps::{Ask, GrantScope, Prompt};
 use rweb_runtime::guest::{GuestPage, GuestPageInfo};
 use rweb_runtime::nav::{NavTarget, parse_url};
-use rweb_runtime::tab::{PageOutput, TabError, TabState, View};
+use rweb_runtime::tab::{TabError, TabState, View};
 use rweb_runtime::transport::LocalFuture;
-use rweb_runtime::tree::{TreeBackend, TreeTab};
 use rweb_runtime::{Diagnostic, PageId, Runtime, TabContext, TabHandle, TabId};
-use rweb_view::{Event, NodeId, Tree, encode_events};
+use rweb_view::{NodeId, Tree};
 use rweb_webview::surface::{Frame, NavigationRequest, SurfaceEvent};
 use rweb_webview::{
     BlockReason, Decision, FallbackRequest, Initiator, NavigationVerdict, RequestKind, SurfaceId,
@@ -144,7 +142,7 @@ pub enum Slot {
     /// Nothing opened yet (a new tab), or the tab was closed.
     Empty,
     /// The runtime tab of the current entry's origin.
-    Open(TreeTab),
+    Open(TabHandle),
     /// A web surface showing the current entry's HTML page.
     Web(WebSlot),
     /// The address was not shown, and why; nothing of its body was read.
@@ -277,6 +275,26 @@ impl LoadState {
     }
 }
 
+/// What a page shows.
+pub enum PageOutput {
+    /// A document page's document, as the server sent it.
+    Document(rweb::doc::Document),
+    /// A scene page's scene, as the server sent it.
+    Scene(Box<rweb::scene::Scene3dDesc>),
+    /// An interactive page's view tree: its guest's last frame, or the server's first frame.
+    Element(PageFrame),
+}
+
+impl std::fmt::Debug for PageOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Document(d) => f.debug_tuple("Document").field(d).finish(),
+            Self::Scene(s) => f.debug_tuple("Scene").field(s).finish(),
+            Self::Element(_) => f.write_str("Element(..)"),
+        }
+    }
+}
+
 /// What the page area shows, from the runtime's view.
 #[derive(Debug)]
 pub enum PageView {
@@ -287,7 +305,7 @@ pub enum PageView {
         /// The page.
         page: PageId,
         /// What it built: a document, a scene, or an element page's tree as last applied.
-        output: PageOutput<PageFrame>,
+        output: PageOutput,
         /// What failed since it rendered, if anything.
         banner: Option<TabError>,
     },
@@ -351,7 +369,7 @@ pub struct Nav {
     /// The runtime's work: the load, or back and forward, then starting the page's guest if
     /// it announced one; `Err` if it panicked.
     pub future: LocalFuture<Result<(), String>>,
-    handle: Option<rweb_runtime::TabHandle<rweb_runtime::tree::TreeBackend>>,
+    handle: Option<TabHandle>,
     guest: Option<Rc<RefCell<GuestCell>>>,
 }
 
@@ -364,7 +382,7 @@ impl std::fmt::Debug for Nav {
 }
 
 impl Nav {
-    /// Resolves when the runtime tab's state next changes (fetching → compiling → …), or its
+    /// Resolves when the runtime tab's state next changes (fetching → awaiting input → …), or its
     /// guest's: the window redraws the progress then. Never resolves for a navigation with no
     /// runtime tab.
     pub fn changed(&self) -> impl Future<Output = ()> + use<> {
@@ -557,7 +575,7 @@ impl BrowserTab {
     }
 
     /// The runtime tab, while one is open.
-    pub fn runtime_tab(&self) -> Option<&TreeTab> {
+    pub fn runtime_tab(&self) -> Option<&TabHandle> {
         match &self.slot {
             Slot::Open(t) => Some(t),
             _ => None,
@@ -629,22 +647,18 @@ impl BrowserTab {
             }
             Slot::Open(t) => t,
         };
-        let tab = t.handle().borrow();
+        let tab = t.borrow();
         match tab.state() {
             TabState::Idle | TabState::Closed => LoadState::Blank,
             TabState::Fetching { .. } => LoadState::Loading {
                 address,
                 progress: Progress::Fetching,
             },
-            TabState::Compiling { .. } => LoadState::Loading {
+            // The page is on its way: an interactive page's first frame and input, or a
+            // document or scene page's data.
+            TabState::AwaitingInput { .. } | TabState::AwaitingData { .. } => LoadState::Loading {
                 address,
-                progress: Progress::Code,
-            },
-            // The page's data is on its way: its props, or a document or scene page drawn
-            // from its data.
-            TabState::AwaitingProps { .. } | TabState::AwaitingData { .. } => LoadState::Loading {
-                address,
-                progress: Progress::Props,
+                progress: Progress::Page,
             },
             // The page is the guest's: on its way (bound to the page or not yet), running, or
             // stopped or failed.
@@ -680,11 +694,8 @@ impl BrowserTab {
                     progress: Progress::GuestStart,
                 },
             },
-            // A document or scene page drawn from its data (a runtime that does not interpret
-            // renders nothing else).
-            TabState::Ready { .. } | TabState::Rendering { .. } | TabState::Upgrading { .. } => {
-                LoadState::Ready { address }
-            }
+            // A document or scene page drawn from its data.
+            TabState::Ready { .. } => LoadState::Ready { address },
             // A page that came with no guest module shows its frame fetched ahead, if any.
             TabState::Failed {
                 error: error @ TabError::NoGuest(_),
@@ -745,10 +756,10 @@ impl BrowserTab {
     /// [`crate::guest`]).
     pub fn follow_link(&mut self, href: &str) -> Result<Nav, String> {
         let t = self.runtime_tab().ok_or("no page is open")?;
-        let origin = t.handle().context().origin.clone();
-        let target = t.handle().resolve_link(href).map_err(|e| e.to_string())?;
+        let origin = t.context().origin.clone();
+        let target = t.resolve_link(href).map_err(|e| e.to_string())?;
         let ahead = match &target {
-            NavTarget::Path(path) => t.handle().take_ahead(path),
+            NavTarget::Path(path) => t.take_ahead(path),
             NavTarget::External { .. } => None,
         };
         self.link_out(Address::of_target(&origin, &target), ahead)
@@ -769,7 +780,7 @@ impl BrowserTab {
         let Some(t) = self.runtime_tab() else {
             return Err(NotFetched::NotShowing);
         };
-        t.handle().fetch_ahead(href)
+        t.fetch_ahead(href)
     }
 
     /// Says whether the tab is hidden (another tab is in front, or its window is): a hidden
@@ -787,7 +798,7 @@ impl BrowserTab {
     /// are the ones the window may fetch ahead at idle.
     pub fn shows_document(&self) -> bool {
         self.runtime_tab().is_some_and(|t| {
-            let instance = t.handle().borrow();
+            let instance = t.borrow();
             matches!(instance.state(), TabState::Ready { .. })
                 && instance
                     .current_page()
@@ -798,25 +809,19 @@ impl BrowserTab {
 
     /// What the tab fetched ahead from the page shown, oldest first (for devtools).
     pub fn ahead(&self) -> Vec<rweb_runtime::ahead::AheadEntry> {
-        self.runtime_tab()
-            .map(|t| t.handle().ahead())
-            .unwrap_or_default()
+        self.runtime_tab().map(|t| t.ahead()).unwrap_or_default()
     }
 
-    /// Navigates where the shown page last asked to go with its `Navigator` since the last
-    /// call, if it asked. Call it after every click and every batch of tasks.
+    /// Navigates where the shown page's guest last asked to go since the last call, if it
+    /// asked. Call it after every click and every batch of tasks.
     pub fn take_page_navigation(&mut self) -> Option<Nav> {
         let t = self.runtime_tab()?;
-        let origin = t.handle().context().origin.clone();
-        let target: NavTarget = match self.guest_page() {
-            Some(guest) => {
-                let request = guest.take_navigation_requests().pop()?;
-                let key = self.shown_key()?;
-                let path = self.guest.borrow().path(key)?.to_owned();
-                rweb_runtime::nav::resolve(&origin, &path, &request.target).ok()?
-            }
-            None => t.handle().take_navigation_requests().pop()?,
-        };
+        let origin = t.context().origin.clone();
+        let guest = self.guest_page()?;
+        let request = guest.take_navigation_requests().pop()?;
+        let key = self.shown_key()?;
+        let path = self.guest.borrow().path(key)?.to_owned();
+        let target: NavTarget = rweb_runtime::nav::resolve(&origin, &path, &request.target).ok()?;
         self.link_out(Address::of_target(&origin, &target), None)
             .ok()
     }
@@ -828,7 +833,7 @@ impl BrowserTab {
         let from = self.current_url().unwrap_or_default();
         let same_origin = self
             .runtime_tab()
-            .is_some_and(|t| t.handle().context().origin == address.origin);
+            .is_some_and(|t| t.context().origin == address.origin);
         let site = if same_origin {
             SiteContext::SameSite
         } else {
@@ -909,10 +914,10 @@ impl BrowserTab {
         // held, the runtime tab goes back to its last good page, and the guest goes with the
         // navigation.
         let held = self.runtime_tab().and_then(|t| {
-            let instance = t.handle().borrow();
+            let instance = t.borrow();
             match instance.state() {
                 TabState::Held { page, held, .. } => {
-                    Some(((t.handle().context().tab, *page), held.path.clone()))
+                    Some(((t.context().tab, *page), held.path.clone()))
                 }
                 _ => None,
             }
@@ -933,7 +938,7 @@ impl BrowserTab {
             }
         }
         match &self.slot {
-            Slot::Open(t) => t.handle().cancel(),
+            Slot::Open(t) => t.cancel(),
             Slot::Web(w) => {
                 // A backend that cannot stop says so; the load goes on, harmlessly.
                 let _ = self.web.with_surface(w.surface, |s| s.stop());
@@ -972,10 +977,10 @@ impl BrowserTab {
         self.started = Some((self.generation, start));
         let same_origin = self
             .runtime_tab()
-            .is_some_and(|t| t.handle().context().origin == address.origin);
+            .is_some_and(|t| t.context().origin == address.origin);
         if !same_origin {
             self.close_slot();
-            self.slot = match self.runtime.open_tree_tab(&address.origin) {
+            self.slot = match self.runtime.open_tab(&address.origin) {
                 Ok(t) => Slot::Open(t),
                 Err(e) => Slot::Crashed {
                     reason: e.to_string(),
@@ -994,7 +999,7 @@ impl BrowserTab {
                 guest: None,
             };
         };
-        let h = t.handle().clone();
+        let h = t.clone();
         if let Some(held) = ahead.filter(|_| same_origin) {
             self.show_ahead(&h, epoch, &held);
         }
@@ -1040,8 +1045,8 @@ impl BrowserTab {
                     None => h.navigate_as(&path, site).await,
                 }
             };
-            // The module comes first in the stream: fetched and compiled while the code and
-            // the props arrive.
+            // The module comes first in the stream: fetched and compiled while the rest of the
+            // stream arrives.
             // The page's first frame, rendered by the server, shows as soon as it arrives:
             // before the module is fetched or compiled. It waits for the module's run, which
             // `prepare` begins on its first poll.
@@ -1090,7 +1095,7 @@ impl BrowserTab {
     /// Shows `held`, the answer fetched ahead for the link the navigation of epoch `epoch`
     /// follows, as a page of its own id until the load takes over (see [`crate::guest`]). A
     /// frame whose bytes do not build a tree within the view format's limits is not shown.
-    fn show_ahead(&self, h: &TabHandle<TreeBackend>, epoch: u64, held: &Held) {
+    fn show_ahead(&self, h: &TabHandle, epoch: u64, held: &Held) {
         let show = match &held.page {
             HeldPage::Frame(bytes) => {
                 let mut tree = Tree::new();
@@ -1134,14 +1139,12 @@ impl BrowserTab {
         let Slot::Open(t) = &self.slot else {
             return Finished::Taken;
         };
-        let h = t.handle().clone();
+        let h = t.clone();
         let ctx = h.context().clone();
         let (shown, failed) = {
             let runtime = h.borrow();
             match runtime.state() {
-                TabState::Ready { page, .. }
-                | TabState::Rendering { page, .. }
-                | TabState::Upgrading { page, .. } => {
+                TabState::Ready { page } => {
                     let (entries, cursor) = runtime.history();
                     let landed = cursor
                         .and_then(|c| entries.get(c))
@@ -1256,10 +1259,7 @@ impl BrowserTab {
     fn opened_externally(&mut self, url: String, undo: Undo) -> Finished {
         self.send_out(&url);
         let kept = match &self.slot {
-            Slot::Open(t) => {
-                t.handle().withdraw()
-                    && matches!(t.handle().borrow().state(), TabState::Ready { .. })
-            }
+            Slot::Open(t) => t.withdraw() && matches!(t.borrow().state(), TabState::Ready { .. }),
             _ => false,
         };
         match undo {
@@ -1515,7 +1515,7 @@ impl BrowserTab {
     /// Records where the shown document page is scrolled to, for back and forward.
     pub fn note_scroll(&mut self, page: PageId, anchor: ScrollAnchor) {
         if let Some(t) = self.runtime_tab() {
-            let tab = t.handle().context().tab;
+            let tab = t.context().tab;
             self.history.note_scroll(tab, page, anchor);
         }
     }
@@ -1587,7 +1587,7 @@ impl BrowserTab {
     fn no_guest_offered(&self) -> bool {
         self.runtime_tab().is_some_and(|t| {
             matches!(
-                t.handle().borrow().state(),
+                t.borrow().state(),
                 TabState::Failed {
                     error: TabError::NoGuest(_),
                     ..
@@ -1613,10 +1613,9 @@ impl BrowserTab {
     fn runtime_loading(&self) -> bool {
         self.runtime_tab().is_some_and(|t| {
             matches!(
-                t.handle().borrow().state(),
+                t.borrow().state(),
                 TabState::Fetching { .. }
-                    | TabState::Compiling { .. }
-                    | TabState::AwaitingProps { .. }
+                    | TabState::AwaitingInput { .. }
                     | TabState::AwaitingData { .. }
                     | TabState::Held { .. }
             )
@@ -1673,7 +1672,7 @@ impl BrowserTab {
                     loading: w.phase != WebPhase::Loaded,
                 };
             }
-            Slot::Open(t) => catch_unwind(AssertUnwindSafe(|| t.render_view())),
+            Slot::Open(t) => catch_unwind(AssertUnwindSafe(|| t.view())),
         };
         let view = match result {
             Ok(v) => v,
@@ -1682,21 +1681,14 @@ impl BrowserTab {
                 return self.render();
             }
         };
-        let (page, output, banner) = match view {
+        let (page, data, banner) = match view {
             View::Blank => return PageView::Blank,
             View::Error(e) => return PageView::Error(e),
-            View::Page {
-                page,
-                output,
-                banner,
-            } => (page, output, banner),
+            View::Page { page, data, banner } => (page, data, banner),
         };
-        let output = match output {
-            PageOutput::Document(d) => PageOutput::Document(d),
-            PageOutput::Scene(s) => PageOutput::Scene(s),
-            // A runtime that does not interpret never renders one: an interactive page is
-            // its guest's.
-            PageOutput::Element(_) => return PageView::Error(not_interactive()),
+        let output = match data {
+            PageData::Document(d) => PageOutput::Document(d),
+            PageData::Scene(s) => PageOutput::Scene(s),
         };
         PageView::Page {
             page,
@@ -1733,11 +1725,6 @@ impl BrowserTab {
         if let Some(guest) = self.guest_page() {
             guest.driver().set_view_limits(limits);
         }
-    }
-
-    /// Whether the page asked to be drawn again (state changed in an event or task).
-    pub fn needs_render(&self) -> bool {
-        self.guest_page().is_none() && self.runtime_tab().is_some_and(TreeTab::needs_render)
     }
 
     /// The node of the box with id `id` (`.id(..)`) in the page last drawn, the first in
@@ -1837,23 +1824,10 @@ impl BrowserTab {
             }
             return Ok(self.tasks());
         }
-        let Slot::Open(t) = &mut self.slot else {
-            return Err(Diagnostic::general("view", "no page is open"));
-        };
-        let events = encode_events(&[Event::Click { node }]);
-        let result = catch_unwind(AssertUnwindSafe(|| t.dispatch_events(&events)));
-        match result {
-            Ok(Ok(())) => Ok(self.tasks()),
-            Ok(Err(d)) => {
-                self.diagnose([d.clone()]);
-                Err(d)
-            }
-            Err(panic) => {
-                let reason = panic_message(&*panic);
-                self.crash(reason.clone());
-                Err(Diagnostic::general("page", reason))
-            }
-        }
+        // A document or scene page has no handlers: its links are followed by the window.
+        let d = Diagnostic::general("view", "the page has no element that takes a click");
+        self.diagnose([d.clone()]);
+        Err(d)
     }
 
     /// The tasks the page queued and nobody drives yet, as a future for the window.
@@ -1868,21 +1842,9 @@ impl BrowserTab {
                 }))),
             };
         }
-        if self.guest_phase().is_some_and(|p| p.pending()) {
-            return Tasks {
-                tab: None,
-                future: Box::pin(async { Ok(Vec::new()) }),
-            };
-        }
-        match self.runtime_tab() {
-            Some(t) => Tasks {
-                tab: Some(t.handle().context().tab),
-                future: Box::pin(Guarded(t.tasks_detached())),
-            },
-            None => Tasks {
-                tab: None,
-                future: Box::pin(async { Ok(Vec::new()) }),
-            },
+        Tasks {
+            tab: None,
+            future: Box::pin(async { Ok(Vec::new()) }),
         }
     }
 
@@ -1913,15 +1875,9 @@ impl BrowserTab {
 
     /// Whether the page has work for the window to drive as its tasks
     /// ([`BrowserTab::tasks`]): a running guest's input and requests waiting for their
-    /// answers, when nothing drives them yet (or the runtime tab's own tasks).
+    /// answers, when nothing drives them yet.
     pub fn has_tasks(&self) -> bool {
-        if let Some(guest) = self.guest_page() {
-            return guest.has_work();
-        }
-        if self.guest_phase().is_some_and(|p| p.pending()) {
-            return false;
-        }
-        self.runtime_tab().is_some_and(|t| t.queued_tasks() > 0)
+        self.guest_page().is_some_and(|guest| guest.has_work())
     }
 
     /// A server function of the running guest was answered `stale`: loads the page again,
@@ -1954,12 +1910,12 @@ impl BrowserTab {
     /// The shown page's key: its runtime tab and page.
     fn shown_key(&self) -> Option<(TabId, PageId)> {
         let t = self.runtime_tab()?;
-        let instance = t.handle().borrow();
+        let instance = t.borrow();
         let page = match instance.state() {
             TabState::Held { page, .. } => *page,
             _ => instance.current_page()?,
         };
-        Some((t.handle().context().tab, page))
+        Some((t.context().tab, page))
     }
 
     /// How the guest of the page shown stands, if the page announced one and this browser
@@ -1978,8 +1934,7 @@ impl BrowserTab {
         if self.guest_failure().is_some() {
             return "failed";
         }
-        self.runtime_tab()
-            .map_or("none", |t| t.handle().state_name())
+        self.runtime_tab().map_or("none", |t| t.state_name())
     }
 
     /// How this tab's guest stands, whether or not its page is held yet: while the stream
@@ -2025,7 +1980,7 @@ impl BrowserTab {
         }
         let key = self.shown_key()?;
         let module = {
-            let instance = t.handle().borrow();
+            let instance = t.borrow();
             if instance.data_page(key.1).is_some() {
                 return Some(Producer::Data);
             }
@@ -2050,7 +2005,7 @@ impl BrowserTab {
     pub fn page_context(&self) -> Option<Rc<TabContext>> {
         match self.guest_page() {
             Some(guest) => Some(guest.context().clone()),
-            None => self.runtime_tab().map(|t| t.handle().context()),
+            None => self.runtime_tab().map(|t| t.context()),
         }
     }
 
@@ -2104,7 +2059,7 @@ impl BrowserTab {
     fn close_slot(&mut self) {
         self.guest.borrow_mut().begin();
         match &self.slot {
-            Slot::Open(t) => t.handle().close(),
+            Slot::Open(t) => t.close(),
             Slot::Web(w) => self.web.close(w.surface),
             _ => {}
         }
@@ -2129,8 +2084,7 @@ impl Drop for BrowserTab {
 pub enum Producer {
     /// No code: the server sent the page's document or scene, which the tab draws as it came.
     Data,
-    /// Nothing: the interactive page came with no guest module, only code to interpret, which
-    /// this browser does not run.
+    /// Nothing: the interactive page came with no guest module.
     NoModule,
     /// Its guest module, as it stands.
     Guest {
@@ -2178,12 +2132,7 @@ impl Producer {
 /// What follows a load: a held page's guest starts (its module prepared now if the stream's
 /// announcement was not seen early); a page that came with no module, or with no input for
 /// it, fails its run at the offer.
-async fn after_load(
-    h: &rweb_runtime::TabHandle<rweb_runtime::tree::TreeBackend>,
-    cell: Rc<RefCell<GuestCell>>,
-    epoch: u64,
-    runtime: Rc<Runtime>,
-) {
+async fn after_load(h: &TabHandle, cell: Rc<RefCell<GuestCell>>, epoch: u64, runtime: Rc<Runtime>) {
     let tab = h.context().tab;
     let held = {
         let instance = h.borrow();
@@ -2260,7 +2209,7 @@ async fn join(a: impl Future<Output = ()>, b: impl Future<Output = ()>) {
 
 /// A guest's banner, as the tab's error.
 fn guest_error(message: String) -> TabError {
-    TabError::Render(Diagnostic::general("guest", message))
+    TabError::Guest(Diagnostic::general("guest", message))
 }
 
 /// The banner over a page whose guest could not run (the notice line says why).

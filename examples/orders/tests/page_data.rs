@@ -1,7 +1,7 @@
 //! Document and scene pages as data, against the example's server over loopback: for every such
-//! page, what a runtime that draws data shows equals the page called natively on the same
-//! loader result; loading it makes one request, for the page, and the runtime keeps no code and
-//! compiles nothing for it. A page that does not load ends as a failure the reader can tell.
+//! page, what the runtime shows equals the page called natively on the same loader result, and
+//! loading it makes one request, for the page. A page that does not load ends as a failure the
+//! reader can tell.
 
 #[allow(dead_code)]
 mod support;
@@ -15,10 +15,9 @@ use hyper_util::rt::TokioIo;
 use rweb::data::{DataKind, PageData};
 use rweb_example_orders::models::{OrderList, OrderStatus, OrderSummary};
 use rweb_example_orders::{article, orders, showroom};
-use rweb_protocol::http::{self, DataKinds};
+use rweb_protocol::http;
 use rweb_runtime::native::NativeFetcher;
-use rweb_runtime::tab::{NoGuest, PageOutput, TabError, TabState, View};
-use rweb_runtime::tree::{TreeElement, TreeTab};
+use rweb_runtime::tab::{NoGuest, TabError, TabState, View};
 use support::{runtime, server};
 use tower::ServiceExt;
 
@@ -79,18 +78,11 @@ impl Logged {
 }
 
 /// The page a tab shows, as a value.
-fn shown(view: View<TreeElement>) -> PageData {
+fn shown(view: View) -> PageData {
     match view {
         View::Page {
-            output: PageOutput::Document(d),
-            banner: None,
-            ..
-        } => PageData::Document(d),
-        View::Page {
-            output: PageOutput::Scene(s),
-            banner: None,
-            ..
-        } => PageData::Scene(s),
+            data, banner: None, ..
+        } => data,
         other => panic!("not a clean document or scene page: {other:?}"),
     }
 }
@@ -151,11 +143,10 @@ async fn every_document_and_scene_page_shows_from_data_what_it_shows_natively() 
     let logged = Logged::start().await;
     let origin = logged.origin();
     let from_data = runtime(Rc::new(NativeFetcher::default()));
-    assert_eq!(from_data.page_data(), DataKinds::ALL);
-    let mut new: TreeTab = from_data.open_tree_tab(&origin).unwrap();
+    let new = from_data.open_tab(&origin).unwrap();
     for path in PAGES {
-        new.handle().navigate(path).await;
-        let view = new.render();
+        new.navigate(path).await;
+        let view = new.view();
         let View::Page { page, .. } = &view else {
             panic!("{path}: {view:?}")
         };
@@ -163,58 +154,52 @@ async fn every_document_and_scene_page_shows_from_data_what_it_shows_natively() 
         let is = shown(view);
         assert_eq!(is, native(path).await, "{path}");
 
-        // One request, for the page, saying the runtime draws data: no symbol fetch, no
-        // module, nothing else.
+        // One request, for the page: no module, nothing else.
         let seen = logged.take();
         assert_eq!(seen.len(), 1, "{path}: {seen:?}");
         assert_eq!(seen[0].path, path);
         assert_eq!(seen[0].data.as_deref(), Some("document, scene"));
-        // The runtime kept the value and nothing to run: no loaded (compiled) page, no code
-        // item in its cache.
-        let tab = new.handle().borrow();
-        assert!(tab.page(page).is_none(), "{path}: a compiled page");
+        // The runtime kept the value as it came.
+        let tab = new.borrow();
         assert_eq!(tab.data_page(page).unwrap().data, is, "{path}");
-        assert_eq!(tab.cache().borrow().len(), 0, "{path}: code was cached");
     }
     // The interactive page runs only as its guest: this runtime has no engine for it, so it
-    // fails, and its code (which the stream carries) is dropped unread.
-    new.handle().navigate("/orders/1/actions").await;
-    assert_eq!(new.handle().state_name(), "failed");
+    // fails.
+    new.navigate("/orders/1/actions").await;
+    assert_eq!(new.state_name(), "failed");
     assert!(
         matches!(
-            new.handle().borrow().state(),
+            new.borrow().state(),
             TabState::Failed {
                 error: TabError::NoGuest(NoGuest::NoEngine),
                 ..
             }
         ),
         "{:?}",
-        new.handle().borrow().state()
+        new.borrow().state()
     );
-    assert_eq!(new.handle().borrow().cache().borrow().len(), 0);
 }
 
 #[tokio::test]
-async fn a_repeat_load_of_a_data_page_asks_for_it_again_and_compiles_nothing() {
+async fn a_repeat_load_of_a_data_page_asks_for_it_again() {
     let logged = Logged::start().await;
     let rt = runtime(Rc::new(NativeFetcher::default()));
-    let mut t = rt.open_tree_tab(&logged.origin()).unwrap();
+    let t = rt.open_tab(&logged.origin()).unwrap();
     for _ in 0..2 {
-        t.handle().navigate("/orders/2").await;
-        assert_eq!(shown(t.render()), native("/orders/2").await);
+        t.navigate("/orders/2").await;
+        assert_eq!(shown(t.view()), native("/orders/2").await);
     }
-    t.handle().reload().await;
-    assert_eq!(shown(t.render()), native("/orders/2").await);
+    t.reload().await;
+    assert_eq!(shown(t.view()), native("/orders/2").await);
     let seen = logged.take();
     assert_eq!(
         seen.iter().map(|s| s.path.as_str()).collect::<Vec<_>>(),
         ["/orders/2"; 3]
     );
-    assert_eq!(t.handle().borrow().cache().borrow().len(), 0);
 }
 
 /// What a tab shows when its page failed.
-fn failure(view: View<TreeElement>) -> String {
+fn failure(view: View) -> String {
     match view {
         View::Error(e) => format!("{e:?}"),
         View::Page {
@@ -230,10 +215,10 @@ async fn a_page_that_does_not_load_ends_as_a_failure() {
     let origin = logged.origin();
     let from_data = runtime(Rc::new(NativeFetcher::default()));
     for (path, says) in [("/orders/99", "404"), ("/orders/abc", "404")] {
-        let mut new = from_data.open_tree_tab(&origin).unwrap();
-        new.handle().navigate(path).await;
-        assert_eq!(new.handle().state_name(), "failed", "{path}");
-        let text = failure(new.render());
+        let new = from_data.open_tab(&origin).unwrap();
+        new.navigate(path).await;
+        assert_eq!(new.state_name(), "failed", "{path}");
+        let text = failure(new.view());
         assert!(text.contains(says), "{path}: {text}");
     }
 }

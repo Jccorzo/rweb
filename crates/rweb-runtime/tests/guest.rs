@@ -787,14 +787,10 @@ fn a_server_function_call_is_exchanged_with_the_origin_and_answered() {
         "/_rweb/rpc/orders/load",
         Answer::full(200, rweb_protocol::http::MEDIA_RPC, &[0, 7]),
     );
-    // A `409` carries the code of the function's stubs (for interpreted pages); a guest is
-    // told only the current schema.
-    let mut spec = PageSpec::page("orders::load", ("", ""), &[]);
-    spec.entry = None;
-    spec.flags = rweb_protocol::frame::StreamFlags::CODE_ONLY;
+    // A `409` names the current schema; its body is not read for anything.
     s.server.answer(
         "/_rweb/rpc/orders/load",
-        Answer::full(409, rweb_protocol::http::MEDIA_FRAME, &spec.encode().all())
+        Answer::full(409, "text/plain", b"the function changed")
             .header(rweb_protocol::http::HEADER_SCHEMA, "0x00000000000000AA"),
     );
     s.server.answer(

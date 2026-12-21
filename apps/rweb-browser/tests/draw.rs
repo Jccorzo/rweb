@@ -11,9 +11,9 @@ use std::rc::Rc;
 
 use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::page::{BoxStyle, Draw, Flow, Justify, PageFrame, draw};
+use rweb_browser::tab::PageOutput;
 use rweb_browser::tab::{BrowserTab, LoadState, PageView};
 use rweb_protocol::{Capability, CapabilityMask};
-use rweb_runtime::tab::PageOutput;
 use rweb_view::{NodeId, Tree};
 use support::*;
 

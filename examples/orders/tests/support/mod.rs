@@ -102,12 +102,9 @@ pub fn server_with(config: ServerConfig) -> Server {
 }
 
 /// A runtime over `fetcher` with the default embedder and limits, as the browser makes it:
-/// pages with data come as their data, and an interactive page runs only as its guest (the
-/// runtime never interprets a page's code).
+/// pages with data come as their data, and an interactive page is held for its guest.
 pub fn runtime(fetcher: Rc<dyn Fetcher>) -> Runtime {
     Runtime::new(fetcher, Rc::new(DefaultEmbedder), RuntimeLimits::DEFAULT)
-        .with_page_data(rweb_protocol::http::DataKinds::ALL)
-        .without_interpreter()
 }
 
 /// The actions page's input as the first version's server gives it: no props, and the

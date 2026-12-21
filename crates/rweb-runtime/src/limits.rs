@@ -1,22 +1,21 @@
 //! Every bound the runtime enforces, in one value.
 //!
-//! All network input and all page code is hostile: each byte count, item count and step count
-//! that a server or a page could grow has a bound here. [`RuntimeLimits::DEFAULT`] is what a
+//! All network input and every guest is hostile: each byte count and item count that a server
+//! or a page could grow has a bound here. [`RuntimeLimits::DEFAULT`] is what a
 //! browser uses unless its embedder says otherwise; `docs/RUNTIME.md` lists the values.
 
-use hot_ui::{EvalLimits, WireLimits};
 use rweb_protocol::FrameLimits;
 
 /// The bytes one tab may hold before the runtime trims it, and before it gives up on the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MemoryLimits {
-    /// Above this many accounted bytes the tab is trimmed: compiled code and props of history
-    /// entries are dropped (they are fetched again on back and forward), then the origin's
-    /// symbol cache is shrunk to the pages that are live.
+    /// Above this many accounted bytes the tab is trimmed: the answers it fetched ahead are
+    /// dropped, then the data pages of its history entries (they are fetched again on back and
+    /// forward).
     pub soft_bytes: usize,
     /// Above this many accounted bytes, after trimming, the page fails with an out-of-memory
-    /// error page. Each interpreted run's heap bound is also at most what is left under it.
+    /// error page.
     pub hard_bytes: usize,
 }
 
@@ -52,27 +51,12 @@ impl Default for MemoryLimits {
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct RuntimeLimits {
-    /// The interpreter's bounds for one render pass, one event callback and one async step:
-    /// instructions, call depth, collection and string sizes, and heap bytes (lowered further
-    /// to what the tab's hard memory bound leaves); and its bounds on tasks, which every
-    /// backend's tasks meet where they are made: live tasks per page
-    /// ([`EvalLimits::max_live_tasks`]) and tasks spawned one from another without waiting
-    /// for the host ([`EvalLimits::max_task_chain`]).
-    pub eval: EvalLimits,
-    /// The frame decoder's bounds for page streams and conflict streams.
+    /// The frame decoder's bounds for page streams.
     pub frames: FrameLimits,
-    /// The bounds for decoding props and server function results into interpreter values.
-    pub wire: WireLimits,
-    /// Most items one load may fetch from the symbol endpoint.
-    pub max_symbol_fetches: usize,
-    /// Largest item source the symbol endpoint may send.
-    pub max_symbol_bytes: usize,
-    /// Largest server function response body (a `200` or an error body).
+    /// Largest server function response body.
     pub max_rpc_response_bytes: usize,
     /// Most history entries a tab keeps.
     pub max_history: usize,
-    /// Bytes of item sources an origin's symbol cache keeps.
-    pub cache_budget_bytes: usize,
     /// Bytes of keys and values an origin's key-value store keeps.
     pub max_kv_bytes: usize,
     /// Bytes of printed text a tab's console keeps (see [`crate::console`]); the oldest lines
@@ -92,22 +76,14 @@ pub struct RuntimeLimits {
 }
 
 impl RuntimeLimits {
-    /// The defaults: hot-ui's [`EvalLimits::DEFAULT`] with at most 64 live tasks per page (and
-    /// its chains of at most 10,000 busy spawns), the protocol's [`FrameLimits::DEFAULT`],
-    /// hot-ui's [`WireLimits::DEFAULT`], 256 symbol fetches of at most 1 MiB each, 16 MiB server
-    /// function responses, 50 history entries, a 32 MiB symbol cache and a 1 MiB key-value
-    /// store per origin, a 64 KiB console per tab, [`MemoryLimits::DEFAULT`], 64 MiB of GPU
-    /// memory per origin, 32 MiB model files, [`crate::guest::GuestLimits::DEFAULT`] and
-    /// [`crate::ahead::AheadLimits::DEFAULT`].
+    /// The defaults: the protocol's [`FrameLimits::DEFAULT`], 16 MiB server function
+    /// responses, 50 history entries, a 1 MiB key-value store per origin, a 64 KiB console per
+    /// tab, [`MemoryLimits::DEFAULT`], 64 MiB of GPU memory per origin, 32 MiB model files,
+    /// [`crate::guest::GuestLimits::DEFAULT`] and [`crate::ahead::AheadLimits::DEFAULT`].
     pub const DEFAULT: Self = Self {
-        eval: EvalLimits::DEFAULT.with_max_live_tasks(64),
         frames: FrameLimits::DEFAULT,
-        wire: WireLimits::DEFAULT,
-        max_symbol_fetches: 256,
-        max_symbol_bytes: 1024 * 1024,
         max_rpc_response_bytes: 16 * 1024 * 1024,
         max_history: 50,
-        cache_budget_bytes: 32 * 1024 * 1024,
         max_kv_bytes: 1024 * 1024,
         max_console_bytes: 64 * 1024,
         memory: MemoryLimits::DEFAULT,
@@ -117,38 +93,10 @@ impl RuntimeLimits {
         ahead: crate::ahead::AheadLimits::DEFAULT,
     };
 
-    /// With different interpreter bounds.
-    #[must_use]
-    pub const fn with_eval(mut self, eval: EvalLimits) -> Self {
-        self.eval = eval;
-        self
-    }
-
     /// With different frame decoder bounds.
     #[must_use]
     pub const fn with_frames(mut self, frames: FrameLimits) -> Self {
         self.frames = frames;
-        self
-    }
-
-    /// With different value decoding bounds.
-    #[must_use]
-    pub const fn with_wire(mut self, wire: WireLimits) -> Self {
-        self.wire = wire;
-        self
-    }
-
-    /// With a different bound on symbol fetches per load.
-    #[must_use]
-    pub const fn with_max_symbol_fetches(mut self, n: usize) -> Self {
-        self.max_symbol_fetches = n;
-        self
-    }
-
-    /// With a different bound on one fetched item's size.
-    #[must_use]
-    pub const fn with_max_symbol_bytes(mut self, n: usize) -> Self {
-        self.max_symbol_bytes = n;
         self
     }
 
@@ -163,13 +111,6 @@ impl RuntimeLimits {
     #[must_use]
     pub const fn with_max_history(mut self, n: usize) -> Self {
         self.max_history = n;
-        self
-    }
-
-    /// With a different symbol cache budget per origin.
-    #[must_use]
-    pub const fn with_cache_budget_bytes(mut self, n: usize) -> Self {
-        self.cache_budget_bytes = n;
         self
     }
 

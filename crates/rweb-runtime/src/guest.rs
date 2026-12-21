@@ -1,5 +1,5 @@
 //! Guest pages: a page whose logic is a core WebAssembly module that follows the guest
-//! contract (`docs/GUEST.md`), rather than Rust source the runtime interprets.
+//! contract (`docs/GUEST.md`).
 //!
 //! The host's core lives in crate `rweb-host` and is re-exported here: the module's identity,
 //! the engine traits, the limits, the one lifecycle ([`GuestState`] and its mover) and the
@@ -8,12 +8,12 @@
 //!
 //! - a page made in one of its tabs' contexts ([`GuestPage`], from
 //!   [`crate::Runtime::open_guest_page`]): the grants of the capabilities the page asks for
-//!   are minted from its grant table, and the guest's requests are carried out by the same
-//!   code that serves interpreted pages (the fetcher, the grant table, the store, the
-//!   navigation queue, the embedder), then answered as response records;
+//!   are minted from its grant table, and the guest's requests are carried out over the tab's
+//!   fetcher, grant table, store, navigation queue and embedder, then answered as response
+//!   records;
 //! - its log lines shown in the page's console (`log` records, a panic's message among them);
 //! - fetching a module from the page's origin by hash and verifying it ([`fetch_module`]);
-//!   the runtime keeps verified bytes on disk where it keeps its caches
+//!   the runtime keeps verified bytes on disk in its cache directory
 //!   ([`crate::cache::modules`]), read back through the same check.
 
 use std::fmt;
@@ -27,10 +27,10 @@ use rweb_view::vocab::Outcome;
 
 pub use rweb_host::guest::*;
 
-use crate::bridge::{PageId, TabContext};
 use crate::caps::CapabilityHandle;
-use crate::capuse::{self, CapFailure, CapOp, CapValue, RunFailure};
+use crate::capuse::{self, CapFailure, CapOp, CapValue};
 use crate::console::Stream;
+use crate::context::{PageId, TabContext};
 use crate::nav::NavigationRequest;
 use crate::transport::{LocalFuture, RpcOutcome};
 
@@ -38,7 +38,7 @@ use crate::transport::{LocalFuture, RpcOutcome};
 /// developer tools say ([`crate::transport::TransferKind::Module`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ModuleFrom {
-    /// In the page's own stream (`GUEST_BYTES_ZSTD`), after its props.
+    /// In the page's own stream (`GUEST_BYTES_ZSTD`), after the page's part of it.
     Stream,
     /// Held in memory from an earlier page of the origin in this process.
     Memory,
@@ -401,9 +401,9 @@ fn capability_of_op(op: &CapOp) -> Capability {
 }
 
 /// A capability use's end as a response record.
-fn answer(number: NonZeroU32, result: Result<capuse::CapResult, RunFailure>) -> Response {
+fn answer(number: NonZeroU32, result: capuse::CapResult) -> Response {
     match result {
-        Ok(Ok(value)) => {
+        Ok(value) => {
             let mut body = Vec::new();
             match value {
                 CapValue::Unit => {}
@@ -421,17 +421,14 @@ fn answer(number: NonZeroU32, result: Result<capuse::CapResult, RunFailure>) -> 
             }
             Response::new(number, Outcome::Ok, body)
         }
-        Ok(Err(CapFailure::Failed(m))) => Response::message(number, Outcome::Error, &m),
-        Ok(Err(CapFailure::Status(s))) => Response::status(number, s, ""),
-        Ok(Err(CapFailure::Refused(m))) => Response::message(number, Outcome::Refused, &m),
-        // For an interpreted page these fail its run; a guest is answered with a refusal.
-        Err(RunFailure(m)) => Response::message(number, Outcome::Refused, &m),
+        Err(CapFailure::Failed(m)) => Response::message(number, Outcome::Error, &m),
+        Err(CapFailure::Status(s)) => Response::status(number, s, ""),
+        Err(CapFailure::Refused(m)) => Response::message(number, Outcome::Refused, &m),
     }
 }
 
-/// A server function call of the page's app, as interpreted pages make it: the arguments
-/// `POST`ed with the schema the guest was built with; a `409` is answered `stale`, with the
-/// server's current schema.
+/// A server function call of the page's app: the arguments `POST`ed with the schema the guest
+/// was started with; a `409` is answered `stale`, with the server's current schema.
 fn call(
     tab: Rc<TabContext>,
     number: NonZeroU32,
@@ -456,17 +453,16 @@ fn call(
             body,
             // A guest's call does not say whether its function is idempotent: never sent twice.
             false,
-            None,
             &shared.limits,
             &tab.stats,
         )
         .await;
         match outcome {
             Ok(RpcOutcome::Reply(bytes)) => Response::new(number, Outcome::Ok, bytes),
-            Ok(RpcOutcome::Conflict(code)) => Response::new(
+            Ok(RpcOutcome::Stale { current }) => Response::new(
                 number,
                 Outcome::Stale,
-                code.current
+                current
                     .map(|c| c.as_u64().to_le_bytes().to_vec())
                     .unwrap_or_default(),
             ),

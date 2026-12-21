@@ -21,6 +21,7 @@ use rweb_browser::devtools::Snapshot;
 use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::guest::{FramePhase, TakenBy, Takeover};
 use rweb_browser::net::ThreadedFetcher;
+use rweb_browser::tab::PageOutput;
 use rweb_browser::tab::{BrowserTab, Nav, PageView};
 use rweb_protocol::frame::{Compressed, StreamFlags};
 use rweb_protocol::http::{self, MEDIA_FRAME};
@@ -30,7 +31,6 @@ use rweb_runtime::RuntimeLimits;
 use rweb_runtime::ahead::{AheadLimits, AheadPhase, NotFetched};
 use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::native::NativeConfig;
-use rweb_runtime::tab::PageOutput;
 use rweb_runtime::transport::LocalFuture;
 
 // ---- driving futures ------------------------------------------------------------------------

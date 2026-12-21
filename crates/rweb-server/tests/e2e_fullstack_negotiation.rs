@@ -45,10 +45,9 @@ use rweb_protocol::http::{
     guest_path, symbol_path,
 };
 use rweb_protocol::payload::{CodeBundle, RouteHeader};
+use rweb_runtime::View;
 use rweb_runtime::native::NativeFetcher;
-use rweb_runtime::tab::{PageOutput, View};
 use rweb_runtime::transport::{self, FetchError, Fetcher, LocalFuture, Request, Response};
-use rweb_runtime::tree::TreeElement;
 use rweb_server::http::{Server, ServerConfig};
 use rweb_server::shell::ShellAssets;
 use support::{
@@ -244,10 +243,10 @@ impl Stream {
 
 // ----- the runtime -----
 
-fn document(view: &View<TreeElement>) -> Document {
+fn document(view: &View) -> Document {
     match view {
         View::Page {
-            output: PageOutput::Document(d),
+            data: PageData::Document(d),
             banner: None,
             ..
         } => d.clone(),
@@ -258,16 +257,14 @@ fn document(view: &View<TreeElement>) -> Document {
 /// Navigates a new tab of `rt` to [`PATH`] and renders it: the tree, and the time from the
 /// request to the rendered tree.
 async fn first_tree(rt: &rweb_runtime::Runtime, origin: &str) -> (Document, Duration) {
-    let mut t = rt.open_tree_tab(origin).unwrap();
+    let t = rt.open_tab(origin).unwrap();
     let start = Instant::now();
-    guard("loading the page in a tab", t.handle().navigate(PATH)).await;
-    let view = t.render();
+    guard("loading the page in a tab", t.navigate(PATH)).await;
+    let view = t.view();
     let took = start.elapsed();
-    assert_eq!(t.handle().state_name(), "ready");
-    // One request, for the page's data; no code asked for, received or held.
-    assert_eq!(t.handle().context().stats.requests(), 1);
-    let memory = t.handle().borrow().memory();
-    assert_eq!((memory.code, memory.cache), (0, 0));
+    assert_eq!(t.state_name(), "ready");
+    // One request, for the page's data.
+    assert_eq!(t.context().stats.requests(), 1);
     (document(&view), took)
 }
 

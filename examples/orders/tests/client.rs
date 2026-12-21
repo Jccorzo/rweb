@@ -1,5 +1,5 @@
 //! The client runtime, as the browser makes it, against the example's server over loopback:
-//! pages with data render from their data alone, with no code fetched; a late response of an
+//! pages with data render from their data alone; a late response of an
 //! older navigation is dropped; the interactive page, as its guest module, calls both server
 //! functions from click handlers; a server built from changed types answers the guest's calls
 //! `stale` and never runs them twice; the 3D showroom's scene is the one the page builds
@@ -10,6 +10,7 @@ mod support;
 
 use std::rc::Rc;
 
+use rweb::data::PageData;
 use rweb::doc::Document;
 use rweb::meta::{BoxFuture, LoadError, Loaded, PageMeta, Wants};
 use rweb::ui::{App, Window};
@@ -20,8 +21,7 @@ use rweb_protocol::route::RouteParams;
 use rweb_runtime::RuntimeLimits;
 use rweb_runtime::guest::GuestPage;
 use rweb_runtime::native::NativeFetcher;
-use rweb_runtime::tab::{PageOutput, View};
-use rweb_runtime::tree::{TreeElement, TreeTab};
+use rweb_runtime::{TabHandle, View};
 use rweb_server::http::{Server, ServerConfig};
 use rweb_view::{BatchKind, Limits};
 use support::{
@@ -34,10 +34,10 @@ use support::{
 /// while it compares, so the list never shows a cancel made between its load and its check.
 static STORE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-fn document(view: &View<TreeElement>) -> Document {
+fn document(view: &View) -> Document {
     match view {
         View::Page {
-            output: PageOutput::Document(d),
+            data: PageData::Document(d),
             banner: None,
             ..
         } => d.clone(),
@@ -49,8 +49,8 @@ async fn order(id: u64) -> Order {
     orders::load_order(id).await.unwrap()
 }
 
-fn bytes(t: &TreeTab) -> (u64, u64) {
-    let stats = &t.handle().context().stats;
+fn bytes(t: &TabHandle) -> (u64, u64) {
+    let stats = &t.context().stats;
     (stats.bytes_received(), stats.requests())
 }
 
@@ -60,13 +60,13 @@ fn requests(page: &GuestPage) -> u64 {
 }
 
 #[tokio::test]
-async fn pages_render_the_server_data_alone_with_no_code_fetched() {
+async fn pages_render_the_server_data_alone() {
     let _store = STORE.lock().await;
     let running = Running::start(server()).await;
     let rt = runtime(Rc::new(NativeFetcher::default()));
-    let mut t = rt.open_tree_tab(&running.origin()).unwrap();
+    let t = rt.open_tab(&running.origin()).unwrap();
 
-    t.handle().navigate("/orders").await;
+    t.navigate("/orders").await;
     let mut summaries = Vec::new();
     for id in [1, 2, 3, 42] {
         let o = order(id).await;
@@ -78,17 +78,15 @@ async fn pages_render_the_server_data_alone_with_no_code_fetched() {
         });
     }
     let list = OrderList { orders: summaries };
-    assert_eq!(document(&t.render()), orders::order_list(&list));
+    assert_eq!(document(&t.view()), orders::order_list(&list));
 
-    t.handle().navigate("/orders/2").await;
-    assert_eq!(document(&t.render()), orders::order_detail(&order(2).await));
-    t.handle().navigate("/orders/1").await;
-    assert_eq!(document(&t.render()), orders::order_detail(&order(1).await));
-    // One request per page: its data. No code is asked for, and none is held.
+    t.navigate("/orders/2").await;
+    assert_eq!(document(&t.view()), orders::order_detail(&order(2).await));
+    t.navigate("/orders/1").await;
+    assert_eq!(document(&t.view()), orders::order_detail(&order(1).await));
+    // One request per page: its data.
     let (_, requests) = bytes(&t);
     assert_eq!(requests, 3, "one request per page");
-    let memory = t.handle().borrow().memory();
-    assert_eq!((memory.code, memory.cache), (0, 0), "no code held");
 }
 
 static RELEASE: tokio::sync::Notify = tokio::sync::Notify::const_new();
@@ -120,10 +118,10 @@ async fn a_late_response_of_an_older_navigation_is_dropped() {
     let config = with_module(ServerConfig::default(), &bundle);
     let running = Running::start(Server::new(bundle, config).unwrap()).await;
     let rt = runtime(Rc::new(NativeFetcher::default()));
-    let mut t = rt.open_tree_tab(&running.origin()).unwrap();
+    let t = rt.open_tab(&running.origin()).unwrap();
 
     // The detail page's loader is held: its data has not come.
-    let handle = t.handle().clone();
+    let handle = t.clone();
     let mut nav = Box::pin(async move { handle.navigate("/orders/2").await });
     tokio::select! {
         biased;
@@ -132,19 +130,18 @@ async fn a_late_response_of_an_older_navigation_is_dropped() {
     }
 
     // Another navigation starts and finishes.
-    let list = t.handle().clone();
+    let list = t.clone();
     let mut second = Box::pin(async move { list.navigate("/orders").await });
     tokio::select! {
         biased;
         _ = &mut second => {}
-        _ = t.handle().wait_until(|s| s.name() == "never") => unreachable!(),
+        _ = t.wait_until(|s| s.name() == "never") => unreachable!(),
     }
     // Then the first one's data arrives, late.
     RELEASE.notify_one();
     nav.await;
-    assert_eq!(document(&t.render()).title.as_deref(), Some("Orders"));
+    assert_eq!(document(&t.view()).title.as_deref(), Some("Orders"));
     let history: Vec<String> = t
-        .handle()
         .borrow()
         .history()
         .0
@@ -218,9 +215,9 @@ async fn a_server_built_from_changed_types_answers_the_guest_stale_and_nothing_r
 async fn the_long_handbook_page_renders_in_the_client() {
     let running = Running::start(server()).await;
     let rt = runtime(Rc::new(NativeFetcher::default()));
-    let mut t = rt.open_tree_tab(&running.origin()).unwrap();
-    t.handle().navigate("/handbook").await;
-    let doc = document(&t.render());
+    let t = rt.open_tab(&running.origin()).unwrap();
+    t.navigate("/handbook").await;
+    let doc = document(&t.view());
     let expected = rweb_example_orders::article::handbook_page(
         &rweb_example_orders::article::handbook(25_000),
     );
@@ -240,11 +237,11 @@ async fn the_showroom_scene_renders_in_the_client_and_its_models_load() {
 
     let running = Running::start(server()).await;
     let rt = runtime(Rc::new(NativeFetcher::default()));
-    let mut t = rt.open_tree_tab(&running.origin()).unwrap();
-    t.handle().navigate("/showroom").await;
-    let scene = match t.render() {
+    let t = rt.open_tab(&running.origin()).unwrap();
+    t.navigate("/showroom").await;
+    let scene = match t.view() {
         View::Page {
-            output: PageOutput::Scene(s),
+            data: PageData::Scene(s),
             banner: None,
             ..
         } => s,
@@ -257,7 +254,7 @@ async fn the_showroom_scene_renders_in_the_client_and_its_models_load() {
     let guarded = guard(&shader.source, &ShaderPolicy::DEFAULT).unwrap();
     assert!(guarded.reads_time());
 
-    let ctx = t.handle().context();
+    let ctx = t.context();
     let account = GpuAccount::standalone(64 << 20);
     for src in ["/models/floor.glb", "/models/parcel.glb"] {
         let bytes = rweb_runtime::transport::fetch_asset(

@@ -1,6 +1,5 @@
-//! An interactive page that comes with no guest module (its stream carries only code to
-//! interpret, as an older server's did): the browser runs none of it, asks for no code item,
-//! holds none, shows the error page with why, does nothing on a click, and loading the page
+//! An interactive page that comes with no guest module: the browser asks for nothing more,
+//! holds nothing, shows the error page with why, does nothing on a click, and loading the page
 //! again starts over.
 
 #[path = "../../../crates/rweb-runtime/tests/support/mod.rs"]
@@ -17,21 +16,15 @@ use rweb_browser::tab::{BrowserTab, LoadState, PageView, Producer};
 use rweb_protocol::CapabilityMask;
 use support::*;
 
-/// The counter's source, as a page an interpreting browser would run.
-const COUNTER: &str = r#"use rweb::prelude::*;
-pub fn page() -> impl IntoElement {
-    let n = signal(0);
-    div().id("root").child(div().id("inc").child("Add one").on_click(move |_| n.update(|v| *v += 1)))
-}"#;
-
 #[test]
-fn a_page_with_only_code_to_interpret_is_not_run_and_a_reload_starts_over() {
+fn a_page_with_no_module_is_not_run_and_a_reload_starts_over() {
     let server = Server::default();
     server.answer(
         "/counter",
         Answer::frames(
-            &PageSpec::page("/counter", ("m", "page"), &[("m", COUNTER)])
-                .props(vec![])
+            &GuestSpec::page("/counter")
+                .without_module()
+                .without_input()
                 .encode()
                 .all(),
         ),
@@ -73,7 +66,7 @@ fn a_page_with_only_code_to_interpret_is_not_run_and_a_reload_starts_over() {
     // A click does nothing and waits for nothing.
     assert!(tab.click("inc").is_err());
     assert!(!tab.has_tasks());
-    // Only the page was asked for: no code item, no module; and no code is held.
+    // Only the page was asked for, and nothing of it is held.
     let urls: Vec<String> = server
         .requests
         .borrow()
@@ -81,8 +74,8 @@ fn a_page_with_only_code_to_interpret_is_not_run_and_a_reload_starts_over() {
         .map(|r| r.url.clone())
         .collect();
     assert_eq!(urls, [format!("{ORIGIN}/counter")]);
-    let memory = tab.runtime_tab().unwrap().handle().borrow().memory();
-    assert_eq!(memory.code + memory.cache, 0, "{memory:?}");
+    let memory = tab.runtime_tab().unwrap().borrow().memory();
+    assert_eq!(memory.total(), 0, "{memory:?}");
 
     // The server now offers the page's module: loading it again starts over, and it runs.
     fixture::serve(&server, "/counter", "/counter", CapabilityMask::EMPTY);

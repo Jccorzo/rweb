@@ -64,11 +64,9 @@ impl EngineBadge {
 pub enum Progress {
     /// The request is out; nothing has come back yet.
     Fetching,
-    /// The route header is in; the code is being assembled and compiled.
-    Code,
-    /// The page's data is on its way: its props once its code compiled, or a document or
-    /// scene page drawn from its data, which comes with no code.
-    Props,
+    /// The route header is in; the page is on its way: an interactive page's first frame and
+    /// input, or a document or scene page's data.
+    Page,
     /// The answer was an HTML page: a web surface is loading it.
     WebPage,
     /// The page announced a guest module: it is being fetched.
@@ -82,8 +80,7 @@ impl Progress {
     pub fn percent(self) -> u8 {
         match self {
             Self::Fetching => 20,
-            Self::Code => 50,
-            Self::Props => 80,
+            Self::Page => 50,
             Self::WebPage => 60,
             Self::GuestModule => 85,
             Self::GuestStart => 92,
@@ -94,8 +91,7 @@ impl Progress {
     pub fn label(self) -> &'static str {
         match self {
             Self::Fetching => "connecting",
-            Self::Code => "loading code",
-            Self::Props => "loading data",
+            Self::Page => "loading the page",
             Self::WebPage => "loading the HTML page",
             Self::GuestModule => "loading the page's module",
             Self::GuestStart => "starting the page's module",
@@ -231,7 +227,7 @@ mod tests {
     fn the_bar_is_derived_from_typing_and_the_load() {
         let loading = LoadState::Loading {
             address: addr(),
-            progress: Progress::Code,
+            progress: Progress::Page,
         };
         let failed = LoadState::Failed {
             address: addr(),
@@ -243,7 +239,7 @@ mod tests {
         assert_eq!(
             UrlBar::of(&t, &loading),
             UrlBar::Loading {
-                progress: Progress::Code
+                progress: Progress::Page
             }
         );
         let bar = UrlBar::of(&t, &failed);
@@ -284,7 +280,7 @@ mod tests {
         // Edits only count while typing.
         t.apply(TypingEvent::Edit("x".into()));
         assert_eq!(t, Typing::Off);
-        assert!(Progress::Fetching < Progress::Props);
+        assert!(Progress::Fetching < Progress::Page);
     }
 
     #[test]
@@ -294,6 +290,6 @@ mod tests {
         assert_eq!(EngineBadge::of(Some(Engine::Web)), Some(EngineBadge::Html));
         assert_eq!(EngineBadge::Html.label(), "HTML");
         assert!(EngineBadge::Html.description().contains("web view"));
-        assert!(Progress::Code.percent() > Progress::Fetching.percent());
+        assert!(Progress::Page.percent() > Progress::Fetching.percent());
     }
 }

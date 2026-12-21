@@ -1,19 +1,17 @@
-//! One use of a capability, from its arguments to its value, without page code's value
-//! representation: the check at the use ([`crate::caps::GrantTable::check_use`]), the wait for
-//! the user's answer, the check again after it, and the work itself over the tab's fetcher,
-//! store, navigation queue and embedder.
+//! One use of a capability, from its arguments to its value: the check at the use
+//! ([`crate::caps::GrantTable::check_use`]), the wait for the user's answer, the check again
+//! after it, and the work itself over the tab's fetcher, store, navigation queue and embedder.
 //!
-//! Interpreted pages reach it through their capability values' methods ([`crate::bridge`]);
-//! guest pages through their requests ([`crate::guest`]). Both get exactly the same checks and
-//! the same work; only how the value is handed to page code differs.
+//! Guest pages reach it through their requests ([`crate::guest`]), which turn its value into a
+//! response record.
 
 use std::rc::Rc;
 
 use rweb_protocol::Capability;
 use rweb_protocol::cookie::SiteContext;
 
-use crate::bridge::{MAX_NAVIGATION_REQUESTS, Shared, TabContext};
 use crate::caps::{CapError, CapabilityHandle, Use};
+use crate::context::{MAX_NAVIGATION_REQUESTS, Shared, TabContext};
 use crate::nav::NavigationRequest;
 use crate::transport::{Credentials, LocalFuture, Method, Request, read_body};
 
@@ -44,8 +42,7 @@ pub(crate) enum CapValue {
     File(Option<(String, String)>),
 }
 
-/// How a use ended, for page code: the method's value (`Ok`), or the `Err(message)` the method
-/// returns (a refusal the user decided, a failed request). Page code handles both.
+/// How a use ended: the method's value (`Ok`), or why it gave none.
 pub(crate) type CapResult = Result<CapValue, CapFailure>;
 
 /// Why a use gave no value.
@@ -56,32 +53,16 @@ pub(crate) enum CapFailure {
     /// The server answered with this status (an HTTP request that reached it).
     Status(u16),
     /// A capability check refused it (the user denied or revoked it, a prompt is pending or
-    /// was dismissed, too many prompts).
+    /// was dismissed, too many prompts, a token of another kind, tab or origin).
     Refused(String),
 }
-
-impl CapFailure {
-    /// The message an interpreted page's method returns as its `Err`.
-    pub(crate) fn message(&self) -> String {
-        match self {
-            Self::Failed(m) | Self::Refused(m) => m.clone(),
-            Self::Status(s) => format!("the server answered {s}"),
-        }
-    }
-}
-
-/// A use refused in a way that is not a value page code handles: a token that is not one, of
-/// another kind, tab or origin, or an ordinary capability revoked. An interpreted page's run
-/// fails with it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct RunFailure(pub(crate) String);
 
 /// A use, once checked.
 pub(crate) enum Begun {
     /// Decided at once.
-    Now(Result<CapResult, RunFailure>),
+    Now(CapResult),
     /// Waits for the network, the user's answer or the embedder.
-    Later(LocalFuture<Result<CapResult, RunFailure>>),
+    Later(LocalFuture<CapResult>),
 }
 
 impl CapOp {
@@ -93,7 +74,7 @@ impl CapOp {
         }
     }
 
-    /// Whether the method is asynchronous for page code (it returns a future).
+    /// Whether the method is asynchronous in the SDK (it returns a future).
     pub(crate) fn is_async(&self) -> bool {
         matches!(
             self,
@@ -122,9 +103,9 @@ impl CapOp {
     fn run(self, tab: &Rc<TabContext>) -> Begun {
         if self.is_async() {
             let tab = tab.clone();
-            return Begun::Later(Box::pin(async move { Ok(self.run_async(&tab).await) }));
+            return Begun::Later(Box::pin(async move { self.run_async(&tab).await }));
         }
-        Begun::Now(Ok(self.run_sync(tab)))
+        Begun::Now(self.run_sync(tab))
     }
 
     fn run_sync(self, tab: &Rc<TabContext>) -> CapResult {
@@ -212,7 +193,7 @@ impl CapOp {
     }
 }
 
-/// Begins `op`, a use of `handle` (of capability `cap`) by page code in `tab`: checks it at the
+/// Begins `op`, a use of `handle` (of capability `cap`) by a page in `tab`: checks it at the
 /// use, and either decides at once or returns the future that waits for the user's answer
 /// (checking again after it, since the grant may have been revoked meanwhile) and does the
 /// work.
@@ -226,7 +207,7 @@ pub(crate) fn begin(
     // before anything is asked.
     let target = match op.target() {
         Ok(t) => t,
-        Err(e) => return Begun::Now(Ok(Err(CapFailure::Failed(e)))),
+        Err(e) => return Begun::Now(Err(CapFailure::Failed(e))),
     };
     let shared = tab.shared.clone();
     let check = shared.grants_do(|g| {
@@ -241,13 +222,11 @@ pub(crate) fn begin(
     });
     match check {
         Use::Allowed => op.run(tab),
-        Use::Refused(e) => Begun::Now(refused(cap, e).map(Err)),
+        Use::Refused(e) => Begun::Now(Err(refused(e))),
         Use::Wait { prompt, grant } => {
             if !op.is_async() {
                 // `ClipboardWrite.write` returns at once: it cannot wait for the user.
-                return Begun::Now(Ok(Err(CapFailure::Refused(
-                    CapError::Pending(cap).to_string(),
-                ))));
+                return Begun::Now(Err(CapFailure::Refused(CapError::Pending(cap).to_string())));
             }
             let handle = handle.clone();
             let tab = tab.clone();
@@ -260,7 +239,7 @@ pub(crate) fn begin(
                 })
                 .await;
                 if let Err(e) = answered {
-                    return refused(cap, e).map(Err);
+                    return Err(refused(e));
                 }
                 // Checked again at the use: it may have been revoked meanwhile.
                 let shared = tab.shared.clone();
@@ -275,10 +254,10 @@ pub(crate) fn begin(
                     )
                 });
                 match again {
-                    Use::Allowed => Ok(op.run_async(&tab).await),
-                    Use::Refused(e) => refused(cap, e).map(Err),
+                    Use::Allowed => op.run_async(&tab).await,
+                    Use::Refused(e) => Err(refused(e)),
                     Use::Wait { .. } => {
-                        Ok(Err(CapFailure::Refused(CapError::Pending(cap).to_string())))
+                        Err(CapFailure::Refused(CapError::Pending(cap).to_string()))
                     }
                 }
             }))
@@ -286,19 +265,12 @@ pub(crate) fn begin(
     }
 }
 
-/// How a refusal reaches page code: a token that is not one, or of another kind, tab or
-/// origin, fails the run, and so does an ordinary capability revoked; a decision of the
-/// user's (denied, revoked, not answered, dismissed, too many prompts) is the method's `Err`,
-/// which page code handles.
-fn refused(cap: Capability, e: CapError) -> Result<CapFailure, RunFailure> {
+/// How a refusal reaches the page: a malformed request failed, anything else (a decision of the
+/// user's, a token of another kind, tab or origin, a revoked grant) was refused.
+fn refused(e: CapError) -> CapFailure {
     match e {
-        CapError::Revoked(_) if cap.is_elevated() => Ok(CapFailure::Refused(e.to_string())),
-        CapError::Denied(_)
-        | CapError::Pending(_)
-        | CapError::Dismissed(_)
-        | CapError::TooManyPrompts => Ok(CapFailure::Refused(e.to_string())),
-        CapError::BadRequest(_) => Ok(CapFailure::Failed(e.to_string())),
-        other => Err(RunFailure(other.to_string())),
+        CapError::BadRequest(_) => CapFailure::Failed(e.to_string()),
+        other => CapFailure::Refused(other.to_string()),
     }
 }
 

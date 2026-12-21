@@ -7,11 +7,11 @@
 //! <root>/modules/v1/<partition>/<hash>
 //! ```
 //!
-//! `<root>` is the directory the symbol caches use ([`super::disk`]): a browser passes its
-//! platform cache directory. `modules/v1` names this layout. `<partition>` is the origin's
-//! partition, named as the symbol cache names it ([`super::disk::DiskStore::partition_name`]),
-//! so the directory names do not show which origins the user visited, and a module one origin
-//! uses is never read for another (whether it was stored says the user visited that origin).
+//! `<root>` is the directory the embedder passes ([`crate::Runtime::with_cache_dir`]): a
+//! browser passes its platform cache directory. `modules/v1` names this layout. `<partition>`
+//! is the origin's partition ([`super::partition_name`]), so the directory names do not show
+//! which origins the user visited, and a module one origin uses is never read for another
+//! (whether it was stored says the user visited that origin).
 //! `<hash>` is the module's BLAKE3 hash in 64 lowercase hex digits. A file holds exactly the
 //! module's bytes. Anything else in these directories is ignored, apart from the store's own
 //! temporary files (`.tmp-*`): listing the store (when a module is written) removes those a
@@ -49,7 +49,7 @@ use std::time::SystemTime;
 
 use crate::guest::{ModuleHash, VerifiedModule};
 
-use super::disk::{DiskStore, is_temp, sweep_temp, write_whole};
+use super::files::{is_temp, partition_name, sweep_temp, write_whole};
 
 /// The layout's directory under the root.
 pub const LAYOUT: &str = "modules/v1";
@@ -96,9 +96,7 @@ impl ModuleStore {
 
     /// Where the module `hash` of `origin` lives.
     pub fn path_of(&self, origin: &str, hash: &ModuleHash) -> PathBuf {
-        self.dir
-            .join(DiskStore::partition_name(origin))
-            .join(hash.to_string())
+        self.dir.join(partition_name(origin)).join(hash.to_string())
     }
 
     /// The module `hash` of `origin`, if a file for it is kept and passes the fetch's check
@@ -163,7 +161,7 @@ impl ModuleStore {
     /// the bytes: a module listed here may still fail [`ModuleStore::read`]'s check, and is then
     /// a miss.
     pub fn held(&self, origin: &str, max: usize) -> Vec<ModuleHash> {
-        let Ok(files) = fs::read_dir(self.dir.join(DiskStore::partition_name(origin))) else {
+        let Ok(files) = fs::read_dir(self.dir.join(partition_name(origin))) else {
             return Vec::new();
         };
         let mut found: Vec<(SystemTime, ModuleHash)> = files

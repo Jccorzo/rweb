@@ -12,12 +12,13 @@
 mod sites;
 
 use rweb_browser::history::Engine;
+use rweb_browser::tab::PageOutput;
 use rweb_browser::tab::{
     BrowserTab, LoadState, MAX_CROSS_ORIGIN_REDIRECTS, NotShown, PageView, Slot,
 };
 use rweb_browser::urlbar::{Progress, UrlBar};
 use rweb_protocol::url::parse_url;
-use rweb_runtime::tab::{PageOutput, TabError};
+use rweb_runtime::tab::TabError;
 use rweb_webview::scripted::ScriptedFactory;
 use rweb_webview::surface::NavigationResponse;
 use rweb_webview::{BlockReason, UnlistedHtml, WebFallbackMode};

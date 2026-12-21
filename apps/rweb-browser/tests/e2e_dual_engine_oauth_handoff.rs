@@ -24,9 +24,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use rweb_browser::history::Engine;
+use rweb_browser::tab::PageOutput;
 use rweb_browser::tab::{BrowserTab, LoadState, NotShown, PageView, Slot};
 use rweb_protocol::url::parse_url;
-use rweb_runtime::tab::PageOutput;
 use rweb_webview::cookie_bridge::WebCookie;
 use rweb_webview::scripted::{ScriptedFactory, ScriptedSurface};
 use rweb_webview::surface::{

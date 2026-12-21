@@ -1,26 +1,16 @@
 //! The server's first frame of a guest page, as the runtime tab passes it on: kept for an
 //! embedder that runs guests (with the page's id, which the held page keeps), resolved for
-//! the navigation that brought it only, and left alone by a tab that runs no guests.
+//! the navigation that brought it only, and never kept by a tab that runs no guests.
 
 mod support;
 
 use std::rc::Rc;
 
-use rweb_protocol::frame::{Compressed, FrameDecoder, FrameLimits, StreamFlags};
-use rweb_protocol::payload::{GuestBytes, GuestInput, GuestModule};
-use rweb_protocol::{Frame, FrameEncoder};
 use rweb_runtime::guest::{GuestEngine, StopReason, VerifiedModule};
 use rweb_runtime::tab::TabState;
 use rweb_runtime::transport::LocalFuture;
-use rweb_runtime::tree::TreeTab;
-use rweb_runtime::{DefaultEmbedder, Runtime, RuntimeLimits};
+use rweb_runtime::{DefaultEmbedder, Runtime, RuntimeLimits, TabHandle};
 use support::*;
-
-const PAGES: &str = "\
-use rweb::prelude::*;
-pub fn about(name: String) -> Document {
-    Document::new().title(name)
-}";
 
 /// An engine that is never asked for anything: the runtime tab only holds pages for it.
 struct NoEngine;
@@ -50,51 +40,20 @@ fn runtime(server: &Server, guests: bool) -> Runtime {
 /// The frame bytes the server sends: some snapshot batch (the tab does not read them).
 const FRAME: &[u8] = b"a view snapshot";
 
-/// A guest page's stream: the announcement, header and code; then the first frame (when
-/// `frame`), the module's input and the props, as a separate chunk.
+/// A guest page's stream, in two chunks: the announcement and header; then the first frame
+/// (when `frame`) and the module's input.
 fn guest_stream(frame: bool) -> (Vec<u8>, Vec<u8>) {
-    let page = PageSpec::page("/about/{name}", ("pages", "about"), &[("pages", PAGES)])
-        .props(postcard::to_allocvec(&"Ada".to_owned()).unwrap())
-        .encode();
-    let mut enc = FrameEncoder::new(StreamFlags::NONE);
-    enc.push(&Frame::GuestModule(GuestModule {
-        module: [7; 32],
-        size: 8,
-        contract: rweb_view::guest::CONTRACT,
-        level: rweb_view::vocab::LEVEL,
-        bytes: GuestBytes::Address,
-    }))
-    .unwrap();
-    // The page's own header and code, through this stream's encoder.
-    let mut dec = FrameDecoder::new(FrameLimits::DEFAULT);
-    let (mut bytes, mut frames) = ([&page.head[..], &page.code[..]].concat(), Vec::new());
-    let mut input = &bytes[..];
-    while let Some(f) = dec.feed(&mut input).unwrap() {
-        frames.push(f);
-    }
-    for f in &frames {
-        enc.push(f).unwrap();
-    }
-    bytes = enc.take_bytes();
-    let head = bytes;
-    if frame {
-        enc.push(&Frame::FirstFrame(Compressed {
-            uncompressed_len: FRAME.len() as u32,
-            bytes: zstd::encode_all(FRAME, 3).unwrap(),
-        }))
-        .unwrap();
-    }
-    enc.push(&Frame::GuestInput(GuestInput {
-        input: b"input".to_vec(),
-    }))
-    .unwrap();
-    let mut rest = enc.take_bytes();
-    rest.extend_from_slice(&page.props);
-    (head, rest)
+    let spec = GuestSpec::page("/about/{name}");
+    let spec = if frame { spec.frame(FRAME) } else { spec };
+    let parts = spec.encode();
+    (
+        parts.head,
+        [&parts.frame[..], &parts.input, &parts.tail].concat(),
+    )
 }
 
-fn held(t: &TreeTab) -> Option<(rweb_runtime::PageId, Option<rweb_runtime::tab::FirstFrame>)> {
-    match t.handle().borrow().state() {
+fn held(t: &TabHandle) -> Option<(rweb_runtime::PageId, Option<rweb_runtime::tab::FirstFrame>)> {
+    match t.borrow().state() {
         TabState::Held { page, held, .. } => Some((*page, held.frame.clone())),
         _ => None,
     }
@@ -106,9 +65,9 @@ fn the_first_frame_is_kept_for_the_guest_with_the_id_the_held_page_keeps() {
     let (answer, pipe) = Answer::fed();
     server.answer("/about/ada", answer);
     let rt = runtime(&server, true);
-    let t = rt.open_tree_tab(ORIGIN).unwrap();
-    let h = t.handle().clone();
-    let mut nav = Box::pin(t.handle().navigate("/about/ada"));
+    let t = rt.open_tab(ORIGIN).unwrap();
+    let h = t.clone();
+    let mut nav = Box::pin(t.navigate("/about/ada"));
     let h2 = h.clone();
     let mut frame = Box::pin(async move { h2.first_frame().await });
     assert!(poll_once(&mut nav).is_none());
@@ -142,10 +101,10 @@ fn a_held_page_without_a_frame_resolves_none() {
     all.extend_from_slice(&rest);
     server.answer("/about/ada", Answer::frames(&all));
     let rt = runtime(&server, true);
-    let t = rt.open_tree_tab(ORIGIN).unwrap();
-    run(t.handle().navigate("/about/ada"));
+    let t = rt.open_tab(ORIGIN).unwrap();
+    run(t.navigate("/about/ada"));
     assert_eq!(held(&t).map(|(_, f)| f), Some(None));
-    assert_eq!(run(t.handle().first_frame()), None);
+    assert_eq!(run(t.first_frame()), None);
 }
 
 #[test]
@@ -156,8 +115,8 @@ fn an_overtaken_navigation_s_frame_resolves_none_and_never_a_newer_one_s() {
     server.answer("/about/ada", slow);
     server.answer("/about/bo", fast);
     let rt = runtime(&server, true);
-    let t = rt.open_tree_tab(ORIGIN).unwrap();
-    let h = t.handle().clone();
+    let t = rt.open_tab(ORIGIN).unwrap();
+    let h = t.clone();
     let (h1, h2) = (h.clone(), h.clone());
     let mut first = Box::pin(async move { h1.navigate("/about/ada").await });
     assert!(poll_once(&mut first).is_none());
@@ -189,16 +148,16 @@ fn an_overtaken_navigation_s_frame_resolves_none_and_never_a_newer_one_s() {
 }
 
 #[test]
-fn a_tab_that_runs_no_guests_ignores_the_frame_and_loads_as_before() {
+fn a_tab_that_runs_no_guests_keeps_no_frame_and_says_why_the_page_cannot_run() {
     let server = Server::default();
     let (head, rest) = guest_stream(true);
     let mut all = head;
     all.extend_from_slice(&rest);
     server.answer("/about/ada", Answer::frames(&all));
     let rt = runtime(&server, false);
-    let t = rt.open_tree_tab(ORIGIN).unwrap();
-    run(t.handle().navigate("/about/ada"));
-    assert_eq!(t.handle().state_name(), "ready");
-    assert!(t.handle().borrow().first_frame().is_none());
-    assert_eq!(run(t.handle().first_frame()), None);
+    let t = rt.open_tab(ORIGIN).unwrap();
+    run(t.navigate("/about/ada"));
+    assert_eq!(t.state_name(), "failed");
+    assert!(t.borrow().first_frame().is_none());
+    assert_eq!(run(t.first_frame()), None);
 }

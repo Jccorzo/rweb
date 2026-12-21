@@ -63,6 +63,7 @@ use std::rc::Rc;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
+use crate::tab::PageOutput;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -77,7 +78,6 @@ use rweb_flow::gpui::{DocumentFlow, DocumentFlowEvent};
 use rweb_flow::units::Lu;
 use rweb_runtime::caps::Answer;
 use rweb_runtime::cookies::CookieJar;
-use rweb_runtime::tab::PageOutput;
 use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{PageId, Runtime, TabContext, TabId};
 use rweb_webview::surface::SurfaceBounds;

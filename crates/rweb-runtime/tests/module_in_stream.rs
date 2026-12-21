@@ -1,5 +1,5 @@
 //! A guest page's module in the page's own stream, as the runtime has it: the modules a page
-//! request lists, the bytes a held page's stream carries after its props (handed out once,
+//! request lists, the bytes a held page's stream carries after its input (handed out once,
 //! for the navigation that brought them only, and ended when the stream ends without them),
 //! and the checks they pass before they are held.
 
@@ -10,24 +10,16 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rweb_protocol::frame::{Compressed, FrameDecoder, FrameLimits, StreamFlags};
+use rweb_protocol::frame::Compressed;
 use rweb_protocol::http::{HEADER_GUESTS, HeldGuests};
-use rweb_protocol::payload::{GuestBytes, GuestInput, GuestModule};
-use rweb_protocol::{Frame, FrameEncoder};
+use rweb_protocol::payload::{GuestBytes, GuestModule};
 use rweb_runtime::guest::{
     GuestEngine, ModuleFetchError, ModuleFrom, ModuleHash, StopReason, VerifiedModule,
 };
 use rweb_runtime::tab::TabState;
 use rweb_runtime::transport::{LocalFuture, TransferKind, TransferStats};
-use rweb_runtime::tree::TreeTab;
-use rweb_runtime::{DefaultEmbedder, Runtime, RuntimeLimits};
+use rweb_runtime::{DefaultEmbedder, Runtime, RuntimeLimits, TabHandle};
 use support::*;
-
-const PAGES: &str = "\
-use rweb::prelude::*;
-pub fn about(name: String) -> Document {
-    Document::new().title(name)
-}";
 
 /// An engine that is never asked for anything: the runtime tab only holds pages for it.
 struct NoEngine;
@@ -62,61 +54,36 @@ fn module_bytes(seed: u8) -> Vec<u8> {
 }
 
 fn compressed(bytes: &[u8]) -> Compressed {
-    Compressed {
-        uncompressed_len: bytes.len() as u32,
-        bytes: zstd::encode_all(bytes, 3).unwrap(),
-    }
+    compress(bytes)
 }
 
 /// A guest page's stream for module `bytes`, in three chunks: the announcement (saying the
-/// bytes follow when `follow`), header and code; the input and the props; and, when the
-/// bytes follow, the `GUEST_BYTES_ZSTD` frame.
+/// bytes follow when `follow`) and header; the input; and, when the bytes follow, the
+/// `GUEST_BYTES_ZSTD` frame with the stream's end.
 fn guest_stream(bytes: &[u8], follow: bool) -> [Vec<u8>; 3] {
-    let page = PageSpec::page("/about/{name}", ("pages", "about"), &[("pages", PAGES)])
-        .props(postcard::to_allocvec(&"Ada".to_owned()).unwrap())
-        .encode();
-    let mut enc = FrameEncoder::new(StreamFlags::NONE);
-    enc.push(&Frame::GuestModule(GuestModule {
-        module: ModuleHash::of(bytes).0,
-        size: bytes.len() as u32,
-        contract: rweb_view::guest::CONTRACT,
-        level: rweb_view::vocab::LEVEL,
-        bytes: if follow {
-            GuestBytes::Stream
-        } else {
-            GuestBytes::Address
-        },
-    }))
-    .unwrap();
-    let mut dec = FrameDecoder::new(FrameLimits::DEFAULT);
-    let all = [&page.head[..], &page.code[..], &page.props[..]].concat();
-    let mut input = &all[..];
-    let mut frames = Vec::new();
-    while let Some(f) = dec.feed(&mut input).unwrap() {
-        frames.push(f);
-    }
-    let props = frames.pop().expect("the props");
-    for f in &frames {
-        enc.push(f).unwrap();
-    }
-    let head = enc.take_bytes();
-    enc.push(&Frame::GuestInput(GuestInput {
-        input: b"input".to_vec(),
-    }))
-    .unwrap();
-    enc.push(&props).unwrap();
-    let rest = enc.take_bytes();
-    let last = if follow {
-        enc.push(&Frame::GuestBytes(compressed(bytes))).unwrap();
-        enc.take_bytes()
+    let spec = GuestSpec::page("/about/{name}");
+    let spec = if follow {
+        spec.streamed(bytes)
     } else {
-        Vec::new()
+        spec.module(GuestModule {
+            module: ModuleHash::of(bytes).0,
+            size: bytes.len() as u32,
+            contract: rweb_view::guest::CONTRACT,
+            level: rweb_view::vocab::LEVEL,
+            bytes: GuestBytes::Address,
+        })
     };
-    [head, rest, last]
+    let parts = spec.encode();
+    let rest = [&parts.frame[..], &parts.input].concat();
+    if follow {
+        [parts.head, rest, parts.tail]
+    } else {
+        [parts.head, [rest, parts.tail].concat(), Vec::new()]
+    }
 }
 
-fn is_held(t: &TreeTab) -> bool {
-    matches!(t.handle().borrow().state(), TabState::Held { .. })
+fn is_held(t: &TabHandle) -> bool {
+    matches!(t.borrow().state(), TabState::Held { .. })
 }
 
 /// The `X-Rweb-Guests` values of the page requests to `path`, in order (`None`: no header).
@@ -140,16 +107,16 @@ fn header_of(modules: &[&[u8]]) -> String {
 }
 
 #[test]
-fn a_held_page_s_module_bytes_arrive_after_its_props_and_are_handed_out_once() {
+fn a_held_page_s_module_bytes_arrive_after_its_input_and_are_handed_out_once() {
     let module = module_bytes(1);
     let hash = ModuleHash::of(&module);
     let server = Server::default();
     let (answer, pipe) = Answer::fed();
     server.answer("/about/ada", answer);
     let rt = runtime(&server, true);
-    let t = rt.open_tree_tab(ORIGIN).unwrap();
-    let h = t.handle().clone();
-    let mut nav = Box::pin(t.handle().navigate("/about/ada"));
+    let t = rt.open_tab(ORIGIN).unwrap();
+    let h = t.clone();
+    let mut nav = Box::pin(t.navigate("/about/ada"));
     let h2 = h.clone();
     let mut bytes = Box::pin(async move { h2.streamed_module(&hash.0).await });
     assert!(poll_once(&mut nav).is_none());
@@ -162,7 +129,7 @@ fn a_held_page_s_module_bytes_arrive_after_its_props_and_are_handed_out_once() {
         "announced: they are expected"
     );
     pipe.push(&rest);
-    // Held at the props, and still reading: the bytes come after them.
+    // Held at the input, and still reading: the bytes come after it.
     assert!(poll_once(&mut nav).is_none());
     assert!(is_held(&t));
     assert!(poll_once(&mut bytes).is_none());
@@ -227,9 +194,9 @@ fn a_stream_that_ends_without_the_promised_bytes_resolves_none_and_the_page_stay
         let (answer, pipe) = Answer::fed();
         server.answer("/about/ada", answer);
         let rt = runtime(&server, true);
-        let t = rt.open_tree_tab(ORIGIN).unwrap();
-        let h = t.handle().clone();
-        let mut nav = Box::pin(t.handle().navigate("/about/ada"));
+        let t = rt.open_tab(ORIGIN).unwrap();
+        let h = t.clone();
+        let mut nav = Box::pin(t.navigate("/about/ada"));
         pipe.push(&body);
         assert!(poll_once(&mut nav).is_none());
         assert!(is_held(&t));
@@ -251,26 +218,19 @@ fn bytes_the_announcement_did_not_promise_or_for_another_module_are_never_handed
     let [head, rest, _] = guest_stream(&module, false);
     server.answer("/about/ada", Answer::frames(&[head, rest].concat()));
     let rt = runtime(&server, true);
-    let t = rt.open_tree_tab(ORIGIN).unwrap();
-    run(t.handle().navigate("/about/ada"));
+    let t = rt.open_tab(ORIGIN).unwrap();
+    run(t.navigate("/about/ada"));
     assert!(is_held(&t));
-    assert_eq!(
-        run(t.handle().streamed_module(&ModuleHash::of(&module).0)),
-        None
-    );
+    assert_eq!(run(t.streamed_module(&ModuleHash::of(&module).0)), None);
 
     let server = Server::default();
     let [head, rest, last] = guest_stream(&module, true);
     server.answer("/about/ada", Answer::frames(&[head, rest, last].concat()));
     let rt = runtime(&server, true);
-    let t = rt.open_tree_tab(ORIGIN).unwrap();
-    run(t.handle().navigate("/about/ada"));
-    assert_eq!(
-        run(t.handle().streamed_module(&[0; 32])),
-        None,
-        "another module"
-    );
-    assert!(run(t.handle().streamed_module(&ModuleHash::of(&module).0)).is_some());
+    let t = rt.open_tab(ORIGIN).unwrap();
+    run(t.navigate("/about/ada"));
+    assert_eq!(run(t.streamed_module(&[0; 32])), None, "another module");
+    assert!(run(t.streamed_module(&ModuleHash::of(&module).0)).is_some());
 }
 
 #[test]
@@ -282,8 +242,8 @@ fn an_overtaken_navigation_s_bytes_land_nowhere_and_never_a_newer_one_s() {
     server.answer("/about/ada", slow);
     server.answer("/about/bo", fast);
     let rt = runtime(&server, true);
-    let t = rt.open_tree_tab(ORIGIN).unwrap();
-    let h = t.handle().clone();
+    let t = rt.open_tab(ORIGIN).unwrap();
+    let h = t.clone();
     let (h1, h2, h3) = (h.clone(), h.clone(), h.clone());
     let mut first = Box::pin(async move { h1.navigate("/about/ada").await });
     assert!(poll_once(&mut first).is_none());
@@ -331,9 +291,9 @@ fn closing_the_tab_ends_the_wait_for_the_bytes() {
     let (answer, pipe) = Answer::fed();
     server.answer("/about/ada", answer);
     let rt = runtime(&server, true);
-    let t = rt.open_tree_tab(ORIGIN).unwrap();
-    let h = t.handle().clone();
-    let mut nav = Box::pin(t.handle().navigate("/about/ada"));
+    let t = rt.open_tab(ORIGIN).unwrap();
+    let h = t.clone();
+    let mut nav = Box::pin(t.navigate("/about/ada"));
     let [head, rest, last] = guest_stream(&module, true);
     pipe.push(&head);
     pipe.push(&rest);
@@ -360,14 +320,14 @@ fn a_page_request_lists_the_origin_s_modules_only_from_a_runtime_that_runs_guest
         server.answer("/about/ada", Answer::frames(&body));
     }
     let rt = runtime(&server, true);
-    let t = rt.open_tree_tab(ORIGIN).unwrap();
-    run(t.handle().navigate("/about/ada"));
+    let t = rt.open_tab(ORIGIN).unwrap();
+    run(t.navigate("/about/ada"));
     // Nothing held yet: an empty list, which asks for the bytes.
     assert_eq!(listed(&server, "/about/ada"), [Some(String::new())]);
     let stats = TransferStats::default();
     rt.accept_streamed_module(ORIGIN, hash, module.len(), &compressed(&module), &stats)
         .unwrap();
-    run(t.handle().navigate("/about/ada"));
+    run(t.navigate("/about/ada"));
     assert_eq!(
         listed(&server, "/about/ada"),
         [Some(String::new()), Some(header_of(&[&module]))]
@@ -375,8 +335,8 @@ fn a_page_request_lists_the_origin_s_modules_only_from_a_runtime_that_runs_guest
     // Another origin's tab lists none of this one's.
     let other = "http://other.test";
     server.answer_url(&format!("{other}/about/ada"), Answer::frames(&body));
-    let o = rt.open_tree_tab(other).unwrap();
-    run(o.handle().navigate("/about/ada"));
+    let o = rt.open_tab(other).unwrap();
+    run(o.navigate("/about/ada"));
     let last = server.requests.borrow().last().cloned().unwrap();
     assert_eq!(last.header(HEADER_GUESTS), Some(""));
 
@@ -384,8 +344,8 @@ fn a_page_request_lists_the_origin_s_modules_only_from_a_runtime_that_runs_guest
     let server = Server::default();
     server.answer("/about/ada", Answer::frames(&body));
     let rt = runtime(&server, false);
-    let t = rt.open_tree_tab(ORIGIN).unwrap();
-    run(t.handle().navigate("/about/ada"));
+    let t = rt.open_tab(ORIGIN).unwrap();
+    run(t.navigate("/about/ada"));
     assert_eq!(listed(&server, "/about/ada"), [None]);
 }
 
@@ -505,8 +465,8 @@ fn a_module_from_the_stream_is_on_disk_for_a_new_process_which_lists_it() {
     let [head, rest, _] = guest_stream(&module, false);
     server.answer("/about/ada", Answer::frames(&[head, rest].concat()));
     let rt = runtime(&server, true).with_cache_dir(dir.path());
-    let t = rt.open_tree_tab(ORIGIN).unwrap();
-    run(t.handle().navigate("/about/ada"));
+    let t = rt.open_tab(ORIGIN).unwrap();
+    run(t.navigate("/about/ada"));
     assert_eq!(listed(&server, "/about/ada"), [Some(header_of(&[&module]))]);
     let (found, from) = rt
         .kept_guest_module(ORIGIN, hash, module.len(), &stats)

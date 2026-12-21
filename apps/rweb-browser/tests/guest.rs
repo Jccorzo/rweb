@@ -28,12 +28,13 @@ use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::guest::{FramePhase, GuestPhase, GuestStep, TakenBy, Takeover};
 use rweb_browser::net::ThreadedFetcher;
 use rweb_browser::page::PageFrame;
+use rweb_browser::tab::PageOutput;
 use rweb_browser::tab::{BrowserTab, LoadState, Nav, PageView, Producer, Tasks};
 use rweb_guest::WasmtimeEngine;
 use rweb_runtime::RuntimeLimits;
 use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::native::NativeConfig;
-use rweb_runtime::tab::{PageOutput, TabState};
+use rweb_runtime::tab::TabState;
 use rweb_runtime::transport::LocalFuture;
 use rweb_server::guest::GuestModule;
 use rweb_server::http::{Server, ServerConfig};
@@ -1169,7 +1170,7 @@ fn stopping_the_load_while_the_module_is_fetched_leaves_the_first_frame_not_inte
 /// The page the runtime tab holds for its guest, if it holds one.
 fn held_page(t: &BrowserTab) -> Option<rweb_runtime::PageId> {
     let rt = t.runtime_tab()?;
-    let instance = rt.handle().borrow();
+    let instance = rt.borrow();
     match instance.state() {
         TabState::Held { page, .. } => Some(*page),
         _ => None,
@@ -1204,43 +1205,17 @@ fn the_module_is_fetched_while_the_pages_props_are_held_back() {
     assert!(frame.find("refresh").is_some(), "{}", frame.text());
 }
 
-/// What the runtime tab holds of code: its code bytes and its code cache's (both 0 for a page
-/// that is never interpreted), and how many items the origin's symbol cache has.
-fn code_held(t: &BrowserTab, served: &Served) -> (usize, usize) {
-    let rt = t.runtime_tab().unwrap();
-    let memory = rt.handle().borrow().memory();
-    (
-        memory.code + memory.cache,
-        t.runtime().cache(&served.origin).borrow().len(),
-    )
-}
-
 #[test]
-fn a_guest_page_keeps_none_of_its_code_whether_its_guest_runs_or_not() {
+fn a_guest_page_stays_held_whether_its_guest_runs_or_not() {
     let served = Served::start(orders_server());
     let mut t = tab();
     open(&mut t, &served, ACTIONS);
     assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
-    // The page is held: no loaded page (which compiling makes) exists for it, and its code
-    // was dropped as it came: nothing held, nothing in the symbol cache.
-    let page = held_page(&t).expect("the page is held while its guest runs");
-    {
-        let rt = t.runtime_tab().unwrap();
-        let instance = rt.handle().borrow();
-        assert!(instance.page(page).is_none(), "no compiled page");
-    }
-    assert_eq!(code_held(&t, &served), (0, 0));
-    // No code item was asked for.
-    assert!(
-        !served
-            .paths()
-            .iter()
-            .any(|p| p.starts_with(rweb_protocol::http::SYMBOL_PATH_PREFIX)),
-        "{:?}",
-        served.paths()
-    );
+    // The page is held while its guest runs: the runtime tab keeps no page of its own for it.
+    held_page(&t).expect("the page is held while its guest runs");
+    assert_eq!(t.runtime_tab().unwrap().borrow().current_page(), None);
 
-    // Its guest failing compiles nothing either: the page stays held, not interactive.
+    // Its guest failing leaves the page held, not interactive.
     served.answer(ModuleAnswer::NotFound);
     let mut f = tab();
     open(&mut f, &served, ACTIONS);
@@ -1251,14 +1226,8 @@ fn a_guest_page_keeps_none_of_its_code_whether_its_guest_runs_or_not() {
             ..
         })
     ));
-    let page = held_page(&f).expect("the failed page stays held");
-    {
-        let rt = f.runtime_tab().unwrap();
-        let instance = rt.handle().borrow();
-        assert!(instance.page(page).is_none(), "no compiled page");
-        assert_eq!(instance.current_page(), None);
-    }
-    assert_eq!(code_held(&f, &served), (0, 0));
+    held_page(&f).expect("the failed page stays held");
+    assert_eq!(f.runtime_tab().unwrap().borrow().current_page(), None);
 }
 
 // ---- module bytes kept on disk ----------------------------------------------------------------
@@ -1626,7 +1595,6 @@ fn a_frame_fetched_ahead_shows_at_the_click_and_its_clicks_reach_the_guest_once(
 fn module_from(t: &BrowserTab) -> Vec<rweb_runtime::guest::ModuleFrom> {
     t.runtime_tab()
         .unwrap()
-        .handle()
         .context()
         .stats
         .log()

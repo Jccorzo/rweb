@@ -16,11 +16,11 @@ use std::time::{Duration, Instant};
 use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::net::ThreadedFetcher;
 use rweb_browser::page::PageFrame;
+use rweb_browser::tab::PageOutput;
 use rweb_browser::tab::{BrowserTab, LoadState, Nav, PageView};
 use rweb_runtime::RuntimeLimits;
 use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::native::NativeConfig;
-use rweb_runtime::tab::PageOutput;
 
 /// Drives `f` on this thread, parking between wakes. The deadline is a deadlock guard only.
 fn block_on<F: Future>(f: F) -> F::Output {
@@ -214,8 +214,5 @@ fn no_page_of_the_example_asks_for_or_holds_code() {
             .count();
         let expected = usize::from(path.ends_with("/actions"));
         assert_eq!(code_frames, expected, "{path}: {lines:#?}");
-        // Held: no code, no code cache.
-        let memory = tab.runtime_tab().unwrap().handle().borrow().memory();
-        assert_eq!(memory.code + memory.cache, 0, "{path}: {memory:?}");
     }
 }

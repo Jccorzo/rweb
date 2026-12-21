@@ -7,10 +7,10 @@
 //! refused. Hostile text (control characters, backslashes, userinfo, bad ports, overlong
 //! input) is an error, never a panic.
 //!
-//! Page code's navigation requests are recorded with the page that made them
-//! ([`NavigationRequest`]); [`crate::tab::TabHandle::take_navigation_requests`] hands the
-//! embedder only those of the page the tab still shows, so a request made by a page the user
-//! already left (a task finishing late) is dropped, never followed.
+//! A guest's navigation requests (`Navigator.go`) are recorded with the page that made them
+//! ([`NavigationRequest`]) in that page's own context, and handed to the embedder by
+//! [`crate::guest::GuestPage::take_navigation_requests`]: a page the user left takes its
+//! context, and its requests, with it.
 
 use std::fmt;
 
@@ -19,7 +19,7 @@ use std::fmt;
 pub use rweb_protocol::url::{ParsedUrl, is_loopback_host, parse_url};
 use rweb_protocol::url::{UrlError, check_url_text, url_error};
 
-use crate::bridge::PageId;
+use crate::context::PageId;
 
 /// The longest target accepted, in bytes.
 pub const MAX_TARGET_BYTES: usize = rweb_protocol::url::MAX_URL_BYTES;
@@ -48,12 +48,12 @@ impl NavTarget {
     }
 }
 
-/// A navigation page code asked for, with the page that asked.
+/// A navigation a page asked for, with the page that asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NavigationRequest {
-    /// The page whose code asked.
+    /// The page that asked.
     pub page: Option<PageId>,
-    /// Where to, as page code wrote it (resolved against that page when taken).
+    /// Where to, as the page wrote it (resolved against that page when taken).
     pub target: String,
 }
 
@@ -83,7 +83,7 @@ fn clean(target: &str) -> Result<(), NavError> {
     Ok(check_url_text(target)?)
 }
 
-/// Resolves `target` (a link's `href`, or what page code passed to `Navigator.go`) for a tab
+/// Resolves `target` (a link's `href`, or what a page passed to `Navigator.go`) for a tab
 /// on `origin` showing `current` (its path and query). See the module documentation.
 pub fn resolve(origin: &str, current: &str, target: &str) -> Result<NavTarget, NavError> {
     clean(target)?;

@@ -1,14 +1,14 @@
-//! Capabilities: values page code must hold to reach anything outside its sandbox, and the
+//! Capabilities: what a page must be granted to reach anything outside its sandbox, and the
 //! one state machine that decides whether a use of one is allowed.
 //!
 //! # Tokens
 //!
-//! A capability exists in page code only as a [`CapabilityHandle`] (a token), and only the
-//! runtime mints one: when a page's route header asks for the capability. The token wraps the
-//! SDK's own capability type, made with its runtime-only constructor, around a grant in the
-//! [`GrantTable`]. Page code cannot make one (it is an opaque host value: a struct literal, a
-//! `Default`, a decoded value or a value of a page-declared type of the same name is not one),
-//! and a copy of a token is the same grant.
+//! A capability exists only as a [`CapabilityHandle`] (a token), and only the runtime mints
+//! one: when a page's route header asks for the capability. The token wraps the SDK's own
+//! capability type, made with its runtime-only constructor, around a grant in the
+//! [`GrantTable`]. It never leaves the host: a guest names the capability a request uses by its
+//! kind, and the runtime uses the token it minted for that page (a request for one the page
+//! was not granted stops the guest, see [`crate::guest`]). A copy of a token is the same grant.
 //!
 //! # Grants
 //!
@@ -62,7 +62,7 @@ use rweb::caps::{
 };
 use rweb_protocol::Capability;
 
-use crate::bridge::{PageId, TabId};
+use crate::context::{PageId, TabId};
 use crate::transport::LocalFuture;
 
 /// The most prompts one tab may have waiting at once; further requests are refused.
@@ -782,8 +782,8 @@ enum Held {
     CrossOriginHttp(CrossOriginHttp),
 }
 
-/// A capability as page code holds it: the SDK's capability value, made by the runtime, as an
-/// opaque host value. See the module documentation.
+/// A capability as the runtime holds it for a page: the SDK's capability value, made by the
+/// runtime. See the module documentation.
 #[derive(Clone, Debug)]
 pub struct CapabilityHandle(Rc<Held>);
 

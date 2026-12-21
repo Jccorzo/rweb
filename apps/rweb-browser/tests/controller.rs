@@ -16,6 +16,7 @@ use rweb::data::PageData;
 use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb_browser::address::Address;
 use rweb_browser::embedder::{BrowserEmbedder, ServiceRequest};
+use rweb_browser::tab::PageOutput;
 use rweb_browser::tab::{BrowserTab, LoadState, Nav, PageView, Slot};
 use rweb_browser::tabs::Tabs;
 use rweb_browser::urlbar::{Progress, TypingEvent, UrlBar};
@@ -24,7 +25,6 @@ use rweb_flow::units::Lu;
 use rweb_protocol::frame::{FRAME_HEADER_LEN, STREAM_HEADER_LEN};
 use rweb_protocol::{Capability, CapabilityMask};
 use rweb_runtime::caps::{Answer as Choice, Ask, GrantScope};
-use rweb_runtime::tab::PageOutput;
 use rweb_runtime::transport::{FetchError, Fetcher, LocalFuture, Request, Response};
 use rweb_runtime::{Runtime, RuntimeLimits};
 use support::*;
@@ -194,11 +194,11 @@ fn the_bar_follows_the_load_through_its_stages() {
         poll_once(&mut changed).is_some(),
         "the window is told to redraw"
     );
-    // The page's data is on its way: no code stage.
+    // The page's data is on its way.
     assert_eq!(
         s.tab.url_bar(),
         UrlBar::Loading {
-            progress: Progress::Props
+            progress: Progress::Page
         }
     );
     pipe.push(data);
@@ -220,7 +220,7 @@ fn links_and_navigator_go_across_origins_with_one_history() {
     );
     serve_doc(&s.server, "/b", "B", &[]);
     step(&mut s.tab, |t| t.open(at(ORIGIN, "/a")));
-    let first_runtime_tab = s.tab.runtime_tab().unwrap().handle().context().tab;
+    let first_runtime_tab = s.tab.runtime_tab().unwrap().context().tab;
 
     // A document link.
     let nav = s.tab.follow_link("/b").unwrap();
@@ -238,7 +238,7 @@ fn links_and_navigator_go_across_origins_with_one_history() {
     let nav = click(&mut s.tab, "go").expect("the page asked to navigate");
     drive(&mut s.tab, nav);
     assert_eq!(title(&mut s.tab), "C on the other origin");
-    let second = s.tab.runtime_tab().unwrap().handle().context();
+    let second = s.tab.runtime_tab().unwrap().context();
     assert_eq!(second.origin, OTHER);
     assert_ne!(second.tab, first_runtime_tab);
     assert_eq!(
@@ -533,7 +533,7 @@ fn closing_a_tab_releases_its_memory_and_gpu_account() {
     let mut tabs = Tabs::new(s.runtime.clone());
     let nav = tabs.active_mut().open(at(ORIGIN, "/a"));
     drive(tabs.active_mut(), nav);
-    let handle = tabs.active().runtime_tab().unwrap().handle().clone();
+    let handle = tabs.active().runtime_tab().unwrap().clone();
     // What a scene view charges the tab's account.
     let reservation = handle
         .context()
@@ -545,15 +545,14 @@ fn closing_a_tab_releases_its_memory_and_gpu_account() {
         .unwrap();
     let ledger = s.runtime.gpu_ledger(ORIGIN);
     assert_eq!(ledger.borrow().used(), 4096);
-    // The page's data is held; no code ever is.
+    // The page's data is held.
     let memory = handle.borrow().memory();
-    assert!(memory.props > 0, "{memory:?}");
-    assert_eq!(memory.code + memory.cache, 0, "{memory:?}");
+    assert!(memory.page > 0, "{memory:?}");
 
     assert!(tabs.close(0));
     assert_eq!(handle.state_name(), "closed");
     let memory = handle.borrow().memory();
-    assert_eq!(memory.code + memory.props + memory.history, 0, "{memory:?}");
+    assert_eq!(memory.page + memory.history, 0, "{memory:?}");
     // The account is closed: nothing more is granted, and what the view held goes with the
     // view (the window drops it with the tab).
     assert!(

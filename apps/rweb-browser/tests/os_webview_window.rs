@@ -51,13 +51,13 @@ mod mac {
     use rweb_browser::gpui::{BrowserWindow, NativeWebViews, PlatformFilePicker};
     use rweb_browser::history::Engine;
     use rweb_browser::net::ThreadedFetcher;
+    use rweb_browser::tab::PageOutput;
     use rweb_browser::tab::{LoadState, PageView, Slot};
     use rweb_browser::urlbar::EngineBadge;
     use rweb_browser::web::{WebProfile, WebSurfaces};
     use rweb_runtime::RuntimeLimits;
     use rweb_runtime::cookies::CookieJar;
     use rweb_runtime::native::NativeConfig;
-    use rweb_runtime::tab::PageOutput;
     use rweb_webview::os::{MacSurfaceRef, MacWebViews, NativeState, perform_menu_item};
     use rweb_webview::surface::SurfaceBounds;
     use rweb_webview::{SurfaceId, WebFallbackMode};

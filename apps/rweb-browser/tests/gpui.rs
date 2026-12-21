@@ -36,12 +36,12 @@ use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::find::FindBar;
 use rweb_browser::gpui::{BrowserWindow, FilePicker, NativeWebViews};
 use rweb_browser::net::ThreadedFetcher;
+use rweb_browser::tab::PageOutput;
 use rweb_browser::tab::{LoadState, PageView};
 use rweb_flow::gpui::DocumentFlowEvent;
 use rweb_protocol::{Capability, CapabilityMask};
 use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::native::NativeConfig;
-use rweb_runtime::tab::PageOutput;
 use rweb_runtime::transport::{Fetcher, LocalFuture};
 use rweb_runtime::{Runtime, RuntimeLimits};
 
@@ -764,9 +764,7 @@ async fn navigator_go_moves_the_tab_to_another_origin(cx: &mut TestAppContext) {
     );
     go(&h, cx, "/nav/elsewhere");
     h.ready(cx).await;
-    let first = h.update(cx, |w, _| {
-        w.active().runtime_tab().unwrap().handle().context().tab
-    });
+    let first = h.update(cx, |w, _| w.active().runtime_tab().unwrap().context().tab);
     h.frame(cx, |w, cx| w.within("page").click("go", cx));
     h.until(cx, "the other origin's page", |w, _| {
         w.active().address().map(|a| a.origin.as_str()) == Some("http://localhost:4000")
@@ -775,9 +773,7 @@ async fn navigator_go_moves_the_tab_to_another_origin(cx: &mut TestAppContext) {
     .await;
     h.frame(cx, |_, _| ());
     assert_eq!(h.document_title(cx), "Elsewhere");
-    let second = h.update(cx, |w, _| {
-        w.active().runtime_tab().unwrap().handle().context().tab
-    });
+    let second = h.update(cx, |w, _| w.active().runtime_tab().unwrap().context().tab);
     assert_ne!(first, second, "a new runtime tab for the new origin");
     h.frame(cx, |w, _| {
         assert_eq!(

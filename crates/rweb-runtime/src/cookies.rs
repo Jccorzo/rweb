@@ -22,8 +22,8 @@
 //!
 //! The native fetcher, given a jar (`NativeFetcher::with_cookies`), consults it at every hop
 //! of the redirects it follows, as the request's [`Credentials`](crate::transport::Credentials)
-//! say. Page code never reaches it: nothing in the host table or the capabilities reads or
-//! writes cookies, and the fetcher removes `Set-Cookie` from the responses it hands back.
+//! say. A page never reaches it: nothing a guest can ask for reads or writes cookies, and the
+//! fetcher removes `Set-Cookie` from the responses it hands back.
 
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

@@ -46,11 +46,10 @@ pub fn guest_engine() -> Result<Rc<dyn rweb_runtime::guest::GuestEngine>, String
 }
 
 /// The browser's runtime: over `fetcher` and `embedder` with `limits`, timing transfers from
-/// now, asking for document and scene pages as their data (the browser draws documents in
-/// `rweb_flow`'s view and scenes in `rweb_3d`'s, with no page code run for them), never
-/// interpreting a page's code (an interactive page runs only as a guest, on the engine the
-/// caller gives it with [`Runtime::with_guest_engine`]), and keeping the guest modules it
-/// fetched under `cache_dir` when given (else in memory).
+/// now, and keeping the guest modules it fetched under `cache_dir` when given (else in memory).
+/// Document and scene pages come as their data (the browser draws documents in `rweb_flow`'s
+/// view and scenes in `rweb_3d`'s); an interactive page runs as a guest, on the engine the
+/// caller gives it with [`Runtime::with_guest_engine`].
 pub fn runtime(
     fetcher: Rc<dyn Fetcher>,
     embedder: Rc<dyn Embedder>,
@@ -58,10 +57,7 @@ pub fn runtime(
     cache_dir: Option<std::path::PathBuf>,
 ) -> Runtime {
     let start = Instant::now();
-    let rt = Runtime::new(fetcher, embedder, limits)
-        .with_clock(Rc::new(move || start.elapsed()))
-        .with_page_data(rweb_protocol::http::DataKinds::ALL)
-        .without_interpreter();
+    let rt = Runtime::new(fetcher, embedder, limits).with_clock(Rc::new(move || start.elapsed()));
     match cache_dir {
         Some(dir) => rt.with_cache_dir(dir),
         None => rt,

@@ -1,6 +1,5 @@
 //! A scripted server for the runtime's tests: canned and hand-fed responses by URL, frame
-//! streams built from module sources or from a page's data, and an executor-free way to drive
-//! futures.
+//! streams of guest pages and of a page's data, and an executor-free way to drive futures.
 
 #![allow(dead_code)]
 
@@ -13,10 +12,8 @@ use std::task::{Context, Poll, Waker};
 
 use futures_core::Stream;
 use rweb_protocol::frame::{Compressed, StreamFlags};
-use rweb_protocol::payload::{
-    BundleItem, CodeBundle, EntryPoint, ManifestItem, ModuleManifest, RouteHeader, ServerError,
-};
-use rweb_protocol::{CapabilityMask, Frame, FrameEncoder, SymbolHash, http};
+use rweb_protocol::payload::{GuestBytes, GuestInput, GuestModule, RouteHeader, ServerError};
+use rweb_protocol::{CapabilityMask, Frame, FrameEncoder, http};
 use rweb_runtime::transport::{Body, FetchError, Fetcher, LocalFuture, Request, Response};
 
 pub const ORIGIN: &str = "http://app.test";
@@ -169,73 +166,92 @@ impl Fetcher for Server {
     }
 }
 
-/// A page stream's parts, encoded separately so a test can feed them one by one.
-pub struct PageBytes {
+/// The module a guest stream announces unless a test says otherwise.
+pub const MODULE: [u8; 32] = [7; 32];
+
+/// A guest page's stream, by parts a test can feed one by one: the module's announcement and
+/// the route header (`head`), the first frame (`frame`), the module's input (`input`), and the
+/// module's bytes when the stream carries them, with the stream's end (`tail`).
+pub struct GuestBytesParts {
     pub head: Vec<u8>,
-    pub code: Vec<u8>,
-    pub props: Vec<u8>,
+    pub frame: Vec<u8>,
+    pub input: Vec<u8>,
+    pub tail: Vec<u8>,
 }
 
-impl PageBytes {
+impl GuestBytesParts {
     pub fn all(&self) -> Vec<u8> {
-        let mut v = self.head.clone();
-        v.extend_from_slice(&self.code);
-        v.extend_from_slice(&self.props);
-        v
+        [&self.head[..], &self.frame, &self.input, &self.tail].concat()
     }
 }
 
-/// Module items: each module's source is split at lines starting `// item` so items can be
-/// shared and cached separately; a module without such lines is one item.
-pub fn items_of(source: &str) -> Vec<String> {
-    let mut items = Vec::new();
-    let mut cur = String::new();
-    for line in source.lines() {
-        if line.starts_with("// item") && !cur.is_empty() {
-            items.push(cur.trim_end_matches('\n').to_owned());
-            cur.clear();
-        }
-        cur.push_str(line);
-        cur.push('\n');
-    }
-    if !cur.is_empty() {
-        items.push(cur.trim_end_matches('\n').to_owned());
-    }
-    items
-}
-
-pub struct PageSpec<'a> {
-    pub target: &'a str,
-    pub entry: Option<(&'a str, &'a str)>,
+/// What a guest page's stream holds.
+pub struct GuestSpec {
+    pub target: String,
     pub caps: CapabilityMask,
-    pub modules: &'a [(&'a str, &'a str)],
-    /// Items the client is believed to hold (not bundled).
-    pub cached: &'a [SymbolHash],
-    pub props: Option<Vec<u8>>,
-    pub flags: StreamFlags,
-    pub error: Option<(u16, &'a str)>,
+    /// The announcement, or none (a page the server offers no module for).
+    pub module: Option<GuestModule>,
+    pub frame: Option<Vec<u8>>,
+    pub input: Option<Vec<u8>>,
+    /// The module's bytes, carried after the input.
+    pub bytes: Option<Vec<u8>>,
+    pub error: Option<(u16, String)>,
 }
 
-impl<'a> PageSpec<'a> {
-    pub fn page(
-        target: &'a str,
-        entry: (&'a str, &'a str),
-        modules: &'a [(&'a str, &'a str)],
-    ) -> Self {
+impl GuestSpec {
+    /// A page of route `target` whose module ([`MODULE`], at its address) starts with input
+    /// `input`.
+    pub fn page(target: &str) -> Self {
         Self {
-            target,
-            entry: Some(entry),
+            target: target.to_owned(),
             caps: CapabilityMask::EMPTY,
-            modules,
-            cached: &[],
-            props: None,
-            flags: StreamFlags::NONE,
+            module: Some(GuestModule {
+                module: MODULE,
+                size: 8,
+                contract: rweb_view::guest::CONTRACT,
+                level: rweb_view::vocab::LEVEL,
+                bytes: GuestBytes::Address,
+            }),
+            frame: None,
+            input: Some(b"input".to_vec()),
+            bytes: None,
             error: None,
         }
     }
 
-    pub fn props(mut self, bytes: Vec<u8>) -> Self {
-        self.props = Some(bytes);
+    /// The same, announcing `module` instead.
+    pub fn module(mut self, module: GuestModule) -> Self {
+        self.module = Some(module);
+        self
+    }
+
+    /// The same, with no module announced.
+    pub fn without_module(mut self) -> Self {
+        self.module = None;
+        self
+    }
+
+    /// The same, with first frame `bytes`.
+    pub fn frame(mut self, bytes: &[u8]) -> Self {
+        self.frame = Some(bytes.to_vec());
+        self
+    }
+
+    /// The same, with no input.
+    pub fn without_input(mut self) -> Self {
+        self.input = None;
+        self
+    }
+
+    /// The same, carrying the module's `bytes` after the input (as raw bytes: the
+    /// announcement says they follow, with their size, and its hash is theirs).
+    pub fn streamed(mut self, bytes: &[u8]) -> Self {
+        if let Some(m) = &mut self.module {
+            m.module = rweb_runtime::guest::ModuleHash::of(bytes).0;
+            m.size = bytes.len() as u32;
+            m.bytes = GuestBytes::Stream;
+        }
+        self.bytes = Some(bytes.to_vec());
         self
     }
 
@@ -244,95 +260,81 @@ impl<'a> PageSpec<'a> {
         self
     }
 
-    pub fn cached(mut self, hashes: &'a [SymbolHash]) -> Self {
-        self.cached = hashes;
+    /// The same, failing on the server after the route header.
+    pub fn error(mut self, status: u16, message: &str) -> Self {
+        self.error = Some((status, message.to_owned()));
         self
     }
 
-    pub fn error(mut self, status: u16, message: &'a str) -> Self {
-        self.error = Some((status, message));
-        self
-    }
-
-    pub fn encode(&self) -> PageBytes {
-        let mut manifests = Vec::new();
-        let mut bundle = CodeBundle::default();
-        for (name, source) in self.modules {
-            let mut items = Vec::new();
-            for item in items_of(source) {
-                let b = BundleItem::new(item);
-                let bundled = !self.cached.contains(&b.hash);
-                items.push(ManifestItem {
-                    hash: b.hash,
-                    bundled,
-                });
-                if bundled && !bundle.items.iter().any(|i| i.hash == b.hash) {
-                    bundle.items.push(b);
-                }
-            }
-            manifests.push(ModuleManifest {
-                name: (*name).to_owned(),
-                items,
-            });
+    pub fn encode(&self) -> GuestBytesParts {
+        let mut enc = FrameEncoder::new(StreamFlags::NONE);
+        if let Some(m) = &self.module {
+            enc.push(&Frame::GuestModule(m.clone())).unwrap();
         }
-        let header = RouteHeader {
-            target: self.target.to_owned(),
-            entry: self.entry.map(|(m, f)| EntryPoint {
-                module: m.to_owned(),
-                function: f.to_owned(),
-            }),
+        enc.push(&Frame::RouteHeader(RouteHeader {
+            target: self.target.clone(),
+            entry: None,
             capabilities: self.caps,
-            modules: manifests,
-        };
-        let mut enc = FrameEncoder::new(self.flags);
-        enc.push(&Frame::RouteHeader(header)).unwrap();
+            modules: Vec::new(),
+        }))
+        .unwrap();
         let head = enc.take_bytes();
-        let mut code = Vec::new();
-        if !bundle.items.is_empty() {
-            let raw = bundle.encode();
-            enc.push(&Frame::CodeBundle(Compressed {
-                uncompressed_len: raw.len() as u32,
-                bytes: zstd::encode_all(&raw[..], 3).unwrap(),
-            }))
-            .unwrap();
-            code = enc.take_bytes();
-        }
-        let mut props = Vec::new();
-        if let Some((status, message)) = self.error {
+        if let Some((status, message)) = &self.error {
             enc.push(&Frame::ServerError(ServerError {
-                status,
-                message: message.to_owned(),
+                status: *status,
+                message: message.clone(),
             }))
             .unwrap();
-            props = enc.take_bytes();
-        } else if let Some(p) = &self.props {
-            enc.push(&Frame::InitialProps(p.clone())).unwrap();
-            props = enc.take_bytes();
+            let tail = [enc.take_bytes(), enc.finish().unwrap()].concat();
+            return GuestBytesParts {
+                head,
+                frame: Vec::new(),
+                input: Vec::new(),
+                tail,
+            };
         }
-        props.extend(enc.finish().unwrap());
-        PageBytes { head, code, props }
+        if let Some(f) = &self.frame {
+            enc.push(&Frame::FirstFrame(compress(f))).unwrap();
+        }
+        let frame = enc.take_bytes();
+        if let Some(i) = &self.input {
+            enc.push(&Frame::GuestInput(GuestInput { input: i.clone() }))
+                .unwrap();
+        }
+        enc.push(&Frame::InitialProps(Vec::new())).unwrap();
+        let input = enc.take_bytes();
+        if let Some(b) = &self.bytes {
+            enc.push(&Frame::GuestBytes(compress(b))).unwrap();
+        }
+        let tail = [enc.take_bytes(), enc.finish().unwrap()].concat();
+        GuestBytesParts {
+            head,
+            frame,
+            input,
+            tail,
+        }
     }
 }
 
-/// A page-data answer for route `target`: its route header and `data` (what a runtime that
-/// draws data asks for).
+/// `bytes`, zstd-compressed as a frame carries them.
+pub fn compress(bytes: &[u8]) -> Compressed {
+    Compressed {
+        uncompressed_len: bytes.len() as u32,
+        bytes: zstd::encode_all(bytes, 3).unwrap(),
+    }
+}
+
+/// A page-data answer for route `target`: its route header and `data`.
 pub fn data_page(target: &str, data: &rweb::data::PageData) -> Vec<u8> {
     let mut enc = FrameEncoder::new(StreamFlags::PAGE_DATA);
     enc.push(&Frame::RouteHeader(RouteHeader {
         target: target.to_owned(),
-        entry: Some(EntryPoint {
-            module: "m".into(),
-            function: "page".into(),
-        }),
+        entry: None,
         capabilities: CapabilityMask::EMPTY,
         modules: Vec::new(),
     }))
     .unwrap();
-    let raw = data.encode().unwrap();
-    let c = Compressed {
-        uncompressed_len: raw.len() as u32,
-        bytes: zstd::encode_all(&raw[..], 3).unwrap(),
-    };
+    let c = compress(&data.encode().unwrap());
     enc.push(&match data {
         rweb::data::PageData::Document(_) => Frame::Document(c),
         rweb::data::PageData::Scene(_) => Frame::Scene(c),
@@ -341,10 +343,6 @@ pub fn data_page(target: &str, data: &rweb::data::PageData) -> Vec<u8> {
     let mut bytes = enc.take_bytes();
     bytes.extend(enc.finish().unwrap());
     bytes
-}
-
-pub fn hash_of(item: &str) -> SymbolHash {
-    SymbolHash::of(item.as_bytes())
 }
 
 /// Polls `f` to completion without an executor: every future in these tests is woken by the

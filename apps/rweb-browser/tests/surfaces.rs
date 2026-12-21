@@ -7,9 +7,9 @@
 mod sites;
 
 use rweb_browser::history::Engine;
+use rweb_browser::tab::PageOutput;
 use rweb_browser::tab::{BrowserTab, Finished, LoadState, NotShown, Slot, WebPhase};
 use rweb_browser::urlbar::Progress;
-use rweb_runtime::tab::PageOutput;
 use rweb_webview::scripted::{Call, Pending, ScriptedFactory, ScriptedSurface};
 use rweb_webview::surface::{Frame, NavigationResponse, Scroll, SurfaceBounds, SurfaceError};
 use rweb_webview::{SurfaceState, UnlistedHtml, WebFallbackMode};

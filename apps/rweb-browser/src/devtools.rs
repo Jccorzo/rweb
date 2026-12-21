@@ -16,8 +16,8 @@
 
 use rweb_protocol::cookie::{Cookie, CookieDomain, CookieUrl, Expiry, SameSite};
 use rweb_runtime::Diagnostic;
+use rweb_runtime::TabId;
 use rweb_runtime::ahead::{AheadEntry, AheadPhase};
-use rweb_runtime::bridge::TabId;
 use rweb_runtime::console::{ConsoleLine, Stream};
 use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::transport::{TransferEvent, TransferKind};
@@ -211,7 +211,7 @@ impl Snapshot {
                 ..Self::default()
             };
         };
-        let h = t.handle();
+        let h = t;
         let ctx = h.context();
         let limits = tab.runtime().limits();
         let instance = h.borrow();
@@ -444,14 +444,14 @@ mod tests {
                 TransferEvent {
                     at: Some(Duration::from_micros(112_300)),
                     kind: TransferKind::Frame {
-                        kind: "code",
+                        kind: "first frame",
                         bytes: 4200,
                     },
                 },
                 TransferEvent {
                     at: None,
                     kind: TransferKind::Frame {
-                        kind: "props",
+                        kind: "guest input",
                         bytes: 12,
                     },
                 },
@@ -463,8 +463,8 @@ mod tests {
             [
                 "+0.0 ms  request  http://127.0.0.1:1/orders",
                 "+10.0 ms  answer  200  reused connection",
-                "+12.3 ms  code  4.1 KB",
-                "-  props  12 B"
+                "+12.3 ms  first frame  4.1 KB",
+                "-  guest input  12 B"
             ]
         );
         assert_eq!(bytes_text(3 * 1_048_576), "3.0 MB");

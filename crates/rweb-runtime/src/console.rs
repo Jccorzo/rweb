@@ -1,49 +1,37 @@
-//! A tab's console: what page code prints, kept for the embedder's devtools and bounded in
+//! A page's console: what its guest logged, kept for the embedder's devtools and bounded in
 //! bytes.
 //!
-//! Every engine the runtime makes is sandboxed, so page code has no output of its own: hot-ui
-//! refuses `println!`, `print!`, `eprintln!`, `eprint!` and `dbg!` in a sandboxed engine unless
-//! the embedder gives it a sink. The runtime gives each page's engine one that appends to its
-//! tab's [`Console`]: the text never reaches the host process's stdout or stderr. The console
+//! A guest has no output of its own: what it logs reaches the host as the `log` records of its
+//! output (`docs/GUEST.md`), and the runtime appends each line to its page's [`Console`] (see
+//! [`crate::guest`]): the text never reaches the host process's stdout or stderr. The console
 //! holds at most [`crate::RuntimeLimits::max_console_bytes`]; the oldest lines go first, and a
-//! line longer than the whole bound is cut. A page that prints without end costs its fuel and
+//! line longer than the whole bound is cut. A guest that logs without end costs its calls and
 //! never more memory than the bound.
 
 use std::collections::VecDeque;
 
-use hot_ui::OutputStream;
-
-use crate::bridge::PageId;
+use crate::context::PageId;
 
 /// Bytes a line costs beyond its text, so that empty lines are bounded too.
 pub const LINE_OVERHEAD: usize = 32;
 
-/// Which macro printed a line.
+/// Which stream a line went to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stream {
-    /// `println!`, `print!`.
+    /// An ordinary log line.
     Stdout,
-    /// `eprintln!`, `eprint!`, `dbg!`.
+    /// An error line, or a panic's message.
     Stderr,
 }
 
-impl From<OutputStream> for Stream {
-    fn from(s: OutputStream) -> Self {
-        match s {
-            OutputStream::Stdout => Self::Stdout,
-            _ => Self::Stderr,
-        }
-    }
-}
-
-/// One print.
+/// One log line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConsoleLine {
     /// The stream.
     pub stream: Stream,
-    /// The page whose code printed it, when a page was running.
+    /// The page that logged it.
     pub page: Option<PageId>,
-    /// The text, as printed (a `println!` ends in `\n`); cut to fit the bound.
+    /// The text, as logged (ending in `\n`); cut to fit the bound.
     pub text: String,
 }
 

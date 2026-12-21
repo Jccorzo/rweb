@@ -1,7 +1,6 @@
-//! Pages drawn from data: a runtime that draws document and scene pages from their data says
-//! so in its page requests, and keeps such a page's value as it came: nothing requested,
-//! compiled or run for it. The tab's states, its navigation guard, history and memory account
-//! treat it as any other page.
+//! Pages drawn from data: a tab keeps a document or scene page's value as it came, with
+//! nothing else requested for it. The tab's states, its navigation guard, history and memory
+//! account treat it as any other page.
 
 mod support;
 
@@ -11,20 +10,14 @@ use rweb::data::PageData;
 use rweb::doc::{DocBlock, Document};
 use rweb::scene::{Camera3d, Scene3dDesc};
 use rweb_protocol::frame::{Compressed, StreamFlags};
-use rweb_protocol::http::{self, DataKinds};
-use rweb_protocol::payload::{EntryPoint, RouteHeader, ServerError};
+use rweb_protocol::http;
+use rweb_protocol::payload::{RouteHeader, ServerError};
 use rweb_protocol::{CapabilityMask, Frame, FrameEncoder};
-use rweb_runtime::tab::{PageOutput, TabError, View};
-use rweb_runtime::tree::{TreeElement, TreeTab};
-use rweb_runtime::{DefaultEmbedder, Runtime, RuntimeLimits};
+use rweb_runtime::guest::{GuestEngine, StopReason, VerifiedModule};
+use rweb_runtime::tab::{TabError, View};
+use rweb_runtime::transport::LocalFuture;
+use rweb_runtime::{DefaultEmbedder, Runtime, RuntimeLimits, TabHandle};
 use support::*;
-
-const PAGES: &str = "\
-use rweb::prelude::*;
-// item
-pub fn detail(id: u64) -> Document {
-    Document::new().title(format!(\"Order #{}\", id))
-}";
 
 fn doc(title: &str) -> Document {
     Document::new()
@@ -43,10 +36,7 @@ fn data_stream(target: &str, data: Option<&PageData>) -> (Vec<u8>, Vec<u8>) {
     let mut enc = FrameEncoder::new(StreamFlags::PAGE_DATA);
     enc.push(&Frame::RouteHeader(RouteHeader {
         target: target.to_owned(),
-        entry: Some(EntryPoint {
-            module: "pages".into(),
-            function: "detail".into(),
-        }),
+        entry: None,
         capabilities: CapabilityMask::EMPTY,
         modules: Vec::new(),
     }))
@@ -76,96 +66,98 @@ fn whole(target: &str, data: &PageData) -> Vec<u8> {
     head
 }
 
+/// An engine that is never asked for anything: the runtime tab only holds pages for it.
+struct NoEngine;
+
+impl GuestEngine for NoEngine {
+    fn compile(
+        &self,
+        _: VerifiedModule,
+    ) -> LocalFuture<Result<Rc<dyn rweb_runtime::guest::GuestModule>, StopReason>> {
+        unreachable!("the tab never compiles a module")
+    }
+}
+
 fn runtime(server: &Server) -> Runtime {
     Runtime::new(
         Rc::new(server.clone()),
         Rc::new(DefaultEmbedder),
         RuntimeLimits::DEFAULT,
     )
-    .with_page_data(DataKinds::ALL)
+    .with_guest_engine(Rc::new(NoEngine))
 }
 
-fn tab(rt: &Runtime) -> TreeTab {
-    rt.open_tree_tab(ORIGIN).unwrap()
+fn tab(rt: &Runtime) -> TabHandle {
+    rt.open_tab(ORIGIN).unwrap()
 }
 
-fn shown(view: &View<TreeElement>) -> String {
-    match view {
+/// What `t` shows: a data page, or `held` for a page held for its guest.
+fn shown(t: &TabHandle) -> String {
+    match t.view() {
         View::Page {
-            output: PageOutput::Document(d),
+            data: PageData::Document(d),
             banner: None,
             ..
         } => format!("document {}", d.title.as_deref().unwrap_or("")),
         View::Page {
-            output: PageOutput::Scene(_),
+            data: PageData::Scene(_),
             banner: None,
             ..
         } => "scene".into(),
-        View::Page {
-            output: PageOutput::Element(_),
-            banner: None,
-            ..
-        } => "element".into(),
+        View::Blank if t.state_name() == "held" => "held".into(),
         other => format!("{other:?}"),
     }
 }
 
 #[test]
-fn a_document_page_comes_as_its_value_and_no_code_is_requested_or_compiled() {
+fn a_document_page_comes_as_its_value_and_nothing_else_is_requested() {
     let server = Server::default();
     let (answer, pipe) = Answer::fed();
     server.answer("/orders/7", answer);
     let rt = runtime(&server);
-    let mut t = tab(&rt);
+    let t = tab(&rt);
     let data = PageData::Document(doc("Order #7"));
     let (head, rest) = data_stream("/orders/{id}", Some(&data));
-    let h = t.handle().clone();
+    let h = t.clone();
     let mut nav = Box::pin(async move { h.navigate("/orders/7").await });
     assert!(poll_once(&mut nav).is_none());
-    assert_eq!(t.handle().state_name(), "fetching");
+    assert_eq!(t.state_name(), "fetching");
     pipe.push(&head);
     assert!(poll_once(&mut nav).is_none());
-    // The header said the page comes as data: no code is on its way, none is compiled.
-    assert_eq!(t.handle().state_name(), "awaiting-data");
+    // The header said the page comes as data.
+    assert_eq!(t.state_name(), "awaiting-data");
     pipe.push(&rest);
     pipe.close();
     assert!(poll_once(&mut nav).is_some());
-    assert_eq!(t.handle().state_name(), "ready");
+    assert_eq!(t.state_name(), "ready");
 
     // The request said which kinds this runtime draws from data.
     let requests = server.requests.borrow().clone();
-    assert_eq!(requests.len(), 1, "one request: no symbol fetch");
+    assert_eq!(requests.len(), 1, "one request");
     assert_eq!(
         requests[0].header(http::HEADER_DATA),
         Some("document, scene")
     );
     assert_eq!(requests[0].header(http::HEADER_MODE), Some("full"));
 
-    let view = t.render();
-    assert_eq!(shown(&view), "document Order #7");
+    assert_eq!(shown(&t), "document Order #7");
     let View::Page {
         page,
-        output: PageOutput::Document(d),
+        data: PageData::Document(d),
         ..
-    } = &view
+    } = t.view()
     else {
         unreachable!()
     };
-    assert_eq!(d, &doc("Order #7"));
-    let instance = t.handle().borrow();
-    assert!(instance.page(*page).is_none(), "no compiled page");
-    let kept = instance.data_page(*page).unwrap();
+    assert_eq!(d, doc("Order #7"));
+    let instance = t.borrow();
+    let kept = instance.data_page(page).unwrap();
     assert_eq!(kept.path, "/orders/7");
     assert_eq!(kept.data, data);
     assert_eq!(kept.bytes, data.encode().unwrap().len());
-    assert_eq!(
-        instance.cache().borrow().len(),
-        0,
-        "no item came or was cached"
-    );
-    // The data counts as the shown page's, as props do.
-    assert_eq!(instance.memory().code, 0);
-    assert_eq!(instance.memory().props, kept.bytes);
+    // The data counts as the shown page's.
+    assert_eq!(instance.memory().page, kept.bytes);
+    assert_eq!(instance.memory().history, 0);
 }
 
 #[test]
@@ -174,14 +166,13 @@ fn a_scene_page_comes_as_its_scene() {
     let data = PageData::Scene(Box::new(scene()));
     server.answer("/showroom", Answer::frames(&whole("/showroom", &data)));
     let rt = runtime(&server);
-    let mut t = tab(&rt);
-    run(t.handle().navigate("/showroom"));
-    let view = t.render();
-    assert_eq!(shown(&view), "scene");
+    let t = tab(&rt);
+    run(t.navigate("/showroom"));
+    assert_eq!(shown(&t), "scene");
     let View::Page {
-        output: PageOutput::Scene(s),
+        data: PageData::Scene(s),
         ..
-    } = view
+    } = t.view()
     else {
         unreachable!()
     };
@@ -189,66 +180,38 @@ fn a_scene_page_comes_as_its_scene() {
 }
 
 #[test]
-fn a_runtime_that_does_not_draw_data_sends_no_header() {
-    let server = Server::default();
-    server.answer(
-        "/orders/7",
-        Answer::frames(
-            &PageSpec::page("/orders/{id}", ("pages", "detail"), &[("pages", PAGES)])
-                .props(Vec::new())
-                .encode()
-                .all(),
-        ),
-    );
-    let rt = Runtime::new(
-        Rc::new(server.clone()),
-        Rc::new(DefaultEmbedder),
-        RuntimeLimits::DEFAULT,
-    );
-    assert_eq!(rt.page_data(), DataKinds::NONE);
-    let mut t = tab(&rt);
-    run(t.handle().navigate("/orders/7"));
-    assert_eq!(server.requests.borrow()[0].header(http::HEADER_DATA), None);
-    // It runs the page's code, as before.
-    assert_eq!(shown(&t.render()), "document Order #7");
-}
-
-#[test]
 fn back_forward_and_reload_treat_a_data_page_as_any_other() {
     let server = Server::default();
     let first = PageData::Document(doc("Orders"));
     server.answer("/orders", Answer::frames(&whole("/orders", &first)));
-    server.answer(
-        "/orders/7",
-        Answer::frames(
-            &PageSpec::page("/orders/{id}", ("pages", "detail"), &[("pages", PAGES)])
-                .props(Vec::new())
-                .encode()
-                .all(),
-        ),
-    );
+    let guest = GuestSpec::page("/orders/{id}").encode().all();
+    for _ in 0..2 {
+        server.answer("/orders/7", Answer::frames(&guest));
+    }
     let rt = runtime(&server);
-    let mut t = tab(&rt);
-    run(t.handle().navigate("/orders"));
-    assert_eq!(shown(&t.render()), "document Orders");
-    // A page whose server sent its code still runs it.
-    run(t.handle().navigate("/orders/7"));
-    assert_eq!(shown(&t.render()), "document Order #7");
+    let t = tab(&rt);
+    run(t.navigate("/orders"));
+    assert_eq!(shown(&t), "document Orders");
+    // An interactive page between: held for its guest.
+    run(t.navigate("/orders/7"));
+    assert_eq!(shown(&t), "held");
     // Back to the kept data page: no request.
-    assert!(run(t.handle().back()));
+    assert!(run(t.back()));
     assert_eq!(server.requests_to("/orders"), 1);
-    assert_eq!(shown(&t.render()), "document Orders");
-    assert!(run(t.handle().forward()));
-    assert_eq!(shown(&t.render()), "document Order #7");
-    assert!(run(t.handle().back()));
+    assert_eq!(shown(&t), "document Orders");
+    // Forward to the held page: it is loaded again (a tab keeps no guest page).
+    assert!(run(t.forward()));
+    assert_eq!(server.requests_to("/orders/7"), 2);
+    assert_eq!(shown(&t), "held");
+    assert!(run(t.back()));
     // Reload asks again, as data again.
     let again = PageData::Document(doc("Orders, again"));
     server.answer("/orders", Answer::frames(&whole("/orders", &again)));
-    run(t.handle().reload());
+    run(t.reload());
     assert_eq!(server.requests_to("/orders"), 2);
-    assert_eq!(shown(&t.render()), "document Orders, again");
+    assert_eq!(shown(&t), "document Orders, again");
     let (history, cursor) = {
-        let tab = t.handle().borrow();
+        let tab = t.borrow();
         let (h, c) = tab.history();
         (h.iter().map(|e| e.path.clone()).collect::<Vec<_>>(), c)
     };
@@ -266,16 +229,16 @@ fn a_late_data_page_of_an_older_navigation_is_dropped() {
         Answer::frames(&whole("/orders/{id}", &PageData::Document(doc("Order #2")))),
     );
     let rt = runtime(&server);
-    let mut t = tab(&rt);
-    let h = t.handle().clone();
+    let t = tab(&rt);
+    let h = t.clone();
     let mut first = Box::pin(async move { h.navigate("/orders/1").await });
     assert!(poll_once(&mut first).is_none());
-    run(t.handle().navigate("/orders/2"));
+    run(t.navigate("/orders/2"));
     pipe.push(&whole("/orders/{id}", &PageData::Document(doc("Order #1"))));
     pipe.close();
     assert!(poll_once(&mut first).is_some());
-    assert_eq!(shown(&t.render()), "document Order #2");
-    assert_eq!(t.handle().borrow().history().0.len(), 1);
+    assert_eq!(shown(&t), "document Order #2");
+    assert_eq!(t.borrow().history().0.len(), 1);
 }
 
 #[test]
@@ -295,10 +258,7 @@ fn a_failed_load_or_bad_data_fails_the_navigation() {
     let mut enc = FrameEncoder::new(StreamFlags::PAGE_DATA);
     enc.push(&Frame::RouteHeader(RouteHeader {
         target: "/orders/{id}".into(),
-        entry: Some(EntryPoint {
-            module: "pages".into(),
-            function: "detail".into(),
-        }),
+        entry: None,
         capabilities: CapabilityMask::EMPTY,
         modules: Vec::new(),
     }))
@@ -316,8 +276,8 @@ fn a_failed_load_or_bad_data_fails_the_navigation() {
     server.answer("/orders/6", Answer::frames(&head));
 
     let rt = runtime(&server);
-    let mut t = tab(&rt);
-    run(t.handle().navigate("/orders/99"));
+    let t = tab(&rt);
+    run(t.navigate("/orders/99"));
     assert_eq!(
         t.render_view_error(),
         Some(TabError::Server {
@@ -326,40 +286,24 @@ fn a_failed_load_or_bad_data_fails_the_navigation() {
         })
     );
     for path in ["/orders/5", "/orders/6"] {
-        run(t.handle().navigate(path));
+        run(t.navigate(path));
         assert!(
             matches!(t.render_view_error(), Some(TabError::Load(_))),
             "{path}: {:?}",
             t.render_view_error()
         );
     }
-    assert_eq!(t.handle().state_name(), "failed");
-}
-
-#[test]
-fn a_code_only_request_never_asks_for_data_and_refuses_it() {
-    let server = Server::default();
-    server.answer(
-        "/orders/7",
-        Answer::frames(&whole("/orders/{id}", &PageData::Document(doc("x")))),
-    );
-    let rt = runtime(&server);
-    let mut t = tab(&rt);
-    run(t.handle().open_with_props("/orders/7", Vec::new()));
-    let req = &server.requests.borrow()[0];
-    assert_eq!(req.header(http::HEADER_MODE), Some("code"));
-    assert_eq!(req.header(http::HEADER_DATA), None);
-    assert!(matches!(t.render_view_error(), Some(TabError::Load(_))));
+    assert_eq!(t.state_name(), "failed");
 }
 
 /// A small extension for these tests: the error a tab's view shows, if any.
 trait ViewError {
-    fn render_view_error(&mut self) -> Option<TabError>;
+    fn render_view_error(&self) -> Option<TabError>;
 }
 
-impl ViewError for TreeTab {
-    fn render_view_error(&mut self) -> Option<TabError> {
-        match self.render() {
+impl ViewError for TabHandle {
+    fn render_view_error(&self) -> Option<TabError> {
+        match self.view() {
             View::Error(e) => Some(e),
             View::Page {
                 banner: Some(e), ..

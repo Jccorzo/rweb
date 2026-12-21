@@ -2,7 +2,7 @@
 //! of the page shown, say, its embedder asks [`crate::tab::TabHandle::fetch_ahead`], and the
 //! tab fetches the frame-only answer of the link's target (`X-Rweb-Mode: frame`, marked
 //! `X-Rweb-Purpose: ahead`): the route header and the page's first frame, or a document or
-//! scene page's data. Nothing else is ever fetched ahead: no code, no module, no server
+//! scene page's data. Nothing else is ever fetched ahead: no module, no page input, no server
 //! function, nothing with a body, nothing on another origin.
 //!
 //! What comes back is held, and nothing of it shows, runs or is stored, until the user follows
@@ -41,7 +41,7 @@ use std::time::Duration;
 
 use rweb::data::PageData;
 
-use crate::bridge::TabId;
+use crate::context::TabId;
 
 /// The bounds of fetching ahead. All of them always hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
