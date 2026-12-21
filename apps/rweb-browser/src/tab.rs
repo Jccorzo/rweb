@@ -1734,7 +1734,7 @@ impl BrowserTab {
         Some(match self.guest_phase() {
             Some(phase) => Producer::Guest { module, phase },
             // Announced, but the navigation that would start it was stopped.
-            None => Producer::GuestsOff { module },
+            None => Producer::NotStarted { module },
         })
     }
 
@@ -1841,9 +1841,13 @@ impl Drop for BrowserTab {
 pub enum Producer {
     /// The page's own code, interpreted: its stream announced no guest module.
     Interpreted,
-    /// Its stream announced a module, and this browser runs it interpreted all the same
-    /// (guest pages are switched off, or the module's start was stopped).
+    /// Its stream announced a module, and guest pages are switched off in this browser.
     GuestsOff {
+        /// The announced module.
+        module: rweb_runtime::guest::ModuleHash,
+    },
+    /// Its stream announced a module, and the navigation that was starting it was stopped.
+    NotStarted {
         /// The announced module.
         module: rweb_runtime::guest::ModuleHash,
     },
@@ -1863,6 +1867,9 @@ impl Producer {
             Self::Interpreted => "interpreted".into(),
             Self::GuestsOff { module } => {
                 format!("interpreted (guest module {module} announced; guest pages are off)")
+            }
+            Self::NotStarted { module } => {
+                format!("interpreted (guest module {module} announced; its start was stopped)")
             }
             Self::Guest {
                 phase: GuestPhase::FellBack { step, reason },

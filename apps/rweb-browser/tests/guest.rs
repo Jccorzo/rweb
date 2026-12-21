@@ -703,3 +703,21 @@ fn an_older_navigations_module_fetch_never_lands_on_a_newer_one() {
     drive(&mut first.tab, Some(second));
     assert_eq!(first.tab.guest_phase(), Some(GuestPhase::Running));
 }
+
+#[test]
+fn stopping_the_load_while_the_module_is_fetched_leaves_the_interpreted_page() {
+    let served = Served::start(orders_server());
+    let mut m = started_until(&served, "fetching");
+    m.tab.stop();
+    let nav = m.nav.take().unwrap();
+    finish_overtaken(&mut m.tab, nav);
+    left_alone(&m, "fetching");
+    assert_eq!(m.tab.guest_phase(), None);
+    assert!(matches!(
+        m.tab.producer(),
+        Some(Producer::NotStarted { .. })
+    ));
+    let (frame, banner) = element(&mut m.tab);
+    assert_eq!(banner, None);
+    assert!(frame.find("refresh").is_some(), "{}", frame.text());
+}
