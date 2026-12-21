@@ -90,7 +90,3 @@ workspace = true
 [[test]]
 name = "native"
 required-features = ["native"]
-
-[[test]]
-name = "gpui"
-required-features = ["gpui-test"]
