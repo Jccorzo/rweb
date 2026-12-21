@@ -13,7 +13,10 @@
 //! frame that showed the page, which is earlier when the server's first frame showed before
 //! the page was interactive) or `error <url> <reason>`. With
 //! several URLs, each is loaded once the previous one's frame is drawn, and a failure ends the
-//! run ([`SmokeRun`]). The exit status is 0 when every line is `ok` and 1 otherwise.
+//! run ([`SmokeRun`]). The exit status is 0 when every line is `ok` and 1 otherwise. With
+//! `--smoke-links`, each URL after the first is followed as a link of the page shown instead of
+//! typed, after its answer was fetched ahead as a pointer resting on the link would have it
+//! (unless `--no-fetch-ahead`); its clock starts at the follow.
 //!
 //! The options set the HTML fallback policy (see `docs/WEBVIEW.md`), one for the process:
 //!
@@ -32,11 +35,13 @@
 //! --web-ephemeral             web surfaces keep nothing once a sign-in is handed back
 //! ```
 //!
-//! And one switch for guest pages (see `docs/BROWSER.md`):
+//! And switches for guest pages and fetching ahead (see `docs/BROWSER.md`):
 //!
 //! ```text
 //! --interpreted               run every page interpreted, also one whose stream announces a
 //!                             guest module (the process makes no guest engine)
+//! --no-fetch-ahead            never fetch a link's page before it is followed
+//! --smoke-links               the smoke run follows its later URLs as links (see above)
 //! ```
 //!
 //! The policy is checked as it is parsed ([`WebFallbackPolicy::new`]); a bad one is an error
@@ -61,6 +66,8 @@ pub enum Command {
         web: WebOptions,
         /// Whether announced guest modules run.
         guests: GuestMode,
+        /// Whether links' pages are fetched ahead (`--no-fetch-ahead` turns it off).
+        fetch_ahead: bool,
     },
     /// The smoke run.
     Smoke {
@@ -70,6 +77,10 @@ pub enum Command {
         web: WebOptions,
         /// Whether announced guest modules run.
         guests: GuestMode,
+        /// Whether links' pages are fetched ahead (`--no-fetch-ahead` turns it off).
+        fetch_ahead: bool,
+        /// How the URLs after the first are loaded.
+        loads: SmokeLoads,
     },
     /// Print the usage.
     Help,
@@ -85,13 +96,25 @@ pub enum GuestMode {
     Interpreted,
 }
 
+/// How a smoke run loads its URLs after the first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SmokeLoads {
+    /// Typed into the URL bar.
+    #[default]
+    Typed,
+    /// Followed as links of the page shown (`--smoke-links`), each fetched ahead first when
+    /// fetching ahead is on.
+    Links,
+}
+
 /// The usage text.
 pub const USAGE: &str = "usage: rweb-browser [OPTIONS] [URL]
        rweb-browser [OPTIONS] --smoke URL [--smoke URL ...]
 options:
   --web-policy unrestricted|app-shell|zero-trust
   --primary-origin ORIGIN   --allow-html HOST   --rust-only HOST   --rust-origin ORIGIN
-  --unlisted-html block|external   --web-ephemeral   --interpreted";
+  --unlisted-html block|external   --web-ephemeral   --interpreted   --no-fetch-ahead
+  --smoke-links";
 
 /// The HTML fallback policy the command line set: valid (checked when parsed).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -216,6 +239,8 @@ impl Command {
         let mut url = None;
         let mut smoke = Vec::new();
         let mut guests = GuestMode::Run;
+        let mut fetch_ahead = true;
+        let mut loads = SmokeLoads::Typed;
         while let Some(arg) = args.next() {
             let mut value = |name: &str| {
                 args.next()
@@ -237,6 +262,8 @@ impl Command {
                 "--unlisted-html" => flags.unlisted = Some(value("--unlisted-html")?),
                 "--web-ephemeral" => flags.ephemeral = true,
                 "--interpreted" => guests = GuestMode::Interpreted,
+                "--no-fetch-ahead" => fetch_ahead = false,
+                "--smoke-links" => loads = SmokeLoads::Links,
                 a if !a.starts_with('-') && url.is_none() && smoke.is_empty() => {
                     url = Some(arg.clone());
                 }
@@ -245,12 +272,22 @@ impl Command {
         }
         let web = flags.options()?;
         Ok(if smoke.is_empty() {
-            Self::Window { url, web, guests }
+            if loads == SmokeLoads::Links {
+                return Err("--smoke-links applies to the smoke run only".into());
+            }
+            Self::Window {
+                url,
+                web,
+                guests,
+                fetch_ahead,
+            }
         } else {
             Self::Smoke {
                 urls: smoke,
                 web,
                 guests,
+                fetch_ahead,
+                loads,
             }
         })
     }
@@ -311,12 +348,19 @@ impl SmokeOutcome {
 #[derive(Debug)]
 pub struct SmokeRun {
     urls: Vec<String>,
+    loads: SmokeLoads,
     stage: SmokeStage,
 }
 
 /// Where a smoke run stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SmokeStage {
+    /// URL `index`, a link to follow, is being fetched ahead first: its clock has not started
+    /// ([`SmokeRun::begin`] starts it).
+    Preparing {
+        /// The URL's index.
+        index: usize,
+    },
     /// URL `index` is loading, since `started`.
     Loading {
         /// The URL's index.
@@ -363,7 +407,8 @@ impl SmokeLine {
 /// What a smoke run does after a line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SmokeNext {
-    /// Load URL `index`, `url` (its clock started when the line was made).
+    /// Load URL `index`, `url` (its clock started when the line was made; for a link, when it
+    /// is followed, once prepared).
     Load {
         /// The URL's index.
         index: usize,
@@ -382,12 +427,48 @@ impl SmokeRun {
         }
         Some(Self {
             urls,
+            loads: SmokeLoads::Typed,
             stage: SmokeStage::Loading {
                 index: 0,
                 started: now,
                 first_frame: None,
             },
         })
+    }
+
+    /// The same run, loading its URLs after the first as `loads` says.
+    pub fn with_loads(mut self, loads: SmokeLoads) -> Self {
+        self.loads = loads;
+        self
+    }
+
+    /// How the run loads its URLs after the first.
+    pub fn loads(&self) -> SmokeLoads {
+        self.loads
+    }
+
+    /// The link being prepared (fetched ahead) and its index, if one is.
+    pub fn preparing(&self) -> Option<(usize, &str)> {
+        match self.stage {
+            SmokeStage::Preparing { index } => Some((index, self.urls[index].as_str())),
+            _ => None,
+        }
+    }
+
+    /// Link `index` is prepared: its load starts at `now`. `false` (and nothing changes)
+    /// unless `index` is the link being prepared.
+    pub fn begin(&mut self, index: usize, now: Instant) -> bool {
+        match self.stage {
+            SmokeStage::Preparing { index: i } if i == index => {
+                self.stage = SmokeStage::Loading {
+                    index,
+                    started: now,
+                    first_frame: None,
+                };
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Where the run stands.
@@ -493,10 +574,13 @@ impl SmokeRun {
         let next_index = index + 1;
         let next = match (&outcome, self.urls.get(next_index)) {
             (SmokeOutcome::Drawn { .. }, Some(url)) => {
-                self.stage = SmokeStage::Loading {
-                    index: next_index,
-                    started: now,
-                    first_frame: None,
+                self.stage = match self.loads {
+                    SmokeLoads::Typed => SmokeStage::Loading {
+                        index: next_index,
+                        started: now,
+                        first_frame: None,
+                    },
+                    SmokeLoads::Links => SmokeStage::Preparing { index: next_index },
                 };
                 SmokeNext::Load {
                     index: next_index,
@@ -552,6 +636,7 @@ mod tests {
             url: url.map(str::to_owned),
             web: WebOptions::default(),
             guests: GuestMode::Run,
+            fetch_ahead: true,
         };
         assert_eq!(Command::parse(args(&[])), Ok(window(None)));
         assert_eq!(
@@ -564,6 +649,8 @@ mod tests {
                 urls: vec!["http://127.0.0.1:3000/orders".into()],
                 web: WebOptions::default(),
                 guests: GuestMode::Run,
+                fetch_ahead: true,
+                loads: SmokeLoads::Typed,
             })
         );
         // Repeated, in order.
@@ -575,6 +662,8 @@ mod tests {
                 urls: vec!["h/a".into(), "h/b".into(), "h/a".into()],
                 web: WebOptions::default(),
                 guests: GuestMode::Run,
+                fetch_ahead: true,
+                loads: SmokeLoads::Typed,
             })
         );
         // Guest pages switched off, for a window or the smoke run.
@@ -584,8 +673,34 @@ mod tests {
                 urls: vec!["h/a".into()],
                 web: WebOptions::default(),
                 guests: GuestMode::Interpreted,
+                fetch_ahead: true,
+                loads: SmokeLoads::Typed,
             })
         );
+        // Fetching ahead switched off; later URLs followed as links.
+        assert_eq!(
+            Command::parse(args(&[
+                "--no-fetch-ahead",
+                "--smoke-links",
+                "--smoke",
+                "h/a"
+            ])),
+            Ok(Command::Smoke {
+                urls: vec!["h/a".into()],
+                web: WebOptions::default(),
+                guests: GuestMode::Run,
+                fetch_ahead: false,
+                loads: SmokeLoads::Links,
+            })
+        );
+        assert!(matches!(
+            Command::parse(args(&["h/a", "--no-fetch-ahead"])),
+            Ok(Command::Window {
+                fetch_ahead: false,
+                ..
+            })
+        ));
+        assert!(Command::parse(args(&["h/a", "--smoke-links"])).is_err());
         assert!(matches!(
             Command::parse(args(&["h/a", "--interpreted"])),
             Ok(Command::Window {
@@ -741,6 +856,31 @@ mod tests {
         assert!(!run.begin_drawing(1));
         assert!(!run.page_drawn(1, t0 + ms(50)));
         assert!(SmokeRun::new(Vec::new(), t0).is_none());
+    }
+
+    #[test]
+    fn a_link_s_clock_starts_when_it_is_followed_not_while_it_is_prepared() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut run = SmokeRun::new(vec!["u/a".into(), "u/b".into()], t0)
+            .unwrap()
+            .with_loads(SmokeLoads::Links);
+        // The first URL is typed as always.
+        assert_eq!(run.loading(), Some((0, "u/a")));
+        assert_eq!(run.preparing(), None);
+        run.settled(0, Ok("ready".into()), t0 + ms(30)).unwrap();
+        assert_eq!(run.preparing(), Some((1, "u/b")));
+        assert_eq!(run.loading(), None);
+        // Nothing about the link counts before it is followed.
+        assert!(!run.page_drawn(1, t0 + ms(31)));
+        assert!(!run.begin_drawing(1));
+        assert!(!run.begin(0, t0 + ms(40)));
+        assert!(run.begin(1, t0 + ms(40)));
+        assert!(!run.begin(1, t0 + ms(41)));
+        assert_eq!(run.loading(), Some((1, "u/b")));
+        let line = run.settled(1, Ok("ready".into()), t0 + ms(45)).unwrap();
+        assert_eq!(line.text(), "ok u/b ready 5 first-frame 5");
+        assert_eq!(line.next, SmokeNext::Exit(0));
     }
 
     #[test]

@@ -788,6 +788,19 @@ impl BrowserTab {
         self.hidden
     }
 
+    /// Whether the tab shows a document the runtime has finished loading: its links in view
+    /// are the ones the window may fetch ahead at idle.
+    pub fn shows_document(&self) -> bool {
+        self.runtime_tab().is_some_and(|t| {
+            let instance = t.handle().borrow();
+            matches!(instance.state(), TabState::Ready { .. })
+                && instance
+                    .current_page()
+                    .and_then(|p| instance.data_page(p))
+                    .is_some_and(|d| matches!(d.data, PageData::Document(_)))
+        })
+    }
+
     /// What the tab fetched ahead from the page shown, oldest first (for devtools).
     pub fn ahead(&self) -> Vec<rweb_runtime::ahead::AheadEntry> {
         self.runtime_tab()

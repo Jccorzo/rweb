@@ -82,7 +82,7 @@ use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{PageId, Runtime, TabContext, TabId};
 use rweb_webview::surface::SurfaceBounds;
 
-use crate::cli::{SmokeLine, SmokeNext, SmokeRun};
+use crate::cli::{SmokeLine, SmokeLoads, SmokeNext, SmokeRun};
 use crate::devtools::{Devtools, DevtoolsEvent, EditState, Snapshot, bytes_text};
 use crate::embedder::{BrowserEmbedder, ServiceRequest};
 use crate::find::{FindBar, FindEvent};
@@ -329,8 +329,21 @@ struct TabUi {
     scene: Option<(TabId, Entity<Scene3dView>)>,
     shown: Option<(TabId, PageId)>,
     nav: Option<Task<()>>,
+    /// The wait before fetching ahead the link the pointer rests on: replaced (so cancelled)
+    /// when the pointer moves to another link or off the links. A fetch once started is not.
+    hover: Option<Task<()>>,
+    /// The wait before fetching ahead the links in view, once a document loaded: cancelled by
+    /// the next navigation.
+    idle: Option<Task<()>>,
     _subscription: Subscription,
 }
+
+/// How long the pointer rests on a link before its answer is fetched ahead.
+const HOVER_REST: Duration = Duration::from_millis(80);
+/// How long after a document loads its links in view are fetched ahead.
+const IDLE_AFTER: Duration = Duration::from_millis(500);
+/// How many links in view are fetched ahead at idle, one after the other.
+const IDLE_LINKS: usize = 4;
 
 /// Where a smoke run's lines go, one per URL in order (the binary prints each and exits after
 /// the one whose `next` is [`SmokeNext::Exit`]).
@@ -657,6 +670,9 @@ impl BrowserWindow {
                 &document,
                 move |this, _, ev: &DocumentFlowEvent, cx| match ev {
                     DocumentFlowEvent::LinkClicked { href } => this.follow_link(id, href, cx),
+                    DocumentFlowEvent::LinkHovered { href } => {
+                        this.link_hovered(id, href.clone(), cx)
+                    }
                     DocumentFlowEvent::FindUpdated(s) => {
                         this.find.apply(FindEvent::Summary(*s));
                         cx.notify();
@@ -671,6 +687,8 @@ impl BrowserWindow {
                     scene: None,
                     shown: None,
                     nav: None,
+                    hover: None,
+                    idle: None,
                     _subscription: subscription,
                 },
             );
@@ -679,6 +697,73 @@ impl BrowserWindow {
             .filter_map(|i| self.tabs.id(i))
             .collect();
         self.ui.retain(|id, _| live.contains(id));
+        // Only the tab in front is shown: the others fetch nothing ahead.
+        let active = self.tabs.active_index();
+        for i in 0..self.tabs.len() {
+            if let Some(tab) = self.tabs.get_mut(i) {
+                tab.set_hidden(i != active);
+            }
+        }
+    }
+
+    // --- Fetching ahead ----------------------------------------------------------------------
+
+    /// The pointer of tab `id`'s document came to rest on `href` (or left the links): after
+    /// [`HOVER_REST`] still there, its answer is fetched ahead.
+    fn link_hovered(&mut self, id: u64, href: Option<String>, cx: &mut Context<Self>) {
+        let Some(ui) = self.ui.get_mut(&id) else {
+            return;
+        };
+        ui.hover = href.map(|href| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(HOVER_REST).await;
+                // Once started, the fetch runs to its end whatever the pointer does.
+                if let Ok(Some(fetch)) = this.update(cx, |w, cx| w.fetch_ahead(id, &href, cx)) {
+                    fetch.detach();
+                }
+            })
+        });
+    }
+
+    /// Starts fetching ahead the answer of tab `id`'s link `href`, if the runtime agrees (see
+    /// `rweb_runtime::ahead`): the returned task is the fetch (dropping it abandons it), and
+    /// devtools redraw when it ends. `None` when nothing was started.
+    fn fetch_ahead(&mut self, id: u64, href: &str, cx: &mut Context<Self>) -> Option<Task<()>> {
+        let tab = self.tabs.all().get(self.tabs.index_of(id)?)?;
+        let future = tab.fetch_ahead(href).ok()?;
+        let task = cx.spawn(async move |this, cx| {
+            future.await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        });
+        Some(task)
+    }
+
+    /// Tab `id`'s navigation ended: once it shows a document, after [`IDLE_AFTER`] the first
+    /// [`IDLE_LINKS`] links in view are fetched ahead, one after the other.
+    fn schedule_idle(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(ui) = self.ui.get_mut(&id) else {
+            return;
+        };
+        ui.idle = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(IDLE_AFTER).await;
+            let links = this
+                .update(cx, |w, cx| {
+                    let tab = w.tabs.all().get(w.tabs.index_of(id)?)?;
+                    if tab.is_hidden() || !tab.shows_document() {
+                        return None;
+                    }
+                    Some(w.ui.get(&id)?.document.read(cx).visible_links(IDLE_LINKS))
+                })
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            for href in links {
+                let Ok(Some(task)) = this.update(cx, |w, cx| w.fetch_ahead(id, &href, cx)) else {
+                    continue;
+                };
+                task.await;
+            }
+        }));
     }
 
     // --- Navigation ------------------------------------------------------------------------
@@ -812,6 +897,8 @@ impl BrowserWindow {
         });
         if let Some(ui) = self.ui.get_mut(&id) {
             ui.nav = Some(task);
+            ui.idle = None;
+            ui.hover = None;
         }
     }
 
@@ -824,9 +911,12 @@ impl BrowserWindow {
     ) {
         if let Some(index) = self.tabs.index_of(id)
             && let Some(tab) = self.tabs.get_mut(index)
-            && let Finished::Continue(next) = tab.finished(generation, result)
         {
-            self.run_nav(id, next, cx);
+            match tab.finished(generation, result) {
+                Finished::Continue(next) => self.run_nav(id, next, cx),
+                Finished::Taken => self.schedule_idle(id, cx),
+                Finished::Overtaken => {}
+            }
         }
         self.check_smoke(cx);
         cx.notify();
@@ -1217,6 +1307,7 @@ impl BrowserWindow {
     pub fn smoke(
         &mut self,
         urls: Vec<String>,
+        loads: SmokeLoads,
         guard: Duration,
         report: SmokeReport,
         cx: &mut Context<Self>,
@@ -1224,18 +1315,39 @@ impl BrowserWindow {
         let Some(run) = SmokeRun::new(urls, Instant::now()) else {
             return;
         };
+        let run = run.with_loads(loads);
         self.smoke = Some(Smoke { run, guard, report });
         self.start_smoke_load(cx);
     }
 
-    /// Starts the smoke run's current load, with its guard.
+    /// Starts the smoke run's current load, with its guard; a link to follow is fetched ahead
+    /// first, when it can be (its clock starts once that ended).
     fn start_smoke_load(&mut self, cx: &mut Context<Self>) {
         let Some(smoke) = &self.smoke else { return };
+        if let Some((index, url)) = smoke.run.preparing() {
+            let url = url.to_owned();
+            let id = self.active_id();
+            match self.fetch_ahead(id, &url, cx) {
+                Some(fetch) => cx
+                    .spawn(async move |this, cx| {
+                        fetch.await;
+                        let _ = this.update(cx, |w, cx| w.begin_smoke_link(index, cx));
+                    })
+                    .detach(),
+                None => self.begin_smoke_link(index, cx),
+            }
+            return;
+        }
         let Some((index, url)) = smoke.run.loading() else {
             return;
         };
         let (url, guard) = (url.to_owned(), smoke.guard);
-        self.submit(&url, cx);
+        if index > 0 && smoke.run.loads() == SmokeLoads::Links {
+            let id = self.active_id();
+            self.follow_link(id, &url, cx);
+        } else {
+            self.submit(&url, cx);
+        }
         if self.tabs.active().address().is_none() {
             let error = match self.tabs.active().url_bar() {
                 UrlBar::Failed { error } => error,
@@ -1258,6 +1370,14 @@ impl BrowserWindow {
 
     /// Load `index` of the smoke run ended: report its line, then load the next URL or stop.
     /// A late word about an earlier load does nothing ([`SmokeRun::settled`]).
+    /// The smoke run's link `index` is prepared: its load starts now.
+    fn begin_smoke_link(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(smoke) = &mut self.smoke else { return };
+        if smoke.run.begin(index, Instant::now()) {
+            self.start_smoke_load(cx);
+        }
+    }
+
     fn smoke_settled(
         &mut self,
         index: usize,
@@ -1285,7 +1405,7 @@ impl BrowserWindow {
         };
         let framed = matches!(
             self.tabs.active().frame_phase(),
-            Some(crate::guest::FramePhase::Shown { .. })
+            Some(crate::guest::FramePhase::Shown { .. } | crate::guest::FramePhase::Ahead { .. })
         );
         if framed && !smoke.run.page_shown_at(index) {
             let handle = self.handle;

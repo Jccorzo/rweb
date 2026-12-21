@@ -6,7 +6,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::{AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
-use rweb_browser::cli::{Command, GuestMode, SmokeNext, SmokeOutcome, USAGE, cache_dir};
+use rweb_browser::cli::{
+    Command, GuestMode, SmokeLoads, SmokeNext, SmokeOutcome, USAGE, cache_dir,
+};
 use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::gpui::{BrowserWindow, PlatformFilePicker};
 use rweb_browser::net::ThreadedFetcher;
@@ -26,13 +28,24 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let (url, smoke, web, guests) = match command {
+    let (url, smoke, web, guests, fetch_ahead, loads) = match command {
         Command::Help => {
             println!("{USAGE}");
             return;
         }
-        Command::Window { url, web, guests } => (url, Vec::new(), web, guests),
-        Command::Smoke { urls, web, guests } => (urls.first().cloned(), urls, web, guests),
+        Command::Window {
+            url,
+            web,
+            guests,
+            fetch_ahead,
+        } => (url, Vec::new(), web, guests, fetch_ahead, SmokeLoads::Typed),
+        Command::Smoke {
+            urls,
+            web,
+            guests,
+            fetch_ahead,
+            loads,
+        } => (urls.first().cloned(), urls, web, guests, fetch_ahead, loads),
     };
     let smoke_run = !smoke.is_empty();
     // The profile's cookies: one jar for the process, in memory, on the system clock.
@@ -64,7 +77,8 @@ fn main() {
             embedder.clone(),
             RuntimeLimits::DEFAULT,
             cache_dir(),
-        );
+        )
+        .with_fetch_ahead(fetch_ahead);
         // One guest engine for the process, shared by every tab; none when switched off.
         let runtime = match guests {
             GuestMode::Interpreted => runtime,
@@ -114,7 +128,7 @@ fn main() {
                                 std::process::exit(status);
                             }
                         });
-                        w.smoke(smoke, SMOKE_GUARD, report, cx)
+                        w.smoke(smoke, loads, SMOKE_GUARD, report, cx)
                     }
                     (Some(u), false) => w.submit(u, cx),
                     (None, _) => {}

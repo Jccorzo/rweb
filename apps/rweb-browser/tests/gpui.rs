@@ -32,6 +32,7 @@ use rweb_browser::find::FindBar;
 use rweb_browser::gpui::{BrowserWindow, FilePicker, NativeWebViews};
 use rweb_browser::net::ThreadedFetcher;
 use rweb_browser::tab::{LoadState, PageView};
+use rweb_flow::gpui::DocumentFlowEvent;
 use rweb_protocol::{Capability, CapabilityMask};
 use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::native::NativeConfig;
@@ -60,9 +61,19 @@ fn open(cx: &mut TestAppContext, fetcher: Rc<dyn Fetcher>) -> Harness {
 
 /// A window over `fetcher`, whose runtime runs guest pages when `guests`.
 fn open_with(cx: &mut TestAppContext, fetcher: Rc<dyn Fetcher>, guests: bool) -> Harness {
+    open_limited(cx, fetcher, guests, RuntimeLimits::DEFAULT)
+}
+
+/// [`open_with`], the runtime bounded by `limits`.
+fn open_limited(
+    cx: &mut TestAppContext,
+    fetcher: Rc<dyn Fetcher>,
+    guests: bool,
+    limits: RuntimeLimits,
+) -> Harness {
     cx.executor().allow_parking();
     let embedder = Rc::new(BrowserEmbedder::new());
-    let runtime = rweb_browser::runtime(fetcher, embedder.clone(), RuntimeLimits::DEFAULT, None);
+    let runtime = rweb_browser::runtime(fetcher, embedder.clone(), limits, None);
     let runtime = Rc::new(if guests {
         runtime.with_guest_engine(rweb_browser::guest_engine().unwrap())
     } else {
@@ -938,6 +949,7 @@ async fn a_smoke_run_reports_once_after_drawing_the_settled_page(cx: &mut TestAp
         // reported at once.
         w.smoke(
             vec![address("/a")],
+            rweb_browser::cli::SmokeLoads::Typed,
             Duration::from_secs(30),
             Box::new(move |l| sink.borrow_mut().push(l.clone())),
             cx,
@@ -960,6 +972,7 @@ async fn a_smoke_run_reports_once_after_drawing_the_settled_page(cx: &mut TestAp
     h.update(cx, |w, cx| {
         w.smoke(
             vec!["localhost:4000/a".into()],
+            rweb_browser::cli::SmokeLoads::Typed,
             Duration::from_secs(30),
             Box::new(move |l| sink.borrow_mut().push(l.clone())),
             cx,
@@ -995,6 +1008,7 @@ async fn a_smoke_run_over_several_urls_loads_each_in_turn_in_one_tab(cx: &mut Te
     h.update(cx, |w, cx| {
         w.smoke(
             vec!["localhost:4000/a".into(), "localhost:4000/b".into()],
+            rweb_browser::cli::SmokeLoads::Typed,
             Duration::from_secs(30),
             Box::new(move |l| sink.borrow_mut().push(l.clone())),
             cx,
@@ -1026,4 +1040,130 @@ async fn a_smoke_run_over_several_urls_loads_each_in_turn_in_one_tab(cx: &mut Te
     // One tab, now showing the second page.
     assert_eq!(h.update(cx, |w, _| w.tabs().len()), 1);
     assert_eq!(h.document_title(cx), "B");
+}
+
+/// A document's stream with `flags`: page data (what a navigation of a runtime that draws
+/// documents gets) or frame-only (what a fetch ahead gets).
+fn data_stream(
+    flags: rweb_protocol::frame::StreamFlags,
+    path: &str,
+    title: &str,
+    link: Option<&str>,
+) -> Vec<u8> {
+    use rweb::data::PageData;
+    use rweb::doc::{DocBlock, Document, InlineSpan};
+    use rweb_protocol::frame::Compressed;
+    use rweb_protocol::payload::{EntryPoint, RouteHeader};
+    use rweb_protocol::{Frame, FrameEncoder};
+    let mut doc = Document::new()
+        .title(title)
+        .block(DocBlock::heading(1, title));
+    if let Some(href) = link {
+        doc = doc.block(DocBlock::paragraph([InlineSpan::link(href, "next")]));
+    }
+    let mut enc = FrameEncoder::new(flags);
+    enc.push(&Frame::RouteHeader(RouteHeader {
+        target: path.to_owned(),
+        entry: Some(EntryPoint {
+            module: "pages".into(),
+            function: "page".into(),
+        }),
+        capabilities: CapabilityMask::EMPTY,
+        modules: Vec::new(),
+    }))
+    .unwrap();
+    let raw = PageData::Document(doc).encode().unwrap();
+    enc.push(&Frame::Document(Compressed {
+        uncompressed_len: raw.len() as u32,
+        bytes: zstd::encode_all(&raw[..], 3).unwrap(),
+    }))
+    .unwrap();
+    enc.finish().unwrap()
+}
+
+#[gpui_kit::test]
+async fn following_a_link_fetched_ahead_draws_it_before_its_load_answers(cx: &mut TestAppContext) {
+    use rweb_browser::guest::{FramePhase, TakenBy, Takeover};
+    use rweb_protocol::frame::StreamFlags;
+    use rweb_protocol::http;
+    use rweb_runtime::ahead::{AheadLimits, AheadPhase};
+
+    let server = scripted::Server::default();
+    server.answer(
+        "/a",
+        scripted::Answer::frames(&data_stream(StreamFlags::PAGE_DATA, "/a", "A", Some("/b"))),
+    );
+    // The fetch ahead's answer, then the load's, which the test feeds.
+    server.answer(
+        "/b",
+        scripted::Answer::frames(&data_stream(StreamFlags::FRAME_ONLY, "/b", "B", None)),
+    );
+    let (load, body) = scripted::Answer::fed();
+    server.answer("/b", load);
+    // Nothing held here expires by time.
+    let limits = RuntimeLimits::DEFAULT
+        .with_ahead(AheadLimits::DEFAULT.with_lifetime(Duration::from_secs(86_400)));
+    let h = open_limited(cx, Rc::new(server.clone()), false, limits);
+    go(&h, cx, "/a");
+    h.ready(cx).await;
+    assert_eq!(h.document_title(cx), "A");
+
+    // The pointer rests on the link (as the document view reports it): after the rest, its
+    // answer is fetched ahead, marked as such.
+    let document = h.update(cx, |w, _| w.document_view().cloned().unwrap());
+    document.update(cx, |_, cx| {
+        cx.emit(DocumentFlowEvent::LinkHovered {
+            href: Some("/b".into()),
+        })
+    });
+    // The window's wait starts (its timer is set when its task first runs).
+    cx.run_until_parked();
+    assert_eq!(server.requests_to("/b"), 0, "nothing before the rest");
+    cx.executor().advance_clock(Duration::from_millis(100));
+    h.until(cx, "the link's answer to be held", |w, _| {
+        w.active()
+            .ahead()
+            .iter()
+            .any(|e| matches!(e.phase, AheadPhase::Held { .. }))
+    })
+    .await;
+    let ahead = server.requests.borrow().last().cloned().unwrap();
+    assert!(ahead.url.ends_with("/b"));
+    assert!(
+        ahead
+            .headers
+            .iter()
+            .any(|(k, v)| k == http::HEADER_PURPOSE && v == http::PURPOSE_AHEAD),
+        "{:?}",
+        ahead.headers
+    );
+
+    // Following it draws the held page at once; the one request since is the load's own,
+    // still unanswered.
+    h.update(cx, |w, cx| w.click_link("/b", cx));
+    h.frame(cx, |_, _| ());
+    assert_eq!(h.document_title(cx), "B");
+    assert_eq!(server.requests_to("/b"), 2);
+    assert_eq!(
+        h.update(cx, |w, _| w.active().frame_phase()),
+        Some(FramePhase::Ahead { waiting: 0 })
+    );
+
+    // The load answers the same page: it takes over, nothing replaced.
+    body.push(&data_stream(StreamFlags::PAGE_DATA, "/b", "B", None));
+    body.close();
+    h.until(cx, "the load to take over", |w, _| {
+        matches!(w.active().frame_phase(), Some(FramePhase::TakenOver(_)))
+    })
+    .await;
+    assert_eq!(
+        h.update(cx, |w, _| w.active().frame_phase()),
+        Some(FramePhase::TakenOver(Takeover::Matched {
+            by: TakenBy::Load,
+            delivered: 0
+        }))
+    );
+    assert_eq!(h.update(cx, |w, _| w.active().frames_replaced()), 0);
+    assert_eq!(h.document_title(cx), "B");
+    assert_eq!(server.requests_to("/b"), 2);
 }

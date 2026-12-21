@@ -30,12 +30,38 @@
 //!
 //! # Connections
 //!
-//! An HTTP/2 connection is kept per origin and multiplexes every request to it. The pool is one
-//! map whose entries change only in `Pool::apply`: a new HTTP/2 connection becomes its origin's
-//! entry; a connection whose driver ended, or that failed or timed out a request, leaves it and
-//! is never handed out again. A `GET` that fails on a pooled connection (not by a timeout) is
-//! sent once more on a fresh connection; any request the pooled connection refused before
-//! sending it is too. HTTP/1.1 uses one connection per request.
+//! Connections are kept open and used again, per origin. The pool is one map whose entries
+//! change only in `Pool::apply`; each entry is in one state:
+//!
+//! ```text
+//!   (reserved) ──connected, HTTP/1.1──▶ InUse ──answer read to its end──▶ Idle
+//!   Idle ──checked out──▶ InUse                Idle ──past the idle timeout──▶ (closed)
+//!   (reserved) ──connected, HTTP/2──▶ Shared   Shared ──idle timeout, unused──▶ (closed)
+//!   any ──driver ended, request failed or timed out, answer dropped early──▶ (closed)
+//! ```
+//!
+//! - **HTTP/1.1** (plain loopback HTTP, or HTTPS when the server picks it): a connection
+//!   carries one request at a time. It goes back to the pool when its answer's body was read to
+//!   the end, and is closed when the answer is dropped before that (what is left of the body
+//!   would have to be read first). An idle connection is closed after
+//!   [`idle_timeout`](NativeLimits::idle_timeout).
+//! - **HTTP/2** (HTTPS when the server picks `h2`): one connection per origin multiplexes
+//!   every request to it, and is closed once unused for the idle timeout.
+//! - **Bounds**: at most [`max_connections_per_origin`](NativeLimits::max_connections_per_origin)
+//!   and [`max_connections`](NativeLimits::max_connections) in all, open or being opened. A
+//!   request past a bound gets a connection of its own that is closed after its answer.
+//! - **What shares a connection**: only requests to the same origin with credentials (page
+//!   loads, fetches ahead, module and asset fetches, server calls). A request with
+//!   `Credentials::Omit` always gets a connection of its own, so nothing a credentialed
+//!   request opened carries it.
+//! - **Sending again**: a request that fails on a kept connection is sent once more, on a new
+//!   one, only when no byte of its answer had come and either nothing of it was sent (the
+//!   connection was found closed) or it is repeatable: a `GET`, or a server call marked
+//!   [`idempotent`](Request::idempotent). A timeout is never sent again, nor is a request
+//!   whose answer had begun.
+//!
+//! Each response says whether it came on a kept connection ([`Response::reused`]); the
+//! transfer log and devtools show it. [`NativeFetcher::pool`] counts the connections.
 //!
 //! # Limits, timeouts and redirects
 //!
