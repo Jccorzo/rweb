@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# The server build of its one server function; the guest module is built without it.
+ssr = []
+
 # Built natively too (its pages are plain Rust); the browser's tests build its guest module
 # once per test process.
 [dependencies]
@@ -15,4 +19,3 @@ rweb-sdk.workspace = true
 [lints.rust]
 unsafe_code = "forbid"
 missing_docs = "deny"
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("ssr"))'] }

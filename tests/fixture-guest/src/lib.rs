@@ -7,7 +7,9 @@
 //! cargo run -p rweb-guest-build -- rweb-fixture-guest
 //! ```
 //!
-//! A test serves the module and announces it in a scripted page stream.
+//! A test serves the module and announces it in a scripted page stream. Its one server
+//! function is never called: its body holds text only the server build has, which no guest
+//! module may contain.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -231,6 +233,17 @@ pub fn clipboard(c: ClipboardRead, window: &mut Window, cx: &mut App) -> Div {
             })
             .detach();
         }))
+}
+
+/// Text only the server build has: a server function's body reaches it, so the guest module
+/// never holds it.
+#[cfg_attr(not(feature = "ssr"), allow(dead_code))]
+const SERVER_ONLY: &str = "fixture-server-only-W4n8";
+
+/// A server function whose body only the server build compiles.
+#[server(idempotent)]
+pub async fn server_word() -> Result<String, RpcError> {
+    Ok(SERVER_ONLY.to_owned())
 }
 
 rweb::guest_pages!(
