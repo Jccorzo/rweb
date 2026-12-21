@@ -331,8 +331,9 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `rweb-runtime`: `LoadedPage::guest`, `Runtime::with_guest_engine`,
     `Runtime::fetch_guest_module`, `CallFailed` (a failed call's output), `GuestPage::started`,
     `has_work` and `stale_answers`.
-  - `rweb-guest`: at most two compiles at once per engine, the rest first come first served
-    (`CompileGate`).
+  - `rweb-guest`: Cranelift compiles in parallel on the engine's own thread pool, at
+    optimisation level `none`; one compile at a time per engine, the rest first come first
+    served (`CompileGate`).
   - `apps/rweb-browser`: runs announced guest pages on one engine per process
     (`rweb_browser::guest`: one state per tab, one mover, an epoch per navigation); fallbacks to
     the interpreted page; a guest that stopped keeps its last frame; a `stale` answer reloads

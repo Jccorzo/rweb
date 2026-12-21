@@ -7234,6 +7234,7 @@ name = "rweb-guest"
 version = "0.1.0"
 dependencies = [
  "futures-core",
+ "rayon",
  "rweb-protocol",
  "rweb-runtime",
  "rweb-view",
@@ -9148,6 +9149,7 @@ dependencies = [
  "once_cell",
  "postcard",
  "pulley-interpreter",
+ "rayon",
  "rustix",
  "serde",
  "serde_derive",

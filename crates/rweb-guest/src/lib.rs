@@ -4,6 +4,10 @@
 //! - **Off the caller's thread.** Compiling runs on a thread of its own, and each instance
 //!   lives on a thread of its own that owns its store; the caller gets futures that complete
 //!   when the thread answers, so nothing blocks the thread that drives the page.
+//! - **Compiling fast.** Cranelift compiles a module's functions in parallel, on the engine's
+//!   own thread pool (one thread fewer than the machine has cores, so one stays free for the
+//!   thread that draws), at optimisation level `none` ([`OPT_LEVEL`]): a page's first frame
+//!   waits on its compile, and its handlers are short.
 //! - **Bounded compiling.** At most [`MAX_CONCURRENT_COMPILES`] modules compile at once per
 //!   engine (all the browser's tabs share one); the others wait their turn in the order they
 //!   asked ([`CompileGate`]). A compile whose caller went away while it waited never starts;
@@ -55,8 +59,14 @@ use wasmtime::{
 /// How many compiled modules an engine keeps by default.
 pub const DEFAULT_CACHE_CAPACITY: usize = 16;
 
-/// The most modules one engine compiles at once.
-pub const MAX_CONCURRENT_COMPILES: usize = 2;
+/// The most modules one engine compiles at once. One: each compile already spreads over the
+/// engine's whole pool, so a second at once would only split the threads between the two and
+/// delay the first (the one its tab usually waits on) for little gain in total.
+pub const MAX_CONCURRENT_COMPILES: usize = 1;
+
+/// Cranelift's optimisation level. `none` compiles faster than `speed` and runs compute-heavy
+/// code slower; guest handlers are short, and a page's first frame waits on the compile.
+pub const OPT_LEVEL: wasmtime::OptLevel = wasmtime::OptLevel::None;
 
 /// How often the ticker advances the epoch. A call's deadline is its time budget in ticks.
 const TICK: Duration = Duration::from_millis(5);
@@ -94,6 +104,8 @@ pub struct WasmtimeEngine {
 
 struct Shared {
     engine: Engine,
+    /// Where compiles run their parallel work.
+    pool: Arc<rayon::ThreadPool>,
     cache: Mutex<ModuleCache>,
     ticker: Ticker,
     gate: Arc<CompileGate>,
@@ -399,11 +411,24 @@ impl WasmtimeEngine {
         config.relaxed_simd_deterministic(true);
         config.epoch_interruption(true);
         config.max_wasm_stack(512 * 1024);
+        config.cranelift_opt_level(OPT_LEVEL);
+        config.cranelift_regalloc_algorithm(wasmtime::RegallocAlgorithm::Backtracking);
+        config.parallel_compilation(true);
         let engine = Engine::new(&config).map_err(|e| format!("{e}"))?;
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .saturating_sub(1)
+            .max(1);
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|i| format!("rweb-guest-compile-{i}"))
+            .build()
+            .map_err(|e| format!("no compile threads: {e}"))?;
         let ticker = Ticker::start(engine.clone())?;
         Ok(Self {
             shared: Arc::new(Shared {
                 engine,
+                pool: Arc::new(pool),
                 cache: Mutex::new(ModuleCache {
                     capacity,
                     modules: HashMap::new(),
@@ -467,11 +492,14 @@ impl GuestEngine for WasmtimeEngine {
             }
             let (reply, answer) = oneshot();
             let engine = this.shared.engine.clone();
+            let pool = this.shared.pool.clone();
             let bytes = module.bytes().clone();
             std::thread::Builder::new()
                 .name("rweb-guest-compile".into())
                 .spawn(move || {
-                    reply.send(compile(&engine, &bytes));
+                    // Inside the pool, Cranelift's parallel work runs on its threads (a panic
+                    // comes back to this thread, which then drops the reply).
+                    reply.send(pool.install(|| compile(&engine, &bytes)));
                     // The turn ends with the work, even when nobody waits for the answer.
                     drop(turn);
                 })

@@ -115,8 +115,9 @@ the interpreted page is not rendered, so it never makes the requests the guest m
 
 The process has one guest engine (Wasmtime, crate `rweb-guest`), shared by every tab, made at
 startup unless `--interpreted` is given. It keeps the last 16 modules it compiled, by hash, so
-a module already compiled in this process starts without compiling again. At most two modules
-compile at once; the others wait their turn, in order. Compiled code is never written to disk,
+a module already compiled in this process starts without compiling again. A compile spreads
+over all cores but one; one module compiles at a time, and the others wait their turn, in
+order. Compiled code is never written to disk,
 and the module's bytes are fetched again in each new process.
 
 A running guest produces the page: its tree is drawn, clicks in the page area go to it, its

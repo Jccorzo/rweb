@@ -157,7 +157,12 @@ wasm-bindgen-cli-support = { version = "=0.2.130", default-features = false }
 # - wasmtime runs guest modules: Cranelift compiles them on load (no on-disk code cache, no
 #   `deserialize`), epoch interruption bounds the time of each call and a resource limiter
 #   bounds memory. Default features off: no WASI, no component model, no async, no cache.
-wasmtime = { version = "51.0.2", default-features = false, features = ["cranelift", "runtime"] }
+#   `parallel-compilation` lets Cranelift compile a module's functions on several threads
+#   (it adds rayon, MIT OR Apache-2.0, which the desktop browser already links through GPUI).
+wasmtime = { version = "51.0.2", default-features = false, features = ["cranelift", "runtime", "parallel-compilation"] }
+# - rayon: the engine's own compile thread pool, so a compile's parallel work runs on threads
+#   of its own (one core left free) and not on the process-wide pool other code shares.
+rayon = "1.12.0"
 # - wat turns the WebAssembly text of the tests' hand-written guests into modules (dev-only).
 wat = "1.263.0"
 

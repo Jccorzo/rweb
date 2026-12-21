@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 rweb-runtime.workspace = true
 wasmtime.workspace = true
+rayon.workspace = true
 
 [dev-dependencies]
 rweb-protocol.workspace = true

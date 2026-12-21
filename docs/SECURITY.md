@@ -80,13 +80,14 @@ runs it ([`BROWSER.md`](BROWSER.md#guest-pages)).
   that long on every input; the browser decides how many guests to run, not the runtime. There
   is no fuel metering, so how far a guest gets within its budget depends on the machine.
 - **Compiling is bounded by the module's size and by how many run at once.** The browser
-  process has one engine, and the engine compiles at most two modules at a time; the others
+  process has one engine, and the engine compiles one module at a time, on all cores but one
+  (one stays free for drawing); the others
   wait their turn, first come first served, and a page closed while its compile waits never
   compiles. A compile that started cannot be cancelled: its thread runs to the end even when
   the page has gone (the result is kept in the engine's cache, by hash, and the page that asked
   for it drops it), and it keeps its turn until then. The time and memory one compile takes are
   bounded only by the 16 MiB module limit; there is no limit per origin, so one site can keep
-  both turns busy with its own modules.
+  the turn busy with its own modules, and a large module delays the compiles behind it.
 
 ## Capabilities and prompts
 

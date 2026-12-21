@@ -563,9 +563,13 @@ deadlines, behind the lock the thread waits on, `WasmtimeEngine::running_deadlin
 resource limiter bounds the whole instance: one memory, growing no further than the limit; at
 most four tables, with at most 100,000 elements between them; one instance per store. Every
 length the guest gives is checked before anything is copied, and compiled modules are kept by
-hash, at most 16. At most two modules compile at once per engine (`MAX_CONCURRENT_COMPILES`,
-`CompileGate`): the others wait their turn in the order they asked, a compile whose caller went
-away while it waited never starts, and one that started keeps its turn until its thread ends.
+hash, at most 16. Cranelift compiles a module's functions in parallel on the engine's own
+thread pool (one thread fewer than the machine's cores), at optimisation level `none`
+(`OPT_LEVEL`), which compiles faster than `speed` and runs compute-heavy code slower. One module
+compiles at a time per engine (`MAX_CONCURRENT_COMPILES`, `CompileGate`), since each already
+uses the whole pool: the others wait their turn in the order they asked, a compile whose caller
+went away while it waited never starts, and one that started keeps its turn until its thread
+ends.
 A call that fails hands back what the guest wrote before the failure (`CallFailed`), so its
 log lines are not lost.
 
