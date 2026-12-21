@@ -85,6 +85,8 @@ pub struct RuntimeLimits {
     pub gpu_budget_bytes: u64,
     /// Largest 3D model file a page may load.
     pub max_model_bytes: usize,
+    /// The bounds of guest pages (see [`crate::guest`]).
+    pub guest: crate::guest::GuestLimits,
 }
 
 impl RuntimeLimits {
@@ -93,7 +95,7 @@ impl RuntimeLimits {
     /// hot-ui's [`WireLimits::DEFAULT`], 256 symbol fetches of at most 1 MiB each, 16 MiB server
     /// function responses, 50 history entries, a 32 MiB symbol cache and a 1 MiB key-value
     /// store per origin, a 64 KiB console per tab, [`MemoryLimits::DEFAULT`], 64 MiB of GPU
-    /// memory per origin and 32 MiB model files.
+    /// memory per origin, 32 MiB model files and [`crate::guest::GuestLimits::DEFAULT`].
     pub const DEFAULT: Self = Self {
         eval: EvalLimits::DEFAULT.with_max_live_tasks(64),
         frames: FrameLimits::DEFAULT,
@@ -108,6 +110,7 @@ impl RuntimeLimits {
         memory: MemoryLimits::DEFAULT,
         gpu_budget_bytes: rweb_3d::quota::DEFAULT_BUDGET_BYTES,
         max_model_bytes: rweb_3d::loader::GltfLimits::DEFAULT.max_file_bytes,
+        guest: crate::guest::GuestLimits::DEFAULT,
     };
 
     /// With different interpreter bounds.

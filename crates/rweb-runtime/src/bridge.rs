@@ -32,15 +32,13 @@ use rweb::scene::{
     Camera3d, Color, Light3d, Model3d, OrbitControls, Scene3dDesc, ShaderCanvas, shader_canvas_3d,
 };
 use rweb_protocol::Capability;
-use rweb_protocol::cookie::SiteContext;
 
-use crate::caps::{CapError, CapabilityHandle, Embedder, GrantTable, Use};
+use crate::caps::{CapError, CapabilityHandle, Embedder, GrantTable};
+use crate::capuse::{self, Begun, CapOp, CapResult, CapValue, RunFailure};
 use crate::console::Console;
 use crate::limits::RuntimeLimits;
 use crate::nav::NavigationRequest;
-use crate::transport::{
-    Credentials, Fetcher, LocalFuture, Method, Request, TransferStats, read_body,
-};
+use crate::transport::{Fetcher, LocalFuture, TransferStats};
 
 /// A tab's id, unique in its runtime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -758,296 +756,65 @@ fn install_caps<B: TabBackend>(t: &mut HostTable<B>) {
             return Err(format!("unknown method `.{m}()` on `{cap}`"));
         }
         let tab = B::tab_context(ctx).ok_or("capabilities can only be used in a tab")?;
-        let op = CapOp::parse(cap, m, &a)?;
-        // A request that is malformed (a URL that is not an allowed origin) fails as a
-        // value before anything is asked.
-        let target = match op.target() {
-            Ok(t) => t,
-            Err(e) => {
-                let err = result_val(Err(HotVal::str(e)));
-                return Ok(Some(RtVal::Data(host_future(async move { Ok(err) }))));
-            }
+        let op = parse_op(cap, m, &a)?;
+        // A store's `get` and `remove` return their value itself; every other method a
+        // `Result`.
+        let plain = matches!(op, CapOp::KvGet(_) | CapOp::KvRemove(_));
+        let is_async = op.is_async();
+        let to_hot = move |r: CapResult| match r {
+            Ok(v) if plain => cap_value(v),
+            Ok(v) => result_val(Ok(cap_value(v))),
+            Err(f) => result_val(Err(HotVal::str(f.message()))),
         };
-        let shared = tab.shared.clone();
-        let check = shared.grants_do(|g| {
-            g.check_use(
-                &*shared.embedder,
-                handle,
-                cap,
-                &tab.origin,
-                tab.tab,
-                target.as_deref(),
-            )
-        });
-        let out = match check {
-            Use::Allowed => op.run(&tab),
-            Use::Refused(e) => refused(cap, e).map(|m| {
-                let err = result_val(Err(HotVal::str(m)));
-                if op.is_async() {
-                    host_future(async move { Ok(err) })
+        let out = match capuse::begin(&tab, handle, cap, op) {
+            Begun::Now(Ok(r)) => {
+                let v = to_hot(r);
+                if is_async {
+                    host_future(async move { Ok(v) })
                 } else {
-                    err
+                    v
                 }
-            }),
-            Use::Wait { prompt, grant } => {
-                if !op.is_async() {
-                    // `ClipboardWrite.write` returns at once: it cannot wait for the user.
-                    return Ok(Some(RtVal::Data(result_val(Err(HotVal::str(
-                        CapError::Pending(cap).to_string(),
-                    ))))));
-                }
-                let handle = handle.clone();
-                let tab = tab.clone();
-                Ok(host_future(async move {
-                    let answered = std::future::poll_fn(|cx| {
-                        tab.shared
-                            .grants
-                            .borrow_mut()
-                            .poll_answer(prompt, grant, cx)
-                    })
-                    .await;
-                    if let Err(e) = answered {
-                        return refused(cap, e).map(|m| result_val(Err(HotVal::str(m))));
-                    }
-                    // Checked again at the use: it may have been revoked meanwhile.
-                    let shared = tab.shared.clone();
-                    let again = shared.grants_do(|g| {
-                        g.check_use(
-                            &*shared.embedder,
-                            &handle,
-                            cap,
-                            &tab.origin,
-                            tab.tab,
-                            target.as_deref(),
-                        )
-                    });
-                    match again {
-                        Use::Allowed => op.run_async(&tab).await,
-                        Use::Refused(e) => refused(cap, e).map(|m| result_val(Err(HotVal::str(m)))),
-                        Use::Wait { .. } => Ok(result_val(Err(HotVal::str(
-                            CapError::Pending(cap).to_string(),
-                        )))),
-                    }
-                }))
             }
+            Begun::Now(Err(RunFailure(m))) => return Err(m),
+            Begun::Later(f) => host_future(async move { f.await.map(to_hot).map_err(|f| f.0) }),
         };
-        out.map(|v| Some(RtVal::Data(v)))
+        Ok(Some(RtVal::Data(out)))
     });
 }
 
-/// How a refusal reaches page code: a token that is not one, or of another kind, tab or
-/// origin, fails the run (a diagnostic), and so does an ordinary capability revoked; a decision
-/// of the user's (denied, revoked, not answered, dismissed, too many prompts) is the method's
-/// `Err(..)` value, which page code handles.
-fn refused(cap: Capability, e: CapError) -> Result<String, String> {
-    match e {
-        CapError::Revoked(_) if cap.is_elevated() => Ok(e.to_string()),
-        CapError::Denied(_)
-        | CapError::Pending(_)
-        | CapError::Dismissed(_)
-        | CapError::TooManyPrompts
-        | CapError::BadRequest(_) => Ok(e.to_string()),
-        other => Err(other.to_string()),
+/// A capability method's value as page code holds it.
+fn cap_value(v: CapValue) -> HotVal {
+    match v {
+        CapValue::Unit => HotVal::Unit,
+        CapValue::Text(s) => HotVal::str(s),
+        CapValue::MaybeText(Some(s)) => HotVal::some(HotVal::str(s)),
+        CapValue::MaybeText(None) => HotVal::none(),
+        CapValue::File(Some((name, text))) => {
+            HotVal::some(HotVal::tuple(vec![HotVal::str(name), HotVal::str(text)]))
+        }
+        CapValue::File(None) => HotVal::none(),
     }
 }
 
-/// One capability method call, with its arguments read (so it can wait for a prompt).
-enum CapOp {
-    OriginGet(String),
-    CrossGet(String, Result<String, String>),
-    KvGet(String),
-    KvSet(String, String),
-    KvRemove(String),
-    Go(String),
-    ClipboardRead,
-    ClipboardWrite(String),
-    Pick,
-}
-
-impl CapOp {
-    fn parse<B: UiBackend>(cap: Capability, method: &str, a: &[RtVal<B>]) -> Result<Self, String> {
-        Ok(match (cap, method) {
-            (Capability::OriginHttp, "get") => Self::OriginGet(string(arg(a, 0)?, "the path")?),
-            (Capability::CrossOriginHttp, "get") => {
-                let url = string(arg(a, 0)?, "the URL")?;
-                let origin = crate::nav::parse_url(&url)
-                    .map_err(|e| e.to_string())
-                    .and_then(|u| {
-                        if u.scheme == "http" && !u.is_loopback() {
-                            Err(format!(
-                                "`{url}` is plain HTTP; cross-origin requests need https (or http to this machine)"
-                            ))
-                        } else {
-                            Ok(u.origin())
-                        }
-                    });
-                Self::CrossGet(url, origin)
-            }
-            (Capability::OriginKvStore, "get") => Self::KvGet(string(arg(a, 0)?, "the key")?),
-            (Capability::OriginKvStore, "set") => Self::KvSet(
-                string(arg(a, 0)?, "the key")?,
-                string(arg(a, 1)?, "the value")?,
-            ),
-            (Capability::OriginKvStore, "remove") => Self::KvRemove(string(arg(a, 0)?, "the key")?),
-            (Capability::Navigator, "go") => Self::Go(string(arg(a, 0)?, "the target")?),
-            (Capability::ClipboardRead, "read") => Self::ClipboardRead,
-            (Capability::ClipboardWrite, "write") => {
-                Self::ClipboardWrite(string(arg(a, 0)?, "the text")?)
-            }
-            (Capability::FilePickerRead, "pick") => Self::Pick,
-            _ => return Err(format!("unknown method `.{method}()` on `{cap}`")),
-        })
-    }
-
-    /// The other origin a cross-origin request reaches, or why its URL is refused.
-    fn target(&self) -> Result<Option<String>, String> {
-        match self {
-            Self::CrossGet(_, origin) => origin.clone().map(Some),
-            _ => Ok(None),
+/// One capability method call, with its arguments read from page code's values.
+fn parse_op<B: UiBackend>(cap: Capability, method: &str, a: &[RtVal<B>]) -> Result<CapOp, String> {
+    Ok(match (cap, method) {
+        (Capability::OriginHttp, "get") => CapOp::OriginGet(string(arg(a, 0)?, "the path")?),
+        (Capability::CrossOriginHttp, "get") => CapOp::cross_get(string(arg(a, 0)?, "the URL")?),
+        (Capability::OriginKvStore, "get") => CapOp::KvGet(string(arg(a, 0)?, "the key")?),
+        (Capability::OriginKvStore, "set") => CapOp::KvSet(
+            string(arg(a, 0)?, "the key")?,
+            string(arg(a, 1)?, "the value")?,
+        ),
+        (Capability::OriginKvStore, "remove") => CapOp::KvRemove(string(arg(a, 0)?, "the key")?),
+        (Capability::Navigator, "go") => CapOp::Go(string(arg(a, 0)?, "the target")?),
+        (Capability::ClipboardRead, "read") => CapOp::ClipboardRead,
+        (Capability::ClipboardWrite, "write") => {
+            CapOp::ClipboardWrite(string(arg(a, 0)?, "the text")?)
         }
-    }
-
-    fn is_async(&self) -> bool {
-        matches!(
-            self,
-            Self::OriginGet(_) | Self::CrossGet(..) | Self::ClipboardRead | Self::Pick
-        )
-    }
-
-    /// Runs it now: synchronous methods return their value, asynchronous ones a host future.
-    fn run(self, tab: &Rc<TabContext>) -> Result<HotVal, String> {
-        if self.is_async() {
-            let tab = tab.clone();
-            return Ok(host_future(async move { self.run_async(&tab).await }));
-        }
-        let shared = &tab.shared;
-        Ok(match self {
-            Self::KvGet(key) => {
-                let kv = shared.kv.borrow();
-                match kv.get(&tab.origin).and_then(|s| s.get(&key)) {
-                    Some(v) => HotVal::some(HotVal::str(v)),
-                    None => HotVal::none(),
-                }
-            }
-            Self::KvSet(key, value) => {
-                let mut kv = shared.kv.borrow_mut();
-                let store = kv.entry(tab.origin.clone()).or_default();
-                result_val(
-                    store
-                        .set(&key, &value, shared.limits.max_kv_bytes)
-                        .map(|_| HotVal::Unit)
-                        .map_err(HotVal::str),
-                )
-            }
-            Self::KvRemove(key) => {
-                if let Some(s) = shared.kv.borrow_mut().get_mut(&tab.origin) {
-                    s.remove(&key);
-                }
-                HotVal::Unit
-            }
-            Self::Go(target) => {
-                // Checked now (scheme, host, hostile text); resolved against the page when the
-                // embedder takes it, and dropped if the page is no longer shown by then.
-                if let Err(e) = crate::nav::resolve(&tab.origin, "/", &target) {
-                    return Ok(result_val(Err(HotVal::str(e.to_string()))));
-                }
-                let mut q = tab.navigation_requests.borrow_mut();
-                if q.len() >= MAX_NAVIGATION_REQUESTS {
-                    q.remove(0);
-                }
-                q.push(NavigationRequest {
-                    page: tab.page.get(),
-                    target,
-                });
-                result_val(Ok(HotVal::Unit))
-            }
-            Self::ClipboardWrite(text) => result_val(
-                shared
-                    .embedder
-                    .clipboard_write(&text)
-                    .map(|_| HotVal::Unit)
-                    .map_err(HotVal::str),
-            ),
-            Self::OriginGet(_) | Self::CrossGet(..) | Self::ClipboardRead | Self::Pick => {
-                unreachable!("asynchronous methods return above")
-            }
-        })
-    }
-
-    /// Runs an asynchronous method to its value.
-    async fn run_async(self, tab: &Rc<TabContext>) -> Result<HotVal, String> {
-        let shared = tab.shared.clone();
-        match self {
-            Self::OriginGet(target) => {
-                if !target.starts_with('/') || target.starts_with("//") {
-                    return Ok(result_val(Err(HotVal::str(format!(
-                        "`{target}` is not a path on this page's origin"
-                    )))));
-                }
-                let url = format!("{}{target}", tab.origin);
-                let credentials = Credentials::Include(SiteContext::SameSite);
-                Ok(http_get(&shared, tab, url, credentials).await)
-            }
-            // Another origin's requests carry no cookies, and its cookies are not kept.
-            Self::CrossGet(url, _) => Ok(http_get(&shared, tab, url, Credentials::Omit).await),
-            Self::ClipboardRead => {
-                let out = shared.embedder.clipboard_read().await;
-                Ok(result_val(out.map(HotVal::str).map_err(HotVal::str)))
-            }
-            Self::Pick => {
-                let out = shared.embedder.pick_file().await;
-                Ok(result_val(
-                    out.map(|f| match f {
-                        Some((name, text)) => {
-                            HotVal::some(HotVal::tuple(vec![HotVal::str(name), HotVal::str(text)]))
-                        }
-                        None => HotVal::none(),
-                    })
-                    .map_err(HotVal::str),
-                ))
-            }
-            other => other.run(tab),
-        }
-    }
-}
-
-/// A `GET` for a capability: `200` only, the body as UTF-8 text within the response bound. The
-/// page gets the body and nothing else: no status line, no headers, no cookies.
-async fn http_get(
-    shared: &Rc<Shared>,
-    tab: &Rc<TabContext>,
-    url: String,
-    credentials: Credentials,
-) -> HotVal {
-    let stats = tab.stats.clone();
-    let response = shared
-        .fetcher
-        .fetch(Request {
-            method: Method::Get,
-            url,
-            headers: Vec::new(),
-            body: Vec::new(),
-            credentials,
-        })
-        .await;
-    let out = match response {
-        Err(e) => Err(e.0),
-        Ok(mut r) if r.status == 200 => {
-            match read_body(
-                &mut r.body,
-                shared.limits.max_rpc_response_bytes,
-                "a response",
-                &stats,
-            )
-            .await
-            {
-                Ok(b) => String::from_utf8(b).map_err(|_| "the body is not UTF-8".into()),
-                Err(e) => Err(e.to_string()),
-            }
-        }
-        Ok(r) => Err(format!("the server answered {}", r.status)),
-    };
-    result_val(out.map(HotVal::str).map_err(HotVal::str))
+        (Capability::FilePickerRead, "pick") => CapOp::Pick,
+        _ => return Err(format!("unknown method `.{method}()` on `{cap}`")),
+    })
 }
 
 /// `Ok(v)` or `Err(e)` as the interpreter represents a `Result`.

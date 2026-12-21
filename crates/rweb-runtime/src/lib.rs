@@ -26,12 +26,14 @@ pub mod arena;
 pub mod bridge;
 pub mod cache;
 pub mod caps;
+mod capuse;
 pub mod console;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 pub mod cookies;
 pub mod diag;
 #[cfg(feature = "gpui")]
 pub mod gpui;
+pub mod guest;
 pub mod limits;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 pub mod native;
@@ -261,10 +263,30 @@ impl Runtime {
         origin: &str,
         backend: B,
     ) -> Result<TabHandle<B>, BadOrigin> {
+        let ctx = self.new_context(origin)?;
+        let cache = self.cache(&ctx.origin);
+        Ok(TabHandle::new(ctx, backend, cache))
+    }
+
+    /// A new guest page (see [`guest`]) for `origin`, in a context of its own: `module`, run
+    /// by `engine`, started with `info`. Nothing runs until [`guest::GuestPage::settle`].
+    pub fn open_guest_page(
+        &self,
+        origin: &str,
+        engine: Rc<dyn guest::GuestEngine>,
+        module: guest::VerifiedModule,
+        info: guest::GuestPageInfo,
+    ) -> Result<guest::GuestPage, BadOrigin> {
+        let ctx = self.new_context(origin)?;
+        Ok(guest::GuestPage::new(ctx, engine, module, info))
+    }
+
+    /// The context of a new tab for `origin`.
+    fn new_context(&self, origin: &str) -> Result<Rc<TabContext>, BadOrigin> {
         let origin = check_origin(origin)?;
         let id = self.next_tab.get() + 1;
         self.next_tab.set(id);
-        let ctx = Rc::new(TabContext {
+        Ok(Rc::new(TabContext {
             tab: TabId(id),
             origin: origin.clone(),
             shared: self.shared.clone(),
@@ -276,8 +298,7 @@ impl Runtime {
             console: Rc::new(RefCell::new(console::Console::new(
                 self.shared.limits.max_console_bytes,
             ))),
-        });
-        Ok(TabHandle::new(ctx, backend, self.cache(&origin)))
+        }))
     }
 
     /// A new headless tab for `origin` (see [`tree`]).
