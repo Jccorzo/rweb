@@ -9,7 +9,7 @@
 //! A render that fails or panics sends no frame, and the page loads as it would without one.
 //! Its failure is logged once per route, not once per request. Each frame's size, raw and
 //! compressed, is logged at debug level against [`FIRST_FLIGHT_BUDGET`]; nothing is refused
-//! for its size. [`FirstFrames`] is the one home of what the server knows about a route's
+//! for its size. `FirstFrames` is the one home of what the server knows about a route's
 //! frames: the last outcome ([`crate::http::Server::first_frame`] reads it) and whether its
 //! failure was logged.
 

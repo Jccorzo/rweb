@@ -34,7 +34,7 @@
 //! # The server's first frame
 //!
 //! A guest page's stream may carry the page's first frame, rendered by the server
-//! (`FIRST_FRAME_ZSTD`). The run keeps it in its [`Framing`], which moves only in
+//! (`FIRST_FRAME_ZSTD`). The run keeps it in its `Framing`, which moves only in
 //! [`GuestCell::apply`]:
 //!
 //! ```text
@@ -319,7 +319,7 @@ impl FramePhase {
     }
 }
 
-/// What moves a run's [`Framing`].
+/// What moves a run's `Framing`.
 pub enum FrameMove {
     /// The server's first frame of the page arrived, and builds `tree`.
     Arrive {
@@ -518,7 +518,7 @@ impl GuestCell {
         Advanced::Done
     }
 
-    /// [`GuestCell::apply`] for the run's first frame: where a [`Framing`] moves. See the
+    /// [`GuestCell::apply`] for the run's first frame: where a `Framing` moves. See the
     /// module documentation.
     fn frame_move(&mut self, epoch: u64, mv: FrameMove) -> Advanced {
         let Some(run) = self.run.as_mut().filter(|_| epoch == self.epoch) else {
