@@ -12,7 +12,7 @@
 //!
 //! - starts the page the start record names: its route parameters, props and capabilities
 //!   become the page function's arguments ([`PageArgs`]; `#[page]` writes the adapter);
-//! - renders it through [`NativeView`](crate::view::NativeView), so its batches are the
+//! - renders it through [`NativeView`], so its batches are the
 //!   bytes the interpreted page gives;
 //! - runs click handlers by node id, and the tasks they spawn on a small single-threaded
 //!   executor, until every task is waiting;
