@@ -1,0 +1,20 @@
+[package]
+name = "rweb-host"
+description = "The core of an rweb guest page's host: the module's identity, the engine traits, the limits, the one lifecycle and the driver that calls a guest and checks what it hands back. No engine, no network, no interpreter."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Capabilities, as the start record lists them and the grants hold them.
+rweb-protocol.workspace = true
+# The contract's records and the view format the batches are in.
+rweb-view.workspace = true
+# A module's identity is the BLAKE3 hash of its bytes.
+blake3.workspace = true
+
+[lints]
+workspace = true

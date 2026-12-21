@@ -1483,9 +1483,10 @@ impl<B: TabBackend> TabInstance<B> {
         if let Some(p) = self.page(page) {
             for d in p.engine.take_callback_errors() {
                 if d.message.starts_with("keyed state") {
-                    self.notices.push(Notice::StateReset(Diagnostic::from(&d)));
+                    self.notices
+                        .push(Notice::StateReset(crate::diag::from_hot(&d)));
                 } else {
-                    self.page_errors.push(Diagnostic::from(&d));
+                    self.page_errors.push(crate::diag::from_hot(&d));
                 }
             }
             if self.page_errors.len() > MAX_PAGE_ERRORS {
@@ -1549,7 +1550,7 @@ impl<B: TabBackend> TabInstance<B> {
             window.as_deref_mut(),
             cx,
         );
-        let value = value.map_err(|d| TabError::Render(Diagnostic::from(&d)))?;
+        let value = value.map_err(|d| TabError::Render(crate::diag::from_hot(&d)))?;
         if let Some(h) = value.as_hot() {
             if let Some(doc) = h.downcast_opaque::<Document>() {
                 return Ok(PageOutput::Document(doc.clone()));
@@ -2375,7 +2376,7 @@ impl<B: TabBackend> TabHandle<B> {
                         )
                     })
                     .map_err(|e| {
-                        TabError::Props(Diagnostic::from(e.to_diagnostic(&entry.module)))
+                        TabError::Props(crate::diag::from_hot(&e.to_diagnostic(&entry.module)))
                     })?,
             ),
             (Some(_), None) => {
@@ -2679,7 +2680,7 @@ impl<B: TabBackend> TabHandle<B> {
                 continue;
             }
             if let Err(ds) = p.engine.upsert_module(&m.name, &m.source) {
-                errors.extend(ds.iter().map(Diagnostic::from));
+                errors.extend(ds.iter().map(crate::diag::from_compile));
             }
         }
         if !errors.is_empty() {
@@ -2773,7 +2774,7 @@ impl<B: TabBackend> TabHandle<B> {
                     continue;
                 }
                 if let Err(ds) = p.engine.upsert_module(&m.name, &m.source) {
-                    errors.extend(ds.iter().map(Diagnostic::from));
+                    errors.extend(ds.iter().map(crate::diag::from_compile));
                 }
             }
             if !errors.is_empty() {
@@ -3134,18 +3135,18 @@ fn compile_engine(program: &Program, ctx: &Rc<TabContext>) -> Result<HotEngine, 
     for (name, source) in sdk_modules() {
         engine
             .upsert_module(&name, &source)
-            .map_err(|ds| ds.iter().map(Diagnostic::from).collect::<Vec<_>>())?;
+            .map_err(|ds| ds.iter().map(crate::diag::from_compile).collect::<Vec<_>>())?;
     }
     let mut errors = Vec::new();
     for m in &program.modules {
         if let Err(ds) = engine.upsert_module(&m.name, &m.source) {
-            errors.extend(ds.iter().map(Diagnostic::from));
+            errors.extend(ds.iter().map(crate::diag::from_compile));
         }
     }
     if errors.is_empty() {
         for m in &program.modules {
             if let Err(ds) = engine.compile_all(&m.name) {
-                errors.extend(ds.iter().map(Diagnostic::from));
+                errors.extend(ds.iter().map(crate::diag::from_hot));
             }
         }
     }
@@ -3217,7 +3218,7 @@ pub async fn drive_tasks<B: TabBackend>(
                         false
                     }
                     Some(TaskStep::Failed(d)) => {
-                        failures.push(Diagnostic::from(&d));
+                        failures.push(crate::diag::from_hot(&d));
                         true
                     }
                     // Done, cancelled, or its page is gone.

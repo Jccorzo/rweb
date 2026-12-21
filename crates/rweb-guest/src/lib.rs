@@ -1,5 +1,6 @@
 //! Runs rweb guest pages (core WebAssembly modules that follow `docs/GUEST.md`) on Wasmtime:
-//! the native implementation of `rweb_runtime::guest`'s engine traits.
+//! the native implementation of `rweb_host::guest`'s engine traits (which the client runtime
+//! re-exports as `rweb_runtime::guest`).
 //!
 //! - **Off the caller's thread.** Compiling runs on a thread of its own, and each instance
 //!   lives on a thread of its own that owns its store; the caller gets futures that complete
@@ -46,11 +47,11 @@ use std::task::{Context, Poll, Waker};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use rweb_runtime::guest::{
+use rweb_host::LocalFuture;
+use rweb_host::guest::{
     self as contract, CallFailed, CallOutput, Export, ExternKind, GuestEngine, GuestInstance,
     GuestModule, InstanceLimits, ModuleHash, StopReason, ValKind, VerifiedModule,
 };
-use rweb_runtime::transport::LocalFuture;
 use wasmtime::{
     Caller, Config, Engine, ExternType, Instance, Linker, Memory, Module, ResourceLimiter, Store,
     Trap, TypedFunc, ValType, WasmFeatures,

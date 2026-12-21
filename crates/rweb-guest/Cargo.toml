@@ -9,11 +9,13 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-rweb-runtime.workspace = true
+# The engine traits it implements, and the contract's interface and stop reasons.
+rweb-host.workspace = true
 wasmtime.workspace = true
 rayon.workspace = true
 
 [dev-dependencies]
+rweb-runtime.workspace = true
 rweb-protocol.workspace = true
 rweb-view.workspace = true
 futures-core.workspace = true

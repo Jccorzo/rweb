@@ -10,6 +10,7 @@ members = [
     "crates/rweb-3d",
     "crates/rweb-webview",
     "crates/rweb-view",
+    "crates/rweb-host",
     "crates/rweb-guest",
     "examples/orders",
     "examples/orders-guest",
@@ -40,6 +41,7 @@ rweb-flow = { path = "crates/rweb-flow", version = "0.1.0", default-features = f
 rweb-3d = { path = "crates/rweb-3d", version = "0.1.0", default-features = false }
 rweb-webview = { path = "crates/rweb-webview", version = "0.1.0" }
 rweb-view = { path = "crates/rweb-view", version = "0.1.0" }
+rweb-host = { path = "crates/rweb-host", version = "0.1.0" }
 rweb-guest = { path = "crates/rweb-guest", version = "0.1.0" }
 rweb-guest-build = { path = "tools/rweb-guest-build", version = "0.1.0" }
 

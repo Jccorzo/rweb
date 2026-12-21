@@ -37,6 +37,9 @@ rweb-protocol = { workspace = true, features = ["syntax"] }
 rweb-sdk.workspace = true
 # An element page's renders as view batches (a snapshot, then patches), and the reader's tree.
 rweb-view.workspace = true
+# The guest host's core: a guest page's identity, lifecycle, limits and driver, and the view
+# reader and diagnostic type it shares with the interpreted path.
+rweb-host.workspace = true
 hot-ui = { workspace = true, features = ["vm", "wire"] }
 serde.workspace = true
 postcard.workspace = true

@@ -1142,9 +1142,9 @@ pub(crate) async fn start(
     key: (TabId, PageId),
     info: GuestPageInfo,
 ) {
-    let Some(engine) = runtime.guest_engine().cloned() else {
+    if runtime.guest_engine().is_none() {
         return;
-    };
+    }
     let bind = GuestMove::Bind {
         page: key,
         path: info.path.clone(),
@@ -1156,7 +1156,7 @@ pub(crate) async fn start(
         // It fell back while it was prepared.
         return;
     };
-    let guest = match runtime.open_compiled_guest_page(origin, engine, compiled, info) {
+    let guest = match runtime.open_compiled_guest_page(origin, compiled, info) {
         Ok(p) => Rc::new(p),
         Err(e) => {
             cell.borrow_mut().advance(

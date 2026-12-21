@@ -16,7 +16,6 @@
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fmt;
-use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 
@@ -34,7 +33,7 @@ use rweb_protocol::{
 use crate::limits::RuntimeLimits;
 
 /// A boxed future that need not be `Send` (the runtime is single-threaded per tab).
-pub type LocalFuture<T> = Pin<Box<dyn Future<Output = T>>>;
+pub use rweb_host::LocalFuture;
 
 /// A response body: chunks as they arrive.
 pub type Body = Pin<Box<dyn Stream<Item = Result<Vec<u8>, FetchError>>>>;

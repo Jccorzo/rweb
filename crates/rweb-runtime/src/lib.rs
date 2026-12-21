@@ -442,17 +442,16 @@ impl Runtime {
     }
 
     /// A new guest page for `origin`, as [`Runtime::open_guest_page`] makes it, from a module
-    /// `engine` compiled already (the embedder compiled it while the page's stream arrived):
+    /// an engine compiled already (the embedder compiled it while the page's stream arrived):
     /// settling it makes its instance and starts it.
     pub fn open_compiled_guest_page(
         &self,
         origin: &str,
-        engine: Rc<dyn guest::GuestEngine>,
         module: Rc<dyn guest::GuestModule>,
         info: guest::GuestPageInfo,
     ) -> Result<guest::GuestPage, BadOrigin> {
         let ctx = self.new_context(origin)?;
-        Ok(guest::GuestPage::compiled(ctx, engine, module, info))
+        Ok(guest::GuestPage::compiled(ctx, module, info))
     }
 
     /// The context of a new tab for `origin`.

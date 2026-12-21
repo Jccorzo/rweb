@@ -44,9 +44,7 @@ use crate::transport::{Fetcher, LocalFuture, TransferStats};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TabId(pub u64);
 
-/// A page instance's id, unique in its tab.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct PageId(pub u64);
+pub use rweb_host::PageId;
 
 /// What every tab of a runtime shares: bounds, the network, the embedder, the grants and the
 /// per-origin key-value stores.

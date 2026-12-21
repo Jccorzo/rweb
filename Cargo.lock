@@ -7236,6 +7236,7 @@ version = "0.1.0"
 dependencies = [
  "futures-core",
  "rayon",
+ "rweb-host",
  "rweb-protocol",
  "rweb-runtime",
  "rweb-view",
@@ -7249,6 +7250,15 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "serde_json",
+]
+
+[[package]]
+name = "rweb-host"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "rweb-protocol",
+ "rweb-view",
 ]
 
 [[package]]
@@ -7297,6 +7307,7 @@ dependencies = [
  "ruzstd",
  "rweb-3d",
  "rweb-flow",
+ "rweb-host",
  "rweb-protocol",
  "rweb-sdk",
  "rweb-view",
