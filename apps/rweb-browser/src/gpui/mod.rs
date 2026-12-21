@@ -1325,12 +1325,7 @@ impl BrowserWindow {
             let _ = this.update(cx, |w, cx| {
                 let result = match drawn {
                     Err(e) => Err(format!("the frame was not drawn: {e}")),
-                    Ok(()) => Ok(w
-                        .tabs
-                        .active()
-                        .runtime_tab()
-                        .map_or("none", |t| t.handle().state_name())
-                        .to_owned()),
+                    Ok(()) => Ok(w.tabs.active().state_word().to_owned()),
                 };
                 w.smoke_settled(index, result, cx);
             });

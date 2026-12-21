@@ -1887,6 +1887,17 @@ impl BrowserTab {
         self.guest.borrow().phase(self.shown_key()?)
     }
 
+    /// The state word of the smoke line for the page shown: `ready` once a guest runs the
+    /// page (its runtime tab only holds the page's interpreted code then), otherwise the
+    /// runtime tab's state name, and `none` without a runtime tab.
+    pub fn state_word(&self) -> &'static str {
+        if matches!(self.guest_phase(), Some(GuestPhase::Running)) {
+            return "ready";
+        }
+        self.runtime_tab()
+            .map_or("none", |t| t.handle().state_name())
+    }
+
     /// How this tab's guest stands, whether or not its page is held yet: while the stream
     /// still arrives, its module is already fetched and compiled (see
     /// [`crate::guest::GuestCell::progress`]).

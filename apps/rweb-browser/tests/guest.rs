@@ -494,6 +494,7 @@ fn the_actions_page_runs_as_a_guest_and_shows_what_it_shows_interpreted() {
     open(&mut interpreted, &served, ACTIONS);
 
     assert_eq!(guest.guest_phase(), Some(GuestPhase::Running));
+    assert_eq!(guest.state_word(), "ready");
     assert!(matches!(guest.load_state(), LoadState::Ready { .. }));
     assert!(matches!(
         guest.producer(),
@@ -510,6 +511,7 @@ fn the_actions_page_runs_as_a_guest_and_shows_what_it_shows_interpreted() {
     // Switched off: the same announcement, run interpreted; the server's first frame in the
     // stream is not shown.
     assert_eq!(interpreted.guest_phase(), None);
+    assert_eq!(interpreted.state_word(), "ready");
     assert_eq!(interpreted.frame_phase(), None);
     // Its guest took over from the server's first frame, which was the same.
     assert_eq!(

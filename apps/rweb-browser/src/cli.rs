@@ -8,8 +8,8 @@
 //!                                       the same for each URL in turn, in one tab
 //! ```
 //!
-//! The smoke line is `ok <url> <state> <ms> first-frame <ms>` (the runtime tab's state when the
-//! frame was drawn, the milliseconds from that URL's start to that frame, and to the first
+//! The smoke line is `ok <url> <state> <ms> first-frame <ms>` (the page's state when the
+//! frame was drawn, `ready` for a page that is interactive, the milliseconds from that URL's start to that frame, and to the first
 //! frame that showed the page, which is earlier when the server's first frame showed before
 //! the page was interactive) or `error <url> <reason>`. With
 //! several URLs, each is loaded once the previous one's frame is drawn, and a failure ends the

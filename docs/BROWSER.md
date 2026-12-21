@@ -90,8 +90,8 @@ The policy is checked before the window opens; a bad one prints what is wrong an
 and exits with status 2.
 
 `--interpreted` runs every page interpreted, also one whose server announces a guest module:
-the process makes no guest engine. The smoke line is the same either way (`ready` is the
-runtime tab's state); devtools say which produced the page. To compare the two:
+the process makes no guest engine. The smoke line is the same either way (`ready` once the
+page is interactive); devtools say which produced the page. To compare the two:
 
 ```sh
 cargo run -p rweb-guest-build -- rweb-example-orders-guest
