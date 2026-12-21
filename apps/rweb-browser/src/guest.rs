@@ -5,9 +5,9 @@
 //! # Two halves, one state
 //!
 //! The module is fetched and compiled as soon as the stream announces it, while the rest of
-//! the stream (the code, the page's input, the props) arrives: [`prepare`]. The runtime tab
+//! the stream (the code, the page's input, the props) arrives: `prepare`. The runtime tab
 //! holds the page when its props arrive (`TabState::Held`: its code kept, not compiled), and
-//! the guest starts once both the compiled module and the page are there: [`start`]. If the
+//! the guest starts once both the compiled module and the page are there: `start`. If the
 //! guest cannot run, the held page is compiled and shows interpreted.
 //!
 //! A tab's guest has one home, its [`GuestCell`], shared by the tab and the future of the
