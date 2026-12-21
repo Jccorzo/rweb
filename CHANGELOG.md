@@ -476,6 +476,26 @@ Nothing is on crates.io; every crate has `publish = false`.
 
 ### Changed
 
+- The interpreter of Rust page source is gone, and with it everything that only served it;
+  the only code an rweb client runs is WebAssembly, and no crate depends on `hot-ui`. An
+  interactive page runs as its guest module, a document or 3D page comes as its data, and no
+  page source reaches a client. The protocol is major 2 (`docs/PROTOCOL.md`): the interactive
+  stream is the guest module's announcement, the route header, the first frame, the module's
+  input and, for a client that lacks them, the module's bytes; the route header is its target
+  and capabilities; frame kinds `0x02` to `0x05`, stream flag bits 0 to 3, `X-Rweb-Cache`,
+  `X-Rweb-Data`, `X-Rweb-Mode: code` and `/_rweb/sym/` are retired, never reused; a stream of
+  another major is refused at its header, and the browser shows a page saying whether the site
+  or the browser is out of date (`VersionSkew`, `TabError::Version`,
+  `rweb_browser::tab::error_heading`). The server is built from the manifest, the native
+  pages and server functions and the guest module (`AppBundle::new(manifest)`; the projector,
+  the slicer, the source sets and the build step are gone), a schema hash is the function's
+  name and the module's hash (`rweb_server::build::schema_hash`), and a stale call gets a short
+  plain-text `409`, after which the page is loaded again once. The runtime has one kind of
+  tab, which holds interactive pages for their guest and draws data pages; it removes the files
+  an older runtime kept in its cache directory and never reads them. The SDK no longer
+  re-exports `hot_ui`. Removed dependencies: `hot-ui`, `hot-ui-test`, `syn`, `quote`,
+  `proc-macro2` and `prettyplease` outside the macros, and the runtime's `serde`, `postcard`,
+  `gpui-kit`, `rweb-flow`, `wasm-bindgen`, `wasm-bindgen-futures`, `js-sys` and `web-sys`.
 - Every interactive page runs as a guest module; nothing falls back to interpreting a page's
   Rust source:
   - `rweb-server`: `Server::new` returns `Result<Server, StartError>`, and refuses an app with

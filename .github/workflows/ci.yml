@@ -60,10 +60,12 @@ jobs:
       - name: no WebAssembly engine in the runtime or the wasm shell
         run: |
           ! grep -i -E 'wasmtime|cranelift|rweb-guest' runtime-tree.txt shell-tree.txt
-      # The wasm shell is a host for guest modules: it links no interpreter.
-      - name: no interpreter in the wasm shell
+      # Clients run only WebAssembly: no member depends on the interpreter, with any feature,
+      # on any target, as a normal, build or dev dependency, and the lock file holds none.
+      - name: no interpreter in the workspace
         run: |
-          ! grep -i -E 'hot-ui' shell-tree.txt
+          cargo tree --workspace --all-features --target all -e normal,build,dev > workspace-tree.txt
+          ! grep -i 'hot-ui' workspace-tree.txt Cargo.lock
       # The server reads a guest module's self-description and serves its bytes; it never
       # links an engine.
       - name: no WebAssembly engine in the server
