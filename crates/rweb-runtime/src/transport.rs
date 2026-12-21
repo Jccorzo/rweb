@@ -601,10 +601,13 @@ fn frame_kind(frame: &Frame) -> &'static str {
 }
 
 /// Opens the page at `path` on `origin`, as a navigation started in cookie context `site`.
-/// A non-`200` status is an error unless the body is a frame stream (a loader failure after
-/// the route header is a `SERVER_ERROR` frame in a `200`); a redirect the fetcher did not follow (to
-/// another origin) is [`LoadError::Redirect`]. The stream's [`PageStream::url`] says where
-/// the redirects the fetcher followed ended; one that ended on another origin is an error.
+/// Any status but `200` fails as [`LoadError::Status`], whatever the body: the frame stream a
+/// server answers a page that does not exist or a bad request with (its `SERVER_ERROR` frame
+/// and that status) is not read. A loader that fails after the route header went out cannot
+/// change the status: its `SERVER_ERROR` frame comes in the `200` stream, which is read. A
+/// redirect the fetcher did not follow (to another origin) is [`LoadError::Redirect`]. The
+/// stream's [`PageStream::url`] says where the redirects the fetcher followed ended; one that
+/// ended on another origin is an error.
 #[allow(clippy::too_many_arguments)]
 pub async fn open_page(
     fetcher: &dyn Fetcher,
