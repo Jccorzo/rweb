@@ -27,6 +27,16 @@ impl Server {
     /// Starts the example binary at `binary` on `127.0.0.1:0`, with the wasm shell from
     /// `shell_dir` when given, and waits for the line saying where it listens.
     pub fn start(binary: &Path, shell_dir: Option<&Path>) -> Result<Self> {
+        Self::start_with(binary, shell_dir, None)
+    }
+
+    /// [`Server::start`], with the guest module in the file `guest` instead of the one the
+    /// example finds (`RWEB_GUEST_MODULE`).
+    pub fn start_with(
+        binary: &Path,
+        shell_dir: Option<&Path>,
+        guest: Option<&Path>,
+    ) -> Result<Self> {
         let mut cmd = Command::new(binary);
         cmd.env("RWEB_ADDR", "127.0.0.1:0")
             .stdin(Stdio::null())
@@ -35,6 +45,10 @@ impl Server {
         match shell_dir {
             Some(dir) => cmd.env("RWEB_SHELL_DIR", dir),
             None => cmd.env_remove("RWEB_SHELL_DIR"),
+        };
+        match guest {
+            Some(file) => cmd.env("RWEB_GUEST_MODULE", file),
+            None => cmd.env_remove("RWEB_GUEST_MODULE"),
         };
         let mut child = ChildGuard::new(
             cmd.spawn()

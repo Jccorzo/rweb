@@ -133,6 +133,9 @@ pub enum Metric {
     Lcp,
     /// Chrome: `DOMContentLoaded` (event start), from navigation start.
     Dcl,
+    /// Chrome, a page the wasm shell runs: the `rweb-interactive` mark the shell sets once
+    /// the guest drew its first frame and takes clicks, from navigation start.
+    Interactive,
 }
 
 impl Metric {
@@ -147,6 +150,7 @@ impl Metric {
             Self::Fcp => "fcp_ms",
             Self::Lcp => "lcp_ms",
             Self::Dcl => "dcl_ms",
+            Self::Interactive => "interactive_ms",
         }
     }
 
@@ -161,6 +165,7 @@ impl Metric {
             Self::Fcp => "FCP",
             Self::Lcp => "LCP",
             Self::Dcl => "DCL",
+            Self::Interactive => "interactive",
         }
     }
 }

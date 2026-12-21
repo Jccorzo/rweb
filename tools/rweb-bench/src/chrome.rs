@@ -5,8 +5,9 @@
 //! `Page.navigate`), so it asks for them as any navigation does (`Accept: text/html, ...`) and
 //! gets the server's HTML. The timings are read after the load, by evaluating a script in the
 //! page; while waiting for the load the tool asks the page every [`POLL`]. A page whose HTML
-//! has no content (an interactive page served without the wasm shell) has no contentful
-//! paint; its run says so.
+//! has no content has no contentful paint; its run says so. On a page the wasm shell runs (its
+//! HTML carries boot data), the tool also waits for the shell's `rweb-interactive` mark: the
+//! guest took the page over and takes clicks.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -26,6 +27,9 @@ pub const POLL: Duration = Duration::from_millis(25);
 /// How long to wait, after the load, for the paints still missing (a page with no content
 /// never has a contentful paint).
 const PAINT_WAIT: Duration = Duration::from_secs(2);
+/// How long to wait, after the load, for the wasm shell's `rweb-interactive` mark on a page
+/// that loads the shell (it fetches and compiles the shell and the guest after the load).
+const INTERACTIVE_WAIT: Duration = Duration::from_secs(20);
 /// The window size (the rweb browser's window).
 const WINDOW: &str = "--window-size=1100,800";
 /// The device scale factor (a Retina display, as the rweb browser's window has on a Mac).
@@ -57,12 +61,17 @@ pub struct Timing {
     pub lcp: Option<f64>,
     /// The navigation entry's `transferSize` (0 from the cache).
     pub transfer_size: Option<f64>,
+    /// Whether the page loads the wasm shell (its HTML carries the shell's boot data).
+    pub shell: bool,
+    /// The shell's `rweb-interactive` mark.
+    pub interactive: Option<f64>,
 }
 
 /// The script that reads [`Timing`], as JSON text.
 const TIMING_SCRIPT: &str = r#"(() => {
   const n = performance.getEntriesByType('navigation')[0];
   const f = performance.getEntriesByName('first-contentful-paint')[0];
+  const i = performance.getEntriesByName('rweb-interactive')[0];
   let lcp = null;
   try {
     const po = new PerformanceObserver(() => {});
@@ -84,6 +93,8 @@ const TIMING_SCRIPT: &str = r#"(() => {
     fcp: f ? f.startTime : null,
     lcp: lcp,
     transfer_size: n ? num(n.transferSize) : null,
+    shell: document.getElementById('rweb-boot') !== null,
+    interactive: i ? i.startTime : null,
   });
 })()"#;
 
@@ -105,6 +116,8 @@ impl Timing {
             fcp: n("fcp"),
             lcp: n("lcp"),
             transfer_size: n("transfer_size"),
+            shell: v.get("shell").and_then(Value::as_bool).unwrap_or(false),
+            interactive: n("interactive"),
         })
     }
 
@@ -117,6 +130,11 @@ impl Timing {
     /// Whether both contentful paints are in.
     pub fn painted(&self) -> bool {
         self.fcp.is_some() && self.lcp.is_some()
+    }
+
+    /// Whether the page is interactive, or does not load the shell.
+    pub fn settled(&self) -> bool {
+        !self.shell || self.interactive.is_some()
     }
 }
 
@@ -233,6 +251,24 @@ impl Chrome {
         Ok(v["product"].as_str().unwrap_or("unknown").to_owned())
     }
 
+    /// Calls `method` on the page's session.
+    pub fn call(&mut self, method: &str, params: Value, deadline: Instant) -> Result<Value> {
+        self.cdp.call(Some(&self.session), method, params, deadline)
+    }
+
+    /// The value of `expression` in the page (a promise is awaited), by value.
+    pub fn evaluate(&mut self, expression: &str, deadline: Instant) -> Result<Value> {
+        let v = self.call(
+            "Runtime.evaluate",
+            json!({ "expression": expression, "returnByValue": true, "awaitPromise": true }),
+            deadline,
+        )?;
+        if let Some(e) = v.get("exceptionDetails") {
+            return Err(Error::new(format!("{expression}: {e}")));
+        }
+        Ok(v["result"]["value"].clone())
+    }
+
     /// The page's timings now.
     pub fn timing(&mut self, deadline: Instant) -> Result<Timing> {
         let v = self.cdp.call(
@@ -249,8 +285,9 @@ impl Chrome {
 
     /// Waits until `guard` for the document at `url` (other than the one whose time origin is
     /// `previous`) to load, then up to [`PAINT_WAIT`] more for its first and largest
-    /// contentful paints if they are not in yet, and returns its timings (without the paints
-    /// that never came).
+    /// contentful paints if they are not in yet, and on a page that loads the shell up to
+    /// [`INTERACTIVE_WAIT`] for its `rweb-interactive` mark, and returns its timings (without
+    /// what never came).
     pub fn wait_loaded(
         &mut self,
         url: &str,
@@ -277,9 +314,13 @@ impl Chrome {
         };
         let mut best = loaded;
         let paint_deadline = Instant::now() + PAINT_WAIT;
-        while !best.painted() && Instant::now() < paint_deadline {
+        let interactive_deadline = Instant::now() + INTERACTIVE_WAIT;
+        let waiting = |t: &Timing, now: Instant| {
+            (!t.painted() && now < paint_deadline) || (!t.settled() && now < interactive_deadline)
+        };
+        while waiting(&best, Instant::now()) {
             std::thread::sleep(POLL);
-            if let Ok(t) = self.timing(deadline.max(paint_deadline))
+            if let Ok(t) = self.timing(deadline.max(interactive_deadline))
                 && t.time_origin == best.time_origin
             {
                 best = t;
@@ -357,5 +398,19 @@ mod tests {
         };
         assert!(!loading.loaded("http://127.0.0.1:5/orders", None));
         assert!(Timing::parse(r#"{"href":"x"}"#).is_err());
+    }
+
+    #[test]
+    fn a_page_the_shell_runs_is_settled_once_interactive() {
+        let base = r#""href":"x","time_origin":1.0"#;
+        let plain = Timing::parse(&format!("{{{base}}}")).unwrap();
+        assert!(!plain.shell);
+        assert!(plain.settled());
+        let waiting = Timing::parse(&format!(r#"{{{base},"shell":true}}"#)).unwrap();
+        assert!(!waiting.settled());
+        let ready =
+            Timing::parse(&format!(r#"{{{base},"shell":true,"interactive":250.5}}"#)).unwrap();
+        assert!(ready.settled());
+        assert_eq!(ready.interactive, Some(250.5));
     }
 }

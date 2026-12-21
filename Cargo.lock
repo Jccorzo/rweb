@@ -7128,6 +7128,7 @@ name = "rweb-bench"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "rweb-view",
  "serde_json",
  "tungstenite",
 ]

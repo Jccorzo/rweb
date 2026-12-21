@@ -7,6 +7,7 @@
 #![deny(missing_docs)]
 
 mod cdp;
+mod check;
 mod chrome;
 mod error;
 mod matrix;
@@ -63,6 +64,8 @@ Options:
   --chrome FILE         Chrome (default /Applications/Google Chrome.app/Contents/MacOS/Google Chrome)
   --no-chrome           leave Chrome out
   --guard SECONDS       the longest one browser process may take (default 120)
+  --shell-check         instead of timing: check the wasm shell in Chrome (needs
+                        --shell-dir and the example's guest module; see below)
 
 The proxy (127.0.0.1, an ephemeral port) holds every chunk half the round-trip time in its
 direction, and a new connection's first byte upstream one whole round trip more (the TCP
@@ -100,13 +103,34 @@ What each clock covers:
 Before the timed runs, each browser is launched once untimed (a fresh binary's first
 launch costs the system extra). Chrome runs headless with a fresh temporary profile, its
 own debugging port, the rweb window's size and a device scale factor of 2. The rweb
-browser opens its window briefly for each run. Nothing but loopback is used.";
+browser opens its window briefly for each run. Nothing but loopback is used. On a page that
+loads the wasm shell, Chrome's runs also have the shell's own clock:
+  Chrome interactive   the shell's `rweb-interactive` mark, from navigation start: the
+                       guest drew its first frame onto the page and takes clicks
+
+--shell-check runs the wasm shell in headless Chrome (a fresh temporary profile) against
+the example server it starts with --shell-dir, and prints one line per check:
+  the first frame is in the HTML before the guest runs; the guest takes the page over
+  keeping the server's DOM nodes; a mouse click calls the server function and its answer
+  changes the text node in place; a document page loads no script; and, with a guest
+  module of its own that loops forever when clicked, the guest is stopped for time, its
+  frame stays with a notice, and the page still answers.
+It exits 1 when a check fails, and 0 saying it skipped when Chrome is not installed.";
 
 /// What the command line asked for.
 struct Args {
-    json: PathBuf,
+    mode: Mode,
     settings: Settings,
     server: ServerChoice,
+}
+
+/// What to do.
+#[derive(Debug, PartialEq)]
+enum Mode {
+    /// Time the loads; the raw runs go to this file.
+    Bench(PathBuf),
+    /// Check the wasm shell in Chrome.
+    ShellCheck,
 }
 
 enum ServerChoice {
@@ -132,6 +156,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> std::result::Result<Option<A
     let mut chrome = Some(PathBuf::from(chrome::DEFAULT_CHROME));
     let mut guard = 120;
     let mut interpreted = false;
+    let mut shell_check = false;
     while let Some(arg) = args.next() {
         let mut value = |name: &str| args.next().ok_or_else(|| format!("{name} needs a value"));
         match arg.as_str() {
@@ -190,10 +215,17 @@ fn parse(args: impl IntoIterator<Item = String>) -> std::result::Result<Option<A
                     .filter(|s| (1..=3600).contains(s))
                     .ok_or("--guard is seconds, from 1 to 3600")?;
             }
+            "--shell-check" => shell_check = true,
             other => return Err(format!("unexpected argument: {other}")),
         }
     }
-    let json = json.ok_or("--json FILE is required")?;
+    let mode = match (shell_check, json) {
+        (true, _) if server_addr.is_some() || shell_dir.is_none() => {
+            return Err("--shell-check needs --shell-dir and a server this tool starts".into());
+        }
+        (true, _) => Mode::ShellCheck,
+        (false, json) => Mode::Bench(json.ok_or("--json FILE is required")?),
+    };
     if rtts.is_empty() {
         rtts = vec![0, 40, 100];
     }
@@ -213,7 +245,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> std::result::Result<Option<A
         },
     };
     Ok(Some(Args {
-        json,
+        mode,
         settings: Settings {
             runs,
             rtts,
@@ -240,13 +272,48 @@ fn main() {
             std::process::exit(2);
         }
     };
-    if let Err(e) = bench(args) {
-        eprintln!("rweb-bench: {e}");
-        std::process::exit(1);
+    let outcome = match args.mode {
+        Mode::ShellCheck => shell_check(&args),
+        Mode::Bench(_) => bench(args).map(|()| true),
+    };
+    match outcome {
+        Ok(true) => {}
+        Ok(false) => std::process::exit(1),
+        Err(e) => {
+            eprintln!("rweb-bench: {e}");
+            std::process::exit(1);
+        }
     }
 }
 
+/// `--shell-check`: `Ok(false)` when a check failed.
+fn shell_check(args: &Args) -> Result<bool> {
+    let ServerChoice::Start {
+        binary,
+        shell_dir: Some(shell_dir),
+    } = &args.server
+    else {
+        return Err(Error::new("--shell-check needs --shell-dir"));
+    };
+    let Some(chrome) = args
+        .settings
+        .chrome
+        .as_ref()
+        .filter(|c| matrix::exists("Chrome", c).is_ok())
+    else {
+        println!("skipped: Chrome is not installed (see --chrome); nothing was checked");
+        return Ok(true);
+    };
+    matrix::exists("the example server", binary)?;
+    let tmp = TempDir::new(&format!("rweb-shell-check-{}", std::process::id()))?;
+    check::run(chrome, binary, shell_dir, args.settings.guard, &tmp)
+}
+
 fn bench(mut args: Args) -> Result<()> {
+    let Mode::Bench(json) = &args.mode else {
+        return Err(Error::new("not a timing run"));
+    };
+    let json = json.clone();
     if let Some(bin) = &args.settings.rweb {
         matrix::exists("the rweb browser", bin)?;
     }
@@ -299,8 +366,8 @@ fn bench(mut args: Args) -> Result<()> {
         "samples": outcome.samples.iter().map(report::Sample::json).collect::<Vec<Value>>(),
     });
     let text = serde_json::to_string_pretty(&doc)?;
-    std::fs::write(&args.json, text)
-        .map_err(|e| Error::new(format!("cannot write {}: {e}", args.json.display())))?;
+    std::fs::write(&json, text)
+        .map_err(|e| Error::new(format!("cannot write {}: {e}", json.display())))?;
     if let Some(v) = &outcome.chrome_version {
         println!("Chrome: {v}\n");
     }
@@ -319,7 +386,7 @@ mod tests {
     #[test]
     fn defaults() {
         let a = args(&["--json", "out.json"]).unwrap().unwrap();
-        assert_eq!(a.json, PathBuf::from("out.json"));
+        assert_eq!(a.mode, Mode::Bench(PathBuf::from("out.json")));
         assert_eq!(a.settings.runs, 10);
         assert_eq!(a.settings.rtts, [0, 40, 100]);
         assert_eq!(
@@ -370,6 +437,10 @@ mod tests {
         assert!(a.settings.interpreted);
         assert!(matches!(a.server, ServerChoice::Running(addr) if addr.port() == 3000));
         assert!(args(&["--help"]).unwrap().is_none());
+        let c = args(&["--shell-check", "--shell-dir", "d"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(c.mode, Mode::ShellCheck);
     }
 
     #[test]
@@ -396,6 +467,17 @@ mod tests {
                 "--shell-dir",
             ),
             (&["--json", "o", "--frob"][..], "unexpected argument"),
+            (&["--shell-check"][..], "--shell-check needs --shell-dir"),
+            (
+                &[
+                    "--shell-check",
+                    "--shell-dir",
+                    "d",
+                    "--server-addr",
+                    "127.0.0.1:1",
+                ][..],
+                "a server this tool starts",
+            ),
         ] {
             let e = args(bad).err().unwrap_or_default();
             assert!(e.contains(says), "{bad:?}: {e}");

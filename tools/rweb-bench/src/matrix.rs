@@ -330,6 +330,7 @@ impl Ctx<'_> {
             (Metric::Fcp, t.fcp),
             (Metric::Lcp, t.lcp),
             (Metric::Dcl, t.dcl),
+            (Metric::Interactive, t.interactive),
         ] {
             if let Some(v) = v {
                 sample.metrics.push((m, v));
@@ -340,6 +341,11 @@ impl Ctx<'_> {
         sample.detail.push(("navigation_type", t.nav_type.clone()));
         if let Some(size) = t.transfer_size {
             sample.detail.push(("transfer_size", format!("{size}")));
+        }
+        if t.shell && t.interactive.is_none() {
+            sample
+                .detail
+                .push(("shell", "never interactive".to_owned()));
         }
         if t.fcp.is_none() {
             sample

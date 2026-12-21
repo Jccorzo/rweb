@@ -14,6 +14,9 @@ serde_json.workspace = true
 # - tungstenite: the WebSocket client the DevTools protocol runs over (blocking, over a std
 #   `TcpStream`, no TLS); everything else of the protocol is a few JSON calls here.
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+# The view records of the guest `--shell-check` writes out (a workspace crate with no
+# dependencies).
+rweb-view.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
