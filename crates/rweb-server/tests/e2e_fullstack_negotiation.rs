@@ -1,15 +1,20 @@
-//! The end-to-end gate: the example app's real server on a loopback port, and the real client
-//! runtime (`NativeFetcher`, plain HTTP to loopback) as the client, for one URL, `/orders/42`.
+//! The end-to-end gate: the example app's real server (with its guest module) on a loopback
+//! port, and the real client runtime as the browser makes it (`NativeFetcher`, plain HTTP to
+//! loopback; pages with data drawn from their data, the interactive page run only as its guest
+//! module on the Wasmtime engine) as the client, for one URL, `/orders/42`.
 //!
-//! 1. The frame stream: route header and code are on the wire before the props, and a runtime
-//!    tab's first rendered tree is the order's page (the time to it is measured and printed).
+//! 1. The frame stream: the page's data answer is its route header and its document, with no
+//!    code; the full stream still has route header and code on the wire before the props; and
+//!    a runtime tab's first rendered tree is the order's page, from one request and holding no
+//!    code (the time to it is measured and printed).
 //! 2. Markdown: a Markdown document with the order in it.
 //! 3. HTML: semantic HTML that varies on `Accept`, whose boot data holds the same props as the
 //!    frame stream, and which loads the wasm shell only when the server has one.
-//! 4. No server-only token in any source text a client receives.
-//! 5. Schema skew: a server updated under a running interactive page answers its next call with
-//!    `409` and code only; the tab upgrades in place, its keyed state migrates, and the call's
-//!    result shows.
+//! 4. No server-only token in any source text a client receives, nor in the guest module's
+//!    bytes.
+//! 5. Schema skew: a server updated under a running guest page answers its next call with
+//!    `409` (and code only, as the protocol has it); the guest's call ends `stale`, is never
+//!    sent again, and the page stays as it was for the browser to load again.
 //!
 //! Every wait is on an event (a future, a notify); each await that could hang on a regression
 //! is wrapped in [`guard`], which fails with the step's name after 30 s. Times are printed,
@@ -29,24 +34,27 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Empty};
 use hyper::StatusCode;
 use hyper_util::rt::TokioIo;
+use rweb::data::{DataKind, PageData};
 use rweb::doc::Document;
-use rweb::meta::{BoxFuture, HandlerError};
-use rweb::rpc::DecodeLimits;
 use rweb_example_orders::models::{Order, OrderLine, OrderStatus, money};
 use rweb_example_orders::orders;
 use rweb_protocol::frame::{Frame, FrameDecoder, FrameKind, FrameLimits, StreamFlags};
 use rweb_protocol::hash::SymbolHash;
 use rweb_protocol::http::{
-    MEDIA_FRAME, MEDIA_HTML, MEDIA_MARKDOWN, RpcName, STATUS_SCHEMA_CONFLICT, symbol_path,
+    HEADER_DATA, MEDIA_FRAME, MEDIA_HTML, MEDIA_MARKDOWN, RpcName, STATUS_SCHEMA_CONFLICT,
+    guest_path, symbol_path,
 };
 use rweb_protocol::payload::{CodeBundle, RouteHeader};
 use rweb_runtime::native::NativeFetcher;
-use rweb_runtime::tab::{Notice, PageOutput, View};
+use rweb_runtime::tab::{PageOutput, View};
 use rweb_runtime::transport::{self, FetchError, Fetcher, LocalFuture, Request, Response};
-use rweb_runtime::tree::{TreeElement, TreeTab};
+use rweb_runtime::tree::TreeElement;
 use rweb_server::http::{Server, ServerConfig};
 use rweb_server::shell::ShellAssets;
-use support::{NOTE, Running, load_order_v2, runtime, server, v2_server};
+use support::{
+    Running, actions_guest, guest_click, guest_text, keyed, load_order_v2, orders_module, runtime,
+    server, v2_server, with_module,
+};
 
 /// The page under test.
 const PATH: &str = "/orders/42";
@@ -113,16 +121,23 @@ impl Reply {
 
 /// `GET path` with `Accept: accept` on a new HTTP/1.1 connection to `running`.
 async fn get(running: &Running, path: &str, accept: &str) -> Reply {
+    get_with(running, path, accept, &[]).await
+}
+
+/// `GET path` with `Accept: accept` and `headers` on a new HTTP/1.1 connection to `running`.
+async fn get_with(running: &Running, path: &str, accept: &str, headers: &[(&str, &str)]) -> Reply {
     let stream = tokio::net::TcpStream::connect(running.addr).await.unwrap();
     let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
         .unwrap();
     tokio::spawn(conn);
-    let req = hyper::Request::get(path)
+    let mut req = hyper::Request::get(path)
         .header("host", running.addr.to_string())
-        .header("accept", accept)
-        .body(Empty::<Bytes>::new())
-        .unwrap();
+        .header("accept", accept);
+    for (name, value) in headers {
+        req = req.header(*name, *value);
+    }
+    let req = req.body(Empty::<Bytes>::new()).unwrap();
     let res = sender.send_request(req).await.unwrap();
     let (parts, mut body) = res.into_parts();
     let mut chunks = Vec::new();
@@ -149,6 +164,10 @@ struct Stream {
     header: RouteHeader,
     bundle: Option<CodeBundle>,
     props: Option<Vec<u8>>,
+    /// The guest module the stream announced, if any.
+    guest: Option<rweb_protocol::payload::GuestModule>,
+    /// The page's data, for a data answer.
+    data: Option<PageData>,
 }
 
 /// Decodes a stream chunk by chunk, checks its code bundle against the header and every item
@@ -164,7 +183,12 @@ fn decode(chunks: &[Bytes]) -> Stream {
     }
     dec.finish().unwrap();
     let kinds = frames.iter().map(|(f, i)| (f.kind(), *i)).collect();
-    let mut frames = frames.into_iter().map(|(f, _)| f);
+    let mut frames = frames.into_iter().map(|(f, _)| f).peekable();
+    // A page a guest runs announces its module first.
+    let guest = match frames.next_if(|f| matches!(f, Frame::GuestModule(_))) {
+        Some(Frame::GuestModule(g)) => Some(g),
+        _ => None,
+    };
     let Some(Frame::RouteHeader(header)) = frames.next() else {
         panic!("a stream starts with its route header")
     };
@@ -174,6 +198,8 @@ fn decode(chunks: &[Bytes]) -> Stream {
         header,
         bundle: None,
         props: None,
+        guest,
+        data: None,
     };
     for frame in frames {
         match frame {
@@ -189,6 +215,12 @@ fn decode(chunks: &[Bytes]) -> Stream {
                 stream.bundle = Some(bundle);
             }
             Frame::InitialProps(props) => stream.props = Some(props),
+            Frame::Document(c) => {
+                let raw = zstd::bulk::decompress(&c.bytes, c.uncompressed_len as usize).unwrap();
+                stream.data = Some(PageData::decode(DataKind::Document, &raw).unwrap());
+            }
+            // What the guest starts from: its first frame and its input.
+            Frame::FirstFrame(_) | Frame::GuestInput(_) | Frame::GuestBytes(_) => {}
             other => panic!("unexpected frame {other:?}"),
         }
     }
@@ -223,26 +255,6 @@ fn document(view: &View<TreeElement>) -> Document {
     }
 }
 
-fn element(view: &View<TreeElement>) -> &TreeElement {
-    match view {
-        View::Page {
-            output: PageOutput::Element(e),
-            banner: None,
-            ..
-        } => e,
-        other => panic!("not a clean element page: {other:?}"),
-    }
-}
-
-fn status(t: &mut TreeTab) -> String {
-    element(&t.render()).find("status").unwrap().text()
-}
-
-fn click(t: &mut TreeTab, id: &str) {
-    let view = t.render();
-    t.click(&view, id).unwrap();
-}
-
 /// Navigates a new tab of `rt` to [`PATH`] and renders it: the tree, and the time from the
 /// request to the rendered tree.
 async fn first_tree(rt: &rweb_runtime::Runtime, origin: &str) -> (Document, Duration) {
@@ -252,6 +264,10 @@ async fn first_tree(rt: &rweb_runtime::Runtime, origin: &str) -> (Document, Dura
     let view = t.render();
     let took = start.elapsed();
     assert_eq!(t.handle().state_name(), "ready");
+    // One request, for the page's data; no code asked for, received or held.
+    assert_eq!(t.handle().context().stats.requests(), 1);
+    let memory = t.handle().borrow().memory();
+    assert_eq!((memory.code, memory.cache), (0, 0));
     (document(&view), took)
 }
 
@@ -261,7 +277,31 @@ async fn first_tree(rt: &rweb_runtime::Runtime, origin: &str) -> (Document, Dura
 async fn frame_stream_code_before_props_and_the_first_rendered_tree() {
     let running = Running::start(server()).await;
 
-    // On the wire: header, then code, then props.
+    // What the browser asks for: the page as its data, with no code.
+    let reply = guard(
+        "the page's data",
+        get_with(
+            &running,
+            PATH,
+            MEDIA_FRAME,
+            &[(HEADER_DATA, "document, scene")],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let stream = decode(&reply.chunks);
+    assert_eq!(
+        stream.kinds(),
+        vec![FrameKind::RouteHeader, FrameKind::Document]
+    );
+    assert!(stream.guest.is_none() && stream.bundle.is_none());
+    assert!(!stream.header.bundles_code());
+    assert_eq!(
+        stream.data,
+        Some(PageData::Document(orders::order_detail(&order_42())))
+    );
+
+    // The full stream, for a reader that asks for no data: header, then code, then props.
     let reply = guard("the frame stream", get(&running, PATH, MEDIA_FRAME)).await;
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(reply.header("content-type"), MEDIA_FRAME);
@@ -304,16 +344,16 @@ async fn frame_stream_code_before_props_and_the_first_rendered_tree() {
         assert!(text.contains(expected), "`{expected}` in\n{text}");
     }
 
-    // Again in a new tab of the same runtime: its symbol cache holds the code.
-    let (warm_doc, warm) = first_tree(&rt, &running.origin()).await;
-    assert_eq!(warm_doc, doc);
+    // Again in a new tab of the same runtime: the same one request.
+    let (again_doc, again) = first_tree(&rt, &running.origin()).await;
+    assert_eq!(again_doc, doc);
     let profile = if cfg!(debug_assertions) {
         "debug"
     } else {
         "release"
     };
     eprintln!(
-        "time to first rendered tree for {PATH} ({profile}): cold cache {cold:?}, warm cache {warm:?}"
+        "time to first rendered tree for {PATH} ({profile}): first tab {cold:?}, second tab {again:?}"
     );
 }
 
@@ -397,11 +437,9 @@ fn between<'a>(text: &'a str, open: &str, close: &str) -> &'a str {
 #[tokio::test]
 async fn html_is_semantic_varies_on_accept_and_loads_no_script() {
     let shell = shell();
-    let with_shell = Running::start(Server::new(
-        rweb_example_orders::bundle().unwrap(),
-        ServerConfig::default().with_shell(shell.clone()),
-    ))
-    .await;
+    let bundle = rweb_example_orders::bundle().unwrap();
+    let config = with_module(ServerConfig::default().with_shell(shell.clone()), &bundle);
+    let with_shell = Running::start(Server::new(bundle, config).unwrap()).await;
     let without_shell = Running::start(server()).await;
     let shell_script = format!(
         "<script type=\"module\" src=\"/_rweb/shell/{}/boot.js\"></script>",
@@ -517,9 +555,9 @@ async fn no_server_only_token_reaches_a_client() {
         );
     }
 
-    // Every source text a client receives: the code of each page's stream (and the modules
-    // the client assembles from it), the symbol endpoint's answer for every item a stream
-    // lists, and the code a stale call's `409` carries.
+    // Every text a client receives: the code of each page's stream (and the modules the
+    // client assembles from it), the symbol endpoint's answer for every item a stream lists,
+    // the code a stale call's `409` carries, and the guest module's bytes.
     let mut received: Vec<(String, String)> = Vec::new();
     let mut listed = Vec::new();
     for path in [PATH, "/orders/42/actions", "/orders"] {
@@ -548,6 +586,23 @@ async fn no_server_only_token_reaches_a_client() {
         }
         listed.extend(stream.listed());
     }
+    // The guest module, as the actions page's stream announces it and its address serves it.
+    let reply = guard(
+        "the actions page's stream",
+        get(&running, "/orders/42/actions", MEDIA_FRAME),
+    )
+    .await;
+    let announced = decode(&reply.chunks)
+        .guest
+        .expect("the actions page has a module");
+    let path = guest_path(&announced.module);
+    let module = guard("the guest module", get(&running, &path, "*/*")).await;
+    assert_eq!(module.status, StatusCode::OK, "{path}");
+    assert_eq!(module.body(), orders_module());
+    received.push((
+        format!("guest module {path}"),
+        String::from_utf8_lossy(&module.body()).into_owned(),
+    ));
     listed.sort();
     listed.dedup();
     for hash in &listed {
@@ -681,30 +736,14 @@ impl futures_core::Stream for Tee {
     }
 }
 
-/// The updated server's `load_order` waits here until the test lets it answer.
-static RETRY_STARTED: tokio::sync::Notify = tokio::sync::Notify::const_new();
-static RETRY_RELEASE: tokio::sync::Notify = tokio::sync::Notify::const_new();
-
-fn held_load_order_v2(
-    body: Vec<u8>,
-    limits: DecodeLimits,
-) -> BoxFuture<Result<Vec<u8>, HandlerError>> {
-    Box::pin(async move {
-        RETRY_STARTED.notify_one();
-        RETRY_RELEASE.notified().await;
-        load_order_v2(body, limits).await
-    })
-}
-
 #[tokio::test]
-async fn schema_skew_upgrades_the_running_page_in_place() {
+async fn schema_skew_answers_the_running_guest_stale_and_nothing_is_sent_twice() {
     let running = Running::start(server()).await;
     let log = Rc::new(RefCell::new(Vec::new()));
     let rt = runtime(Rc::new(Recording {
         inner: NativeFetcher::default(),
         log: log.clone(),
     }));
-    let mut t = rt.open_tree_tab(&running.origin()).unwrap();
     let rpc_log = || -> Vec<u16> {
         log.borrow()
             .iter()
@@ -713,37 +752,32 @@ async fn schema_skew_upgrades_the_running_page_in_place() {
             .collect()
     };
 
-    // The interactive page on the first version, with a call made.
-    guard(
-        "loading the actions page",
-        t.handle().navigate("/orders/42/actions"),
+    // The interactive page as its guest, on the first version, with a call made.
+    let page = guard(
+        "starting the actions page's guest",
+        actions_guest(&rt, &running.origin(), 42),
     )
     .await;
-    assert_eq!(status(&mut t), "Order #42");
-    click(&mut t, "refresh");
-    assert!(guard("the first refresh", t.run_tasks()).await.is_empty());
+    let refresh = keyed(&page.tree(), "refresh");
+    guard("the first refresh", guest_click(&page, refresh)).await;
     let loaded = format!("Barbara: 2 for {}", money(order_42().total_cents()));
-    assert_eq!(status(&mut t), loaded);
+    assert_eq!(guest_text(&page, "status"), loaded);
     assert_eq!(rpc_log(), [200]);
-    let page = t.handle().borrow().state().shown().unwrap();
-    let before = format!("{:?}", t.keyed_state(page, "actions").unwrap());
-    assert!(!before.contains("note"), "{before}");
+    assert_eq!(page.stale_answers(), 0);
 
-    // The server is updated; the next call finds out. Its retry is held at the new server so
-    // the page can be looked at between the upgrade and the result.
-    running.swap(v2_server(held_load_order_v2));
-    click(&mut t, "refresh");
-    let mut tasks = t.tasks_detached();
-    guard("the retried call reaching the updated server", async {
-        tokio::select! {
-            biased;
-            d = &mut tasks => panic!("the call finished before its retry was answered: {d:?}"),
-            _ = RETRY_STARTED.notified() => {}
-        }
-    })
+    // The server is updated; the next call finds out.
+    running.swap(v2_server(load_order_v2));
+    guard(
+        "the call to the updated server",
+        guest_click(&page, refresh),
+    )
     .await;
-    // The server answered 409 with code only, and the tab installed it in place.
-    assert_eq!(rpc_log(), [200, 409]);
+    assert_eq!(
+        rpc_log(),
+        [200, 409],
+        "answered stale, and never sent again"
+    );
+    assert_eq!(page.stale_answers(), 1);
     {
         let log = log.borrow();
         let conflict = log.last().unwrap();
@@ -757,53 +791,17 @@ async fn schema_skew_upgrades_the_running_page_in_place() {
         let stream = decode(&[Bytes::from(conflict.body.borrow().clone())]);
         assert!(stream.flags.contains(StreamFlags::CODE_ONLY));
         assert!(stream.props.is_none(), "code only");
-        assert!(!stream.kinds().contains(&FrameKind::InitialProps));
         assert_eq!(stream.header.target, "orders::load_order");
         assert_eq!(stream.header.entry, None);
     }
-    assert_eq!(t.handle().state_name(), "ready");
-    assert_eq!(t.handle().borrow().state().shown(), Some(page), "same page");
-    // The keyed state survived the upgrade: the page still shows what it showed, and its
-    // value took the new type (the added field has its default) at the read.
-    assert_eq!(status(&mut t), loaded);
-    let migrated = format!("{:?}", t.keyed_state(page, "actions").unwrap());
-    assert!(migrated.contains("note"), "{migrated}");
-    assert!(!migrated.contains(NOTE), "{migrated}");
-
-    // The retry's answer is the call's result.
-    RETRY_RELEASE.notify_one();
-    let diagnostics = guard("the retried call", tasks).await;
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    assert_eq!(rpc_log(), [200, 409, 200]);
-    {
-        let log = log.borrow();
-        let conflict = &log[log.len() - 2];
-        let retry = log.last().unwrap();
-        assert_eq!(
-            header_in(&retry.request_headers, "x-rweb-schema"),
-            header_in(&conflict.headers, "x-rweb-schema"),
-            "the retry carries the new schema"
-        );
-    }
-    assert_eq!(status(&mut t), loaded);
-    let after = format!("{:?}", t.keyed_state(page, "actions").unwrap());
-    assert!(after.contains(NOTE), "{after}");
-    assert_eq!(t.handle().state_name(), "ready");
-    assert_eq!(t.handle().borrow().state().shown(), Some(page));
+    // The guest is still running the first version: it shows the call's failure, and loading
+    // the page again (the browser's move) is what updates it.
     assert_eq!(
-        t.handle().borrow_mut().take_notices(),
-        vec![Notice::Updated]
+        page.state(),
+        rweb_runtime::guest::GuestState::Idle,
+        "{:?}",
+        page.banner()
     );
-    let models = t.handle().with_page(page, |tab| {
-        tab.page(page)
-            .unwrap()
-            .program
-            .modules
-            .iter()
-            .find(|m| m.name == "models")
-            .unwrap()
-            .source
-            .clone()
-    });
-    assert!(models.contains("pub note: String"), "{models}");
+    let text = guest_text(&page, "status");
+    assert!(text.contains("SchemaConflict"), "{text}");
 }

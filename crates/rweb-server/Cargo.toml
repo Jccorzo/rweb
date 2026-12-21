@@ -59,6 +59,10 @@ http-body-util.workspace = true
 hyper = { workspace = true, features = ["client", "server", "http1"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 zstd.workspace = true
+# The end-to-end gate runs the example's interactive page as a guest: its module built once by
+# the build tool, on the Wasmtime engine.
+rweb-guest-build.workspace = true
+rweb-guest.workspace = true
 
 [lints]
 workspace = true

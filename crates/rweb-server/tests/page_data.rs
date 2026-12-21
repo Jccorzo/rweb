@@ -16,12 +16,14 @@ use rweb_server::first_frame::{FIRST_FLIGHT_BUDGET, FirstFrameOutcome};
 use rweb_server::http::{Server, ServerConfig};
 use tower::ServiceExt;
 
+mod support;
+
 fn bundle() -> AppBundle {
     rweb_example_orders::bundle().unwrap()
 }
 
 fn server() -> Server {
-    Server::new(bundle(), ServerConfig::default())
+    support::server(bundle(), ServerConfig::default())
 }
 
 /// The raw answer to a frame request for `path` with these extra headers.
@@ -235,7 +237,7 @@ async fn a_render_that_fails_gives_a_data_client_the_stream_any_other_client_get
             load,
             ..detail_page()
         };
-        let server = Server::new(bundle().with_page(page), ServerConfig::default());
+        let server = support::server(bundle().with_page(page), ServerConfig::default());
         // Twice: each falls back (the failure is logged once).
         for _ in 0..2 {
             let (_, plain) = answer(&server, "/orders/2", &[]).await;
@@ -267,7 +269,7 @@ async fn a_scene_page_whose_render_fails_gives_the_stream_any_other_client_gets(
         load: render_panics,
         ..showroom_page()
     };
-    let server = Server::new(bundle().with_page(page), ServerConfig::default());
+    let server = support::server(bundle().with_page(page), ServerConfig::default());
     let (_, plain) = answer(&server, "/showroom", &[]).await;
     let (_, data) = answer(&server, "/showroom", &[DATA]).await;
     assert_eq!(data, plain, "byte for byte");

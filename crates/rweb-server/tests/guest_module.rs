@@ -1,9 +1,10 @@
-//! The server's guest module: loading it at startup (every refusal), the `GUEST_MODULE` and
+//! The server's guest module: loading it at startup (every refusal), the server that does not
+//! start while an interactive page has no module serving it, the `GUEST_MODULE` and
 //! `GUEST_INPUT` frames in the frame streams of the pages it serves (and only those), the frame
-//! stream that remains byte for byte the one a server without a module sends once those frames
-//! are taken out, the module endpoint (as it is, and zstd-compressed to a client that takes
-//! that), and the HTML of the pages it serves: the only pages that load the wasm shell, with
-//! boot data that names the guest.
+//! stream that remains, once those frames are taken out, the page's code-only stream and its
+//! props, the module endpoint (as it is, and zstd-compressed to a client that takes that), and
+//! the HTML of the pages it serves: the only pages that load the wasm shell, with boot data
+//! that names the guest.
 //!
 //! The module here is a minimal WebAssembly binary holding only a self-description: the
 //! server reads the bytes and that section, never compiles them.
@@ -11,11 +12,13 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
-use rweb_protocol::frame::{FRAME_HEADER_LEN, Frame, FrameDecoder, FrameLimits, STREAM_HEADER_LEN};
+use rweb_protocol::frame::{
+    FRAME_HEADER_LEN, Frame, FrameDecoder, FrameLimits, STREAM_HEADER_LEN, StreamFlags,
+};
 use rweb_protocol::http::{MEDIA_FRAME, RpcName, guest_path};
 use rweb_server::AppBundle;
 use rweb_server::guest::{GuestModule, GuestModuleError, MAX_GUEST_MODULE_BYTES};
-use rweb_server::http::{Server, ServerConfig};
+use rweb_server::http::{GUEST_BUILD_COMMAND, Server, ServerConfig, StartError};
 use rweb_server::shell::ShellAssets;
 use rweb_view::guest::section::{Description, NAME};
 use tower::ServiceExt;
@@ -96,7 +99,7 @@ fn decode(bytes: &[u8]) -> Vec<Frame> {
 #[tokio::test]
 async fn the_page_it_serves_announces_the_module_first_and_its_input_before_the_props() {
     let module = loaded();
-    let server = Server::new(bundle(), ServerConfig::default().with_guest(module.clone()));
+    let server = Server::new(bundle(), ServerConfig::default().with_guest(module.clone())).unwrap();
     let frames = decode(&frames_of(&server, "/orders/1/actions").await);
     let kinds: Vec<u8> = frames.iter().map(|f| f.kind().as_u8()).collect();
     // The page's first frame (`tests/first_frame.rs`) goes right before the input.
@@ -134,7 +137,7 @@ async fn the_page_it_serves_announces_the_module_first_and_its_input_before_the_
 
 #[tokio::test]
 async fn other_pages_and_code_only_streams_are_not_announced() {
-    let server = Server::new(bundle(), ServerConfig::default().with_guest(loaded()));
+    let server = Server::new(bundle(), ServerConfig::default().with_guest(loaded())).unwrap();
     for path in ["/orders", "/orders/1"] {
         let frames = decode(&frames_of(&server, path).await);
         assert!(
@@ -159,38 +162,89 @@ async fn other_pages_and_code_only_streams_are_not_announced() {
 }
 
 #[tokio::test]
-async fn without_the_announcement_the_stream_is_byte_for_byte_a_plain_servers() {
-    let plain = Server::new(bundle(), ServerConfig::default());
-    let with = Server::new(bundle(), ServerConfig::default().with_guest(loaded()));
-    let plain_bytes = frames_of(&plain, "/orders/1/actions").await;
+async fn without_the_announcement_the_stream_is_the_code_only_stream_and_the_props() {
+    let with = Server::new(bundle(), ServerConfig::default().with_guest(loaded())).unwrap();
     let with_bytes = frames_of(&with, "/orders/1/actions").await;
+    let req = Request::get("/orders/1/actions")
+        .header(header::ACCEPT, MEDIA_FRAME)
+        .header("x-rweb-mode", "code")
+        .body(Body::empty())
+        .unwrap();
+    let (status, _, code_only) = send(&with, req).await;
+    assert_eq!(status, StatusCode::OK);
     // Take the 0x40, 0x41 and 0x42 frames out by their headers, as a reader that skips them
     // would.
     let mut stripped = with_bytes[..STREAM_HEADER_LEN].to_vec();
     let mut skipped = Vec::new();
+    let mut props = Vec::new();
     let mut at = STREAM_HEADER_LEN;
     while at < with_bytes.len() {
         let len = u32::from_le_bytes(with_bytes[at + 5..at + 9].try_into().unwrap()) as usize;
         let end = at + FRAME_HEADER_LEN + len;
         match with_bytes[at] {
             kind @ (0x40..=0x42) => skipped.push(kind),
+            0x03 => props.extend_from_slice(&with_bytes[at..end]),
             _ => stripped.extend_from_slice(&with_bytes[at..end]),
         }
         at = end;
     }
     assert_eq!(skipped, [0x40, 0x42, 0x41]);
-    assert_eq!(stripped, plain_bytes);
-    // And a server without a module serves no endpoint.
-    let req = Request::get(guest_path(loaded().hash()))
-        .body(Body::empty())
+    assert!(!props.is_empty(), "the props frame");
+    // The frames are the code-only stream's, byte for byte; the stream header differs only by
+    // the code-only flag.
+    assert_eq!(
+        stripped[STREAM_HEADER_LEN..],
+        code_only[STREAM_HEADER_LEN..],
+        "the route header and the code, as a code-only stream"
+    );
+    let flags = |b: &[u8]| StreamFlags::from_bits(b[5]).unwrap();
+    assert_eq!(flags(&stripped), StreamFlags::NONE);
+    assert_eq!(flags(&code_only), StreamFlags::CODE_ONLY);
+}
+
+#[test]
+fn a_server_with_an_interactive_page_and_no_module_serving_it_does_not_start() {
+    // No module at all: the one interactive page is named, with the command that builds one.
+    let e = Server::new(bundle(), ServerConfig::default()).unwrap_err();
+    assert_eq!(
+        e,
+        StartError::UnservedPages {
+            routes: vec![ACTIONS.to_owned()],
+            has_module: false
+        }
+    );
+    let text = e.to_string();
+    assert!(text.contains(ACTIONS), "{text}");
+    assert!(text.contains(GUEST_BUILD_COMMAND), "{text}");
+    assert!(text.contains("with_guest"), "{text}");
+    // A module that does not list a page that became interactive since it was built.
+    let detail = *rweb_example_orders::manifest()
+        .pages()
+        .iter()
+        .find(|p| p.function == "order_detail")
         .unwrap();
-    assert_eq!(send(&plain, req).await.0, StatusCode::NOT_FOUND);
+    let grown = bundle().with_page(rweb::meta::PageMeta {
+        data: None,
+        ..detail
+    });
+    let module = GuestModule::from_bytes(describing(&[ACTIONS]), &grown).unwrap();
+    let e = Server::new(grown, ServerConfig::default().with_guest(module)).unwrap_err();
+    assert_eq!(
+        e,
+        StartError::UnservedPages {
+            routes: vec!["/orders/{id}".to_owned()],
+            has_module: true
+        }
+    );
+    assert!(e.to_string().contains("build it again"), "{e}");
+    // Every interactive page served: it starts.
+    assert!(Server::new(bundle(), ServerConfig::default().with_guest(loaded())).is_ok());
 }
 
 #[tokio::test]
 async fn the_module_endpoint_is_immutable_and_exact() {
     let module = loaded();
-    let server = Server::new(bundle(), ServerConfig::default().with_guest(module.clone()));
+    let server = Server::new(bundle(), ServerConfig::default().with_guest(module.clone())).unwrap();
     let path = guest_path(module.hash());
     let (status, headers, body) =
         send(&server, Request::get(&path).body(Body::empty()).unwrap()).await;
@@ -241,7 +295,7 @@ async fn the_module_endpoint_is_immutable_and_exact() {
 #[tokio::test]
 async fn the_module_goes_compressed_to_a_client_that_takes_zstd() {
     let module = loaded();
-    let server = Server::new(bundle(), ServerConfig::default().with_guest(module.clone()));
+    let server = Server::new(bundle(), ServerConfig::default().with_guest(module.clone())).unwrap();
     let path = guest_path(module.hash());
     let zstd_etag = format!("\"{}.zst\"", module.hash_hex());
     let get = |encoding: Option<&str>| {
@@ -309,7 +363,13 @@ async fn the_shell_s_files_go_compressed_to_a_client_that_takes_zstd() {
         ("glue_bg.wasm".to_owned(), b"\0asm".to_vec()),
     ])
     .unwrap();
-    let server = Server::new(bundle(), ServerConfig::default().with_shell(shell.clone()));
+    let server = Server::new(
+        bundle(),
+        ServerConfig::default()
+            .with_guest(loaded())
+            .with_shell(shell.clone()),
+    )
+    .unwrap();
     let file = |name: &str| shell.files().iter().find(|f| f.name() == name).unwrap();
     let get = |name: &str, encoding: Option<&str>, tag: Option<&str>| {
         let mut req = Request::get(shell.path(name));
@@ -399,7 +459,8 @@ async fn only_the_pages_a_guest_runs_load_the_shell_and_their_boot_data_names_it
         ServerConfig::default()
             .with_guest(module.clone())
             .with_shell(shell.clone()),
-    );
+    )
+    .unwrap();
     let html = html_of(&server, "/orders/1/actions").await;
     let head = &html[..html.find("</head>").unwrap()];
     let module_preload = format!(
@@ -471,16 +532,13 @@ async fn only_the_pages_a_guest_runs_load_the_shell_and_their_boot_data_names_it
         assert!(!html.contains("<script"), "{path}: {html}");
         assert!(!html.contains("/_rweb/"), "{path}: {html}");
     }
-    // The interactive page without a module, or without a shell: its first frame, no script.
-    for config in [
-        ServerConfig::default().with_shell(shell.clone()),
-        ServerConfig::default().with_guest(module.clone()),
-    ] {
-        let html = html_of(&Server::new(bundle(), config), "/orders/1/actions").await;
-        assert!(html.contains("<main>\n<div data-rweb-node="), "{html}");
-        assert!(!html.contains("<script"), "{html}");
-        assert!(!html.contains("/_rweb/"), "{html}");
-    }
+    // The interactive page without a shell: its first frame, no script.
+    let without_shell =
+        Server::new(bundle(), ServerConfig::default().with_guest(module.clone())).unwrap();
+    let html = html_of(&without_shell, "/orders/1/actions").await;
+    assert!(html.contains("<main>\n<div data-rweb-node="), "{html}");
+    assert!(!html.contains("<script"), "{html}");
+    assert!(!html.contains("/_rweb/"), "{html}");
 }
 
 #[test]

@@ -15,11 +15,8 @@ use rweb::guest::{PageArgs, PageError};
 use rweb::meta::PageMeta;
 use rweb::ui::{App, Div, Window};
 use rweb_runtime::native::NativeFetcher;
-use rweb_runtime::tab::{PageOutput, View};
-use rweb_runtime::view::{ViewBatch, ViewReader};
 use rweb_server::http::{Server, ServerConfig};
-use rweb_view::BatchKind;
-use support::{Running, runtime, server};
+use support::{Running, actions_guest, runtime, server, with_module};
 use tower::ServiceExt;
 
 const BROWSER: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
@@ -42,25 +39,13 @@ fn main_of(html: &str) -> &str {
     &html[start..end]
 }
 
-/// The tree the interpreted page builds from its first render, as the shell gets it.
-async fn interpreted_tree(path: &str) -> rweb_view::Tree {
+/// The tree the page's guest builds from its first render, as the shell gets it.
+async fn guest_tree(path: &str) -> rweb_view::Tree {
     let running = Running::start(server()).await;
     let rt = runtime(Rc::new(NativeFetcher::default()));
-    let mut t = rt.open_tree_tab(&running.origin()).unwrap();
-    t.handle().navigate(path).await;
-    let first: ViewBatch = match t.render_view() {
-        View::Page {
-            output: PageOutput::Element(Ok(b)),
-            banner: None,
-            ..
-        } => b,
-        other => panic!("not a clean element page: {other:?}"),
-    };
-    assert_eq!(first.kind, BatchKind::Snapshot);
-    let page = t.view_tree().unwrap().0;
-    let mut reader = ViewReader::default();
-    reader.show(page, Ok(&first));
-    rweb_view::Tree::clone(reader.tree())
+    let id: u64 = path.split('/').nth(2).unwrap().parse().unwrap();
+    let page = actions_guest(&rt, &running.origin(), id).await;
+    rweb_view::Tree::clone(&page.tree())
 }
 
 #[tokio::test]
@@ -68,7 +53,7 @@ async fn the_interactive_page_s_html_is_its_first_frame() {
     let server = server();
     for path in ["/orders/1/actions", "/orders/2/actions"] {
         let page = html(&server, path).await;
-        let tree = interpreted_tree(path).await;
+        let tree = guest_tree(path).await;
         // The body is the page's first frame, exactly what the shell builds from it.
         assert_eq!(main_of(&page), rweb_view::html::tree(&tree), "{path}");
         assert!(!page.contains("<article>"), "{path}: {page}");
@@ -95,8 +80,8 @@ async fn the_interactive_page_s_html_is_its_first_frame() {
             );
         }
         assert!(page.contains("role=\"button\" tabindex=\"0\""), "{page}");
-        // The head is as before; with no shell and no guest module, the page loads nothing
-        // and carries no boot data.
+        // The head is as before; with no shell, the page loads nothing and carries no boot
+        // data.
         assert!(page.contains("<title>"), "{page}");
         assert!(!page.contains("<script"), "{page}");
     }
@@ -132,10 +117,9 @@ async fn a_page_whose_first_render_fails_is_the_html_it_was() {
         first_frame: None,
         ..actions_page()
     };
-    let without = Server::new(
-        rweb_example_orders::bundle().unwrap().with_page(without),
-        ServerConfig::default(),
-    );
+    let bundle = rweb_example_orders::bundle().unwrap().with_page(without);
+    let config = with_module(ServerConfig::default(), &bundle);
+    let without = Server::new(bundle, config).unwrap();
     let before = html(&without, "/orders/1/actions").await;
     assert!(before.contains("<main>\n<article>\n"), "{before}");
     for render in [panicking as rweb::guest::RenderFn, failing] {
@@ -143,10 +127,9 @@ async fn a_page_whose_first_render_fails_is_the_html_it_was() {
             first_frame: Some(render),
             ..actions_page()
         };
-        let server = Server::new(
-            rweb_example_orders::bundle().unwrap().with_page(page),
-            ServerConfig::default(),
-        );
+        let bundle = rweb_example_orders::bundle().unwrap().with_page(page);
+        let config = with_module(ServerConfig::default(), &bundle);
+        let server = Server::new(bundle, config).unwrap();
         for _ in 0..2 {
             assert_eq!(html(&server, "/orders/1/actions").await, before);
         }

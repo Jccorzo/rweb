@@ -1,10 +1,10 @@
-//! The client runtime against the example's server over loopback: pages load, compile and
-//! render; the code compiles while the loader still runs; a warm cache shrinks the transfer;
-//! a digest false positive is repaired from the symbol endpoint; page code calls both server
-//! functions from click handlers; a server built from changed types upgrades the page in
-//! place; a late response of an older navigation is dropped; the 3D showroom's scene is the
-//! one the page builds natively, and its models load; the actions page compiled natively and
-//! run interpreted produce the same view batches.
+//! The client runtime, as the browser makes it, against the example's server over loopback:
+//! pages with data render from their data alone, with no code fetched; a late response of an
+//! older navigation is dropped; the interactive page, as its guest module, calls both server
+//! functions from click handlers; a server built from changed types answers the guest's calls
+//! `stale` and never runs them twice; the 3D showroom's scene is the one the page builds
+//! natively, and its models load; the actions page compiled natively and run as its guest
+//! produce the same trees.
 
 mod support;
 
@@ -16,18 +16,18 @@ use rweb::ui::{App, Window};
 use rweb::view::NativeView;
 use rweb_example_orders::models::{Order, OrderList, OrderStatus, OrderSummary};
 use rweb_example_orders::orders;
-use rweb_protocol::cuckoo::CacheDigest;
-use rweb_protocol::http;
 use rweb_protocol::route::RouteParams;
 use rweb_runtime::RuntimeLimits;
+use rweb_runtime::guest::GuestPage;
 use rweb_runtime::native::NativeFetcher;
-use rweb_runtime::tab::{Notice, PageOutput, View};
-use rweb_runtime::transport::{FetchError, Fetcher, LocalFuture, Request, Response};
+use rweb_runtime::tab::{PageOutput, View};
 use rweb_runtime::tree::{TreeElement, TreeTab};
-use rweb_runtime::view::{ViewBatch, ViewReader};
 use rweb_server::http::{Server, ServerConfig};
-use rweb_view::{BatchKind, Limits, NodeId, Tree};
-use support::{NOTE, Running, load_order_v2, runtime, server, v2_server};
+use rweb_view::{BatchKind, Limits};
+use support::{
+    Running, actions_guest, guest_click, guest_text, keyed, load_order_v2, runtime, server,
+    v2_server, with_module,
+};
 
 /// The example's order store is one per process, and these tests run at once: a test that
 /// changes an order holds this while it does, and a test that reads every order holds it
@@ -45,26 +45,6 @@ fn document(view: &View<TreeElement>) -> Document {
     }
 }
 
-fn element(view: &View<TreeElement>) -> &TreeElement {
-    match view {
-        View::Page {
-            output: PageOutput::Element(e),
-            banner: None,
-            ..
-        } => e,
-        other => panic!("not a clean element page: {other:?}"),
-    }
-}
-
-fn status(t: &mut TreeTab) -> String {
-    element(&t.render()).find("status").unwrap().text()
-}
-
-fn click(t: &mut TreeTab, id: &str) {
-    let view = t.render();
-    t.click(&view, id).unwrap();
-}
-
 async fn order(id: u64) -> Order {
     orders::load_order(id).await.unwrap()
 }
@@ -74,8 +54,13 @@ fn bytes(t: &TreeTab) -> (u64, u64) {
     (stats.bytes_received(), stats.requests())
 }
 
+/// The requests `page` made.
+fn requests(page: &GuestPage) -> u64 {
+    page.context().stats.requests()
+}
+
 #[tokio::test]
-async fn pages_render_the_server_data_and_a_warm_cache_shrinks_the_transfer() {
+async fn pages_render_the_server_data_alone_with_no_code_fetched() {
     let _store = STORE.lock().await;
     let running = Running::start(server()).await;
     let rt = runtime(Rc::new(NativeFetcher::default()));
@@ -94,64 +79,16 @@ async fn pages_render_the_server_data_and_a_warm_cache_shrinks_the_transfer() {
     }
     let list = OrderList { orders: summaries };
     assert_eq!(document(&t.render()), orders::order_list(&list));
-    let (list_bytes, _) = bytes(&t);
 
-    // The first detail page: the list's code shares little with it.
     t.handle().navigate("/orders/2").await;
     assert_eq!(document(&t.render()), orders::order_detail(&order(2).await));
-    let (after_cold, _) = bytes(&t);
-    let cold = after_cold - list_bytes;
-
-    // The second: its code is all in the cache, so only the header and the props come.
     t.handle().navigate("/orders/1").await;
     assert_eq!(document(&t.render()), orders::order_detail(&order(1).await));
-    let (after_warm, requests) = bytes(&t);
-    let warm = after_warm - after_cold;
-    eprintln!(
-        "transfer: list {list_bytes} bytes, detail cold {cold} bytes, detail warm {warm} bytes"
-    );
-    assert!(warm * 2 < cold, "warm {warm} bytes, cold {cold} bytes");
-    assert_eq!(requests, 3, "no symbol fetches");
-}
-
-/// Wraps the native fetcher, claiming a cache digest of its own on page requests: what a
-/// client sends after its cache lost items the digest still lists.
-struct ClaimingFetcher {
-    claim: String,
-}
-
-impl Fetcher for ClaimingFetcher {
-    fn fetch(&self, mut request: Request) -> LocalFuture<Result<Response, FetchError>> {
-        for (name, value) in &mut request.headers {
-            if name.eq_ignore_ascii_case(http::HEADER_CACHE) {
-                *value = self.claim.clone();
-            }
-        }
-        NativeFetcher::default().fetch(request)
-    }
-}
-
-#[tokio::test]
-async fn a_digest_false_positive_is_repaired_from_the_symbol_endpoint() {
-    let running = Running::start(server()).await;
-    let primer = runtime(Rc::new(NativeFetcher::default()));
-    let tab = primer.open_tree_tab(&running.origin()).unwrap();
-    tab.handle().navigate("/orders/1").await;
-    let digest: CacheDigest = primer.cache(&running.origin()).borrow().digest();
-    let held = primer.cache(&running.origin()).borrow().len();
-
-    let rt = runtime(Rc::new(ClaimingFetcher {
-        claim: digest.to_header(),
-    }));
-    let mut t = rt.open_tree_tab(&running.origin()).unwrap();
-    t.handle().navigate("/orders/1").await;
-    assert_eq!(document(&t.render()), orders::order_detail(&order(1).await));
+    // One request per page: its data. No code is asked for, and none is held.
     let (_, requests) = bytes(&t);
-    assert_eq!(
-        requests,
-        1 + held as u64,
-        "one page request, then one symbol request per item the digest falsely claimed"
-    );
+    assert_eq!(requests, 3, "one request per page");
+    let memory = t.handle().borrow().memory();
+    assert_eq!((memory.code, memory.cache), (0, 0), "no code held");
 }
 
 static RELEASE: tokio::sync::Notify = tokio::sync::Notify::const_new();
@@ -174,31 +111,27 @@ fn held_load(params: RouteParams, wants: Wants) -> BoxFuture<Result<Loaded, Load
 }
 
 #[tokio::test]
-async fn the_code_compiles_while_the_loader_runs_and_a_late_response_is_dropped() {
+async fn a_late_response_of_an_older_navigation_is_dropped() {
     let held = PageMeta {
         load: held_load,
         ..detail_page()
     };
     let bundle = rweb_example_orders::bundle().unwrap().with_page(held);
-    let running = Running::start(Server::new(bundle, ServerConfig::default())).await;
+    let config = with_module(ServerConfig::default(), &bundle);
+    let running = Running::start(Server::new(bundle, config).unwrap()).await;
     let rt = runtime(Rc::new(NativeFetcher::default()));
     let mut t = rt.open_tree_tab(&running.origin()).unwrap();
 
+    // The detail page's loader is held: its data has not come.
     let handle = t.handle().clone();
     let mut nav = Box::pin(async move { handle.navigate("/orders/2").await });
     tokio::select! {
         biased;
         _ = &mut nav => panic!("the navigation finished while the loader was held"),
-        _ = t.handle().wait_until(|s| s.name() == "awaiting-props") => {}
+        _ = STARTED.notified() => {}
     }
-    STARTED.notified().await;
-    assert_eq!(
-        t.handle().state_name(),
-        "awaiting-props",
-        "compiled, props still held"
-    );
 
-    // Another navigation starts; then the first one's props arrive, late.
+    // Another navigation starts and finishes.
     let list = t.handle().clone();
     let mut second = Box::pin(async move { list.navigate("/orders").await });
     tokio::select! {
@@ -206,6 +139,7 @@ async fn the_code_compiles_while_the_loader_runs_and_a_late_response_is_dropped(
         _ = &mut second => {}
         _ = t.handle().wait_until(|s| s.name() == "never") => unreachable!(),
     }
+    // Then the first one's data arrives, late.
     RELEASE.notify_one();
     nav.await;
     assert_eq!(document(&t.render()).title.as_deref(), Some("Orders"));
@@ -221,19 +155,19 @@ async fn the_code_compiles_while_the_loader_runs_and_a_late_response_is_dropped(
 }
 
 #[tokio::test]
-async fn page_code_calls_both_server_functions_from_click_handlers() {
+async fn the_guest_calls_both_server_functions_from_click_handlers() {
     let _store = STORE.lock().await;
     let running = Running::start(server()).await;
     let rt = runtime(Rc::new(NativeFetcher::default()));
-    let mut t = rt.open_tree_tab(&running.origin()).unwrap();
-    t.handle().navigate("/orders/3/actions").await;
-    assert_eq!(status(&mut t), "Order #3");
+    let page = actions_guest(&rt, &running.origin(), 3).await;
+    assert_eq!(guest_text(&page, "status"), "Order #3");
 
-    click(&mut t, "refresh");
-    assert!(t.run_tasks().await.is_empty());
+    let tree = page.tree();
+    let (refresh, cancel) = (keyed(&tree, "refresh"), keyed(&tree, "cancel"));
+    guest_click(&page, refresh).await;
     let o = order(3).await;
     assert_eq!(
-        status(&mut t),
+        guest_text(&page, "status"),
         format!(
             "Edsger: 2 for {}",
             rweb_example_orders::models::money(o.total_cents())
@@ -241,87 +175,43 @@ async fn page_code_calls_both_server_functions_from_click_handlers() {
     );
 
     // The write guard: the second click finds the first cancel in flight and does nothing.
-    let (_, before) = bytes(&t);
-    click(&mut t, "cancel");
-    click(&mut t, "cancel");
-    assert!(t.run_tasks().await.is_empty());
-    let (_, after) = bytes(&t);
-    assert_eq!(after - before, 1, "one cancel request");
-    assert_eq!(status(&mut t), "Order #3 cancelled");
+    let before = requests(&page);
+    assert!(page.click(cancel));
+    assert!(page.click(cancel));
+    page.settle().await;
+    assert_eq!(requests(&page) - before, 1, "one cancel request");
+    assert_eq!(guest_text(&page, "status"), "Order #3 cancelled");
     assert_eq!(order(3).await.status, OrderStatus::Cancelled);
 
     // Cancelling again reaches the server's guard: its error is the function's `Err`.
-    click(&mut t, "cancel");
-    assert!(t.run_tasks().await.is_empty());
-    let text = status(&mut t);
+    guest_click(&page, cancel).await;
+    let text = guest_text(&page, "status");
     assert!(text.contains("not open"), "{text}");
+    assert_eq!(page.stale_answers(), 0);
 }
 
 #[tokio::test]
-async fn a_server_built_from_changed_types_upgrades_the_page_in_place() {
+async fn a_server_built_from_changed_types_answers_the_guest_stale_and_nothing_runs_twice() {
     let running = Running::start(server()).await;
     let rt = runtime(Rc::new(NativeFetcher::default()));
-    let mut t = rt.open_tree_tab(&running.origin()).unwrap();
     // Order 2 has shipped: a cancel that reached the server would change nothing.
-    t.handle().navigate("/orders/2/actions").await;
-    click(&mut t, "refresh");
-    assert!(t.run_tasks().await.is_empty());
-    let loaded = status(&mut t);
-    assert_eq!(loaded, "Grace: 1 for $39.99");
-    let page = t.handle().borrow().state().shown().unwrap();
-    let before = t.keyed_state(page, "actions").unwrap();
-    assert!(!format!("{before:?}").contains("note"));
+    let page = actions_guest(&rt, &running.origin(), 2).await;
+    let tree = page.tree();
+    let (refresh, cancel) = (keyed(&tree, "refresh"), keyed(&tree, "cancel"));
+    guest_click(&page, refresh).await;
+    assert_eq!(guest_text(&page, "status"), "Grace: 1 for $39.99");
 
+    // The server is updated under the page: each call is answered `stale` (409), once, and
+    // never sent again with another schema. Reloading the page is the browser's move.
     running.swap(v2_server(load_order_v2));
-    let (_, requests_before) = bytes(&t);
-    click(&mut t, "refresh");
-    assert!(t.run_tasks().await.is_empty());
-    let (_, requests_after) = bytes(&t);
-    // The call (409 with the new code), then the call again with the new schema.
-    assert_eq!(requests_after - requests_before, 2);
-    let notices = t.handle().borrow_mut().take_notices();
-    assert_eq!(notices, vec![Notice::Updated]);
-    // The page kept running: same page, its keyed state carried over, and the order it holds
-    // now has the new field.
-    assert_eq!(t.handle().borrow().state().shown(), Some(page));
-    assert_eq!(status(&mut t), loaded);
-    let after = format!("{:?}", t.keyed_state(page, "actions").unwrap());
-    assert!(after.contains(NOTE), "{after}");
-    let models = t.handle().with_page(page, |tab| {
-        tab.page(page)
-            .unwrap()
-            .program
-            .modules
-            .iter()
-            .find(|m| m.name == "models")
-            .unwrap()
-            .source
-            .clone()
-    });
-    assert!(models.contains("pub note: String"), "{models}");
-
-    // The other function's stub still has the old schema: its conflict is not repeated (it
-    // is not idempotent) and resolves to the error.
-    let (_, requests_before) = bytes(&t);
-    click(&mut t, "cancel");
-    assert!(t.run_tasks().await.is_empty());
-    let (_, requests_after) = bytes(&t);
-    assert_eq!(requests_after - requests_before, 1);
-    let text = status(&mut t);
-    assert!(
-        text.starts_with("Could not cancel: SchemaConflict"),
-        "{text}"
-    );
-    let notices = t.handle().borrow_mut().take_notices();
-    assert_eq!(
-        notices,
-        vec![
-            Notice::Updated,
-            Notice::UpdatedNotRetried {
-                function: "orders::cancel_order".into()
-            }
-        ]
-    );
+    for (n, node) in [(1, refresh), (2, cancel)] {
+        let before = requests(&page);
+        guest_click(&page, node).await;
+        assert_eq!(requests(&page) - before, 1, "one request, not retried");
+        assert_eq!(page.stale_answers(), n);
+    }
+    let text = guest_text(&page, "status");
+    assert!(text.contains("SchemaConflict"), "{text}");
 }
 
 #[tokio::test]
@@ -391,38 +281,12 @@ async fn the_showroom_scene_renders_in_the_client_and_its_models_load() {
     }
 }
 
-fn view_batch(view: View<Result<ViewBatch, rweb_runtime::Diagnostic>>) -> ViewBatch {
-    match view {
-        View::Page {
-            output: PageOutput::Element(Ok(b)),
-            banner: None,
-            ..
-        } => b,
-        other => panic!("not a clean element page: {other:?}"),
-    }
-}
-
-fn view_node(tree: &Tree, key: &str) -> NodeId {
-    tree.walk()
-        .find(|(_, n, _)| n.props().key() == Some(key))
-        .map(|(id, _, _)| id)
-        .unwrap_or_else(|| panic!("no `{key}` in\n{}", tree.dump()))
-}
-
 #[tokio::test]
-async fn the_actions_page_gives_the_same_batches_natively_and_interpreted() {
+async fn the_actions_page_gives_the_same_trees_natively_and_as_its_guest() {
     let _store = STORE.lock().await;
     let running = Running::start(server()).await;
     let rt = runtime(Rc::new(NativeFetcher::default()));
-    let mut t = rt.open_tree_tab(&running.origin()).unwrap();
-    t.handle().navigate("/orders/1/actions").await;
-
-    // Interpreted, through bytes into a reader, as a drawing side sees it.
-    let mut reader = ViewReader::default();
-    let first = view_batch(t.render_view());
-    assert_eq!(first.kind, BatchKind::Snapshot);
-    let page = t.view_tree().unwrap().0;
-    reader.show(page, Ok(&first));
+    let page = actions_guest(&rt, &running.origin(), 1).await;
 
     // Natively.
     let (mut window, mut cx) = (Window::new(), App::new());
@@ -433,39 +297,30 @@ async fn the_actions_page_gives_the_same_batches_natively_and_interpreted() {
     assert_eq!(produced.kind, BatchKind::Snapshot);
     assert_eq!(
         produced.encode(),
-        first.bytes,
-        "the first frames differ:\nnative\n{}\ninterpreted\n{}",
+        page.tree().snapshot(),
+        "the first frames differ:\nnative\n{}\nguest\n{}",
         native.tree().dump(),
-        reader.tree().dump()
+        page.tree().dump()
     );
 
     // The same click on both: a refresh, which loads the order and shows it.
-    let refresh = view_node(reader.tree(), "refresh");
-    assert_eq!(view_node(native.tree(), "refresh"), refresh);
-    t.click_node(refresh).unwrap();
-    assert!(t.run_tasks().await.is_empty());
-    let patch = view_batch(t.render_view());
-    assert_eq!(patch.kind, BatchKind::Patch);
-    reader.show(page, Ok(&patch));
-
+    let refresh = keyed(&page.tree(), "refresh");
+    assert_eq!(keyed(native.tree(), "refresh"), refresh);
+    guest_click(&page, refresh).await;
     native.click(refresh, &mut window, &mut cx).unwrap();
     for task in cx.take_spawned() {
         task.await;
     }
-    let native_patch = native
+    let patch = native
         .render(&orders::order_actions(1, &mut window, &mut cx))
         .unwrap();
-    assert_eq!(native_patch.encode(), patch.bytes, "the patches differ");
+    assert_eq!(patch.kind, BatchKind::Patch);
     assert_eq!(
         native.tree().snapshot(),
-        reader.tree().snapshot(),
-        "the trees differ:\nnative\n{}\ninterpreted\n{}",
+        page.tree().snapshot(),
+        "the trees differ:\nnative\n{}\nguest\n{}",
         native.tree().dump(),
-        reader.tree().dump()
+        page.tree().dump()
     );
-    assert!(
-        reader.tree().dump().contains("Ada"),
-        "{}",
-        reader.tree().dump()
-    );
+    assert!(page.tree().dump().contains("Ada"), "{}", page.tree().dump());
 }

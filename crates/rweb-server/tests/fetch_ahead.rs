@@ -12,8 +12,10 @@ use rweb_protocol::http::{
 use rweb_server::http::{FetchAhead, FetchAheadCount, Server, ServerConfig};
 use tower::ServiceExt;
 
+mod support;
+
 fn server(fetch_ahead: FetchAhead) -> Server {
-    Server::new(
+    support::server(
         rweb_example_orders::bundle().unwrap(),
         ServerConfig::default().with_fetch_ahead(fetch_ahead),
     )

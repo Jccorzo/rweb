@@ -44,7 +44,7 @@ fn module() -> GuestModule {
 }
 
 fn guest_server(bundle: AppBundle) -> Server {
-    Server::new(bundle, ServerConfig::default().with_guest(module()))
+    Server::new(bundle, ServerConfig::default().with_guest(module())).unwrap()
 }
 
 /// The frame stream at `path`, asked for in `mode` (none: a full load): its flags and frames.
@@ -125,11 +125,7 @@ async fn a_guest_page_s_stream_carries_its_first_render_before_the_input() {
 }
 
 #[tokio::test]
-async fn pages_without_a_guest_module_and_document_pages_get_no_frame() {
-    // Interpreted readers draw from their own code: no frame without a module.
-    let plain = Server::new(bundle(), ServerConfig::default());
-    let (_, frames) = stream(&plain, "/orders/1/actions", None).await;
-    assert_eq!(kinds(&frames), [0x01, 0x02, 0x03]);
+async fn document_pages_and_code_only_streams_get_no_frame() {
     let server = guest_server(bundle());
     for path in ["/orders", "/orders/1", "/handbook", "/showroom"] {
         let (_, frames) = stream(&server, path, None).await;
@@ -144,25 +140,20 @@ async fn pages_without_a_guest_module_and_document_pages_get_no_frame() {
 
 #[tokio::test]
 async fn a_frame_only_request_gets_the_route_header_and_the_frame_and_nothing_else() {
-    for server in [
-        guest_server(bundle()),
-        Server::new(bundle(), ServerConfig::default()),
-    ] {
-        let (flags, frames) = stream(&server, "/orders/3/actions", Some("frame")).await;
-        assert_eq!(flags, StreamFlags::FRAME_ONLY);
-        assert_eq!(kinds(&frames), [0x01, 0x42]);
-        let Frame::RouteHeader(h) = &frames[0] else {
-            unreachable!()
-        };
-        assert_eq!(h.target, ACTIONS);
-        assert!(h.entry.is_some());
-        // No code: the manifest names the page's items, none of them bundled.
-        assert!(!h.modules.is_empty());
-        assert!(!h.bundles_code());
-        assert_eq!(first_frame(&frames).unwrap(), actions_render("3"));
-    }
-    // With a cache digest it is the same: nothing is sliced, since nothing is sent.
     let server = guest_server(bundle());
+    let (flags, frames) = stream(&server, "/orders/3/actions", Some("frame")).await;
+    assert_eq!(flags, StreamFlags::FRAME_ONLY);
+    assert_eq!(kinds(&frames), [0x01, 0x42]);
+    let Frame::RouteHeader(h) = &frames[0] else {
+        unreachable!()
+    };
+    assert_eq!(h.target, ACTIONS);
+    assert!(h.entry.is_some());
+    // No code: the manifest names the page's items, none of them bundled.
+    assert!(!h.modules.is_empty());
+    assert!(!h.bundles_code());
+    assert_eq!(first_frame(&frames).unwrap(), actions_render("3"));
+    // With a cache digest it is the same: nothing is sliced, since nothing is sent.
     let digest = rweb_protocol::cuckoo::CacheDigest::default();
     let req = Request::get("/orders/3/actions")
         .header(header::ACCEPT, MEDIA_FRAME)

@@ -7,6 +7,11 @@
 //! order, fetches what its cache digest wrongly claimed, compiles the modules and decodes the
 //! props against the types in the projected source.
 
+// The guest module (every server with an interactive page has one); the rest serves the other
+// client tests.
+#[allow(dead_code)]
+mod support;
+
 use std::collections::BTreeMap;
 use std::time::Instant;
 
@@ -52,7 +57,13 @@ fn bundle() -> AppBundle {
 }
 
 fn server() -> Server {
-    Server::new(bundle(), ServerConfig::default())
+    serve(bundle(), ServerConfig::default())
+}
+
+/// The server of `bundle`'s app with `config` and the example's guest module.
+fn serve(bundle: AppBundle, config: ServerConfig) -> Server {
+    let config = support::with_module(config, &bundle);
+    Server::new(bundle, config).unwrap()
 }
 
 // ----- requests through the router -----
@@ -453,11 +464,7 @@ async fn code_is_on_the_wire_before_the_loader_finishes_and_shutdown_waits_for_i
         load: held_load,
         ..detail_page()
     };
-    let running = start(Server::new(
-        bundle().with_page(held),
-        ServerConfig::default(),
-    ))
-    .await;
+    let running = start(serve(bundle().with_page(held), ServerConfig::default())).await;
     let mut h1 = http1(running.addr).await;
     let res = h1
         .send_request(socket_get("/orders/2", FRAMES))
@@ -528,7 +535,7 @@ async fn a_failing_loader_after_the_code_is_a_server_error_frame() {
             load,
             ..detail_page()
         };
-        let server = Server::new(bundle().with_page(page), ServerConfig::default());
+        let server = serve(bundle().with_page(page), ServerConfig::default());
         let reply = call(&server, get("/orders/1", FRAMES)).await;
         let (_, frames) = frames(&reply.body);
         let Some(Frame::ServerError(e)) = frames.last() else {
@@ -934,7 +941,7 @@ async fn server_functions_answer_and_check_their_requests() {
 
 #[tokio::test]
 async fn server_function_bodies_are_limited() {
-    let server = Server::new(bundle(), ServerConfig::default().with_rpc_body_limit(16));
+    let server = serve(bundle(), ServerConfig::default().with_rpc_body_limit(16));
     let load = schema_of(server.bundle(), "orders::load_order");
     let declared = rpc_request("orders::load_order", &load, vec![1; 17]);
     assert_eq!(
@@ -959,7 +966,7 @@ async fn server_function_bodies_are_limited() {
     assert_eq!(call(&server, stale).await.status, StatusCode::CONFLICT);
 
     // Decode limits apply to the arguments.
-    let tight = Server::new(
+    let tight = serve(
         bundle(),
         ServerConfig::default()
             .with_decode_limits(rweb::rpc::DecodeLimits::DEFAULT.with_max_values(0)),
@@ -1018,7 +1025,7 @@ async fn a_stale_schema_gets_409_and_the_new_code() {
     .unwrap();
     let v2_schema = schema_of(&v2, "orders::load_order");
     assert_ne!(v1_schema, v2_schema);
-    let server = Server::new(v2, ServerConfig::default());
+    let server = serve(v2, ServerConfig::default());
 
     let reply = call(
         &server,
@@ -1075,7 +1082,7 @@ async fn a_stale_schema_gets_409_and_the_new_code() {
     // With the digest of what it holds, the upgrade sends only what changed.
     let mut warm = Client::default();
     let page = call(
-        &Server::new(bundle(), ServerConfig::default()),
+        &serve(bundle(), ServerConfig::default()),
         get("/orders/1", FRAMES),
     )
     .await;

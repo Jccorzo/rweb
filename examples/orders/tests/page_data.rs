@@ -1,7 +1,7 @@
 //! Document and scene pages as data, against the example's server over loopback: for every such
-//! page, what a runtime that draws data shows equals what the interpreted page shows from the
-//! same loader result, and equals the page called natively; loading it makes one request, for
-//! the page, and the runtime keeps no code and compiles nothing for it.
+//! page, what a runtime that draws data shows equals the page called natively on the same
+//! loader result; loading it makes one request, for the page, and the runtime keeps no code and
+//! compiles nothing for it. A page that does not load ends as a failure the reader can tell.
 
 #[allow(dead_code)]
 mod support;
@@ -17,7 +17,7 @@ use rweb_example_orders::models::{OrderList, OrderStatus, OrderSummary};
 use rweb_example_orders::{article, orders, showroom};
 use rweb_protocol::http::{self, DataKinds};
 use rweb_runtime::native::NativeFetcher;
-use rweb_runtime::tab::{PageOutput, View};
+use rweb_runtime::tab::{NoGuest, PageOutput, TabError, TabState, View};
 use rweb_runtime::tree::{TreeElement, TreeTab};
 use support::{runtime, server};
 use tower::ServiceExt;
@@ -130,7 +130,7 @@ const PAGES: [&str; 5] = [
 ];
 
 #[tokio::test]
-async fn every_document_and_scene_page_shows_the_same_from_data_and_interpreted() {
+async fn every_document_and_scene_page_shows_from_data_what_it_shows_natively() {
     // A new document or scene page fails here until it is added.
     let routes: Vec<(&str, Option<DataKind>)> = rweb_example_orders::manifest()
         .pages()
@@ -150,19 +150,10 @@ async fn every_document_and_scene_page_shows_the_same_from_data_and_interpreted(
 
     let logged = Logged::start().await;
     let origin = logged.origin();
-    let interpreted = runtime(Rc::new(NativeFetcher::default()));
-    let from_data = runtime(Rc::new(NativeFetcher::default())).with_page_data(DataKinds::ALL);
-    let mut old: TreeTab = interpreted.open_tree_tab(&origin).unwrap();
+    let from_data = runtime(Rc::new(NativeFetcher::default()));
+    assert_eq!(from_data.page_data(), DataKinds::ALL);
     let mut new: TreeTab = from_data.open_tree_tab(&origin).unwrap();
     for path in PAGES {
-        old.handle().navigate(path).await;
-        let was = shown(old.render());
-        let before = logged.take();
-        assert!(
-            before.iter().all(|s| s.data.is_none()),
-            "{path}: {before:?}"
-        );
-
         new.handle().navigate(path).await;
         let view = new.render();
         let View::Page { page, .. } = &view else {
@@ -170,7 +161,6 @@ async fn every_document_and_scene_page_shows_the_same_from_data_and_interpreted(
         };
         let page = *page;
         let is = shown(view);
-        assert_eq!(is, was, "{path}: drawn from data and interpreted differ");
         assert_eq!(is, native(path).await, "{path}");
 
         // One request, for the page, saying the runtime draws data: no symbol fetch, no
@@ -186,23 +176,28 @@ async fn every_document_and_scene_page_shows_the_same_from_data_and_interpreted(
         assert_eq!(tab.data_page(page).unwrap().data, is, "{path}");
         assert_eq!(tab.cache().borrow().len(), 0, "{path}: code was cached");
     }
-    // The interactive page still comes with its code.
+    // The interactive page runs only as its guest: this runtime has no engine for it, so it
+    // fails, and its code (which the stream carries) is dropped unread.
     new.handle().navigate("/orders/1/actions").await;
-    assert!(matches!(
-        new.render(),
-        View::Page {
-            output: PageOutput::Element(_),
-            banner: None,
-            ..
-        }
-    ));
-    assert!(!new.handle().borrow().cache().borrow().is_empty());
+    assert_eq!(new.handle().state_name(), "failed");
+    assert!(
+        matches!(
+            new.handle().borrow().state(),
+            TabState::Failed {
+                error: TabError::NoGuest(NoGuest::NoEngine),
+                ..
+            }
+        ),
+        "{:?}",
+        new.handle().borrow().state()
+    );
+    assert_eq!(new.handle().borrow().cache().borrow().len(), 0);
 }
 
 #[tokio::test]
 async fn a_repeat_load_of_a_data_page_asks_for_it_again_and_compiles_nothing() {
     let logged = Logged::start().await;
-    let rt = runtime(Rc::new(NativeFetcher::default())).with_page_data(DataKinds::ALL);
+    let rt = runtime(Rc::new(NativeFetcher::default()));
     let mut t = rt.open_tree_tab(&logged.origin()).unwrap();
     for _ in 0..2 {
         t.handle().navigate("/orders/2").await;
@@ -230,21 +225,15 @@ fn failure(view: View<TreeElement>) -> String {
 }
 
 #[tokio::test]
-async fn a_page_that_does_not_load_ends_as_it_did() {
+async fn a_page_that_does_not_load_ends_as_a_failure() {
     let logged = Logged::start().await;
     let origin = logged.origin();
-    let interpreted = runtime(Rc::new(NativeFetcher::default()));
-    let from_data = runtime(Rc::new(NativeFetcher::default())).with_page_data(DataKinds::ALL);
-    for path in ["/orders/99", "/orders/abc"] {
-        let mut old = interpreted.open_tree_tab(&origin).unwrap();
+    let from_data = runtime(Rc::new(NativeFetcher::default()));
+    for (path, says) in [("/orders/99", "404"), ("/orders/abc", "404")] {
         let mut new = from_data.open_tree_tab(&origin).unwrap();
-        old.handle().navigate(path).await;
         new.handle().navigate(path).await;
-        assert_eq!(
-            new.handle().state_name(),
-            old.handle().state_name(),
-            "{path}"
-        );
-        assert_eq!(failure(new.render()), failure(old.render()), "{path}");
+        assert_eq!(new.handle().state_name(), "failed", "{path}");
+        let text = failure(new.render());
+        assert!(text.contains(says), "{path}: {text}");
     }
 }

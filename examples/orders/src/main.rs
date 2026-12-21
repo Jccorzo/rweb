@@ -4,8 +4,9 @@
 //!
 //! The guest module (`docs/GUEST.md`): the file in `RWEB_GUEST_MODULE` (empty: none), or else
 //! the one `cargo run -p rweb-guest-build -- rweb-example-orders-guest` wrote into the same
-//! target directory as this binary, when it is there. The startup lines say whether pages are
-//! offered as guests; a module the server refuses stops it with the reason.
+//! target directory as this binary, when it is there. The app's interactive page runs only as
+//! a guest, so without a module the server does not start: it says so, and names the command
+//! that builds one. A module the server refuses stops it with the reason too.
 
 use std::path::PathBuf;
 
@@ -30,18 +31,6 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    let addr = std::env::var("RWEB_ADDR").unwrap_or_else(|_| "127.0.0.1:3000".to_owned());
-    let listener = match tokio::net::TcpListener::bind(&addr).await {
-        Ok(listener) => listener,
-        Err(e) => {
-            eprintln!("cannot listen on {addr}: {e}");
-            std::process::exit(1);
-        }
-    };
-    match listener.local_addr() {
-        Ok(local) => println!("serving the orders example on http://{local}/orders"),
-        Err(_) => println!("serving the orders example on http://{addr}/orders"),
-    }
     let mut config = rweb_server::http::ServerConfig::default();
     if let Some(dir) = std::env::var_os("RWEB_SHELL_DIR") {
         match rweb_server::shell::ShellAssets::from_dir(&dir) {
@@ -59,8 +48,8 @@ async fn main() {
             }
         }
     }
-    match guest_module_path() {
-        Some(path) => match rweb_server::guest::GuestModule::from_path(&path, &bundle) {
+    if let Some(path) = guest_module_path() {
+        match rweb_server::guest::GuestModule::from_path(&path, &bundle) {
             Ok(module) => {
                 println!(
                     "offering {} as guest pages: module {} ({} bytes, from {})",
@@ -75,12 +64,30 @@ async fn main() {
                 eprintln!("{e}");
                 std::process::exit(1);
             }
-        },
-        None => println!(
-            "no guest module: pages are offered interpreted only (build one with `cargo run -p rweb-guest-build -- rweb-example-orders-guest`)"
-        ),
+        }
     }
-    let server = rweb_server::http::Server::new(bundle, config);
+    let server = match rweb_server::http::Server::new(bundle, config) {
+        Ok(server) => server,
+        Err(e) => {
+            eprintln!("{e}");
+            eprintln!(
+                "the example's guest module is built with `cargo run -p rweb-guest-build -- rweb-example-orders-guest`"
+            );
+            std::process::exit(1);
+        }
+    };
+    let addr = std::env::var("RWEB_ADDR").unwrap_or_else(|_| "127.0.0.1:3000".to_owned());
+    let listener = match tokio::net::TcpListener::bind(&addr).await {
+        Ok(listener) => listener,
+        Err(e) => {
+            eprintln!("cannot listen on {addr}: {e}");
+            std::process::exit(1);
+        }
+    };
+    match listener.local_addr() {
+        Ok(local) => println!("serving the orders example on http://{local}/orders"),
+        Err(_) => println!("serving the orders example on http://{addr}/orders"),
+    }
     let shutdown = async {
         let _ = tokio::signal::ctrl_c().await;
     };

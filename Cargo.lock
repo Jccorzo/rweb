@@ -7353,6 +7353,8 @@ dependencies = [
  "proptest",
  "quote",
  "rweb-example-orders",
+ "rweb-guest",
+ "rweb-guest-build",
  "rweb-protocol",
  "rweb-runtime",
  "rweb-sdk",

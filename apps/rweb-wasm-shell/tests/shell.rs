@@ -166,13 +166,12 @@ fn shell_files() -> ShellAssets {
 }
 
 /// The example's server, with the shell and `module` as its guest.
-fn server(module: Option<Vec<u8>>) -> Server {
+fn server(module: Vec<u8>) -> Server {
     let bundle = rweb_example_orders::bundle().unwrap();
-    let mut config = ServerConfig::default().with_shell(shell_files());
-    if let Some(bytes) = module {
-        config = config.with_guest(GuestModule::from_bytes(bytes, &bundle).unwrap());
-    }
-    Server::new(bundle, config)
+    let config = ServerConfig::default()
+        .with_shell(shell_files())
+        .with_guest(GuestModule::from_bytes(module, &bundle).unwrap());
+    Server::new(bundle, config).unwrap()
 }
 
 /// A page's HTML, split: its boot element's text and what `<main>` holds.
@@ -690,7 +689,7 @@ struct Setup {
     shell: Shell,
 }
 
-async fn setup(module: Option<Vec<u8>>, path: &str) -> Setup {
+async fn setup(module: Vec<u8>, path: &str) -> Setup {
     let router = server(module).router();
     let page = page(&router, path).await;
     let doc = Rc::new(RefCell::new(Doc::parse(&page.main)));
@@ -719,7 +718,7 @@ fn stopped(s: &Setup) -> Stopped {
 #[test]
 fn the_first_frame_is_taken_over_as_it_is_and_a_click_changes_it_in_place() {
     run(async {
-        let s = setup(Some(example_guest()), PATH).await;
+        let s = setup(example_guest(), PATH).await;
         let attached = s.doc.borrow().attached();
         let work = s.shell.boot(s.page.boot.as_deref(), PATH).expect("a guest");
         assert!(
@@ -778,7 +777,7 @@ fn the_first_frame_is_taken_over_as_it_is_and_a_click_changes_it_in_place() {
 #[test]
 fn clicks_before_the_guest_is_ready_wait_and_are_delivered_once() {
     run(async {
-        let s = setup(Some(example_guest()), PATH).await;
+        let s = setup(example_guest(), PATH).await;
         let work = s.shell.boot(s.page.boot.as_deref(), PATH).unwrap();
         let refresh = {
             let d = s.doc.borrow();
@@ -811,7 +810,7 @@ fn clicks_before_the_guest_is_ready_wait_and_are_delivered_once() {
 #[test]
 fn a_guest_frame_that_differs_replaces_the_page_and_the_waiting_clicks_are_dropped() {
     run(async {
-        let s = setup(Some(ok_guest()), PATH).await;
+        let s = setup(ok_guest(), PATH).await;
         let work = s.shell.boot(s.page.boot.as_deref(), PATH).unwrap();
         let refresh = {
             let d = s.doc.borrow();
@@ -845,7 +844,7 @@ fn a_guest_frame_that_differs_replaces_the_page_and_the_waiting_clicks_are_dropp
 #[test]
 fn a_dom_that_is_not_the_frame_is_built_again_from_it() {
     run(async {
-        let s = setup(Some(example_guest()), PATH).await;
+        let s = setup(example_guest(), PATH).await;
         // A script added a node to the frame before the shell started.
         {
             let mut d = s.doc.borrow_mut();
@@ -911,7 +910,7 @@ fn texts_the_parser_merges_or_drops_are_not_adopted() {
 #[test]
 fn without_valid_boot_data_the_page_stays_as_it_is_and_nothing_is_fetched() {
     run(async {
-        let s = setup(Some(example_guest()), PATH).await;
+        let s = setup(example_guest(), PATH).await;
         let boot = s.page.boot.clone().unwrap();
         type Case<'a> = (Option<String>, &'a str, fn(&Kept) -> bool);
         let cases: Vec<Case> = vec![
@@ -985,11 +984,11 @@ async fn boot_to_stop(s: &Setup) -> Stopped {
 #[test]
 fn a_module_that_is_not_served_leaves_the_server_s_page_with_a_notice() {
     run(async {
-        let with = server(Some(example_guest())).router();
+        let with = server(example_guest()).router();
         let page = page(&with, PATH).await;
         let doc = Rc::new(RefCell::new(Doc::parse(&page.main)));
         // The module's address on a server without it answers 404.
-        let platform = TestPlatform::new(server(None).router());
+        let platform = TestPlatform::new(axum::Router::new());
         let shell = Shell::new(Box::new(Recorded(doc.clone())), platform.clone());
         let s = Setup {
             page,
@@ -1023,7 +1022,7 @@ fn a_module_that_does_not_compile_or_keep_the_interface_leaves_the_server_s_page
         ),
     ] {
         run(async {
-            let s = setup(Some(example_guest()), PATH).await;
+            let s = setup(example_guest(), PATH).await;
             let module = {
                 let v: serde_json::Value =
                     serde_json::from_str(s.page.boot.as_ref().unwrap()).unwrap();
@@ -1058,7 +1057,7 @@ fn a_module_that_does_not_compile_or_keep_the_interface_leaves_the_server_s_page
 #[test]
 fn a_module_of_another_size_than_its_boot_data_says_is_refused() {
     run(async {
-        let s = setup(Some(example_guest()), PATH).await;
+        let s = setup(example_guest(), PATH).await;
         let module = {
             let v: serde_json::Value = serde_json::from_str(s.page.boot.as_ref().unwrap()).unwrap();
             format!("/_rweb/guest/{}", v["guest"]["module"].as_str().unwrap())
@@ -1078,7 +1077,7 @@ fn a_module_of_another_size_than_its_boot_data_says_is_refused() {
 #[test]
 fn an_endless_loop_at_start_is_stopped_for_time_and_the_server_s_page_stays() {
     run(async {
-        let s = setup(Some(hostile("(loop (br 0))", &[], "", &[], MEMORY)), PATH).await;
+        let s = setup(hostile("(loop (br 0))", &[], "", &[], MEMORY), PATH).await;
         let st = boot_to_stop(&s).await;
         assert_eq!(st.reason, StopReason::Budget);
     });
@@ -1088,7 +1087,7 @@ fn an_endless_loop_at_start_is_stopped_for_time_and_the_server_s_page_stays() {
 fn an_endless_loop_in_a_click_is_stopped_for_time_and_the_last_frame_stays() {
     run(async {
         let s = setup(
-            Some(hostile("", &snapshot("ok"), "(loop (br 0))", &[], MEMORY)),
+            hostile("", &snapshot("ok"), "(loop (br 0))", &[], MEMORY),
             PATH,
         )
         .await;
@@ -1115,13 +1114,13 @@ fn memory_over_the_limit_stops_the_guest() {
     run(async {
         // 2000 pages more: past 64 MiB.
         let s = setup(
-            Some(hostile(
+            hostile(
                 "(drop (memory.grow (i32.const 2000)))",
                 &snapshot("ok"),
                 "",
                 &[],
                 MEMORY,
-            )),
+            ),
             PATH,
         )
         .await;
@@ -1133,11 +1132,7 @@ fn memory_over_the_limit_stops_the_guest() {
 #[test]
 fn malformed_output_stops_the_guest() {
     run(async {
-        let s = setup(
-            Some(hostile("", &[0xff, 0xff, 0xff], "", &[], MEMORY)),
-            PATH,
-        )
-        .await;
+        let s = setup(hostile("", &[0xff, 0xff, 0xff], "", &[], MEMORY), PATH).await;
         let st = boot_to_stop(&s).await;
         assert!(
             matches!(st.reason, StopReason::MalformedOutput(_)),
@@ -1169,7 +1164,7 @@ fn boot_with(s: &Setup, capabilities: &[Capability], module: &[u8]) -> String {
 #[test]
 fn a_request_the_web_cannot_carry_out_is_answered_unsupported_and_the_guest_goes_on() {
     run(async {
-        let s = setup(Some(example_guest()), PATH).await;
+        let s = setup(example_guest(), PATH).await;
         for (cap, command) in [
             (
                 Capability::CrossOriginHttp,
@@ -1211,7 +1206,7 @@ fn a_request_the_web_cannot_carry_out_is_answered_unsupported_and_the_guest_goes
 #[test]
 fn a_navigation_is_a_full_page_load_once_the_call_returns() {
     run(async {
-        let s = setup(Some(example_guest()), PATH).await;
+        let s = setup(example_guest(), PATH).await;
         let module = hostile(
             "",
             &with_request(
@@ -1259,7 +1254,7 @@ struct PageInput {
 #[test]
 fn a_stale_answer_loads_the_page_again_once() {
     run(async {
-        let s = setup(Some(example_guest()), PATH).await;
+        let s = setup(example_guest(), PATH).await;
         // The guest's input with schema hashes the server no longer has.
         let mut v: serde_json::Value = serde_json::from_str(s.page.boot.as_ref().unwrap()).unwrap();
         let input = rweb_protocol::base64::decode(v["guest"]["input"].as_str().unwrap()).unwrap();

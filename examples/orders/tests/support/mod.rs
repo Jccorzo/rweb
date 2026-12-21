@@ -1,6 +1,8 @@
-//! What the client tests share: the example's server on a loopback port with an app that can be
+//! What the client tests share: the example's guest module (built once per test process by the
+//! build tool), the example's server offering it on a loopback port with an app that can be
 //! swapped while it runs, a runtime over a fetcher, and the next version of the app, built from
-//! sources whose `Order` gained a field.
+//! sources whose `Order` gained a field (offering the same module, which the new version's
+//! server answers `stale`).
 //!
 //! `client.rs` includes it as `mod support;`, and the server crate's end-to-end gate
 //! (`crates/rweb-server/tests/e2e_fullstack_negotiation.rs`) by path.
@@ -15,6 +17,7 @@ use rweb::meta::{AppManifest, BoxFuture, HandlerError, RpcHandlerFn, ServerFnMet
 use rweb::rpc::DecodeLimits;
 use rweb_example_orders::models::{Order, OrderLine, OrderStatus};
 use rweb_example_orders::orders;
+use rweb_runtime::guest::{GuestPage, GuestPageInfo, GuestState, ModuleHash, VerifiedModule};
 use rweb_runtime::transport::Fetcher;
 use rweb_runtime::{DefaultEmbedder, Runtime, RuntimeLimits};
 use rweb_server::http::{Server, ServerConfig};
@@ -66,17 +69,116 @@ impl Running {
     }
 }
 
-/// The example's server, as its binary builds it.
-pub fn server() -> Server {
-    Server::new(
-        rweb_example_orders::bundle().unwrap(),
-        ServerConfig::default(),
-    )
+/// The example's guest module (`examples/orders-guest`), built once per test process by the
+/// build tool, never by several tests at once.
+pub fn orders_module() -> Vec<u8> {
+    static MODULE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    MODULE
+        .get_or_init(|| {
+            let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            rweb_guest_build::build("rweb-example-orders-guest", &workspace)
+                .unwrap_or_else(|e| panic!("{e}"))
+                .bytes
+        })
+        .clone()
 }
 
-/// A runtime over `fetcher` with the default embedder and limits.
+/// `config` offering the example's guest module for `bundle`'s app.
+pub fn with_module(config: ServerConfig, bundle: &AppBundle) -> ServerConfig {
+    let module = rweb_server::guest::GuestModule::from_bytes(orders_module(), bundle).unwrap();
+    config.with_guest(module)
+}
+
+/// The example's server, as its binary builds it: with its guest module.
+pub fn server() -> Server {
+    server_with(ServerConfig::default())
+}
+
+/// The example's server with `config` and its guest module.
+pub fn server_with(config: ServerConfig) -> Server {
+    let bundle = rweb_example_orders::bundle().unwrap();
+    let config = with_module(config, &bundle);
+    Server::new(bundle, config).unwrap()
+}
+
+/// A runtime over `fetcher` with the default embedder and limits, as the browser makes it:
+/// pages with data come as their data, and an interactive page runs only as its guest (the
+/// runtime never interprets a page's code).
 pub fn runtime(fetcher: Rc<dyn Fetcher>) -> Runtime {
     Runtime::new(fetcher, Rc::new(DefaultEmbedder), RuntimeLimits::DEFAULT)
+        .with_page_data(rweb_protocol::http::DataKinds::ALL)
+        .without_interpreter()
+}
+
+/// The actions page's input as the first version's server gives it: no props, and the
+/// schema of each server function the page calls.
+pub fn actions_input() -> Vec<u8> {
+    let bundle = rweb_example_orders::bundle().unwrap();
+    let schemas = ["orders::load_order", "orders::cancel_order"]
+        .into_iter()
+        .map(|n| {
+            let schema = bundle
+                .schema(&rweb_protocol::RpcName::parse(n).unwrap())
+                .unwrap();
+            (n.to_owned(), schema.as_u64())
+        })
+        .collect();
+    postcard::to_allocvec(&rweb::guest::PageInput {
+        props: Vec::new(),
+        schemas,
+    })
+    .unwrap()
+}
+
+/// The actions page of order `id` as a guest page of `rt` for `origin`: the example's module
+/// on the Wasmtime engine, started and settled.
+pub async fn actions_guest(rt: &Runtime, origin: &str, id: u64) -> GuestPage {
+    let bytes = orders_module();
+    let module = VerifiedModule::verify(ModuleHash::of(&bytes), bytes, 16 << 20).unwrap();
+    let page = rt
+        .open_guest_page(
+            origin,
+            Rc::new(rweb_guest::WasmtimeEngine::new().unwrap()),
+            module,
+            GuestPageInfo {
+                route: "/orders/{id}/actions".into(),
+                path: format!("/orders/{id}/actions"),
+                params: vec![("id".into(), id.to_string())],
+                capabilities: Vec::new(),
+                input: actions_input(),
+            },
+        )
+        .unwrap();
+    page.settle().await;
+    assert_eq!(page.state(), GuestState::Idle, "{:?}", page.banner());
+    page
+}
+
+/// Clicks `node` of `page` and waits until the guest has nothing left to do.
+pub async fn guest_click(page: &GuestPage, node: rweb_view::NodeId) {
+    assert!(page.click(node), "the click was not taken");
+    page.settle().await;
+}
+
+/// The node of `tree` whose `key` property is `key`.
+pub fn keyed(tree: &rweb_view::Tree, key: &str) -> rweb_view::NodeId {
+    tree.walk()
+        .find(|(_, n, _)| n.props().key() == Some(key))
+        .map(|(id, _, _)| id)
+        .unwrap_or_else(|| panic!("no `{key}` in\n{}", tree.dump()))
+}
+
+/// The text of the node keyed `key` in `page`'s tree.
+pub fn guest_text(page: &GuestPage, key: &str) -> String {
+    let tree = page.tree();
+    let mut out = String::new();
+    let mut stack = vec![keyed(&tree, key)];
+    while let Some(id) = stack.pop() {
+        let node = tree.get(id).unwrap();
+        out.push_str(node.text().unwrap_or_default());
+        stack.extend(node.children().iter().rev());
+    }
+    out
 }
 
 /// The note every order has in the next version.
@@ -153,5 +255,6 @@ pub fn v2_server(load_order: RpcHandlerFn) -> Server {
         manifest,
     )
     .unwrap();
-    Server::new(bundle, ServerConfig::default())
+    let config = with_module(ServerConfig::default(), &bundle);
+    Server::new(bundle, config).unwrap()
 }

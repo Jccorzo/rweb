@@ -39,6 +39,7 @@
 //! `stream_shape` is the one place that decides which stream a request gets.
 
 use std::convert::Infallible;
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -242,12 +243,83 @@ pub struct Server {
     app: Arc<App>,
 }
 
+/// The command that builds an app's guest module, as a start-up error names it.
+pub const GUEST_BUILD_COMMAND: &str = "cargo run -p rweb-guest-build -- <the app's guest crate>";
+
+/// Why a [`Server`] does not start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StartError {
+    /// Interactive pages that no guest module serves: such a page runs only as a guest, so the
+    /// server would have nothing to offer for them. Either the server has no module, or its
+    /// module does not list these routes.
+    UnservedPages {
+        /// The route patterns, in the app's order.
+        routes: Vec<String>,
+        /// Whether the server was given a module at all.
+        has_module: bool,
+    },
+}
+
+impl fmt::Display for StartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnservedPages { routes, has_module } => {
+                let routes = routes
+                    .iter()
+                    .map(|r| format!("`{r}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if *has_module {
+                    write!(
+                        f,
+                        "the guest module does not serve the interactive pages {routes}; build \
+                         it again from the app's current pages (`{GUEST_BUILD_COMMAND}`) and \
+                         give it to the server"
+                    )
+                } else {
+                    write!(
+                        f,
+                        "the interactive pages {routes} run only as a guest module, and the \
+                         server has none; build it (`{GUEST_BUILD_COMMAND}`) and give it to the \
+                         server (`ServerConfig::with_guest`)"
+                    )
+                }
+            }
+        }
+    }
+}
+
+impl std::error::Error for StartError {}
+
+/// The interactive pages of `bundle` that `guest` does not serve (every one without a module).
+fn unserved_pages(bundle: &AppBundle, guest: Option<&GuestModule>) -> Vec<String> {
+    bundle
+        .routes
+        .iter()
+        .filter(|r| r.meta.data.is_none())
+        .map(|r| r.pattern.as_str())
+        .filter(|route| !guest.is_some_and(|g| g.serves(route)))
+        .map(str::to_owned)
+        .collect()
+}
+
 impl Server {
-    /// A server for `bundle`.
-    pub fn new(bundle: AppBundle, config: ServerConfig) -> Self {
+    /// A server for `bundle`. Every interactive page of the app runs as a guest, so the
+    /// config's guest module must serve each of them ([`ServerConfig::with_guest`]); an app
+    /// without interactive pages needs none. Otherwise the server does not start:
+    /// [`StartError::UnservedPages`] names the pages and the command that builds the module.
+    pub fn new(bundle: AppBundle, config: ServerConfig) -> Result<Self, StartError> {
+        let routes = unserved_pages(&bundle, config.guest.as_ref());
+        if !routes.is_empty() {
+            return Err(StartError::UnservedPages {
+                routes,
+                has_module: config.guest.is_some(),
+            });
+        }
         let module_bytes = config.guest.as_ref().and_then(compress_module);
         let shell_zstd = config.shell.as_ref().map_or_else(Vec::new, compress_shell);
-        Self {
+        Ok(Self {
             app: Arc::new(App {
                 bundle,
                 config,
@@ -259,7 +331,7 @@ impl Server {
                 shell_zstd,
                 modules_in_stream: AtomicU64::new(0),
             }),
-        }
+        })
     }
 
     /// The app it serves.

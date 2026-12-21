@@ -72,7 +72,7 @@ fn module(padding: usize) -> GuestModule {
 }
 
 fn server(config: ServerConfig) -> Server {
-    Server::new(bundle(), config)
+    Server::new(bundle(), config).unwrap()
 }
 
 /// What a page answer brought: its status, headers, and its body chunk by chunk.
