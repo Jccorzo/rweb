@@ -5,7 +5,7 @@
 //! ```text
 //! stream header   [u8; 4] magic = "RWEB"
 //!                 u8      protocol major = 1
-//!                 u8      stream flags (StreamFlags; bits 4..7 must be 0)
+//!                 u8      stream flags (StreamFlags; bits 5..7 must be 0)
 //! frame header    u8      kind (FrameKind)
 //!                 u32 LE  uncompressed payload length
 //!                 u32 LE  payload length on the wire
@@ -41,8 +41,24 @@
 //!   announce a module and send no input (the server could not make it); the client then
 //!   cannot run the module.
 //!
-//! Being in the extension range, both are skipped by a decoder that predates them, which then
-//! reads the stream exactly as without them.
+//! A third extension carries the page's first frame, rendered by the server:
+//!
+//! - `FIRST_FRAME_ZSTD` (`0x42`, [`Frame::FirstFrame`]): at most once, zstd-compressed, the
+//!   bytes of a view snapshot batch (`docs/VIEW.md`) of the page's first render. In a full
+//!   stream it comes right before `GUEST_INPUT` (or, without one, before
+//!   `INITIAL_PROPS_POSTCARD`), so a client can draw the page while the rest of the stream and
+//!   the module arrive.
+//!
+//! Being in the extension range, all three are skipped by a decoder that predates them, which
+//! then reads the stream exactly as without them.
+//!
+//! # Frame-only streams
+//!
+//! A stream flagged [`StreamFlags::FRAME_ONLY`] (the answer to an `X-Rweb-Mode: frame`
+//! request) holds the route header, with no item bundled, then at most one `FIRST_FRAME_ZSTD`,
+//! and nothing else: no code, no guest module, no input, no props. It may end right after the
+//! route header (the page has no first frame). A stream cannot be both code-only and
+//! frame-only.
 //!
 //! # Unknown frame kinds
 //!
@@ -80,15 +96,22 @@ impl StreamFlags {
     pub const LIVE_STREAM: Self = Self(1 << 2);
     /// Bit 3: the stream carries no props (a `code` mode request, or an RPC conflict response).
     pub const CODE_ONLY: Self = Self(1 << 3);
+    /// Bit 4: the stream carries the route header and the page's first frame only (a `frame`
+    /// mode request): no code, no guest module, no props.
+    pub const FRAME_ONLY: Self = Self(1 << 4);
     /// No flags.
     pub const NONE: Self = Self(0);
 
-    const KNOWN: u8 = 0b1111;
+    const KNOWN: u8 = 0b1_1111;
 
-    /// Reads the flags byte, refusing reserved bits.
+    /// Reads the flags byte, refusing reserved bits and flags that exclude each other
+    /// (code-only and frame-only).
     pub const fn from_bits(bits: u8) -> Result<Self, FrameError> {
+        let both = Self::CODE_ONLY.0 | Self::FRAME_ONLY.0;
         if bits & !Self::KNOWN != 0 {
             Err(FrameError::ReservedFlags(bits))
+        } else if bits & both == both {
+            Err(FrameError::ConflictingFlags(bits))
         } else {
             Ok(Self(bits))
         }
@@ -126,6 +149,7 @@ impl fmt::Debug for StreamFlags {
             (Self::HAS_DEFERRED_CODE, "HAS_DEFERRED_CODE"),
             (Self::LIVE_STREAM, "LIVE_STREAM"),
             (Self::CODE_ONLY, "CODE_ONLY"),
+            (Self::FRAME_ONLY, "FRAME_ONLY"),
         ];
         f.debug_set()
             .entries(
@@ -157,6 +181,9 @@ pub enum FrameKind {
     GuestModule = 0x40,
     /// `0x41`: an optional extension with the announced guest module's input ([`GuestInput`]).
     GuestInput = 0x41,
+    /// `0x42`: an optional extension with the page's first frame, rendered by the server: a
+    /// zstd-compressed view snapshot batch.
+    FirstFrame = 0x42,
     /// `0x7F`: the server failed ([`ServerError`]); the stream ends.
     ServerError = 0x7F,
 }
@@ -174,7 +201,7 @@ pub enum KindClass {
 
 impl FrameKind {
     /// Every known kind.
-    pub const ALL: [FrameKind; 8] = [
+    pub const ALL: [FrameKind; 9] = [
         Self::RouteHeader,
         Self::CodeBundle,
         Self::InitialProps,
@@ -182,6 +209,7 @@ impl FrameKind {
         Self::StreamDelta,
         Self::GuestModule,
         Self::GuestInput,
+        Self::FirstFrame,
         Self::ServerError,
     ];
 
@@ -201,7 +229,10 @@ impl FrameKind {
 
     /// Whether the payload is compressed (so the two lengths may differ).
     pub const fn is_compressed(self) -> bool {
-        matches!(self, Self::CodeBundle | Self::DeferredCode)
+        matches!(
+            self,
+            Self::CodeBundle | Self::DeferredCode | Self::FirstFrame
+        )
     }
 }
 
@@ -232,6 +263,8 @@ pub enum Frame {
     GuestModule(GuestModule),
     /// `GUEST_INPUT`: what that module starts the page with.
     GuestInput(GuestInput),
+    /// `FIRST_FRAME_ZSTD`: the page's first frame, a compressed view snapshot batch.
+    FirstFrame(Compressed),
     /// `SERVER_ERROR`.
     ServerError(ServerError),
 }
@@ -247,6 +280,7 @@ impl Frame {
             Self::StreamDelta(_) => FrameKind::StreamDelta,
             Self::GuestModule(_) => FrameKind::GuestModule,
             Self::GuestInput(_) => FrameKind::GuestInput,
+            Self::FirstFrame(_) => FrameKind::FirstFrame,
             Self::ServerError(_) => FrameKind::ServerError,
         }
     }
@@ -358,6 +392,14 @@ pub enum StreamPhase {
     AwaitingGuestInput,
     /// A guest stream's input arrived: the props come next.
     AwaitingGuestProps,
+    /// A stream's first frame arrived where the props were next: the props come next.
+    FramedProps,
+    /// A guest stream's first frame arrived: its `GUEST_INPUT` (or, without one, the props)
+    /// comes next.
+    GuestFramed,
+    /// A frame-only stream's route header arrived: its first frame comes next, or the stream
+    /// ends.
+    AwaitingFrame,
     /// Everything the first render needs has arrived; only optional frames may follow.
     Tail,
     /// A `SERVER_ERROR` arrived: the stream is over.
@@ -378,6 +420,8 @@ pub enum SequenceError {
     NotFlagged(FrameKind),
     /// The stream ended in this phase, before the frames it needs.
     Truncated(StreamPhase),
+    /// A frame-only stream's route header bundles code.
+    CodeInFrameOnly,
 }
 
 impl fmt::Display for SequenceError {
@@ -390,6 +434,9 @@ impl fmt::Display for SequenceError {
                 write!(f, "{kind:?} frame in a stream whose flags do not allow it")
             }
             Self::Truncated(phase) => write!(f, "stream ended while {phase:?}"),
+            Self::CodeInFrameOnly => {
+                f.write_str("the route header of a frame-only stream bundles code")
+            }
         }
     }
 }
@@ -404,14 +451,23 @@ impl StreamPhase {
             (Self::Failed, _) => false,
             (_, FrameKind::ServerError) => true,
             (Self::AwaitingRouteHeader | Self::AwaitingGuestHeader, FrameKind::RouteHeader) => true,
-            // A guest module is for a page's first render, so never in a code-only stream.
+            // A guest module is for a page's first render, so never in a code-only stream, and
+            // a frame-only stream carries no code to run.
             (Self::AwaitingRouteHeader, FrameKind::GuestModule) => {
-                !flags.contains(StreamFlags::CODE_ONLY)
+                !flags.contains(StreamFlags::CODE_ONLY) && !flags.contains(StreamFlags::FRAME_ONLY)
             }
             (Self::AwaitingCode | Self::AwaitingGuestCode, FrameKind::CodeBundle) => true,
-            (Self::AwaitingGuestInput, FrameKind::GuestInput) => true,
+            (Self::AwaitingGuestInput | Self::GuestFramed, FrameKind::GuestInput) => true,
             (
-                Self::AwaitingProps | Self::AwaitingGuestInput | Self::AwaitingGuestProps,
+                Self::AwaitingProps | Self::AwaitingGuestInput | Self::AwaitingFrame,
+                FrameKind::FirstFrame,
+            ) => true,
+            (
+                Self::AwaitingProps
+                | Self::AwaitingGuestInput
+                | Self::AwaitingGuestProps
+                | Self::FramedProps
+                | Self::GuestFramed,
                 FrameKind::InitialProps,
             ) => true,
             (Self::Tail, FrameKind::DeferredCode) => {
@@ -449,6 +505,17 @@ impl StreamPhase {
         let guest = matches!(self, Self::AwaitingGuestHeader | Self::AwaitingGuestCode);
         Ok(match frame {
             Frame::ServerError(_) => Self::Failed,
+            Frame::RouteHeader(header) if flags.contains(StreamFlags::FRAME_ONLY) => {
+                if header.bundles_code() {
+                    return Err(SequenceError::CodeInFrameOnly);
+                }
+                Self::AwaitingFrame
+            }
+            Frame::FirstFrame(_) => match self {
+                Self::AwaitingGuestInput => Self::GuestFramed,
+                Self::AwaitingFrame => Self::Tail,
+                _ => Self::FramedProps,
+            },
             Frame::GuestModule(_) => Self::AwaitingGuestHeader,
             Frame::RouteHeader(header) if header.bundles_code() && guest => Self::AwaitingGuestCode,
             Frame::RouteHeader(header) if header.bundles_code() => Self::AwaitingCode,
@@ -462,7 +529,8 @@ impl StreamPhase {
     /// Whether a stream may end in this phase.
     pub fn finish(self) -> Result<(), SequenceError> {
         match self {
-            Self::Tail | Self::Failed => Ok(()),
+            // A frame-only stream of a page that has no first frame ends after its header.
+            Self::Tail | Self::Failed | Self::AwaitingFrame => Ok(()),
             phase => Err(SequenceError::Truncated(phase)),
         }
     }
@@ -477,6 +545,8 @@ pub enum FrameError {
     UnsupportedVersion(u8),
     /// Reserved stream flag bits were set.
     ReservedFlags(u8),
+    /// Stream flags that exclude each other were set together (code-only and frame-only).
+    ConflictingFlags(u8),
     /// An unknown frame kind outside the ignorable range.
     UnknownKind(u8),
     /// A payload longer than the limit.
@@ -530,6 +600,10 @@ impl fmt::Display for FrameError {
                 "frame stream protocol {v} is not supported (this side reads {PROTOCOL_MAJOR})"
             ),
             Self::ReservedFlags(bits) => write!(f, "reserved stream flags set: {bits:#04x}"),
+            Self::ConflictingFlags(bits) => write!(
+                f,
+                "stream flags {bits:#04x} are both code-only and frame-only"
+            ),
             Self::UnknownKind(kind) => write!(f, "unknown frame kind {kind:#04x}"),
             Self::FrameTooLarge { kind, len, limit } => write!(
                 f,
@@ -861,6 +935,10 @@ impl FrameDecoder {
             FrameKind::GuestInput => {
                 Frame::GuestInput(GuestInput::decode(&payload).map_err(payload_error)?)
             }
+            FrameKind::FirstFrame => Frame::FirstFrame(Compressed {
+                uncompressed_len,
+                bytes: payload,
+            }),
             FrameKind::ServerError => {
                 Frame::ServerError(ServerError::decode(&payload).map_err(payload_error)?)
             }
@@ -916,6 +994,7 @@ impl FrameEncoder {
 
     /// Appends a frame, or refuses it (writing nothing) if it is out of order or too large.
     pub fn push(&mut self, frame: &Frame) -> Result<(), FrameError> {
+        StreamFlags::from_bits(self.flags.bits())?;
         let next = self.phase.advance(frame, self.flags)?;
         let kind = frame.kind();
         let encoded;
@@ -936,7 +1015,7 @@ impl FrameEncoder {
                 encoded = input.encode();
                 (encoded.len(), &encoded)
             }
-            Frame::CodeBundle(c) | Frame::DeferredCode(c) => {
+            Frame::CodeBundle(c) | Frame::DeferredCode(c) | Frame::FirstFrame(c) => {
                 (c.uncompressed_len as usize, &c.bytes)
             }
             Frame::InitialProps(bytes) | Frame::StreamDelta(bytes) => (bytes.len(), bytes),
@@ -1157,8 +1236,8 @@ mod tests {
             Err(FrameError::UnsupportedVersion(2))
         );
         assert_eq!(
-            decode_all(b"RWEB\x01\x10", limits),
-            Err(FrameError::ReservedFlags(0x10))
+            decode_all(b"RWEB\x01\x20", limits),
+            Err(FrameError::ReservedFlags(0x20))
         );
         assert_eq!(
             decode_all(&header_then(0x06, 0, 0), limits),
@@ -1207,7 +1286,7 @@ mod tests {
         let mut enc = FrameEncoder::new(StreamFlags::NONE);
         enc.push(&route(false)).unwrap();
         let mut bytes = enc.take_bytes();
-        bytes.push(0x42);
+        bytes.push(0x7E);
         bytes.extend_from_slice(&3u32.to_le_bytes());
         bytes.extend_from_slice(&3u32.to_le_bytes());
         bytes.extend_from_slice(b"xyz");
@@ -1337,6 +1416,194 @@ mod tests {
             &[module(), route(false), input()]
         ));
         assert!(refused(StreamFlags::NONE, &[module()]));
+    }
+
+    fn first_frame() -> Frame {
+        Frame::FirstFrame(Compressed {
+            uncompressed_len: 40,
+            bytes: vec![5; 12],
+        })
+    }
+
+    /// `with`'s bytes without the frames whose kind byte is in `kinds`: what a decoder that
+    /// skips those kinds reads.
+    fn strip(with: &[u8], kinds: &[u8]) -> Vec<u8> {
+        let mut stripped = with[..STREAM_HEADER_LEN].to_vec();
+        let mut at = STREAM_HEADER_LEN;
+        while at < with.len() {
+            let len = u32::from_le_bytes(with[at + 5..at + 9].try_into().unwrap()) as usize;
+            let end = at + FRAME_HEADER_LEN + len;
+            if !kinds.contains(&with[at]) {
+                stripped.extend_from_slice(&with[at..end]);
+            }
+            at = end;
+        }
+        stripped
+    }
+
+    #[test]
+    fn a_first_frame_comes_before_the_guest_input_or_the_props() {
+        let props = Frame::InitialProps(vec![7]);
+        let code = Frame::CodeBundle(Compressed {
+            uncompressed_len: 0,
+            bytes: Vec::new(),
+        });
+        for frames in [
+            vec![
+                module(),
+                route(false),
+                first_frame(),
+                input(),
+                props.clone(),
+            ],
+            vec![
+                module(),
+                route(true),
+                code.clone(),
+                first_frame(),
+                input(),
+                props.clone(),
+            ],
+            // A module the server could make no input for.
+            vec![module(), route(false), first_frame(), props.clone()],
+            // No module: a plain stream may carry it too.
+            vec![route(false), first_frame(), props.clone()],
+            vec![route(true), code.clone(), first_frame(), props.clone()],
+        ] {
+            let with = stream(StreamFlags::NONE, &frames).unwrap();
+            assert_eq!(decode_all(&with, FrameLimits::DEFAULT).unwrap(), frames);
+            // A decoder that predates it skips it and reads the rest as before.
+            let plain: Vec<Frame> = frames
+                .iter()
+                .filter(|f| !matches!(f, Frame::FirstFrame(_)))
+                .cloned()
+                .collect();
+            let plain = stream(StreamFlags::NONE, &plain).unwrap();
+            assert_eq!(strip(&with, &[0x42]), plain);
+            // And one that knows none of the extensions reads the stream without them.
+            let bare: Vec<Frame> = frames
+                .iter()
+                .filter(|f| {
+                    !matches!(
+                        f,
+                        Frame::FirstFrame(_) | Frame::GuestModule(_) | Frame::GuestInput(_)
+                    )
+                })
+                .cloned()
+                .collect();
+            let bare = stream(StreamFlags::NONE, &bare).unwrap();
+            assert_eq!(strip(&with, &[0x40, 0x41, 0x42]), bare);
+        }
+        assert_eq!(
+            FrameKind::classify(0x42),
+            KindClass::Known(FrameKind::FirstFrame)
+        );
+        assert!(FrameKind::FirstFrame.is_compressed());
+
+        let refused = |flags, frames: &[Frame]| stream(flags, frames).is_err();
+        // Never before the code, never after the input or the props, never twice.
+        assert!(refused(
+            StreamFlags::NONE,
+            &[first_frame(), route(false), props.clone()]
+        ));
+        assert!(refused(
+            StreamFlags::NONE,
+            &[route(true), first_frame(), code.clone(), props.clone()]
+        ));
+        assert!(refused(
+            StreamFlags::NONE,
+            &[
+                module(),
+                route(false),
+                input(),
+                first_frame(),
+                props.clone()
+            ]
+        ));
+        assert!(refused(
+            StreamFlags::NONE,
+            &[route(false), props.clone(), first_frame()]
+        ));
+        assert!(refused(
+            StreamFlags::NONE,
+            &[route(false), first_frame(), first_frame(), props.clone()]
+        ));
+        assert!(refused(
+            StreamFlags::NONE,
+            &[
+                module(),
+                route(false),
+                first_frame(),
+                first_frame(),
+                props.clone()
+            ]
+        ));
+        // Never in a code-only stream, and the props still have to come.
+        assert!(refused(
+            StreamFlags::CODE_ONLY,
+            &[route(true), code.clone(), first_frame()]
+        ));
+        assert!(refused(StreamFlags::NONE, &[route(false), first_frame()]));
+    }
+
+    #[test]
+    fn a_frame_only_stream_is_the_route_header_and_at_most_the_first_frame() {
+        let only = StreamFlags::FRAME_ONLY;
+        for frames in [
+            vec![route(false), first_frame()],
+            // The page has no first frame.
+            vec![route(false)],
+            // Its loader failed.
+            vec![
+                route(false),
+                Frame::ServerError(ServerError {
+                    status: 500,
+                    message: "boom".into(),
+                }),
+            ],
+        ] {
+            let bytes = stream(only, &frames).unwrap();
+            assert_eq!(bytes[5], 0b1_0000);
+            assert_eq!(decode_all(&bytes, FrameLimits::DEFAULT).unwrap(), frames);
+        }
+        let refused = |frames: &[Frame]| stream(only, frames).is_err();
+        let code = Frame::CodeBundle(Compressed {
+            uncompressed_len: 0,
+            bytes: Vec::new(),
+        });
+        // No code, no module, no input, no props.
+        assert_eq!(
+            stream(only, &[route(true), code.clone()]),
+            Err(FrameError::Sequence(SequenceError::CodeInFrameOnly))
+        );
+        assert!(refused(&[module(), route(false), first_frame()]));
+        assert!(refused(&[route(false), input(), first_frame()]));
+        assert!(refused(&[route(false), Frame::InitialProps(vec![1])]));
+        assert!(refused(&[
+            route(false),
+            first_frame(),
+            Frame::InitialProps(vec![1])
+        ]));
+        assert!(refused(&[route(false), first_frame(), first_frame()]));
+        // Not both code-only and frame-only, on either side.
+        let both = StreamFlags::CODE_ONLY | StreamFlags::FRAME_ONLY;
+        assert_eq!(
+            stream(both, &[route(false)]),
+            Err(FrameError::ConflictingFlags(0b1_1000))
+        );
+        assert_eq!(
+            StreamFlags::from_bits(0b1_1000),
+            Err(FrameError::ConflictingFlags(0b1_1000))
+        );
+        assert_eq!(
+            decode_all(b"RWEB\x01\x18", FrameLimits::DEFAULT),
+            Err(FrameError::ConflictingFlags(0b1_1000))
+        );
+        // Bit 5 is still reserved.
+        assert_eq!(
+            StreamFlags::from_bits(0b10_0000),
+            Err(FrameError::ReservedFlags(0b10_0000))
+        );
     }
 
     fn with_first_byte(frame: Frame) -> u8 {

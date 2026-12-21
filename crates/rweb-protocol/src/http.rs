@@ -234,6 +234,11 @@ pub enum RequestMode {
     /// Route header and code only (header value `code`): the wasm shell already has the props
     /// inline in the HTML it booted from.
     CodeOnly,
+    /// Route header and the page's first frame only (header value `frame`): no code, no guest
+    /// module, no props. The answer is flagged
+    /// [`StreamFlags::FRAME_ONLY`](crate::frame::StreamFlags::FRAME_ONLY), and the server runs
+    /// nothing for it but the page's loader and its first render.
+    FrameOnly,
 }
 
 impl RequestMode {
@@ -242,6 +247,7 @@ impl RequestMode {
         match self {
             Self::Full => "full",
             Self::CodeOnly => "code",
+            Self::FrameOnly => "frame",
         }
     }
 
@@ -250,6 +256,7 @@ impl RequestMode {
         match value.map(str::trim) {
             None | Some("full") => Ok(Self::Full),
             Some("code") => Ok(Self::CodeOnly),
+            Some("frame") => Ok(Self::FrameOnly),
             Some(_) => Err(HeaderValueError::Mode),
         }
     }
@@ -258,7 +265,7 @@ impl RequestMode {
 /// A protocol header whose value could not be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HeaderValueError {
-    /// `X-Rweb-Mode` was neither `full` nor `code`.
+    /// `X-Rweb-Mode` was not `full`, `code` or `frame`.
     Mode,
     /// `X-Rweb-Schema` was not `0x` and 16 hex digits.
     Schema(HashParseError),
@@ -269,7 +276,7 @@ pub enum HeaderValueError {
 impl fmt::Display for HeaderValueError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Mode => write!(f, "{HEADER_MODE} must be `full` or `code`"),
+            Self::Mode => write!(f, "{HEADER_MODE} must be `full`, `code` or `frame`"),
             Self::Schema(e) => write!(f, "{HEADER_SCHEMA}: {e}"),
             Self::Cache => write!(
                 f,
@@ -532,7 +539,15 @@ mod tests {
             RequestMode::from_header(Some("props")),
             Err(HeaderValueError::Mode)
         );
-        for mode in [RequestMode::Full, RequestMode::CodeOnly] {
+        assert_eq!(
+            RequestMode::from_header(Some("frame")),
+            Ok(RequestMode::FrameOnly)
+        );
+        for mode in [
+            RequestMode::Full,
+            RequestMode::CodeOnly,
+            RequestMode::FrameOnly,
+        ] {
             assert_eq!(RequestMode::from_header(Some(mode.as_str())), Ok(mode));
         }
     }
