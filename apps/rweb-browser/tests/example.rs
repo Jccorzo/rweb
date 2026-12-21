@@ -158,4 +158,9 @@ fn browse_the_orders_example() {
     // item came, was fetched or was looked up for it.
     assert!(lines.iter().any(|l| l.contains(" document ")), "{lines:#?}");
     assert_eq!(snapshot.cache.hits + snapshot.cache.misses(), 0);
+    assert_eq!(
+        snapshot.page.as_deref(),
+        Some(format!("{}/handbook", served.origin).as_str())
+    );
+    assert!(snapshot.modules.is_empty());
 }

@@ -275,34 +275,56 @@ async fn browse_find_devtools_and_hot_edit_against_the_example(cx: &mut TestAppC
     });
     assert_eq!(h.update(cx, |w, _| w.find_bar().clone()), FindBar::Closed);
 
-    // Devtools: the page's source, the frames received, the cache.
+    // Devtools on a document page: it came as its document, so the frames received show the
+    // document, and there is no source.
     h.update(cx, |w, cx| w.submit(&format!("{origin}/orders/3"), cx));
     h.ready(cx).await;
     h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
-    let source = h.update(cx, |w, cx| w.editor().read(cx).value().to_string());
-    assert!(source.contains("fn "), "{source}");
     h.frame(cx, |w, _| {
         let network = w.find("devtools-network").label().unwrap_or("").to_owned();
         assert!(network.contains("/orders/3"), "{network}");
-        assert!(
-            network.contains(" code ") || network.contains(" props "),
-            "{network}"
-        );
+        assert!(network.contains(" document "), "{network}");
+        assert!(!network.contains(" code "), "{network}");
         let stats = w.find("devtools-stats").label().unwrap_or("").to_owned();
         assert!(
             stats.contains("symbols:") && stats.contains("gpu:"),
             "{stats}"
         );
     });
+    let modules = h.update(cx, |w, _| {
+        rweb_browser::devtools::Snapshot::of(w.active())
+            .modules
+            .len()
+    });
+    assert_eq!(modules, 0, "no code came for a document page");
+    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+
+    // The interactive actions page comes with its code: devtools shows its source.
+    h.update(cx, |w, cx| {
+        w.submit(&format!("{origin}/orders/1/actions"), cx)
+    });
+    h.ready(cx).await;
+    assert_eq!(h.update(cx, |w, _| status(w)), "Order #1");
+    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    let source = h.update(cx, |w, cx| w.editor().read(cx).value().to_string());
+    assert!(source.contains("fn "), "{source}");
+    h.frame(cx, |w, _| {
+        let network = w.find("devtools-network").label().unwrap_or("").to_owned();
+        assert!(network.contains("/orders/1/actions"), "{network}");
+        assert!(
+            network.contains(" code ") || network.contains(" props "),
+            "{network}"
+        );
+    });
 
     // Hot edit: the page's code changes here, the page shows it, reload drops it.
-    let title_text = "Order #";
+    let label = "\"Refresh\"";
     let module = h.update(cx, |w, _| {
         let s = rweb_browser::devtools::Snapshot::of(w.active());
         s.modules
             .iter()
-            .position(|m| m.source.contains(title_text))
-            .expect("the module that titles orders")
+            .position(|m| m.source.contains(label))
+            .expect("the module of the actions page")
     });
     cx.update_window(h.window, |_, window, cx| {
         h.view
@@ -312,7 +334,7 @@ async fn browse_find_devtools_and_hot_edit_against_the_example(cx: &mut TestAppC
     h.frame(cx, |w, cx| w.click("devtools-edit", cx));
     let edited = h
         .update(cx, |w, cx| w.editor().read(cx).value().to_string())
-        .replace(title_text, "Edited order #");
+        .replace(label, "\"Edited refresh\"");
     cx.update_window(h.window, |_, window, cx| {
         h.view
             .update(cx, |w, cx| w.set_edit_text(&edited, window, cx))
@@ -320,11 +342,7 @@ async fn browse_find_devtools_and_hot_edit_against_the_example(cx: &mut TestAppC
     .unwrap();
     h.frame(cx, |w, cx| w.click("devtools-apply", cx));
     h.frame(cx, |_, _| ());
-    assert!(
-        h.document_title(cx).contains("Edited order #3"),
-        "{}",
-        h.document_title(cx)
-    );
+    assert_eq!(h.update(cx, |w, _| button(w, "refresh")), "Edited refresh");
     h.frame(cx, |w, _| {
         assert_eq!(
             w.find("devtools-modified").label(),
@@ -334,14 +352,9 @@ async fn browse_find_devtools_and_hot_edit_against_the_example(cx: &mut TestAppC
     h.update(cx, |w, cx| w.reload(cx));
     h.ready(cx).await;
     h.frame(cx, |_, _| ());
-    assert!(h.document_title(cx).contains("Order #3"));
-    assert!(!h.document_title(cx).contains("Edited"));
+    assert_eq!(h.update(cx, |w, _| button(w, "refresh")), "Refresh");
 
-    // The interactive actions page: a real click in the page area runs its task.
-    h.update(cx, |w, cx| {
-        w.submit(&format!("{origin}/orders/1/actions"), cx)
-    });
-    h.ready(cx).await;
+    // A real click in the page area runs its task.
     assert_eq!(h.update(cx, |w, _| status(w)), "Order #1");
     h.frame(cx, |w, cx| w.within("page").click("refresh", cx));
     h.until(cx, "the refresh to finish", |w, _| status(w) != "Order #1")
@@ -508,11 +521,16 @@ async fn the_server_s_first_frame_shows_until_the_guest_takes_over(cx: &mut Test
 
 /// The text of the active page's `status` element.
 fn status(w: &mut BrowserWindow) -> String {
+    button(w, "status")
+}
+
+/// The text of the element with id `id` on an interactive page.
+fn button(w: &mut BrowserWindow, id: &str) -> String {
     match w.active_mut().render() {
         PageView::Page {
             output: PageOutput::Element(root),
             ..
-        } => root.find("status").map(|b| b.text()).unwrap_or_default(),
+        } => root.find(id).map(|b| b.text()).unwrap_or_default(),
         _ => String::new(),
     }
 }

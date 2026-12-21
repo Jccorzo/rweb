@@ -299,6 +299,8 @@ impl Snapshot {
         let limits = tab.runtime().limits();
         let instance = h.borrow();
         let page = instance.current_page().and_then(|p| instance.page(p));
+        // A page drawn from data has no code: its path, and nothing to list.
+        let drawn = instance.current_page().and_then(|p| instance.data_page(p));
         let memory = instance.memory();
         let ledger = tab.runtime().gpu_ledger(&ctx.origin);
         let ledger = ledger.borrow();
@@ -311,7 +313,10 @@ impl Snapshot {
         };
         Self {
             tab: Some(ctx.tab),
-            page: page.map(|p| format!("{}{}", ctx.origin, p.path)),
+            page: page
+                .map(|p| &p.path)
+                .or(drawn.map(|d| &d.path))
+                .map(|path| format!("{}{path}", ctx.origin)),
             modules: page
                 .map(|p| {
                     p.program
