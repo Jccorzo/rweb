@@ -1394,7 +1394,13 @@ impl BrowserWindow {
         };
         let runtime_tab = runtime_ctx.as_ref().map(|c| c.tab);
         let shown = runtime_tab.map(|t| (t, page));
-        let new_page = ui.shown != shown;
+        // The load's page that continues data fetched ahead is the same page to the reader.
+        let continued = matches!(
+            (ui.shown, shown),
+            (Some((t0, from)), Some((t1, to)))
+                if t0 == t1 && self.tabs.active().page_continues(from, to)
+        );
+        let new_page = ui.shown != shown && !continued;
         ui.shown = shown;
         if !matches!(output, PageOutput::Scene(_)) {
             // Its models and frames go with the view.
@@ -1967,6 +1973,7 @@ impl BrowserWindow {
         let mut stats = stats;
         stats.extend(s.producer_line());
         stats.extend(s.first_frame_line());
+        stats.extend(s.ahead_lines());
         let mut diagnostics: Vec<String> = s.error.iter().cloned().collect();
         diagnostics.extend(s.diagnostics.iter().map(|d| d.to_string()));
         let lines = |id: &'static str, label: &'static str, items: Vec<String>| {

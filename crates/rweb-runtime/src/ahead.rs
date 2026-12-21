@@ -235,6 +235,8 @@ pub enum NotFetched {
     Off,
     /// The runtime has no clock to bound what it holds by.
     NoClock,
+    /// The tab is hidden (its embedder says so: the runtime does not know).
+    Hidden,
     /// The link does not resolve (why).
     BadLink(String),
     /// The link leaves the tab's origin.
@@ -258,6 +260,7 @@ impl fmt::Display for NotFetched {
         match self {
             Self::Off => f.write_str("fetching ahead is off"),
             Self::NoClock => f.write_str("the runtime has no clock"),
+            Self::Hidden => f.write_str("the tab is hidden"),
             Self::BadLink(why) => write!(f, "the link does not resolve: {why}"),
             Self::OtherOrigin => f.write_str("the link leaves the page's origin"),
             Self::NotShowing => f.write_str("the tab shows no page"),

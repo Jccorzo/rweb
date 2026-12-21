@@ -7139,6 +7139,7 @@ dependencies = [
  "axum",
  "futures-core",
  "gpui-kit",
+ "http-body-util",
  "hyper",
  "hyper-util",
  "postcard",

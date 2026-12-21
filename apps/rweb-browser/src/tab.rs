@@ -97,17 +97,19 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll};
 
+use rweb::data::PageData;
 use rweb_flow::fenwick::ScrollAnchor;
 use rweb_protocol::cookie::SiteContext;
+use rweb_runtime::ahead::{Held, HeldPage};
 use rweb_runtime::caps::{Ask, GrantScope, Prompt};
 use rweb_runtime::guest::{GuestPage, GuestPageInfo};
 use rweb_runtime::nav::{NavTarget, parse_url};
 use rweb_runtime::tab::{Notice, PageOutput, TabError, TabState, View};
 use rweb_runtime::transport::LocalFuture;
-use rweb_runtime::tree::TreeTab;
+use rweb_runtime::tree::{TreeBackend, TreeTab};
 use rweb_runtime::view::{Shown, ViewReader};
-use rweb_runtime::{Diagnostic, PageId, Runtime, TabContext, TabId};
-use rweb_view::{Event, NodeId, encode_events};
+use rweb_runtime::{Diagnostic, PageId, Runtime, TabContext, TabHandle, TabId};
+use rweb_view::{Event, NodeId, Tree, encode_events};
 use rweb_webview::surface::{Frame, NavigationRequest, SurfaceEvent};
 use rweb_webview::{
     BlockReason, Decision, FallbackRequest, Initiator, NavigationVerdict, RequestKind, SurfaceId,
@@ -115,7 +117,9 @@ use rweb_webview::{
 
 use crate::address::Address;
 use crate::embedder::BrowserEmbedder;
-use crate::guest::{Advanced, FrameMove, FramePhase, GuestCell, GuestMove, GuestPhase, TakenBy};
+use crate::guest::{
+    Advanced, First, FrameMove, FramePhase, GuestCell, GuestMove, GuestPhase, HeldShow, TakenBy,
+};
 use crate::history::{Engine, History};
 use crate::page::PageFrame;
 use crate::urlbar::{EngineBadge, Progress, Typing, TypingEvent, UrlBar};
@@ -461,6 +465,8 @@ pub struct BrowserTab {
     /// The generation of the reload a `stale` answer started: while it is the current one, a
     /// `stale` answer does not reload again.
     stale_reload: Option<u64>,
+    /// Whether the tab is hidden: it fetches nothing ahead then.
+    hidden: bool,
 }
 
 impl std::fmt::Debug for BrowserTab {
@@ -501,6 +507,7 @@ impl BrowserTab {
             diagnostics: Vec::new(),
             guest: Rc::default(),
             stale_reload: None,
+            hidden: false,
         }
     }
 
@@ -737,11 +744,55 @@ impl BrowserTab {
     /// A link to another site goes as a cross-site navigation (its `SameSite=Strict` cookies
     /// stay out); a link the policy opens outside the browser goes there (the notice line
     /// says so) and is `Err` with that.
+    ///
+    /// When the runtime holds the link's answer, fetched ahead ([`BrowserTab::fetch_ahead`]),
+    /// it shows at once, with no request before it, and the load takes the page over (see
+    /// [`crate::guest`]).
     pub fn follow_link(&mut self, href: &str) -> Result<Nav, String> {
         let t = self.runtime_tab().ok_or("no page is open")?;
         let origin = t.handle().context().origin.clone();
         let target = t.handle().resolve_link(href).map_err(|e| e.to_string())?;
-        self.link_out(Address::of_target(&origin, &target))
+        let ahead = match &target {
+            NavTarget::Path(path) => t.handle().take_ahead(path),
+            NavTarget::External { .. } => None,
+        };
+        self.link_out(Address::of_target(&origin, &target), ahead)
+    }
+
+    /// Starts fetching ahead the page a link of the page shown points to (`href`), for the
+    /// user may follow it: see `rweb_runtime::ahead`. Never while the tab is hidden, and only
+    /// for a page the Rust engine shows; the runtime refuses the rest (another origin, the
+    /// page shown, a bound). The window polls the returned future.
+    pub fn fetch_ahead(
+        &self,
+        href: &str,
+    ) -> Result<LocalFuture<rweb_runtime::ahead::AheadPhase>, rweb_runtime::ahead::NotFetched> {
+        use rweb_runtime::ahead::NotFetched;
+        if self.hidden {
+            return Err(NotFetched::Hidden);
+        }
+        let Some(t) = self.runtime_tab() else {
+            return Err(NotFetched::NotShowing);
+        };
+        t.handle().fetch_ahead(href)
+    }
+
+    /// Says whether the tab is hidden (another tab is in front, or its window is): a hidden
+    /// tab fetches nothing ahead.
+    pub fn set_hidden(&mut self, hidden: bool) {
+        self.hidden = hidden;
+    }
+
+    /// Whether the tab is hidden ([`BrowserTab::set_hidden`]).
+    pub fn is_hidden(&self) -> bool {
+        self.hidden
+    }
+
+    /// What the tab fetched ahead from the page shown, oldest first (for devtools).
+    pub fn ahead(&self) -> Vec<rweb_runtime::ahead::AheadEntry> {
+        self.runtime_tab()
+            .map(|t| t.handle().ahead())
+            .unwrap_or_default()
     }
 
     /// Navigates where the shown page last asked to go with its `Navigator` since the last
@@ -758,12 +809,14 @@ impl BrowserTab {
             }
             None => t.handle().take_navigation_requests().pop()?,
         };
-        self.link_out(Address::of_target(&origin, &target)).ok()
+        self.link_out(Address::of_target(&origin, &target), None)
+            .ok()
     }
 
     /// A navigation the shown Rust page started, to `address`: the policy decides the
-    /// engine and the cookie context when it leaves the page's origin.
-    fn link_out(&mut self, address: Address) -> Result<Nav, String> {
+    /// engine and the cookie context when it leaves the page's origin. `ahead` is the link's
+    /// answer fetched ahead, if the runtime held one.
+    fn link_out(&mut self, address: Address, ahead: Option<Rc<Held>>) -> Result<Nav, String> {
         let from = self.current_url().unwrap_or_default();
         let same_origin = self
             .runtime_tab()
@@ -793,7 +846,7 @@ impl BrowserTab {
             hops: Vec::new(),
             undo: Undo::Discard,
         };
-        Ok(self.go(address, How::Push, start))
+        Ok(self.go_with(address, How::Push, start, ahead))
     }
 
     /// Queues `url` for the system browser; the notice line says so (and it is returned).
@@ -859,6 +912,18 @@ impl BrowserTab {
     /// Starts a navigation to `address`: the one place a navigation begins. It always goes to
     /// the Rust engine first (see the module documentation).
     fn go(&mut self, address: Address, how: How, start: Start) -> Nav {
+        self.go_with(address, how, start, None)
+    }
+
+    /// [`BrowserTab::go`], showing `ahead` (the answer fetched ahead for the link followed) at
+    /// once when the navigation stays on the page's origin.
+    fn go_with(
+        &mut self,
+        address: Address,
+        how: How,
+        start: Start,
+        ahead: Option<Rc<Held>>,
+    ) -> Nav {
         self.generation += 1;
         self.typing.apply(TypingEvent::Navigated);
         self.notice = None;
@@ -898,6 +963,9 @@ impl BrowserTab {
             };
         };
         let h = t.handle().clone();
+        if let Some(held) = ahead.filter(|_| same_origin) {
+            self.show_ahead(&h, epoch, &held);
+        }
         let path = address.path.clone();
         let runtime_step = match how {
             How::Push | How::Redirect => None,
@@ -983,6 +1051,34 @@ impl BrowserTab {
             handle: Some(handle),
             guest: cell,
         }
+    }
+
+    /// Shows `held`, the answer fetched ahead for the link the navigation of epoch `epoch`
+    /// follows, as a page of its own id until the load takes over (see [`crate::guest`]). A
+    /// frame whose bytes do not build a tree within the view format's limits is not shown.
+    fn show_ahead(&self, h: &TabHandle<TreeBackend>, epoch: u64, held: &Held) {
+        let show = match &held.page {
+            HeldPage::Frame(bytes) => {
+                let mut tree = Tree::new();
+                if tree
+                    .apply_snapshot(bytes, &rweb_view::Limits::DEFAULT)
+                    .is_err()
+                {
+                    return;
+                }
+                HeldShow::Frame {
+                    bytes: tree.snapshot().into(),
+                    tree: Rc::new(tree),
+                    max_clicks: self.runtime.limits().guest.max_queued_events,
+                }
+            }
+            HeldPage::Data(data) => HeldShow::Data(data.clone()),
+        };
+        let page = h.borrow_mut().reserve_page();
+        self.guest.borrow_mut().apply(
+            epoch,
+            GuestMove::Frame(FrameMove::Hold { page, held: show }),
+        );
     }
 
     /// A navigation of generation `generation` resolved with `result` (its future's output):
@@ -1418,6 +1514,24 @@ impl BrowserTab {
     /// module documentation).
     pub fn render(&mut self) -> PageView {
         if let Slot::Open(_) = &self.slot {
+            // A document or scene fetched ahead shows until the load has the page.
+            let held = self.guest.borrow().data_shown();
+            if let Some((page, data)) = held {
+                if self.runtime_loading() {
+                    self.not_interactive();
+                    return PageView::Page {
+                        page,
+                        output: match &*data {
+                            PageData::Document(d) => PageOutput::Document(d.clone()),
+                            PageData::Scene(s) => PageOutput::Scene(s.clone()),
+                        },
+                        banner: None,
+                    };
+                }
+                let view = self.render_runtime();
+                self.take_over_by_load(&view);
+                return view;
+            }
             let framed = self.guest.borrow().frame_shown();
             if let Some((page, tree)) = framed {
                 // The server's first frame shows until what produces the page takes over: the
@@ -1446,11 +1560,16 @@ impl BrowserTab {
         self.render_runtime()
     }
 
-    /// Whether the interpreted page takes over from the server's first frame now: the guest
-    /// could not run, and the runtime tab no longer loads (the held page compiled, or failed).
+    /// Whether the interpreted page takes over from the page's first frame now: no guest is on
+    /// its way or runs (it could not run, or the page announced none), and the runtime tab no
+    /// longer loads (the held page compiled, or failed).
     fn interpreted_takes_over(&self) -> bool {
-        let fell_back = matches!(self.guest_phase(), Some(GuestPhase::FellBack { .. }));
-        let loading = self.runtime_tab().is_some_and(|t| {
+        !self.guest.borrow().is_live() && !self.runtime_loading()
+    }
+
+    /// Whether the runtime tab is loading a page (or holds one for its guest).
+    fn runtime_loading(&self) -> bool {
+        self.runtime_tab().is_some_and(|t| {
             matches!(
                 t.handle().borrow().state(),
                 TabState::Fetching { .. }
@@ -1459,21 +1578,49 @@ impl BrowserTab {
                     | TabState::AwaitingData { .. }
                     | TabState::Held { .. }
             )
-        });
-        fell_back && !loading
+        })
     }
 
-    /// The interpreted page rendered `view` while the server's first frame of page `page`
-    /// showed: it takes over (see [`crate::guest`]). When its frame is the server's, the clicks
+    /// The load has the page whose data, fetched ahead, showed: it takes over, replacing the
+    /// held data only if it differs (see [`crate::guest`]).
+    fn take_over_by_load(&mut self, view: &PageView) {
+        let first = match view {
+            PageView::Page {
+                page,
+                output: PageOutput::Document(d),
+                banner: None,
+            } => First::Data(*page, PageData::Document(d.clone())),
+            PageView::Page {
+                page,
+                output: PageOutput::Scene(s),
+                banner: None,
+            } => First::Data(*page, PageData::Scene(s.clone())),
+            _ => First::Nothing,
+        };
+        let mut cell = self.guest.borrow_mut();
+        let epoch = cell.epoch();
+        cell.apply(
+            epoch,
+            GuestMove::Frame(FrameMove::TakeOver {
+                by: TakenBy::Load,
+                first,
+            }),
+        );
+    }
+
+    /// The interpreted page rendered `view` while the first frame of page `page` showed (the
+    /// server's, or one fetched ahead, which any page of this navigation's load takes over
+    /// from): it takes over (see [`crate::guest`]). When its frame is the one shown, the clicks
     /// that waited go to it, in order; their tasks are the tab's next work.
     fn take_over_interpreted(&mut self, page: PageId, view: &PageView) {
+        let ahead = self.guest.borrow().frame_ahead();
         let first = match view {
             PageView::Page {
                 page: p,
                 output: PageOutput::Element(frame),
                 banner: None,
-            } if *p == page => Some(frame.tree().snapshot()),
-            _ => None,
+            } if *p == page || ahead => First::Frame(frame.tree().snapshot()),
+            _ => First::Nothing,
         };
         let moved = {
             let mut cell = self.guest.borrow_mut();
@@ -1908,13 +2055,20 @@ impl BrowserTab {
         self.guest.borrow().progress()
     }
 
-    /// How the server's first frame of this tab's page stands, if one came (see
-    /// [`crate::guest`]).
+    /// How this tab's page's first frame stands (the server's, or the answer fetched ahead for
+    /// the link followed), if one came (see [`crate::guest`]).
     pub fn frame_phase(&self) -> Option<FramePhase> {
         self.guest.borrow().frame_phase()
     }
 
-    /// How many first frames from the server what took over replaced, in this tab's life.
+    /// Whether page `to` (the load's) continues page `from` (data fetched ahead for the link
+    /// followed, shown until the load had the page): the window keeps its scroll.
+    pub fn page_continues(&self, from: PageId, to: PageId) -> bool {
+        self.guest.borrow().continues(from, to)
+    }
+
+    /// How many first frames (the server's, or answers fetched ahead) what took over replaced,
+    /// in the tab's life.
     pub fn frames_replaced(&self) -> u64 {
         self.guest.borrow().replaced()
     }

@@ -24,6 +24,7 @@
 //! ```
 
 use rweb_protocol::cookie::{Cookie, CookieDomain, CookieUrl, Expiry, SameSite};
+use rweb_runtime::ahead::{AheadEntry, AheadPhase};
 use rweb_runtime::bridge::TabId;
 use rweb_runtime::console::{ConsoleLine, Stream};
 use rweb_runtime::cookies::CookieJar;
@@ -185,6 +186,10 @@ pub struct Snapshot {
     pub policy: &'static str,
     /// How many origins are known to serve rweb frames.
     pub known_origins: usize,
+    /// Whether the runtime fetches links' answers ahead (the browser's switch).
+    pub fetch_ahead: bool,
+    /// What the tab fetched ahead from the page shown, oldest first.
+    pub ahead: Vec<AheadEntry>,
 }
 
 /// One cookie as devtools show it.
@@ -282,6 +287,8 @@ impl Snapshot {
         let frames_replaced = tab.frames_replaced();
         let policy = profile.mode_name();
         let known_origins = profile.known_origins();
+        let fetch_ahead = tab.runtime().fetch_ahead();
+        let ahead = tab.ahead();
         let Some(t) = tab.runtime_tab() else {
             return Self {
                 diagnostics: tab.diagnostics().to_vec(),
@@ -291,6 +298,8 @@ impl Snapshot {
                 frames_replaced,
                 policy,
                 known_origins,
+                fetch_ahead,
+                ahead,
                 ..Self::default()
             };
         };
@@ -354,6 +363,8 @@ impl Snapshot {
             frames_replaced,
             policy,
             known_origins,
+            fetch_ahead,
+            ahead,
         }
     }
 
@@ -385,6 +396,32 @@ impl Snapshot {
             "server first frame: {phase} · replaced in this tab: {}",
             self.frames_replaced
         ))
+    }
+
+    /// The fetch ahead lines: `fetch ahead: off`, or one line per target the tab fetched ahead
+    /// from the page shown (`fetched ahead: /orders/2  held  1.2 KB`), or `fetch ahead: nothing
+    /// held`. Nothing fetched ahead is in the transfer log: these lines are where it shows.
+    pub fn ahead_lines(&self) -> Vec<String> {
+        if !self.fetch_ahead {
+            return vec!["fetch ahead: off".to_owned()];
+        }
+        if self.ahead.is_empty() {
+            return vec!["fetch ahead: nothing held".to_owned()];
+        }
+        self.ahead
+            .iter()
+            .map(|e| match &e.phase {
+                AheadPhase::Held { bytes } => format!(
+                    "fetched ahead: {}  held  {}",
+                    e.path,
+                    bytes_text(*bytes as u64)
+                ),
+                AheadPhase::Dropped(why) => {
+                    format!("fetched ahead: {}  dropped ({why})", e.path)
+                }
+                phase => format!("fetched ahead: {}  {}", e.path, phase.name()),
+            })
+            .collect()
     }
 
     /// The same snapshot listing the cookies `jar` holds that go to the page's host, on some
