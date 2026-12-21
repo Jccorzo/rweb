@@ -168,7 +168,7 @@ retries automatically only when the response says `X-Rweb-Idempotent: true`.
 `Server` holds one immutable `AppBundle` and a `ServerConfig` (RPC body limit, argument decode
 limits, public origin, zstd level, the wasm shell's files, the guest module, the answer to
 fetches ahead, the bound on a guest module in a page's stream). Its only other state is the
-guest module compressed once at startup, a record, per route, of how the last first frame
+guest module and the shell's files compressed once at startup, a record, per route, of how the last first frame
 went, two counters of fetches ahead and a counter of streams that carried the guest module
 (below). `Server::router` is an axum router
 with one handler; `Server::serve` serves HTTP/1.1 and HTTP/2 (cleartext with prior knowledge,

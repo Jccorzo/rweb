@@ -128,8 +128,9 @@ browser (below, and [`WEB.md`](WEB.md)).
   a store kept in the page's memory, and navigations to a checked target as full page loads.
   Another origin's `GET`, the clipboard and the file picker are answered `unsupported`. A site
   that sets a Content Security Policy needs `script-src 'self' 'wasm-unsafe-eval'`,
-  `worker-src blob:` (the worker starts from a `blob:` URL of the loader's own text, so no
-  script but the shell's served files can become it) and `connect-src 'self'` for the shell.
+  `worker-src blob:` (the worker starts from a `blob:` URL of the loader's own text; the
+  policy then also lets any other script on the page start a worker from a `blob:` URL) and
+  `connect-src 'self'` for the shell.
 - **Compiling is bounded by the module's size and by how many run at once.** The browser
   process has one engine, and the engine compiles one module at a time, on all cores but one
   (one stays free for drawing); the others
