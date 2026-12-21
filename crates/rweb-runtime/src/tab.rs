@@ -1703,9 +1703,17 @@ impl<B: TabBackend> TabHandle<B> {
                     let Some(h) = header.as_ref() else {
                         return Err(load_err(LoadError::Frames("code before the header".into())));
                     };
-                    // The code is complete: compile it now, while the props are on their way
-                    // (unless the page will be held).
-                    if !(runs_guests && guest.is_some()) {
+                    // The code is complete: compile it now, while the props are on their way.
+                    // A page that will be held keeps it uncompiled, but its items still go
+                    // into the cache (verified there), so the next request's digest lists
+                    // them and the server does not send them again.
+                    if runs_guests && guest.is_some() {
+                        let tab = self.borrow();
+                        let mut cache = tab.cache.borrow_mut();
+                        for item in &bundle.items {
+                            let _ = cache.insert(item.hash, &item.source);
+                        }
+                    } else {
                         self.compile(nav, path, h, &bundle).await?;
                     }
                 }

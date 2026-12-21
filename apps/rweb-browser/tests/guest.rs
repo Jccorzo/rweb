@@ -919,6 +919,10 @@ fn a_guest_load_never_compiles_the_interpreted_code_and_a_fallback_does() {
         let instance = rt.handle().borrow();
         assert!(instance.page(page).is_none(), "no compiled page");
     }
+    // Its items went into the symbol cache all the same, so the next load's digest lists
+    // them: the server does not send them again.
+    let cached = t.runtime().cache(&served.origin).borrow().len();
+    assert!(cached > 0, "the held code's items are cached");
 
     // A fallback compiles it: the same page, now loaded.
     served.answer(ModuleAnswer::NotFound);

@@ -41,7 +41,8 @@ guest engine, the frame changes nothing: the page loads and runs interpreted exa
 without it, with the module kept on the page (`LoadedPage::guest`).
 
 In a runtime with a guest engine, a load whose stream announced a module keeps the code as it
-arrived and does not compile it. When the `GUEST_INPUT` frame and the props have arrived, the
+arrived and does not compile it (its items still go into the symbol cache, verified, so the
+next request's digest lists them). When the `GUEST_INPUT` frame and the props have arrived, the
 tab moves to `Held` (`TabState::Held`, a `HeldPage`: the path, the route header, the module,
 the input, the code and the props), with a page id reserved and a history entry recorded: the
 embedder's guest draws the page. If the guest cannot run (a fallback, or a stop before it
