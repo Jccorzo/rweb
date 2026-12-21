@@ -24,6 +24,13 @@
 //! (`X-Rweb-Mode: frame`) gets the route header, with no code, and that frame only (a document
 //! or scene page's data instead, for such a page).
 //!
+//! A client that runs guest modules lists those of the origin it holds (`X-Rweb-Guests`). When
+//! it lacks the module a page's stream announces, the announcement says the module's bytes
+//! follow, and they do, as the stream's last frame (`GUEST_BYTES_ZSTD`, after the props): the
+//! server compressed them once, at startup, and sends them this way only when they are at most
+//! [`ServerConfig::module_in_stream_limit`]. A client without the header, one that holds the
+//! module, and every code-only, frame-only and page-data stream get no bytes.
+//!
 //! A client that draws document and scene pages from data says so (`X-Rweb-Data`); its
 //! request for such a page waits for the loader, and the page rendered natively from the
 //! loader's props: the stream is then the route header, with no code, and the page's data
@@ -52,15 +59,15 @@ use rweb_protocol::caps::CapabilityMask;
 use rweb_protocol::cuckoo::CacheDigest;
 use rweb_protocol::frame::{Compressed, Frame, FrameEncoder, MAX_FRAME_BYTES, StreamFlags};
 use rweb_protocol::http::{
-    CACHE_IMMUTABLE, DataKinds, GUEST_PATH_PREFIX, HEADER_CACHE, HEADER_DATA, HEADER_IDEMPOTENT,
-    HEADER_MODE, HEADER_PURPOSE, HEADER_SCHEMA, MEDIA_FRAME, MEDIA_RPC, MEDIA_SYMBOL, MEDIA_WASM,
-    PATH_PREFIX, PURPOSE_AHEAD, RPC_PATH_PREFIX, Representation, RequestMode, RpcName,
-    SHELL_PATH_PREFIX, STATUS_AHEAD_DECLINED, SYMBOL_PATH_PREFIX, VARY_PAGE, parse_guest_path,
-    parse_schema_header, parse_symbol_path,
+    CACHE_IMMUTABLE, DataKinds, GUEST_PATH_PREFIX, HEADER_CACHE, HEADER_DATA, HEADER_GUESTS,
+    HEADER_IDEMPOTENT, HEADER_MODE, HEADER_PURPOSE, HEADER_SCHEMA, HeldGuests, MEDIA_FRAME,
+    MEDIA_RPC, MEDIA_SYMBOL, MEDIA_WASM, PATH_PREFIX, PURPOSE_AHEAD, RPC_PATH_PREFIX,
+    Representation, RequestMode, RpcName, SHELL_PATH_PREFIX, STATUS_AHEAD_DECLINED,
+    SYMBOL_PATH_PREFIX, VARY_PAGE, parse_guest_path, parse_schema_header, parse_symbol_path,
 };
 use rweb_protocol::payload::{
-    BundleItem, CodeBundle, EntryPoint, GuestInput, GuestModule as GuestModuleFrame, ManifestItem,
-    ModuleManifest, RouteHeader, ServerError,
+    BundleItem, CodeBundle, EntryPoint, GuestBytes, GuestInput, GuestModule as GuestModuleFrame,
+    ManifestItem, ModuleManifest, RouteHeader, ServerError,
 };
 use rweb_protocol::route::RouteParams;
 use tokio::task::JoinHandle;
@@ -94,7 +101,24 @@ pub struct ServerConfig {
     /// What the server does with a page request a client makes ahead of a navigation
     /// (`X-Rweb-Purpose: ahead`). Default: [`FetchAhead::Serve`].
     pub fetch_ahead: FetchAhead,
+    /// The most bytes of the guest module, compressed, that go in a page's own stream for a
+    /// client that lacks the module (`X-Rweb-Guests`). A module that compresses to more is
+    /// announced only, and the client fetches it from its address. `0` never sends it this
+    /// way. Default: [`DEFAULT_MODULE_IN_STREAM_LIMIT`].
+    pub module_in_stream_limit: usize,
 }
+
+/// The default [`ServerConfig::module_in_stream_limit`]: 256 KiB. On a first visit the module
+/// crosses the network either way, so its bytes in the page's stream cost nothing the client
+/// would not fetch, and save it the round trip of asking. What they can cost is the client
+/// that held the module and could not say so (its list is bounded): these bytes for nothing.
+/// At 256 KiB that is about the time of one round trip on a slow link (some 200 ms at 10 Mbit/s),
+/// about what sending them saves.
+pub const DEFAULT_MODULE_IN_STREAM_LIMIT: usize = 256 * 1024;
+
+/// The zstd level the guest module is compressed at, once, when the server starts: the
+/// highest of the usual levels, since it is paid once and every first visit gains from it.
+pub const GUEST_MODULE_ZSTD_LEVEL: i32 = 19;
 
 /// What a server does with a frame-only page request a client makes ahead of a navigation the
 /// user may start (`X-Rweb-Purpose: ahead`; see `docs/PROTOCOL.md`). Either way the request
@@ -131,6 +155,7 @@ impl Default for ServerConfig {
             shell: None,
             guest: None,
             fetch_ahead: FetchAhead::Serve,
+            module_in_stream_limit: DEFAULT_MODULE_IN_STREAM_LIMIT,
         }
     }
 }
@@ -178,6 +203,13 @@ impl ServerConfig {
         self.fetch_ahead = fetch_ahead;
         self
     }
+
+    /// With a different bound on the guest module's bytes in a page's stream.
+    #[must_use]
+    pub fn with_module_in_stream_limit(mut self, bytes: usize) -> Self {
+        self.module_in_stream_limit = bytes;
+        self
+    }
 }
 
 /// The application state: the one value every request reads.
@@ -192,6 +224,11 @@ struct App {
     ahead_served: AtomicU64,
     /// Fetches ahead of a navigation declined.
     ahead_declined: AtomicU64,
+    /// The guest module's bytes as they go in a stream: compressed once, at startup (`None`
+    /// without a module, or when it could not be compressed).
+    module_bytes: Option<Compressed>,
+    /// Streams that carried the guest module's bytes.
+    modules_in_stream: AtomicU64,
 }
 
 /// An rweb server for one app.
@@ -203,6 +240,7 @@ pub struct Server {
 impl Server {
     /// A server for `bundle`.
     pub fn new(bundle: AppBundle, config: ServerConfig) -> Self {
+        let module_bytes = config.guest.as_ref().and_then(compress_module);
         Self {
             app: Arc::new(App {
                 bundle,
@@ -210,6 +248,8 @@ impl Server {
                 frames: FirstFrames::default(),
                 ahead_served: AtomicU64::new(0),
                 ahead_declined: AtomicU64::new(0),
+                module_bytes,
+                modules_in_stream: AtomicU64::new(0),
             }),
         }
     }
@@ -231,6 +271,17 @@ impl Server {
             served: self.app.ahead_served.load(Ordering::Relaxed),
             declined: self.app.ahead_declined.load(Ordering::Relaxed),
         }
+    }
+
+    /// How many page streams carried the guest module's bytes since it started.
+    pub fn modules_in_stream(&self) -> u64 {
+        self.app.modules_in_stream.load(Ordering::Relaxed)
+    }
+
+    /// The guest module's size compressed, as it goes in a page's stream (`None` without a
+    /// module, or when it could not be compressed).
+    pub fn module_in_stream_size(&self) -> Option<usize> {
+        self.app.module_bytes.as_ref().map(|c| c.bytes.len())
     }
 
     /// The router: every path goes to one handler.
@@ -268,6 +319,23 @@ async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
         plain(StatusCode::NOT_FOUND, "not found")
     } else {
         page(&app, &parts, &path).await
+    }
+}
+
+/// `module`'s bytes compressed at [`GUEST_MODULE_ZSTD_LEVEL`], as they go in a stream; `None`
+/// (logged) when that fails: the module is then announced only.
+fn compress_module(module: &GuestModule) -> Option<Compressed> {
+    let raw = module.bytes();
+    let uncompressed_len = u32::try_from(raw.len()).ok()?;
+    match zstd::bulk::compress(raw, GUEST_MODULE_ZSTD_LEVEL) {
+        Ok(bytes) => Some(Compressed {
+            uncompressed_len,
+            bytes,
+        }),
+        Err(e) => {
+            tracing::error!(error = %e, "cannot compress the guest module; it is fetched only");
+            None
+        }
     }
 }
 
@@ -773,8 +841,9 @@ fn cache_digest(req: &Parts) -> Result<Option<CacheDigest>, String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StreamShape {
     /// Route header, code the client lacks, and the props (with the guest module, its input
-    /// and the first frame when the page has them).
-    Full,
+    /// and the first frame when the page has them, and the module's bytes last when the client
+    /// lacks them).
+    Full(GuestPart),
     /// Route header and code only.
     CodeOnly,
     /// Route header and the page's first frame (or, for a document or scene page, its data).
@@ -784,18 +853,55 @@ pub(crate) enum StreamShape {
     PageData(DataKind),
 }
 
+/// What a full stream carries of the page's guest module.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GuestPart {
+    /// Nothing: no module serves the page.
+    None,
+    /// Its announcement (and the page's first frame and input): the client finds the bytes
+    /// at the module's address, or among those it holds.
+    Announced,
+    /// Its announcement, saying the bytes follow, and the bytes as the stream's last frame.
+    WithBytes,
+}
+
+/// What [`stream_shape`] weighs about the guest module serving a page.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GuestFacts<'a> {
+    /// The module's hash.
+    pub hash: &'a [u8; 32],
+    /// Its size compressed, as it would go in the stream (`None`: it cannot).
+    pub compressed: Option<usize>,
+    /// The bound on that size ([`ServerConfig::module_in_stream_limit`]).
+    pub limit: usize,
+    /// The modules the client says it holds (`None`: it did not say).
+    pub held: Option<&'a HeldGuests>,
+}
+
 /// The stream a request in `mode`, from a client that draws `drawn` from data, gets for a page
-/// whose output is data of kind `page` (`None`: it is not a document or scene page).
+/// whose output is data of kind `page` (`None`: it is not a document or scene page) and that
+/// the guest module `guest` serves, if any.
 pub(crate) fn stream_shape(
     mode: RequestMode,
     drawn: DataKinds,
     page: Option<DataKind>,
+    guest: Option<GuestFacts<'_>>,
 ) -> StreamShape {
     match (mode, page) {
         (RequestMode::CodeOnly, _) => StreamShape::CodeOnly,
         (RequestMode::FrameOnly, _) => StreamShape::FrameOnly,
         (RequestMode::Full, Some(kind)) if drawn.contains(kind) => StreamShape::PageData(kind),
-        (RequestMode::Full, _) => StreamShape::Full,
+        (RequestMode::Full, _) => StreamShape::Full(match guest {
+            None => GuestPart::None,
+            // Only for a client that said what it holds and did not list this module.
+            Some(g)
+                if g.held.is_some_and(|h| !h.contains(g.hash))
+                    && g.compressed.is_some_and(|size| size <= g.limit) =>
+            {
+                GuestPart::WithBytes
+            }
+            Some(_) => GuestPart::Announced,
+        }),
     }
 }
 
@@ -857,6 +963,10 @@ fn frame_page(
         Ok(value) => DataKinds::from_header(value),
         Err(()) => return bad("X-Rweb-Data must be one header of text".into()),
     };
+    let held = match header_str(req, HEADER_GUESTS) {
+        Ok(value) => HeldGuests::from_header(value),
+        Err(()) => return bad("X-Rweb-Guests must be one header of text".into()),
+    };
     let mut res = Response::new(Body::new(FrameBody::empty()));
     set(res.headers_mut(), "content-type", MEDIA_FRAME);
     let res = with_vary(res);
@@ -864,7 +974,18 @@ fn frame_page(
         return res;
     }
     let pattern = route.pattern.as_str();
-    let state = match stream_shape(mode, drawn, route.meta.data) {
+    let module = app
+        .config
+        .guest
+        .as_ref()
+        .filter(|m| m.serves(route.pattern.as_str()));
+    let facts = module.map(|m| GuestFacts {
+        hash: m.hash(),
+        compressed: app.module_bytes.as_ref().map(|c| c.bytes.len()),
+        limit: app.config.module_in_stream_limit,
+        held: held.as_ref(),
+    });
+    let state = match stream_shape(mode, drawn, route.meta.data, facts) {
         StreamShape::PageData(kind) => {
             // Nothing is sent before the loader and the render have finished: whether the
             // stream carries the page's data or its code depends on the render.
@@ -935,6 +1056,10 @@ fn code_stream(
 ) -> StreamStart {
     let code_only = shape == StreamShape::CodeOnly;
     let frame_only = shape == StreamShape::FrameOnly;
+    let part = match shape {
+        StreamShape::Full(part) => part,
+        _ => GuestPart::None,
+    };
     let mut flags = StreamFlags::NONE;
     if digest.is_some() && !frame_only {
         flags = flags | StreamFlags::SYMBOL_SLICED;
@@ -960,11 +1085,13 @@ fn code_stream(
         )
     };
     // The guest module first, so a client starts fetching and compiling it while the code and
-    // the props are on their way; its input goes right before the props. Code-only and
-    // frame-only streams announce none.
-    let guest = (shape == StreamShape::Full)
-        .then(|| guest_offer(app, route))
-        .flatten();
+    // the props are on their way; its input goes right before the props, and its bytes, when
+    // the client lacks them, after the props. Code-only and frame-only streams announce none.
+    let guest = match part {
+        GuestPart::None => None,
+        GuestPart::Announced => guest_offer(app, route, GuestBytes::Address),
+        GuestPart::WithBytes => guest_offer(app, route, GuestBytes::Stream),
+    };
     // An interactive page's first frame, for a client that runs its guest module, or that
     // asked for the frame only.
     let first_frame = route
@@ -1014,7 +1141,11 @@ fn code_stream(
                 (None, None) => FrameJob::Nothing,
             },
         }),
-        StreamShape::Full | StreamShape::PageData(_) => Some(AfterLoad::Props {
+        StreamShape::Full(_) | StreamShape::PageData(_) => Some(AfterLoad::Props {
+            bytes: guest
+                .as_ref()
+                .is_some_and(|g| g.frame.bytes == GuestBytes::Stream)
+                .then(|| app.clone()),
             encoder,
             guest,
             first_frame,
@@ -1042,6 +1173,8 @@ enum AfterLoad {
         guest: Option<GuestOffer>,
         /// The page's first frame, rendered once the loader has finished, if it gets one.
         first_frame: Option<FirstFrameJob>,
+        /// The app whose guest module's bytes go last, when the announcement said they follow.
+        bytes: Option<Arc<App>>,
     },
     /// A frame-only stream: its one frame (or the loader's failure), then the end.
     FrameOnly {
@@ -1132,8 +1265,9 @@ struct GuestOffer {
     schemas: Vec<(String, u64)>,
 }
 
-/// The guest module offered for `route`, if the server has one serving it.
-fn guest_offer(app: &App, route: &BoundRoute) -> Option<GuestOffer> {
+/// The guest module offered for `route`, if the server has one serving it, its bytes being
+/// where `bytes` says.
+fn guest_offer(app: &App, route: &BoundRoute, bytes: GuestBytes) -> Option<GuestOffer> {
     let module = app.config.guest.as_ref()?;
     if !module.serves(route.pattern.as_str()) {
         return None;
@@ -1145,6 +1279,7 @@ fn guest_offer(app: &App, route: &BoundRoute) -> Option<GuestOffer> {
             size: u32::try_from(module.bytes().len()).ok()?,
             contract: d.contract,
             level: d.level?,
+            bytes,
         },
         schemas: route
             .build
@@ -1219,13 +1354,27 @@ fn load_outcome(
     })
 }
 
+/// The rest of a stream once its loader has finished: what goes at once, and the guest
+/// module's bytes, which go after it, as a chunk of their own.
+struct Rest {
+    now: Vec<u8>,
+    last: Option<Vec<u8>>,
+}
+
+impl From<Vec<u8>> for Rest {
+    fn from(now: Vec<u8>) -> Self {
+        Self { now, last: None }
+    }
+}
+
 /// The rest of a stream once its loader has finished with `outcome`.
-fn after_load(route: &str, next: AfterLoad, outcome: Result<Loaded, ServerError>) -> Vec<u8> {
+fn after_load(route: &str, next: AfterLoad, outcome: Result<Loaded, ServerError>) -> Rest {
     match next {
         AfterLoad::Props {
             mut encoder,
             guest,
             first_frame,
+            bytes,
         } => {
             let frame = match outcome {
                 Ok(loaded) => Frame::InitialProps(loaded.props),
@@ -1255,14 +1404,34 @@ fn after_load(route: &str, next: AfterLoad, outcome: Result<Loaded, ServerError>
                     tracing::error!(route, error = %e, "cannot send the guest module's input");
                 }
             }
-            if let Err(e) = encoder.push(&frame) {
-                tracing::error!(route, error = %e, "cannot encode the props");
-                let _ = encoder.push(&Frame::ServerError(ServerError {
-                    status: 500,
-                    message: "the server could not send this page's props".into(),
-                }));
-            }
-            encoder.take_bytes()
+            let props_sent = match encoder.push(&frame) {
+                Ok(()) => matches!(frame, Frame::InitialProps(_)),
+                Err(e) => {
+                    tracing::error!(route, error = %e, "cannot encode the props");
+                    let _ = encoder.push(&Frame::ServerError(ServerError {
+                        status: 500,
+                        message: "the server could not send this page's props".into(),
+                    }));
+                    false
+                }
+            };
+            let now = encoder.take_bytes();
+            // The module's bytes last, once everything the page shows first went: only after
+            // the props (a loader that failed ends the stream without them).
+            let last = bytes.filter(|_| props_sent).and_then(|app| {
+                let compressed = app.module_bytes.clone()?;
+                match encoder.push(&Frame::GuestBytes(compressed)) {
+                    Ok(()) => {
+                        app.modules_in_stream.fetch_add(1, Ordering::Relaxed);
+                        Some(encoder.take_bytes())
+                    }
+                    Err(e) => {
+                        tracing::error!(route, error = %e, "cannot send the guest module's bytes");
+                        None
+                    }
+                }
+            });
+            Rest { now, last }
         }
         AfterLoad::FrameOnly { mut encoder, frame } => {
             let loaded = match outcome {
@@ -1270,7 +1439,7 @@ fn after_load(route: &str, next: AfterLoad, outcome: Result<Loaded, ServerError>
                 Err(e) => {
                     // Nothing else but the loader's failure.
                     let _ = encoder.push(&Frame::ServerError(e));
-                    return encoder.take_bytes();
+                    return encoder.take_bytes().into();
                 }
             };
             let frame = match frame {
@@ -1291,7 +1460,7 @@ fn after_load(route: &str, next: AfterLoad, outcome: Result<Loaded, ServerError>
             if let Some(Err(e)) = frame.map(|f| encoder.push(&f)) {
                 tracing::error!(route, error = %e, "cannot send the page's frame");
             }
-            encoder.take_bytes()
+            encoder.take_bytes().into()
         }
         AfterLoad::Data(job) => {
             let loaded = match outcome {
@@ -1300,7 +1469,7 @@ fn after_load(route: &str, next: AfterLoad, outcome: Result<Loaded, ServerError>
                 Err(e) => {
                     let mut encoder = FrameEncoder::new(StreamFlags::NONE);
                     let _ = encoder.push(&Frame::ServerError(e));
-                    return encoder.take_bytes();
+                    return encoder.take_bytes().into();
                 }
             };
             let bound = &job.app.bundle.routes[job.route_index];
@@ -1312,16 +1481,16 @@ fn after_load(route: &str, next: AfterLoad, outcome: Result<Loaded, ServerError>
                         .push(&Frame::RouteHeader(page_data_header(route, bound)))
                         .and_then(|()| encoder.push(&frame));
                     match pushed {
-                        Ok(()) => encoder.take_bytes(),
+                        Ok(()) => encoder.take_bytes().into(),
                         Err(e) => {
                             tracing::error!(route, error = %e, "cannot encode the page's data");
-                            full_stream(&job, props)
+                            full_stream(&job, props).into()
                         }
                     }
                 }
                 // The page rendered no data: the client gets the page's code, as any other
                 // client does, and runs it.
-                _ => full_stream(&job, props),
+                _ => full_stream(&job, props).into(),
             }
         }
     }
@@ -1332,23 +1501,26 @@ fn after_load(route: &str, next: AfterLoad, outcome: Result<Loaded, ServerError>
 fn full_stream(job: &DataJob, props: Vec<u8>) -> Vec<u8> {
     let bound = &job.app.bundle.routes[job.route_index];
     let route = bound.pattern.as_str();
+    // A document or scene page: no guest module serves it, so none is announced.
     let start = code_stream(
         &job.app,
         bound,
-        StreamShape::Full,
+        StreamShape::Full(GuestPart::None),
         job.digest.as_ref(),
         job.raw.clone(),
     );
     let mut bytes = start.bytes.to_vec();
     if let Some(next) = start.next {
-        bytes.extend(after_load(
+        let rest = after_load(
             route,
             next,
             Ok(Loaded {
                 props,
                 rendered: None,
             }),
-        ));
+        );
+        bytes.extend(rest.now);
+        bytes.extend(rest.last.unwrap_or_default());
     }
     bytes
 }
@@ -1406,8 +1578,16 @@ impl http_body::Body for FrameBody {
                 }
                 Poll::Ready(outcome) => {
                     let outcome = load_outcome(&loading.route, outcome);
-                    let bytes = after_load(&loading.route, loading.next, outcome);
-                    Poll::Ready(Some(Ok(http_body::Frame::data(Bytes::from(bytes)))))
+                    let rest = after_load(&loading.route, loading.next, outcome);
+                    // The module's bytes, if they follow, are a chunk of their own, sent after
+                    // this one.
+                    if let Some(last) = rest.last {
+                        self.state = BodyState::Ready {
+                            bytes: Bytes::from(last),
+                            then: None,
+                        };
+                    }
+                    Poll::Ready(Some(Ok(http_body::Frame::data(Bytes::from(rest.now)))))
                 }
             },
             BodyState::Done => Poll::Ready(None),
