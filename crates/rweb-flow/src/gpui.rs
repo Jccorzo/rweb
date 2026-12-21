@@ -14,6 +14,8 @@
 //! - drive find with [`DocumentFlow::find`] and the `FindNext` / `FindPrevious` / `ClearFind`
 //!   actions, and read [`DocumentFlowEvent::FindUpdated`];
 //! - handle [`DocumentFlowEvent::LinkClicked`]: the view never navigates by itself;
+//! - read [`DocumentFlowEvent::LinkHovered`] and [`DocumentFlow::visible_links`] to learn
+//!   which links the reader may follow next;
 //! - fetch images themselves and hand the pixels over with [`DocumentFlow::set_image`].
 //!
 //! Dragging a selection past the top or bottom edge scrolls by
@@ -273,6 +275,12 @@ pub enum DocumentFlowEvent {
         /// The link's target, as written in the document.
         href: String,
     },
+    /// The pointer came to rest on a link (`Some`), or left the links (`None`): sent when it
+    /// changes, while no button is held.
+    LinkHovered {
+        /// The link's target, as written in the document.
+        href: Option<String>,
+    },
     /// The selection changed.
     SelectionChanged,
     /// The find results or the current match changed.
@@ -305,6 +313,8 @@ pub struct DocumentFlow {
     flow: Flow<GpuiShaper>,
     focus: FocusHandle,
     drag: DragState,
+    /// The link under the pointer, as last sent in [`DocumentFlowEvent::LinkHovered`].
+    hovered: Option<String>,
     images: HashMap<String, Arc<RenderImage>>,
     autoscroll: AutoscrollParams,
 }
@@ -332,6 +342,7 @@ impl DocumentFlow {
             flow: Flow::new(GpuiShaper::new(window), theme),
             focus: cx.focus_handle(),
             drag: DragState::Idle,
+            hovered: None,
             images: HashMap::new(),
             autoscroll: AutoscrollParams::default(),
         }
@@ -511,6 +522,23 @@ impl DocumentFlow {
         }
         cx.emit(DocumentFlowEvent::SelectionChanged);
         cx.notify();
+    }
+
+    /// The pointer moved to `local` with no button held: tells the embedder when the link
+    /// under it changes.
+    fn mouse_hover(&mut self, local: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        let href = local
+            .and_then(|l| self.flow.hit_test(lu(l.x), lu(l.y)))
+            .and_then(|h| h.link);
+        if href != self.hovered {
+            self.hovered = href.clone();
+            cx.emit(DocumentFlowEvent::LinkHovered { href });
+        }
+    }
+
+    /// The targets of the links in view, each once, in document order, at most `max`.
+    pub fn visible_links(&self, max: usize) -> Vec<String> {
+        self.flow.visible_links(max)
     }
 
     fn mouse_up(&mut self, cx: &mut Context<Self>) {
@@ -784,8 +812,17 @@ impl Element for FlowElement {
             cx.stop_propagation();
         });
         let view = self.view.clone();
-        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _window, cx| {
-            if phase != DispatchPhase::Bubble || ev.pressed_button != Some(MouseButton::Left) {
+        let hitbox = pre.hitbox.clone();
+        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+            if phase != DispatchPhase::Bubble {
+                return;
+            }
+            if ev.pressed_button.is_none() {
+                let local = hitbox.is_hovered(window).then(|| ev.position - origin);
+                view.update(cx, |this, cx| this.mouse_hover(local, cx));
+                return;
+            }
+            if ev.pressed_button != Some(MouseButton::Left) {
                 return;
             }
             let dragging = !matches!(view.read(cx).drag, DragState::Idle);

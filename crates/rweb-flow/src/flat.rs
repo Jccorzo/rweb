@@ -295,6 +295,21 @@ impl FlatBlock {
         prev as u32..e as u32
     }
 
+    /// The targets of the block's links (not its images' URLs), each once, in order.
+    pub fn link_targets(&self) -> Vec<&str> {
+        let mut seen: Vec<u32> = Vec::new();
+        for r in self.segments.iter().flat_map(|s| &s.runs) {
+            if let Some(l) = r.link
+                && !seen.contains(&l)
+            {
+                seen.push(l);
+            }
+        }
+        seen.iter()
+            .map(|l| self.links[*l as usize].as_str())
+            .collect()
+    }
+
     /// The link at `offset`, if any.
     pub fn link_at(&self, offset: u32) -> Option<&str> {
         let seg = &self.segments[self.segment_at(offset)?];

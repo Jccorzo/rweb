@@ -588,6 +588,23 @@ impl<S: Shaper> Flow<S> {
             .collect()
     }
 
+    /// The targets of the links in the blocks in the viewport, each once, in document order,
+    /// at most `max` (for an embedder that fetches what the reader may follow next).
+    pub fn visible_links(&self, max: usize) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for b in self.visible_blocks() {
+            for href in self.index.blocks[b].link_targets() {
+                if out.len() == max {
+                    return out;
+                }
+                if !out.iter().any(|h| h == href) {
+                    out.push(href.to_owned());
+                }
+            }
+        }
+        out
+    }
+
     // --- Hit testing --------------------------------------------------------------------
 
     /// The document position under viewport point (`x`, `y`), laying out the block there if

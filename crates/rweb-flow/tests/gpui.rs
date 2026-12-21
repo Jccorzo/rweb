@@ -5,9 +5,9 @@
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Context, Entity, Focusable as _, InputEvent as _,
-    IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
-    Render, ScrollDelta, ScrollEvent, Styled as _, TestAppContext, TouchPhase, Window,
-    WindowHandle, div, point, px, size,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
+    Pixels, Point, Render, ScrollDelta, ScrollEvent, Styled as _, TestAppContext, TouchPhase,
+    Window, WindowHandle, div, point, px, size,
 };
 use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb_flow::find::FindOptions;
@@ -340,6 +340,62 @@ fn clicking_a_link_emits_it(cx: &mut TestAppContext) {
             .count()
     });
     assert_eq!(links, 1);
+}
+
+#[gpui_kit::test]
+fn resting_on_a_link_emits_it_once_and_leaving_it_emits_none(cx: &mut TestAppContext) {
+    let doc = Document::new().block(DocBlock::paragraph([
+        InlineSpan::text("See "),
+        InlineSpan::link("/card", "the card"),
+        InlineSpan::text(" now."),
+    ]));
+    let (handle, view) = open(cx, doc);
+    let on_link = point_of(
+        cx,
+        &view,
+        SelectionRange::new(DocPos::new(0, 5), DocPos::new(0, 8)),
+    );
+    let beside = point_of(
+        cx,
+        &view,
+        SelectionRange::new(DocPos::new(0, 0), DocPos::new(0, 2)),
+    );
+    let move_to = |cx: &mut TestAppContext, at: Point<Pixels>| {
+        cx.update_window(any(handle), |_, window, cx| {
+            let ev = MouseMoveEvent {
+                position: at,
+                pressed_button: None,
+                modifiers: Default::default(),
+            };
+            window.dispatch_event(ev.to_platform_input(), cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+    };
+    // Twice on the link (the second move changes nothing), then beside it.
+    move_to(cx, on_link);
+    move_to(cx, on_link + point(px(1.), px(0.)));
+    move_to(cx, beside);
+    let hovers: Vec<_> = cx.read(|cx| {
+        handle
+            .read(cx)
+            .unwrap()
+            .events
+            .iter()
+            .filter(|e| matches!(e, DocumentFlowEvent::LinkHovered { .. }))
+            .cloned()
+            .collect()
+    });
+    assert_eq!(
+        hovers,
+        [
+            DocumentFlowEvent::LinkHovered {
+                href: Some("/card".into())
+            },
+            DocumentFlowEvent::LinkHovered { href: None },
+        ]
+    );
+    assert_eq!(view.read_with(cx, |v, _| v.visible_links(4)), ["/card"]);
 }
 
 #[gpui_kit::test]

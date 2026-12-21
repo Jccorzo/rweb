@@ -802,3 +802,25 @@ fn find_jumps_to_far_matches_and_wraps() {
     f.set_document(doc);
     assert_eq!(f.find_summary().matches, n + 1);
 }
+
+#[test]
+fn the_visible_links_are_listed_once_in_order_without_images_or_far_blocks() {
+    let mut doc = Document::new()
+        .block(DocBlock::paragraph([
+            InlineSpan::link("/b", "b"),
+            InlineSpan::text(" and "),
+            InlineSpan::link("/a", "a"),
+            InlineSpan::text(" and "),
+            InlineSpan::link("/b", "b again"),
+        ]))
+        .block(DocBlock::Image(ImageBlock::new("/i.png", "a picture")))
+        .block(DocBlock::paragraph([InlineSpan::link("/c", "c")]));
+    for _ in 0..400 {
+        doc = doc.block(DocBlock::text("filler"));
+    }
+    doc = doc.block(DocBlock::paragraph([InlineSpan::link("/far", "far")]));
+    let f = flow(doc, 800, 600);
+    assert_eq!(f.visible_links(8), ["/b", "/a", "/c"]);
+    assert_eq!(f.visible_links(2), ["/b", "/a"]);
+    assert!(f.visible_links(0).is_empty());
+}
