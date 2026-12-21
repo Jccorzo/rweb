@@ -31,11 +31,29 @@ pub const HEADER_IDEMPOTENT: &str = "x-rweb-idempotent";
 /// the header ignores it, and so does a server for the tokens it does not know.
 pub const HEADER_DATA: &str = "x-rweb-data";
 
+/// Request header on a frame-only page `GET` ([`RequestMode::FrameOnly`]) that a client makes
+/// ahead of a navigation the user may start (the pointer rests on a link, say), not for a page
+/// it is showing: its value is [`PURPOSE_AHEAD`]. A server answers it as any frame-only
+/// request, or declines it with [`STATUS_AHEAD_DECLINED`]; whatever it answers, the client
+/// shows nothing of it until the user follows the link, and drops anything but a `200` frame
+/// stream without a word. On any other request, or with any other value, it is an error
+/// (`400`).
+pub const HEADER_PURPOSE: &str = "x-rweb-purpose";
+
+/// The [`HEADER_PURPOSE`] value of a fetch ahead of a navigation.
+pub const PURPOSE_AHEAD: &str = "ahead";
+
+/// The status a server answers a fetch ahead of a navigation with ([`HEADER_PURPOSE`]) when it
+/// declines it: `503 Service Unavailable`. The client drops the attempt quietly; following the
+/// link then loads the page as it would have anyway.
+pub const STATUS_AHEAD_DECLINED: u16 = 503;
+
 /// The `Vary` value of every page response. The body depends on the representation (`Accept`),
 /// on the mode (`X-Rweb-Mode`), for sliced frame streams on the cache digest (`X-Rweb-Cache`),
-/// and on the kinds of page the client draws from data (`X-Rweb-Data`), so shared caches must
-/// key on all four.
-pub const VARY_PAGE: &str = "Accept, X-Rweb-Mode, X-Rweb-Cache, X-Rweb-Data";
+/// on the kinds of page the client draws from data (`X-Rweb-Data`), and on whether the request
+/// is a fetch ahead (`X-Rweb-Purpose`: a server may decline those), so shared caches must key
+/// on all five.
+pub const VARY_PAGE: &str = "Accept, X-Rweb-Mode, X-Rweb-Cache, X-Rweb-Data, X-Rweb-Purpose";
 
 /// A kind of page whose output a client can draw from data: what its function returns, sent
 /// as a frame instead of the code that builds it.
@@ -684,6 +702,7 @@ mod tests {
         );
         assert_eq!(DataKind::Scene.frame_kind(), crate::frame::FrameKind::Scene);
         assert!(VARY_PAGE.contains("X-Rweb-Data"));
+        assert!(VARY_PAGE.contains("X-Rweb-Purpose"));
     }
 
     #[test]

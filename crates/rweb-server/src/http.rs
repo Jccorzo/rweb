@@ -35,6 +35,7 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 
 use axum::body::Body;
@@ -52,9 +53,10 @@ use rweb_protocol::cuckoo::CacheDigest;
 use rweb_protocol::frame::{Compressed, Frame, FrameEncoder, MAX_FRAME_BYTES, StreamFlags};
 use rweb_protocol::http::{
     CACHE_IMMUTABLE, DataKinds, GUEST_PATH_PREFIX, HEADER_CACHE, HEADER_DATA, HEADER_IDEMPOTENT,
-    HEADER_MODE, HEADER_SCHEMA, MEDIA_FRAME, MEDIA_RPC, MEDIA_SYMBOL, MEDIA_WASM, PATH_PREFIX,
-    RPC_PATH_PREFIX, Representation, RequestMode, RpcName, SHELL_PATH_PREFIX, SYMBOL_PATH_PREFIX,
-    VARY_PAGE, parse_guest_path, parse_schema_header, parse_symbol_path,
+    HEADER_MODE, HEADER_PURPOSE, HEADER_SCHEMA, MEDIA_FRAME, MEDIA_RPC, MEDIA_SYMBOL, MEDIA_WASM,
+    PATH_PREFIX, PURPOSE_AHEAD, RPC_PATH_PREFIX, Representation, RequestMode, RpcName,
+    SHELL_PATH_PREFIX, STATUS_AHEAD_DECLINED, SYMBOL_PATH_PREFIX, VARY_PAGE, parse_guest_path,
+    parse_schema_header, parse_symbol_path,
 };
 use rweb_protocol::payload::{
     BundleItem, CodeBundle, EntryPoint, GuestInput, GuestModule as GuestModuleFrame, ManifestItem,
@@ -89,6 +91,34 @@ pub struct ServerConfig {
     /// The app's guest module: served under `/_rweb/guest/<hash>`, and announced in the frame
     /// streams of the pages it serves. Without it (the default) no page is announced.
     pub guest: Option<GuestModule>,
+    /// What the server does with a page request a client makes ahead of a navigation
+    /// (`X-Rweb-Purpose: ahead`). Default: [`FetchAhead::Serve`].
+    pub fetch_ahead: FetchAhead,
+}
+
+/// What a server does with a frame-only page request a client makes ahead of a navigation the
+/// user may start (`X-Rweb-Purpose: ahead`; see `docs/PROTOCOL.md`). Either way the request
+/// is counted ([`Server::fetch_ahead`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FetchAhead {
+    /// Answered as any frame-only request: the route header and the page's first frame (or
+    /// its data), after running its loader.
+    #[default]
+    Serve,
+    /// Declined with `503`, before anything of the page runs: the client drops the attempt
+    /// without a word, and loads the page when the user follows the link.
+    Decline,
+}
+
+/// How many fetches ahead of a navigation a [`Server`] answered and declined since it
+/// started.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FetchAheadCount {
+    /// Answered as frame-only requests.
+    pub served: u64,
+    /// Declined ([`FetchAhead::Decline`]).
+    pub declined: u64,
 }
 
 impl Default for ServerConfig {
@@ -100,6 +130,7 @@ impl Default for ServerConfig {
             zstd_level: 3,
             shell: None,
             guest: None,
+            fetch_ahead: FetchAhead::Serve,
         }
     }
 }
@@ -140,6 +171,13 @@ impl ServerConfig {
         self.guest = Some(guest);
         self
     }
+
+    /// With a different answer to fetches ahead of a navigation.
+    #[must_use]
+    pub fn with_fetch_ahead(mut self, fetch_ahead: FetchAhead) -> Self {
+        self.fetch_ahead = fetch_ahead;
+        self
+    }
 }
 
 /// The application state: the one value every request reads.
@@ -148,8 +186,12 @@ struct App {
     bundle: AppBundle,
     config: ServerConfig,
     /// What the server knows about its pages' first frames (their last outcome, whether a
-    /// failure was logged): the only state requests write.
+    /// failure was logged): the only state requests write, with the fetch-ahead counters.
     frames: FirstFrames,
+    /// Fetches ahead of a navigation answered.
+    ahead_served: AtomicU64,
+    /// Fetches ahead of a navigation declined.
+    ahead_declined: AtomicU64,
 }
 
 /// An rweb server for one app.
@@ -166,6 +208,8 @@ impl Server {
                 bundle,
                 config,
                 frames: FirstFrames::default(),
+                ahead_served: AtomicU64::new(0),
+                ahead_declined: AtomicU64::new(0),
             }),
         }
     }
@@ -179,6 +223,14 @@ impl Server {
     /// to (sent, with its size, or failed), if the server rendered one since it started.
     pub fn first_frame(&self, route: &str) -> Option<FirstFrameOutcome> {
         self.app.frames.outcome(route)
+    }
+
+    /// How many fetches ahead of a navigation it answered and declined since it started.
+    pub fn fetch_ahead(&self) -> FetchAheadCount {
+        FetchAheadCount {
+            served: self.app.ahead_served.load(Ordering::Relaxed),
+            declined: self.app.ahead_declined.load(Ordering::Relaxed),
+        }
     }
 
     /// The router: every path goes to one handler.
@@ -773,6 +825,30 @@ fn frame_page(
         },
         Err(()) => return bad("X-Rweb-Mode must be one header of text".into()),
     };
+    // A fetch ahead of a navigation is a frame-only request marked as such: counted, then
+    // answered as any other or declined before anything of the page runs.
+    match header_str(req, HEADER_PURPOSE) {
+        Ok(None) => {}
+        Ok(Some(value)) if value.trim() == PURPOSE_AHEAD && mode == RequestMode::FrameOnly => {
+            if app.config.fetch_ahead == FetchAhead::Decline {
+                app.ahead_declined.fetch_add(1, Ordering::Relaxed);
+                let mut res = plain(
+                    StatusCode::from_u16(STATUS_AHEAD_DECLINED)
+                        .unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
+                    "this server does not answer fetches ahead of a navigation",
+                );
+                set(res.headers_mut(), "cache-control", "no-store");
+                return with_vary(res);
+            }
+            app.ahead_served.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(Some(_)) => {
+            return bad(format!(
+                "X-Rweb-Purpose must be `{PURPOSE_AHEAD}`, on a frame-only request"
+            ));
+        }
+        Err(()) => return bad("X-Rweb-Purpose must be one header of text".into()),
+    }
     let digest = match cache_digest(req) {
         Ok(d) => d,
         Err(message) => return bad(message),
