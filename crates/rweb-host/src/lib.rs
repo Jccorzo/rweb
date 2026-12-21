@@ -7,6 +7,8 @@
 //!   [`guest::GuestInstance`]), the limits ([`guest::GuestLimits`]), the one lifecycle
 //!   ([`guest::GuestState`] and its one mover) and the driver ([`guest::GuestDriver`]) that
 //!   calls a guest, checks what it hands back and keeps its view;
+//! - [`module`]: a module's interface read from its bytes, for a host whose engine cannot
+//!   say it (the web platform's);
 //! - [`view`]: the drawing side of a page's view batches ([`view::ViewReader`]);
 //! - [`diag`]: the one diagnostic type a page's failures are reported in.
 //!
@@ -23,6 +25,7 @@ use std::pin::Pin;
 
 pub mod diag;
 pub mod guest;
+pub mod module;
 pub mod view;
 
 pub use diag::Diagnostic;
