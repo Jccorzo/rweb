@@ -6,18 +6,22 @@ page's tree as the view format builds it (`VIEW.md`) and draws it, draws documen
 `rweb-flow`'s `DocumentFlow` and scenes with `rweb-3d`'s `Scene3dView`, and runs page tasks on
 GPUI's foreground executor. Network I/O runs
 on one background thread. A page a server answers with HTML instead goes to the HTML fallback
-(see [HTML pages](#html-pages)). An interactive page whose server announces a guest module runs
-that module instead of its interpreted code (see [Guest pages](#guest-pages)).
+(see [HTML pages](#html-pages)). The browser interprets no page code: a document or 3D page
+comes as its data (see [Pages drawn from data](#pages-drawn-from-data)), and an interactive
+page runs as the guest module its server announces, or does not run (see
+[Guest pages](#guest-pages)).
 
 The crate builds in two layers:
 
 - Without features (the workspace's minimum Rust): the model. Addresses, the URL bar, history,
   tabs, prompts and pills, find, devtools snapshots, the network thread, the command line, and
-  which engine shows a page. Its tests (`tests/controller.rs` against a scripted server,
-  `tests/example.rs` against the orders example, `tests/guest.rs` with guest pages on the real
-  engine against the orders example, and over real HTTP `tests/navigation.rs`,
-  `tests/router.rs`, `tests/surfaces.rs` and `tests/e2e_dual_engine_oauth_handoff.rs`) run with
-  plain `cargo test`.
+  which engine shows a page. Its tests (`tests/controller.rs`, `tests/draw.rs` and
+  `tests/no_module.rs` against a scripted server whose interactive pages are
+  `tests/fixture-guest`'s guest module, `tests/example.rs` against the orders example,
+  `tests/guest.rs` with guest pages on the real engine against the orders example, and over
+  real HTTP `tests/navigation.rs`, `tests/router.rs`, `tests/surfaces.rs` and
+  `tests/e2e_dual_engine_oauth_handoff.rs`) run with plain `cargo test`. The guest modules
+  they need are built by the build tool once per test process.
 - Feature `gpui`: the window (`rweb_browser::gpui`) and the
   `rweb-browser` binary. Feature `gpui-test` adds the headless window tests (`tests/gpui.rs`).
 
@@ -57,16 +61,17 @@ waiting for the display, which does not draw a covered or hidden window. If noth
 What the milliseconds cover: the clock starts when the window's root view submits the URL,
 after the process, GPUI, the network thread and the window itself have started; it stops once
 one frame of the settled page has been laid out and painted into the window's scene
-(`Window::draw`). It includes the request, the response stream, compiling the page's code,
-rendering it and that first layout and paint (text shaping included); it does not include
+(`Window::draw`). It includes the request, the response stream, fetching, compiling and
+starting an interactive page's guest module (or drawing a page's data), and that first layout
+and paint (text shaping included); it does not include
 presenting the frame on the display, which GPUI does not report to the application (and does
 not do for a hidden window at all), so neither time is a presentation time.
 
 `--smoke` may be given more than once. The URLs load one after another in the same tab of the
 same process, each once the previous one's frame is drawn, as if typed into the URL bar; each
 prints its own line, timed from its own start (the moment the previous line was made). The
-second load of a URL finds whatever the first left in the process (the origin's symbol cache,
-see [`RUNTIME.md`](RUNTIME.md)). The first failure prints its line and ends the run; the exit
+second load of a URL finds whatever the first left in the process (the guest modules it
+holds and compiled, see [Guest pages](#guest-pages)). The first failure prints its line and ends the run; the exit
 status is 0 only when every line is `ok`:
 
 ```text
@@ -102,21 +107,19 @@ cargo run -p rweb-browser --features gpui -- --smoke-links --no-fetch-ahead \
   --smoke http://127.0.0.1:3000/orders/1 --smoke http://127.0.0.1:3000/orders
 ```
 
-`--interpreted` runs every page interpreted, also one whose server announces a guest module:
-the process makes no guest engine. The smoke line is the same either way (`ready` once the
-page is interactive); devtools say which produced the page. To compare the two:
+To run the orders example's interactive page as its guest:
 
 ```sh
 cargo run -p rweb-guest-build -- rweb-example-orders-guest
 RWEB_ADDR=127.0.0.1:3000 cargo run -p rweb-example-orders
 cargo run -p rweb-browser --features gpui -- --smoke http://127.0.0.1:3000/orders/1/actions
-cargo run -p rweb-browser --features gpui -- --interpreted --smoke http://127.0.0.1:3000/orders/1/actions
 ```
 
-The example's server offers the module the build tool wrote, if it is there
-(`target/wasm32-unknown-unknown/guest/`, or the path in `RWEB_GUEST_MODULE`), and says so when
-it starts. With a guest the smoke run's milliseconds also cover fetching, verifying, compiling
-and starting the module; its first-frame time is when the server's first frame was drawn.
+The example's server offers the module the build tool wrote (`target/wasm32-unknown-unknown/
+guest/`, or the path in `RWEB_GUEST_MODULE`), says so when it starts, and does not start
+without it. The smoke run's milliseconds also cover fetching, verifying, compiling and starting
+the module; its first-frame time is when the server's first frame was drawn. There is no switch
+to run a page interpreted.
 
 ## Pages drawn from data
 
@@ -128,14 +131,13 @@ scene view for a scene, with the same scroll, find, links, back and forward. No 
 requested, fetched, compiled or run for these pages, on a first load or a repeat (a repeat asks
 the server again, as a page with code does); the URL bar's progress shows the load as waiting
 for the page's data. A server that does not know the header, or a page whose render failed on
-the server, sends the code, and the page runs as before. Interactive pages always come with
-their code.
+the server, sends the page's code instead: the browser does not run it, and the page fails
+with why (`the server sent this page's code, and this browser runs no page code`, or the
+server's own error).
 
 Page code of a document or 3D page has nothing to do but produce its value: its function is
-synchronous and every capability method is `async`, so in Rust it can only build the value.
-The interpreter is more lenient (it starts a capability call when the call is made, even if
-it is never awaited, and lets the page print to the console); a page drawn from data does
-neither, which is what the same page compiled natively does.
+synchronous and every capability method is `async`, so in Rust it can only build the value,
+which is what the server sends.
 
 ## Fetching ahead
 
@@ -190,32 +192,26 @@ a server may answer a first visit with the module's bytes in the page's own stre
 props (`PROTOCOL.md` section 4.7). The page then becomes interactive without a request of its
 own for the module. Bytes the stream promised and did not bring (it ended, failed or was cut,
 or another navigation overtook it) or that do not check are fetched from the module's address
-once; after that the fallbacks are as below. Bytes of an older navigation never reach a newer
-one's guest. With `--interpreted` the browser runs no guests, lists nothing and is never sent
-the bytes. The page's code
-arrives meanwhile and is kept as it came, not compiled: the runtime holds the page once its
-input (`GUEST_INPUT`) and props arrived. The guest starts when both the compiled module and
-the held page are there: the tab makes an instance and calls its start with the page's input
+once; after that the failures are as below. Bytes of an older navigation never reach a newer
+one's guest. The page's code, which the stream still carries for every client (its format puts
+the code bundle there), is read past and dropped unread: nothing of it is parsed, compiled,
+kept or counted, and no code item is ever asked for. The runtime holds the page once its input
+(`GUEST_INPUT`) and props arrived. The guest starts when both the compiled module and the held
+page are there: the tab makes an instance and calls its start with the page's input
 (`GUEST.md`). The navigation finishes when the start call returned (the guest drew its first
-frame) or the guest fell back; the requests its start made are answered afterwards, as the
-page's tasks. Meanwhile the URL bar's progress says "loading the page's module", then
-"starting the page's module", and the page area shows the server's first frame when the stream
-brought one (below), and is blank otherwise: the interpreted page is not rendered, so it never
-makes the requests the guest makes.
-
-The page's interpreted code is parsed and compiled only when the guest cannot run: a
-fallback compiles the held code and props then (the same page, under the same history entry),
-so the tab shows the interpreted page exactly as a load that compiled it at once. A load
-stopped before its guest started does the same, as the tab's next task.
+frame) or the guest failed; the requests its start made are answered afterwards, as the page's
+tasks. Meanwhile the URL bar's progress says "loading the page's module", then "starting the
+page's module", and the page area shows the server's first frame when the stream brought one
+(below), and is blank otherwise.
 
 The process has one guest engine (Wasmtime, crate `rweb-guest`), shared by every tab, made at
-startup unless `--interpreted` is given. It keeps the last 16 modules it compiled, by hash, so
+startup (a browser that cannot make it does not start). It keeps the last 16 modules it compiled, by hash, so
 a module already compiled in this process starts without compiling again. A compile spreads
 over all cores but one; one module compiles at a time, and the others wait their turn, in
 order. Compiled code is never written to disk.
 
 Verified modules are held in memory, per origin (the last 16, at most 32 MiB), and their bytes
-are kept on disk, beside the symbol caches (`<cache dir>/rweb/modules/v1`,
+are kept on disk (`<cache dir>/rweb/modules/v1`,
 one directory per origin, a file per module named by its hash), so a new process reads them
 instead of fetching the module again. They are written whole (a temporary file, then a
 rename), at most 128 MiB in all, the least recently used dropped first. Bytes read back pass
@@ -224,8 +220,8 @@ fails it is removed and the module is fetched. Where the browser keeps no cache 
 home directory), nothing is kept.
 
 A running guest produces the page: its tree is drawn, clicks in the page area go to it, its
-requests (server functions, origin fetches, the store, navigation) are carried out by the same
-code as an interpreted page's, its log lines and panic messages go to the page's console, and
+requests (server functions, origin fetches, the store, navigation) are carried out by the
+runtime's host code, its log lines and panic messages go to the page's console, and
 its prompts and pills are the page's. Its state lives in the guest: back and forward to its
 page start the guest again from the page's input.
 
@@ -234,26 +230,36 @@ A tab moves its guest through one state, kept in one place (`rweb_browser::guest
 ```text
 announced ──▶ fetching ──▶ compiling ──▶ starting ──▶ running ──▶ stopped
     │             │             │             │
-    └─────────────┴─────────────┴─────────────┴──▶ fell back (interpreted)
+    └─────────────┴─────────────┴─────────────┴──▶ failed (at a step, with why)
 ```
 
 The first three run alongside the stream; the page is bound to the guest when the runtime
 holds it, and the guest starts once it is compiled and bound. Each move is made in one place
 (`GuestCell::advance`); the module documentation of `rweb_browser::guest` has the table.
 
-- **Fell back.** The announcement asks for another contract or a newer vocabulary level than
-  this browser has, the module cannot be fetched, its bytes do not verify, it does not compile
-  or instantiate, or its start call fails: the tab shows the interpreted page (its code and
-  props came in the same stream) and the notice line says why.
+- **Failed.** The guest did not run, and the page does not either: clicks on it do nothing and
+  are not queued, nothing is retried by itself (beyond the module's address asked once for
+  bytes the stream promised and did not bring), and loading the page again starts over. The
+  page area shows the server's first frame when one came, marked not interactive, or else the
+  error page; the notice line says why, in plain words. One step each:
+
+  | Step | When |
+  | --- | --- |
+  | offer | The page came with no module (only code to interpret), or with one this browser cannot use: another contract, a newer vocabulary level, over the size limit, no input for it |
+  | fetch | The module's address does not answer it (a status, a network error, more bytes than announced) |
+  | verify | Its bytes do not hash to the announced hash |
+  | compile | It is not valid WebAssembly, imports what the host does not offer, lacks an export, or does not instantiate |
+  | start | Its start call traps, gives up (a code other than 0), runs out of time or memory, or hands over output the view format refuses, before it returned: the guest stopped before its first frame |
+  | interrupted | The user stopped the load before the guest ran |
+
 - **Stopped.** The guest ran, then stopped (a trap, its time or memory ran out, a request it
   had no grant for, malformed output): its last frame stays with a banner saying why, clicks
-  do nothing, and it is not started again. The interpreted page does not take over, since the
-  page's state was the guest's; reload loads the page again.
+  do nothing, and it is not started again; reload loads the page again.
 - **Closed or left in the middle.** Each navigation begins a new epoch of the tab's guest, and
-  every step writes with the epoch it began in: a tab closed, stopped or navigated while its
-  module is fetched or compiled drops what the fetch or compile brings back, and the guest it
-  was starting is stopped. A held page whose load was stopped is compiled and shown
-  interpreted.
+  every step writes with the epoch it began in: a tab closed or navigated while its module is
+  fetched or compiled drops what the fetch or compile brings back, and the guest it was
+  starting is stopped. A load stopped once the page was held fails as interrupted (above);
+  stopped before, the tab goes back to the page it showed.
 
 **The server's first frame.** The stream of a guest page may carry the page's first frame, as
 the server rendered it (`FIRST_FRAME_ZSTD`, `PROTOCOL.md` section 4.8), after the code and
@@ -273,21 +279,22 @@ shown (clicks wait) ──▶ taken over: the same frame (clicks delivered) | re
   server's, byte for byte as the view format encodes their trees. The same: nothing is redrawn,
   and the waiting clicks go to the guest, in order, each once. Not the same: the guest's frame
   replaces the server's and the clicks are dropped; devtools show it and count the
-  replacements in the tab. Neither is an error. When the guest cannot run, the frame stays
-  until the interpreted page (compiled from the held code and props) renders, which then takes
-  over by the same rules, so the page area is never blank between the two.
-- **Gone.** A navigation, a stop or a close begins a new epoch: the frame goes with the run,
-  its clicks are dropped, and nothing of the old page's frame lands on the new one.
+  replacements in the tab. Neither is an error.
+- **Not interactive.** When the guest cannot run, the frame stays, marked as not
+  interactive: the clicks that waited are dropped, and later clicks do nothing.
+- **Gone.** A navigation or a close begins a new epoch: the frame goes with the run, its clicks
+  are dropped, and nothing of the old page's frame lands on the new one.
 
-A browser started with `--interpreted` never draws the frame: it reads the stream as before.
 Devtools show the frame's state (`server first frame: …`) and the count.
 
 **Stale.** A server function the guest calls may be answered `stale`: the server runs a build
 whose schema of that function is not the one in the page's input. The tab then loads the page
-again, once, which brings the server's current announcement and input. If the page that
-reload brought is answered `stale` too, the notice line says so and nothing reloads; the next
-navigation of the user's starts afresh. (An interpreted page handles the same answer in place,
-see `RUNTIME.md`.)
+again, once per module, which brings the server's current announcement and input. If a page
+of a module the tab reloaded for already is answered `stale` again, the notice line says the
+page is out of date (`This page's code is older than its server's; load the page again to
+update it.`) and nothing reloads by itself. The rule and its words are the host core's
+(`rweb_host::guest::stale_step`, `OUTDATED`), which the wasm shell follows too. The browser
+never upgrades a page in place.
 
 ## Chrome
 
@@ -419,30 +426,26 @@ you are reading. `secondary-c` copies the document's selection.
 `secondary-alt-i` opens the drawer for the active tab. It shows only what the tab already has
 and grants the page nothing:
 
-- **Source.** The page's modules, read-only (none for a page drawn from data). **Edit locally** makes the editor writable;
-  **Apply here** compiles the edit and runs it in this tab only. A compile error is shown and
-  the page is left as it was. An applied edit keeps the page's state, is never sent anywhere,
-  marks the page "locally modified", and is dropped by reload.
+- **Page and resources.** What produces the page: `page: drawn from the server's data (no
+  code)`, `page: guest module <hash> (running; module in the stream)` (or how far it came, and
+  where the module came from: in the stream, from memory, from disk, fetched), `page: guest
+  module <hash> (failed: it could not be fetched: …)` when it did not run, or `page: none (the
+  server offered no guest module for it)`; the tab's memory against the soft and hard limits;
+  GPU memory for the tab and its origin against the origin's budget; bytes received; which
+  engine shows the page (`rust` or `web`), the HTML fallback policy's mode, and how many
+  origins are known to serve rweb frames; the server's first frame and how it stands; and the
+  pages fetched ahead from the page shown and how each stands (`fetching`, `held` with its
+  size, `used`, `dropped` with why, `declined`), or `fetch ahead: off`. There is no page source
+  to show or edit: the browser holds none.
+- **Console.** What the page's guest logged, oldest first, with a count of the lines dropped to
+  keep the tab's console within its bound.
 - **Network.** Each request, its answer (status, and whether it came on a connection kept open
   from an earlier request: `reused connection` or `new connection`) and each frame received,
-  with its time since the load began and its size on the wire. Pages fetched ahead are not
-  here: the Engine section lists them.
-- **Resources.** Symbol cache hits and misses (bundled and fetched) and the bytes the cache
-  saved; the tab's memory against the soft and hard limits; GPU memory for the tab and its
-  origin against the origin's budget; bytes received.
-- **Diagnostics.** The current error and the page's recent diagnostics.
-- **Console.** What the page printed (`println!`, `eprintln!`, `dbg!`, ..), oldest first, with
-  a count of the lines dropped to keep the tab's console within its bound.
+  with its time since the load began and its size on the wire, and where each guest module
+  came from. Pages fetched ahead are not here: the first section lists them.
 - **Cookies.** The cookies that go to the page's host: name, host-only or `Domain`, path,
   `Secure`, `HttpOnly`, `SameSite` and expiry, and the value unless the cookie is `HttpOnly`.
-- **Engine.** Which engine shows the page (`rust` or `web`), the HTML fallback policy's mode,
-  and how many origins are known to serve rweb frames; for a Rust page, what produces it:
-  `page: drawn from the server's data (no code)`, `page: interpreted`, `page: guest module
-  <hash> (running; module in the stream)` (or how far it came, and where the module came
-  from: in the stream, from memory, from disk, fetched), or
-  `page: interpreted (guest module <hash> could not be compiled: …)` after a fallback; the
-  pages fetched ahead from the page shown and how each stands (`fetching`, `held` with its
-  size, `used`, `dropped` with why, `declined`), or `fetch ahead: off`.
+- **Diagnostics.** The current error and the page's recent diagnostics.
 
 The console of a guest page shows its `log` records: lines of output as `out`, lines of error
 output and panic messages (`panicked: …`) as `err`, at most 64 lines per call and 4096 bytes per
@@ -470,16 +473,16 @@ line, within the tab's console bound.
 
 ## Storage
 
-The only things written to disk are the symbol cache (verified code items, per origin, under
-`v1/<partition>/`) and the bytes of verified guest modules (per origin, under
+The only things written to disk are the bytes of verified guest modules (per origin, under
 `modules/v1/<partition>/`, see [Guest pages](#guest-pages)), in
 
 - macOS: `~/Library/Caches/rweb`
 - Linux and others: `$XDG_CACHE_HOME/rweb`, else `~/.cache/rweb`
 - Windows: `%LOCALAPPDATA%\rweb`
 
-The partition name is derived from the origin, so one origin's items never serve another's.
-Each origin's cache is held to its budget, and the guest modules to 128 MiB in all. Compiled
+The partition name is derived from the origin, so one origin's modules never serve another's.
+The guest modules are held to 128 MiB in all. The browser keeps no page code: it has no symbol
+cache. Compiled
 code and pages fetched ahead are never written. Grants, history, cookies and each origin's key-value
 store live in memory and end with the browser.
 
@@ -504,9 +507,8 @@ code never sees a cookie. The rules and limits are in [`RUNTIME.md`](RUNTIME.md#
 
 The browser uses `RuntimeLimits::DEFAULT` (see `RUNTIME.md`). Per tab: 48 MiB soft and 96 MiB
 hard memory, 64 live tasks per page and chains of at most 10,000 tasks spawned without waiting,
-a 64 KiB console, 50 runtime history entries. Per origin: a 32 MiB
-symbol cache, a 1 MiB key-value store, 64 MiB of GPU memory. Per load: 256 symbol fetches of at
-most 1 MiB, 16 MiB server function responses, 32 MiB model files. The browser adds: at most 100
+a 64 KiB console, 50 runtime history entries. Per origin: a 1 MiB key-value store, 64 MiB of
+GPU memory. Per load: 16 MiB server function responses, 32 MiB model files. The browser adds: at most 100
 history entries per tab, interactive pages within the view format's limits (at most 20,000
 nodes nested at most 128 deep, a text node counting as a node and a level; a page past them
 keeps its last good frame with a banner, or shows the error page), at most 64 queued clipboard, file or

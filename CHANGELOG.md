@@ -476,6 +476,32 @@ Nothing is on crates.io; every crate has `publish = false`.
 
 ### Changed
 
+- Every interactive page runs as a guest module; nothing falls back to interpreting a page's
+  Rust source:
+  - `rweb-server`: `Server::new` returns `Result<Server, StartError>`, and refuses an app with
+    an interactive page that no guest module given serves (`StartError::UnservedPages` names
+    the routes and the build command, `GUEST_BUILD_COMMAND`); an app with no interactive page
+    needs no module. The orders example's server does not start without its module.
+  - `rweb-runtime`: `Runtime::without_interpreter`, a runtime that never interprets a page's
+    code: the code a stream carries is dropped unread (`StreamItem::CodeDropped`), no symbol
+    cache store is opened, and an interactive page with no module, no input for it or no
+    engine to run it fails with `TabError::NoGuest` (`NotOffered`, `NoInput`, `NoEngine`). A
+    held page (`TabState::Held`) keeps neither its code nor its props;
+    `TabHandle::compile_held` is gone.
+  - `rweb-host`: the reload rule for a `stale` answer (`stale_step`, `reload_mark`,
+    `OUTDATED`), shared by the desktop browser and the wasm shell: the page is loaded again
+    once per module, then says it is out of date.
+  - The desktop browser runs on such a runtime: a page whose guest cannot run (no module, its
+    module cannot be fetched, verified, compiled or started, or the load was stopped) shows the
+    server's first frame, not interactive, or the error page, with why on the notice line;
+    clicks on it do nothing and are not queued, and loading it again starts over. A `stale`
+    answer reloads the page once per module, then says it is out of date; the browser never
+    upgrades a page in place. `--interpreted` is gone, and devtools no longer show or edit
+    page source (no symbol cache section either).
+  - `tools/rweb-bench`: `--interpreted` is gone; its runs need the example's guest module.
+  - Tests: the browser's interactive test pages are a guest module (`tests/fixture-guest`,
+    built once per test process); `tools/rweb-guest-build/tests/server_only.rs` scans every
+    guest module of the workspace for its app's server-only text.
 - The wasm shell no longer interprets pages: it links no interpreter (no `hot-ui` in its
   dependency tree), never asks for code (`X-Rweb-Mode: code` is still answered, for the rweb
   browser), and runs only pages that have a guest module. Only those pages load it; documents,

@@ -7,12 +7,12 @@ of each mechanism are in the document named with it.
 
 | Boundary | Untrusted side | Trusted side | Enforced by |
 |---|---|---|---|
-| Page code | Rust source a server sends | the runtime, the embedder | the hot-ui VM and the runtime's host table ([`RUNTIME.md`](RUNTIME.md)) |
+| Page code | Rust source a server sends (to a runtime that interprets it; the desktop browser and the wasm shell interpret none) | the runtime, the embedder | the hot-ui VM and the runtime's host table ([`RUNTIME.md`](RUNTIME.md)) |
 | Guest page code | a WebAssembly module a server announces | the runtime, the embedder, the browser's process | the module's hash, the engine's sandbox and limits, the runtime's checks on every output ([`GUEST.md`](GUEST.md)) |
 | The wire | every byte from the network | the decoders | `rweb-protocol`'s frame decoder, the runtime's transport limits ([`PROTOCOL.md`](PROTOCOL.md)) |
 | Capabilities | page code | the user's clipboard, files, other origins | tokens, the grant table, prompts ([`RUNTIME.md`](RUNTIME.md#capabilities), [`BROWSER.md`](BROWSER.md#permissions)) |
 | The GPU | page-written WGSL, glTF files | the driver, other tabs' memory | the shader gate, the glTF loader, per-origin quotas ([`THREE_D.md`](THREE_D.md)) |
-| The disk | symbol cache files | other origins' pages | verification on load, partitions per origin |
+| The disk | symbol cache files (an interpreting runtime's), kept guest module bytes | other origins' pages | verification on load, partitions per origin |
 | Cookies | `Set-Cookie` headers, page code | other hosts' cookies, `HttpOnly` values | the storage and matching rules, the jar outside the page's reach ([`RUNTIME.md`](RUNTIME.md#cookies)) |
 | The HTML fallback (web views on macOS) | HTML pages, their navigations, a web view's cookie store | Rust-only origins, the Rust engine's cookie jar | the fallback policy, the navigation rule, the cookie bridge rules, the browser's tab router ([`WEBVIEW.md`](WEBVIEW.md)) |
 | The server's source | an app's server-only code and secrets | what clients receive | the projector, failing closed ([`SERVER.md`](SERVER.md)) |
@@ -41,7 +41,7 @@ browser (below, and [`WEB.md`](WEB.md)).
 
 - **What the server is trusted with.** The module comes from the page's origin, like the page's
   code, and runs with that origin's grants and no more: a server can make its pages do whatever
-  its interpreted code could, and nothing else. The server checks only what it can without an
+  the page's grants allow, and nothing else. The server checks only what it can without an
   engine (the module's self-description: the contract level, the routes it serves, that none is
   a document page); it links no WebAssembly engine, so a module it serves cannot run on it.
 - **What the browser checks before running it.** The announcement's contract level and
@@ -49,7 +49,9 @@ browser (below, and [`WEB.md`](WEB.md)).
   before fetching anything; the module is fetched from the page's own origin only, at its hash's
   address, reading at most the announced size; its length and BLAKE3 hash must match the
   announcement before an engine sees a byte. A module that fails any of these, or does not
-  compile, or whose start fails, is not run, and the page shows interpreted.
+  compile, or whose start fails, is not run: the page shows the server's first frame, not
+  interactive (or the error page), with why. The browser never runs the page's code instead:
+  it interprets none, and drops the code bundle a stream carries unread.
 - **Bytes kept on disk.** The browser keeps the bytes of modules that passed those checks in
   its cache directory, per origin (`modules/v1/<partition>/<hash>`, the partition named as the
   symbol cache's, so the names do not show the origin), written whole, at most 128 MiB in all.
@@ -57,13 +59,14 @@ browser (below, and [`WEB.md`](WEB.md)).
   read back only for the origin it was fetched from, and only through the fetch's check: at most
   the announced size is read, and the bytes must hash to the name the page's stream announced.
   A file that fails is removed and the module is fetched. So a file changed on disk cannot run
-  as a module the server did not announce; at worst it costs a fetch. Like the symbol cache,
-  the files show that the user visited some origin that serves a guest page, not which.
+  as a module the server did not announce; at worst it costs a fetch. The files show that the
+  user visited some origin that serves a guest page, not which. The browser keeps no page code
+  on disk (it has no symbol cache).
 - **What a page request says about the modules held.** On each full load of a page, the
   browser tells the page's origin which of that origin's own guest modules it holds
   (`X-Rweb-Guests`: the first 8 bytes of each module's hash, at most 16). Nothing about other
   origins is listed, and the list is what the origin could already learn from which modules the
-  browser fetches; a page fetched ahead sends no list, and with `--interpreted` none is sent.
+  browser fetches; a page fetched ahead sends no list.
   Like a cache, it lets the origin tell a returning browser from a new one, as its cookies do.
 - **Bytes in the page's stream.** A module whose bytes come in the page's own stream passes the
   fetch's checks: from the page's origin only (the stream is that page's answer), the announced
@@ -79,8 +82,8 @@ browser (below, and [`WEB.md`](WEB.md)).
 - **What it can ask.** Its output is view batches and requests, each request one of the
   vocabulary's commands. The host checks a whole output before any of it takes effect. Each
   capability command needs a grant of that kind for the page; asking without one stops the
-  guest. With a grant, every use goes through the same grant table, prompts and checks as an
-  interpreted page's capability methods, so a revoked or denied grant is answered `refused`.
+  guest. With a grant, every use goes through the runtime's grant table, prompts and checks,
+  so a revoked or denied grant is answered `refused`.
   A server function call goes only to the page's own origin.
 - **What stops it.** The module must match its BLAKE3 hash and the size limit before an engine
   sees it. The engine (`rweb-guest`, Wasmtime with Cranelift) runs it with WebAssembly's own
@@ -94,15 +97,15 @@ browser (below, and [`WEB.md`](WEB.md)).
   guest is never called again, and an answer that arrives after the stop is dropped. Its
   neighbours, other guests and the browser keep running (tested with hostile modules in
   `crates/rweb-guest/tests/hostile.rs`).
-- **What it cannot do to the view.** A batch goes through the same `ViewReader` checks as an
-  interpreted page's: the format's limits, a patch only on top of the frame it follows. A
+- **What it cannot do to the view.** A batch goes through the `ViewReader` checks: the
+  format's limits, a patch only on top of the frame it follows. A
   refused patch keeps the last good frame and the guest is asked for a snapshot; a refused
   snapshot stops it.
 - **The server's first frame.** A frame the server sends ahead of the guest
   (`FIRST_FRAME_ZSTD`) is applied as a snapshot under the same view format limits before it is
   drawn; one that fails is not drawn. It carries no code and no authority: clicks on it only
-  wait, and are delivered to the guest (or the interpreted page) only when that one's own first
-  frame is the same tree. It comes from the page's origin, so it can show nothing the page
+  wait, and are delivered to the guest only when its own first frame is the same tree; when the
+  guest cannot run they are dropped and the frame stays, not interactive. It comes from the page's origin, so it can show nothing the page
   itself could not.
 - **What is not defended yet.** The time budget is per call, so a guest can keep a core busy for
   that long on every input; the browser decides how many guests to run, not the runtime. There
@@ -359,8 +362,9 @@ check that nothing the page wrote becomes markup.
   own page area. The origin in the URL bar is the only identity rweb vouches for.
 - **The host**: a compromised machine, driver bugs below the shader gate, or a malicious
   embedder. The embedder is trusted.
-- **Persistence**: grants, cookies and the key-value store are in memory only. The symbol cache
-  on disk holds public code (what servers sent) and is not encrypted at rest.
+- **Persistence**: grants, cookies and the key-value store are in memory only. The kept guest
+  modules (and an interpreting runtime's symbol cache) on disk hold public code (what servers
+  sent) and are not encrypted at rest.
 - **Cookies across registrable domains**: without the public suffix list, a multi-label public
   suffix (`co.uk`, `github.io`) is not recognised, so `a.co.uk` can set a cookie for `co.uk`
   that `b.co.uk` then receives. Cookies are not separated by port or scheme, as RFC 6265 says:

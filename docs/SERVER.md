@@ -207,11 +207,12 @@ or behind a TLS terminator) and shuts down gracefully, finishing open responses.
   the shell's files and loads `boot.js`; its body ends with the boot data, which names the
   guest (the module's hash and size, its contract and vocabulary levels, the page's guest
   input) and carries the first frame as the view format's snapshot (`docs/PROTOCOL.md` section
-  3.2). Every other page (documents, scenes, interactive pages without a module, errors), and
+  3.2). Every other page (documents, scenes, errors), and
   every page of a server without a shell, carries no script at all. The example server takes
   the directory from `RWEB_SHELL_DIR`.
-- **The guest module** (optional): `ServerConfig::with_guest(GuestModule::from_path(path,
-  &bundle)?)` (or `GuestModule::from_bytes`) reads an app's guest module once, at startup, from
+- **The guest module** (required for an app with interactive pages):
+  `ServerConfig::with_guest(GuestModule::from_path(path, &bundle)?)` (or
+  `GuestModule::from_bytes`) reads an app's guest module once, at startup, from
   its self-description (`docs/GUEST.md`, section 10), and refuses one it cannot offer: no
   self-description, another contract level, a route the app does not have or that renders a
   document, more than 16 MiB. The frame stream of each page the module lists starts with a
@@ -223,7 +224,11 @@ or behind a TLS terminator) and shuts down gracefully, finishing open responses.
   never runs the module and links no WebAssembly engine; so it does **not** refuse a module that
   uses WebAssembly features outside the contract's set (`docs/GUEST.md`, section 1), which it
   would need a validator for: that is the build tool's to keep, and the rweb browser's engine
-  refuses such a module, while an ordinary browser may run it.
+  refuses such a module, while an ordinary browser may run it. An interactive page runs only as
+  a guest, so `Server::new` returns `StartError::UnservedPages` when the app has an interactive
+  page that no module given serves (none given, or one whose routes leave it out): the error
+  names those routes and the command that builds a module (`GUEST_BUILD_COMMAND`), and there is
+  no switch to serve them interpreted. An app with no interactive page needs no module.
 - **The guest module in the page's stream**: at startup the server compresses the module once
   (zstd level 19, `GUEST_MODULE_ZSTD_LEVEL`) and holds both forms. A full load from a client
   that lists the origin's guest modules it holds (`X-Rweb-Guests`) and not this one gets an
@@ -244,8 +249,8 @@ or behind a TLS terminator) and shuts down gracefully, finishing open responses.
   (`docs/PROTOCOL.md` section 2): too long is as if absent, tokens that are not hash prefixes
   and any past the 16th are ignored, a repeated or non-text header is a `400`. The example server offers
   `target/wasm32-unknown-unknown/guest/rweb_example_orders_guest.wasm` when the build tool
-  wrote it, or the file `RWEB_GUEST_MODULE` names (empty: none), and refuses to start with one
-  it cannot offer.
+  wrote it, or the file `RWEB_GUEST_MODULE` names, and refuses to start without one (it has an
+  interactive page) or with one it cannot offer, saying why.
 - **First frames**: for each page the guest module lists, the server renders the page's first
   frame itself once the loader produced the props, and sends it (`FIRST_FRAME_ZSTD`) after the
   code and before the `GUEST_INPUT` frame (`docs/PROTOCOL.md`, section 4.8). `#[page]` gives
@@ -295,15 +300,18 @@ that speaks HTTP/3.
 
 ## 6. The end-to-end gate
 
-`crates/rweb-server/tests/e2e_fullstack_negotiation.rs` runs the example app's real server on a
-loopback port with the real client runtime (`NativeFetcher`) as its client, for `/orders/42`:
-the frame stream has its route header and code on the wire before the props, and a runtime
-tab's first rendered tree is the order's page; the Markdown is a document with the order; the
-HTML is semantic, varies on `Accept` and loads no script (the example has no guest module
-there); no source text a client receives (page
-streams, symbol answers, `409` updates) holds a server-only token (the store, server crates,
-secrets, lines of server function bodies); and a server updated under a running interactive
-page answers its next call with `409` and code only, after which the tab upgrades in place,
-keeps its migrated keyed state and shows the retried call's result. It prints the time to the
+`crates/rweb-server/tests/e2e_fullstack_negotiation.rs` runs the example app's real server
+(with its guest module) on a loopback port with the real client runtime as the browser makes it
+(`NativeFetcher`; document pages drawn from their data, the interactive page run only as its
+guest module on the Wasmtime engine) as its client, for `/orders/42`: the page's data answer is
+its route header and its document, the full stream still has its route header and code on the
+wire before the props, and a runtime tab's first rendered tree is the order's page, from one
+request and holding no code; the Markdown is a document with the order; the HTML is semantic,
+varies on `Accept` and loads the wasm shell only when the server has one; no source text a
+client receives (page streams, symbol answers, `409` updates, the guest module's bytes) holds a
+server-only token (the store, server crates, secrets, lines of server function bodies); and a
+server updated under a running guest page answers its next call with `409` and code only, the
+guest's call ends `stale` and is never sent again, and the page stays as it was for the browser
+to load again. It prints the time to the
 first rendered tree and asserts none. The example's crate is a dev-dependency of this one, so
 `cargo test -p rweb-server` runs it.

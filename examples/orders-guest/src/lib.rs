@@ -6,8 +6,9 @@
 //! ```
 //!
 //! The declaration lives in a crate of its own because the example's source is also what the
-//! server projects for interpreted clients, and the projector refuses item macros. Natively
-//! (in a workspace build, where the example has its `ssr` feature) this crate is empty.
+//! server projects for the code bundles its streams carry, and the projector refuses item
+//! macros. Natively (in a workspace build, where the example has its `ssr` feature) this crate
+//! is empty.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]

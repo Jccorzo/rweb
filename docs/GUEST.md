@@ -13,15 +13,17 @@ a worker; `docs/WEB.md`) and the guest side of the SDK (`rweb::guest`). Where th
 the code disagree, that is a bug in one of them.
 
 **Where things stand.** The contract, the host, the native engine and the SDK's guest side
-exist and are tested end to end against a loopback server. A server given an app's module at
-startup announces it in the frame stream of each page the module serves and serves its bytes
+exist and are tested end to end against a loopback server. Every interactive page runs as a
+guest: a server whose app has an interactive page that no module it was given serves does not
+start, and says which pages and the command that builds a module. A server given an app's
+module at startup announces it in the frame stream of each page the module serves and serves its bytes
 by hash (`docs/PROTOCOL.md`, the `GUEST_MODULE` and `GUEST_INPUT` frames); to a client that
 says it lacks the module, it sends the module's bytes in the page's own stream, after the props
 (`GUEST_BYTES_ZSTD`), so a first visit needs no request of its own for them. The desktop browser
 takes the module from what it holds, from the stream, or fetches it, verifies and compiles it
-while the rest of the stream arrives, runs it, and falls back to the interpreted page when it
-cannot, compiling the page's interpreted code only then (`docs/BROWSER.md`, guest pages). It
-holds verified module bytes in memory and keeps them on disk for its next process, never
+while the rest of the stream arrives, and runs it; it interprets no page code, so a page whose
+guest cannot run is shown as the server's first frame, not interactive, or the error page,
+with why (`docs/BROWSER.md`, guest pages). It holds verified module bytes in memory and keeps them on disk for its next process, never
 compiled code. The wasm shell runs the same guests in an ordinary browser, taking over the
 first frame the server wrote into the page's HTML (`docs/WEB.md`); it links no interpreter, so
 a page it cannot run stays the server's HTML. Document and scene pages are never guests.
@@ -200,11 +202,11 @@ dismissed the prompt; or the browser denies the capability), `unsupported` (empt
 little-endian, or empty) and `status` (the server answered an error status: the status as an
 integer, then its message). An unknown outcome is to be treated as `error`.
 
-A `call` is the same request an interpreted page's server function call makes
-(`docs/PROTOCOL.md`): a `POST` of the argument bytes to the function's path on the page's
-origin, with the schema hash. On `stale`, a host does not upgrade a guest's code (an
-interpreted page's skew upgrade does not apply); the guest decides what to do, usually to tell
-the user to reload.
+A `call` is a server function call (`docs/PROTOCOL.md`): a `POST` of the argument bytes to
+the function's path on the page's origin, with the schema hash. On `stale`, a host does not
+upgrade a guest's code in place; the guest decides what to do with the outcome. The desktop
+browser and the wasm shell also load the page again, once per module, and after that say the
+page is out of date (`rweb_host::guest::stale_step`, `docs/BROWSER.md`).
 
 ## 5. Lifecycle
 
@@ -265,8 +267,8 @@ returns, the host compares the tree of its snapshot with the frame's, byte for b
 view format encodes them: the same, and nothing is redrawn, and the clicks made on the frame
 (at most the queued-event limit, section 6) are the guest's first event records, in order, each
 once; not the same, and the guest's snapshot replaces the frame and those clicks are dropped.
-Neither is an error. A guest that cannot start leaves the frame to the interpreted page, by the
-same rules.
+Neither is an error. A guest that cannot start leaves the frame as it is, marked not
+interactive: the clicks made on it are dropped, and later ones do nothing.
 
 What makes a guest's first snapshot differ from the server's frame: a task the page spawns
 that changes state synchronously on the first turn (the start call then folds a second render
@@ -328,7 +330,7 @@ kind 2 before the guest aborts.
 the window and the app), the adapter the declaration lists; page and server function code is
 unchanged. The declaration sits in a small crate of its own that depends on the app without
 `ssr` (`examples/orders-guest`), because the app's source is also what the server projects for
-interpreted clients, and the projector refuses item macros. `cargo run -p rweb-guest-build --
+the code bundles its streams carry, and the projector refuses item macros. `cargo run -p rweb-guest-build --
 <crate>` builds it with the `guest` profile (size-optimized, LTO, `panic = "abort"`) and prints
 its hash and size.
 
@@ -336,15 +338,13 @@ The SDK's guest needs the start record's `route` and `params` fields and gives u
 them; a missing `origin`, `grants` or `input` reads as empty.
 
 The SDK's guest side runs each page's render through `rweb::view::NativeView`, so its batches
-are the bytes the interpreted page gives, and turns server function calls and capability uses
+are the bytes the server's first frame gives, and turns server function calls and capability uses
 into requests. A small single-threaded executor runs the page's tasks; each call renders at
 most once per notify, and a second render in one call is folded into a snapshot, so a call
 never gives two batches. Capability values gained asynchronous methods for this
 (`OriginHttp::get`, `OriginKvStore::get`/`set`/`remove`, `Navigator::go`,
 `ClipboardRead::read`, `ClipboardWrite::write`, `FilePickerRead::pick`,
-`CrossOriginHttp::get`). Interpreted pages call some of the same uses synchronously
-(the store, navigation, clipboard writes), so a page that uses one of those cannot yet be one
-source for both.
+`CrossOriginHttp::get`).
 
 What follows is the SDK's convention, not part of the contract: the start record's `input` is
 a postcard `PageInput { props: Vec<u8>, schemas: Vec<(String, u64)> }`, the page's props and

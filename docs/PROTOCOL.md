@@ -398,7 +398,8 @@ The server sends `GUEST_MODULE` only in a full stream (not `CODE_ONLY`) of a pag
 the module lists, as the stream's first frame, before the route header: it knows the module
 from the route alone, before the loader runs. It sends `GUEST_INPUT` after the code and right
 before the props. If it cannot write the input (the props do not encode), it sends the props
-without it, and a client shows the page interpreted.
+without it, and a client that runs only guests cannot run the page (the desktop browser shows
+why).
 
 **The module in the stream.** A client that runs guest modules lists, on each full load, those
 of the page's origin it holds (`X-Rweb-Guests`, section 2: hash prefixes, at most 16). When the
@@ -412,17 +413,19 @@ send the header (that client gets the stream it always got, byte for byte), to o
 the module, in a `CODE_ONLY`, `FRAME_ONLY` or `PAGE_DATA` stream (so never in a fetch ahead),
 or after a loader failure (the `SERVER_ERROR` ends the stream).
 
-The interpreted page is complete without these frames: the code and the props are all there,
-so a client that runs the module and one that does not read the same stream, and a client
-that cannot run the module (or chose not to) shows the page interpreted. A client that runs it
-checks `contract` and `level` against its own and `size` against its module limit as soon as
+The stream with these frames still carries the page's code and props, as every full stream
+does, so a client that interprets code reads the same stream as one that runs the module. The
+reference server serves an interactive page only with a module (it does not start otherwise),
+and the desktop browser and the wasm shell run only guests: they read past the code bundle and
+drop it unread, and a page whose guest cannot run is not run (`docs/BROWSER.md`). A client that
+runs the module checks `contract` and `level` against its own and `size` against its module limit as soon as
 `GUEST_MODULE` arrives. It takes the module from those it holds (in memory, or bytes it kept on
 disk, through the same check), else from the stream when the bytes follow, else fetches it from
 `/_rweb/guest/<module>` on the page's origin. Bytes from the stream pass the fetch's checks: the
 frame's uncompressed length must be `size`, the payload must decompress to exactly that, and
 the bytes must hash to `module`, all before any engine sees them. Bytes the stream promised and
 did not bring (it ended, failed, was cut or overtaken by another navigation), or that fail a
-check, are fetched from the module's address once; a failure there is the usual fallback. The
+check, are fetched from the module's address once; a failure there is the page's failure. The
 module is compiled once its bytes verified, while the stream goes on where it can. The guest
 starts once both the compiled module and the input are there.
 
@@ -432,8 +435,7 @@ starts once both the compiled module and the input are there.
 decompression, the bytes of a view snapshot batch (`docs/VIEW.md`), exactly what the page's
 code produces on its first render from the same route values and props. A client may draw it
 at once, before it has fetched or compiled anything, and keep it until what produces the page
-takes over (`docs/BROWSER.md`). The interpreted page and the guest are complete without it: a
-reader may ignore it.
+takes over (`docs/BROWSER.md`). The guest is complete without it: a reader may ignore it.
 
 The reference server renders the page natively when the loader has produced the props: it calls
 the page's render function once with the route values (as the client's page gets them: the

@@ -1,7 +1,9 @@
 //! The HTTP server: pages in three representations, the symbol endpoint and server functions.
 //!
 //! One [`Server`] value holds everything a request needs (the [`AppBundle`] and the
-//! [`ServerConfig`]); there is no other state. Every request goes through [`Server::router`],
+//! [`ServerConfig`]); there is no other state. [`Server::new`] refuses an app with an
+//! interactive page that no guest module given serves ([`StartError`]): such a page runs only
+//! as a guest. Every request goes through [`Server::router`],
 //! whose single handler classifies the path:
 //!
 //! - `/_rweb/sym/<hash>`: an item's source, immutable;
@@ -1498,7 +1500,7 @@ fn guest_input(offer: &GuestOffer, props: &[u8]) -> Result<Frame, String> {
 }
 
 /// The input bytes an rweb guest expects ([`rweb::guest::PageInput`]) of a page whose loader
-/// produced `props`: the props, as the interpreted page gets them, and the schema hashes its
+/// produced `props`: the props, as the props frame carries them, and the schema hashes its
 /// stubs carry. What a stream's `GUEST_INPUT` frame and a page's boot data carry.
 fn page_input(offer: &GuestOffer, props: &[u8]) -> Result<Vec<u8>, String> {
     postcard::to_allocvec(&rweb::guest::PageInput {
@@ -1602,8 +1604,8 @@ fn after_load(route: &str, next: AfterLoad, outcome: Result<Loaded, ServerError>
                 }
             }
             if let (Some(offer), Frame::InitialProps(props)) = (&guest, &frame) {
-                // Refused (too large, say): the props come without it, and a client shows the
-                // page interpreted.
+                // Refused (too large, say): the props come without it, and a client that runs
+                // only guests cannot run the page (it says why).
                 let pushed = guest_input(offer, props)
                     .and_then(|f| encoder.push(&f).map_err(|e| e.to_string()));
                 if let Err(e) = pushed {

@@ -2,7 +2,9 @@
 
 `crates/rweb-runtime` is a browser tab without a window: it fetches a page's frame stream,
 assembles and verifies its code, compiles it on a sandboxed `hot-ui` engine, decodes its props,
-runs it, and carries its server function calls. It is generic over the `hot-ui` backend trait
+runs it, and carries its server function calls. A runtime made `without_interpreter` (the
+desktop browser's) does none of the code's part: it draws document and scene pages from their
+data and holds an interactive page for the embedder's guest (below). It is generic over the `hot-ui` backend trait
 and has no GPUI, tokio, threads or clocks in its core, so it builds for
 `wasm32-unknown-unknown`. Everything outside the computation comes in through small traits:
 
@@ -40,18 +42,29 @@ the module while the rest of the stream arrives; the tab never runs it. In a run
 guest engine, the frame changes nothing: the page loads and runs interpreted exactly as
 without it, with the module kept on the page (`LoadedPage::guest`).
 
-In a runtime with a guest engine, a load whose stream announced a module keeps the code as it
-arrived and does not compile it (its items still go into the symbol cache, verified, so the
+In a runtime with a guest engine, a load whose stream announced a module does not compile the
+code (in a runtime that interprets, its items still go into the symbol cache, verified, so the
 next request's digest lists them). When the `GUEST_INPUT` frame and the props have arrived, the
 tab moves to `Held` (`TabState::Held`, a `HeldPage`: the path, the route header, the module,
-the input, the code and the props), with a page id reserved and a history entry recorded: the
-embedder's guest draws the page. If the guest cannot run (a fallback, or a stop before it
-started), the embedder calls `TabHandle::compile_held`, which compiles the held code and props
-as a load that replaces the history entry and keeps the page id, so the page shows interpreted
-exactly as a load that compiled it at once. A stream that announced a module but sent no input
-is compiled at once. Going back to a held page loads it again. `TabHandle::announced_module`
+its input and the page's first frame; neither the code nor the props), with a page id reserved
+and a history entry recorded: the embedder's guest draws the page, and the tab's own part of
+it ends there. A stream that announced a module but sent no input is compiled at once in a
+runtime that interprets. Going back to a held page loads it again. `TabHandle::announced_module`
 also resolves with the held page's module, for an embedder that comes to it after the whole
 stream arrived.
+
+**Without an interpreter.** `Runtime::without_interpreter` makes a runtime that never
+interprets a page's code. A full stream's code bundle (and any deferred code) is dropped as it
+comes (`StreamItem::CodeDropped`): never decompressed, verified, cached, completed from the
+symbol endpoint or compiled, and not counted in the tab's memory; no symbol cache store is
+opened. A page whose stream announces a module, with its input, to a runtime with a guest
+engine is held as above. Every other interactive page fails with `TabError::NoGuest`: the
+stream announced no module (`NotOffered`), announced it without its input (`NoInput`), or the
+runtime has no engine (`NoEngine`); nothing of its code is fetched or held. Document and scene
+pages come as their data (`with_page_data`). The skew upgrade below never happens in such a
+runtime: its pages call server functions only from a guest, whose `409` is answered `stale`.
+`TabHandle::open_with_props` (a code-only request with the caller's props) still interprets
+what it asks for.
 
 A runtime with a guest engine lists, on every full page request, the guest modules of the
 tab's origin it holds (`X-Rweb-Guests`, `docs/PROTOCOL.md` section 2; `cache::kept`, below).
@@ -657,8 +670,8 @@ desktop browser does the latter for a page whose stream announced a module
   `GuestPage::has_work` (input or answers wait and nothing drives it: call `settle`), and
   `GuestPage::stale_answers` (server function calls answered `stale`: the server runs another
   build, and the page should be loaded again).
-- **Requests** are carried out by the code interpreted pages use: a `call` by the same server
-  function exchange (a `409` is answered `stale` with the server's schema, and no upgrade
+- **Requests** are carried out by the code interpreted pages use too: a `call` by the same
+  server function exchange (a `409` is answered `stale` with the server's schema, and no upgrade
   happens); the capability commands by the same checks and work as the capability methods
   (`capuse`, shared with `bridge`): the grant table, the store, the navigation queue
   (`GuestPage::take_navigation_requests`), the embedder. The page's grants are minted when it

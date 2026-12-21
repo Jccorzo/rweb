@@ -4,8 +4,9 @@ Every rweb page is complete HTML (`docs/PROTOCOL.md` section 3.2). In an ordinar
 **wasm shell** (`apps/rweb-wasm-shell`) makes an interactive page interactive: a small host
 that runs the page's **guest module** (`docs/GUEST.md`) with the browser's own WebAssembly, in
 a dedicated worker, and applies the view batches it hands back to the DOM the server wrote. It
-links no interpreter. A server opts in by serving the shell's files and a guest module; without
-them, or with scripting off, the HTML is the page.
+links no interpreter. A server opts in by serving the shell's files (it serves an app with
+interactive pages only with a guest module for them); without the shell's files, or with
+scripting off, the HTML is the page.
 
 ```text
 cargo run -p rweb-guest-build -- rweb-example-orders-guest
@@ -28,13 +29,13 @@ route the guest module serves. Everything else loads no script at all:
 | Page | What the browser gets |
 |---|---|
 | Interactive, with a guest module for its route | The first frame in `<main>`; the head preloads the guest module and the shell; the shell takes the page over. |
-| Interactive, no guest module | The first frame, no script. Its buttons do nothing in an ordinary browser. |
+| Interactive, no guest module | Not served: the reference server does not start while an interactive page has no module (an older server's page: the first frame, no script, its buttons doing nothing). |
 | Document | The document, no script. |
 | 3D scene | The server's HTML, no script (the shell does not draw scenes). |
 | Error page | The server's HTML, no script. |
 
-The rweb browser is not affected: it asks for frame streams, and still gets code
-(`X-Rweb-Mode: code`) when it interprets a page. The shell never asks for code.
+The rweb browser is not affected: it asks for frame streams, and runs the same guest modules.
+Neither it nor the shell asks for code.
 
 ## How a page starts
 

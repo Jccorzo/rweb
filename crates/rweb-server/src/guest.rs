@@ -1,5 +1,5 @@
-//! An app's guest module (`docs/GUEST.md`): its pages compiled to WebAssembly, which a
-//! browser that can run guests runs instead of the pages' code.
+//! An app's guest module (`docs/GUEST.md`): its interactive pages compiled to WebAssembly, the
+//! only way a browser runs them.
 //!
 //! The app gives the server its module once, at startup ([`GuestModule::from_path`] or
 //! [`GuestModule::from_bytes`], then [`crate::http::ServerConfig::with_guest`]). Loading it
@@ -15,8 +15,10 @@
 //! - it names no route, names one twice, names a route the app does not have, or names a
 //!   document page (only interactive pages run as guests).
 //!
-//! Without a module the server works exactly as it does with none: no page is announced and
-//! the module endpoint answers `404`.
+//! An app with an interactive page needs a module that serves it: without one
+//! [`crate::http::Server::new`] refuses to start ([`crate::http::StartError`]). An app with no
+//! interactive page needs none; no page is announced then, and the module endpoint answers
+//! `404`.
 
 use std::fmt;
 use std::path::Path;
