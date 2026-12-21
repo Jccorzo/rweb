@@ -166,6 +166,8 @@ fn a_held_page_s_module_bytes_arrive_after_its_props_and_are_handed_out_once() {
     assert!(poll_once(&mut nav).is_none());
     assert!(is_held(&t));
     assert!(poll_once(&mut bytes).is_none());
+    // The held page's module is the one announced, for an embedder that comes late to it.
+    assert_eq!(run(h.announced_module()).map(|g| g.module), Some(hash.0));
 
     pipe.push(&last);
     pipe.close();

@@ -135,8 +135,70 @@ enum Seen {
     Module,
     /// The rest of the actions page's stream (its first frame, input and props) went out.
     Props,
+    /// The module's bytes went out in the actions page's stream, after its props.
+    Bytes,
     /// A server function call.
     Call,
+}
+
+/// A request's path and its `X-Rweb-Guests` value.
+type Asked = (String, Option<String>);
+
+/// What the server does to the module's bytes in the actions page's stream (its last chunk,
+/// the `GUEST_BYTES_ZSTD` frame).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StreamBytes {
+    /// Sends them as they are.
+    Serve,
+    /// Sends another module's bytes (one byte changed), compressed, of the same size.
+    WrongHash,
+    /// Sends one byte more than announced (and says so in the frame).
+    WrongSize,
+    /// Sends a payload that is not zstd.
+    Garbage,
+    /// Says they decompress to more than a frame may hold.
+    OverLimit,
+    /// Ends the stream before them.
+    Cut,
+    /// Ends the stream halfway through them.
+    CutInside,
+}
+
+/// The `GUEST_BYTES_ZSTD` frame `chunk` as `mode` makes it (`None`: not sent).
+fn mangle(chunk: &[u8], mode: StreamBytes) -> Option<Vec<u8>> {
+    const HEADER: usize = rweb_protocol::frame::FRAME_HEADER_LEN;
+    let declared = u32::from_le_bytes(chunk[1..5].try_into().unwrap());
+    let raw = || zstd::decode_all(&chunk[HEADER..]).unwrap();
+    let frame = |declared: u32, payload: &[u8]| {
+        let mut out = vec![chunk[0]];
+        out.extend_from_slice(&declared.to_le_bytes());
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(payload);
+        out
+    };
+    match mode {
+        StreamBytes::Serve => Some(chunk.to_vec()),
+        StreamBytes::WrongHash => {
+            let mut bytes = raw();
+            bytes[100] ^= 0xFF;
+            Some(frame(declared, &zstd::encode_all(&bytes[..], 3).unwrap()))
+        }
+        StreamBytes::WrongSize => {
+            let mut bytes = raw();
+            bytes.push(0);
+            Some(frame(
+                declared + 1,
+                &zstd::encode_all(&bytes[..], 3).unwrap(),
+            ))
+        }
+        StreamBytes::Garbage => Some(frame(declared, &[0xAB; 64])),
+        StreamBytes::OverLimit => Some(frame(
+            rweb_protocol::frame::MAX_FRAME_BYTES + 1,
+            &chunk[HEADER..],
+        )),
+        StreamBytes::Cut => None,
+        StreamBytes::CutInside => Some(chunk[..chunk.len() / 2].to_vec()),
+    }
 }
 
 /// The rest of a body after its first chunk waits at `gate`: the actions page's first chunk
@@ -166,6 +228,12 @@ struct Served {
     module_gate: Arc<Gate>,
     /// The actions page's props wait here.
     props_gate: Arc<Gate>,
+    /// The module's bytes in the actions page's stream wait here.
+    bytes_gate: Arc<Gate>,
+    /// What happens to them.
+    bytes: Arc<Mutex<StreamBytes>>,
+    /// Every request's path and `X-Rweb-Guests` value, in order.
+    requests: Arc<Mutex<Vec<Asked>>>,
     seen: Arc<Mutex<Vec<Seen>>>,
     /// Notified when a module request is noted in `seen`.
     seen_changed: Arc<std::sync::Condvar>,
@@ -187,6 +255,9 @@ impl Served {
         let (shared, mode) = (app.clone(), answer.clone());
         let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (module_gate, props_gate) = (Gate::opened(), Gate::opened());
+        let bytes_gate = Gate::opened();
+        let bytes = Arc::new(Mutex::new(StreamBytes::Serve));
+        let requests = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::new(Mutex::new(Vec::new()));
         let seen_changed = Arc::new(std::sync::Condvar::new());
         let (mg, pg, sn, sc) = (
@@ -195,6 +266,7 @@ impl Served {
             seen.clone(),
             seen_changed.clone(),
         );
+        let (bg, bm, rq) = (bytes_gate.clone(), bytes.clone(), requests.clone());
         rt.spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
@@ -202,8 +274,16 @@ impl Served {
                 };
                 let (shared, mode, asked) = (shared.clone(), mode.clone(), asked.clone());
                 let (mg, pg, sn, sc) = (mg.clone(), pg.clone(), sn.clone(), sc.clone());
+                let (bg, bm, rq) = (bg.clone(), bm.clone(), rq.clone());
                 let service = hyper::service::service_fn(move |req: hyper::Request<Incoming>| {
                     let router = shared.lock().unwrap().clone();
+                    rq.lock().unwrap().push((
+                        req.uri().path().to_owned(),
+                        req.headers()
+                            .get(rweb_protocol::http::HEADER_GUESTS)
+                            .map(|v| v.to_str().unwrap().to_owned()),
+                    ));
+                    let (bg, bm) = (bg.clone(), bm.clone());
                     let sc = sc.clone();
                     let module = req.uri().path().starts_with("/_rweb/guest/");
                     let actions = req.uri().path() == ACTIONS;
@@ -234,7 +314,11 @@ impl Served {
                         if actions {
                             let response = router.oneshot(req).await?;
                             let (parts, body) = response.into_parts();
-                            return Ok(hyper::Response::from_parts(parts, hold_rest(body, pg, sn)));
+                            let mode = *bm.lock().unwrap();
+                            return Ok(hyper::Response::from_parts(
+                                parts,
+                                hold_rest(body, pg, (bg, mode), sn),
+                            ));
                         }
                         match (module, answer) {
                             (true, ModuleAnswer::NotFound) => Ok(hyper::Response::builder()
@@ -273,9 +357,38 @@ impl Served {
             answer,
             module_gate,
             props_gate,
+            bytes_gate,
+            bytes,
+            requests,
             seen,
             seen_changed,
         }
+    }
+
+    /// The paths requested so far, in order.
+    fn paths(&self) -> Vec<String> {
+        self.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(p, _)| p.clone())
+            .collect()
+    }
+
+    /// The `X-Rweb-Guests` values of the requests for `path`, in order.
+    fn listed(&self, path: &str) -> Vec<Option<String>> {
+        self.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(p, _)| p == path)
+            .map(|(_, v)| v.clone())
+            .collect()
+    }
+
+    /// What the server does to the module's bytes in the actions page's stream from now on.
+    fn stream_bytes(&self, mode: StreamBytes) {
+        *self.bytes.lock().unwrap() = mode;
     }
 
     /// Waits until the server has seen `n` module requests (and decided their answers). The
@@ -312,10 +425,12 @@ impl Served {
     }
 }
 
-/// `body` with everything after its first chunk held at `gate` (noted in `seen` when it goes).
+/// `body` with everything after its first chunk held at `gate` (noted in `seen` when it goes),
+/// and the module's bytes, if they follow, held at the second gate and sent as its mode says.
 fn hold_rest(
     body: axum::body::Body,
     gate: Arc<Gate>,
+    (bytes_gate, mode): (Arc<Gate>, StreamBytes),
     seen: Arc<Mutex<Vec<Seen>>>,
 ) -> axum::body::Body {
     let (tx, rx) = tokio::sync::mpsc::channel(16);
@@ -330,10 +445,24 @@ fn hold_rest(
             let Some(chunk) = next else {
                 return;
             };
-            if !first {
-                gate.pass().await;
-                seen.lock().unwrap().push(Seen::Props);
-            }
+            let chunk = match chunk {
+                // The module's bytes: their own chunk, the last.
+                Ok(c) if !first && c.first() == Some(&0x45) => {
+                    bytes_gate.pass().await;
+                    let Some(c) = mangle(&c, mode) else {
+                        return;
+                    };
+                    seen.lock().unwrap().push(Seen::Bytes);
+                    Ok(axum::body::Bytes::from(c))
+                }
+                c => {
+                    if !first {
+                        gate.pass().await;
+                        seen.lock().unwrap().push(Seen::Props);
+                    }
+                    c
+                }
+            };
             first = false;
             if tx.send(chunk).await.is_err() {
                 return;
@@ -356,16 +485,32 @@ fn orders_module() -> Vec<u8> {
         .clone()
 }
 
-/// `server` (its app as it is) offering `module`.
+/// `server` (its app as it is) offering `module` at its address only: the bytes never come
+/// in a page's stream (a bound of 0), so these tests see the module fetched.
 fn offering(server: &Server, module: Vec<u8>) -> Server {
-    let bundle = server.bundle().clone();
-    let module = GuestModule::from_bytes(module, &bundle).unwrap();
-    Server::new(bundle, ServerConfig::default().with_guest(module))
+    offering_with(
+        server,
+        module,
+        ServerConfig::default().with_module_in_stream_limit(0),
+    )
 }
 
-/// The example's server offering its guest module.
+/// `server` (its app as it is) offering `module` with `config`.
+fn offering_with(server: &Server, module: Vec<u8>, config: ServerConfig) -> Server {
+    let bundle = server.bundle().clone();
+    let module = GuestModule::from_bytes(module, &bundle).unwrap();
+    Server::new(bundle, config.with_guest(module))
+}
+
+/// The example's server offering its guest module at its address only.
 fn orders_server() -> Server {
     offering(&support::server(), orders_module())
+}
+
+/// The example's server offering its guest module as a server does by default: its bytes in
+/// the page's stream for a client that lacks them.
+fn streaming_server() -> Server {
+    offering_with(&support::server(), orders_module(), ServerConfig::default())
 }
 
 /// A module written by hand that describes itself as the actions page: `start` and `input` are
@@ -1351,4 +1496,220 @@ fn a_frame_fetched_ahead_shows_at_the_click_and_its_clicks_reach_the_guest_once(
     );
     assert_eq!(calls(&served), 1);
     assert_eq!(t.frames_replaced(), 0);
+}
+
+// ---- the module in the page's own stream -------------------------------------------------------
+
+/// Where the tab's runtime had each guest module from, in order (its transfer log).
+fn module_from(t: &BrowserTab) -> Vec<rweb_runtime::guest::ModuleFrom> {
+    t.runtime_tab()
+        .unwrap()
+        .handle()
+        .context()
+        .stats
+        .log()
+        .into_iter()
+        .filter_map(|e| match e.kind {
+            rweb_runtime::transport::TransferKind::Module { from, .. } => Some(from),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The `X-Rweb-Guests` value listing the orders module.
+fn listing_orders() -> String {
+    let mut held = rweb_protocol::http::HeldGuests::new();
+    held.push(&rweb_runtime::guest::ModuleHash::of(&orders_module()).0);
+    held.to_header()
+}
+
+fn bytes_sent(served: &Served) -> usize {
+    served.seen().iter().filter(|s| **s == Seen::Bytes).count()
+}
+
+/// The page works: a click calls the server function and shows its answer.
+fn interactive(t: &mut BrowserTab) {
+    click(t, "refresh");
+    let (frame, _) = element(t);
+    assert!(
+        frame.find("status").unwrap().text().contains("Ada"),
+        "{}",
+        frame.text()
+    );
+}
+
+#[test]
+fn a_first_visit_is_one_request_and_the_page_is_interactive_without_asking_for_the_module() {
+    use rweb_runtime::guest::ModuleFrom;
+    let served = Served::start(streaming_server());
+    let mut t = tab(true);
+    open(&mut t, &served, ACTIONS);
+    assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
+    // One request: the page's, saying the client holds none of the origin's modules.
+    assert_eq!(served.paths(), [ACTIONS]);
+    assert_eq!(served.listed(ACTIONS), [Some(String::new())]);
+    assert_eq!(served.seen(), [Seen::Props, Seen::Bytes]);
+    assert_eq!(module_from(&t), [ModuleFrom::Stream]);
+    assert!(
+        producer_line(&t).contains("in the stream"),
+        "{}",
+        producer_line(&t)
+    );
+    let lines = Snapshot::of(&t).transfer_lines();
+    assert!(
+        lines.iter().any(|l| l.contains("guest bytes"))
+            && lines.iter().any(|l| l.contains("module  in the stream")),
+        "{lines:#?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.contains("/_rweb/guest/")),
+        "{lines:#?}"
+    );
+    // The server's first frame went before the bytes, and the guest took over from it.
+    assert_eq!(
+        t.frame_phase(),
+        Some(FramePhase::TakenOver(Takeover::Matched {
+            by: TakenBy::Guest,
+            delivered: 0
+        }))
+    );
+    interactive(&mut t);
+
+    // The same process again: it lists the module and gets no bytes, and the guest runs
+    // from memory.
+    let nav = t.reload();
+    drive(&mut t, nav);
+    assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
+    assert_eq!(served.listed(ACTIONS)[1], Some(listing_orders()));
+    assert_eq!(bytes_sent(&served), 1);
+    assert_eq!(module_requests(&served), 0);
+    assert_eq!(module_from(&t).last(), Some(&ModuleFrom::Memory));
+    assert!(
+        producer_line(&t).contains("from memory"),
+        "{}",
+        producer_line(&t)
+    );
+}
+
+#[test]
+fn a_new_process_lists_the_module_it_kept_gets_no_bytes_and_fetches_one_that_went_bad() {
+    use rweb_runtime::guest::ModuleFrom;
+    let served = Served::start(streaming_server());
+    let dir = TempDir::new("streamed");
+    let module = orders_module();
+    let hash = rweb_runtime::guest::ModuleHash::of(&module);
+
+    // The first process has the bytes from the stream, and keeps them on disk.
+    let (mut first, _) = process_tab(&dir.0);
+    open(&mut first, &served, ACTIONS);
+    assert_eq!(first.guest_phase(), Some(GuestPhase::Running));
+    assert_eq!((bytes_sent(&served), module_requests(&served)), (1, 0));
+    let path = rweb_runtime::cache::modules::ModuleStore::open(&dir.0, usize::MAX)
+        .unwrap()
+        .path_of(&served.origin, &hash);
+    assert_eq!(std::fs::read(&path).unwrap(), module);
+    drop(first);
+
+    // The next lists it, gets no bytes, asks for nothing, and runs it from disk.
+    let (mut second, _) = process_tab(&dir.0);
+    open(&mut second, &served, ACTIONS);
+    assert_eq!(second.guest_phase(), Some(GuestPhase::Running));
+    assert_eq!(served.listed(ACTIONS)[1], Some(listing_orders()));
+    assert_eq!((bytes_sent(&served), module_requests(&served)), (1, 0));
+    assert_eq!(module_from(&second), [ModuleFrom::Disk]);
+    interactive(&mut second);
+    drop(second);
+
+    // Kept bytes that went bad are still listed (by name): no bytes come, the read finds them
+    // bad, and the module is fetched from its address, once.
+    let mut bad = module.clone();
+    bad[100] ^= 0xFF;
+    std::fs::write(&path, &bad).unwrap();
+    let (mut third, _) = process_tab(&dir.0);
+    open(&mut third, &served, ACTIONS);
+    assert_eq!(third.guest_phase(), Some(GuestPhase::Running));
+    assert_eq!((bytes_sent(&served), module_requests(&served)), (1, 1));
+    assert_eq!(module_from(&third), [ModuleFrom::Fetched]);
+    assert_eq!(std::fs::read(&path).unwrap(), module);
+}
+
+#[test]
+fn bytes_that_do_not_arrive_or_do_not_check_are_asked_for_once_and_the_page_ends_as_before() {
+    use rweb_runtime::guest::ModuleFrom;
+    let served = Served::start(streaming_server());
+    for mode in [
+        StreamBytes::WrongHash,
+        StreamBytes::WrongSize,
+        StreamBytes::Garbage,
+        StreamBytes::OverLimit,
+        StreamBytes::Cut,
+        StreamBytes::CutInside,
+    ] {
+        served.stream_bytes(mode);
+        // The module's address answers: the guest runs from the bytes fetched.
+        let before = module_requests(&served);
+        let mut t = tab(true);
+        open(&mut t, &served, ACTIONS);
+        assert_eq!(t.guest_phase(), Some(GuestPhase::Running), "{mode:?}");
+        assert_eq!(module_requests(&served), before + 1, "{mode:?}: asked once");
+        assert_eq!(module_from(&t), [ModuleFrom::Fetched], "{mode:?}");
+        interactive(&mut t);
+
+        // It does not: the page shows interpreted, as when a fetch fails, after one ask.
+        served.answer(ModuleAnswer::NotFound);
+        let before = module_requests(&served);
+        let t = falls_back(&served, GuestStep::Fetch);
+        assert_eq!(module_requests(&served), before + 1, "{mode:?}: asked once");
+        assert!(t.notice().unwrap().contains("404"), "{:?}", t.notice());
+        served.answer(ModuleAnswer::Serve);
+    }
+}
+
+#[test]
+fn bytes_of_an_overtaken_navigation_land_nowhere() {
+    let served = Served::start(streaming_server());
+    served.bytes_gate.close();
+    let (mut t, engine) = tab_and_engine();
+    let mut first = t.submit(&served.url(ACTIONS)).unwrap();
+    // Held, waiting for the bytes that follow the props.
+    let held = poll_until(&mut first.future, || {
+        held_page(&t).is_some() && t.guest_progress() == Some(GuestPhase::Fetching)
+    });
+    assert!(
+        held.is_none(),
+        "the navigation ended before the page was held"
+    );
+    let mut second = t.submit(&served.url("/orders")).unwrap();
+    let result = poll_until(&mut second.future, || false).unwrap();
+    served.bytes_gate.open();
+    finish_overtaken(&mut t, first);
+    let next = t.finished(second.generation, result).next();
+    drive(&mut t, next);
+    // The newer page shows, interpreted; nothing of the older one's module was taken.
+    assert_eq!(t.guest_phase(), None);
+    assert_eq!(engine.cached_modules(), 0, "nothing was compiled");
+    assert_eq!(module_requests(&served), 0, "nothing was asked for");
+    assert!(t.address().unwrap().path.starts_with("/orders"));
+    assert!(matches!(t.load_state(), LoadState::Ready { .. }));
+}
+
+#[test]
+fn a_module_over_the_server_s_bound_is_announced_and_fetched() {
+    use rweb_runtime::guest::ModuleFrom;
+    let served = Served::start(offering_with(
+        &support::server(),
+        orders_module(),
+        ServerConfig::default().with_module_in_stream_limit(1024),
+    ));
+    let mut t = tab(true);
+    open(&mut t, &served, ACTIONS);
+    assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
+    assert_eq!(served.listed(ACTIONS), [Some(String::new())]);
+    assert_eq!((bytes_sent(&served), module_requests(&served)), (0, 1));
+    assert_eq!(module_from(&t), [ModuleFrom::Fetched]);
+    assert!(
+        producer_line(&t).contains("fetched"),
+        "{}",
+        producer_line(&t)
+    );
 }

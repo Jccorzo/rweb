@@ -490,6 +490,13 @@ impl Snapshot {
                     TransferKind::Frame { kind, bytes } => {
                         format!("{at}  {kind}  {}", bytes_text(*bytes as u64))
                     }
+                    TransferKind::Module { from, bytes } => {
+                        format!(
+                            "{at}  module  {}  {}",
+                            from.name(),
+                            bytes_text(*bytes as u64)
+                        )
+                    }
                 }
             })
             .collect()

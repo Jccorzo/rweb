@@ -1030,12 +1030,14 @@ impl BrowserTab {
                 if let Some((cell, runtime)) = &guest
                     && let Some(offer) = h.announced_module().await
                 {
+                    let (tab, module) = (&h, offer.module);
                     let prepare = crate::guest::prepare(
                         cell.clone(),
                         epoch,
                         runtime.clone(),
                         h.context(),
                         offer,
+                        async move { tab.streamed_module(&module).await },
                     );
                     let frame = async {
                         if let Some(frame) = h.first_frame().await {
@@ -2121,7 +2123,11 @@ impl BrowserTab {
             return Some(Producer::GuestsOff { module });
         }
         Some(match self.guest_phase() {
-            Some(phase) => Producer::Guest { module, phase },
+            Some(phase) => Producer::Guest {
+                module,
+                phase,
+                from: self.guest.borrow().module_from(),
+            },
             // Announced, but the navigation that would start it was stopped.
             None => Producer::NotStarted { module },
         })
@@ -2248,6 +2254,8 @@ pub enum Producer {
         module: rweb_runtime::guest::ModuleHash,
         /// How it stands.
         phase: GuestPhase,
+        /// Where its bytes came from, once they verified.
+        from: Option<rweb_runtime::guest::ModuleFrom>,
     },
 }
 
@@ -2266,13 +2274,25 @@ impl Producer {
             Self::Guest {
                 phase: GuestPhase::FellBack { step, reason },
                 module,
+                ..
             } => format!(
                 "interpreted (guest module {module} could not be {}: {reason})",
                 step.label()
             ),
-            Self::Guest { module, phase } => {
-                format!("guest module {module} ({})", phase.name())
-            }
+            Self::Guest {
+                module,
+                phase,
+                from: Some(from),
+            } => format!(
+                "guest module {module} ({}; module {})",
+                phase.name(),
+                from.name()
+            ),
+            Self::Guest {
+                module,
+                phase,
+                from: None,
+            } => format!("guest module {module} ({})", phase.name()),
         }
     }
 }
@@ -2320,12 +2340,14 @@ async fn after_load(
         }
     };
     if !cell.borrow().has_run(epoch) {
+        let module = held.module.module;
         let prepare = crate::guest::prepare(
             cell.clone(),
             epoch,
             runtime.clone(),
             h.context(),
             held.module.clone(),
+            async move { h.streamed_module(&module).await },
         );
         join(prepare, frame).await;
     } else {

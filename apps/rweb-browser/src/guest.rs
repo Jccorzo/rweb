@@ -16,8 +16,12 @@
 //!
 //! ```text
 //!   (none) ──announce──▶ Announced            (the stream's first frame named a module)
-//!   Announced ──Fetch──▶ Fetching             Announced ──Fail(offer)──▶ FellBack
-//!   Fetching ──Verified──▶ Compiling          Fetching ──Fail(fetch | verify)──▶ FellBack
+//!   Announced ──Verified(memory | disk)──▶ Compiling   (the runtime held it already)
+//!   Announced ──Fetch(stream | address)──▶ Fetching    Announced ──Fail(offer)──▶ FellBack
+//!   Fetching(stream) ──Verified(stream)──▶ Compiling   (the bytes after the props checked)
+//!   Fetching(stream) ──Refetch──▶ Fetching(address)    (they did not come, or did not check)
+//!   Fetching(address) ──Verified(fetched | memory | disk)──▶ Compiling
+//!   Fetching(address) ──Fail(fetch | verify)──▶ FellBack
 //!   Compiling ──Compiled(module)──▶ Compiled  Compiling ──Fail(compile)──▶ FellBack
 //!   Compiled ──Start(page)──▶ Page            (only once a page is bound)
 //!   Page ──Fail(compile | start)──▶ FellBack  (the guest page closes)
@@ -25,6 +29,14 @@
 //!   any unbound ──Bind(page)──▶ same          (the page was held: its key and path)
 //!   any ──begin──▶ (none)                     (a new navigation, stop, close: the page closes)
 //! ```
+//!
+//! Where the module's bytes come from is part of the run: a run that is fetching says whether
+//! it waits for the bytes in the page's stream or asked the module's address, and from
+//! `Compiling` on it says where they came from ([`ModuleFrom`]: in the stream, from memory,
+//! from disk, fetched), which devtools show. Bytes the stream promised and did not bring (it
+//! ended, failed, or was overtaken), or that did not check, move the run to its address once:
+//! `Refetch` applies only to a run waiting for the stream, so a module is never asked for
+//! twice. From there the fetch's own failures are today's fallbacks.
 //!
 //! Once it is a [`GuestRun::Page`], the guest page's own state (`rweb_runtime::guest`) says
 //! whether it starts, runs or stopped; [`GuestCell::phase`] derives the one [`GuestPhase`]
@@ -92,7 +104,9 @@ use std::rc::Rc;
 use std::task::{Poll, Waker};
 
 use rweb::data::PageData;
-use rweb_protocol::payload::GuestModule as Offer;
+use rweb_protocol::frame::Compressed;
+use rweb_protocol::payload::{GuestBytes, GuestModule as Offer};
+pub use rweb_runtime::guest::ModuleFrom;
 use rweb_runtime::guest::{
     GuestModule, GuestPage, GuestPageInfo, GuestState, ModuleFetchError, ModuleHash,
 };
@@ -129,19 +143,29 @@ impl GuestStep {
     }
 }
 
+/// Where a run that is fetching its module waits for the bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Awaiting {
+    /// In the page's own stream, after its props (the announcement said they follow).
+    Stream,
+    /// At the module's address (`/_rweb/guest/<hash>`).
+    Address,
+}
+
 /// The tab's guest, for the navigation that announced it. Moved by [`GuestCell::advance`]
 /// only.
 pub enum GuestRun {
     /// The page's stream announced a module; nothing is fetched yet.
     Announced,
-    /// The module is being fetched.
-    Fetching,
-    /// The module verified; the engine compiles it (or waits for its turn to).
-    Compiling,
+    /// The module is being fetched: its bytes are awaited where this says.
+    Fetching(Awaiting),
+    /// The module verified (its bytes came from where this says); the engine compiles it (or
+    /// waits for its turn to).
+    Compiling(ModuleFrom),
     /// Compiled: it starts once the page is held and bound.
-    Compiled(Rc<dyn GuestModule>),
+    Compiled(Rc<dyn GuestModule>, ModuleFrom),
     /// The guest page runs it: its own state says whether it starts, runs or stopped.
-    Page(Rc<GuestPage>),
+    Page(Rc<GuestPage>, ModuleFrom),
     /// It could not run: the page shows interpreted.
     FellBack {
         /// Where it failed.
@@ -155,10 +179,10 @@ impl std::fmt::Debug for GuestRun {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Announced => f.write_str("Announced"),
-            Self::Fetching => f.write_str("Fetching"),
-            Self::Compiling => f.write_str("Compiling"),
-            Self::Compiled(_) => f.write_str("Compiled"),
-            Self::Page(p) => write!(f, "Page({})", p.state().name()),
+            Self::Fetching(a) => write!(f, "Fetching({a:?})"),
+            Self::Compiling(from) => write!(f, "Compiling({from:?})"),
+            Self::Compiled(_, from) => write!(f, "Compiled({from:?})"),
+            Self::Page(p, from) => write!(f, "Page({}, {from:?})", p.state().name()),
             Self::FellBack { step, reason } => write!(f, "FellBack({step:?}: {reason})"),
         }
     }
@@ -213,10 +237,13 @@ impl GuestPhase {
 
 /// What moves a [`GuestRun`].
 pub enum GuestMove {
-    /// Fetching begins.
-    Fetch,
-    /// The module verified; the engine compiles it.
-    Verified,
+    /// Fetching begins: the bytes are awaited there.
+    Fetch(Awaiting),
+    /// The bytes the stream promised did not come or did not check: the module is fetched
+    /// from its address.
+    Refetch,
+    /// The module verified, its bytes having come from there; the engine compiles it.
+    Verified(ModuleFrom),
     /// The engine compiled it.
     Compiled(Rc<dyn GuestModule>),
     /// The runtime tab held the page the module is for: `page`, loaded from `path`.
@@ -489,7 +516,7 @@ impl GuestCell {
     /// carry from now on.
     pub fn begin(&mut self) -> u64 {
         if let Some(Run {
-            run: GuestRun::Page(p),
+            run: GuestRun::Page(p, _),
             ..
         }) = self.run.take()
         {
@@ -557,22 +584,41 @@ impl GuestCell {
                 let before_page = matches!(
                     r.run,
                     GuestRun::Announced
-                        | GuestRun::Fetching
-                        | GuestRun::Compiling
-                        | GuestRun::Compiled(_)
+                        | GuestRun::Fetching(_)
+                        | GuestRun::Compiling(_)
+                        | GuestRun::Compiled(..)
                 );
                 match (&r.run, &mv) {
-                    (GuestRun::Announced, GuestMove::Fetch) => true,
-                    (GuestRun::Fetching, GuestMove::Verified) => true,
-                    (GuestRun::Compiling, GuestMove::Compiled(_)) => true,
-                    (GuestRun::Compiled(_), GuestMove::Start(_)) => r.bound.is_some(),
+                    (GuestRun::Announced, GuestMove::Fetch(_)) => true,
+                    // What the runtime held already: no fetch.
+                    (
+                        GuestRun::Announced,
+                        GuestMove::Verified(ModuleFrom::Memory | ModuleFrom::Disk),
+                    ) => true,
+                    (GuestRun::Fetching(Awaiting::Stream), GuestMove::Refetch) => true,
+                    (
+                        GuestRun::Fetching(Awaiting::Stream),
+                        GuestMove::Verified(ModuleFrom::Stream),
+                    ) => true,
+                    // The runtime may find it held when it goes to fetch it (another tab
+                    // kept it meanwhile).
+                    (GuestRun::Fetching(Awaiting::Address), GuestMove::Verified(from)) => {
+                        *from != ModuleFrom::Stream
+                    }
+                    (GuestRun::Compiling(_), GuestMove::Compiled(_)) => true,
+                    (GuestRun::Compiled(..), GuestMove::Start(_)) => r.bound.is_some(),
                     // Also a run that fell back while it was prepared: the page shows why.
                     (_, GuestMove::Bind { .. }) => r.bound.is_none(),
                     (_, GuestMove::Fail { step, .. }) => match (&r.run, step) {
                         (_, GuestStep::Offer) => before_page,
-                        (GuestRun::Fetching, GuestStep::Fetch | GuestStep::Verify) => true,
-                        (GuestRun::Compiling, GuestStep::Compile) => true,
-                        (GuestRun::Page(_), GuestStep::Compile | GuestStep::Start) => true,
+                        // Bytes from the stream that fail are fetched again (`Refetch`): only
+                        // the fetch from the module's address fails a run.
+                        (
+                            GuestRun::Fetching(Awaiting::Address),
+                            GuestStep::Fetch | GuestStep::Verify,
+                        ) => true,
+                        (GuestRun::Compiling(_), GuestStep::Compile) => true,
+                        (GuestRun::Page(..), GuestStep::Compile | GuestStep::Start) => true,
                         _ => false,
                     },
                     _ => false,
@@ -587,11 +633,27 @@ impl GuestCell {
         let Some(run) = self.run.as_mut() else {
             return Advanced::Refused;
         };
+        let from = match &run.run {
+            GuestRun::Compiling(from) | GuestRun::Compiled(_, from) => Some(*from),
+            _ => None,
+        };
         let next = match mv {
-            GuestMove::Fetch => GuestRun::Fetching,
-            GuestMove::Verified => GuestRun::Compiling,
-            GuestMove::Compiled(m) => GuestRun::Compiled(m),
-            GuestMove::Start(p) => GuestRun::Page(p),
+            GuestMove::Fetch(awaiting) => GuestRun::Fetching(awaiting),
+            GuestMove::Refetch => GuestRun::Fetching(Awaiting::Address),
+            GuestMove::Verified(from) => GuestRun::Compiling(from),
+            // Where the bytes came from carries on (the guard above let these through only
+            // from `Compiling` and `Compiled`, which say it).
+            GuestMove::Compiled(m) => match from {
+                Some(from) => GuestRun::Compiled(m, from),
+                None => return Advanced::Refused,
+            },
+            GuestMove::Start(p) => match from {
+                Some(from) => GuestRun::Page(p, from),
+                None => {
+                    p.close();
+                    return Advanced::Refused;
+                }
+            },
             GuestMove::Fail { step, reason } => GuestRun::FellBack { step, reason },
             GuestMove::Bind { page, path } => {
                 run.bound = Some(Bound { page, path });
@@ -600,7 +662,7 @@ impl GuestCell {
             }
             GuestMove::Frame(_) => return Advanced::Refused,
         };
-        if let GuestRun::Page(p) = std::mem::replace(&mut run.run, next) {
+        if let GuestRun::Page(p, _) = std::mem::replace(&mut run.run, next) {
             p.close();
         }
         self.touch();
@@ -615,7 +677,7 @@ impl GuestCell {
         }
         let started = matches!(
             &self.run,
-            Some(Run { run: GuestRun::Page(p), .. }) if p.started()
+            Some(Run { run: GuestRun::Page(p, _), .. }) if p.started()
         );
         // The server's first frame comes in a guest page's stream: without a run (no module
         // announced) there is none to show.
@@ -821,7 +883,26 @@ impl GuestCell {
     /// The guest page of page `page`, once it started.
     pub fn page(&self, page: (TabId, PageId)) -> Option<Rc<GuestPage>> {
         match self.bound_to(page)?.run {
-            GuestRun::Page(ref p) => Some(p.clone()),
+            GuestRun::Page(ref p, _) => Some(p.clone()),
+            _ => None,
+        }
+    }
+
+    /// Where this epoch's module bytes came from, once they verified (`None` before, and for
+    /// a run that fell back).
+    pub fn module_from(&self) -> Option<ModuleFrom> {
+        match self.run.as_ref()?.run {
+            GuestRun::Compiling(from) | GuestRun::Compiled(_, from) | GuestRun::Page(_, from) => {
+                Some(from)
+            }
+            _ => None,
+        }
+    }
+
+    /// Where this epoch's run waits for its module's bytes, while it fetches them.
+    pub fn awaiting(&self) -> Option<Awaiting> {
+        match self.run.as_ref()?.run {
+            GuestRun::Fetching(a) => Some(a),
             _ => None,
         }
     }
@@ -839,7 +920,7 @@ impl GuestCell {
     /// The module this epoch's navigation is compiling or compiled (before a page is bound).
     fn compiled(&self, epoch: u64) -> Option<Rc<dyn GuestModule>> {
         match &self.run.as_ref().filter(|_| epoch == self.epoch)?.run {
-            GuestRun::Compiled(m) => Some(m.clone()),
+            GuestRun::Compiled(m, _) => Some(m.clone()),
             _ => None,
         }
     }
@@ -857,14 +938,14 @@ impl GuestCell {
 fn phase_of(run: &Run) -> GuestPhase {
     match &run.run {
         GuestRun::Announced => GuestPhase::Announced,
-        GuestRun::Fetching => GuestPhase::Fetching,
-        GuestRun::Compiling => GuestPhase::Compiling,
-        GuestRun::Compiled(_) => GuestPhase::Starting,
+        GuestRun::Fetching(_) => GuestPhase::Fetching,
+        GuestRun::Compiling(_) => GuestPhase::Compiling,
+        GuestRun::Compiled(..) => GuestPhase::Starting,
         GuestRun::FellBack { step, reason } => GuestPhase::FellBack {
             step: *step,
             reason: reason.clone(),
         },
-        GuestRun::Page(p) => match p.state() {
+        GuestRun::Page(p, _) => match p.state() {
             GuestState::Verified | GuestState::Compiling | GuestState::Compiled => {
                 GuestPhase::Compiling
             }
@@ -927,16 +1008,20 @@ pub fn check_offer(offer: &Offer, max_module_bytes: usize) -> Result<(), String>
     Ok(())
 }
 
-/// Fetches, verifies and compiles the module `offer` announced for the navigation of epoch
+/// Has, verifies and compiles the module `offer` announced for the navigation of epoch
 /// `epoch` in the runtime tab `ctx`, writing each step into `cell`: run as soon as the stream
-/// announces it, alongside the rest of the stream. Does nothing when the epoch is over or a
-/// module was announced already.
+/// announces it, alongside the rest of the stream. The bytes are those the runtime holds
+/// (memory, then disk), else those the page's stream carries after its props when the
+/// announcement says they follow (`bytes`, polled only then), else fetched from the module's
+/// address: once, also when the stream's did not come or did not check. Does nothing when the
+/// epoch is over or a module was announced already.
 pub(crate) async fn prepare(
     cell: Rc<RefCell<GuestCell>>,
     epoch: u64,
     runtime: Rc<Runtime>,
     ctx: Rc<TabContext>,
     offer: Offer,
+    bytes: impl Future<Output = Option<Compressed>>,
 ) {
     let Some(engine) = runtime.guest_engine().cloned() else {
         return;
@@ -956,30 +1041,59 @@ pub(crate) async fn prepare(
         );
         return;
     }
-    if !cell.borrow_mut().advance(epoch, GuestMove::Fetch) {
-        return;
-    }
-    let fetched = runtime
-        .fetch_guest_module(&ctx.origin, hash, offer.size as usize, &ctx.stats)
-        .await;
-    let module = match fetched {
-        Ok(m) => m,
-        Err(e) => {
-            let step = match e {
-                ModuleFetchError::Verify(_) => GuestStep::Verify,
-                _ => GuestStep::Fetch,
+    let size = offer.size as usize;
+    let had = match runtime.kept_guest_module(&ctx.origin, hash, size, &ctx.stats) {
+        Some(kept) => kept,
+        None => {
+            let streamed = offer.bytes == GuestBytes::Stream;
+            let awaiting = if streamed {
+                Awaiting::Stream
+            } else {
+                Awaiting::Address
             };
-            cell.borrow_mut().advance(
-                epoch,
-                GuestMove::Fail {
-                    step,
-                    reason: e.to_string(),
+            if !cell.borrow_mut().advance(epoch, GuestMove::Fetch(awaiting)) {
+                return;
+            }
+            let mut from_stream = None;
+            if streamed {
+                // The bytes come after the props: whatever does not come or does not check
+                // is fetched from the module's address instead.
+                from_stream = bytes.await.and_then(|c| {
+                    runtime
+                        .accept_streamed_module(&ctx.origin, hash, size, &c, &ctx.stats)
+                        .ok()
+                });
+                if from_stream.is_none() && !cell.borrow_mut().advance(epoch, GuestMove::Refetch) {
+                    return;
+                }
+            }
+            match from_stream {
+                Some(module) => (module, ModuleFrom::Stream),
+                None => match runtime
+                    .fetch_guest_module(&ctx.origin, hash, size, &ctx.stats)
+                    .await
+                {
+                    Ok(had) => had,
+                    Err(e) => {
+                        let step = match e {
+                            ModuleFetchError::Verify(_) => GuestStep::Verify,
+                            _ => GuestStep::Fetch,
+                        };
+                        cell.borrow_mut().advance(
+                            epoch,
+                            GuestMove::Fail {
+                                step,
+                                reason: e.to_string(),
+                            },
+                        );
+                        return;
+                    }
                 },
-            );
-            return;
+            }
         }
     };
-    if !cell.borrow_mut().advance(epoch, GuestMove::Verified) {
+    let (module, from) = had;
+    if !cell.borrow_mut().advance(epoch, GuestMove::Verified(from)) {
         return;
     }
     let mv = match engine.compile(module).await {
@@ -1163,6 +1277,74 @@ mod tests {
             by,
             first: first.map_or(First::Nothing, |f| First::Frame(f.to_vec())),
         })
+    }
+
+    fn fail(step: GuestStep) -> GuestMove {
+        GuestMove::Fail {
+            step,
+            reason: "no".into(),
+        }
+    }
+
+    #[test]
+    fn bytes_awaited_in_the_stream_are_refetched_once_and_where_they_came_from_is_kept() {
+        // From the stream: verified as such, and said so from then on.
+        let (mut cell, epoch) = announced();
+        assert!(cell.advance(epoch, GuestMove::Fetch(Awaiting::Stream)));
+        assert_eq!(cell.awaiting(), Some(Awaiting::Stream));
+        assert!(!cell.advance(epoch, GuestMove::Verified(ModuleFrom::Fetched)));
+        assert!(cell.advance(epoch, GuestMove::Verified(ModuleFrom::Stream)));
+        assert_eq!(cell.module_from(), Some(ModuleFrom::Stream));
+        assert_eq!(cell.awaiting(), None);
+
+        // Not there, or not checking: to the address, once; only that fetch fails the run.
+        let (mut cell, epoch) = announced();
+        assert!(cell.advance(epoch, GuestMove::Fetch(Awaiting::Stream)));
+        assert!(
+            !cell.advance(epoch, fail(GuestStep::Fetch)),
+            "the stream's bytes never fail it"
+        );
+        assert!(!cell.advance(epoch, fail(GuestStep::Verify)));
+        assert!(cell.advance(epoch, GuestMove::Refetch));
+        assert_eq!(cell.awaiting(), Some(Awaiting::Address));
+        assert!(!cell.advance(epoch, GuestMove::Refetch), "asked for once");
+        assert!(!cell.advance(epoch, GuestMove::Verified(ModuleFrom::Stream)));
+        assert!(cell.advance(epoch, fail(GuestStep::Fetch)));
+        assert!(matches!(
+            cell.progress(),
+            Some(GuestPhase::FellBack {
+                step: GuestStep::Fetch,
+                ..
+            })
+        ));
+        assert_eq!(cell.module_from(), None);
+
+        // Fetched from the address (or found held when it went to): said so.
+        let (mut cell, epoch) = announced();
+        assert!(cell.advance(epoch, GuestMove::Fetch(Awaiting::Address)));
+        assert!(
+            !cell.advance(epoch, GuestMove::Refetch),
+            "not waiting for the stream"
+        );
+        assert!(cell.advance(epoch, GuestMove::Verified(ModuleFrom::Disk)));
+        assert_eq!(cell.module_from(), Some(ModuleFrom::Disk));
+
+        // Held already: no fetch, only from memory or disk.
+        let (mut cell, epoch) = announced();
+        assert!(!cell.advance(epoch, GuestMove::Verified(ModuleFrom::Stream)));
+        assert!(!cell.advance(epoch, GuestMove::Verified(ModuleFrom::Fetched)));
+        assert!(cell.advance(epoch, GuestMove::Verified(ModuleFrom::Memory)));
+        assert_eq!(cell.module_from(), Some(ModuleFrom::Memory));
+        assert!(!cell.advance(epoch, GuestMove::Fetch(Awaiting::Address)));
+
+        // An older epoch's moves change nothing.
+        let (mut cell, old) = announced();
+        assert!(cell.advance(old, GuestMove::Fetch(Awaiting::Stream)));
+        let new = cell.begin();
+        assert!(cell.announce(new, ModuleHash::of(b"m")));
+        assert!(!cell.advance(old, GuestMove::Refetch));
+        assert!(!cell.advance(old, GuestMove::Verified(ModuleFrom::Stream)));
+        assert_eq!(cell.progress(), Some(GuestPhase::Announced));
     }
 
     #[test]

@@ -1762,15 +1762,20 @@ impl<B: TabBackend> TabHandle<B> {
     }
 
     /// Resolves with the guest module the navigation in flight announced, as soon as its stream
-    /// does (before its code and props), or with `None` once it cannot announce one any more:
-    /// its route header came without one, or no navigation is in flight (it ended, failed,
-    /// was overtaken, or the tab went back to a page it kept). An embedder that runs guests
-    /// starts fetching and compiling the module then, while the rest of the stream arrives.
+    /// does (before its code and props), or the module of the page the tab holds (the stream
+    /// may have come at once, up to its props); or with `None` once it cannot announce one any
+    /// more: its route header came without one, or no navigation is in flight and no page is
+    /// held (it ended, failed, was overtaken, or the tab went back to a page it kept). An
+    /// embedder that runs guests starts fetching and compiling the module then, while the rest
+    /// of the stream arrives (the module's bytes, when they follow the props).
     pub async fn announced_module(&self) -> Option<GuestOffer> {
         std::future::poll_fn(|cx| {
             let mut tab = self.0.inner.borrow_mut();
             if let Some(m) = tab.announced_module() {
                 return std::task::Poll::Ready(Some(m.clone()));
+            }
+            if let TabState::Held { held, .. } = &tab.state {
+                return std::task::Poll::Ready(Some(held.module.clone()));
             }
             match tab.state {
                 // The module comes first: once the header is in, none is coming.
