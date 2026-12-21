@@ -2,7 +2,8 @@
 //! that announces its guest module is held for the embedder's guest with the code its stream
 //! carries dropped unread (never decompressed, cached, completed from the symbol endpoint or
 //! compiled); a page with no module, a module without its input, or a module with no engine to
-//! run it fails with the reason, and nothing of its code is fetched or held.
+//! run it fails with the reason, and nothing of its code is fetched or held, in memory or on
+//! disk.
 
 mod support;
 
@@ -216,4 +217,47 @@ fn an_interpreting_runtime_still_runs_the_plain_page() {
     assert!(rt.interprets());
     let t = load(&server, &rt, plain_stream());
     assert_eq!(t.handle().state_name(), "ready");
+}
+
+#[test]
+fn a_cache_directory_keeps_no_symbol_cache_either_way_round() {
+    for before in [false, true] {
+        let dir = std::env::temp_dir().join(format!(
+            "rweb-no-interpreter-{}-{before}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let server = Server::default();
+        let rt = Runtime::new(
+            Rc::new(server.clone()),
+            Rc::new(DefaultEmbedder),
+            RuntimeLimits::DEFAULT,
+        );
+        // The cache directory given before or after the interpreter is turned off.
+        let rt = if before {
+            rt.with_cache_dir(&dir).without_interpreter()
+        } else {
+            rt.without_interpreter().with_cache_dir(&dir)
+        }
+        .with_guest_engine(Rc::new(NoEngine));
+        let t = load(&server, &rt, guest_stream(false, true));
+        holds_no_code(&t);
+        assert!(matches!(
+            rt.cache_persistence(ORIGIN),
+            None | Some(rweb_runtime::CachePersistence::Memory)
+        ));
+        // Only the module store's directory, if any: no symbol cache partition.
+        let entries: Vec<String> = std::fs::read_dir(&dir)
+            .map(|d| {
+                d.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(
+            entries.iter().all(|e| e == "modules"),
+            "{before}: {entries:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

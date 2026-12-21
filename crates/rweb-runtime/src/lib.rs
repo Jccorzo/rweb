@@ -162,10 +162,13 @@ impl Runtime {
     /// guest (give it a guest engine, [`Runtime::with_guest_engine`]). A full stream's page
     /// that announces a module is held for the embedder's guest ([`tab::TabState::Held`]); one
     /// that announces none, announces it without the page's input, or announces it to a
-    /// runtime with no guest engine, fails ([`tab::TabError::NoGuest`]). The code a stream carries is dropped unread: it is never
-    /// decompressed, cached, completed from the symbol endpoint or compiled, and no origin's
-    /// symbol cache is kept on disk ([`Runtime::with_cache_dir`] keeps the module store only).
-    /// [`tab::TabHandle::open_with_props`] still interprets the code it asks for.
+    /// runtime with no guest engine, fails ([`tab::TabError::NoGuest`]). The code a stream
+    /// carries is dropped unread: it is never decompressed, cached, completed from the symbol
+    /// endpoint or compiled, and no origin's symbol cache is kept anywhere but in memory, where
+    /// it stays empty: no store is opened for it, whether [`Runtime::with_cache_stores`] or
+    /// [`Runtime::with_cache_dir`] (which keeps the module store all the same) was called
+    /// before or after. [`tab::TabHandle::open_with_props`] still interprets the code it asks
+    /// for.
     pub fn without_interpreter(self) -> Self {
         self.shared.interprets.set(false);
         self
@@ -343,7 +346,8 @@ impl Runtime {
     /// The same runtime, making each origin's symbol cache over the store `stores` makes for
     /// it (called once per origin, at the cache's first use). Where it fails, that origin's
     /// cache is kept in memory and [`Runtime::cache_persistence`] says why. Set it before any
-    /// tab opens: caches already made keep their store.
+    /// tab opens: caches already made keep their store. A runtime without an interpreter opens
+    /// none ([`Runtime::without_interpreter`]).
     pub fn with_cache_stores(mut self, stores: StoreFactory) -> Self {
         self.stores = Some(stores);
         self
