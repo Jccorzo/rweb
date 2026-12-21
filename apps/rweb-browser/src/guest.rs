@@ -1557,6 +1557,9 @@ mod tests {
         assert!(cell.load_failed(epoch, Some(ModuleHash::of(b"m")), "cut".into()));
         assert!(failed(&cell));
         assert_eq!(cell.announced(), Some(ModuleHash::of(b"m")));
+        // No frame came before the load failed: none shows later either.
+        assert!(!cell.advance(epoch, arrive(b"frame", 4)));
+        assert_eq!(cell.frame_phase(), None);
         let mut cell = GuestCell::default();
         let epoch = cell.begin();
         assert!(!cell.load_failed(epoch, None, "cut".into()));
