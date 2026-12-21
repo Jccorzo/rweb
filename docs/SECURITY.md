@@ -58,6 +58,18 @@ runs it ([`BROWSER.md`](BROWSER.md#guest-pages)).
   A file that fails is removed and the module is fetched. So a file changed on disk cannot run
   as a module the server did not announce; at worst it costs a fetch. Like the symbol cache,
   the files show that the user visited some origin that serves a guest page, not which.
+- **What a page request says about the modules held.** On each full load of a page, the
+  browser tells the page's origin which of that origin's own guest modules it holds
+  (`X-Rweb-Guests`: the first 8 bytes of each module's hash, at most 16). Nothing about other
+  origins is listed, and the list is what the origin could already learn from which modules the
+  browser fetches; a page fetched ahead sends no list, and with `--interpreted` none is sent.
+  Like a cache, it lets the origin tell a returning browser from a new one, as its cookies do.
+- **Bytes in the page's stream.** A module whose bytes come in the page's own stream passes the
+  fetch's checks: from the page's origin only (the stream is that page's answer), the announced
+  size against the module limit, a compressed frame that must decompress to exactly that size,
+  and the bytes' hash against the announcement, all before an engine sees them. Bytes that fail
+  are dropped and the module is fetched from its address once; bytes of a navigation that was
+  overtaken are dropped unread by any guest.
 
 - **What it can reach.** One import, `rweb.output`, through which it hands the host bytes. A
   module that imports anything else (WASI, a table, a memory, another function) is refused

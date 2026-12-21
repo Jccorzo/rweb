@@ -177,10 +177,22 @@ from it is in [`SECURITY.md`](SECURITY.md#fetching-ahead).
 
 When the frame stream of the page a navigation lands on announces a guest module (the
 `GUEST_MODULE` frame, the stream's first, `PROTOCOL.md`), the tab starts on the module at
-once, while the rest of the stream arrives: it fetches the module from `/_rweb/guest/<hash>`
-on the page's origin (with the origin's cookies, at most the announced size, and no more than
-the 16 MiB module limit), or reads the bytes it kept from an earlier process (below), verifies
-their length and BLAKE3 hash before the engine sees them, and compiles them. The page's code
+once, while the rest of the stream arrives. It takes the module from those it holds in memory,
+or reads the bytes it kept from an earlier process (below); else, when the stream says the
+module's bytes follow, it waits for them there; else it fetches the module from
+`/_rweb/guest/<hash>` on the page's origin (with the origin's cookies, at most the announced
+size, and no more than the 16 MiB module limit). It verifies their length and BLAKE3 hash
+before the engine sees them, and compiles them.
+
+**The module in the page's stream.** Each full page request lists the origin's guest modules
+the browser holds (`X-Rweb-Guests`: at most 16 hash prefixes, nothing about other origins), and
+a server may answer a first visit with the module's bytes in the page's own stream, after the
+props (`PROTOCOL.md` section 4.7). The page then becomes interactive without a request of its
+own for the module. Bytes the stream promised and did not bring (it ended, failed or was cut,
+or another navigation overtook it) or that do not check are fetched from the module's address
+once; after that the fallbacks are as below. Bytes of an older navigation never reach a newer
+one's guest. With `--interpreted` the browser runs no guests, lists nothing and is never sent
+the bytes. The page's code
 arrives meanwhile and is kept as it came, not compiled: the runtime holds the page once its
 input (`GUEST_INPUT`) and props arrived. The guest starts when both the compiled module and
 the held page are there: the tab makes an instance and calls its start with the page's input
@@ -202,7 +214,8 @@ a module already compiled in this process starts without compiling again. A comp
 over all cores but one; one module compiles at a time, and the others wait their turn, in
 order. Compiled code is never written to disk.
 
-The module's bytes are kept on disk, beside the symbol caches (`<cache dir>/rweb/modules/v1`,
+Verified modules are held in memory, per origin (the last 16, at most 32 MiB), and their bytes
+are kept on disk, beside the symbol caches (`<cache dir>/rweb/modules/v1`,
 one directory per origin, a file per module named by its hash), so a new process reads them
 instead of fetching the module again. They are written whole (a temporary file, then a
 rename), at most 128 MiB in all, the least recently used dropped first. Bytes read back pass
@@ -425,7 +438,8 @@ and grants the page nothing:
 - **Engine.** Which engine shows the page (`rust` or `web`), the HTML fallback policy's mode,
   and how many origins are known to serve rweb frames; for a Rust page, what produces it:
   `page: drawn from the server's data (no code)`, `page: interpreted`, `page: guest module
-  <hash> (running)` (or how far it came), or
+  <hash> (running; module in the stream)` (or how far it came, and where the module came
+  from: in the stream, from memory, from disk, fetched), or
   `page: interpreted (guest module <hash> could not be compiled: …)` after a fallback; the
   pages fetched ahead from the page shown and how each stands (`fetching`, `held` with its
   size, `used`, `dropped` with why, `declined`), or `fetch ahead: off`.

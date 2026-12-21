@@ -112,7 +112,9 @@ as a server build and as a client build, and test the macros' output in both.
   the items the client's cache digest says it lacks, then the props, so the browser compiles
   while the server is still loading data. For a page that runs as a guest, the server also
   renders the page's first frame itself and sends it before the props, so the desktop browser
-  draws the page before the module is fetched or compiled. A document or 3D page needs no
+  draws the page before the module is fetched or compiled; to a browser that says it lacks the
+  module, it sends the module's bytes at the end of the same stream, so a first visit needs no
+  second request. A document or 3D page needs no
   code at all in a client that says it draws such pages from data: the server calls the page
   natively with its loader's result and sends the document or scene, and the desktop browser
   draws that. An interactive page asked for as HTML shows its first frame, written with the

@@ -426,6 +426,28 @@ Nothing is on crates.io; every crate has `publish = false`.
     draws it at once and the load takes over (`guest::FrameMove::Hold`,
     `FramePhase::Ahead`, `TakenBy::Load`); `--no-fetch-ahead`, `--smoke-links`; devtools list
     what is held. `tools/rweb-bench` times link navigation with and without fetching ahead.
+- A first visit's guest module travels in the page's own stream, so the page is interactive
+  without a request of its own for the module:
+  - `rweb-protocol`: `HEADER_GUESTS` (`X-Rweb-Guests`) and `HeldGuests` (hash prefixes of the
+    origin's modules a client holds, bounded, read leniently); frame kind `GUEST_BYTES_ZSTD`
+    (`0x45`, `Frame::GuestBytes`), the stream's last frame after the props, only when the
+    `GUEST_MODULE` announcement says the bytes follow (`GuestModule::bytes`, `GuestBytes`,
+    written only when set); `StreamPhase` awaits it and a stream that promised it is truncated
+    without it; the page `Vary` value names `X-Rweb-Guests`.
+  - `rweb-server`: the guest module is compressed once at startup and sent in the stream of a
+    full load whose client lists its held modules and not this one, when its compressed size is
+    at most `ServerConfig::module_in_stream_limit` (`with_module_in_stream_limit`, default
+    `DEFAULT_MODULE_IN_STREAM_LIMIT`); never otherwise; `Server::modules_in_stream`,
+    `module_in_stream_size`.
+  - `rweb-runtime`: `cache::kept::ModuleKeep` holds verified modules per origin in memory over
+    the disk store and lists them on full loads; `ModuleStore::held`; `Runtime::kept_guest_module`,
+    `accept_streamed_module`; `fetch_guest_module` also says where the module came from
+    (`guest::ModuleFrom`); `TabHandle::streamed_module` hands out a navigation's streamed bytes
+    once, never across navigations; `TabHandle::announced_module` also resolves for a held page;
+    `TransferKind::Module` in the transfer log.
+  - `apps/rweb-browser`: the guest run takes its module from what it holds, the stream or a
+    fetch, fetches once when streamed bytes do not arrive or do not check, and shows where the
+    module came from in devtools.
 
 ### Changed
 

@@ -167,8 +167,10 @@ retries automatically only when the response says `X-Rweb-Idempotent: true`.
 
 `Server` holds one immutable `AppBundle` and a `ServerConfig` (RPC body limit, argument decode
 limits, public origin, zstd level, the wasm shell's files, the guest module, the answer to
-fetches ahead). Its only other state is a record, per route, of how the last first frame went,
-and two counters of fetches ahead (below). `Server::router` is an axum router
+fetches ahead, the bound on a guest module in a page's stream). Its only other state is the
+guest module compressed once at startup, a record, per route, of how the last first frame
+went, two counters of fetches ahead and a counter of streams that carried the guest module
+(below). `Server::router` is an axum router
 with one handler; `Server::serve` serves HTTP/1.1 and HTTP/2 (cleartext with prior knowledge,
 or behind a TLS terminator) and shuts down gracefully, finishing open responses.
 
@@ -208,7 +210,26 @@ or behind a TLS terminator) and shuts down gracefully, finishing open responses.
   `GUEST_INPUT` frame right before the props, with the page's input (its props and the schema
   hash of each server function its code can reach), and the module is served immutable at
   `/_rweb/guest/<hash>` (`docs/PROTOCOL.md`, sections 3.4 and 4.7). The server never runs the
-  module and links no WebAssembly engine. The example server offers
+  module and links no WebAssembly engine.
+- **The guest module in the page's stream**: at startup the server compresses the module once
+  (zstd level 19, `GUEST_MODULE_ZSTD_LEVEL`) and holds both forms. A full load from a client
+  that lists the origin's guest modules it holds (`X-Rweb-Guests`) and not this one gets an
+  announcement saying the bytes follow, and the compressed bytes as the stream's last frame
+  (`GUEST_BYTES_ZSTD`), after the props, as a chunk of their own: the first frame, the input
+  and the props go out exactly when they would without them. Only a module whose compressed
+  bytes are at most `ServerConfig::module_in_stream_limit` goes this way
+  (`with_module_in_stream_limit`; default `DEFAULT_MODULE_IN_STREAM_LIMIT`, 256 KiB): on a
+  first visit the module crosses the network either way, so the bytes cost nothing a client
+  would not fetch and save it a round trip; what they can cost is a client that held the
+  module and could not say so (its list is bounded), for which 256 KiB is about one round trip
+  of a slow link. A larger module, `0`, a client without the header and one that listed the
+  module get the announcement only, and the stream they always got. Code-only, frame-only
+  (so fetches ahead) and page-data streams never carry it, nor does a stream whose loader
+  failed. `stream_shape`, the one function that decides a stream's shape, decides this too.
+  `Server::modules_in_stream()` counts the streams that carried the bytes, and
+  `Server::module_in_stream_size()` says their compressed size. The header is read leniently
+  (`docs/PROTOCOL.md` section 2): too long is as if absent, tokens that are not hash prefixes
+  and any past the 16th are ignored, a repeated or non-text header is a `400`. The example server offers
   `target/wasm32-unknown-unknown/guest/rweb_example_orders_guest.wasm` when the build tool
   wrote it, or the file `RWEB_GUEST_MODULE` names (empty: none), and refuses to start with one
   it cannot offer.

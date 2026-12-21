@@ -49,7 +49,22 @@ embedder's guest draws the page. If the guest cannot run (a fallback, or a stop 
 started), the embedder calls `TabHandle::compile_held`, which compiles the held code and props
 as a load that replaces the history entry and keeps the page id, so the page shows interpreted
 exactly as a load that compiled it at once. A stream that announced a module but sent no input
-is compiled at once. Going back to a held page loads it again.
+is compiled at once. Going back to a held page loads it again. `TabHandle::announced_module`
+also resolves with the held page's module, for an embedder that comes to it after the whole
+stream arrived.
+
+A runtime with a guest engine lists, on every full page request, the guest modules of the
+tab's origin it holds (`X-Rweb-Guests`, `docs/PROTOCOL.md` section 2; `cache::kept`, below).
+When the announcement says the module's bytes follow (`GuestBytes::Stream`), the tab goes on
+reading the stream after it held the page, for the `GUEST_BYTES_ZSTD` frame, its last. Where
+those bytes stand is one record of the navigation that brought them, moved in one place
+(`TabInstance::move_bytes`): expected, arrived, handed out once (`TabHandle::streamed_module`,
+still compressed and unchecked), or gone when the stream ended, failed or was cut without
+them, a newer navigation began or the tab closed. A newer navigation's announcement replaces
+the record, so an older stream's bytes never land on a newer one, and its reader is told
+`None`. The bytes are checked by `Runtime::accept_streamed_module` as a fetch checks a module:
+the announced size within the module limit, a payload that decompresses to exactly that size,
+bytes that hash to the announced hash; then they are held as a fetched module is.
 
 A `FIRST_FRAME_ZSTD` frame (`docs/PROTOCOL.md`, section 4.8) after the code is decompressed
 under the reader's limits and, in a runtime with a guest engine and a stream that announced a
@@ -585,9 +600,11 @@ accepts only `200`, and stops reading at the size limit.
 A guest page's logic is a core WebAssembly module that follows the guest contract
 (`docs/GUEST.md`), not Rust source the runtime interprets. `guest` holds everything about one
 except running its code, which is an engine's (`GuestEngine`). The embedder gives the runtime
-its engine (`Runtime::with_guest_engine`; one for every tab), fetches an announced module with
-`Runtime::fetch_guest_module` (from the origin's `/_rweb/guest/<hash>`, at most the announced
-size, verified) and opens the page with `Runtime::open_guest_page(origin, engine, module,
+its engine (`Runtime::with_guest_engine`; one for every tab), has an announced module from what
+the runtime holds (`Runtime::kept_guest_module`), from the page's stream
+(`Runtime::accept_streamed_module`), or fetched with `Runtime::fetch_guest_module` (from the
+origin's `/_rweb/guest/<hash>`, at most the announced size, verified; it looks in what the
+runtime holds first), and opens the page with `Runtime::open_guest_page(origin, engine, module,
 info)`, in a tab context of its own, or compiles the module itself while the stream arrives
 and opens the page with `Runtime::open_compiled_guest_page`, which starts at `Compiled`. The
 desktop browser does the latter for a page whose stream announced a module
@@ -600,7 +617,16 @@ desktop browser does the latter for a page whose stream announced a module
   across every origin, the least recently used dropped first. `fetch_guest_module` reads a
   kept module back through the fetch's check (at most the announced size, then
   `VerifiedModule::verify`), removes a file that fails it and fetches the module instead.
-  Compiled code is never written. Without a cache directory, nothing is kept.
+  Compiled code is never written. Without a cache directory, nothing is kept on disk.
+- **Modules held.** `cache::kept::ModuleKeep` is the one home of the module bytes a runtime
+  has: verified modules per origin in memory (at most 16, and 32 MiB, the least recently used
+  out first) over the disk store. A lookup tries memory, then disk (a module read back is held
+  in memory too); every module had by any way is held in both. What it holds for an origin is
+  what that origin's page requests list: memory's first, then the disk's by name (newest
+  first), at most 16 hash prefixes. A module listed by name whose file then fails its check is
+  fetched from its address, as without the list. Each module had is logged in the tab's
+  transfer log with where it came from (`TransferKind::Module`, `guest::ModuleFrom`: in the
+  stream, from memory, from disk, fetched).
 
 - **Identity.** A module is its BLAKE3 hash (`ModuleHash`). `VerifiedModule::verify` checks the
   bytes against the announced hash and the size limit; an engine is only ever given a

@@ -33,9 +33,10 @@ Examples: `text/html,application/xhtml+xml,*/*;q=0.8` is HTML; `*/*` is HTML;
 `text/*, text/html;q=0` is Markdown; `application/json` is `406`.
 
 Every page response carries `Vary: Accept, X-Rweb-Mode, X-Rweb-Cache, X-Rweb-Data,
-X-Rweb-Purpose`: the body depends on all five (the last three only for frame streams, whose
-code part depends on the client's cache, whose shape on what the client draws from data, and
-which a server may decline when fetched ahead).
+X-Rweb-Purpose, X-Rweb-Guests`: the body depends on all six (the last four only for frame
+streams, whose code part depends on the client's cache, whose shape on what the client draws
+from data, which a server may decline when fetched ahead, and which carry a guest module's
+bytes only to a client that lacks them).
 
 ## 2. Request headers
 
@@ -46,11 +47,12 @@ which a server may decline when fetched ahead).
 | `X-Rweb-Schema` | RPC `POST` | The schema hash (section 8) the calling code was built with: `0x` then exactly 16 hex digits. Written in uppercase; read in either case. |
 | `X-Rweb-Purpose` | page `GET` with `X-Rweb-Mode: frame` (optional) | `ahead`: the client fetches the page before the user follows a link to it, and may never show it (section 4.8). On any other request, or with another value, it is a `400`. |
 | `X-Rweb-Data` | page `GET` with the frame media type (optional) | The kinds of page the client draws from their data rather than from their code: a comma-separated list of `document` and `scene` (section 4.9). Tokens are trimmed and compared case-insensitively; unknown and empty tokens are ignored, so a later kind is no error for an older server, and a server that does not know the header at all ignores it. Only a full load (`X-Rweb-Mode: full` or absent) reads it. |
+| `X-Rweb-Guests` | page `GET` with the frame media type (optional) | The guest modules of the page's origin the client holds (section 4.7): a comma-separated list of tokens, each the first 8 bytes of a module's BLAKE3 hash as 16 lowercase hex digits; an empty value is an empty list (the client runs guest modules and holds none of this origin's). A client sends it only if it runs guest modules, and lists at most 16. A server reads it leniently: a value longer than 1,024 bytes is ignored whole, as if absent; tokens are trimmed; a token that is not exactly 16 lowercase hex digits is ignored; only the first 16 tokens are read. Only a full load reads it. |
 
 Each of these headers appears at most once; a repeated one, or one that is not visible ASCII,
 is a `400`. Header names are case-insensitive; the crate's constants are lowercase
-(`x-rweb-mode`, `x-rweb-cache`, `x-rweb-schema`, `x-rweb-data`, `x-rweb-purpose`, and the
-response header `x-rweb-idempotent`).
+(`x-rweb-mode`, `x-rweb-cache`, `x-rweb-schema`, `x-rweb-data`, `x-rweb-purpose`,
+`x-rweb-guests`, and the response header `x-rweb-idempotent`).
 
 ## 3. Paths
 
@@ -85,8 +87,8 @@ Markdown error page, or a frame stream holding only a `SERVER_ERROR` frame with 
    segment by segment, a literal before a parameter before a catch-all.
 4. The captured values are percent-decoded (`%XX`, UTF-8): a bad escape or bytes that are not
    UTF-8 are `400`.
-5. For the frame stream, `X-Rweb-Mode`, `X-Rweb-Cache`, `X-Rweb-Data` and `X-Rweb-Purpose`
-   (section 2): `400`. A fetch ahead the server declines is answered here, before the loader
+5. For the frame stream, `X-Rweb-Mode`, `X-Rweb-Cache`, `X-Rweb-Data`, `X-Rweb-Purpose` and
+   `X-Rweb-Guests` (section 2): `400`. A fetch ahead the server declines is answered here, before the loader
    runs: `503` with a plain-text body and `Cache-Control: no-store` (section 4.8).
 6. The loader runs. A loader that fails with a `4xx` (a missing record is `404`; a route value
    its parameter type does not parse is `404`) is shown with its own message; any other failure,
@@ -175,6 +177,10 @@ spelling and a server without a module are `404`. Other methods are `405` with
 `Allow: GET, HEAD`. The hash names the bytes, so a new build is a new address and a client never
 needs to revalidate one it holds.
 
+A client that lacks the module may get its bytes in the page's own stream instead, with no
+request of their own (section 4.7): this endpoint is where it fetches them otherwise, and where
+it asks when the bytes the stream promised do not arrive or do not check.
+
 ## 4. Frame streams
 
 ### 4.1 Stream header
@@ -230,6 +236,7 @@ allocates for a payload only as its bytes arrive.
 | `0x42` | `FIRST_FRAME_ZSTD` | zstd | the page's first frame, rendered by the server (4.8); an optional extension |
 | `0x43` | `DOCUMENT_ZSTD` | zstd | a document page's document, rendered by the server (4.9); an optional extension |
 | `0x44` | `SCENE_ZSTD` | zstd | a 3D page's scene, rendered by the server (4.9); an optional extension |
+| `0x45` | `GUEST_BYTES_ZSTD` | zstd | the bytes of the guest module the stream announced (4.7); an optional extension |
 | `0x7F` | `SERVER_ERROR` | no | server error (4.6) |
 
 Unknown kinds in `0x40..=0x7E` are optional extensions: a reader that does not know one skips
@@ -256,12 +263,13 @@ A stream moves through these phases; a frame not allowed in the current phase is
 | awaiting guest code | `CODE_BUNDLE_ZSTD` | awaiting guest input |
 | awaiting guest input | `GUEST_INPUT` | awaiting guest props |
 | awaiting guest input | `FIRST_FRAME_ZSTD` (a reader that knows it) | guest framed |
-| awaiting guest input | `INITIAL_PROPS_POSTCARD` | tail |
+| awaiting guest input | `INITIAL_PROPS_POSTCARD` | as from awaiting guest props |
 | guest framed | `GUEST_INPUT` | awaiting guest props |
-| guest framed | `INITIAL_PROPS_POSTCARD` | tail |
+| guest framed | `INITIAL_PROPS_POSTCARD` | as from awaiting guest props |
 | awaiting frame (`FRAME_ONLY`) | `FIRST_FRAME_ZSTD`, `DOCUMENT_ZSTD`, `SCENE_ZSTD` | tail |
 | awaiting data (`PAGE_DATA`) | `DOCUMENT_ZSTD`, `SCENE_ZSTD` | tail |
-| awaiting guest props | `INITIAL_PROPS_POSTCARD` | tail |
+| awaiting guest props | `INITIAL_PROPS_POSTCARD` | tail, or awaiting guest bytes when the `GUEST_MODULE` said its bytes follow |
+| awaiting guest bytes | `GUEST_BYTES_ZSTD` | tail |
 | tail | `DEFERRED_CODE_ZSTD` (only with `HAS_DEFERRED_CODE`), `STREAM_DELTA_POSTCARD` (only with `LIVE_STREAM`) | tail |
 | failed | nothing | |
 
@@ -278,7 +286,12 @@ them skips them (section 4.2), so for it the stream is the same stream without t
 byte for byte. The same holds for `FIRST_FRAME_ZSTD`: at most one, after the code and before
 the guest input and the props; a reader that does not know it reads the stream without it.
 `DOCUMENT_ZSTD` and `SCENE_ZSTD` come only in `FRAME_ONLY` and `PAGE_DATA` streams, which the
-server sends only to a client that asked for them (section 4.9).
+server sends only to a client that asked for them (section 4.9). `GUEST_BYTES_ZSTD` comes
+exactly once in a stream whose `GUEST_MODULE` says the module's bytes follow, never in any
+other, and as the stream's last frame: in such a stream the props are not the last frame, and a
+stream whose announcement promised the bytes is truncated without them. A reader that does not
+know it skips it, and reads the announcement's flags (bytes after the fields it knows) not at
+all.
 
 ### 4.4 Route header
 
@@ -341,7 +354,14 @@ page's loader produced it.
 u32               size: the module's length in bytes
 u32               contract: the guest contract level it speaks
 u32               level: the view vocabulary level it needs
+u32               flags (optional): bit 0 = the module's bytes follow in this stream, in a
+                  GUEST_BYTES_ZSTD frame after the props; other bits are written 0 and ignored
 ```
+
+The flags are written only when a bit is set: an announcement whose bytes do not follow is the
+44 bytes it always was.
+
+`GUEST_BYTES_ZSTD`: the module's bytes, zstd-compressed; its uncompressed length is `size`.
 
 `GUEST_INPUT`:
 
@@ -361,14 +381,31 @@ from the route alone, before the loader runs. It sends `GUEST_INPUT` after the c
 before the props. If it cannot write the input (the props do not encode), it sends the props
 without it, and a client shows the page interpreted.
 
-The interpreted page is complete without either frame: the code and the props are all there,
+**The module in the stream.** A client that runs guest modules lists, on each full load, those
+of the page's origin it holds (`X-Rweb-Guests`, section 2: hash prefixes, at most 16). When the
+page's module is not in the list, a server may put the module's bytes in the stream: the
+announcement says they follow (flags bit 0) and `GUEST_BYTES_ZSTD` carries them as the stream's
+last frame, after the props, so nothing the page shows first waits for them. The reference
+server compresses the module once, when it starts, and sends it this way only when the
+compressed bytes are at most its bound (`ServerConfig::module_in_stream_limit`, 256 KiB by
+default); a larger module is announced only. It never sends the bytes to a client that did not
+send the header (that client gets the stream it always got, byte for byte), to one that listed
+the module, in a `CODE_ONLY`, `FRAME_ONLY` or `PAGE_DATA` stream (so never in a fetch ahead),
+or after a loader failure (the `SERVER_ERROR` ends the stream).
+
+The interpreted page is complete without these frames: the code and the props are all there,
 so a client that runs the module and one that does not read the same stream, and a client
 that cannot run the module (or chose not to) shows the page interpreted. A client that runs it
 checks `contract` and `level` against its own and `size` against its module limit as soon as
-`GUEST_MODULE` arrives, then fetches the module from `/_rweb/guest/<module>` on the page's
-origin (or reads bytes it kept, through the same check), checks its length and hash before
-any engine sees it, and compiles it, all while the stream goes on. The guest starts once both
-the compiled module and the input are there.
+`GUEST_MODULE` arrives. It takes the module from those it holds (in memory, or bytes it kept on
+disk, through the same check), else from the stream when the bytes follow, else fetches it from
+`/_rweb/guest/<module>` on the page's origin. Bytes from the stream pass the fetch's checks: the
+frame's uncompressed length must be `size`, the payload must decompress to exactly that, and
+the bytes must hash to `module`, all before any engine sees them. Bytes the stream promised and
+did not bring (it ended, failed, was cut or overtaken by another navigation), or that fail a
+check, are fetched from the module's address once; a failure there is the usual fallback. The
+module is compiled once its bytes verified, while the stream goes on where it can. The guest
+starts once both the compiled module and the input are there.
 
 ### 4.8 First frame
 
