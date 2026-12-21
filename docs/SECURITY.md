@@ -127,6 +127,10 @@ Frames are decoded incrementally under limits (frame size, header and manifest s
 with memory growing only with bytes received; errors are values and stick. Code items are
 content-addressed (BLAKE3) and verified against the route header before they are compiled.
 Server function responses, symbol fetches and capability requests are bounded in bytes and count.
+A document or scene that comes as data (`docs/PROTOCOL.md`, section 4.9) is decoded by one
+bounded decoder (`rweb::data`): within the frame limit, at most 192 levels of nesting and as many
+values as the frame has bytes, no trailing bytes; anything else is a load error, never a panic.
+Such a page has no code, so nothing of it runs in the tab.
 The native fetcher speaks TLS (rustls, platform roots) and plain HTTP only to loopback, follows
 redirects only within the origin, and bounds every phase in time and size. With a cookie jar it
 applies cookies at every hop (see Cookies below).
@@ -262,6 +266,23 @@ did not. A render that panics is caught; the page loads without a frame, the ser
 it failed (once per route), and the panic's message goes where the process's panic hook puts
 it (standard error by default), never to the client. A frame-only request runs the loader
 and this render and nothing else.
+
+**The server's render of a document or 3D page** (a page-data stream, a frame-only answer,
+HTML and Markdown) is the page's function called natively, once, with the loader's result and
+the route values (percent-decoded and parsed as the page's parameters take them). That function
+is synchronous and returns a value, so it cannot reach a capability, a task or a server
+function (all `async`): it may use its arguments and nothing else. The value it returns is what
+the client would build from the same props. A route value that does not parse is a `404` for
+HTML and Markdown and, for a page-data client, the code stream as before; a panic is caught,
+logged once per route without its detail reaching the client, and answered as before.
+
+**Escaping in the server's HTML** is the serializer's job: every value lands in one of two
+positions, element text or a double-quoted attribute value, each escaped by one function
+(`rweb_view::html::escape_text`, `escape_attribute`), which the document HTML and an interactive
+page's first frame both use. Tag and attribute names come only from fixed lists; inline style is
+only the declarations `rweb_view::html::css` writes from typed properties (lengths in pixels,
+colors in hex), never page text. Tests feed hostile text, ids, labels and style strings and
+check that nothing the page wrote becomes markup.
 
 ## Not defended against
 

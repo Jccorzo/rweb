@@ -374,6 +374,31 @@ Nothing is on crates.io; every crate has `publish = false`.
     it differs (counted and shown in devtools); a navigation, stop or close drops it
     (`guest::Framing`, moved by `GuestCell::apply` with the rest of the run). The smoke line
     adds `first-frame <ms>`; `rweb-bench` reads it (`first_frame_ms`).
+- Document and 3D pages as data:
+  - `rweb-protocol`: the `X-Rweb-Data` request header (`http::DataKind`, `DataKinds`), the
+    `PAGE_DATA` stream flag (bit 5; at most one of `CODE_ONLY`, `FRAME_ONLY` and `PAGE_DATA`),
+    the `DOCUMENT_ZSTD` (`0x43`) and `SCENE_ZSTD` (`0x44`) frames, optional extensions, and
+    their phases in `StreamPhase` (`AwaitingData`, `SequenceError::CodeInPageData`); `Vary`
+    names `X-Rweb-Data`; `PageSignature::data_kind`.
+  - `rweb-sdk`/`rweb-macros`: one render per page: `PageMeta::load` takes `Wants` and returns
+    `Loaded { props, rendered }`, the page called natively (`Rendered`: a document, a scene,
+    or a description of the props) with typed failures (`RenderError`); `PageMeta::data`
+    replaces `renders_document`; `rweb::data` encodes and decodes a page's value (postcard,
+    bounded decoder).
+  - `rweb-server`: a full load that asks for page data gets the route header and the page's
+    value, nothing else, once the loader and the render finish; a loader failure sends its
+    error alone and a render failure the stream any other client gets; frame-only requests
+    answer document and 3D pages with their value; data sizes are kept with the first frames'
+    (`FrameSize::kind`). HTML, Markdown, streams and frame-only answers use the one render.
+  - `rweb-runtime`: `Runtime::with_page_data` sends the header and keeps a page that came as
+    data as its value (`TabState::AwaitingData`, `tab::DataPage`, `TabInstance::data_page`,
+    `StreamItem::Data`): nothing fetched, cached, compiled or run for it.
+  - `apps/rweb-browser`: asks for both kinds and draws them from data; devtools say so.
+- An interactive page asked for as HTML has its first frame in `<main>`, written with the same
+  definition the wasm shell builds its DOM from: `rweb_view::html` (moved from the shell's
+  `dom` module, which re-exports it), with one escape for element text and one for attribute
+  values, which the server's document HTML uses too. A page whose first render fails keeps
+  the document HTML.
 
 ### Changed
 
@@ -467,6 +492,8 @@ Nothing is on crates.io; every crate has `publish = false`.
   `ThreadedFetcher::native` takes the profile's `CookieJar`, and `rweb-protocol` is a normal
   dependency of the browser (devtools read its cookie records).
 
+- `apps/rweb-browser`: devtools have no source to show or edit for a document or 3D page
+  drawn from data; local edits are for pages that come with their code.
 - The Markdown renderer and its escapes moved from `rweb-server` into `rweb::doc::markdown`,
   so the server and the document view's copy share one definition (`blocks_markdown` renders
   a list of blocks).

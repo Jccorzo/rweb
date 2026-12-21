@@ -1935,6 +1935,9 @@ impl BrowserTab {
         let key = self.shown_key()?;
         let announced = {
             let instance = t.handle().borrow();
+            if instance.data_page(key.1).is_some() {
+                return Some(Producer::Data);
+            }
             match instance.state() {
                 TabState::Held { held, .. } => Some(held.module.module),
                 _ => instance
@@ -2058,6 +2061,8 @@ impl Drop for BrowserTab {
 /// What produces a page (devtools show it).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Producer {
+    /// No code: the server sent the page's document or scene, which the tab draws as it came.
+    Data,
     /// The page's own code, interpreted: its stream announced no guest module.
     Interpreted,
     /// Its stream announced a module, and guest pages are switched off in this browser.
@@ -2083,6 +2088,7 @@ impl Producer {
     /// One line saying what produces the page.
     pub fn describe(&self) -> String {
         match self {
+            Self::Data => "drawn from the server's data (no code)".into(),
             Self::Interpreted => "interpreted".into(),
             Self::GuestsOff { module } => {
                 format!("interpreted (guest module {module} announced; guest pages are off)")

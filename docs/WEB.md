@@ -67,7 +67,7 @@ pixel for pixel as in a GPUI browser.
 
 | Page | What the browser shows |
 |---|---|
-| Element (interactive) | The content of `<main>` becomes the page's DOM, changed in place on each render; clicks and tasks run. |
+| Element (interactive) | The server's HTML already shows the page's first frame in `<main>` (below); the shell replaces it with the page's DOM, changed in place on each render; clicks and tasks run. |
 | Document | The server's HTML, untouched (it is the same document). |
 | 3D scene | The server's HTML, with a notice that the shell does not draw scenes yet. |
 | Fails to load, compile or decode | The server's HTML, with a notice saying why. |
@@ -90,7 +90,12 @@ identity, focus and text selection across renders. A snapshot (the first frame, 
 frame after a refused batch) starts from an empty `<main>`. A refused batch changes nothing on
 the page; a notice says why.
 
-What each node is (`dom::attrs`, one function of its properties):
+What each node is is defined once, in the view format's crate (`rweb_view::html`), and the
+server writes an interactive page's first frame as HTML with the same definition (`docs/SERVER.md`):
+the server's `<main>` is the elements, classes, inline styles and `data-rweb-node` ids the shell
+builds from the same frame. The shell owns the DOM calls and the replay; the server owns the
+page around `<main>`. What each node is (`rweb_view::html::attrs`, re-exported as `dom::attrs`,
+one function of its properties):
 
 - a box is a `div` with `class` `rweb-box` (`rweb-error` for a failure shown in place, which
   also has `role="alert"`); text is a text node; an element the shell does not know and has no
@@ -99,12 +104,22 @@ What each node is (`dom::attrs`, one function of its properties):
 - `.id(..)` is `data-rweb-id`; `.aria_label(..)` is `aria-label`; an element with a click
   handler, with or without an id, gets `role="button"` and `tabindex="0"`; every element has
   `data-rweb-node`, its node id;
-- the style properties become inline CSS (`dom::css`), in pixels, one group per property in the
+- the style properties become inline CSS (`rweb_view::html::css`), in pixels, one group per property in the
   format's order: `flow` (`display:flex` with a direction), padding (one `padding` when all four
   sides are equal), `gap`, `grow` (`flex:1 1 0%`), full width and height, `align`, `justify`,
   text size, bold, border width (with `border-style:solid`), corner radius, cursor, and the
   three colors in hex (`#rrggbb`, or `#rrggbbaa` when not opaque). The style methods map to
   those properties as `docs/VIEW.md` section 9 says; anything else is left out.
+
+**Taking over from the server's frame.** The shell takes over as before: its first batch is a
+snapshot, which empties `<main>` and builds the page's DOM, then puts it in. That happens in
+one synchronous call, inside one task of the page's event loop, so the browser never paints
+the empty `<main>` between the two: what was visible is the server's first frame, and the next
+paint is the shell's, built from the same render of the same props, so the same elements in
+the same place. Until the shell's module has loaded, compiled and fetched the page's code, the
+server's frame is what shows: it draws, but its buttons do nothing (they have `role="button"`
+and `tabindex` but no listener yet). A shell that cannot start keeps the server's frame with
+a notice.
 
 One click listener and one key listener sit on `<main>`. A click inside an element with
 `data-rweb-node` and `role="button"`, or Enter or Space on a focused one, sends that node id to
@@ -167,13 +182,16 @@ source has no `unsafe`; the glue's is wasm-bindgen's, as in every crate that use
 
 Everything but the entry module is plain Rust and tested natively (`cargo test -p
 rweb-wasm-shell`): boot data parsing with hostile input, the CSS of every style method and the
-attributes of a node, and the shell driver against a scripted server, with a mount that builds
+attributes of a node, that what the mount builds, written out, is the HTML the server writes
+for the same tree (hostile ids, labels and text included), and the shell driver against a
+scripted server, with a mount that builds
 a DOM in memory from the shell's calls and checks it against the shell's tree after each render
 (element pages mount and take clicks, a click that changes one text makes one text change and
 nothing else, a refused batch reaches the mount as nothing, tasks run detached, documents and
 scenes keep the HTML, bad boot data makes no request, a page that breaks shows its error,
 navigation requests are handed on). The server's side is tested in
-`examples/orders/tests/shell.rs`.
+`examples/orders/tests/shell.rs`, and `examples/orders/tests/html_frame.rs` checks that the
+interactive page's HTML is the tree the interpreted page builds on its first render.
 
 The entry module and `web::WebFetcher` are browser glue with no native test. They were run by
 hand in a browser against the example server: `/orders/1/actions` mounts, Refresh and Cancel

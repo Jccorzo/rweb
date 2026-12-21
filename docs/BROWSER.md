@@ -105,6 +105,25 @@ The example's server offers the module the build tool wrote, if it is there
 it starts. With a guest the smoke run's milliseconds also cover fetching, verifying, compiling
 and starting the module; its first-frame time is when the server's first frame was drawn.
 
+## Pages drawn from data
+
+The browser's runtime asks for document and 3D pages as data (`X-Rweb-Data: document, scene`,
+`PROTOCOL.md` section 4.9). A server that knows the header answers such a page with its route
+header and its `Document` or `Scene3dDesc`, rendered on the server from the loader's result,
+and the tab draws it as it draws a page whose code ran: the document flow for a document, the
+scene view for a scene, with the same scroll, find, links, back and forward. No code is
+requested, fetched, compiled or run for these pages, on a first load or a repeat (a repeat asks
+the server again, as a page with code does); the URL bar's progress shows the load as waiting
+for the page's data. A server that does not know the header, or a page whose render failed on
+the server, sends the code, and the page runs as before. Interactive pages always come with
+their code.
+
+Page code of a document or 3D page has nothing to do but produce its value: its function is
+synchronous and every capability method is `async`, so in Rust it can only build the value.
+The interpreter is more lenient (it starts a capability call when the call is made, even if
+it is never awaited, and lets the page print to the console); a page drawn from data does
+neither, which is what the same page compiled natively does.
+
 ## Guest pages
 
 When the frame stream of the page a navigation lands on announces a guest module (the
@@ -338,7 +357,7 @@ you are reading. `secondary-c` copies the document's selection.
 `secondary-alt-i` opens the drawer for the active tab. It shows only what the tab already has
 and grants the page nothing:
 
-- **Source.** The page's modules, read-only. **Edit locally** makes the editor writable;
+- **Source.** The page's modules, read-only (none for a page drawn from data). **Edit locally** makes the editor writable;
   **Apply here** compiles the edit and runs it in this tab only. A compile error is shown and
   the page is left as it was. An applied edit keeps the page's state, is never sent anywhere,
   marks the page "locally modified", and is dropped by reload.
@@ -354,7 +373,8 @@ and grants the page nothing:
   `Secure`, `HttpOnly`, `SameSite` and expiry, and the value unless the cookie is `HttpOnly`.
 - **Engine.** Which engine shows the page (`rust` or `web`), the HTML fallback policy's mode,
   and how many origins are known to serve rweb frames; for a Rust page, what produces it:
-  `page: interpreted`, `page: guest module <hash> (running)` (or how far it came), or
+  `page: drawn from the server's data (no code)`, `page: interpreted`, `page: guest module
+  <hash> (running)` (or how far it came), or
   `page: interpreted (guest module <hash> could not be compiled: …)` after a fallback.
 
 The console of a guest page shows its `log` records: lines of output as `out`, lines of error

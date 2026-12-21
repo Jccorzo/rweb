@@ -122,6 +122,21 @@ show). The store on disk (`cache::disk::DiskStore`):
   partition name is 32 hex digits of a BLAKE3 key derivation of the origin under a fixed
   context, so the directory does not show the origins in clear text.
 
+**Pages drawn from data.** A runtime built with `Runtime::with_page_data(kinds)` (the desktop
+browser passes `DataKinds::ALL`) says in every full page request which kinds of page it draws
+from their value (`X-Rweb-Data: document, scene`, `docs/PROTOCOL.md` section 4.9). A server
+that answers with a `PAGE_DATA` stream sends the route header and then the page's `Document`
+or `Scene3dDesc`: the tab keeps the decoded value as the page (`tab::DataPage`, next to loaded
+pages in the tab's pages) and shows it as `PageOutput::Document` or `PageOutput::Scene`, as a
+page that ran would. Nothing is fetched from the symbol endpoint, nothing enters the cache,
+nothing is compiled or run, and a data page has no engine, props or capabilities. Its encoded
+size counts as the shown page's props in the memory account, and as history when it is not
+shown. Back, forward and reload work as for any page; a server that does not know the header
+sends the code as before, and the page runs. The value is decoded with the SDK's bounded
+decoder (`rweb::data`); a frame that does not decode, a data frame outside a page-data stream,
+a page-data header that bundles code, and a page-data answer to a code-only request are load
+errors. Without `with_page_data` the runtime sends no header and loads every page as before.
+
 `TabHandle::open_with_props(path, props)` starts a page from props the embedder already has:
 the boot data in the page's HTML, which the wasm shell starts from (`docs/WEB.md`). It sends
 `X-Rweb-Mode: code`, so the stream carries the route header and code but no props, and the
@@ -154,6 +169,8 @@ dropped, so a late response of an older navigation never replaces a newer page.
                                                                         ▼
                                                                       Failed
           Ready / Failed(with a page) ── UpgradeStarted ──▶ Upgrading ── UpgradeFinished ──▶ Ready / Failed
+          Fetching ── DataHeader ──▶ AwaitingData ── DataReady ──▶ Ready (a page drawn from data;
+                                          LoadFailed / Cancel ──▶ Failed / the last good page)
           (any) ── OutOfMemory ──▶ Failed (no page)          (any) ── Close ──▶ Closed (drops every event)
           Failed(NotFrames | Redirected) ── Withdraw ──▶ Ready (the last good page) / Idle
 ```

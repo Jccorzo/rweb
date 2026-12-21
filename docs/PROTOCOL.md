@@ -32,8 +32,9 @@ Examples: `text/html,application/xhtml+xml,*/*;q=0.8` is HTML; `*/*` is HTML;
 `text/markdown, */*` is Markdown; `application/x-rweb-frame` is the frame stream;
 `text/*, text/html;q=0` is Markdown; `application/json` is `406`.
 
-Every page response carries `Vary: Accept, X-Rweb-Mode, X-Rweb-Cache`: the body depends on all
-three (the last only for frame streams, whose code part depends on the client's cache).
+Every page response carries `Vary: Accept, X-Rweb-Mode, X-Rweb-Cache, X-Rweb-Data`: the body
+depends on all four (the last two only for frame streams, whose code part depends on the
+client's cache and whose shape on what the client draws from data).
 
 ## 2. Request headers
 
@@ -42,10 +43,11 @@ three (the last only for frame streams, whose code part depends on the client's 
 | `X-Rweb-Mode` | page `GET` with the frame media type | `full` (or absent): route header, missing code, props. `code`: route header and code only; the stream has the `CODE_ONLY` flag. `frame`: route header and the page's first frame only (section 4.8); the stream has the `FRAME_ONLY` flag. Anything else is a `400`. |
 | `X-Rweb-Cache` | page `GET` with the frame media type; RPC `POST` (optional, used only for a `409`'s code) | The cache digest (section 6) as exactly 342 characters of unpadded base64url (RFC 4648 section 5, alphabet `A-Z a-z 0-9 - _`). Padding, other alphabets, other lengths and non-zero trailing bits are refused (`400`). Leading and trailing whitespace is ignored. |
 | `X-Rweb-Schema` | RPC `POST` | The schema hash (section 8) the calling code was built with: `0x` then exactly 16 hex digits. Written in uppercase; read in either case. |
+| `X-Rweb-Data` | page `GET` with the frame media type (optional) | The kinds of page the client draws from their data rather than from their code: a comma-separated list of `document` and `scene` (section 4.9). Tokens are trimmed and compared case-insensitively; unknown and empty tokens are ignored, so a later kind is no error for an older server, and a server that does not know the header at all ignores it. Only a full load (`X-Rweb-Mode: full` or absent) reads it. |
 
 Each of these headers appears at most once; a repeated one, or one that is not visible ASCII,
 is a `400`. Header names are case-insensitive; the crate's constants are lowercase
-(`x-rweb-mode`, `x-rweb-cache`, `x-rweb-schema`, and the response header
+(`x-rweb-mode`, `x-rweb-cache`, `x-rweb-schema`, `x-rweb-data`, and the response header
 `x-rweb-idempotent`).
 
 ## 3. Paths
@@ -81,23 +83,30 @@ Markdown error page, or a frame stream holding only a `SERVER_ERROR` frame with 
    segment by segment, a literal before a parameter before a catch-all.
 4. The captured values are percent-decoded (`%XX`, UTF-8): a bad escape or bytes that are not
    UTF-8 are `400`.
-5. For the frame stream, `X-Rweb-Mode` and `X-Rweb-Cache` (section 2): `400`.
+5. For the frame stream, `X-Rweb-Mode`, `X-Rweb-Cache` and `X-Rweb-Data` (section 2): `400`.
 6. The loader runs. A loader that fails with a `4xx` (a missing record is `404`; a route value
    its parameter type does not parse is `404`) is shown with its own message; any other failure,
    or a panic, is `500` with a generic message (the detail goes to the server's log).
 
 A frame stream's status and headers are sent before the loader finishes (section 4.3: the code
 goes first), so a loader failure after that point is not a status but a `SERVER_ERROR` frame
-after the code. `HEAD` gets the status and headers of a `GET` and no body; for the frame stream
+after the code (in a page-data stream, section 4.9, the only frame). `HEAD` gets the status and headers of a `GET` and no body; for the frame stream
 it does not run the loader.
 
 HTML, Markdown and the frame stream's props come from the same loader result: a page has one
-content, whoever asks.
+content, whoever asks. A document or scene page is rendered once per request, natively, from
+that result, and every representation (HTML, Markdown, a page-data stream, a frame-only stream)
+uses that one render.
 
 ### 3.2 The HTML representation
 
 Semantic HTML5: `<main><article>` holding the page's document (headings, paragraphs, `pre/code`,
-tables with `text-align`, lists, `blockquote`, `figure`/`img`/`figcaption`, `hr`); `<title>`,
+tables with `text-align`, lists, `blockquote`, `figure`/`img`/`figcaption`, `hr`). For an
+interactive page, `<main>` holds the page's first frame instead (section 4.8), each view node
+written as the view format's HTML definition says (`rweb_view::html`: a `div` per box with
+`data-rweb-node`, its class, inline style, id, role, `tabindex` and label; text as text), which
+is exactly what the wasm shell builds from the same frame; a page whose first render fails gets
+the document HTML. `<title>`,
 `og:title`, `og:type`, `description` and `og:description` from the document; `og:url` and a
 canonical link only when the server is configured with its public origin; and
 `<link rel="alternate" type="text/markdown">` to the same URL. Every value is escaped for its
@@ -180,8 +189,12 @@ A reader refuses another magic and another major. Stream flags:
 | 1 | `HAS_DEFERRED_CODE` | `DEFERRED_CODE_ZSTD` frames may follow the props. |
 | 2 | `LIVE_STREAM` | `STREAM_DELTA_POSTCARD` frames may follow the props. |
 | 3 | `CODE_ONLY` | The stream has no props frame. |
-| 4 | `FRAME_ONLY` | The stream is a route header and at most the page's first frame (section 4.8): no code, no props, no guest frames. Not with `CODE_ONLY`: a reader refuses a stream that sets both. |
-| 5..7 | reserved | Must be 0; a reader refuses a stream that sets one. |
+| 4 | `FRAME_ONLY` | The stream is a route header and at most the page's first frame, or its document or scene (section 4.8): no code, no props, no guest frames. |
+| 5 | `PAGE_DATA` | The stream is a route header and the page's document or scene (section 4.9): no code, no props, no guest frames. |
+| 6..7 | reserved | Must be 0; a reader refuses a stream that sets one. |
+
+At most one of `CODE_ONLY`, `FRAME_ONLY` and `PAGE_DATA` is set: a reader refuses a stream that
+sets two.
 
 ### 4.2 Frames
 
@@ -211,6 +224,8 @@ allocates for a payload only as its bytes arrive.
 | `0x40` | `GUEST_MODULE` | no | the guest module that may run the page instead of its code (4.7); an optional extension |
 | `0x41` | `GUEST_INPUT` | no | the page's input for that module (4.7); an optional extension |
 | `0x42` | `FIRST_FRAME_ZSTD` | zstd | the page's first frame, rendered by the server (4.8); an optional extension |
+| `0x43` | `DOCUMENT_ZSTD` | zstd | a document page's document, rendered by the server (4.9); an optional extension |
+| `0x44` | `SCENE_ZSTD` | zstd | a 3D page's scene, rendered by the server (4.9); an optional extension |
 | `0x7F` | `SERVER_ERROR` | no | server error (4.6) |
 
 Unknown kinds in `0x40..=0x7E` are optional extensions: a reader that does not know one skips
@@ -227,7 +242,7 @@ A stream moves through these phases; a frame not allowed in the current phase is
 
 | Phase | Allowed next | Then |
 |---|---|---|
-| awaiting route header | `ROUTE_HEADER` | awaiting code if the header marks any item as bundled; else (`CODE_ONLY`) tail; else (`FRAME_ONLY`) awaiting frame; else awaiting props |
+| awaiting route header | `ROUTE_HEADER` | (`PAGE_DATA`) awaiting data, and an error if the header marks any item as bundled; else awaiting code if the header marks any item as bundled; else (`CODE_ONLY`) tail; else (`FRAME_ONLY`) awaiting frame; else awaiting props |
 | awaiting route header | `GUEST_MODULE` (a reader that knows it; not with `CODE_ONLY`) | awaiting guest header |
 | awaiting code | `CODE_BUNDLE_ZSTD` | tail if `CODE_ONLY`, else awaiting props |
 | awaiting props | `INITIAL_PROPS_POSTCARD` | tail |
@@ -240,14 +255,16 @@ A stream moves through these phases; a frame not allowed in the current phase is
 | awaiting guest input | `INITIAL_PROPS_POSTCARD` | tail |
 | guest framed | `GUEST_INPUT` | awaiting guest props |
 | guest framed | `INITIAL_PROPS_POSTCARD` | tail |
-| awaiting frame (`FRAME_ONLY`) | `FIRST_FRAME_ZSTD` | tail |
+| awaiting frame (`FRAME_ONLY`) | `FIRST_FRAME_ZSTD`, `DOCUMENT_ZSTD`, `SCENE_ZSTD` | tail |
+| awaiting data (`PAGE_DATA`) | `DOCUMENT_ZSTD`, `SCENE_ZSTD` | tail |
 | awaiting guest props | `INITIAL_PROPS_POSTCARD` | tail |
 | tail | `DEFERRED_CODE_ZSTD` (only with `HAS_DEFERRED_CODE`), `STREAM_DELTA_POSTCARD` (only with `LIVE_STREAM`) | tail |
 | failed | nothing | |
 
 `SERVER_ERROR` is allowed in every phase except failed, and moves to failed. A stream may end
-only in tail, failed or (`FRAME_ONLY`) awaiting frame; ending anywhere else (or inside a frame)
-is a truncated stream. So:
+only in tail, failed or (`FRAME_ONLY`) awaiting frame; ending anywhere else (or inside a frame,
+or in a `PAGE_DATA` stream before its data) is a truncated stream. `GUEST_MODULE` is not
+allowed in a `PAGE_DATA` stream. So:
 exactly one route header, first; exactly one code bundle when the route header announces bundled
 items and none otherwise; the code before the props; exactly one props frame unless
 `CODE_ONLY`, where there is none; nothing after an error. A reader that knows the guest frames
@@ -256,6 +273,8 @@ allows at most one `GUEST_MODULE`, first (before the route header), and at most 
 them skips them (section 4.2), so for it the stream is the same stream without those frames,
 byte for byte. The same holds for `FIRST_FRAME_ZSTD`: at most one, after the code and before
 the guest input and the props; a reader that does not know it reads the stream without it.
+`DOCUMENT_ZSTD` and `SCENE_ZSTD` come only in `FRAME_ONLY` and `PAGE_DATA` streams, which the
+server sends only to a client that asked for them (section 4.9).
 
 ### 4.4 Route header
 
@@ -369,11 +388,45 @@ it. A `CODE_ONLY` stream never has one.
 
 **Frame-only streams.** A page `GET` with `X-Rweb-Mode: frame` gets a stream with the
 `FRAME_ONLY` flag: the route header, with its manifest (every item marked not bundled, the
-entry point and the capabilities as in a full stream), then the first frame, if the page has
-one, and nothing else: no code, no `GUEST_MODULE`, no `GUEST_INPUT`, no props. A page without a
-first frame (a document page) ends after the route header; a loader that fails sends its
-`SERVER_ERROR` instead of the frame. The flag tells the server's logs and a reader that this is
+entry point and the capabilities as in a full stream), then the page's frame, if it has one,
+and nothing else: no code, no `GUEST_MODULE`, no `GUEST_INPUT`, no props. An interactive page's
+frame is its first frame; a document page's is its `DOCUMENT_ZSTD` and a 3D page's its
+`SCENE_ZSTD` (section 4.9). A page whose render fails ends after the route header; a loader
+that fails sends its `SERVER_ERROR` instead of the frame. The flag tells the server's logs and a reader that this is
 not a load. Nothing with a side effect runs beyond the loader.
+
+### 4.9 Page data
+
+A document page (one whose function returns `Document`) and a 3D page (one returning
+`Scene3dDesc`) can travel as their value instead of their code: the server calls the page
+natively with its loader's result, and the client draws what comes. A client says it can draw
+such pages from their data with `X-Rweb-Data` (section 2). A server answers a full load of a
+page whose kind the client listed with a stream that has the `PAGE_DATA` flag:
+
+```text
+ROUTE_HEADER      the route, entry point and capabilities as in a full stream, and no module
+DOCUMENT_ZSTD     or SCENE_ZSTD: the page's value
+```
+
+and nothing else: no code, no props, no guest frames. The data frame comes as soon as the
+loader has finished and the page has rendered; nothing is sent before. A loader that fails
+gets a stream holding its `SERVER_ERROR` alone (no flag). A page whose render fails (a route
+value that does not parse as the page takes it, a panic) gets exactly the stream a client
+without the header gets: the code and the props, and the client runs the page. Every other
+request (no header, a kind the page is not, `X-Rweb-Mode: code` or `frame`, an interactive
+page) gets exactly the stream it would get without the header, byte for byte, so an older
+client sees no change and an older server ignores the header.
+
+`DOCUMENT_ZSTD` and `SCENE_ZSTD` are zstd frames whose decompressed bytes are the postcard
+encoding of the SDK's `rweb::doc::Document` and `rweb::scene::Scene3dDesc` (the `rweb::data`
+module encodes and decodes both). These two payloads are versioned with the protocol: a change
+to either type that an older reader would misread increments the protocol major. They are not
+part of the view vocabulary (`docs/VIEW.md`). A reader decodes them as hostile: the reference
+reader bounds nesting at 192 levels and the number of values at the frame limit, and refuses
+trailing bytes.
+
+The size of each data frame is recorded as a first frame's is: raw and compressed, against the
+same first-flight budget, and never enforced. A long document is not split.
 
 ## 5. Items and their hashes
 

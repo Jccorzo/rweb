@@ -177,11 +177,21 @@ or behind a TLS terminator) and shuts down gracefully, finishing open responses.
   exact uncompressed length declared) are written while it runs; the props follow when it
   finishes, or a `SERVER_ERROR` frame if it fails or panics. A client that goes away aborts the
   loader. With `X-Rweb-Cache`, items the digest claims are listed but not bundled.
-- **HTML and Markdown** come from the document the page renders for the same loader result as
-  the frame stream's props. A page whose function renders a `Document` is called natively with
-  its props; any other page gets a structural description of its props. HTML is semantic HTML5
-  with OpenGraph tags and the boot hook; every value is escaped for its position by one module
-  (`render::escape`), tested with hostile strings in each position.
+- **One render per page**: `#[page]` gives every page one load function, `PageMeta::load`,
+  that runs the loader and, when asked (`Wants::PropsAndRender`), calls the page natively with
+  the result: a document page's `Document`, a 3D page's `Scene3dDesc` (with a description of its
+  props for HTML), any other page a structural description of its props (`Rendered`). A route
+  value that does not parse and a panic are typed errors (`RenderError`), never a crash. HTML,
+  Markdown, page-data streams and frame-only answers all take the page's value from this one
+  call, so no reader is told something the others are not.
+- **HTML and Markdown** come from the document that render gives for the same loader result as
+  the frame stream's props. HTML is semantic HTML5 with OpenGraph tags and the boot hook; every
+  value is escaped for its position by one module (`render::escape`, whose HTML escapes are the
+  view format's, `rweb_view::html`), tested with hostile strings in each position. An
+  interactive page's HTML has its first frame in `<main>` (rendered as a frame stream's is,
+  below), written by `rweb_view::html::tree`: the elements, classes, inline styles and
+  `data-rweb-node` ids the wasm shell builds from the same frame, through the same definition. A
+  page whose first render fails, or whose frame does not read back, is the document HTML.
 - **The wasm shell** (optional): `ServerConfig::with_shell(ShellAssets::from_dir(dir)?)` reads
   the files the shell build writes (`boot.js`, the glue and the module; see `docs/WEB.md`) once,
   at startup, or `ShellAssets::from_files` takes them from memory. They are served immutable
@@ -212,11 +222,22 @@ or behind a TLS terminator) and shuts down gracefully, finishing open responses.
   size, raw and compressed, is logged at debug level against a 14 KiB first-flight budget
   (`first_frame::FIRST_FLIGHT_BUDGET`) and kept for `Server::first_frame(route)`: reported,
   never enforced.
+- **Page data**: a full load that says `X-Rweb-Data: document, scene` (either or both) of a
+  document or 3D page of a listed kind gets a `PAGE_DATA` stream: nothing until the loader and
+  the render finish, then the route header (no module) and the page's value, postcard and zstd
+  (`DOCUMENT_ZSTD` or `SCENE_ZSTD`, `docs/PROTOCOL.md` section 4.9). A loader failure sends its
+  `SERVER_ERROR` alone; a render failure falls back to the stream any other client gets, byte
+  for byte (the code, then the props), and is logged once per route. One function decides a
+  stream's shape (`stream_shape`): every other request gets exactly the stream it got before
+  the header existed. Each data frame's size, raw and compressed, is kept with the first
+  frames' (`Server::first_frame(route)`, `FrameSize::kind`), against the same budget, never
+  enforced. A long document is not split.
 - **Frame-only requests**: `X-Rweb-Mode: frame` answers with the route header (no item
-  bundled) and the first frame, nothing else, under the `FRAME_ONLY` flag, so the server can
+  bundled) and the page's frame, nothing else, under the `FRAME_ONLY` flag, so the server can
   tell it from a load. It runs the loader and the render and nothing else. It works with or
-  without a guest module, for any interactive page; a document page answers with the route
-  header alone.
+  without a guest module: an interactive page answers with its first frame, a document page
+  with its document, a 3D page with its scene; a page whose render fails with the route header
+  alone.
 - **Errors** never show internals: a loader's `4xx` shows its message, everything else is a
   generic message, and the detail goes to `tracing`.
 

@@ -163,4 +163,8 @@ fn browse_the_orders_example() {
         Some(format!("{}/handbook", served.origin).as_str())
     );
     assert!(snapshot.modules.is_empty());
+    assert_eq!(
+        snapshot.producer_line().as_deref(),
+        Some("page: drawn from the server's data (no code)")
+    );
 }
