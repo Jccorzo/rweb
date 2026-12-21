@@ -15,7 +15,7 @@
 //! # One state per target
 //!
 //! Every target a tab fetched ahead has one entry, keyed by the tab and the target's path, and
-//! the entries move only in [`AheadStore::apply`]:
+//! the entries move only in `AheadStore::apply`:
 //!
 //! ```text
 //!   (none) ──Start──▶ Fetching
