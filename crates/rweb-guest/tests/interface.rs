@@ -6,10 +6,11 @@ use rweb_host::guest::{ExternKind, StopReason, ValKind, check_interface};
 use rweb_host::module::read_interface;
 use wasmtime::{Engine, ExternType, Module, ValType};
 
-/// The interface as Wasmtime sees it, in the shape the contract's check takes.
-fn wasmtime_interface(
-    bytes: &[u8],
-) -> (Vec<(String, String, ExternKind)>, Vec<(String, ExternKind)>) {
+/// Imports and exports, in the shape the contract's check takes.
+type Interface = (Vec<(String, String, ExternKind)>, Vec<(String, ExternKind)>);
+
+/// The interface as Wasmtime sees it.
+fn wasmtime_interface(bytes: &[u8]) -> Interface {
     let module = Module::new(&Engine::default(), bytes).unwrap();
     let val = |v: ValType| {
         if matches!(v, ValType::I32) {
