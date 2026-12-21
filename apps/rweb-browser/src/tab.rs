@@ -73,6 +73,22 @@
 //!   Web ──hand back──▶ Open                                       (on_surface, then go)
 //!   any ──close──▶ Empty                                          (close)
 //! ```
+//!
+//! # Guest pages
+//!
+//! When the page a navigation lands on announced a guest module and the runtime has a guest
+//! engine, the navigation's future goes on after the runtime's load: it fetches, verifies,
+//! compiles and starts the module ([`crate::guest`]), and the navigation finishes once the
+//! guest runs or fell back. Meanwhile the URL bar shows the progress and the page area
+//! nothing (the interpreted page is not rendered, so it never makes requests the guest makes
+//! too). A running guest then produces the page: [`BrowserTab::render`] draws its tree, clicks
+//! go to it, its tasks are its requests' answers, and its navigations, prompts and console are
+//! the page's. A guest that could not run leaves the interpreted page, which came in the same
+//! stream, and the notice line says why.
+//!
+//! A server function answered `stale` (the server runs a newer build than the module) loads
+//! the page again, once: if the page that reload brought is stale too, the notice line says so
+//! and nothing reloads, until the user navigates.
 
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -83,12 +99,13 @@ use std::task::{Context, Poll};
 use rweb_flow::fenwick::ScrollAnchor;
 use rweb_protocol::cookie::SiteContext;
 use rweb_runtime::caps::{Ask, GrantScope, Prompt};
+use rweb_runtime::guest::{GuestPage, GuestPageInfo};
 use rweb_runtime::nav::{NavTarget, parse_url};
 use rweb_runtime::tab::{Notice, PageOutput, TabError, TabState, View};
 use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::tree::TreeTab;
 use rweb_runtime::view::{Shown, ViewReader};
-use rweb_runtime::{Diagnostic, PageId, Runtime, TabId};
+use rweb_runtime::{Diagnostic, PageId, Runtime, TabContext, TabId};
 use rweb_view::{Event, NodeId, encode_events};
 use rweb_webview::surface::{Frame, NavigationRequest, SurfaceEvent};
 use rweb_webview::{
@@ -97,6 +114,7 @@ use rweb_webview::{
 
 use crate::address::Address;
 use crate::embedder::BrowserEmbedder;
+use crate::guest::{GuestCell, GuestPhase};
 use crate::history::{Engine, History};
 use crate::page::PageFrame;
 use crate::urlbar::{EngineBadge, Progress, Typing, TypingEvent, UrlBar};
@@ -318,9 +336,11 @@ impl Finished {
 pub struct Nav {
     /// The generation it belongs to.
     pub generation: u64,
-    /// The runtime's work: the load, or back and forward; `Err` if it panicked.
+    /// The runtime's work: the load, or back and forward, then starting the page's guest if
+    /// it announced one; `Err` if it panicked.
     pub future: LocalFuture<Result<(), String>>,
     handle: Option<rweb_runtime::TabHandle<rweb_runtime::tree::TreeBackend>>,
+    guest: Option<Rc<std::cell::RefCell<GuestCell>>>,
 }
 
 impl std::fmt::Debug for Nav {
@@ -332,16 +352,33 @@ impl std::fmt::Debug for Nav {
 }
 
 impl Nav {
-    /// Resolves when the runtime tab's state next changes (fetching → compiling → …): the
-    /// window redraws the progress then. Never resolves for a navigation with no runtime tab.
+    /// Resolves when the runtime tab's state next changes (fetching → compiling → …), or its
+    /// guest's: the window redraws the progress then. Never resolves for a navigation with no
+    /// runtime tab.
     pub fn changed(&self) -> impl Future<Output = ()> + use<> {
         let handle = self.handle.clone();
         let now = handle.as_ref().map(|h| h.state_name());
+        let guest = self.guest.clone();
         async move {
-            match (handle, now) {
-                (Some(h), Some(now)) => h.wait_until(move |s| s.name() != now).await,
-                _ => std::future::pending().await,
-            }
+            let runtime: LocalFuture<()> = match (handle, now) {
+                (Some(h), Some(now)) => {
+                    Box::pin(async move { h.wait_until(move |s| s.name() != now).await })
+                }
+                _ => Box::pin(std::future::pending()),
+            };
+            let guest: LocalFuture<()> = match guest {
+                Some(cell) => Box::pin(crate::guest::changed(cell)),
+                None => Box::pin(std::future::pending()),
+            };
+            let (mut runtime, mut guest) = (runtime, guest);
+            std::future::poll_fn(|cx| {
+                if runtime.as_mut().poll(cx).is_ready() || guest.as_mut().poll(cx).is_ready() {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await
         }
     }
 }
@@ -418,6 +455,11 @@ pub struct BrowserTab {
     scroll_restore: Option<ScrollAnchor>,
     notice: Option<String>,
     diagnostics: Vec<Diagnostic>,
+    /// The guest of the page shown, if it announced one (see [`crate::guest`]).
+    guest: Rc<std::cell::RefCell<GuestCell>>,
+    /// The generation of the reload a `stale` answer started: while it is the current one, a
+    /// `stale` answer does not reload again.
+    stale_reload: Option<u64>,
 }
 
 impl std::fmt::Debug for BrowserTab {
@@ -456,6 +498,8 @@ impl BrowserTab {
             scroll_restore: None,
             notice: None,
             diagnostics: Vec::new(),
+            guest: Rc::default(),
+            stale_reload: None,
         }
     }
 
@@ -593,6 +637,28 @@ impl BrowserTab {
                 progress: Progress::Props,
             },
             TabState::Ready { .. } | TabState::Rendering { .. } | TabState::Upgrading { .. } => {
+                match self.guest_phase() {
+                    Some(phase) if phase.pending() => {
+                        return LoadState::Loading {
+                            address,
+                            progress: match phase {
+                                GuestPhase::Announced | GuestPhase::Fetching => {
+                                    Progress::GuestModule
+                                }
+                                _ => Progress::GuestStart,
+                            },
+                        };
+                    }
+                    Some(GuestPhase::Stopped(reason)) => {
+                        return LoadState::Failed {
+                            address,
+                            error: guest_error(reason),
+                            last_good: self.guest_page().is_some_and(|p| !p.tree().is_empty()),
+                        };
+                    }
+                    Some(GuestPhase::Running) => return LoadState::Ready { address },
+                    _ => {}
+                }
                 match &self.frame_error {
                     Some(error) => LoadState::Failed {
                         address,
@@ -659,7 +725,15 @@ impl BrowserTab {
     pub fn take_page_navigation(&mut self) -> Option<Nav> {
         let t = self.runtime_tab()?;
         let origin = t.handle().context().origin.clone();
-        let target: NavTarget = t.handle().take_navigation_requests().pop()?;
+        let target: NavTarget = match self.guest_page() {
+            Some(guest) => {
+                let request = guest.take_navigation_requests().pop()?;
+                let key = self.shown_key()?;
+                let path = self.guest.borrow().path(key)?.to_owned();
+                rweb_runtime::nav::resolve(&origin, &path, &request.target).ok()?
+            }
+            None => t.handle().take_navigation_requests().pop()?,
+        };
         self.link_out(Address::of_target(&origin, &target)).ok()
     }
 
@@ -745,6 +819,8 @@ impl BrowserTab {
     pub fn stop(&mut self) {
         self.generation += 1;
         self.started = None;
+        // A guest on its way stops too: the interpreted page shows.
+        self.guest.borrow_mut().begin();
         match &self.slot {
             Slot::Open(t) => t.handle().cancel(),
             Slot::Web(w) => {
@@ -784,12 +860,16 @@ impl BrowserTab {
                 },
             };
         }
+        // After the slot changed (closing one ends its guest too): the epoch this navigation's
+        // guest writes with.
+        let epoch = self.guest.borrow_mut().begin();
         let generation = self.generation;
         let Slot::Open(t) = &self.slot else {
             return Nav {
                 generation,
                 future: Box::pin(async { Ok(()) }),
                 handle: None,
+                guest: None,
             };
         };
         let h = t.handle().clone();
@@ -816,6 +896,12 @@ impl BrowserTab {
             }
         };
         let handle = h.clone();
+        let guest = self
+            .runtime
+            .guest_engine()
+            .is_some()
+            .then(|| (self.guest.clone(), self.runtime.clone()));
+        let cell = guest.as_ref().map(|(c, _)| c.clone());
         let future: LocalFuture<()> = Box::pin(async move {
             match runtime_step {
                 Some(0) => h.reload().await,
@@ -826,6 +912,11 @@ impl BrowserTab {
                     h.forward().await;
                 }
                 None => h.navigate_as(&path, site).await,
+            }
+            if let Some((cell, runtime)) = guest
+                && let Some((page, offer, info)) = announced(&h)
+            {
+                crate::guest::boot(cell, epoch, runtime, h.context(), page, offer, info).await;
             }
         });
         // Started here, not at the window's first poll: the runtime tab is fetching (or back
@@ -840,6 +931,7 @@ impl BrowserTab {
             generation,
             future,
             handle: Some(handle),
+            guest: cell,
         }
     }
 
@@ -894,6 +986,12 @@ impl BrowserTab {
             self.history.shown_by(ctx.tab, page);
         }
         self.take_notices();
+        if let Some(GuestPhase::FellBack { step, reason }) = self.guest_phase() {
+            self.notice = Some(format!(
+                "This page's module could not be {} ({reason}); the page runs interpreted.",
+                step.label()
+            ));
+        }
         match failed {
             Some(TabError::NotFrames { url, content_type }) if is_html(&content_type) => {
                 self.route_html(url, start)
@@ -1268,6 +1366,16 @@ impl BrowserTab {
     /// Renders the page: what the page area shows. A panic closes the runtime tab (see the
     /// module documentation).
     pub fn render(&mut self) -> PageView {
+        if let Slot::Open(_) = &self.slot {
+            if self.guest_phase().is_some_and(|p| p.pending()) {
+                // The guest is on its way: the interpreted page is not rendered.
+                self.not_interactive();
+                return PageView::Blank;
+            }
+            if self.guest_page().is_some() {
+                return self.render_guest();
+            }
+        }
         let result = match &mut self.slot {
             Slot::Empty => return PageView::Blank,
             Slot::Crashed { reason } => return PageView::Crashed(reason.clone()),
@@ -1335,6 +1443,28 @@ impl BrowserTab {
         self.show_frame(page, produced, banner)
     }
 
+    /// What a guest that runs (or ran, then stopped) shows: its last frame, with why it
+    /// stopped or why its last batch could not be drawn.
+    fn render_guest(&mut self) -> PageView {
+        self.not_interactive();
+        let Some(guest) = self.guest_page() else {
+            return PageView::Blank;
+        };
+        let banner = guest.banner().map(guest_error);
+        let tree = guest.tree();
+        if tree.is_empty() {
+            return match banner {
+                Some(e) => PageView::Error(e),
+                None => PageView::Blank,
+            };
+        }
+        PageView::Page {
+            page: guest.page(),
+            output: PageOutput::Element(PageFrame::new(tree)),
+            banner,
+        }
+    }
+
     /// Applies an interactive page's render to the tab's tree: the one place that decides what
     /// shows when a render cannot be drawn. A refused batch never changes what is shown: the
     /// last good frame of the same page stays, with a banner saying why; a page with no good
@@ -1388,22 +1518,30 @@ impl BrowserTab {
 
     /// Whether the page asked to be drawn again (state changed in an event or task).
     pub fn needs_render(&self) -> bool {
-        self.runtime_tab().is_some_and(TreeTab::needs_render)
+        self.guest_page().is_none() && self.runtime_tab().is_some_and(TreeTab::needs_render)
     }
 
     /// The node of the box with id `id` (`.id(..)`) in the page last drawn, the first in
     /// document order.
     pub fn page_node(&self, id: &str) -> Option<NodeId> {
-        self.reader
-            .tree()
-            .walk()
-            .find(|(_, n, _)| n.props().key() == Some(id))
-            .map(|(node, _, _)| node)
+        let find = |tree: &rweb_view::Tree| {
+            tree.walk()
+                .find(|(_, n, _)| n.props().key() == Some(id))
+                .map(|(node, _, _)| node)
+        };
+        match self.guest_page() {
+            Some(guest) => find(&guest.tree()),
+            None => find(self.reader.tree()),
+        }
     }
 
     /// Clicks the element with id `id` of the page last drawn ([`BrowserTab::click_node`]).
     pub fn click(&mut self, id: &str) -> Result<Tasks, Diagnostic> {
-        if self.reader.tree().is_empty() {
+        let drawn = match self.guest_page() {
+            Some(guest) => !guest.tree().is_empty(),
+            None => !self.reader.tree().is_empty(),
+        };
+        if !drawn {
             return Err(Diagnostic::general("view", "the page has not rendered"));
         }
         match self.page_node(id) {
@@ -1421,6 +1559,27 @@ impl BrowserTab {
     /// [`BrowserTab::tasks_done`]). A node no longer in the page, or one without a handler, is
     /// a diagnostic and runs nothing.
     pub fn click_node(&mut self, node: NodeId) -> Result<Tasks, Diagnostic> {
+        if let Some(phase) = self.guest_phase() {
+            let refused = match &phase {
+                p if p.pending() => Some("the page's module is still starting".to_owned()),
+                GuestPhase::Stopped(reason) => Some(format!("the page stopped: {reason}")),
+                _ => None,
+            };
+            if let Some(why) = refused {
+                let d = Diagnostic::general("guest", why);
+                self.diagnose([d.clone()]);
+                return Err(d);
+            }
+        }
+        if let Some(guest) = self.guest_page() {
+            if !guest.click(node) {
+                let d =
+                    Diagnostic::general("guest", "the click was not queued: too many events wait");
+                self.diagnose([d.clone()]);
+                return Err(d);
+            }
+            return Ok(self.tasks());
+        }
         let Slot::Open(t) = &mut self.slot else {
             return Err(Diagnostic::general("view", "no page is open"));
         };
@@ -1442,6 +1601,22 @@ impl BrowserTab {
 
     /// The tasks the page queued and nobody drives yet, as a future for the window.
     pub fn tasks(&self) -> Tasks {
+        if let Some(guest) = self.guest_page() {
+            let tab = Some(guest.context().tab);
+            return Tasks {
+                tab,
+                future: Box::pin(Guarded(Box::pin(async move {
+                    guest.settle().await;
+                    Vec::new()
+                }))),
+            };
+        }
+        if self.guest_phase().is_some_and(|p| p.pending()) {
+            return Tasks {
+                tab: None,
+                future: Box::pin(async { Ok(Vec::new()) }),
+            };
+        }
         match self.runtime_tab() {
             Some(t) => Tasks {
                 tab: Some(t.handle().context().tab),
@@ -1462,7 +1637,7 @@ impl BrowserTab {
         tab: Option<TabId>,
         result: Result<Vec<Diagnostic>, String>,
     ) -> Option<Nav> {
-        let current = self.runtime_tab().map(|t| t.handle().context().tab);
+        let current = self.page_context().map(|c| c.tab);
         if tab.is_none() || tab != current {
             return None;
         }
@@ -1474,7 +1649,102 @@ impl BrowserTab {
             }
         }
         self.take_notices();
+        if let Some(nav) = self.reload_if_stale() {
+            return Some(nav);
+        }
         self.take_page_navigation()
+    }
+
+    /// Whether the page has work for the window to drive as its tasks
+    /// ([`BrowserTab::tasks`]): an interpreted page's queued tasks, or a running guest's input
+    /// and requests waiting for their answers, when nothing drives them yet.
+    pub fn has_tasks(&self) -> bool {
+        if let Some(guest) = self.guest_page() {
+            return guest.has_work();
+        }
+        if self.guest_phase().is_some_and(|p| p.pending()) {
+            return false;
+        }
+        self.runtime_tab().is_some_and(|t| t.queued_tasks() > 0)
+    }
+
+    /// A server function of the running guest was answered `stale`: loads the page again, once
+    /// (see the module documentation).
+    fn reload_if_stale(&mut self) -> Option<Nav> {
+        let guest = self.guest_page()?;
+        if guest.stale_answers() == 0 {
+            return None;
+        }
+        if self.stale_reload == Some(self.generation) {
+            self.notice = Some(
+                "The site was updated and this page still does not match it after loading it \
+                 again; reload it later."
+                    .to_owned(),
+            );
+            return None;
+        }
+        let nav = self.reload()?;
+        self.stale_reload = Some(nav.generation);
+        self.notice = Some("The site was updated; the page was loaded again.".to_owned());
+        Some(nav)
+    }
+
+    /// The shown page's key: its runtime tab and page.
+    fn shown_key(&self) -> Option<(TabId, PageId)> {
+        let t = self.runtime_tab()?;
+        let page = t.handle().borrow().current_page()?;
+        Some((t.handle().context().tab, page))
+    }
+
+    /// How the guest of the page shown stands, if the page announced one and this browser
+    /// runs guests: the one definition (see [`crate::guest::GuestCell::phase`]).
+    pub fn guest_phase(&self) -> Option<GuestPhase> {
+        self.guest.borrow().phase(self.shown_key()?)
+    }
+
+    /// The guest page that produces the page shown: once its module verified, and unless it
+    /// fell back.
+    pub fn guest_page(&self) -> Option<Rc<GuestPage>> {
+        let key = self.shown_key()?;
+        let cell = self.guest.borrow();
+        match cell.phase(key)? {
+            GuestPhase::FellBack { .. } => None,
+            _ => cell.page(key),
+        }
+    }
+
+    /// What produces the page shown: see [`Producer`].
+    pub fn producer(&self) -> Option<Producer> {
+        let t = self.runtime_tab()?;
+        let key = self.shown_key()?;
+        let announced = {
+            let instance = t.handle().borrow();
+            instance
+                .page(key.1)
+                .and_then(|p| p.guest.as_ref())
+                .map(|g| g.module)
+        };
+        let Some(module) = announced else {
+            return Some(Producer::Interpreted);
+        };
+        let module = rweb_runtime::guest::ModuleHash(module);
+        if self.runtime.guest_engine().is_none() {
+            return Some(Producer::GuestsOff { module });
+        }
+        Some(match self.guest_phase() {
+            Some(phase) => Producer::Guest { module, phase },
+            // Announced, but the navigation that would start it was stopped.
+            None => Producer::GuestsOff { module },
+        })
+    }
+
+    /// The context of the page shown: the running guest's, or the runtime tab's. Its console,
+    /// prompts, grants and tasks are the page's.
+    pub fn page_context(&self) -> Option<Rc<TabContext>> {
+        match self.guest_page() {
+            Some(guest) => Some(guest.context().clone()),
+            None => self.runtime_tab().map(|t| t.handle().context()),
+        }
     }
 
     fn diagnose(&mut self, diags: impl IntoIterator<Item = Diagnostic>) {
@@ -1493,6 +1763,12 @@ impl BrowserTab {
     /// Runs code edited in devtools in the shown page (see
     /// [`rweb_runtime::TabHandle::edit_locally`]): here only, dropped on reload.
     pub fn edit_locally(&mut self, module: &str, source: &str) -> Result<(), TabError> {
+        if self.guest_page().is_some() {
+            return Err(TabError::Load(Diagnostic::general(
+                module,
+                "the page runs as a guest module; its source cannot be edited here",
+            )));
+        }
         let t = self
             .runtime_tab()
             .ok_or_else(|| TabError::Load(Diagnostic::general(module, "no page is open")))?;
@@ -1505,23 +1781,22 @@ impl BrowserTab {
     /// The permission prompt this tab's page raised, if any: what the window shows below its
     /// URL bar.
     pub fn prompt(&self) -> Option<Prompt> {
-        let tab = self.runtime_tab()?.handle().context().tab;
+        let tab = self.page_context()?.tab;
         self.runtime.grants().visible_for(tab).cloned()
     }
 
     /// What the user granted the page's origin, as this tab sees it: the revocable pills.
     pub fn grants(&self) -> Vec<(Ask, GrantScope)> {
-        let Some(t) = self.runtime_tab() else {
+        let Some(ctx) = self.page_context() else {
             return Vec::new();
         };
-        let ctx = t.handle().context();
         self.runtime.grants().granted(&ctx.origin, ctx.tab)
     }
 
     /// Revokes `ask` for the page's origin: tokens already handed out stop working.
     pub fn revoke(&self, ask: &Ask) -> bool {
-        match self.runtime_tab() {
-            Some(t) => self.runtime.revoke_grant(&t.handle().context().origin, ask),
+        match self.page_context() {
+            Some(ctx) => self.runtime.revoke_grant(&ctx.origin, ask),
             None => false,
         }
     }
@@ -1539,6 +1814,7 @@ impl BrowserTab {
     /// slot next.
     fn close_slot(&mut self) {
         self.not_interactive();
+        self.guest.borrow_mut().begin();
         match &self.slot {
             Slot::Open(t) => t.handle().close(),
             Slot::Web(w) => self.web.close(w.surface),
@@ -1558,6 +1834,75 @@ impl Drop for BrowserTab {
     fn drop(&mut self) {
         self.close_slot();
     }
+}
+
+/// What produces a page (devtools show it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Producer {
+    /// The page's own code, interpreted: its stream announced no guest module.
+    Interpreted,
+    /// Its stream announced a module, and this browser runs it interpreted all the same
+    /// (guest pages are switched off, or the module's start was stopped).
+    GuestsOff {
+        /// The announced module.
+        module: rweb_runtime::guest::ModuleHash,
+    },
+    /// Its guest module, as it stands (a fallback runs the interpreted page).
+    Guest {
+        /// The module.
+        module: rweb_runtime::guest::ModuleHash,
+        /// How it stands.
+        phase: GuestPhase,
+    },
+}
+
+impl Producer {
+    /// One line saying what produces the page.
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Interpreted => "interpreted".into(),
+            Self::GuestsOff { module } => {
+                format!("interpreted (guest module {module} announced; guest pages are off)")
+            }
+            Self::Guest {
+                phase: GuestPhase::FellBack { step, reason },
+                module,
+            } => format!(
+                "interpreted (guest module {module} could not be {}: {reason})",
+                step.label()
+            ),
+            Self::Guest { module, phase } => {
+                format!("guest module {module} ({})", phase.name())
+            }
+        }
+    }
+}
+
+/// The page's guest offer and what to start it with, if the page the runtime tab shows
+/// announced one.
+fn announced(
+    h: &rweb_runtime::TabHandle<rweb_runtime::tree::TreeBackend>,
+) -> Option<(PageId, rweb_protocol::payload::GuestPage, GuestPageInfo)> {
+    let instance = h.borrow();
+    if !matches!(instance.state(), TabState::Ready { .. }) {
+        return None;
+    }
+    let page = instance.current_page()?;
+    let loaded = instance.page(page)?;
+    let offer = loaded.guest.clone()?;
+    let info = GuestPageInfo {
+        route: loaded.header.target.clone(),
+        path: loaded.path.clone(),
+        params: loaded.route.clone(),
+        capabilities: loaded.header.capabilities.iter().collect(),
+        input: offer.input.clone(),
+    };
+    Some((page, offer, info))
+}
+
+/// A guest's banner, as the tab's error.
+fn guest_error(message: String) -> TabError {
+    TabError::Render(Diagnostic::general("guest", message))
 }
 
 /// Whether `content_type` is an HTML page's.

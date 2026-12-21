@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::{AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
-use rweb_browser::cli::{Command, SmokeNext, SmokeOutcome, USAGE, cache_dir};
+use rweb_browser::cli::{Command, GuestMode, SmokeNext, SmokeOutcome, USAGE, cache_dir};
 use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::gpui::{BrowserWindow, PlatformFilePicker};
 use rweb_browser::net::ThreadedFetcher;
@@ -26,13 +26,13 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let (url, smoke, web) = match command {
+    let (url, smoke, web, guests) = match command {
         Command::Help => {
             println!("{USAGE}");
             return;
         }
-        Command::Window { url, web } => (url, Vec::new(), web),
-        Command::Smoke { urls, web } => (urls.first().cloned(), urls, web),
+        Command::Window { url, web, guests } => (url, Vec::new(), web, guests),
+        Command::Smoke { urls, web, guests } => (urls.first().cloned(), urls, web, guests),
     };
     let smoke_run = !smoke.is_empty();
     // The profile's cookies: one jar for the process, in memory, on the system clock.
@@ -59,12 +59,24 @@ fn main() {
     gpui_kit::application().run(move |cx| {
         rweb_browser::gpui::init(cx);
         let embedder = Rc::new(BrowserEmbedder::new());
-        let runtime = Rc::new(rweb_browser::runtime(
+        let runtime = rweb_browser::runtime(
             Rc::new(fetcher),
             embedder.clone(),
             RuntimeLimits::DEFAULT,
             cache_dir(),
-        ));
+        );
+        // One guest engine for the process, shared by every tab; none when switched off.
+        let runtime = match guests {
+            GuestMode::Interpreted => runtime,
+            GuestMode::Run => match rweb_browser::guest_engine() {
+                Ok(engine) => runtime.with_guest_engine(engine),
+                Err(e) => {
+                    eprintln!("guest pages run interpreted: the guest engine did not start: {e}");
+                    runtime
+                }
+            },
+        };
+        let runtime = Rc::new(runtime);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,

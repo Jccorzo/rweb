@@ -38,6 +38,9 @@ rweb-3d.workspace = true
 # The HTML fallback's rules: the policy, the known Rust origins, the web surface seam, the
 # cookie bridge and the surfaces' lifecycle. The browser's own; the runtime never depends on it.
 rweb-webview.workspace = true
+# The guest engine (Wasmtime): the process's one engine for pages that announce a guest
+# module. The browser's own; the runtime and the server never depend on it.
+rweb-guest.workspace = true
 futures-core.workspace = true
 tokio = { workspace = true, features = ["rt", "net", "time", "sync", "macros"] }
 gpui-kit = { workspace = true, optional = true }
@@ -55,6 +58,9 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "syn
 serde.workspace = true
 postcard.workspace = true
 zstd.workspace = true
+# The guest tests build the orders example's guest module, and write hostile modules by hand.
+rweb-guest-build.workspace = true
+wat.workspace = true
 
 [lints]
 workspace = true

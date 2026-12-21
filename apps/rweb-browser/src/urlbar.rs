@@ -70,6 +70,10 @@ pub enum Progress {
     Props,
     /// The answer was an HTML page: a web surface is loading it.
     WebPage,
+    /// The page announced a guest module: it is being fetched.
+    GuestModule,
+    /// The guest module is compiling and starting.
+    GuestStart,
 }
 
 impl Progress {
@@ -80,6 +84,8 @@ impl Progress {
             Self::Code => 50,
             Self::Props => 80,
             Self::WebPage => 60,
+            Self::GuestModule => 85,
+            Self::GuestStart => 92,
         }
     }
 
@@ -90,6 +96,8 @@ impl Progress {
             Self::Code => "loading code",
             Self::Props => "loading data",
             Self::WebPage => "loading the HTML page",
+            Self::GuestModule => "loading the page's module",
+            Self::GuestStart => "starting the page's module",
         }
     }
 }

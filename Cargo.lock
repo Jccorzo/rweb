@@ -7145,6 +7145,8 @@ dependencies = [
  "rweb-3d",
  "rweb-example-orders",
  "rweb-flow",
+ "rweb-guest",
+ "rweb-guest-build",
  "rweb-protocol",
  "rweb-runtime",
  "rweb-sdk",
@@ -7154,6 +7156,7 @@ dependencies = [
  "serde",
  "tokio",
  "tower",
+ "wat",
  "zstd",
 ]
 

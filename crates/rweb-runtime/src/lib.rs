@@ -73,6 +73,7 @@ pub struct Runtime {
     gpu: RefCell<HashMap<String, Rc<RefCell<VramLedger>>>>,
     next_tab: Cell<u64>,
     clock: Option<transport::Clock>,
+    guest_engine: Option<Rc<dyn guest::GuestEngine>>,
 }
 
 impl fmt::Debug for Runtime {
@@ -135,7 +136,40 @@ impl Runtime {
             gpu: RefCell::new(HashMap::new()),
             next_tab: Cell::new(0),
             clock: None,
+            guest_engine: None,
         }
+    }
+
+    /// The same runtime, with the engine its embedder runs guest pages on (one for every tab;
+    /// see [`guest`]). Without one, an embedder shows every page interpreted.
+    pub fn with_guest_engine(mut self, engine: Rc<dyn guest::GuestEngine>) -> Self {
+        self.guest_engine = Some(engine);
+        self
+    }
+
+    /// The guest engine, if the embedder gave one.
+    pub fn guest_engine(&self) -> Option<&Rc<dyn guest::GuestEngine>> {
+        self.guest_engine.as_ref()
+    }
+
+    /// Fetches the module with hash `hash`, announced at `size` bytes, from `origin` over the
+    /// runtime's fetcher, counted in `stats`, and verifies it (see [`guest::fetch_module`]).
+    pub async fn fetch_guest_module(
+        &self,
+        origin: &str,
+        hash: guest::ModuleHash,
+        size: usize,
+        stats: &TransferStats,
+    ) -> Result<guest::VerifiedModule, guest::ModuleFetchError> {
+        guest::fetch_module(
+            &*self.shared.fetcher,
+            origin,
+            hash,
+            size,
+            &self.shared.limits.guest,
+            stats,
+        )
+        .await
     }
 
     /// The same runtime, timing the entries of each tab's transfer log

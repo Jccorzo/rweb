@@ -1320,16 +1320,9 @@ impl BrowserWindow {
         let id = self.active_id();
         let index = self.tabs.active_index();
         let view = self.tabs.active_mut().render();
-        let runtime_ctx = self
-            .tabs
-            .active()
-            .runtime_tab()
-            .map(|t| t.handle().context());
-        let queued = self
-            .tabs
-            .active()
-            .runtime_tab()
-            .is_some_and(|t| t.queued_tasks() > 0);
+        // The page's context: a running guest's, or the runtime tab's.
+        let runtime_ctx = self.tabs.active().page_context();
+        let queued = self.tabs.active().has_tasks();
         if queued {
             let tasks = self.tabs.active().tasks();
             self.run_tasks(id, tasks, cx);
@@ -1952,6 +1945,8 @@ impl BrowserWindow {
             format!("received: {}", bytes_text(s.bytes_received)),
             s.engine_line(),
         ];
+        let mut stats = stats;
+        stats.extend(s.producer_line());
         let mut diagnostics: Vec<String> = s.error.iter().cloned().collect();
         diagnostics.extend(s.diagnostics.iter().map(|d| d.to_string()));
         let lines = |id: &'static str, label: &'static str, items: Vec<String>| {

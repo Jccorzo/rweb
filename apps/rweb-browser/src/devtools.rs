@@ -174,6 +174,9 @@ pub struct Snapshot {
     pub cookies: Vec<CookieRow>,
     /// Which engine shows the page (`rust` or `web`), if one does.
     pub engine: Option<&'static str>,
+    /// What produces a Rust page: its interpreted code, or its guest module and how that
+    /// stands (see [`crate::tab::Producer`]).
+    pub producer: Option<String>,
     /// The HTML fallback policy's mode.
     pub policy: &'static str,
     /// How many origins are known to serve rweb frames.
@@ -270,12 +273,14 @@ impl Snapshot {
     pub fn of(tab: &BrowserTab) -> Self {
         let profile = tab.web().profile();
         let engine = tab.engine().map(|e| e.label());
+        let producer = tab.producer().map(|p| p.describe());
         let policy = profile.mode_name();
         let known_origins = profile.known_origins();
         let Some(t) = tab.runtime_tab() else {
             return Self {
                 diagnostics: tab.diagnostics().to_vec(),
                 engine,
+                producer,
                 policy,
                 known_origins,
                 ..Self::default()
@@ -289,7 +294,9 @@ impl Snapshot {
         let memory = instance.memory();
         let ledger = tab.runtime().gpu_ledger(&ctx.origin);
         let ledger = ledger.borrow();
-        let console = ctx.console.borrow();
+        // The page's console: a running guest's log lines, or what interpreted code printed.
+        let page_ctx = tab.page_context().unwrap_or_else(|| ctx.clone());
+        let console = page_ctx.console.borrow();
         let error = match instance.state() {
             rweb_runtime::TabState::Failed { error, .. } => Some(error.to_string()),
             _ => None,
@@ -329,6 +336,7 @@ impl Snapshot {
             console_dropped: console.dropped(),
             cookies: Vec::new(),
             engine,
+            producer,
             policy,
             known_origins,
         }
@@ -343,6 +351,12 @@ impl Snapshot {
             self.policy,
             self.known_origins
         )
+    }
+
+    /// The producer line: what produces the page (`page: interpreted`, `page: guest module
+    /// … (running)`), or `None` without a Rust page.
+    pub fn producer_line(&self) -> Option<String> {
+        self.producer.as_ref().map(|p| format!("page: {p}"))
     }
 
     /// The same snapshot listing the cookies `jar` holds that go to the page's host, on some

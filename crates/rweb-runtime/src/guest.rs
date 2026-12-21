@@ -695,6 +695,8 @@ struct Inner {
     calls: u64,
     /// Server function calls answered `stale` (the server's schema moved on).
     stale: u32,
+    /// Its start call returned: it ran (set by [`Inner::apply`] only).
+    started: bool,
 }
 
 impl Inner {
@@ -703,7 +705,11 @@ impl Inner {
     fn apply(&mut self, event: GuestEvent) -> Moved {
         let stopping = matches!(event, GuestEvent::Stop(_));
         let state = std::mem::replace(&mut self.state, GuestState::Verified);
+        let starting = state == GuestState::Starting;
         let (next, moved) = state.apply(event);
+        if moved == Moved::Yes && starting && next == GuestState::Idle {
+            self.started = true;
+        }
         self.state = next;
         if moved == Moved::Yes && stopping {
             self.generation += 1;
@@ -817,6 +823,7 @@ impl GuestPage {
                 waker: None,
                 calls: 0,
                 stale: 0,
+                started: false,
             })),
             ctx,
             engine,
@@ -874,6 +881,21 @@ impl GuestPage {
     /// Calls made so far (the start call included).
     pub fn calls(&self) -> u64 {
         self.inner.borrow().calls
+    }
+
+    /// Whether its start call returned: it ran (and kept running until [`GuestPage::state`]
+    /// says it stopped). A guest that stopped before this never showed anything of its own.
+    pub fn started(&self) -> bool {
+        self.inner.borrow().started
+    }
+
+    /// Whether it has work and nobody drives it: input is queued or requests wait for their
+    /// answers, and no [`GuestPage::settle`] runs. Its embedder then calls `settle`.
+    pub fn has_work(&self) -> bool {
+        let inner = self.inner.borrow();
+        !inner.driving
+            && inner.state.stopped().is_none()
+            && (!inner.queue.is_empty() || !inner.in_flight.is_empty())
     }
 
     /// How many of its server function calls were answered `stale`: the server's schema of the
