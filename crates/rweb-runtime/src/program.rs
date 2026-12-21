@@ -946,8 +946,9 @@ mod tests {
             }
         }
         // The SDK's public modules are these, `meta` (the server build's), `view` (an
-        // embedder's: a natively compiled page as view batches) and `guest` (a page compiled to
-        // WebAssembly), which page code does not use.
+        // embedder's: a natively compiled page as view batches), `guest` (a page compiled to
+        // WebAssembly) and `data` (a document or scene page's value on the wire), which page
+        // code does not use.
         let lib = sdk_source("lib.rs");
         let modules: BTreeSet<String> = lib
             .items
@@ -968,6 +969,7 @@ mod tests {
         expected.insert("meta".to_owned());
         expected.insert("view".to_owned());
         expected.insert("guest".to_owned());
+        expected.insert("data".to_owned());
         assert_eq!(modules, expected);
     }
 
