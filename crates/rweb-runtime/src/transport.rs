@@ -641,6 +641,41 @@ pub async fn open_page(
     stats: &TransferStats,
 ) -> Result<PageStream, LoadError> {
     let request = page_request(origin, path, digest, mode, drawn, site);
+    open_request(fetcher, origin, request, limits, stats).await
+}
+
+/// The request for the frame-only answer of `path` on `origin` that a tab makes ahead of a
+/// navigation the user may start (see [`crate::ahead`]), as a navigation started in cookie
+/// context `site`: marked with [`http::HEADER_PURPOSE`], carrying the cookies that navigation
+/// would carry and storing none ([`Credentials::Ahead`]), and no other header than a page
+/// request carries (no cache digest, no data kinds: a frame-only answer does not depend on
+/// them).
+pub fn ahead_request(origin: &str, path: &str, site: SiteContext) -> Request {
+    Request {
+        method: Method::Get,
+        url: format!("{origin}{path}"),
+        headers: vec![
+            ("accept".into(), http::MEDIA_FRAME.into()),
+            (
+                http::HEADER_MODE.into(),
+                RequestMode::FrameOnly.as_str().into(),
+            ),
+            (http::HEADER_PURPOSE.into(), http::PURPOSE_AHEAD.into()),
+        ],
+        body: Vec::new(),
+        credentials: Credentials::Ahead(site),
+        idempotent: false,
+    }
+}
+
+/// Sends `request` (a page request of `origin`) and opens its answer as [`open_page`] does.
+pub(crate) async fn open_request(
+    fetcher: &dyn Fetcher,
+    origin: &str,
+    request: Request,
+    limits: &RuntimeLimits,
+    stats: &TransferStats,
+) -> Result<PageStream, LoadError> {
     let url = request.url.clone();
     stats.add_request(&url);
     let response = fetcher

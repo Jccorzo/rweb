@@ -22,6 +22,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+pub mod ahead;
 pub mod arena;
 pub mod bridge;
 pub mod cache;
@@ -135,6 +136,9 @@ impl Runtime {
                 kv: RefCell::new(HashMap::new()),
                 runs_guests: Cell::new(false),
                 draws_data: Cell::new(rweb_protocol::http::DataKinds::NONE),
+                fetch_ahead: Cell::new(true),
+                ahead: RefCell::new(ahead::AheadStore::default()),
+                clock: RefCell::new(None),
             }),
             stores: None,
             caches: RefCell::new(HashMap::new()),
@@ -217,8 +221,30 @@ impl Runtime {
     /// The same runtime, timing the entries of each tab's transfer log
     /// ([`transport::TransferStats::log`]) by `clock`. Set it before any tab opens.
     pub fn with_clock(mut self, clock: transport::Clock) -> Self {
+        *self.shared.clock.borrow_mut() = Some(clock.clone());
         self.clock = Some(clock);
         self
+    }
+
+    /// The same runtime, with fetching pages ahead of a navigation on or off (see [`ahead`];
+    /// on by default, and only ever with a clock, [`Runtime::with_clock`], to bound what is
+    /// held by).
+    pub fn with_fetch_ahead(self, on: bool) -> Self {
+        self.set_fetch_ahead(on);
+        self
+    }
+
+    /// Turns fetching ahead on or off; off drops whatever every tab holds.
+    pub fn set_fetch_ahead(&self, on: bool) {
+        self.shared.fetch_ahead.set(on);
+        if !on {
+            self.shared.ahead_do(ahead::AheadMove::Clear);
+        }
+    }
+
+    /// Whether tabs fetch pages ahead of a navigation.
+    pub fn fetch_ahead(&self) -> bool {
+        self.shared.fetch_ahead.get()
     }
 
     /// The bounds.

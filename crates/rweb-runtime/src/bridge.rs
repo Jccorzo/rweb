@@ -68,9 +68,26 @@ pub struct Shared {
     /// [`crate::Runtime::with_page_data`]): its page requests say so, and such a page comes as
     /// its value, with no code.
     pub draws_data: Cell<rweb_protocol::http::DataKinds>,
+    /// Whether tabs fetch pages ahead of a navigation (see [`crate::ahead`]; on by default).
+    pub fetch_ahead: Cell<bool>,
+    /// What every tab fetched ahead: the one home of those entries.
+    pub(crate) ahead: RefCell<crate::ahead::AheadStore>,
+    /// The runtime's clock, if it has one ([`crate::Runtime::with_clock`]).
+    pub clock: RefCell<Option<crate::transport::Clock>>,
 }
 
 impl Shared {
+    /// The runtime's clock now, if it has one.
+    pub fn now(&self) -> Option<std::time::Duration> {
+        self.clock.borrow().as_ref().map(|now| now())
+    }
+
+    /// Applies `mv` to the store of pages fetched ahead, now: the one way in.
+    pub(crate) fn ahead_do(&self, mv: crate::ahead::AheadMove) -> crate::ahead::AheadOutcome {
+        let now = self.now().unwrap_or_default();
+        self.ahead.borrow_mut().apply(mv, now, &self.limits.ahead)
+    }
+
     /// Runs `f` on the grant table, then tells the embedder if the prompts changed (after the
     /// borrow ended, so the embedder may read the table).
     pub fn grants_do<R>(&self, f: impl FnOnce(&mut GrantTable) -> R) -> R {

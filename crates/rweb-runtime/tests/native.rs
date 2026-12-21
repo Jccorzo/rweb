@@ -1354,6 +1354,13 @@ async fn a_navigation_stores_cookies_from_redirects_and_frames_only() {
     assert_eq!(r.url, format!("{base}/html"));
     assert_eq!(text(&mut r).await, "hop=1");
     assert_eq!(names(), ["hop"]);
+    // A fetch ahead of a navigation sends the cookies the navigation would, and stores none
+    // of what it gets, a frame stream's included.
+    let mut ahead = get(format!("{base}/frames"));
+    ahead.credentials = Credentials::Ahead(SiteContext::SameSite);
+    let mut r = fetcher.fetch(ahead).await.unwrap();
+    assert_eq!(text(&mut r).await, "hop=1");
+    assert_eq!(names(), ["hop"]);
     // A frame stream's cookie is stored, and the jar's cookies went with the request.
     let mut r = navigate("/frames", SiteContext::CrossSiteNavigation)
         .await

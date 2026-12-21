@@ -51,7 +51,7 @@ use rweb::doc::Document;
 use rweb::scene::Scene3dDesc;
 use rweb_protocol::cookie::SiteContext;
 use rweb_protocol::frame::StreamFlags;
-use rweb_protocol::http::RequestMode;
+use rweb_protocol::http::{DataKind, RequestMode};
 use rweb_protocol::page::PageParam;
 use rweb_protocol::payload::{CodeBundle, GuestModule as GuestOffer, ModuleManifest, RouteHeader};
 use rweb_protocol::{Capability, RoutePattern, SymbolHash};
@@ -62,7 +62,9 @@ use crate::cache::{CacheStats, SymbolCache};
 use crate::caps::{CapError, CapabilityHandle};
 use crate::diag::Diagnostic;
 use crate::program::{PageEntry, Program, sdk_modules};
-use crate::transport::{LoadError, StreamItem, fetch_symbols, open_page};
+use crate::transport::{
+    LoadError, LocalFuture, StreamItem, TransferStats, fetch_symbols, open_page,
+};
 
 /// A navigation's id: the latest one is the only one whose events count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -876,6 +878,7 @@ impl<B: TabBackend> TabInstance<B> {
         let mut used = MemoryUse {
             cache: self.cache.borrow().bytes(),
             gpu: usize::try_from(self.ctx.gpu.bytes()).unwrap_or(usize::MAX),
+            ahead: self.ctx.shared.ahead.borrow().held(Some(self.ctx.tab)).1,
             ..Default::default()
         };
         if let TabState::AwaitingProps { staged, .. } = &self.state {
@@ -899,6 +902,11 @@ impl<B: TabBackend> TabInstance<B> {
     /// other than the one in flight, and events the current state does not take, are dropped.
     pub fn apply(&mut self, event: TabEvent) -> Applied {
         use TabState as S;
+        // Leaving the page shown (for another, or none) drops what was fetched ahead from it.
+        let leaves = matches!(
+            event,
+            TabEvent::Navigate { .. } | TabEvent::Close | TabEvent::OutOfMemory(_)
+        );
         let state = std::mem::replace(&mut self.state, S::Idle);
         let (next, applied) = match (state, event) {
             (S::Closed, _) => (S::Closed, Applied::Dropped),
@@ -1172,6 +1180,11 @@ impl<B: TabBackend> TabInstance<B> {
         };
         self.state = next;
         if applied == Applied::Yes {
+            if leaves {
+                self.ctx
+                    .shared
+                    .ahead_do(crate::ahead::AheadMove::Left(self.ctx.tab));
+            }
             if !matches!(self.state, TabState::Closed) {
                 // Prompts raised by a page the tab no longer shows are dropped.
                 self.ctx
@@ -1270,7 +1283,16 @@ impl<B: TabBackend> TabInstance<B> {
         if arena::pressure(&self.memory(), &limits) == Pressure::Normal {
             return true;
         }
-        // Soft: drop the pages kept for back and forward, then cached items no page uses.
+        // Soft: drop the answers fetched ahead (oldest first), then the pages kept for back
+        // and forward, then cached items no page uses.
+        let over = self.memory().total().saturating_sub(limits.soft_bytes);
+        self.ctx.shared.ahead_do(crate::ahead::AheadMove::Trim {
+            tab: self.ctx.tab,
+            bytes: over,
+        });
+        if arena::pressure(&self.memory(), &limits) == Pressure::Normal {
+            return true;
+        }
         let shown = self.state.shown();
         let mut dropped = false;
         for e in &mut self.history {
@@ -2285,6 +2307,108 @@ impl<B: TabBackend> TabHandle<B> {
         crate::nav::resolve(&ctx.origin, current, href)
     }
 
+    /// Starts fetching ahead the page a link of the page shown points to (`href`, resolved as
+    /// [`TabHandle::resolve_link`] resolves it): see [`crate::ahead`]. Refused, with why, when
+    /// fetching ahead is off or the runtime has no clock, when the tab shows no page or is
+    /// loading one, when the link leaves the tab's origin or is to the page shown, and when a
+    /// bound or the target's state says no. Otherwise the returned future makes the request
+    /// (only when polled) and resolves to where the target ended; dropping it before that
+    /// abandons the fetch. Nothing it does shows, runs, prompts or is stored but the held
+    /// answer, in memory, until [`TabHandle::take_ahead`].
+    pub fn fetch_ahead(
+        &self,
+        href: &str,
+    ) -> Result<LocalFuture<crate::ahead::AheadPhase>, crate::ahead::NotFetched> {
+        use crate::ahead::{AheadMove, AheadOutcome, NotFetched};
+        let ctx = self.context();
+        let shared = ctx.shared.clone();
+        if !shared.fetch_ahead.get() {
+            return Err(NotFetched::Off);
+        }
+        if shared.now().is_none() {
+            return Err(NotFetched::NoClock);
+        }
+        let path = match self.resolve_link(href) {
+            Ok(crate::nav::NavTarget::Path(path)) => path,
+            Ok(crate::nav::NavTarget::External { .. }) => return Err(NotFetched::OtherOrigin),
+            Err(e) => return Err(NotFetched::BadLink(e.to_string())),
+        };
+        {
+            let tab = self.borrow();
+            let TabState::Ready { page, .. } = tab.state else {
+                return Err(NotFetched::NotShowing);
+            };
+            if tab.page_path(page) == Some(path.as_str()) {
+                return Err(NotFetched::CurrentPage);
+            }
+        }
+        let generation = shared.ahead.borrow().generation(ctx.tab);
+        let ticket = match shared.ahead_do(AheadMove::Start {
+            tab: ctx.tab,
+            path: path.clone(),
+            generation,
+        }) {
+            AheadOutcome::Started(ticket) => ticket,
+            AheadOutcome::Refused(why) => return Err(why),
+            AheadOutcome::Done | AheadOutcome::Taken(_) => return Err(NotFetched::Busy),
+        };
+        Ok(Box::pin(async move {
+            let mut claim = Claim {
+                shared: shared.clone(),
+                ticket: Some(ticket),
+            };
+            let outcome = fetch_held(&ctx, &path).await;
+            if let Some(ticket) = claim.ticket.take() {
+                shared.ahead_do(match outcome {
+                    Ok(Some(held)) => AheadMove::Arrived { ticket, held },
+                    Ok(None) => AheadMove::Declined(ticket),
+                    Err(reason) => AheadMove::Failed { ticket, reason },
+                });
+            }
+            shared
+                .ahead
+                .borrow_mut()
+                .entries(
+                    ctx.tab,
+                    shared.now().unwrap_or_default(),
+                    &shared.limits.ahead,
+                )
+                .into_iter()
+                .find(|e| e.path == path)
+                .map_or(
+                    crate::ahead::AheadPhase::Dropped(crate::ahead::DropReason::Abandoned),
+                    |e| e.phase,
+                )
+        }))
+    }
+
+    /// The answer held for a link of the page shown to `path` (a path on the tab's origin, as
+    /// [`TabHandle::resolve_link`] gives it), for an embedder about to follow that link: it is
+    /// handed out once ([`crate::ahead::AheadPhase::Used`]), and only while the page it was
+    /// fetched from shows.
+    pub fn take_ahead(&self, path: &str) -> Option<Rc<crate::ahead::Held>> {
+        let ctx = self.context();
+        let generation = ctx.shared.ahead.borrow().generation(ctx.tab);
+        match ctx.shared.ahead_do(crate::ahead::AheadMove::Take {
+            tab: ctx.tab,
+            path: path.to_owned(),
+            generation,
+        }) {
+            crate::ahead::AheadOutcome::Taken(held) => Some(held),
+            _ => None,
+        }
+    }
+
+    /// What the tab fetched ahead from the page shown, oldest first: for devtools.
+    pub fn ahead(&self) -> Vec<crate::ahead::AheadEntry> {
+        let ctx = self.context();
+        let now = ctx.shared.now().unwrap_or_default();
+        ctx.shared
+            .ahead
+            .borrow_mut()
+            .entries(ctx.tab, now, &ctx.shared.limits.ahead)
+    }
+
     /// Runs `page`'s event closure or any engine work with the tab's page context set.
     pub fn with_page<R>(&self, page: PageId, f: impl FnOnce(&TabInstance<B>) -> R) -> R {
         let mut tab = self.borrow_mut();
@@ -2669,6 +2793,106 @@ impl<B: TabBackend> TabHandle<B> {
             }
         }
     }
+}
+
+/// A fetch ahead's claim on its entry: given up as the fetch ends, or, if the fetch is dropped
+/// before, given up as abandoned, so no entry stays in flight for ever.
+struct Claim {
+    shared: Rc<crate::bridge::Shared>,
+    ticket: Option<crate::ahead::Ticket>,
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if let Some(ticket) = self.ticket.take() {
+            self.shared.ahead_do(crate::ahead::AheadMove::Failed {
+                ticket,
+                reason: crate::ahead::DropReason::Abandoned,
+            });
+        }
+    }
+}
+
+/// Fetches the frame-only answer of `path` ahead of a navigation from the page `ctx`'s tab
+/// shows: what to hold (`None` when the server declined, or answered anything but a frame
+/// stream), or why there is nothing to hold.
+async fn fetch_held(
+    ctx: &TabContext,
+    path: &str,
+) -> Result<Option<crate::ahead::Held>, crate::ahead::DropReason> {
+    use crate::ahead::{DropReason, Held, HeldPage};
+    let shared = &ctx.shared;
+    let request = crate::transport::ahead_request(&ctx.origin, path, SiteContext::SameSite);
+    // Counters of its own: a fetch ahead is not one of the page's loads (devtools list what the
+    // tab fetched ahead on a line of their own).
+    let stats = TransferStats::default();
+    let opened = crate::transport::open_request(
+        &*shared.fetcher,
+        &ctx.origin,
+        request,
+        &shared.limits,
+        &stats,
+    )
+    .await;
+    let mut stream = match opened {
+        Ok(stream) => stream,
+        Err(
+            LoadError::Status { .. } | LoadError::Redirect { .. } | LoadError::NotFrames { .. },
+        ) => {
+            return Ok(None);
+        }
+        Err(e) => return Err(DropReason::Failed(e.to_string())),
+    };
+    let failed = |e: LoadError| DropReason::Failed(e.to_string());
+    let mut page = None;
+    while let Some(item) = stream.next().await.map_err(failed)? {
+        // The stream's flags are known from its first item on: nothing but a frame-only
+        // answer is held (its decoder refuses code, props and modules in it).
+        if !stream
+            .flags()
+            .contains(rweb_protocol::frame::StreamFlags::FRAME_ONLY)
+        {
+            return Err(DropReason::Failed("the answer is not frame-only".into()));
+        }
+        match item {
+            StreamItem::Header(_) => {}
+            StreamItem::FirstFrame(bytes) if page.is_none() => {
+                let n = bytes.len();
+                page = Some((HeldPage::Frame(bytes.into()), n));
+            }
+            StreamItem::Data { data, bytes } if page.is_none() => {
+                let drawn = shared.draws_data.get();
+                let kind = match &data {
+                    rweb::data::PageData::Document(_) => DataKind::Document,
+                    rweb::data::PageData::Scene(_) => DataKind::Scene,
+                };
+                if !drawn.contains(kind) {
+                    return Err(DropReason::Failed(
+                        "the embedder does not draw this page from its data".into(),
+                    ));
+                }
+                page = Some((HeldPage::Data(Rc::new(data)), bytes));
+            }
+            StreamItem::ServerError(e) => {
+                return Err(DropReason::Failed(format!(
+                    "the server failed: {}",
+                    e.message
+                )));
+            }
+            _ => {
+                return Err(DropReason::Failed(
+                    "the answer carries more than a frame".into(),
+                ));
+            }
+        }
+    }
+    let (page, bytes) =
+        page.ok_or_else(|| DropReason::Failed("the page has no frame to show ahead".into()))?;
+    Ok(Some(Held {
+        path: path.to_owned(),
+        page,
+        bytes,
+    }))
 }
 
 /// The module sources of `manifests`: from the bundle, the cache, and the symbol endpoint, in

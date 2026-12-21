@@ -87,6 +87,8 @@ pub struct RuntimeLimits {
     pub max_model_bytes: usize,
     /// The bounds of guest pages (see [`crate::guest`]).
     pub guest: crate::guest::GuestLimits,
+    /// The bounds of fetching pages ahead of a navigation (see [`crate::ahead`]).
+    pub ahead: crate::ahead::AheadLimits,
 }
 
 impl RuntimeLimits {
@@ -95,7 +97,8 @@ impl RuntimeLimits {
     /// hot-ui's [`WireLimits::DEFAULT`], 256 symbol fetches of at most 1 MiB each, 16 MiB server
     /// function responses, 50 history entries, a 32 MiB symbol cache and a 1 MiB key-value
     /// store per origin, a 64 KiB console per tab, [`MemoryLimits::DEFAULT`], 64 MiB of GPU
-    /// memory per origin, 32 MiB model files and [`crate::guest::GuestLimits::DEFAULT`].
+    /// memory per origin, 32 MiB model files, [`crate::guest::GuestLimits::DEFAULT`] and
+    /// [`crate::ahead::AheadLimits::DEFAULT`].
     pub const DEFAULT: Self = Self {
         eval: EvalLimits::DEFAULT.with_max_live_tasks(64),
         frames: FrameLimits::DEFAULT,
@@ -111,6 +114,7 @@ impl RuntimeLimits {
         gpu_budget_bytes: rweb_3d::quota::DEFAULT_BUDGET_BYTES,
         max_model_bytes: rweb_3d::loader::GltfLimits::DEFAULT.max_file_bytes,
         guest: crate::guest::GuestLimits::DEFAULT,
+        ahead: crate::ahead::AheadLimits::DEFAULT,
     };
 
     /// With different interpreter bounds.
@@ -201,6 +205,13 @@ impl RuntimeLimits {
     #[must_use]
     pub const fn with_max_model_bytes(mut self, n: usize) -> Self {
         self.max_model_bytes = n;
+        self
+    }
+
+    /// With different bounds on fetching ahead.
+    #[must_use]
+    pub const fn with_ahead(mut self, ahead: crate::ahead::AheadLimits) -> Self {
+        self.ahead = ahead;
         self
     }
 }
