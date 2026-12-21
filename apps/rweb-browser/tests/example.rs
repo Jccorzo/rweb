@@ -1,6 +1,7 @@
 //! A browser tab without a window against the orders example's real server on a loopback
-//! port, over the browser's network thread: typed addresses, document links, interactive
-//! pages and back.
+//! port, over the browser's network thread: typed addresses, document links, the interactive
+//! page run as its guest module, and back; and every page of the example loaded with no code
+//! asked for or held.
 
 #[allow(dead_code)]
 #[path = "../../../examples/orders/tests/support/mod.rs"]
@@ -70,14 +71,22 @@ fn tab() -> BrowserTab {
         Rc::new(BrowserEmbedder::new()),
         RuntimeLimits::DEFAULT,
         None,
-    );
+    )
+    .with_guest_engine(Rc::new(rweb_guest::WasmtimeEngine::new().unwrap()));
     BrowserTab::new(Rc::new(runtime))
 }
 
+/// Runs the navigation to its end, then the page's tasks (a guest's fetch, compile, start and
+/// the calls it starts with), as the window does.
 fn drive(tab: &mut BrowserTab, nav: Option<Nav>) {
     let nav = nav.expect("a navigation");
     let result = block_on(nav.future);
     assert!(tab.finished(nav.generation, result).taken());
+    while tab.has_tasks() {
+        let tasks = tab.tasks();
+        let result = block_on(tasks.future);
+        assert!(tab.tasks_done(tasks.tab, result).is_none());
+    }
     let state = tab.load_state();
     assert!(matches!(state, LoadState::Ready { .. }), "{state:?}");
 }
@@ -125,7 +134,7 @@ fn browse_the_orders_example() {
     drive(&mut tab, nav);
     assert_eq!(tab.address().unwrap().path, "/orders");
 
-    // The interactive actions page draws its buttons.
+    // The interactive actions page: its guest draws its buttons.
     let nav = tab.submit(&format!("{}/orders/1/actions", served.origin));
     drive(&mut tab, nav);
     let root = element(&mut tab);
@@ -133,6 +142,13 @@ fn browse_the_orders_example() {
         assert!(root.find(id).is_some(), "{id} in {root:?}");
     }
     assert!(root.find("refresh").unwrap().clickable());
+    let producer = rweb_browser::devtools::Snapshot::of(&tab).producer_line();
+    assert!(
+        producer
+            .as_deref()
+            .is_some_and(|p| p.contains("guest module")),
+        "{producer:?}"
+    );
 
     // Back to the list, then the handbook, the long document.
     let nav = tab.back();
@@ -154,17 +170,52 @@ fn browse_the_orders_example() {
     let lines = snapshot.transfer_lines();
     assert!(lines.iter().any(|l| l.contains("/handbook")), "{lines:#?}");
     assert!(lines.iter().any(|l| l.contains(" props ")), "{lines:#?}");
-    // The browser draws documents from data: the handbook came as its document, and no code
-    // item came, was fetched or was looked up for it.
+    // The browser draws documents from data: the handbook came as its document.
     assert!(lines.iter().any(|l| l.contains(" document ")), "{lines:#?}");
-    assert_eq!(snapshot.cache.hits + snapshot.cache.misses(), 0);
     assert_eq!(
         snapshot.page.as_deref(),
         Some(format!("{}/handbook", served.origin).as_str())
     );
-    assert!(snapshot.modules.is_empty());
     assert_eq!(
         snapshot.producer_line().as_deref(),
         Some("page: drawn from the server's data (no code)")
     );
+}
+
+#[test]
+fn no_page_of_the_example_asks_for_or_holds_code() {
+    let served = serve();
+    for path in [
+        "/orders",
+        "/orders/1",
+        "/orders/1/actions",
+        "/handbook",
+        "/showroom",
+    ] {
+        let mut tab = tab();
+        let nav = tab.submit(&format!("{}{path}", served.origin));
+        drive(&mut tab, nav);
+        let snapshot = rweb_browser::devtools::Snapshot::of(&tab);
+        let lines = snapshot.transfer_lines();
+        // Asked for: the page, and for the interactive page its module and its calls; never a
+        // code item.
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.contains(rweb_protocol::http::SYMBOL_PATH_PREFIX)),
+            "{path}: {lines:#?}"
+        );
+        // Received: a data page brings no code frame. The interactive page's stream still
+        // carries its code bundle (the stream format puts it there for every client); the
+        // browser reads past it and drops it unread.
+        let code_frames = lines
+            .iter()
+            .filter(|l| l.contains("  code  ") || l.contains("  deferred code  "))
+            .count();
+        let expected = usize::from(path.ends_with("/actions"));
+        assert_eq!(code_frames, expected, "{path}: {lines:#?}");
+        // Held: no code, no code cache.
+        let memory = tab.runtime_tab().unwrap().handle().borrow().memory();
+        assert_eq!(memory.code + memory.cache, 0, "{path}: {memory:?}");
+    }
 }

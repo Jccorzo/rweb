@@ -1,145 +1,59 @@
-//! Devtools: what a tab's page is made of and what it costs, read from the runtime, and a
-//! local editor for its code.
+//! Devtools: what a tab's page is and what it costs, read from the runtime.
 //!
-//! Devtools have no authority of their own: they read what the runtime already holds for the
-//! tab (the page's projected client source, the transfer log, the symbol cache counts, memory
-//! and GPU use against the limits, the diagnostics, what the page printed) and the cookies the
-//! profile's jar holds for the page's host (names and attributes; never the value of an
-//! `HttpOnly` cookie), and the only thing they change is the
-//! page's code, here, through [`crate::tab::BrowserTab::edit_locally`]: never sent, marked
-//! "locally modified", gone on reload. An edit cannot ask for capabilities the page's route
-//! header did not grant.
+//! Devtools have no authority of their own and change nothing: they read what the runtime
+//! already holds for the tab (what produces the page and where its module came from, the
+//! transfer log, memory and GPU use against the limits, the diagnostics, what the page
+//! printed, what was fetched ahead) and the cookies the profile's jar holds for the page's
+//! host (names and attributes; never the value of an `HttpOnly` cookie). A page's code is not
+//! there to show: the browser holds none (an interactive page runs as its guest module).
 //!
 //! The drawer's state is one value ([`Devtools`]) moved by one function
 //! ([`Devtools::apply`]):
 //!
 //! ```text
-//!   Closed ── toggle ──▶ Open(Viewing) ── edit(module) ──▶ Open(Editing{module, text})
-//!     ▲                    ▲   ▲                              │ change text
-//!     └──── toggle ────────┘   ├──── applied ─────────────────┤
-//!                              ├──── cancel ──────────────────┤
-//!                              │                              ▼ rejected(error)
-//!                              └──── cancel ── Open(Rejected{module, text, error})
-//!                                                (change text → Editing)
+//!   Closed ── toggle ──▶ Open ── toggle ──▶ Closed
 //! ```
 
 use rweb_protocol::cookie::{Cookie, CookieDomain, CookieUrl, Expiry, SameSite};
+use rweb_runtime::Diagnostic;
 use rweb_runtime::ahead::{AheadEntry, AheadPhase};
 use rweb_runtime::bridge::TabId;
 use rweb_runtime::console::{ConsoleLine, Stream};
 use rweb_runtime::cookies::CookieJar;
-use rweb_runtime::tab::TabError;
 use rweb_runtime::transport::{TransferEvent, TransferKind};
-use rweb_runtime::{CacheStats, Diagnostic};
 
 use crate::tab::BrowserTab;
 
 /// The drawer. See the module documentation.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Devtools {
     /// Not shown.
     #[default]
     Closed,
     /// Shown.
-    Open(EditState),
-}
-
-/// The code editor's state.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum EditState {
-    /// The page's source, read-only.
-    Viewing,
-    /// Editing module `module`.
-    Editing {
-        /// The module.
-        module: String,
-        /// The text being edited.
-        text: String,
-    },
-    /// The last apply was refused (the code does not compile, or the page moved on); the text
-    /// is kept to fix.
-    Rejected {
-        /// The module.
-        module: String,
-        /// The text that was refused.
-        text: String,
-        /// Why.
-        error: String,
-    },
+    Open,
 }
 
 /// What moves the drawer.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DevtoolsEvent {
     /// Show or hide it.
     Toggle,
-    /// Start editing `module`, from `text` (its current source).
-    Edit {
-        /// The module.
-        module: String,
-        /// Its source.
-        text: String,
-    },
-    /// The text changed.
-    Change(String),
-    /// The edit was applied to the page.
-    Applied,
-    /// The edit was refused.
-    Rejected(String),
-    /// Leave the editor.
-    Cancel,
 }
 
 impl Devtools {
     /// The transition function: the only place the drawer's state changes.
     pub fn apply(&mut self, event: DevtoolsEvent) {
-        use DevtoolsEvent as E;
-        use EditState as S;
-        let next = match (std::mem::take(self), event) {
-            (Self::Closed, E::Toggle) => Self::Open(S::Viewing),
-            (Self::Open(_), E::Toggle) => Self::Closed,
-            (Self::Open(_), E::Edit { module, text }) => Self::Open(S::Editing { module, text }),
-            (
-                Self::Open(S::Editing { module, .. } | S::Rejected { module, .. }),
-                E::Change(text),
-            ) => Self::Open(S::Editing { module, text }),
-            (Self::Open(S::Editing { .. }), E::Applied) => Self::Open(S::Viewing),
-            (Self::Open(S::Editing { module, text }), E::Rejected(error)) => {
-                Self::Open(S::Rejected {
-                    module,
-                    text,
-                    error,
-                })
-            }
-            (Self::Open(_), E::Cancel) => Self::Open(S::Viewing),
-            (s, _) => s,
+        *self = match (*self, event) {
+            (Self::Closed, DevtoolsEvent::Toggle) => Self::Open,
+            (Self::Open, DevtoolsEvent::Toggle) => Self::Closed,
         };
-        *self = next;
     }
 
     /// Whether it is shown.
     pub fn is_open(&self) -> bool {
-        matches!(self, Self::Open(_))
+        matches!(self, Self::Open)
     }
-
-    /// The module and text being edited, if any.
-    pub fn editing(&self) -> Option<(&str, &str)> {
-        match self {
-            Self::Open(
-                EditState::Editing { module, text } | EditState::Rejected { module, text, .. },
-            ) => Some((module, text)),
-            _ => None,
-        }
-    }
-}
-
-/// One module of the page's code.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ModuleSource {
-    /// Its name.
-    pub name: String,
-    /// Its projected client source: what the browser received and runs.
-    pub source: String,
 }
 
 /// What devtools show for a tab, read at one moment.
@@ -149,16 +63,10 @@ pub struct Snapshot {
     pub tab: Option<TabId>,
     /// The page's origin and path.
     pub page: Option<String>,
-    /// Its modules.
-    pub modules: Vec<ModuleSource>,
-    /// Whether it runs code edited here.
-    pub locally_modified: bool,
     /// Requests and frames, oldest first.
     pub transfers: Vec<TransferEvent>,
     /// Bytes received in all.
     pub bytes_received: u64,
-    /// Where the page's code items came from when it loaded.
-    pub cache: CacheStats,
     /// CPU-side bytes the tab holds, and the soft and hard bounds.
     pub memory: (usize, usize, usize),
     /// GPU bytes the tab holds, the origin's whole use, and its budget.
@@ -175,8 +83,8 @@ pub struct Snapshot {
     pub cookies: Vec<CookieRow>,
     /// Which engine shows the page (`rust` or `web`), if one does.
     pub engine: Option<&'static str>,
-    /// What produces a Rust page: its interpreted code, or its guest module and how that
-    /// stands (see [`crate::tab::Producer`]).
+    /// What produces a Rust page: its data, or its guest module and how that stands (see
+    /// [`crate::tab::Producer`]).
     pub producer: Option<String>,
     /// How the server's first frame of the page stands, if one came (see `crate::guest`).
     pub first_frame: Option<String>,
@@ -307,13 +215,18 @@ impl Snapshot {
         let ctx = h.context();
         let limits = tab.runtime().limits();
         let instance = h.borrow();
-        let page = instance.current_page().and_then(|p| instance.page(p));
-        // A page drawn from data has no code: its path, and nothing to list.
-        let drawn = instance.current_page().and_then(|p| instance.data_page(p));
+        // The page's path: the one held for its guest, or the one drawn from its data.
+        let path = match instance.state() {
+            rweb_runtime::TabState::Held { held, .. } => Some(held.path.clone()),
+            _ => instance
+                .current_page()
+                .and_then(|p| instance.data_page(p))
+                .map(|d| d.path.clone()),
+        };
         let memory = instance.memory();
         let ledger = tab.runtime().gpu_ledger(&ctx.origin);
         let ledger = ledger.borrow();
-        // The page's console: a running guest's log lines, or what interpreted code printed.
+        // The page's console: a running guest's log lines.
         let page_ctx = tab.page_context().unwrap_or_else(|| ctx.clone());
         let console = page_ctx.console.borrow();
         let error = match instance.state() {
@@ -322,26 +235,9 @@ impl Snapshot {
         };
         Self {
             tab: Some(ctx.tab),
-            page: page
-                .map(|p| &p.path)
-                .or(drawn.map(|d| &d.path))
-                .map(|path| format!("{}{path}", ctx.origin)),
-            modules: page
-                .map(|p| {
-                    p.program
-                        .modules
-                        .iter()
-                        .map(|m| ModuleSource {
-                            name: m.name.clone(),
-                            source: m.source.clone(),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-            locally_modified: page.is_some_and(|p| p.locally_modified),
+            page: path.map(|path| format!("{}{path}", ctx.origin)),
             transfers: ctx.stats.log(),
             bytes_received: ctx.stats.bytes_received(),
-            cache: page.map(|p| p.cache).unwrap_or_default(),
             memory: (
                 memory.total(),
                 limits.memory.soft_bytes,
@@ -379,8 +275,8 @@ impl Snapshot {
         )
     }
 
-    /// The producer line: what produces the page (`page: interpreted`, `page: guest module
-    /// … (running)`), or `None` without a Rust page.
+    /// The producer line: what produces the page (`page: drawn from the server's data …`,
+    /// `page: guest module … (running)`), or `None` without a Rust page.
     pub fn producer_line(&self) -> Option<String> {
         self.producer.as_ref().map(|p| format!("page: {p}"))
     }
@@ -512,11 +408,6 @@ pub fn bytes_text(n: u64) -> String {
     }
 }
 
-/// The text a refused edit shows.
-pub fn edit_error(e: &TabError) -> String {
-    e.to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -525,39 +416,11 @@ mod tests {
     #[test]
     fn the_drawer_moves_only_as_drawn() {
         let mut d = Devtools::default();
-        d.apply(DevtoolsEvent::Change("x".into()));
-        assert_eq!(d, Devtools::Closed);
-        d.apply(DevtoolsEvent::Toggle);
-        assert_eq!(d, Devtools::Open(EditState::Viewing));
-        d.apply(DevtoolsEvent::Applied);
-        assert_eq!(d, Devtools::Open(EditState::Viewing), "nothing to apply");
-        d.apply(DevtoolsEvent::Edit {
-            module: "m".into(),
-            text: "a".into(),
-        });
-        d.apply(DevtoolsEvent::Change("b".into()));
-        assert_eq!(d.editing(), Some(("m", "b")));
-        d.apply(DevtoolsEvent::Rejected("does not compile".into()));
-        assert_eq!(
-            d,
-            Devtools::Open(EditState::Rejected {
-                module: "m".into(),
-                text: "b".into(),
-                error: "does not compile".into()
-            })
-        );
-        assert_eq!(d.editing(), Some(("m", "b")), "the text is kept to fix");
-        d.apply(DevtoolsEvent::Change("c".into()));
-        d.apply(DevtoolsEvent::Applied);
-        assert_eq!(d, Devtools::Open(EditState::Viewing));
-        d.apply(DevtoolsEvent::Edit {
-            module: "m".into(),
-            text: "a".into(),
-        });
-        d.apply(DevtoolsEvent::Cancel);
-        assert_eq!(d, Devtools::Open(EditState::Viewing));
-        d.apply(DevtoolsEvent::Toggle);
         assert!(!d.is_open());
+        d.apply(DevtoolsEvent::Toggle);
+        assert_eq!(d, Devtools::Open);
+        d.apply(DevtoolsEvent::Toggle);
+        assert_eq!(d, Devtools::Closed);
     }
 
     #[test]

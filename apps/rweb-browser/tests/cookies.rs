@@ -4,9 +4,10 @@
 //!
 //! `/login` sets an `HttpOnly; SameSite=Lax` session cookie and redirects to the order list:
 //! the redirect hop that the network thread follows already carries it. A later navigation's
-//! frame request, the symbol fetches it needs and a server function call all carry it too. Page code never holds it: no request the runtime makes has a `Cookie` header
-//! and no response it receives has `Set-Cookie` (the jar, on the network thread, does both),
-//! and devtools list the cookie without its value.
+//! page request, the fetch of the page's guest module and the server function call its guest
+//! makes all carry it too. Page code never holds it: no request the runtime makes has a
+//! `Cookie` header and no response it receives has `Set-Cookie` (the jar, on the network
+//! thread, does both), and devtools list the cookie without its value.
 
 #[allow(dead_code)]
 #[path = "../../../examples/orders/tests/support/mod.rs"]
@@ -32,6 +33,7 @@ use rweb_runtime::native::NativeConfig;
 use rweb_runtime::tab::PageOutput;
 use rweb_runtime::transport::{FetchError, Fetcher, LocalFuture, Request, Response};
 use rweb_runtime::{Runtime, RuntimeLimits};
+use rweb_server::http::ServerConfig;
 use tower::ServiceExt;
 
 /// The session the server hands out.
@@ -72,9 +74,6 @@ struct Seen {
 #[derive(Clone, Default)]
 struct Gate {
     seen: Arc<Mutex<Vec<Seen>>>,
-    /// A cache digest to claim on page requests (what a client whose cache lost items sends),
-    /// so the server leaves code out of the stream and the client fetches it by hash.
-    claim: Arc<Mutex<Option<String>>>,
 }
 
 impl Gate {
@@ -101,11 +100,13 @@ fn serve(gate: Gate) -> Served {
         .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
         .unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let router = rweb_example_orders::router(&support::server());
+    // The guest module only at its address, so a tab fetches it.
+    let server = support::server_with(ServerConfig::default().with_module_in_stream_limit(0));
+    let router = rweb_example_orders::router(&server);
     rt.spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let (router, gate) = (router.clone(), gate.clone());
-            let service = hyper::service::service_fn(move |mut req: hyper::Request<Incoming>| {
+            let service = hyper::service::service_fn(move |req: hyper::Request<Incoming>| {
                 let (router, gate) = (router.clone(), gate.clone());
                 async move {
                     let cookie = req
@@ -133,12 +134,6 @@ fn serve(gate: Gate) -> Served {
                             .status(401)
                             .body(axum::body::Body::from("sign in first"))
                             .unwrap());
-                    }
-                    if let Some(claim) = gate.claim.lock().unwrap().clone()
-                        && req.headers().contains_key(http::HEADER_CACHE)
-                    {
-                        req.headers_mut()
-                            .insert(http::HEADER_CACHE, claim.parse().unwrap());
                     }
                     let mut response = router
                         .oneshot(req.map(axum::body::Body::new))
@@ -183,12 +178,24 @@ impl Fetcher for Observed {
     }
 }
 
+/// Runs `nav` to its end, then the page's tasks (its guest's fetch, compile and start), as the
+/// window does.
 fn drive(tab: &mut BrowserTab, nav: Option<Nav>) {
     let nav = nav.expect("a navigation");
     let result = block_on(nav.future);
     assert!(tab.finished(nav.generation, result).taken());
+    run_tasks(tab);
     let state = tab.load_state();
     assert!(matches!(state, LoadState::Ready { .. }), "{state:?}");
+}
+
+/// Runs the page's tasks until it has none.
+fn run_tasks(tab: &mut BrowserTab) {
+    while tab.has_tasks() {
+        let tasks = tab.tasks();
+        let result = block_on(tasks.future);
+        assert!(tab.tasks_done(tasks.tab, result).is_none());
+    }
 }
 
 fn element(tab: &mut BrowserTab) -> PageFrame {
@@ -206,13 +213,17 @@ fn status(tab: &mut BrowserTab) -> String {
     element(tab).find("status").expect("a status").text()
 }
 
+/// A runtime as the browser makes it, with a guest engine of its own.
 fn runtime(fetcher: Rc<dyn Fetcher>) -> Rc<Runtime> {
-    Rc::new(rweb_browser::runtime(
-        fetcher,
-        Rc::new(BrowserEmbedder::new()),
-        RuntimeLimits::DEFAULT,
-        None,
-    ))
+    Rc::new(
+        rweb_browser::runtime(
+            fetcher,
+            Rc::new(BrowserEmbedder::new()),
+            RuntimeLimits::DEFAULT,
+            None,
+        )
+        .with_guest_engine(Rc::new(rweb_guest::WasmtimeEngine::new().unwrap())),
+    )
 }
 
 #[test]
@@ -228,7 +239,7 @@ fn a_session_cookie_goes_with_every_request_and_never_reaches_the_page() {
 
     // Signing in: the redirect hop the network thread follows already carries the cookie.
     let first = runtime(observed.clone());
-    let mut tab = BrowserTab::new(first.clone());
+    let mut tab = BrowserTab::new(first);
     let nav = tab.submit(&format!("{}/login", served.origin));
     drive(&mut tab, nav);
     let PageView::Page {
@@ -248,11 +259,9 @@ fn a_session_cookie_goes_with_every_request_and_never_reaches_the_page() {
     drive(&mut tab, nav);
     assert_eq!(status(&mut tab), "Order #1");
 
-    // A cold runtime in the same profile (one jar), whose page request claims the code the
-    // first one holds: the next navigation's frame request and every symbol fetch carry the
-    // cookie, and so does the server function call a click makes.
-    let digest = first.cache(&served.origin).borrow().digest();
-    *gate.claim.lock().unwrap() = Some(digest.to_header());
+    // A cold runtime in the same profile (one jar), which holds no module: the next
+    // navigation's page request and the module's fetch carry the cookie, and so does the
+    // server function call a click makes.
     let second = runtime(observed.clone());
     let mut tab = BrowserTab::new(second);
     let before = gate.seen().len();
@@ -263,6 +272,7 @@ fn a_session_cookie_goes_with_every_request_and_never_reaches_the_page() {
     let tasks = tab.click("refresh").unwrap();
     let result = block_on(tasks.future);
     assert!(tab.tasks_done(tasks.tab, result).is_none());
+    run_tasks(&mut tab);
     let refreshed = status(&mut tab);
     assert!(
         refreshed.contains(" for ") && !refreshed.starts_with("Could not"),
@@ -273,20 +283,16 @@ fn a_session_cookie_goes_with_every_request_and_never_reaches_the_page() {
         .iter()
         .filter(|s| s.path == "/orders/1/actions")
         .count();
-    let symbols = seen
+    let modules = seen
         .iter()
-        .filter(|s| s.path.starts_with(http::SYMBOL_PATH_PREFIX))
+        .filter(|s| s.path.starts_with(http::GUEST_PATH_PREFIX))
         .count();
     let calls = seen
         .iter()
         .filter(|s| s.path.starts_with(http::RPC_PATH_PREFIX))
         .count();
-    assert_eq!((page, calls), (1, 1), "{seen:?}");
-    assert!(
-        symbols > 0,
-        "the claim made the client fetch code: {seen:?}"
-    );
-    assert_eq!(page + symbols + calls, seen.len(), "{seen:?}");
+    assert_eq!((page, modules, calls), (1, 1, 1), "{seen:?}");
+    assert_eq!(page + modules + calls, seen.len(), "{seen:?}");
     for s in seen {
         assert_eq!(s.cookie.as_deref(), Some(SESSION), "{}", s.path);
     }

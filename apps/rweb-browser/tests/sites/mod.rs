@@ -1,7 +1,7 @@
 //! Small HTTP sites for the browser's end-to-end tests: a server on a loopback port whose
 //! routes a test writes as functions of the request, a log of every request it received (path,
-//! `Cookie` and `Accept` headers), and builders for the answers (rweb frames, HTML, redirects,
-//! `Set-Cookie`).
+//! `Cookie` and `Accept` headers), and builders for the answers (rweb pages as their data, HTML,
+//! redirects, `Set-Cookie`).
 //!
 //! A site is reached by the host name it was started with: `127.0.0.1` or `localhost` (both
 //! loopback, so plain HTTP is allowed), which are two different hosts for cookies and two
@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
+use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb_protocol::http;
 
 /// Drives `f` on this thread, parking between wakes. The deadline is a deadlock guard only.
@@ -289,72 +290,47 @@ impl Site {
     }
 }
 
+/// A document page for route `target`, as its data (what the browser asks for): `doc`.
+pub fn data_page(target: &str, doc: Document) -> Vec<u8> {
+    frames::data_page(target, &rweb::data::PageData::Document(doc))
+}
+
 /// A document page for route `target` titled `title`, linking to each of `links`.
 pub fn document(target: &str, title: &str, links: &[&str]) -> Vec<u8> {
-    let spans: Vec<String> = links
-        .iter()
-        .map(|l| format!("InlineSpan::link(\"{l}\", \"{l}\")"))
-        .collect();
-    let source = format!(
-        "use rweb::prelude::*;
-pub fn page() -> Document {{
-    Document::new()
-        .title(\"{title}\")
-        .block(DocBlock::paragraph([InlineSpan::text(\"see \"), {}]))
-}}",
-        if spans.is_empty() {
-            "InlineSpan::text(\"nothing\")".to_owned()
-        } else {
-            spans.join(", ")
-        }
-    );
-    frames::PageSpec::page(target, ("m", "page"), &[("m", &source)])
-        .props(vec![])
-        .encode()
-        .all()
+    let mut spans = vec![InlineSpan::text("see ")];
+    if links.is_empty() {
+        spans.push(InlineSpan::text("nothing"));
+    }
+    spans.extend(links.iter().map(|l| InlineSpan::link(*l, *l)));
+    data_page(
+        target,
+        Document::new()
+            .title(title)
+            .block(DocBlock::paragraph(spans)),
+    )
 }
 
-/// A document page for route `target` (with one `{id}` value) titled `Order <id>`, linking to
-/// `next` relative to the page.
-pub fn order_page(target: &str, next: &str) -> Vec<u8> {
-    let source = format!(
-        "use rweb::prelude::*;
-pub fn page(id: u64) -> Document {{
-    Document::new()
-        .title(format!(\"Order {{}}\", id))
-        .block(DocBlock::paragraph([InlineSpan::link(\"{next}\", \"next\")]))
-}}"
-    );
-    frames::PageSpec::page(target, ("m", "page"), &[("m", &source)])
-        .props(vec![])
-        .encode()
-        .all()
+/// The document page of order `id` for route `target`, titled `Order <id>`, linking to `next`
+/// relative to the page.
+pub fn order_page(target: &str, id: u64, next: &str) -> Vec<u8> {
+    data_page(
+        target,
+        Document::new()
+            .title(format!("Order {id}"))
+            .block(DocBlock::paragraph([InlineSpan::link(next, "next")])),
+    )
 }
 
-/// A document page for route `target` whose props name the signed-in user: titled
+/// A document page for route `target` naming the signed-in user: titled
 /// `Signed in as <user>`.
 pub fn signed_in_page(target: &str, user: &str) -> Vec<u8> {
-    let source = "use rweb::prelude::*;
-pub struct Session { pub user: String }
-// item
-pub fn page(session: &Session) -> Document {
-    Document::new()
-        .title(format!(\"Signed in as {}\", session.user))
-        .block(DocBlock::paragraph([InlineSpan::text(format!(\"Signed in as {}\", session.user))]))
-}";
-    #[derive(serde::Serialize)]
-    struct Session {
-        user: String,
-    }
-    frames::PageSpec::page(target, ("m", "page"), &[("m", source)])
-        .props(
-            postcard::to_allocvec(&Session {
-                user: user.to_owned(),
-            })
-            .unwrap(),
-        )
-        .encode()
-        .all()
+    let text = format!("Signed in as {user}");
+    data_page(
+        target,
+        Document::new()
+            .title(text.clone())
+            .block(DocBlock::paragraph([InlineSpan::text(text)])),
+    )
 }
 
 // --- A browser over these sites -------------------------------------------------------------

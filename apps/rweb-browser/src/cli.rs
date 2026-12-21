@@ -35,11 +35,9 @@
 //! --web-ephemeral             web surfaces keep nothing once a sign-in is handed back
 //! ```
 //!
-//! And switches for guest pages and fetching ahead (see `docs/BROWSER.md`):
+//! And switches for fetching ahead (see `docs/BROWSER.md`):
 //!
 //! ```text
-//! --interpreted               run every page interpreted, also one whose stream announces a
-//!                             guest module (the process makes no guest engine)
 //! --no-fetch-ahead            never fetch a link's page before it is followed
 //! --smoke-links               the smoke run follows its later URLs as links (see above)
 //! ```
@@ -64,8 +62,6 @@ pub enum Command {
         url: Option<String>,
         /// The HTML fallback policy.
         web: WebOptions,
-        /// Whether announced guest modules run.
-        guests: GuestMode,
         /// Whether links' pages are fetched ahead (`--no-fetch-ahead` turns it off).
         fetch_ahead: bool,
     },
@@ -75,8 +71,6 @@ pub enum Command {
         urls: Vec<String>,
         /// The HTML fallback policy.
         web: WebOptions,
-        /// Whether announced guest modules run.
-        guests: GuestMode,
         /// Whether links' pages are fetched ahead (`--no-fetch-ahead` turns it off).
         fetch_ahead: bool,
         /// How the URLs after the first are loaded.
@@ -84,16 +78,6 @@ pub enum Command {
     },
     /// Print the usage.
     Help,
-}
-
-/// Whether pages whose frame stream announces a guest module run it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum GuestMode {
-    /// They do, on the process's one guest engine.
-    #[default]
-    Run,
-    /// Every page runs interpreted (`--interpreted`): no engine is made.
-    Interpreted,
 }
 
 /// How a smoke run loads its URLs after the first.
@@ -113,7 +97,7 @@ pub const USAGE: &str = "usage: rweb-browser [OPTIONS] [URL]
 options:
   --web-policy unrestricted|app-shell|zero-trust
   --primary-origin ORIGIN   --allow-html HOST   --rust-only HOST   --rust-origin ORIGIN
-  --unlisted-html block|external   --web-ephemeral   --interpreted   --no-fetch-ahead
+  --unlisted-html block|external   --web-ephemeral   --no-fetch-ahead
   --smoke-links";
 
 /// The HTML fallback policy the command line set: valid (checked when parsed).
@@ -238,7 +222,6 @@ impl Command {
         let mut flags = PolicyFlags::default();
         let mut url = None;
         let mut smoke = Vec::new();
-        let mut guests = GuestMode::Run;
         let mut fetch_ahead = true;
         let mut loads = SmokeLoads::Typed;
         while let Some(arg) = args.next() {
@@ -261,7 +244,6 @@ impl Command {
                 "--rust-origin" => flags.rust_origins.push(value("--rust-origin")?),
                 "--unlisted-html" => flags.unlisted = Some(value("--unlisted-html")?),
                 "--web-ephemeral" => flags.ephemeral = true,
-                "--interpreted" => guests = GuestMode::Interpreted,
                 "--no-fetch-ahead" => fetch_ahead = false,
                 "--smoke-links" => loads = SmokeLoads::Links,
                 a if !a.starts_with('-') && url.is_none() && smoke.is_empty() => {
@@ -278,14 +260,12 @@ impl Command {
             Self::Window {
                 url,
                 web,
-                guests,
                 fetch_ahead,
             }
         } else {
             Self::Smoke {
                 urls: smoke,
                 web,
-                guests,
                 fetch_ahead,
                 loads,
             }
@@ -635,7 +615,6 @@ mod tests {
         let window = |url: Option<&str>| Command::Window {
             url: url.map(str::to_owned),
             web: WebOptions::default(),
-            guests: GuestMode::Run,
             fetch_ahead: true,
         };
         assert_eq!(Command::parse(args(&[])), Ok(window(None)));
@@ -648,7 +627,6 @@ mod tests {
             Ok(Command::Smoke {
                 urls: vec!["http://127.0.0.1:3000/orders".into()],
                 web: WebOptions::default(),
-                guests: GuestMode::Run,
                 fetch_ahead: true,
                 loads: SmokeLoads::Typed,
             })
@@ -661,22 +639,12 @@ mod tests {
             Ok(Command::Smoke {
                 urls: vec!["h/a".into(), "h/b".into(), "h/a".into()],
                 web: WebOptions::default(),
-                guests: GuestMode::Run,
                 fetch_ahead: true,
                 loads: SmokeLoads::Typed,
             })
         );
-        // Guest pages switched off, for a window or the smoke run.
-        assert_eq!(
-            Command::parse(args(&["--interpreted", "--smoke", "h/a"])),
-            Ok(Command::Smoke {
-                urls: vec!["h/a".into()],
-                web: WebOptions::default(),
-                guests: GuestMode::Interpreted,
-                fetch_ahead: true,
-                loads: SmokeLoads::Typed,
-            })
-        );
+        // There is no switch to run pages interpreted.
+        assert!(Command::parse(args(&["--interpreted", "--smoke", "h/a"])).is_err());
         // Fetching ahead switched off; later URLs followed as links.
         assert_eq!(
             Command::parse(args(&[
@@ -688,7 +656,6 @@ mod tests {
             Ok(Command::Smoke {
                 urls: vec!["h/a".into()],
                 web: WebOptions::default(),
-                guests: GuestMode::Run,
                 fetch_ahead: false,
                 loads: SmokeLoads::Links,
             })
@@ -701,13 +668,7 @@ mod tests {
             })
         ));
         assert!(Command::parse(args(&["h/a", "--smoke-links"])).is_err());
-        assert!(matches!(
-            Command::parse(args(&["h/a", "--interpreted"])),
-            Ok(Command::Window {
-                guests: GuestMode::Interpreted,
-                ..
-            })
-        ));
+        assert!(Command::parse(args(&["h/a", "--interpreted"])).is_err());
         assert_eq!(Command::parse(args(&["--help"])), Ok(Command::Help));
         assert!(Command::parse(args(&["--smoke"])).is_err());
         assert!(Command::parse(args(&["--smoke", "a", "--smoke"])).is_err());

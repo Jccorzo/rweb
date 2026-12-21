@@ -1,5 +1,6 @@
 //! A scripted server for the runtime's tests: canned and hand-fed responses by URL, frame
-//! streams built from module sources, and an executor-free way to drive futures.
+//! streams built from module sources or from a page's data, and an executor-free way to drive
+//! futures.
 
 #![allow(dead_code)]
 
@@ -311,6 +312,35 @@ impl<'a> PageSpec<'a> {
         props.extend(enc.finish().unwrap());
         PageBytes { head, code, props }
     }
+}
+
+/// A page-data answer for route `target`: its route header and `data` (what a runtime that
+/// draws data asks for).
+pub fn data_page(target: &str, data: &rweb::data::PageData) -> Vec<u8> {
+    let mut enc = FrameEncoder::new(StreamFlags::PAGE_DATA);
+    enc.push(&Frame::RouteHeader(RouteHeader {
+        target: target.to_owned(),
+        entry: Some(EntryPoint {
+            module: "m".into(),
+            function: "page".into(),
+        }),
+        capabilities: CapabilityMask::EMPTY,
+        modules: Vec::new(),
+    }))
+    .unwrap();
+    let raw = data.encode().unwrap();
+    let c = Compressed {
+        uncompressed_len: raw.len() as u32,
+        bytes: zstd::encode_all(&raw[..], 3).unwrap(),
+    };
+    enc.push(&match data {
+        rweb::data::PageData::Document(_) => Frame::Document(c),
+        rweb::data::PageData::Scene(_) => Frame::Scene(c),
+    })
+    .unwrap();
+    let mut bytes = enc.take_bytes();
+    bytes.extend(enc.finish().unwrap());
+    bytes
 }
 
 pub fn hash_of(item: &str) -> SymbolHash {

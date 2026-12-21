@@ -57,16 +57,16 @@ fn a_followed_redirect_ends_the_navigation_where_it_went() {
     site.answer("/login", Reply::redirect(303, "/orders/7"));
     site.answer(
         "/orders/7",
-        Reply::frames(sites::order_page("/orders/{id}", "8")),
+        Reply::frames(sites::order_page("/orders/{id}", 7, "8")),
     );
     site.answer(
         "/orders/8",
-        Reply::frames(sites::order_page("/orders/{id}", "9")),
+        Reply::frames(sites::order_page("/orders/{id}", 8, "9")),
     );
     let mut tab = tab(&CookieJar::default());
 
     step(&mut tab, |t| t.submit(&site.url("/login")));
-    // The route value comes from where the redirect went.
+    // The page is the one where the redirect went.
     assert_eq!(title(&mut tab), "Order 7");
     // So do the address and the history entry.
     let address = tab.address().unwrap().clone();

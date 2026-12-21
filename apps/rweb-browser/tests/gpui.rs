@@ -1,6 +1,7 @@
 //! The browser window, headless: against the orders example's server on a loopback port
-//! (over the browser's network thread) and against the runtime's scripted server. Runs with
-//! `cargo test -p rweb-browser --all-features`.
+//! (over the browser's network thread) and against the runtime's scripted server, whose
+//! interactive pages are `tests/fixture-guest`'s guest module. Every window runs guests, as
+//! the browser does. Runs with `cargo test -p rweb-browser --all-features`.
 //!
 //! Waits are on the window's notifications, each with a guard that fails with a message
 //! (never reached when the code works).
@@ -13,6 +14,10 @@ mod orders;
 
 #[path = "../../../crates/rweb-runtime/tests/support/mod.rs"]
 mod scripted;
+
+// The fixture's pages are served by the scripted server, under the name it uses.
+mod fixture;
+use scripted as support;
 
 use std::cell::{Cell, RefCell};
 use std::pin::pin;
@@ -55,30 +60,23 @@ struct Harness {
     runtime: Rc<Runtime>,
 }
 
+/// A window over `fetcher`, whose runtime runs guest pages (on the browser's engine).
 fn open(cx: &mut TestAppContext, fetcher: Rc<dyn Fetcher>) -> Harness {
-    open_with(cx, fetcher, false)
+    open_limited(cx, fetcher, RuntimeLimits::DEFAULT)
 }
 
-/// A window over `fetcher`, whose runtime runs guest pages when `guests`.
-fn open_with(cx: &mut TestAppContext, fetcher: Rc<dyn Fetcher>, guests: bool) -> Harness {
-    open_limited(cx, fetcher, guests, RuntimeLimits::DEFAULT)
-}
-
-/// [`open_with`], the runtime bounded by `limits`.
+/// [`open`], the runtime bounded by `limits`.
 fn open_limited(
     cx: &mut TestAppContext,
     fetcher: Rc<dyn Fetcher>,
-    guests: bool,
     limits: RuntimeLimits,
 ) -> Harness {
     cx.executor().allow_parking();
     let embedder = Rc::new(BrowserEmbedder::new());
-    let runtime = rweb_browser::runtime(fetcher, embedder.clone(), limits, None);
-    let runtime = Rc::new(if guests {
-        runtime.with_guest_engine(rweb_browser::guest_engine().unwrap())
-    } else {
-        runtime
-    });
+    let runtime = Rc::new(
+        rweb_browser::runtime(fetcher, embedder.clone(), limits, None)
+            .with_guest_engine(rweb_browser::guest_engine().unwrap()),
+    );
     let rt = runtime.clone();
     let window = cx.update(move |cx| {
         rweb_browser::gpui::init(cx);
@@ -210,7 +208,7 @@ fn network() -> Rc<dyn Fetcher> {
 }
 
 #[gpui_kit::test]
-async fn browse_find_devtools_and_hot_edit_against_the_example(cx: &mut TestAppContext) {
+async fn browse_find_and_devtools_against_the_example(cx: &mut TestAppContext) {
     let (_server, origin) = serve_example();
     let h = open(cx, network());
 
@@ -286,8 +284,7 @@ async fn browse_find_devtools_and_hot_edit_against_the_example(cx: &mut TestAppC
     });
     assert_eq!(h.update(cx, |w, _| w.find_bar().clone()), FindBar::Closed);
 
-    // Devtools on a document page: it came as its document, so the frames received show the
-    // document, and there is no source.
+    // Devtools on a document page: it came as its document, drawn from its data.
     h.update(cx, |w, cx| w.submit(&format!("{origin}/orders/3"), cx));
     h.ready(cx).await;
     h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
@@ -298,75 +295,38 @@ async fn browse_find_devtools_and_hot_edit_against_the_example(cx: &mut TestAppC
         assert!(!network.contains(" code "), "{network}");
         let stats = w.find("devtools-stats").label().unwrap_or("").to_owned();
         assert!(
-            stats.contains("symbols:") && stats.contains("gpu:"),
+            stats.contains("page: drawn from the server's data") && stats.contains("gpu:"),
             "{stats}"
         );
+        // No page source to show or edit.
+        assert!(w.try_find("devtools-edit").is_none());
+        assert!(w.try_find("devtools-source").is_none());
     });
-    let modules = h.update(cx, |w, _| {
-        rweb_browser::devtools::Snapshot::of(w.active())
-            .modules
-            .len()
-    });
-    assert_eq!(modules, 0, "no code came for a document page");
     h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
 
-    // The interactive actions page comes with its code: devtools shows its source.
+    // The interactive actions page runs as its guest: devtools say so, and where its module
+    // came from; there is still no source.
     h.update(cx, |w, cx| {
         w.submit(&format!("{origin}/orders/1/actions"), cx)
     });
     h.ready(cx).await;
     assert_eq!(h.update(cx, |w, _| status(w)), "Order #1");
     h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
-    let source = h.update(cx, |w, cx| w.editor().read(cx).value().to_string());
-    assert!(source.contains("fn "), "{source}");
     h.frame(cx, |w, _| {
         let network = w.find("devtools-network").label().unwrap_or("").to_owned();
         assert!(network.contains("/orders/1/actions"), "{network}");
+        assert!(network.contains(" props "), "{network}");
+        let stats = w.find("devtools-stats").label().unwrap_or("").to_owned();
         assert!(
-            network.contains(" code ") || network.contains(" props "),
-            "{network}"
+            stats.contains("page: guest module ") && stats.contains("running"),
+            "{stats}"
         );
+        assert!(w.try_find("devtools-edit").is_none());
+        assert!(w.try_find("devtools-console").is_some());
     });
+    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
 
-    // Hot edit: the page's code changes here, the page shows it, reload drops it.
-    let label = "\"Refresh\"";
-    let module = h.update(cx, |w, _| {
-        let s = rweb_browser::devtools::Snapshot::of(w.active());
-        s.modules
-            .iter()
-            .position(|m| m.source.contains(label))
-            .expect("the module of the actions page")
-    });
-    cx.update_window(h.window, |_, window, cx| {
-        h.view
-            .update(cx, |w, cx| w.select_module(module, window, cx))
-    })
-    .unwrap();
-    h.frame(cx, |w, cx| w.click("devtools-edit", cx));
-    let edited = h
-        .update(cx, |w, cx| w.editor().read(cx).value().to_string())
-        .replace(label, "\"Edited refresh\"");
-    cx.update_window(h.window, |_, window, cx| {
-        h.view
-            .update(cx, |w, cx| w.set_edit_text(&edited, window, cx))
-    })
-    .unwrap();
-    h.frame(cx, |w, cx| w.click("devtools-apply", cx));
-    h.frame(cx, |_, _| ());
-    assert_eq!(h.update(cx, |w, _| button(w, "refresh")), "Edited refresh");
-    h.frame(cx, |w, _| {
-        assert_eq!(
-            w.find("devtools-modified").label(),
-            Some("locally modified")
-        );
-    });
-    h.update(cx, |w, cx| w.reload(cx));
-    h.ready(cx).await;
-    h.frame(cx, |_, _| ());
-    assert_eq!(h.update(cx, |w, _| button(w, "refresh")), "Refresh");
-
-    // A real click in the page area runs its task.
-    assert_eq!(h.update(cx, |w, _| status(w)), "Order #1");
+    // A real click in the page area goes to the guest; its server function's answer shows.
     h.frame(cx, |w, cx| w.within("page").click("refresh", cx));
     h.until(cx, "the refresh to finish", |w, _| status(w) != "Order #1")
         .await;
@@ -374,44 +334,15 @@ async fn browse_find_devtools_and_hot_edit_against_the_example(cx: &mut TestAppC
     assert!(text.contains("for $"), "{text}");
 }
 
-/// The orders example's guest module, built once per test process: two tests building it at
-/// once would race on the build tool's output file.
-fn orders_module() -> Vec<u8> {
-    static MODULE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-    MODULE
-        .get_or_init(|| {
-            let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-            rweb_guest_build::build("rweb-example-orders-guest", &workspace)
-                .unwrap_or_else(|e| panic!("{e}"))
-                .bytes
-        })
-        .clone()
-}
-
-/// The example's server offering its guest module (built by the build tool), on a loopback
-/// port.
+/// The example's server (which offers its guest module), on a loopback port.
 fn serve_guest_example() -> (tokio::runtime::Runtime, String) {
-    let module = orders_module();
-    let bundle = orders::server().bundle().clone();
-    let module = rweb_server::guest::GuestModule::from_bytes(module, &bundle).unwrap();
-    let server = rweb_server::http::Server::new(
-        bundle,
-        rweb_server::http::ServerConfig::default().with_guest(module),
-    );
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .unwrap();
-    let running = rt.block_on(orders::Running::start(server));
-    let origin = running.origin();
-    (rt, origin)
+    serve_example()
 }
 
 #[gpui_kit::test]
 async fn the_actions_page_runs_as_a_guest_in_the_window(cx: &mut TestAppContext) {
     let (_server, origin) = serve_guest_example();
-    let h = open_with(cx, network(), true);
+    let h = open(cx, network());
     h.update(cx, |w, cx| {
         w.submit(&format!("{origin}/orders/1/actions"), cx)
     });
@@ -448,14 +379,7 @@ fn serve_gated_guest_example() -> (
 ) {
     use hyper_util::rt::TokioIo;
     use tower::ServiceExt;
-    let module = orders_module();
-    let bundle = orders::server().bundle().clone();
-    let module = rweb_server::guest::GuestModule::from_bytes(module, &bundle).unwrap();
-    let server = rweb_server::http::Server::new(
-        bundle,
-        rweb_server::http::ServerConfig::default().with_guest(module),
-    );
-    let router = rweb_example_orders::router(&server);
+    let router = rweb_example_orders::router(&orders::server());
     let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -492,7 +416,7 @@ fn serve_gated_guest_example() -> (
 async fn the_server_s_first_frame_shows_until_the_guest_takes_over(cx: &mut TestAppContext) {
     use rweb_browser::guest::{FramePhase, TakenBy, Takeover};
     let (_server, origin, gate) = serve_gated_guest_example();
-    let h = open_with(cx, network(), true);
+    let h = open(cx, network());
     h.update(cx, |w, cx| {
         w.submit(&format!("{origin}/orders/1/actions"), cx)
     });
@@ -538,6 +462,89 @@ async fn the_server_s_first_frame_shows_until_the_guest_takes_over(cx: &mut Test
             .is_some_and(|l| l.contains("taken over by the guest")),
         "{line:?}"
     );
+}
+
+#[gpui_kit::test]
+async fn a_guest_that_cannot_run_leaves_its_first_frame_not_interactive(cx: &mut TestAppContext) {
+    use rweb_browser::guest::{FramePhase, GuestPhase, GuestStep};
+    // The module's address answers 404: the page's first frame stays, not interactive.
+    let (_server, origin) = serve_without_module_bytes();
+    let h = open(cx, network());
+    h.update(cx, |w, cx| {
+        w.submit(&format!("{origin}/orders/1/actions"), cx)
+    });
+    h.until(cx, "the guest to fail", |w, _| {
+        matches!(w.active().load_state(), LoadState::Failed { .. })
+    })
+    .await;
+    assert!(matches!(
+        h.update(cx, |w, _| w.active().guest_phase()),
+        Some(GuestPhase::Failed {
+            step: GuestStep::Fetch,
+            ..
+        })
+    ));
+    assert_eq!(
+        h.update(cx, |w, _| w.active().frame_phase()),
+        Some(FramePhase::Inert)
+    );
+    assert_eq!(h.update(cx, |w, _| status(w)), "Order #1");
+    h.frame(cx, |w, _| {
+        let notice = w.find("notice").label().unwrap_or("").to_owned();
+        assert!(notice.contains("does not respond to input"), "{notice}");
+        assert!(w.within("page").try_find("refresh").is_some());
+    });
+    // A real click on it does nothing, and waits for nothing.
+    h.frame(cx, |w, cx| w.within("page").click("refresh", cx));
+    cx.run_until_parked();
+    h.frame(cx, |_, _| ());
+    assert!(!h.update(cx, |w, _| w.active().has_tasks()));
+    assert_eq!(h.update(cx, |w, _| status(w)), "Order #1");
+    assert_eq!(
+        h.update(cx, |w, _| w.active().frame_phase()),
+        Some(FramePhase::Inert)
+    );
+}
+
+/// The example's server, its module's address answering `404` and its bytes never in a
+/// page's stream, on a loopback port.
+fn serve_without_module_bytes() -> (tokio::runtime::Runtime, String) {
+    use hyper_util::rt::TokioIo;
+    use tower::ServiceExt;
+    let router = rweb_example_orders::router(&orders::server_with(
+        rweb_server::http::ServerConfig::default().with_module_in_stream_limit(0),
+    ));
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let listener = rt
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    rt.spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let router = router.clone();
+            let service = hyper::service::service_fn(move |req: hyper::Request<_>| {
+                let router = router.clone();
+                async move {
+                    if req.uri().path().starts_with("/_rweb/guest/") {
+                        return Ok(axum::http::Response::builder()
+                            .status(404)
+                            .body(axum::body::Body::empty())
+                            .unwrap());
+                    }
+                    router.oneshot(req.map(axum::body::Body::new)).await
+                }
+            });
+            tokio::spawn(
+                hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service),
+            );
+        }
+    });
+    (rt, origin)
 }
 
 /// The text of the active page's `status` element.
@@ -601,49 +608,19 @@ fn go(h: &Harness, cx: &mut TestAppContext, path: &str) {
     h.update(cx, |w, cx| w.open_address(ORIGIN, path, cx));
 }
 
+/// A document page titled `title`, as its data.
 fn doc_bytes(path: &str, title: &str) -> Vec<u8> {
-    let source = format!(
-        "use rweb::prelude::*;\npub fn page() -> Document {{ Document::new().title(\"{title}\").block(DocBlock::heading(1, \"{title}\")) }}"
-    );
-    scripted::PageSpec::page(path, ("m", "page"), &[("m", &source)])
-        .props(vec![])
-        .encode()
-        .all()
+    use rweb::data::PageData;
+    use rweb::doc::{DocBlock, Document};
+    let doc = Document::new()
+        .title(title)
+        .block(DocBlock::heading(1, title));
+    scripted::data_page(path, &PageData::Document(doc))
 }
 
-fn cap_page(cap: &str, id: &str, body: &str) -> String {
-    format!(
-        "\
-use rweb::prelude::*;
-pub struct Status {{ pub text: String }}
-pub fn f(c: {cap}, window: &mut Window, cx: &mut App) -> Div {{
-    let state = window.use_keyed_state(\"status\", cx, |_, _| Status {{ text: \"idle\".to_string() }});
-    let st = state.clone();
-    div().id(\"root\")
-        .child(div().id(\"status\").aria_label(state.read(cx).text.clone()).child(state.read(cx).text.clone()))
-        .child(div().id(\"{id}\").child(\"{id}\").on_click(move |_, _, cx| {{
-            let st = st.clone();
-            let c = c.clone();
-            cx.spawn(async move |cx| {{
-                let text: String = {{ {body} }};
-                st.update(cx, |v, cx| {{ v.text = text; cx.notify(); }});
-            }}).detach();
-        }}))
-}}"
-    )
-}
-
-fn serve_cap(server: &scripted::Server, path: &str, cap: Capability, source: &str) {
-    server.answer(
-        path,
-        scripted::Answer::frames(
-            &scripted::PageSpec::page(path, ("m", "f"), &[("m", source)])
-                .caps(CapabilityMask::EMPTY.with(cap))
-                .props(vec![])
-                .encode()
-                .all(),
-        ),
-    );
+/// Serves the fixture's page of route `route` at `path`, asking for `cap`, and its module.
+fn serve_cap(server: &scripted::Server, path: &str, route: &str, cap: Capability) {
+    fixture::serve(server, path, route, CapabilityMask::EMPTY.with(cap));
 }
 
 fn page_status(h: &Harness, cx: &mut TestAppContext) -> String {
@@ -708,9 +685,7 @@ async fn a_slow_response_after_another_navigation_is_dropped(cx: &mut TestAppCon
 async fn prompts_sit_in_the_chrome_and_pills_revoke(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let h = open(cx, Rc::new(server.clone()));
-    let read = "match c.read().await { Ok(t) => t, Err(e) => format!(\"err: {}\", e) }";
-    let source = cap_page("ClipboardRead", "read", read);
-    serve_cap(&server, "/p", Capability::ClipboardRead, &source);
+    serve_cap(&server, "/p", "/clipboard", Capability::ClipboardRead);
     cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("from the clipboard".into())));
     go(&h, cx, "/p");
     h.ready(cx).await;
@@ -739,7 +714,12 @@ async fn prompts_sit_in_the_chrome_and_pills_revoke(cx: &mut TestAppContext) {
 
     // Asked again on the next load; allowed until quit, the read comes from the window's
     // clipboard.
-    serve_cap(&server, "/p", Capability::ClipboardRead, &source);
+    fixture::serve_page(
+        &server,
+        "/p",
+        "/clipboard",
+        CapabilityMask::EMPTY.with(Capability::ClipboardRead),
+    );
     h.update(cx, |w, cx| w.reload(cx));
     h.ready(cx).await;
     h.frame(cx, |w, cx| w.click("prompt-allow-session", cx));
@@ -772,18 +752,17 @@ async fn prompts_sit_in_the_chrome_and_pills_revoke(cx: &mut TestAppContext) {
 async fn navigator_go_moves_the_tab_to_another_origin(cx: &mut TestAppContext) {
     let server = scripted::Server::default();
     let h = open(cx, Rc::new(server.clone()));
-    let go_body = "match c.go(\"http://localhost:4000/elsewhere\") { Ok(_) => \"asked\".to_string(), Err(e) => e }";
     serve_cap(
         &server,
-        "/nav",
+        "/nav/elsewhere",
+        "/nav/{place}",
         Capability::Navigator,
-        &cap_page("Navigator", "go", go_body),
     );
     server.answer_url(
         "http://localhost:4000/elsewhere",
         scripted::Answer::frames(&doc_bytes("/elsewhere", "Elsewhere")),
     );
-    go(&h, cx, "/nav");
+    go(&h, cx, "/nav/elsewhere");
     h.ready(cx).await;
     let first = h.update(cx, |w, _| {
         w.active().runtime_tab().unwrap().handle().context().tab
@@ -1113,7 +1092,7 @@ async fn following_a_link_fetched_ahead_draws_it_before_its_load_answers(cx: &mu
     // Nothing held here expires by time.
     let limits = RuntimeLimits::DEFAULT
         .with_ahead(AheadLimits::DEFAULT.with_lifetime(Duration::from_secs(86_400)));
-    let h = open_limited(cx, Rc::new(server.clone()), false, limits);
+    let h = open_limited(cx, Rc::new(server.clone()), limits);
     go(&h, cx, "/a");
     h.ready(cx).await;
     assert_eq!(h.document_title(cx), "A");

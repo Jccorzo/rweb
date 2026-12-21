@@ -1,14 +1,19 @@
 //! A browser tab without a window, against the runtime's scripted server: navigation by
 //! address, link and `Navigator`, across origins, back and forward with scroll positions,
-//! reload, failures and retry, the navigation generation, permission prompts and pills, local
-//! code edits, crashes, and what closing a tab releases.
+//! reload, failures and retry, the navigation generation, permission prompts and pills,
+//! crashes, and what closing a tab releases. Document pages come as their data; interactive
+//! pages are `tests/fixture-guest`'s, run as its guest module.
 
 #[path = "../../../crates/rweb-runtime/tests/support/mod.rs"]
 mod support;
 
+mod fixture;
+
 use std::cell::Cell;
 use std::rc::Rc;
 
+use rweb::data::PageData;
+use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb_browser::address::Address;
 use rweb_browser::embedder::{BrowserEmbedder, ServiceRequest};
 use rweb_browser::tab::{BrowserTab, LoadState, Nav, PageView, Slot};
@@ -16,91 +21,37 @@ use rweb_browser::tabs::Tabs;
 use rweb_browser::urlbar::{Progress, TypingEvent, UrlBar};
 use rweb_flow::fenwick::ScrollAnchor;
 use rweb_flow::units::Lu;
+use rweb_protocol::frame::{FRAME_HEADER_LEN, STREAM_HEADER_LEN};
 use rweb_protocol::{Capability, CapabilityMask};
 use rweb_runtime::caps::{Answer as Choice, Ask, GrantScope};
-use rweb_runtime::tab::{PageOutput, TabError};
+use rweb_runtime::tab::PageOutput;
 use rweb_runtime::transport::{FetchError, Fetcher, LocalFuture, Request, Response};
 use rweb_runtime::{Runtime, RuntimeLimits};
 use support::*;
 
 const OTHER: &str = "http://localhost:4000";
 
-fn doc_source(title: &str, links: &[&str]) -> String {
-    let spans: Vec<String> = links
-        .iter()
-        .map(|l| format!("InlineSpan::link(\"{l}\", \"{l}\")"))
-        .collect();
-    format!(
-        "use rweb::prelude::*;
-pub fn page() -> Document {{
-    Document::new()
-        .title(\"{title}\")
-        .block(DocBlock::heading(1, \"{title}\"))
-        .block(DocBlock::paragraph([InlineSpan::text(\"see \"), {}]))
-}}",
-        if spans.is_empty() {
-            "InlineSpan::text(\"nothing\")".to_owned()
-        } else {
-            spans.join(", ")
-        }
-    )
-}
-
+/// A document page titled `title`, linking to each of `links`, as its data.
 fn doc_bytes(path: &str, title: &str, links: &[&str]) -> Vec<u8> {
-    let source = doc_source(title, links);
-    PageSpec::page(path, ("m", "page"), &[("m", &source)])
-        .props(vec![])
-        .encode()
-        .all()
+    let mut spans = vec![InlineSpan::text("see ")];
+    if links.is_empty() {
+        spans.push(InlineSpan::text("nothing"));
+    }
+    spans.extend(links.iter().map(|l| InlineSpan::link(*l, *l)));
+    let doc = Document::new()
+        .title(title)
+        .block(DocBlock::heading(1, title))
+        .block(DocBlock::paragraph(spans));
+    data_page(path, &PageData::Document(doc))
 }
 
 fn serve_doc(server: &Server, path: &str, title: &str, links: &[&str]) {
     server.answer(path, Answer::frames(&doc_bytes(path, title, links)));
 }
 
-/// A page with one capability parameter `c: <cap>`, a `status` line, and one button per
-/// `(id, body)`: the body runs in a task with `c` in scope and returns the status text.
-fn cap_page(cap: &str, buttons: &[(&str, &str)]) -> String {
-    let mut out = format!(
-        "\
-use rweb::prelude::*;
-pub struct Status {{ pub text: String }}
-pub fn f(c: {cap}, window: &mut Window, cx: &mut App) -> Div {{
-    let state = window.use_keyed_state(\"status\", cx, |_, _| Status {{ text: \"idle\".to_string() }});
-    let mut root = div().id(\"root\").child(div().id(\"status\").child(state.read(cx).text.clone()));
-"
-    );
-    for (id, body) in buttons {
-        out.push_str(&format!(
-            "\
-    let st = state.clone();
-    let cap = c.clone();
-    root = root.child(div().id(\"{id}\").child(\"{id}\").on_click(move |_, _, cx| {{
-        let st = st.clone();
-        let c = cap.clone();
-        cx.spawn(async move |cx| {{
-            let text: String = {{ {body} }};
-            st.update(cx, |v, cx| {{ v.text = text; cx.notify(); }});
-        }}).detach();
-    }}));
-"
-        ));
-    }
-    out.push_str("    root\n}");
-    out
-}
-
-fn serve_cap_page(server: &Server, path: &str, cap: Capability, source: &str) {
-    server.answer(
-        path,
-        Answer::frames(
-            &PageSpec::page(path, ("m", "f"), &[("m", source)])
-                .caps(CapabilityMask::EMPTY.with(cap))
-                .props(vec![])
-                .encode()
-                .all(),
-        ),
-    );
+/// Serves the fixture's page of route `route` at `path`, asking for `cap`.
+fn serve_cap_page(server: &Server, path: &str, route: &str, cap: Capability) {
+    fixture::serve(server, path, route, CapabilityMask::EMPTY.with(cap));
 }
 
 struct Setup {
@@ -113,12 +64,7 @@ struct Setup {
 fn setup() -> Setup {
     let server = Server::default();
     let embedder = Rc::new(BrowserEmbedder::new());
-    let runtime = Rc::new(rweb_browser::runtime(
-        Rc::new(server.clone()),
-        embedder.clone(),
-        RuntimeLimits::DEFAULT,
-        None,
-    ));
+    let runtime = fixture::runtime(&server, embedder.clone());
     let tab = BrowserTab::new(runtime.clone());
     Setup {
         server,
@@ -141,13 +87,15 @@ fn step(tab: &mut BrowserTab, f: impl FnOnce(&mut BrowserTab) -> Nav) {
     drive(tab, nav);
 }
 
-/// Runs `nav` to its end and reports it to the tab, which must take it.
+/// Runs `nav` to its end and reports it to the tab, which must take it; then the page's tasks
+/// (a guest's fetch, compile and start).
 fn drive(tab: &mut BrowserTab, nav: Nav) {
-    let result = run(nav.future);
+    let result = fixture::block_on(nav.future);
     assert!(
         tab.finished(nav.generation, result).taken(),
         "an overtaken navigation"
     );
+    assert!(fixture::run_tasks(tab).is_none());
 }
 
 fn title(tab: &mut BrowserTab) -> String {
@@ -173,10 +121,7 @@ fn status(tab: &mut BrowserTab) -> String {
 
 /// Clicks `id` and runs the tasks it spawned; the navigation the page asked for, if any.
 fn click(tab: &mut BrowserTab, id: &str) -> Option<Nav> {
-    tab.render();
-    let tasks = tab.click(id).unwrap();
-    let result = run(tasks.future);
-    tab.tasks_done(tasks.tab, result)
+    fixture::click(tab, id)
 }
 
 fn requests(server: &Server) -> usize {
@@ -222,9 +167,16 @@ fn the_bar_follows_the_load_through_its_stages() {
     let mut s = setup();
     let (answer, pipe) = Answer::fed();
     s.server.answer("/slow", answer);
-    let bytes = PageSpec::page("/slow", ("m", "page"), &[("m", &doc_source("Slow", &[]))])
-        .props(vec![])
-        .encode();
+    let bytes = doc_bytes("/slow", "Slow", &[]);
+    // The stream's header and its route header; then the data.
+    let header_end = STREAM_HEADER_LEN
+        + FRAME_HEADER_LEN
+        + u32::from_le_bytes(
+            bytes[STREAM_HEADER_LEN + 5..STREAM_HEADER_LEN + 9]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+    let (head, data) = bytes.split_at(header_end);
     let nav = s.tab.open(at(ORIGIN, "/slow"));
     let generation = nav.generation;
     let mut changed = Box::pin(nav.changed());
@@ -236,27 +188,20 @@ fn the_bar_follows_the_load_through_its_stages() {
             progress: Progress::Fetching
         }
     );
-    pipe.push(&bytes.head);
+    pipe.push(head);
     assert!(poll_once(&mut future).is_none());
     assert!(
         poll_once(&mut changed).is_some(),
         "the window is told to redraw"
     );
-    assert_eq!(
-        s.tab.url_bar(),
-        UrlBar::Loading {
-            progress: Progress::Code
-        }
-    );
-    pipe.push(&bytes.code);
-    assert!(poll_once(&mut future).is_none());
+    // The page's data is on its way: no code stage.
     assert_eq!(
         s.tab.url_bar(),
         UrlBar::Loading {
             progress: Progress::Props
         }
     );
-    pipe.push(&bytes.props);
+    pipe.push(data);
     pipe.close();
     let result = run(future);
     assert!(s.tab.finished(generation, result).taken());
@@ -284,15 +229,8 @@ fn links_and_navigator_go_across_origins_with_one_history() {
     assert!(s.tab.follow_link("javascript:alert(1)").is_err());
 
     // A page's `Navigator.go` to another origin: the runtime tab is replaced.
-    let go =
-        "match c.go(\"http://localhost:4000/c\") { Ok(_) => \"asked\".to_string(), Err(e) => e }";
-    serve_cap_page(
-        &s.server,
-        "/nav",
-        Capability::Navigator,
-        &cap_page("Navigator", &[("go", go)]),
-    );
-    step(&mut s.tab, |t| t.open(at(ORIGIN, "/nav")));
+    serve_cap_page(&s.server, "/nav/c", "/nav/{place}", Capability::Navigator);
+    step(&mut s.tab, |t| t.open(at(ORIGIN, "/nav/c")));
     s.server.answer_url(
         "http://localhost:4000/c",
         Answer::frames(&doc_bytes("/c", "C on the other origin", &[])),
@@ -313,21 +251,22 @@ fn links_and_navigator_go_across_origins_with_one_history() {
         [
             "http://app.test/a",
             "http://app.test/b",
-            "http://app.test/nav",
+            "http://app.test/nav/c",
             "http://localhost:4000/c"
         ]
     );
 
-    // Back across the origin switch: a fresh runtime tab for app.test loads the page again.
-    serve_cap_page(
+    // Back across the origin switch: a fresh runtime tab for app.test loads the page again
+    // (its module is held: only the page is asked for).
+    fixture::serve_page(
         &s.server,
-        "/nav",
-        Capability::Navigator,
-        &cap_page("Navigator", &[("go", go)]),
+        "/nav/c",
+        "/nav/{place}",
+        CapabilityMask::EMPTY.with(Capability::Navigator),
     );
     let before = requests(&s.server);
     step(&mut s.tab, |t| t.back().unwrap());
-    assert_eq!(s.tab.address(), Some(&at(ORIGIN, "/nav")));
+    assert_eq!(s.tab.address(), Some(&at(ORIGIN, "/nav/c")));
     assert_eq!(requests(&s.server), before + 1);
     assert_eq!(status(&mut s.tab), "idle");
 }
@@ -422,7 +361,7 @@ fn a_late_response_of_an_overtaken_navigation_is_dropped() {
     // The slow page arrives after all.
     pipe.push(&doc_bytes("/slow", "Slow", &[]));
     pipe.close();
-    let result = run(slow_future);
+    let result = fixture::block_on(slow_future);
     assert!(!s.tab.finished(slow.generation, result).taken(), "dropped");
     assert_eq!(title(&mut s.tab), "Fast");
     assert_eq!(s.tab.address(), Some(&at(ORIGIN, "/fast")));
@@ -441,7 +380,7 @@ fn a_late_response_of_an_overtaken_navigation_is_dropped() {
     step(&mut s.tab, |t| t.open(at(OTHER, "/o")));
     pipe.push(&doc_bytes("/slow2", "Slow", &[]));
     pipe.close();
-    let result = run(slow_future);
+    let result = fixture::block_on(slow_future);
     assert!(!s.tab.finished(slow.generation, result).taken());
     assert_eq!(title(&mut s.tab), "O");
 
@@ -461,13 +400,7 @@ fn a_late_response_of_an_overtaken_navigation_is_dropped() {
 #[test]
 fn prompts_are_answered_and_a_revoked_pill_stops_a_capability_in_hand() {
     let mut s = setup();
-    let read = "match c.read().await { Ok(t) => t, Err(e) => format!(\"err: {}\", e) }";
-    serve_cap_page(
-        &s.server,
-        "/p",
-        Capability::ClipboardRead,
-        &cap_page("ClipboardRead", &[("read", read)]),
-    );
+    serve_cap_page(&s.server, "/p", "/clipboard", Capability::ClipboardRead);
     let signal = s.embedder.signal();
     step(&mut s.tab, |t| t.open(at(ORIGIN, "/p")));
 
@@ -492,11 +425,11 @@ fn prompts_are_answered_and_a_revoked_pill_stops_a_capability_in_hand() {
 
     // Another page of the origin asks again; allowed for the session, the read goes to the
     // window, which answers it.
-    serve_cap_page(
+    fixture::serve_page(
         &s.server,
         "/p",
-        Capability::ClipboardRead,
-        &cap_page("ClipboardRead", &[("read", read)]),
+        "/clipboard",
+        CapabilityMask::EMPTY.with(Capability::ClipboardRead),
     );
     step(&mut s.tab, |t| t.reload().unwrap());
     let prompt = s.tab.prompt().expect("asked again");
@@ -504,16 +437,22 @@ fn prompts_are_answered_and_a_revoked_pill_stops_a_capability_in_hand() {
     assert!(!s.runtime.answer_prompt(prompt.id, Choice::Deny), "stale");
     s.tab.render();
     let tasks = s.tab.click("read").unwrap();
-    let mut future = tasks.future;
-    assert!(poll_once(&mut future).is_none(), "waits for the window");
-    for r in s.embedder.take_requests() {
-        match r {
-            ServiceRequest::ClipboardRead(tx) => tx.send(Ok("copied".into())).unwrap(),
-            other => panic!("{other:?}"),
+    // The read waits for the window, which answers it.
+    let mut asked = 0;
+    let result = fixture::block_on_serving(tasks.future, || {
+        for r in s.embedder.take_requests() {
+            match r {
+                ServiceRequest::ClipboardRead(tx) => {
+                    asked += 1;
+                    tx.send(Ok("copied".into())).unwrap()
+                }
+                other => panic!("{other:?}"),
+            }
         }
-    }
-    let result = run(future);
+    });
+    assert_eq!(asked, 1);
     assert!(s.tab.tasks_done(tasks.tab, result).is_none());
+    assert!(fixture::run_tasks(&mut s.tab).is_none());
     assert_eq!(status(&mut s.tab), "copied");
     let ask = Ask {
         cap: Capability::ClipboardRead,
@@ -530,70 +469,6 @@ fn prompts_are_answered_and_a_revoked_pill_stops_a_capability_in_hand() {
         "err: the `ClipboardRead` capability was revoked"
     );
     assert!(s.embedder.take_requests().is_empty());
-}
-
-#[test]
-fn a_local_edit_changes_the_page_until_reload() {
-    let mut s = setup();
-    serve_doc(&s.server, "/a", "Original", &[]);
-    step(&mut s.tab, |t| t.open(at(ORIGIN, "/a")));
-    let requests_before = requests(&s.server);
-    let snapshot = rweb_browser::devtools::Snapshot::of(&s.tab);
-    assert_eq!(snapshot.modules.len(), 1);
-    assert!(snapshot.modules[0].source.contains("Original"));
-    assert!(!snapshot.locally_modified);
-    assert!(
-        snapshot
-            .transfer_lines()
-            .iter()
-            .any(|l| l.contains("request  http://app.test/a")),
-        "{:?}",
-        snapshot.transfer_lines()
-    );
-    assert!(snapshot.transfer_lines().iter().any(|l| l.contains("code")));
-
-    let edited = snapshot.modules[0]
-        .source
-        .replace("Original", "Edited here");
-    s.tab
-        .edit_locally(&snapshot.modules[0].name, &edited)
-        .unwrap();
-    assert_eq!(title(&mut s.tab), "Edited here");
-    assert!(rweb_browser::devtools::Snapshot::of(&s.tab).locally_modified);
-    assert_eq!(requests(&s.server), requests_before, "nothing was sent");
-    let err = s
-        .tab
-        .edit_locally(&snapshot.modules[0].name, "pub fn page( {")
-        .unwrap_err();
-    assert!(matches!(err, TabError::Compile(_)), "{err:?}");
-    assert_eq!(title(&mut s.tab), "Edited here");
-
-    serve_doc(&s.server, "/a", "Original", &[]);
-    step(&mut s.tab, |t| t.reload().unwrap());
-    assert_eq!(title(&mut s.tab), "Original");
-    assert!(!rweb_browser::devtools::Snapshot::of(&s.tab).locally_modified);
-}
-
-#[test]
-fn devtools_show_what_the_page_printed() {
-    let mut s = setup();
-    let source = "use rweb::prelude::*;\npub fn page() -> Document { println!(\"rendered\"); eprint!(\"careful\"); Document::new().title(\"Printed\") }";
-    s.server.answer(
-        "/p",
-        Answer::frames(
-            &PageSpec::page("/p", ("m", "page"), &[("m", source)])
-                .props(vec![])
-                .encode()
-                .all(),
-        ),
-    );
-    step(&mut s.tab, |t| t.open(at(ORIGIN, "/p")));
-    assert_eq!(title(&mut s.tab), "Printed");
-    let snapshot = rweb_browser::devtools::Snapshot::of(&s.tab);
-    assert_eq!(
-        snapshot.console_lines(),
-        vec!["out  rendered".to_owned(), "err  careful".to_owned()]
-    );
 }
 
 /// A fetcher that panics on one URL and asks `inner` otherwise.
@@ -619,10 +494,11 @@ fn a_crash_closes_the_runtime_tab_and_reload_recovers() {
         inner: server.clone(),
         armed: Cell::new(true),
     });
-    let runtime = Rc::new(Runtime::new(
+    let runtime = Rc::new(rweb_browser::runtime(
         fetcher.clone(),
         Rc::new(BrowserEmbedder::new()),
         RuntimeLimits::DEFAULT,
+        None,
     ));
     let mut tab = BrowserTab::new(runtime.clone());
     let mut other = BrowserTab::new(runtime);
@@ -631,7 +507,7 @@ fn a_crash_closes_the_runtime_tab_and_reload_recovers() {
 
     serve_doc(&server, "/boom", "Boom", &[]);
     let nav = tab.open(at(ORIGIN, "/boom"));
-    let result = run(nav.future);
+    let result = fixture::block_on(nav.future);
     assert!(result.is_err());
     assert!(tab.finished(nav.generation, result).taken());
     assert!(matches!(tab.slot(), Slot::Crashed { .. }));
@@ -669,7 +545,10 @@ fn closing_a_tab_releases_its_memory_and_gpu_account() {
         .unwrap();
     let ledger = s.runtime.gpu_ledger(ORIGIN);
     assert_eq!(ledger.borrow().used(), 4096);
-    assert!(handle.borrow().memory().code > 0);
+    // The page's data is held; no code ever is.
+    let memory = handle.borrow().memory();
+    assert!(memory.props > 0, "{memory:?}");
+    assert_eq!(memory.code + memory.cache, 0, "{memory:?}");
 
     assert!(tabs.close(0));
     assert_eq!(handle.state_name(), "closed");

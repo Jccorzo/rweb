@@ -1,13 +1,14 @@
 //! Guest pages in a browser tab without a window, against the orders example's real server on
 //! a loopback port, over the browser's network thread, with the real guest engine: the actions
-//! page as a guest and interpreted, the module fetched while the page's props are held back,
-//! the interpreted code compiled only for a fallback, the module's bytes kept on disk for the
-//! next process (and refetched when they fail the check), each fallback, a tab closed, navigated or
-//! stopped while its module is fetched or compiled, the reload a `stale` answer starts (once),
-//! a guest that stops after it ran, its log lines in the console, and the server's first frame:
-//! shown before the module arrives, taken over by the guest or (when the guest cannot run) the
-//! interpreted page, its clicks delivered once or dropped, and gone with a navigation, a stop
-//! or a close; and the same frame fetched ahead, shown at the click before any answer.
+//! page run as its guest, the module fetched while the page's props are held back, the page's
+//! code never kept, the module's bytes kept on disk for the next process (and refetched when
+//! they fail the check), each way a guest can fail to run (its first frame left, not
+//! interactive, its clicks dropped, a reload starting over), a tab closed, navigated or stopped
+//! while its module is fetched or compiled, the reload a `stale` answer starts (once per
+//! module), a guest that stops after it ran, its log lines in the console, and the server's
+//! first frame: shown before the module arrives, taken over by the guest, its clicks delivered
+//! once or dropped, and gone with a navigation or a close; and the same frame fetched ahead,
+//! shown at the click before any answer.
 
 #[allow(dead_code)]
 #[path = "../../../examples/orders/tests/support/mod.rs"]
@@ -523,7 +524,7 @@ fn offering(server: &Server, module: Vec<u8>) -> Server {
 fn offering_with(server: &Server, module: Vec<u8>, config: ServerConfig) -> Server {
     let bundle = server.bundle().clone();
     let module = GuestModule::from_bytes(module, &bundle).unwrap();
-    Server::new(bundle, config.with_guest(module))
+    Server::new(bundle, config.with_guest(module)).unwrap()
 }
 
 /// The example's server offering its guest module at its address only.
@@ -539,7 +540,8 @@ fn streaming_server() -> Server {
 
 /// A module written by hand that describes itself as the actions page: `start` and `input` are
 /// the bodies of `rweb_start` and `rweb_input` (each leaves an i32). Memory holds a snapshot
-/// showing "ok" (node 2) at 0, and at 200 two `log` records: "hello", then a panic's "boom".
+/// showing "ok" (node 2) at 0, at 200 two `log` records: "hello", then a panic's "boom", and
+/// at 300 four bytes that are no record at all.
 fn hand_module(start: &str, input: &str) -> Vec<u8> {
     let wat = format!(
         r#"(module
@@ -547,8 +549,10 @@ fn hand_module(start: &str, input: &str) -> Vec<u8> {
   (memory (export "memory") 1)
   (data (i32.const 0) "\02\17\02\03\01\01\00\0e\01\01\02\03\02\02\00\08\03\02ok\0a\03\01\00\02")
   (data (i32.const 200) "\01\06\00hello\01\05\02boom")
+  (data (i32.const 300) "\ff\ff\ff\ff")
   (func $snapshot (call $output (i32.const 0) (i32.const 25)))
   (func $logs (call $output (i32.const 200) (i32.const 15)))
+  (func $garbage (call $output (i32.const 300) (i32.const 4)))
   (func (export "rweb_alloc") (param i32) (result i32) (i32.const 1024))
   (func (export "rweb_start") (param $ptr i32) (param $len i32) (result i32) {start})
   (func (export "rweb_input") (param $ptr i32) (param $len i32) (result i32) {input}))"#
@@ -585,13 +589,9 @@ fn leb(out: &mut Vec<u8>, mut n: usize) {
 
 // ---- the tab --------------------------------------------------------------------------------
 
-/// A tab whose runtime runs guests (on an engine of its own) or not.
-fn tab(guests: bool) -> BrowserTab {
-    if guests {
-        tab_and_engine().0
-    } else {
-        BrowserTab::new(Rc::new(runtime()))
-    }
+/// A tab whose runtime runs guests, on an engine of its own.
+fn tab() -> BrowserTab {
+    tab_and_engine().0
 }
 
 fn runtime() -> rweb_runtime::Runtime {
@@ -681,15 +681,13 @@ fn producer_line(tab: &BrowserTab) -> String {
     Snapshot::of(tab).producer_line().unwrap_or_default()
 }
 
-// ---- the actions page, both ways ------------------------------------------------------------
+// ---- the actions page as its guest ------------------------------------------------------------
 
 #[test]
-fn the_actions_page_runs_as_a_guest_and_shows_what_it_shows_interpreted() {
+fn the_actions_page_runs_as_its_guest_from_the_server_s_first_frame() {
     let served = Served::start(orders_server());
-    let mut guest = tab(true);
-    let mut interpreted = tab(false);
+    let mut guest = tab();
     open(&mut guest, &served, ACTIONS);
-    open(&mut interpreted, &served, ACTIONS);
 
     assert_eq!(guest.guest_phase(), Some(GuestPhase::Running));
     assert_eq!(guest.state_word(), "ready");
@@ -706,11 +704,6 @@ fn the_actions_page_runs_as_a_guest_and_shows_what_it_shows_interpreted() {
         "{}",
         producer_line(&guest)
     );
-    // Switched off: the same announcement, run interpreted; the server's first frame in the
-    // stream is not shown.
-    assert_eq!(interpreted.guest_phase(), None);
-    assert_eq!(interpreted.state_word(), "ready");
-    assert_eq!(interpreted.frame_phase(), None);
     // Its guest took over from the server's first frame, which was the same.
     assert_eq!(
         guest.frame_phase(),
@@ -719,45 +712,27 @@ fn the_actions_page_runs_as_a_guest_and_shows_what_it_shows_interpreted() {
             delivered: 0
         }))
     );
-    assert!(
-        producer_line(&interpreted).contains("guest pages are off"),
-        "{}",
-        producer_line(&interpreted)
-    );
 
-    // The first frame, then a click that calls a server function, twice: the same trees.
-    for step in 0..3 {
-        let (a, banner_a) = element(&mut guest);
-        let (b, banner_b) = element(&mut interpreted);
-        assert_eq!((banner_a, banner_b), (None, None));
-        assert_eq!(
-            a.tree().snapshot(),
-            b.tree().snapshot(),
-            "step {step}: guest\n{}\ninterpreted\n{}",
-            a.tree().dump(),
-            b.tree().dump()
+    // A click calls a server function, twice; the guest shows its answer.
+    let (first, banner) = element(&mut guest);
+    assert_eq!(banner, None);
+    assert!(first.find("refresh").is_some(), "{}", first.text());
+    for _ in 0..2 {
+        click(&mut guest, "refresh");
+        let (frame, banner) = element(&mut guest);
+        assert_eq!(banner, None);
+        assert!(
+            frame.find("status").unwrap().text().contains("Ada"),
+            "{}",
+            frame.text()
         );
-        if step < 2 {
-            click(&mut guest, "refresh");
-            click(&mut interpreted, "refresh");
-        }
     }
-    let (frame, _) = element(&mut guest);
-    assert!(
-        frame.find("status").unwrap().text().contains("Ada"),
-        "{}",
-        frame.text()
-    );
+    assert_eq!(calls(&served), 2);
 
     // The module came from its immutable address, in the page's transfer log.
     let lines = Snapshot::of(&guest).transfer_lines();
     assert!(
         lines.iter().any(|l| l.contains("/_rweb/guest/")),
-        "{lines:#?}"
-    );
-    let lines = Snapshot::of(&interpreted).transfer_lines();
-    assert!(
-        !lines.iter().any(|l| l.contains("/_rweb/guest/")),
         "{lines:#?}"
     );
 
@@ -767,73 +742,132 @@ fn the_actions_page_runs_as_a_guest_and_shows_what_it_shows_interpreted() {
     assert_eq!(guest.producer(), Some(Producer::Data));
 }
 
-// ---- fallbacks ------------------------------------------------------------------------------
+// ---- a guest that cannot run --------------------------------------------------------------------
 
-/// Opens the actions page in a guest tab; it must fall back at `step` and show the
-/// interpreted page, saying why.
-fn falls_back(served: &Served, step: GuestStep) -> BrowserTab {
-    let mut t = tab(true);
+/// Opens the actions page in a guest tab; its guest must fail at `step`. The server's first
+/// frame stays, marked not interactive, the notice line says why, a click on it does nothing
+/// and waits for nothing, and no server function is called. Then the server is fixed and the
+/// page loaded again: it starts over, and runs.
+fn fails(served: &Served, step: GuestStep) -> BrowserTab {
+    let mut t = tab();
     open(&mut t, served, ACTIONS);
     match t.guest_phase() {
-        Some(GuestPhase::FellBack { step: s, .. }) => assert_eq!(s, step),
-        other => panic!("not a fallback at {step:?}: {other:?}"),
+        Some(GuestPhase::Failed { step: s, .. }) => assert_eq!(s, step),
+        other => panic!("not a failure at {step:?}: {other:?}"),
     }
-    assert!(matches!(t.load_state(), LoadState::Ready { .. }));
     assert!(t.guest_page().is_none());
-    let (frame, banner) = element(&mut t);
-    assert_eq!(banner, None);
+    let state = t.load_state();
     assert!(
-        frame.find("refresh").is_some(),
-        "the interpreted page: {}",
+        matches!(
+            state,
+            LoadState::Failed {
+                last_good: true,
+                ..
+            }
+        ),
+        "{state:?}"
+    );
+    assert_eq!(t.frame_phase(), Some(FramePhase::Inert));
+    let (frame, banner) = element(&mut t);
+    assert!(
+        banner
+            .as_deref()
+            .is_some_and(|b| b.contains("not interactive")),
+        "{banner:?}"
+    );
+    assert!(
+        frame.find("status").unwrap().text().contains("Order #1"),
+        "the server's first frame: {}",
         frame.text()
     );
     let notice = t.notice().unwrap_or_default().to_owned();
-    assert!(notice.contains("runs interpreted"), "{notice}");
+    assert!(notice.contains("does not respond to input"), "{notice}");
     assert!(
         producer_line(&t).contains("could not be"),
         "{}",
         producer_line(&t)
     );
-    // It works interpreted.
-    click(&mut t, "refresh");
-    let (frame, _) = element(&mut t);
-    assert!(
-        frame.find("status").unwrap().text().contains("Ada"),
-        "{}",
-        frame.text()
-    );
+    // A click does nothing, and is not queued.
+    let calls_before = calls(served);
+    assert!(t.click("refresh").is_err());
+    assert!(!t.has_tasks());
+    assert_eq!(t.frame_phase(), Some(FramePhase::Inert));
+    assert_eq!(calls(served), calls_before);
     t
 }
 
+/// Loads the page again with the example's own server: it starts over, and runs.
+fn reload_runs(served: &Served, t: &mut BrowserTab) {
+    served.swap(orders_server());
+    served.answer(ModuleAnswer::Serve);
+    let nav = t.reload();
+    drive(t, nav);
+    assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
+    assert!(matches!(t.load_state(), LoadState::Ready { .. }));
+    interactive(t);
+}
+
 #[test]
-fn a_module_that_cannot_be_fetched_leaves_the_interpreted_page() {
+fn a_module_that_cannot_be_fetched_leaves_the_first_frame_not_interactive() {
     let served = Served::start(orders_server());
     served.answer(ModuleAnswer::NotFound);
-    let t = falls_back(&served, GuestStep::Fetch);
+    let mut t = fails(&served, GuestStep::Fetch);
     assert!(t.notice().unwrap().contains("404"), "{:?}", t.notice());
+    assert_eq!(
+        module_requests(&served),
+        1,
+        "asked once, not again by itself"
+    );
+    reload_runs(&served, &mut t);
 }
 
 #[test]
-fn a_module_whose_bytes_do_not_verify_leaves_the_interpreted_page() {
+fn a_module_whose_bytes_do_not_verify_leaves_the_first_frame_not_interactive() {
     let served = Served::start(orders_server());
     served.answer(ModuleAnswer::Corrupt);
-    falls_back(&served, GuestStep::Verify);
+    let mut t = fails(&served, GuestStep::Verify);
+    reload_runs(&served, &mut t);
 }
 
 #[test]
-fn a_module_that_does_not_compile_leaves_the_interpreted_page() {
+fn a_module_that_does_not_compile_leaves_the_first_frame_not_interactive() {
     // A type section after the code section: the module's sections are out of order.
     let mut module = hand_module("(call $snapshot) (i32.const 0)", "(i32.const 0)");
     module.extend_from_slice(&[0x01, 0x01, 0x00]);
     let served = Served::start(offering(&support::server(), module));
-    falls_back(&served, GuestStep::Compile);
+    let mut t = fails(&served, GuestStep::Compile);
+    reload_runs(&served, &mut t);
 }
 
 #[test]
-fn a_module_whose_start_fails_leaves_the_interpreted_page() {
+fn a_module_whose_start_traps_leaves_the_first_frame_not_interactive() {
     let module = hand_module("(unreachable)", "(i32.const 0)");
     let served = Served::start(offering(&support::server(), module));
-    falls_back(&served, GuestStep::Start);
+    let mut t = fails(&served, GuestStep::Start);
+    reload_runs(&served, &mut t);
+}
+
+#[test]
+fn a_module_whose_start_gives_up_leaves_the_first_frame_not_interactive() {
+    let module = hand_module("(i32.const 5)", "(i32.const 0)");
+    let served = Served::start(offering(&support::server(), module));
+    let mut t = fails(&served, GuestStep::Start);
+    assert!(t.notice().unwrap().contains("code 5"), "{:?}", t.notice());
+    reload_runs(&served, &mut t);
+}
+
+#[test]
+fn a_guest_that_stops_before_its_first_frame_leaves_the_server_s_not_interactive() {
+    // Its start hands the host four bytes that are no record: it stops before it drew.
+    let module = hand_module("(call $garbage) (i32.const 0)", "(i32.const 0)");
+    let served = Served::start(offering(&support::server(), module));
+    let mut t = fails(&served, GuestStep::Start);
+    assert!(
+        t.notice().unwrap().contains("malformed"),
+        "{:?}",
+        t.notice()
+    );
+    reload_runs(&served, &mut t);
 }
 
 // ---- a guest that stops after it ran, and its log lines --------------------------------------
@@ -846,7 +880,7 @@ fn a_guest_that_stops_keeps_its_last_frame_and_says_why_and_its_logs_reach_the_c
         "(call $logs) (unreachable)",
     );
     let served = Served::start(offering(&support::server(), module));
-    let mut t = tab(true);
+    let mut t = tab();
     open(&mut t, &served, ACTIONS);
     assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
     let (frame, banner) = element(&mut t);
@@ -873,7 +907,7 @@ fn a_guest_that_stops_keeps_its_last_frame_and_says_why_and_its_logs_reach_the_c
     assert!(t.click_node(node).is_err());
     assert!(!t.has_tasks());
     assert!(matches!(t.guest_phase(), Some(GuestPhase::Stopped(_))));
-    assert!(t.notice().is_none(), "no fallback: {:?}", t.notice());
+    assert!(t.notice().is_none(), "it ran: {:?}", t.notice());
 
     // The log lines it wrote before the trap, the panic's among them.
     let console = Snapshot::of(&t).console_lines();
@@ -1011,9 +1045,9 @@ fn refresh(t: &mut BrowserTab) -> Option<Nav> {
 }
 
 #[test]
-fn a_stale_answer_reloads_the_page_once_and_never_in_a_loop() {
+fn a_stale_answer_reloads_the_page_once_per_module_and_never_in_a_loop() {
     let served = Served::start(orders_server());
-    let mut t = tab(true);
+    let mut t = tab();
     open(&mut t, &served, ACTIONS);
     assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
 
@@ -1036,22 +1070,19 @@ fn a_stale_answer_reloads_the_page_once_and_never_in_a_loop() {
         frame.text()
     );
 
-    // Updated again before the reloaded page settled down: stale again, and this time the
-    // notice says so and nothing reloads.
+    // Updated again, the same module still running: stale again, and this time the page says
+    // it is out of date and nothing reloads.
     served.swap(orders_server());
     assert!(
         refresh(&mut t).is_none(),
-        "a second stale answer never reloads again"
+        "a second stale answer for the same module never reloads"
     );
-    assert!(
-        t.notice()
-            .is_some_and(|n| n.contains("still does not match")),
-        "{:?}",
-        t.notice()
-    );
+    assert_eq!(t.notice(), Some(rweb_runtime::guest::OUTDATED));
     assert!(refresh(&mut t).is_none());
+    assert_eq!(t.notice(), Some(rweb_runtime::guest::OUTDATED));
 
-    // A navigation of the user's begins afresh: the next stale answer reloads again.
+    // The user loads it again: it matches the server and works; a later stale answer for the
+    // same module still only says so (the mark is the module's, as in the wasm shell).
     let nav = t.reload();
     drive(&mut t, nav);
     assert!(
@@ -1059,7 +1090,8 @@ fn a_stale_answer_reloads_the_page_once_and_never_in_a_loop() {
         "the page matches the server again"
     );
     served.swap(next_server());
-    assert!(refresh(&mut t).is_some());
+    assert!(refresh(&mut t).is_none());
+    assert_eq!(t.notice(), Some(rweb_runtime::guest::OUTDATED));
 }
 
 #[test]
@@ -1091,7 +1123,7 @@ fn an_older_navigations_module_fetch_never_lands_on_a_newer_one() {
 }
 
 #[test]
-fn stopping_the_load_while_the_module_is_fetched_leaves_the_interpreted_page() {
+fn stopping_the_load_while_the_module_is_fetched_leaves_the_first_frame_not_interactive() {
     // The page arrives and is held; its module's answer waits.
     let served = Served::start(orders_server());
     served.module_gate.close();
@@ -1108,15 +1140,30 @@ fn stopping_the_load_while_the_module_is_fetched_leaves_the_interpreted_page() {
     served.module_gate.open();
     finish_overtaken(&mut t, nav);
     assert_eq!(engine.cached_modules(), 0, "nothing was compiled");
-    assert_eq!(t.guest_phase(), None);
-    // The held page is compiled as the tab's next task, and shows interpreted.
-    assert!(t.has_tasks());
-    run_tasks(&mut t);
-    assert!(held_page(&t).is_none());
-    assert!(matches!(t.producer(), Some(Producer::NotStarted { .. })));
+    assert!(matches!(
+        t.guest_phase(),
+        Some(GuestPhase::Failed {
+            step: GuestStep::Interrupted,
+            ..
+        })
+    ));
+    // Nothing starts it later: the first frame stays, not interactive.
+    assert!(!t.has_tasks());
+    assert_eq!(t.frame_phase(), Some(FramePhase::Inert));
     let (frame, banner) = element(&mut t);
-    assert_eq!(banner, None);
+    assert!(banner.is_some_and(|b| b.contains("not interactive")));
     assert!(frame.find("refresh").is_some(), "{}", frame.text());
+    assert!(
+        t.notice().is_some_and(|n| n.contains("stopped")),
+        "{:?}",
+        t.notice()
+    );
+    assert!(t.click("refresh").is_err());
+    assert_eq!(calls(&served), 0);
+    // Loading it again starts over.
+    let nav = t.reload();
+    drive(&mut t, nav);
+    assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
 }
 
 /// The page the runtime tab holds for its guest, if it holds one.
@@ -1129,13 +1176,13 @@ fn held_page(t: &BrowserTab) -> Option<rweb_runtime::PageId> {
     }
 }
 
-// ---- the module first, the interpreted code only for a fallback ----------------------------
+// ---- the module first, and the page's code never kept ------------------------------------------
 
 #[test]
 fn the_module_is_fetched_while_the_pages_props_are_held_back() {
     let served = Served::start(orders_server());
     served.props_gate.close();
-    let mut t = tab(true);
+    let mut t = tab();
     let mut nav = t.submit(&served.url(ACTIONS)).unwrap();
     // The module is asked for, and compiled, while the props have not left the server.
     let compiled = poll_until(&mut nav.future, || {
@@ -1157,41 +1204,61 @@ fn the_module_is_fetched_while_the_pages_props_are_held_back() {
     assert!(frame.find("refresh").is_some(), "{}", frame.text());
 }
 
+/// What the runtime tab holds of code: its code bytes and its code cache's (both 0 for a page
+/// that is never interpreted), and how many items the origin's symbol cache has.
+fn code_held(t: &BrowserTab, served: &Served) -> (usize, usize) {
+    let rt = t.runtime_tab().unwrap();
+    let memory = rt.handle().borrow().memory();
+    (
+        memory.code + memory.cache,
+        t.runtime().cache(&served.origin).borrow().len(),
+    )
+}
+
 #[test]
-fn a_guest_load_never_compiles_the_interpreted_code_and_a_fallback_does() {
+fn a_guest_page_keeps_none_of_its_code_whether_its_guest_runs_or_not() {
     let served = Served::start(orders_server());
-    let mut t = tab(true);
+    let mut t = tab();
     open(&mut t, &served, ACTIONS);
     assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
-    // The page is held: its code was kept as it came, and no loaded page (which compiling
-    // makes) exists for it.
+    // The page is held: no loaded page (which compiling makes) exists for it, and its code
+    // was dropped as it came: nothing held, nothing in the symbol cache.
     let page = held_page(&t).expect("the page is held while its guest runs");
     {
         let rt = t.runtime_tab().unwrap();
         let instance = rt.handle().borrow();
         assert!(instance.page(page).is_none(), "no compiled page");
     }
-    // Its items went into the symbol cache all the same, so the next load's digest lists
-    // them: the server does not send them again.
-    let cached = t.runtime().cache(&served.origin).borrow().len();
-    assert!(cached > 0, "the held code's items are cached");
+    assert_eq!(code_held(&t, &served), (0, 0));
+    // No code item was asked for.
+    assert!(
+        !served
+            .paths()
+            .iter()
+            .any(|p| p.starts_with(rweb_protocol::http::SYMBOL_PATH_PREFIX)),
+        "{:?}",
+        served.paths()
+    );
 
-    // A fallback compiles it: the same page, now loaded.
+    // Its guest failing compiles nothing either: the page stays held, not interactive.
     served.answer(ModuleAnswer::NotFound);
-    let mut f = tab(true);
+    let mut f = tab();
     open(&mut f, &served, ACTIONS);
     assert!(matches!(
         f.guest_phase(),
-        Some(GuestPhase::FellBack {
+        Some(GuestPhase::Failed {
             step: GuestStep::Fetch,
             ..
         })
     ));
-    assert!(held_page(&f).is_none());
-    let rt = f.runtime_tab().unwrap();
-    let instance = rt.handle().borrow();
-    let shown = instance.current_page().expect("a loaded page");
-    assert!(instance.page(shown).is_some_and(|p| p.guest.is_some()));
+    let page = held_page(&f).expect("the failed page stays held");
+    {
+        let rt = f.runtime_tab().unwrap();
+        let instance = rt.handle().borrow();
+        assert!(instance.page(page).is_none(), "no compiled page");
+        assert_eq!(instance.current_page(), None);
+    }
+    assert_eq!(code_held(&f, &served), (0, 0));
 }
 
 // ---- module bytes kept on disk ----------------------------------------------------------------
@@ -1287,7 +1354,7 @@ fn calls(served: &Served) -> usize {
 /// navigation until the server's first frame shows.
 fn framed(served: &Served) -> (BrowserTab, Nav) {
     served.module_gate.close();
-    let mut t = tab(true);
+    let mut t = tab();
     let mut nav = t.submit(&served.url(ACTIONS)).unwrap();
     let reached = poll_until(&mut nav.future, || {
         t.frame_phase() == Some(FramePhase::Shown { waiting: 0 })
@@ -1412,7 +1479,7 @@ fn a_guest_whose_first_frame_differs_replaces_the_server_s_and_its_clicks_are_dr
 }
 
 #[test]
-fn a_guest_that_cannot_start_after_the_frame_showed_hands_it_to_the_interpreted_page() {
+fn a_guest_that_cannot_start_after_the_frame_showed_leaves_it_and_drops_its_clicks() {
     let module = hand_module("(unreachable)", "(i32.const 0)");
     let served = Served::start(offering(&support::server(), module));
     let (mut t, nav) = framed(&served);
@@ -1421,30 +1488,20 @@ fn a_guest_that_cannot_start_after_the_frame_showed_hands_it_to_the_interpreted_
     drive_never_blank(&mut t, nav);
     assert!(matches!(
         t.guest_phase(),
-        Some(GuestPhase::FellBack {
+        Some(GuestPhase::Failed {
             step: GuestStep::Start,
             ..
         })
     ));
-    // The interpreted page's first frame is the server's: the click goes to it.
+    // The server's first frame stays, not interactive; the click that waited is dropped.
+    assert_eq!(t.frame_phase(), Some(FramePhase::Inert));
     let (frame, banner) = element(&mut t);
-    assert_eq!(banner, None);
-    assert_eq!(
-        t.frame_phase(),
-        Some(FramePhase::TakenOver(Takeover::Matched {
-            by: TakenBy::Interpreted,
-            delivered: 1
-        }))
-    );
-    run_tasks(&mut t);
-    assert_eq!(calls(&served), 1);
-    let (frame_after, _) = element(&mut t);
+    assert!(banner.is_some_and(|b| b.contains("not interactive")));
     assert!(frame.find("refresh").is_some(), "{}", frame.text());
-    assert!(
-        frame_after.find("status").unwrap().text().contains("Ada"),
-        "{}",
-        frame_after.text()
-    );
+    assert!(!t.has_tasks());
+    assert_eq!(calls(&served), 0);
+    assert!(t.click("refresh").is_err());
+    assert_eq!(calls(&served), 0);
 }
 
 #[test]
@@ -1468,16 +1525,22 @@ fn nothing_of_a_framed_page_lands_after_a_navigation_a_stop_or_a_close() {
     ));
     assert_eq!(calls(&served), 0);
 
-    // Stopped: the frame goes with the guest, and the held page shows interpreted.
-    let (mut t, nav) = framed(&served);
+    // Stopped once the page is held: the frame stays, not interactive, and the click that
+    // waited is dropped.
+    let (mut t, mut nav) = framed(&served);
     click_framed(&mut t, "refresh");
+    let held = poll_until(&mut nav.future, || held_page(&t).is_some());
+    assert!(
+        held.is_none(),
+        "the navigation ended before the page was held"
+    );
     t.stop();
-    assert_eq!(t.frame_phase(), None);
+    assert_eq!(t.frame_phase(), Some(FramePhase::Inert));
     served.module_gate.open();
     finish_overtaken(&mut t, nav);
     run_tasks(&mut t);
-    assert!(matches!(t.producer(), Some(Producer::NotStarted { .. })));
-    let (frame, _) = element(&mut t);
+    let (frame, banner) = element(&mut t);
+    assert!(banner.is_some_and(|b| b.contains("not interactive")));
     assert!(
         frame.find("status").unwrap().text().contains("Order #1"),
         "{}",
@@ -1498,7 +1561,7 @@ fn nothing_of_a_framed_page_lands_after_a_navigation_a_stop_or_a_close() {
 #[test]
 fn a_frame_fetched_ahead_shows_at_the_click_and_its_clicks_reach_the_guest_once() {
     let served = Served::start(orders_server());
-    let mut t = tab(true);
+    let mut t = tab();
     let nav = t.submit(&served.url("/orders/1"));
     drive(&mut t, nav);
     // The actions page's first frame, fetched ahead from the order's page: held, nothing run.
@@ -1601,7 +1664,7 @@ fn interactive(t: &mut BrowserTab) {
 fn a_first_visit_is_one_request_and_the_page_is_interactive_without_asking_for_the_module() {
     use rweb_runtime::guest::ModuleFrom;
     let served = Served::start(streaming_server());
-    let mut t = tab(true);
+    let mut t = tab();
     open(&mut t, &served, ACTIONS);
     assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
     // One request: the page's, saying the client holds none of the origin's modules.
@@ -1707,17 +1770,17 @@ fn bytes_that_do_not_arrive_or_do_not_check_are_asked_for_once_and_the_page_ends
         served.stream_bytes(mode);
         // The module's address answers: the guest runs from the bytes fetched.
         let before = module_requests(&served);
-        let mut t = tab(true);
+        let mut t = tab();
         open(&mut t, &served, ACTIONS);
         assert_eq!(t.guest_phase(), Some(GuestPhase::Running), "{mode:?}");
         assert_eq!(module_requests(&served), before + 1, "{mode:?}: asked once");
         assert_eq!(module_from(&t), [ModuleFrom::Fetched], "{mode:?}");
         interactive(&mut t);
 
-        // It does not: the page shows interpreted, as when a fetch fails, after one ask.
+        // It does not: the page fails as when a fetch fails, after one ask.
         served.answer(ModuleAnswer::NotFound);
         let before = module_requests(&served);
-        let t = falls_back(&served, GuestStep::Fetch);
+        let t = fails(&served, GuestStep::Fetch);
         assert_eq!(module_requests(&served), before + 1, "{mode:?}: asked once");
         assert!(t.notice().unwrap().contains("404"), "{:?}", t.notice());
         served.answer(ModuleAnswer::Serve);
@@ -1744,7 +1807,7 @@ fn bytes_of_an_overtaken_navigation_land_nowhere() {
     finish_overtaken(&mut t, first);
     let next = t.finished(second.generation, result).next();
     drive(&mut t, next);
-    // The newer page shows, interpreted; nothing of the older one's module was taken.
+    // The newer page shows, as its data; nothing of the older one's module was taken.
     assert_eq!(t.guest_phase(), None);
     assert_eq!(engine.cached_modules(), 0, "nothing was compiled");
     assert_eq!(module_requests(&served), 0, "nothing was asked for");
@@ -1760,7 +1823,7 @@ fn a_module_over_the_server_s_bound_is_announced_and_fetched() {
         orders_module(),
         ServerConfig::default().with_module_in_stream_limit(1024),
     ));
-    let mut t = tab(true);
+    let mut t = tab();
     open(&mut t, &served, ACTIONS);
     assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
     assert_eq!(served.listed(ACTIONS), [Some(String::new())]);

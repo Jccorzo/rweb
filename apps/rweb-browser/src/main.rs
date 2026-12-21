@@ -6,9 +6,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::{AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
-use rweb_browser::cli::{
-    Command, GuestMode, SmokeLoads, SmokeNext, SmokeOutcome, USAGE, cache_dir,
-};
+use rweb_browser::cli::{Command, SmokeLoads, SmokeNext, SmokeOutcome, USAGE, cache_dir};
 use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::gpui::{BrowserWindow, PlatformFilePicker};
 use rweb_browser::net::ThreadedFetcher;
@@ -28,7 +26,7 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let (url, smoke, web, guests, fetch_ahead, loads) = match command {
+    let (url, smoke, web, fetch_ahead, loads) = match command {
         Command::Help => {
             println!("{USAGE}");
             return;
@@ -36,16 +34,14 @@ fn main() {
         Command::Window {
             url,
             web,
-            guests,
             fetch_ahead,
-        } => (url, Vec::new(), web, guests, fetch_ahead, SmokeLoads::Typed),
+        } => (url, Vec::new(), web, fetch_ahead, SmokeLoads::Typed),
         Command::Smoke {
             urls,
             web,
-            guests,
             fetch_ahead,
             loads,
-        } => (urls.first().cloned(), urls, web, guests, fetch_ahead, loads),
+        } => (urls.first().cloned(), urls, web, fetch_ahead, loads),
     };
     let smoke_run = !smoke.is_empty();
     // The profile's cookies: one jar for the process, in memory, on the system clock.
@@ -69,6 +65,18 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // Without its engine the browser cannot run an interactive page: it does not start.
+    let engine = match rweb_browser::guest_engine() {
+        Ok(engine) => engine,
+        Err(e) => {
+            let message = format!("the guest engine did not start: {e}");
+            match (&url, smoke_run) {
+                (Some(u), true) => println!("{}", SmokeOutcome::Failed(message).line(u)),
+                _ => eprintln!("{message}"),
+            }
+            std::process::exit(1);
+        }
+    };
     gpui_kit::application().run(move |cx| {
         rweb_browser::gpui::init(cx);
         let embedder = Rc::new(BrowserEmbedder::new());
@@ -79,18 +87,9 @@ fn main() {
             cache_dir(),
         )
         .with_fetch_ahead(fetch_ahead);
-        // One guest engine for the process, shared by every tab; none when switched off.
-        let runtime = match guests {
-            GuestMode::Interpreted => runtime,
-            GuestMode::Run => match rweb_browser::guest_engine() {
-                Ok(engine) => runtime.with_guest_engine(engine),
-                Err(e) => {
-                    eprintln!("guest pages run interpreted: the guest engine did not start: {e}");
-                    runtime
-                }
-            },
-        };
-        let runtime = Rc::new(runtime);
+        // One guest engine for the process, shared by every tab: interactive pages run only as
+        // guests.
+        let runtime = Rc::new(runtime.with_guest_engine(engine));
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,

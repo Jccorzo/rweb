@@ -63,7 +63,7 @@ use std::rc::Rc;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, ClipboardItem, Context, Entity, FocusHandle, FontWeight,
@@ -83,7 +83,7 @@ use rweb_runtime::{PageId, Runtime, TabContext, TabId};
 use rweb_webview::surface::SurfaceBounds;
 
 use crate::cli::{SmokeLine, SmokeLoads, SmokeNext, SmokeRun};
-use crate::devtools::{Devtools, DevtoolsEvent, EditState, Snapshot, bytes_text};
+use crate::devtools::{Devtools, DevtoolsEvent, Snapshot, bytes_text};
 use crate::embedder::{BrowserEmbedder, ServiceRequest};
 use crate::find::{FindBar, FindEvent};
 use crate::tab::{BrowserTab, Finished, LoadState, Nav, PageView, Slot, Tasks};
@@ -365,10 +365,8 @@ pub struct BrowserWindow {
     picker: Rc<dyn FilePicker>,
     url: Entity<InputState>,
     find_input: Entity<InputState>,
-    editor: Entity<EditorState>,
     find: FindBar,
     devtools: Devtools,
-    devtools_module: usize,
     focus: FocusHandle,
     scene_options: Scene3dOptions,
     cookies: Option<CookieJar>,
@@ -392,11 +390,9 @@ impl BrowserWindow {
     ) -> Self {
         let url = cx.new(|cx| InputState::new(window, cx).placeholder("Search or type an address"));
         let find_input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in page"));
-        let editor = cx.new(|cx| EditorState::new(window, cx));
         let subscriptions = vec![
             cx.subscribe_in(&url, window, Self::on_url_event),
             cx.subscribe_in(&find_input, window, Self::on_find_event),
-            cx.subscribe_in(&editor, window, Self::on_editor_event),
         ];
         let signal = embedder.signal();
         let service = cx.spawn_in(window, async move |this, cx| {
@@ -423,10 +419,8 @@ impl BrowserWindow {
             picker,
             url,
             find_input,
-            editor,
             find: FindBar::Closed,
             devtools: Devtools::Closed,
-            devtools_module: 0,
             focus: cx.focus_handle(),
             scene_options: Scene3dOptions::default(),
             cookies: None,
@@ -648,11 +642,6 @@ impl BrowserWindow {
     pub fn scene_view(&self) -> Option<&Entity<Scene3dView>> {
         let id = self.tabs.id(self.tabs.active_index())?;
         self.ui.get(&id)?.scene.as_ref().map(|(_, s)| s)
-    }
-
-    /// The devtools code editor.
-    pub fn editor(&self) -> &Entity<EditorState> {
-        &self.editor
     }
 
     fn active_id(&self) -> u64 {
@@ -1215,86 +1204,9 @@ impl BrowserWindow {
     // --- Devtools -------------------------------------------------------------------------
 
     /// Shows or hides devtools.
-    pub fn toggle_devtools(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn toggle_devtools(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.devtools.apply(DevtoolsEvent::Toggle);
-        self.devtools_module = 0;
-        self.show_module_source(window, cx);
         cx.notify();
-    }
-
-    /// Shows module `index` of the page's code in the editor.
-    pub fn select_module(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.devtools_module = index;
-        self.devtools.apply(DevtoolsEvent::Cancel);
-        self.show_module_source(window, cx);
-        cx.notify();
-    }
-
-    fn show_module_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let snapshot = Snapshot::of(self.tabs.active());
-        let text = snapshot
-            .modules
-            .get(self.devtools_module)
-            .map(|m| m.source.clone())
-            .unwrap_or_default();
-        self.editor
-            .update(cx, |e, cx| e.set_value(text, window, cx));
-    }
-
-    /// Starts editing the shown module.
-    pub fn edit_source(&mut self, cx: &mut Context<Self>) {
-        let snapshot = Snapshot::of(self.tabs.active());
-        if let Some(m) = snapshot.modules.get(self.devtools_module) {
-            let text = self.editor.read(cx).value().to_string();
-            self.devtools.apply(DevtoolsEvent::Edit {
-                module: m.name.clone(),
-                text,
-            });
-        }
-        cx.notify();
-    }
-
-    /// Replaces the edited text (what typing in the editor does).
-    pub fn set_edit_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor
-            .update(cx, |e, cx| e.set_value(text.to_owned(), window, cx));
-        self.devtools.apply(DevtoolsEvent::Change(text.to_owned()));
-        cx.notify();
-    }
-
-    /// Runs the edited code in the page, here only.
-    pub fn apply_edit(&mut self, cx: &mut Context<Self>) {
-        if let Some((module, text)) = self.devtools.editing() {
-            let (module, text) = (module.to_owned(), text.to_owned());
-            match self.tabs.active_mut().edit_locally(&module, &text) {
-                Ok(()) => self.devtools.apply(DevtoolsEvent::Applied),
-                Err(e) => self.devtools.apply(DevtoolsEvent::Rejected(e.to_string())),
-            }
-        }
-        cx.notify();
-    }
-
-    /// Leaves the editor, keeping the page as it is.
-    pub fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.devtools.apply(DevtoolsEvent::Cancel);
-        self.show_module_source(window, cx);
-        cx.notify();
-    }
-
-    fn on_editor_event(
-        &mut self,
-        state: &Entity<EditorState>,
-        ev: &InputEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let InputEvent::Change = ev
-            && self.devtools.editing().is_some()
-        {
-            let text = state.read(cx).value().to_string();
-            self.devtools.apply(DevtoolsEvent::Change(text));
-            cx.notify();
-        }
     }
 
     // --- Smoke ----------------------------------------------------------------------------
@@ -2003,78 +1915,17 @@ impl BrowserWindow {
         )
     }
 
-    fn render_devtools(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let Devtools::Open(edit) = &self.devtools else {
+    fn render_devtools(&self, _cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.devtools.is_open() {
             return None;
-        };
+        }
         let mut s = Snapshot::of(self.tabs.active());
         if let Some(jar) = &self.cookies {
             s = s.with_cookies(jar);
         }
-        let editing = !matches!(edit, EditState::Viewing);
-        let modules: Vec<AnyElement> = s
-            .modules
-            .iter()
-            .enumerate()
-            .map(|(i, m)| {
-                chrome_button(&format!("devtools-module-{i}"), &m.name, &m.name)
-                    .when(i == self.devtools_module, |d| {
-                        d.font_weight(FontWeight::BOLD)
-                    })
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.select_module(i, window, cx)),
-                    )
-                    .into_any_element()
-            })
-            .collect();
-        let mut actions = div().flex().flex_row().gap(px(6.)).items_center();
-        if editing {
-            actions = actions
-                .child(
-                    chrome_button("devtools-apply", "Apply here", "Apply here")
-                        .on_click(cx.listener(|this, _, _, cx| this.apply_edit(cx))),
-                )
-                .child(
-                    chrome_button("devtools-cancel", "Cancel", "Cancel")
-                        .on_click(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx))),
-                );
-        } else if !s.modules.is_empty() {
-            actions = actions.child(
-                chrome_button("devtools-edit", "Edit locally", "Edit locally")
-                    .on_click(cx.listener(|this, _, _, cx| this.edit_source(cx))),
-            );
-        }
-        if s.locally_modified {
-            actions = actions.child(
-                div()
-                    .id("devtools-modified")
-                    .test_support()
-                    .aria_label("locally modified")
-                    .text_color(rgba(0xb4_53_09_ff))
-                    .text_size(px(11.))
-                    .child("locally modified: reload to drop the edit"),
-            );
-        }
-        if let EditState::Rejected { error, .. } = edit {
-            actions = actions.child(
-                div()
-                    .id("devtools-error")
-                    .test_support()
-                    .aria_label(SharedString::from(error.clone()))
-                    .text_color(rgba(0xb0_20_20_ff))
-                    .text_size(px(11.))
-                    .child(SharedString::from(error.clone())),
-            );
-        }
-        let stats = vec![
-            format!(
-                "symbols: {} cached, {} over the network ({} bundled, {} fetched), {} from cache",
-                s.cache.hits,
-                s.cache.misses(),
-                s.cache.bundled,
-                s.cache.fetched,
-                bytes_text(s.cache.hit_bytes as u64)
-            ),
+        // What produces the page (and where its module came from) comes first.
+        let mut stats: Vec<String> = s.producer_line().into_iter().collect();
+        stats.extend([
             format!(
                 "memory: {} of {} (soft) / {} (hard)",
                 bytes_text(s.memory.0 as u64),
@@ -2089,9 +1940,7 @@ impl BrowserWindow {
             ),
             format!("received: {}", bytes_text(s.bytes_received)),
             s.engine_line(),
-        ];
-        let mut stats = stats;
-        stats.extend(s.producer_line());
+        ]);
         stats.extend(s.first_frame_line());
         stats.extend(s.ahead_lines());
         let mut diagnostics: Vec<String> = s.error.iter().cloned().collect();
@@ -2123,33 +1972,26 @@ impl BrowserWindow {
                 .border_color(rgba(0xd4d4_d8ff))
                 .child(
                     div()
+                        .id("devtools-panels")
                         .flex_1()
                         .flex()
                         .flex_col()
-                        .gap(px(4.))
-                        .child(div().flex().flex_row().gap(px(4.)).children(modules))
-                        .child(actions)
-                        .child(
-                            div()
-                                .id("devtools-source")
-                                .flex_1()
-                                .min_h_0()
-                                .child(Editor::new(&self.editor).readonly(!editing)),
-                        ),
+                        .gap(px(6.))
+                        .overflow_y_scroll()
+                        .child(lines("devtools-stats", "Page and resources", stats))
+                        .child(lines("devtools-console", "Console", s.console_lines()))
+                        .child(lines("devtools-network", "Network", s.transfer_lines())),
                 )
                 .child(
                     div()
-                        .id("devtools-panels")
+                        .id("devtools-side")
                         .w(px(360.))
                         .flex()
                         .flex_col()
                         .gap(px(6.))
                         .overflow_y_scroll()
-                        .child(lines("devtools-network", "Network", s.transfer_lines()))
-                        .child(lines("devtools-stats", "Resources", stats))
                         .child(lines("devtools-cookies", "Cookies", s.cookie_lines()))
-                        .child(lines("devtools-diagnostics", "Diagnostics", diagnostics))
-                        .child(lines("devtools-console", "Console", s.console_lines())),
+                        .child(lines("devtools-diagnostics", "Diagnostics", diagnostics)),
                 )
                 .into_any_element(),
         )

@@ -1,9 +1,11 @@
-//! What the window draws for interactive pages, from the tree their view batches build: every
-//! style, ids, labels and handlers, a hostile style call, a click's change, written down node
-//! by node.
+//! What the window draws for interactive pages, from the tree their guests' view batches
+//! build: every style, ids, labels and handlers, a click's change, a refused batch and a first
+//! frame past a bound, written down node by node. The pages are `tests/fixture-guest`'s.
 
 #[path = "../../../crates/rweb-runtime/tests/support/mod.rs"]
 mod support;
+
+mod fixture;
 
 use std::rc::Rc;
 
@@ -11,7 +13,6 @@ use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::page::{BoxStyle, Draw, Flow, Justify, PageFrame, draw};
 use rweb_browser::tab::{BrowserTab, LoadState, PageView};
 use rweb_protocol::{Capability, CapabilityMask};
-use rweb_runtime::RuntimeLimits;
 use rweb_runtime::tab::PageOutput;
 use rweb_view::{NodeId, Tree};
 use support::*;
@@ -104,16 +105,6 @@ fn lines(frame: &PageFrame) -> String {
     out.join("\n")
 }
 
-fn tab(server: &Server) -> BrowserTab {
-    let runtime = Rc::new(rweb_browser::runtime(
-        Rc::new(server.clone()),
-        Rc::new(BrowserEmbedder::new()),
-        RuntimeLimits::DEFAULT,
-        None,
-    ));
-    BrowserTab::new(runtime)
-}
-
 fn frame(tab: &mut BrowserTab) -> String {
     match tab.render() {
         PageView::Page {
@@ -125,87 +116,23 @@ fn frame(tab: &mut BrowserTab) -> String {
     }
 }
 
-fn open(
-    server: &Server,
-    path: &'static str,
-    source: &'static str,
-    caps: CapabilityMask,
-) -> BrowserTab {
-    let modules: &'static [(&'static str, &'static str)] = Box::leak(Box::new([("m", source)]));
-    server.answer(
-        path,
-        Answer::frames(
-            &PageSpec::page(path, ("m", "f"), modules)
-                .caps(caps)
-                .props(vec![])
-                .encode()
-                .all(),
-        ),
-    );
-    let mut tab = tab(server);
+/// Opens the fixture's page of route `route` at `path` in a new tab and runs it until its
+/// guest has drawn.
+fn open(server: &Server, path: &str, route: &str, caps: CapabilityMask) -> BrowserTab {
+    fixture::serve(server, path, route, caps);
+    let mut tab = BrowserTab::new(fixture::runtime(server, Rc::new(BrowserEmbedder::new())));
     let nav = tab.open(rweb_browser::address::Address {
         origin: ORIGIN.into(),
         path: path.into(),
     });
-    let result = run(nav.future);
-    assert!(tab.finished(nav.generation, result).taken());
+    fixture::drive(&mut tab, nav);
     tab
 }
-
-const COUNTER: &str = "\
-pub struct Count { pub n: u32, pub note: String }
-// item
-pub fn f(window: &mut Window, cx: &mut App) -> Div {
-    let state = window.use_keyed_state(\"count\", cx, |_, _| Count { n: 0, note: \"idle\".to_string() });
-    let s = state.read(cx);
-    let inc = state.clone();
-    v_flex()
-        .id(\"root\")
-        .gap_2()
-        .child(div().id(\"n\").child(format!(\"{}\", s.n)))
-        .child(div().id(\"note\").child(s.note.clone()))
-        .child(div().id(\"inc\").aria_label(\"Add one\").cursor_pointer().child(\"+1\").on_click(move |_, _, cx| {
-            inc.update(cx, |v, cx| { v.n += 1; cx.notify(); });
-        }))
-}";
-
-const STYLED: &str = "\
-pub fn f(window: &mut Window, cx: &mut App) -> Div {
-    v_flex()
-        .id(\"root\")
-        .size_full()
-        .p_4()
-        .gap_4()
-        .bg(\"#ffffff\")
-        .child(h_flex().id(\"bar\").gap_1().px_2().py_1().justify_between().border_1().border_color(\"#abc\").rounded_md()
-            .child(div().font_bold().text_lg().child(\"Title\"))
-            .child(div().text_sm().text_color(\"#11223344\").child(\"sub\")))
-        .child(div().flex().flex_col().gap_2().flex_1().w_full().items_center().justify_center()
-            .child(div().p_1().text_xl().text_color(3355443).child(\"big\"))
-            .child(div().h_full().flex_row().p_2().bg(\"red;position:fixed\").child(\"hostile\"))
-            .child(div().flex_col().flex().bg(\"#f00\").bg(\"#zzz\").child(\"col\")))
-        .child(div().cursor_pointer().child(\"no id\").on_click(|_, _, _| {}))
-        .child(div().id(\"empty\"))
-        .child(h_flex().gap_2().p_4().px_2().bg(\"#FF0000\").text_color(3355443).border_color(\"#abc\")
-            .flex().flex_col().text_xl().font_bold().rounded_md().justify_between().size_full())
-}";
-
-const CAPS: &str = "\
-pub struct Status { pub text: String }
-// item
-pub fn f(c: Navigator, window: &mut Window, cx: &mut App) -> Div {
-    let state = window.use_keyed_state(\"status\", cx, |_, _| Status { text: \"idle\".to_string() });
-    div().id(\"root\")
-        .child(div().id(\"status\").aria_label(state.read(cx).text.clone()).child(state.read(cx).text.clone()))
-        .child(div().id(\"go\").child(\"<b>go</b>\").on_click(move |_, _, cx| {
-            let _ = c.go(\"/x\");
-        }))
-}";
 
 #[test]
 fn a_counter_draws_its_boxes_and_a_click_changes_its_text() {
     let server = Server::default();
-    let mut t = open(&server, "/counter", COUNTER, CapabilityMask::EMPTY);
+    let mut t = open(&server, "/counter", "/counter", CapabilityMask::EMPTY);
     let before = "\
 box key=root label=- click=false [flow=column gap=8]
   box key=n label=- click=false []
@@ -215,37 +142,36 @@ box key=root label=- click=false [flow=column gap=8]
   box key=inc label=Add one click=true [pointer]
     text \"+1\"";
     assert_eq!(frame(&mut t), before);
-    let tasks = t.click("inc").unwrap();
-    assert!(run(tasks.future).is_ok());
+    assert!(fixture::click(&mut t, "inc").is_none());
     assert_eq!(frame(&mut t), before.replace("\"0\"", "\"1\""));
     assert!(matches!(t.load_state(), LoadState::Ready { .. }));
 }
 
 #[test]
-fn every_style_is_drawn_and_a_hostile_call_is_left_out() {
+fn every_style_is_drawn() {
     let server = Server::default();
-    let mut t = open(&server, "/styled", STYLED, CapabilityMask::EMPTY);
+    let mut t = open(&server, "/styled", "/styled", CapabilityMask::EMPTY);
     // A handler makes the box without an id clickable too.
     assert_eq!(
         frame(&mut t),
         "\
-box key=root label=- click=false [flow=column pad=16,16,16,16 gap=16 full_w full_h bg=#ffffffff]
-  box key=bar label=- click=false [flow=row pad=4,8,4,8 gap=4 center justify=between border=1 radius=6 bc=#aabbccff]
+box key=root label=- click=false [flow=column pad=16,16,16,16 gap=16 full_w full_h]
+  box key=bar label=- click=false [flow=row pad=4,8,4,8 gap=4 center justify=between border=1 radius=6]
     box key=- label=- click=false [text=18 bold]
       text \"Title\"
-    box key=- label=- click=false [text=14 fg=#11223344]
+    box key=- label=- click=false [text=14]
       text \"sub\"
   box key=- label=- click=false [flow=column gap=8 grow full_w center justify=center]
-    box key=- label=- click=false [pad=4,4,4,4 text=20 fg=#333333ff]
+    box key=- label=- click=false [pad=4,4,4,4 text=20]
       text \"big\"
     box key=- label=- click=false [flow=row pad=8,8,8,8 full_h]
-      text \"hostile\"
-    box key=- label=- click=false [flow=column bg=#ff0000ff]
+      text \"row\"
+    box key=- label=- click=false [flow=column]
       text \"col\"
   box key=- label=- click=true [pointer]
     text \"no id\"
   box key=empty label=- click=false []
-  box key=- label=- click=false [flow=column pad=16,8,16,8 gap=8 full_w full_h center justify=between text=20 bold radius=6 bg=#ff0000ff fg=#333333ff bc=#aabbccff]"
+  box key=- label=- click=false [flow=column pad=16,8,16,8 gap=8 full_w full_h center justify=between text=20 bold radius=6]"
     );
 }
 
@@ -254,8 +180,8 @@ fn labels_follow_state_and_text_is_never_markup() {
     let server = Server::default();
     let mut t = open(
         &server,
-        "/caps",
-        CAPS,
+        "/labels",
+        "/labels",
         CapabilityMask::EMPTY.with(Capability::Navigator),
     );
     assert_eq!(
@@ -269,50 +195,19 @@ box key=root label=- click=false []
     );
 }
 
-/// A counter whose number grows by a thousand a click: past a text bound of three bytes after
-/// the first.
-const GROWING: &str = "\
-pub struct Count { pub n: u32 }
-// item
-pub fn f(window: &mut Window, cx: &mut App) -> Div {
-    let state = window.use_keyed_state(\"count\", cx, |_, _| Count { n: 1 });
-    let n = state.read(cx).n;
-    let inc = state.clone();
-    div()
-        .id(\"root\")
-        .child(div().id(\"n\").child(format!(\"{}\", n)))
-        .child(div().id(\"inc\").child(\"+\").on_click(move |_, _, cx| {
-            inc.update(cx, |v, cx| { v.n += 1000; cx.notify(); });
-        }))
-}";
-
-/// A page nested deeper than the format allows from its first render.
-const TOO_DEEP: &str = "\
-pub fn f() -> Div {
-    let mut inner = div().child(\"bottom\");
-    let mut i = 0;
-    while i < 300 {
-        inner = div().child(inner);
-        i += 1;
-    }
-    inner
-}";
-
 #[test]
 fn a_refused_batch_keeps_the_last_good_frame_with_a_banner() {
     let server = Server::default();
-    let mut t = open(&server, "/grow", GROWING, CapabilityMask::EMPTY);
+    let mut t = open(&server, "/grow", "/grow", CapabilityMask::EMPTY);
     t.set_view_limits(rweb_view::Limits {
         max_text_bytes: 3,
         ..rweb_view::Limits::DEFAULT
     });
     let good = frame(&mut t);
     assert!(good.contains("text \"1\""), "{good}");
-    let tasks = t.click("inc").unwrap();
-    assert!(run(tasks.future).is_ok());
+    assert!(fixture::click(&mut t, "inc").is_none());
     for _ in 0..2 {
-        // The patch is refused, then the whole frame the producer starts over with: neither
-        // changes what shows.
+        // The patch is refused and the guest stops: what shows does not change.
         match t.render() {
             PageView::Page {
                 output: PageOutput::Element(root),
@@ -332,20 +227,20 @@ fn a_refused_batch_keeps_the_last_good_frame_with_a_banner() {
             }
         ));
     }
-    // A click still reaches the page through the frame that shows.
-    assert!(t.click("inc").is_ok());
+    // A stopped guest takes no more clicks.
+    let e = t.click("inc").unwrap_err();
+    assert!(e.message.contains("stopped"), "{e}");
 }
 
 #[test]
 fn a_page_past_a_bound_on_its_first_frame_shows_the_error_page() {
     let server = Server::default();
-    let mut t = open(&server, "/deep", TOO_DEEP, CapabilityMask::EMPTY);
+    let mut t = open(&server, "/deep", "/deep", CapabilityMask::EMPTY);
+    // The guest's view refuses the frame, so it never starts: with no frame drawn, the error
+    // page says so.
     match t.render() {
         PageView::Error(e) => {
-            assert!(
-                e.to_string().contains("nested deeper than 128 levels"),
-                "{e}"
-            );
+            assert!(e.to_string().contains("could not be started"), "{e}");
         }
         other => panic!("not the error page: {other:?}"),
     }
