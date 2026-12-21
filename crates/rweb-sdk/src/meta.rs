@@ -75,28 +75,95 @@ impl std::error::Error for LoadError {}
 /// What a page load must produce besides the props.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Wants {
-    /// Only the props bytes (a frame stream).
+    /// Only the props bytes (a frame stream that carries the page's code).
     Props,
-    /// The props bytes and the page's [`Document`] (HTML and Markdown), from the same value.
-    PropsAndDocument,
+    /// The props bytes and the page rendered on the server from the same value ([`Rendered`]):
+    /// for HTML and Markdown, and for a client that draws document and scene pages from data.
+    PropsAndRender,
 }
 
-/// The result of one page load: the props a browser receives, and the document HTML and
-/// Markdown readers receive, both made from the same loader result, so no reader is told
+/// The result of one page load: the props a browser receives, and, when asked for, what the
+/// page renders on the server, both made from the same loader result, so no reader is told
 /// something the others are not.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Loaded {
     /// The postcard bytes of the props (the `INITIAL_PROPS_POSTCARD` frame). A page without a
     /// loader has the empty props `()`, which encode to no bytes.
     pub props: Vec<u8>,
-    /// The document, when it was asked for: the page's own output for a page that renders a
-    /// [`Document`] (see [`PageMeta::renders_document`]), otherwise a description of its props
-    /// ([`Document::describe`]).
-    pub document: Option<Document>,
+    /// The page rendered natively from those props, when it was asked for, or why it could
+    /// not be (the props are still good: a page whose render fails loads as it would without
+    /// one).
+    pub rendered: Option<Result<Rendered, RenderError>>,
 }
 
+/// What a page renders on the server, from its loader's props.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Rendered {
+    /// A document page's own document (see [`PageMeta::data`]): the page function, called
+    /// natively with inert capabilities.
+    Document(Document),
+    /// A scene page's own scene, called the same way, and its props described for HTML and
+    /// Markdown readers, which get no scene.
+    Scene {
+        /// The scene.
+        scene: Box<crate::scene::Scene3dDesc>,
+        /// The props, described.
+        described: Document,
+    },
+    /// Any other page: its props described as a document ([`Document::describe`]), for HTML
+    /// and Markdown readers.
+    Described(Document),
+}
+
+impl Rendered {
+    /// The document HTML and Markdown readers get: a document page's own, otherwise the
+    /// description of the props.
+    pub fn document(&self) -> &Document {
+        match self {
+            Self::Document(d) | Self::Scene { described: d, .. } | Self::Described(d) => d,
+        }
+    }
+
+    /// The page's output as data, for a client that draws it: a document or scene page's
+    /// own value; `None` for any other page.
+    pub fn into_data(self) -> Option<crate::data::PageData> {
+        match self {
+            Self::Document(d) => Some(crate::data::PageData::Document(d)),
+            Self::Scene { scene, .. } => Some(crate::data::PageData::Scene(scene)),
+            Self::Described(_) => None,
+        }
+    }
+}
+
+/// Why the server's render of a page failed (its loader did not).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RenderError {
+    /// A route parameter the page takes is missing or does not parse as its type.
+    BadParam {
+        /// The parameter.
+        name: String,
+        /// Why it did not parse.
+        message: String,
+    },
+    /// The page function panicked: the panic's message.
+    Panicked(String),
+}
+
+impl fmt::Display for RenderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BadParam { name, message } => {
+                write!(f, "route parameter `{name}` is not valid: {message}")
+            }
+            Self::Panicked(message) => write!(f, "the page panicked: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for RenderError {}
+
 /// Runs a page's load for matched route parameters (percent-decoded): the loader, if the page
-/// has one, then the props' encoding and, when asked, the document.
+/// has one, then the props' encoding and, when asked, the page's render.
 pub type LoadFn = fn(RouteParams, Wants) -> BoxFuture<Result<Loaded, LoadError>>;
 
 /// Why a server function's handler produced no response bytes. A function's own errors are not
@@ -138,9 +205,11 @@ pub struct PageMeta {
     pub capabilities: CapabilityMask,
     /// Whether it has a `loader`.
     pub has_loader: bool,
-    /// Whether its document is its own output: it returns a `Document` and takes no window or
-    /// app context, so the server can run it. Otherwise readers get its props described.
-    pub renders_document: bool,
+    /// What kind of data its output is, when the server can render it natively: it returns a
+    /// `Document` or a `Scene3dDesc` and takes no window or app context. Such a page's output
+    /// goes to HTML and Markdown readers (a document) and, as data, to a client that draws
+    /// such pages from data. `None`: readers get its props described.
+    pub data: Option<crate::data::DataKind>,
     /// Loads it.
     pub load: LoadFn,
     /// An interactive page's render from its arguments (the adapter `#[page]` writes), which

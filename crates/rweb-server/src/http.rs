@@ -21,7 +21,15 @@
 //! functions the page may call) goes right before the props. An interactive page with a guest
 //! module also gets its first frame, rendered natively once the loader has finished
 //! ([`crate::first_frame`]), right before the input. A `frame` mode request
-//! (`X-Rweb-Mode: frame`) gets the route header, with no code, and that frame only.
+//! (`X-Rweb-Mode: frame`) gets the route header, with no code, and that frame only (a document
+//! or scene page's data instead, for such a page).
+//!
+//! A client that draws document and scene pages from data says so (`X-Rweb-Data`); its
+//! request for such a page waits for the loader, and the page rendered natively from the
+//! loader's props: the stream is then the route header, with no code, and the page's data
+//! (`DOCUMENT_ZSTD` or `SCENE_ZSTD`). A loader that fails gives a stream of its
+//! `SERVER_ERROR` alone; a render that fails gives the stream any other client gets.
+//! [`stream_shape`] is the one place that decides which stream a request gets.
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -35,17 +43,18 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
 use bytes::Bytes;
+use rweb::data::DataKind;
 use rweb::doc::{DocBlock, Document};
-use rweb::meta::{HandlerError, LoadError, Loaded, Wants};
+use rweb::meta::{HandlerError, LoadError, Loaded, RenderError, Rendered, Wants};
 use rweb::rpc::DecodeLimits;
 use rweb_protocol::caps::CapabilityMask;
 use rweb_protocol::cuckoo::CacheDigest;
 use rweb_protocol::frame::{Compressed, Frame, FrameEncoder, MAX_FRAME_BYTES, StreamFlags};
 use rweb_protocol::http::{
-    CACHE_IMMUTABLE, GUEST_PATH_PREFIX, HEADER_CACHE, HEADER_IDEMPOTENT, HEADER_MODE,
-    HEADER_SCHEMA, MEDIA_FRAME, MEDIA_RPC, MEDIA_SYMBOL, MEDIA_WASM, PATH_PREFIX, RPC_PATH_PREFIX,
-    Representation, RequestMode, RpcName, SHELL_PATH_PREFIX, SYMBOL_PATH_PREFIX, VARY_PAGE,
-    parse_guest_path, parse_schema_header, parse_symbol_path,
+    CACHE_IMMUTABLE, DataKinds, GUEST_PATH_PREFIX, HEADER_CACHE, HEADER_DATA, HEADER_IDEMPOTENT,
+    HEADER_MODE, HEADER_SCHEMA, MEDIA_FRAME, MEDIA_RPC, MEDIA_SYMBOL, MEDIA_WASM, PATH_PREFIX,
+    RPC_PATH_PREFIX, Representation, RequestMode, RpcName, SHELL_PATH_PREFIX, SYMBOL_PATH_PREFIX,
+    VARY_PAGE, parse_guest_path, parse_schema_header, parse_symbol_path,
 };
 use rweb_protocol::payload::{
     BundleItem, CodeBundle, EntryPoint, GuestInput, GuestModule as GuestModuleFrame, ManifestItem,
@@ -383,6 +392,19 @@ impl PageFailure {
             "the server could not load this page",
         )
     }
+
+    /// A render error as an HTML or Markdown reader sees it: the answer a load that failed
+    /// the same way gives (a route value that does not parse names nothing; a panic is the
+    /// server's).
+    fn from_render(route: &str, error: &RenderError) -> Self {
+        match error {
+            RenderError::BadParam { .. } => Self::new(StatusCode::NOT_FOUND, "not found"),
+            RenderError::Panicked(message) => {
+                tracing::error!(route, %message, "page render panicked");
+                Self::panicked(route)
+            }
+        }
+    }
 }
 
 fn with_vary(mut res: Response) -> Response {
@@ -477,11 +499,12 @@ async fn page(app: &Arc<App>, req: &Parts, path: &str) -> Response {
         set(res.headers_mut(), "allow", "GET, HEAD");
         return res;
     }
-    let Some((route, params)) = app
+    let Some((index, route, params)) = app
         .bundle
         .routes
         .iter()
-        .find_map(|r| r.pattern.matches(path).map(|p| (r, p)))
+        .enumerate()
+        .find_map(|(i, r)| r.pattern.matches(path).map(|p| (i, r, p)))
     else {
         return failure(
             repr,
@@ -514,7 +537,7 @@ async fn page(app: &Arc<App>, req: &Parts, path: &str) -> Response {
     let params: RouteParams = decoded.into_iter().collect();
     let head = req.method == Method::HEAD;
     match repr {
-        Representation::Frame => frame_page(app, req, path, route, (params, raw), head),
+        Representation::Frame => frame_page(app, req, path, index, (params, raw), head),
         Representation::Html | Representation::Markdown => {
             document_page(app, repr, path, route, params).await
         }
@@ -537,26 +560,31 @@ async fn document_page(
     params: RouteParams,
 ) -> Response {
     let pattern = route.pattern.as_str();
-    let loaded = match spawn_load(route, params, Wants::PropsAndDocument).await {
+    let loaded = match spawn_load(route, params, Wants::PropsAndRender).await {
         Ok(Ok(loaded)) => loaded,
         Ok(Err(e)) => return failure(repr, path, &PageFailure::from_load(pattern, &e)),
         Err(_) => return failure(repr, path, &PageFailure::panicked(pattern)),
     };
-    let Some(document) = loaded.document else {
-        tracing::error!(route = pattern, "the page load returned no document");
-        return failure(
-            repr,
-            path,
-            &PageFailure::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "the server could not render this page",
-            ),
-        );
+    let rendered = match loaded.rendered {
+        Some(Ok(rendered)) => rendered,
+        Some(Err(e)) => return failure(repr, path, &PageFailure::from_render(pattern, &e)),
+        None => {
+            tracing::error!(route = pattern, "the page load rendered nothing");
+            return failure(
+                repr,
+                path,
+                &PageFailure::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "the server could not render this page",
+                ),
+            );
+        }
     };
+    let document = rendered.document();
     let body = if repr == Representation::Html {
         let entry = &route.build.entry;
         render::html(
-            &document,
+            document,
             &HtmlPage {
                 path,
                 origin: app.config.public_origin.as_deref(),
@@ -571,7 +599,7 @@ async fn document_page(
             },
         )
     } else {
-        render::markdown(&document)
+        render::markdown(document)
     };
     let mut res = Response::new(Body::from(body));
     set(res.headers_mut(), "content-type", repr.content_type());
@@ -659,17 +687,48 @@ fn cache_digest(req: &Parts) -> Result<Option<CacheDigest>, String> {
     }
 }
 
+/// Which stream a frame request gets: the one place that decides it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StreamShape {
+    /// Route header, code the client lacks, and the props (with the guest module, its input
+    /// and the first frame when the page has them).
+    Full,
+    /// Route header and code only.
+    CodeOnly,
+    /// Route header and the page's first frame (or, for a document or scene page, its data).
+    FrameOnly,
+    /// Route header and the page's data: a document or scene page, for a client that draws
+    /// such pages from data.
+    PageData(DataKind),
+}
+
+/// The stream a request in `mode`, from a client that draws `drawn` from data, gets for a page
+/// whose output is data of kind `page` (`None`: it is not a document or scene page).
+pub(crate) fn stream_shape(
+    mode: RequestMode,
+    drawn: DataKinds,
+    page: Option<DataKind>,
+) -> StreamShape {
+    match (mode, page) {
+        (RequestMode::CodeOnly, _) => StreamShape::CodeOnly,
+        (RequestMode::FrameOnly, _) => StreamShape::FrameOnly,
+        (RequestMode::Full, Some(kind)) if drawn.contains(kind) => StreamShape::PageData(kind),
+        (RequestMode::Full, _) => StreamShape::Full,
+    }
+}
+
 /// A page's frame stream. `params` are its route values decoded (the loader's) and as the
 /// path has them (the first frame's).
 fn frame_page(
     app: &Arc<App>,
     req: &Parts,
     path: &str,
-    route: &BoundRoute,
+    route_index: usize,
     params: (RouteParams, Vec<(String, String)>),
     head: bool,
 ) -> Response {
     let (params, raw) = params;
+    let route = &app.bundle.routes[route_index];
     let bad = |message: String| {
         failure(
             Representation::Frame,
@@ -688,16 +747,88 @@ fn frame_page(
         Ok(d) => d,
         Err(message) => return bad(message),
     };
+    let drawn = match header_str(req, HEADER_DATA) {
+        Ok(value) => DataKinds::from_header(value),
+        Err(()) => return bad("X-Rweb-Data must be one header of text".into()),
+    };
     let mut res = Response::new(Body::new(FrameBody::empty()));
     set(res.headers_mut(), "content-type", MEDIA_FRAME);
     let res = with_vary(res);
     if head {
         return res;
     }
-    let code_only = mode == RequestMode::CodeOnly;
-    let frame_only = mode == RequestMode::FrameOnly;
-    // Start the loader first, so it runs while the code is compressed and sent.
-    let loading = (!code_only).then(|| spawn_load(route, params, Wants::Props));
+    let pattern = route.pattern.as_str();
+    let state = match stream_shape(mode, drawn, route.meta.data) {
+        StreamShape::PageData(kind) => {
+            // Nothing is sent before the loader and the render have finished: whether the
+            // stream carries the page's data or its code depends on the render.
+            let task = spawn_load(route, params, Wants::PropsAndRender);
+            BodyState::Loading(Loading {
+                task,
+                route: pattern.to_owned(),
+                next: AfterLoad::Data(DataJob {
+                    app: app.clone(),
+                    kind,
+                    route_index,
+                    digest,
+                    raw,
+                }),
+            })
+        }
+        shape => {
+            // A frame-only request for a document or scene page gets its data: the load
+            // renders it.
+            let wants = match (shape, route.meta.data) {
+                (StreamShape::FrameOnly, Some(_)) => Wants::PropsAndRender,
+                _ => Wants::Props,
+            };
+            // Start the loader first, so it runs while the code is compressed and sent.
+            let loading =
+                (shape != StreamShape::CodeOnly).then(|| spawn_load(route, params, wants));
+            let start = code_stream(app, route, shape, digest.as_ref(), raw);
+            match (start.next, loading) {
+                (Some(next), Some(task)) => BodyState::Ready {
+                    bytes: start.bytes,
+                    then: Some(Loading {
+                        task,
+                        route: pattern.to_owned(),
+                        next,
+                    }),
+                },
+                (_, loading) => {
+                    if let Some(task) = loading {
+                        task.abort();
+                    }
+                    BodyState::Ready {
+                        bytes: start.bytes,
+                        then: None,
+                    }
+                }
+            }
+        }
+    };
+    let (parts, _) = res.into_parts();
+    Response::from_parts(parts, Body::new(FrameBody { state }))
+}
+
+/// The start of a stream whose shape is not [`StreamShape::PageData`]: the bytes ready before
+/// the loader finishes (stream header, guest module, route header, code), and what follows
+/// the loader (`None` when nothing follows: a code-only stream, or one that failed already).
+struct StreamStart {
+    bytes: Bytes,
+    next: Option<AfterLoad>,
+}
+
+/// The start of a `shape` stream of `route` for a client that holds `digest`.
+fn code_stream(
+    app: &Arc<App>,
+    route: &BoundRoute,
+    shape: StreamShape,
+    digest: Option<&CacheDigest>,
+    raw: Vec<(String, String)>,
+) -> StreamStart {
+    let code_only = shape == StreamShape::CodeOnly;
+    let frame_only = shape == StreamShape::FrameOnly;
     let mut flags = StreamFlags::NONE;
     if digest.is_some() && !frame_only {
         flags = flags | StreamFlags::SYMBOL_SLICED;
@@ -719,16 +850,15 @@ fn frame_page(
             Some(route.build.entry.clone()),
             route.meta.capabilities,
             &route.build.slice,
-            digest.as_ref(),
+            digest,
         )
     };
     // The guest module first, so a client starts fetching and compiling it while the code and
-    // the props are on their way; its input goes right before the props. A frame-only stream
-    // announces none.
-    let guest = loading
-        .as_ref()
-        .filter(|_| !frame_only)
-        .and_then(|_| guest_offer(app, route));
+    // the props are on their way; its input goes right before the props. Code-only and
+    // frame-only streams announce none.
+    let guest = (shape == StreamShape::Full)
+        .then(|| guest_offer(app, route))
+        .flatten();
     // An interactive page's first frame, for a client that runs its guest module, or that
     // asked for the frame only.
     let first_frame = route
@@ -756,51 +886,75 @@ fn frame_page(
         }
         Ok(())
     });
-    let state = match (pushed, loading) {
-        (Err(e), loading) => {
-            if let Some(task) = loading {
-                task.abort();
-            }
-            tracing::error!(route = pattern, error = %e, "cannot encode the code frames");
-            let _ = encoder.push(&Frame::ServerError(ServerError {
-                status: 500,
-                message: "the server could not send this page's code".into(),
-            }));
-            BodyState::Ready {
-                bytes: Bytes::from(encoder.take_bytes()),
-                then: None,
-            }
-        }
-        (Ok(()), loading) => {
-            let bytes = Bytes::from(encoder.take_bytes());
-            BodyState::Ready {
-                bytes,
-                then: loading.map(|task| Loading {
-                    task,
-                    encoder,
-                    route: pattern.to_owned(),
-                    guest,
-                    first_frame,
-                    frame_only,
-                }),
-            }
-        }
+    if let Err(e) = pushed {
+        tracing::error!(route = pattern, error = %e, "cannot encode the code frames");
+        let _ = encoder.push(&Frame::ServerError(ServerError {
+            status: 500,
+            message: "the server could not send this page's code".into(),
+        }));
+        return StreamStart {
+            bytes: Bytes::from(encoder.take_bytes()),
+            next: None,
+        };
+    }
+    let bytes = Bytes::from(encoder.take_bytes());
+    let next = match shape {
+        StreamShape::CodeOnly => None,
+        StreamShape::FrameOnly => Some(AfterLoad::FrameOnly {
+            encoder,
+            frame: match (first_frame, route.meta.data) {
+                (Some(job), _) => FrameJob::First(job),
+                (None, Some(_)) => FrameJob::Data(app.clone()),
+                (None, None) => FrameJob::Nothing,
+            },
+        }),
+        StreamShape::Full | StreamShape::PageData(_) => Some(AfterLoad::Props {
+            encoder,
+            guest,
+            first_frame,
+        }),
     };
-    let (parts, _) = res.into_parts();
-    Response::from_parts(parts, Body::new(FrameBody { state }))
+    StreamStart { bytes, next }
 }
 
-/// The props frame is still to come.
+/// A stream waiting for its loader.
 struct Loading {
     task: JoinHandle<Result<Loaded, LoadError>>,
-    encoder: FrameEncoder,
     route: String,
-    /// The guest module the stream announced, whose input goes before the props.
-    guest: Option<GuestOffer>,
-    /// The page's first frame, rendered once the loader has finished, if it gets one.
-    first_frame: Option<FirstFrameJob>,
-    /// The stream is frame-only: after the first frame (or the loader's failure) it ends.
-    frame_only: bool,
+    /// What the stream sends once the loader has finished.
+    next: AfterLoad,
+}
+
+/// What a stream sends once its loader has finished: one variant per stream shape that waits
+/// for it.
+enum AfterLoad {
+    /// A full stream: the first frame (if it gets one), the guest input (if it announced a
+    /// module), then the props or the loader's failure.
+    Props {
+        encoder: FrameEncoder,
+        /// The guest module the stream announced, whose input goes before the props.
+        guest: Option<GuestOffer>,
+        /// The page's first frame, rendered once the loader has finished, if it gets one.
+        first_frame: Option<FirstFrameJob>,
+    },
+    /// A frame-only stream: its one frame (or the loader's failure), then the end.
+    FrameOnly {
+        encoder: FrameEncoder,
+        frame: FrameJob,
+    },
+    /// A page-data stream, nothing of it sent yet: the route header and the page's data, or,
+    /// when the page rendered none, the stream any other client gets.
+    Data(DataJob),
+}
+
+/// The one frame of a frame-only stream.
+enum FrameJob {
+    /// An interactive page's first frame.
+    First(FirstFrameJob),
+    /// A document or scene page's data (its load rendered it).
+    Data(Arc<App>),
+    /// None: the page has neither.
+    Nothing,
 }
 
 /// What rendering a page's first frame needs once its loader has finished.
@@ -810,6 +964,20 @@ struct FirstFrameJob {
     render: rweb::guest::RenderFn,
     /// Its route values as the path has them.
     params: Vec<(String, String)>,
+}
+
+/// What a page-data stream needs once its loader has finished: what to send the data with,
+/// and what the stream any other client gets needs, should the page render none.
+struct DataJob {
+    app: Arc<App>,
+    /// The kind of data the client asked for and the page renders.
+    kind: DataKind,
+    /// The page's route (in `app.bundle.routes`).
+    route_index: usize,
+    /// The client's cache digest.
+    digest: Option<CacheDigest>,
+    /// Its route values as the path has them.
+    raw: Vec<(String, String)>,
 }
 
 /// The route header of a frame-only stream: the page's route, entry and manifest, with no
@@ -836,6 +1004,17 @@ fn frame_only_header(target: &str, route: &BoundRoute) -> RouteHeader {
                     .collect(),
             })
             .collect(),
+    }
+}
+
+/// The route header of a page-data stream: the page's route, entry and capabilities, and no
+/// module, since the client runs no code for the page.
+fn page_data_header(target: &str, route: &BoundRoute) -> RouteHeader {
+    RouteHeader {
+        target: target.to_owned(),
+        entry: Some(route.build.entry.clone()),
+        capabilities: route.meta.capabilities,
+        modules: Vec::new(),
     }
 }
 
@@ -917,20 +1096,186 @@ impl Drop for FrameBody {
     }
 }
 
-/// The last frame of a stream from the load's outcome.
-fn props_frame(
+/// A load's outcome as the stream's last frame: the props, or the failure as the reader sees
+/// it.
+fn load_outcome(
     route: &str,
     outcome: Result<Result<Loaded, LoadError>, tokio::task::JoinError>,
-) -> Frame {
+) -> Result<Loaded, ServerError> {
     let failure = match outcome {
-        Ok(Ok(loaded)) => return Frame::InitialProps(loaded.props),
+        Ok(Ok(loaded)) => return Ok(loaded),
         Ok(Err(e)) => PageFailure::from_load(route, &e),
         Err(_) => PageFailure::panicked(route),
     };
-    Frame::ServerError(ServerError {
+    Err(ServerError {
         status: failure.status.as_u16(),
         message: failure.message,
     })
+}
+
+/// The rest of a stream once its loader has finished with `outcome`.
+fn after_load(route: &str, next: AfterLoad, outcome: Result<Loaded, ServerError>) -> Vec<u8> {
+    match next {
+        AfterLoad::Props {
+            mut encoder,
+            guest,
+            first_frame,
+        } => {
+            let frame = match outcome {
+                Ok(loaded) => Frame::InitialProps(loaded.props),
+                Err(e) => Frame::ServerError(e),
+            };
+            if let (Some(job), Frame::InitialProps(props)) = (first_frame, &frame) {
+                // A page whose render fails sends no frame (logged once per route).
+                let sent = job
+                    .app
+                    .frames
+                    .render(route, job.render, job.params, props.clone())
+                    .and_then(|raw| {
+                        job.app
+                            .frames
+                            .first_frame(route, &raw, job.app.config.zstd_level)
+                    });
+                if let Some(Err(e)) = sent.map(|f| encoder.push(&Frame::FirstFrame(f))) {
+                    tracing::error!(route, error = %e, "cannot send the first frame");
+                }
+            }
+            if let (Some(offer), Frame::InitialProps(props)) = (&guest, &frame) {
+                // Refused (too large, say): the props come without it, and a client shows the
+                // page interpreted.
+                let pushed = guest_input(offer, props)
+                    .and_then(|f| encoder.push(&f).map_err(|e| e.to_string()));
+                if let Err(e) = pushed {
+                    tracing::error!(route, error = %e, "cannot send the guest module's input");
+                }
+            }
+            if let Err(e) = encoder.push(&frame) {
+                tracing::error!(route, error = %e, "cannot encode the props");
+                let _ = encoder.push(&Frame::ServerError(ServerError {
+                    status: 500,
+                    message: "the server could not send this page's props".into(),
+                }));
+            }
+            encoder.take_bytes()
+        }
+        AfterLoad::FrameOnly { mut encoder, frame } => {
+            let loaded = match outcome {
+                Ok(loaded) => loaded,
+                Err(e) => {
+                    // Nothing else but the loader's failure.
+                    let _ = encoder.push(&Frame::ServerError(e));
+                    return encoder.take_bytes();
+                }
+            };
+            let frame = match frame {
+                FrameJob::First(job) => job
+                    .app
+                    .frames
+                    .render(route, job.render, job.params, loaded.props)
+                    .and_then(|raw| {
+                        job.app
+                            .frames
+                            .first_frame(route, &raw, job.app.config.zstd_level)
+                    })
+                    .map(Frame::FirstFrame),
+                FrameJob::Data(app) => page_data(&app, route, loaded.rendered).map(|(_, f)| f),
+                FrameJob::Nothing => None,
+            };
+            // A page whose render fails sends no frame (logged once per route).
+            if let Some(Err(e)) = frame.map(|f| encoder.push(&f)) {
+                tracing::error!(route, error = %e, "cannot send the page's frame");
+            }
+            encoder.take_bytes()
+        }
+        AfterLoad::Data(job) => {
+            let loaded = match outcome {
+                Ok(loaded) => loaded,
+                // The loader failed: there is no page to send, as data or as code.
+                Err(e) => {
+                    let mut encoder = FrameEncoder::new(StreamFlags::NONE);
+                    let _ = encoder.push(&Frame::ServerError(e));
+                    return encoder.take_bytes();
+                }
+            };
+            let bound = &job.app.bundle.routes[job.route_index];
+            let Loaded { props, rendered } = loaded;
+            match page_data(&job.app, route, rendered) {
+                Some((kind, frame)) if kind == job.kind => {
+                    let mut encoder = FrameEncoder::new(StreamFlags::PAGE_DATA);
+                    let pushed = encoder
+                        .push(&Frame::RouteHeader(page_data_header(route, bound)))
+                        .and_then(|()| encoder.push(&frame));
+                    match pushed {
+                        Ok(()) => encoder.take_bytes(),
+                        Err(e) => {
+                            tracing::error!(route, error = %e, "cannot encode the page's data");
+                            full_stream(&job, props)
+                        }
+                    }
+                }
+                // The page rendered no data: the client gets the page's code, as any other
+                // client does, and runs it.
+                _ => full_stream(&job, props),
+            }
+        }
+    }
+}
+
+/// The stream a client that does not draw pages from data gets, for the page of `job` whose
+/// loader produced `props`: what a page-data request falls back to.
+fn full_stream(job: &DataJob, props: Vec<u8>) -> Vec<u8> {
+    let bound = &job.app.bundle.routes[job.route_index];
+    let route = bound.pattern.as_str();
+    let start = code_stream(
+        &job.app,
+        bound,
+        StreamShape::Full,
+        job.digest.as_ref(),
+        job.raw.clone(),
+    );
+    let mut bytes = start.bytes.to_vec();
+    if let Some(next) = start.next {
+        bytes.extend(after_load(
+            route,
+            next,
+            Ok(Loaded {
+                props,
+                rendered: None,
+            }),
+        ));
+    }
+    bytes
+}
+
+/// The data frame of a document or scene page whose load rendered `rendered`, and its kind;
+/// `None` when it rendered none, or the frame cannot be made (recorded, and logged once per
+/// route).
+fn page_data(
+    app: &App,
+    route: &str,
+    rendered: Option<Result<Rendered, RenderError>>,
+) -> Option<(DataKind, Frame)> {
+    let data = match rendered {
+        Some(Ok(rendered)) => rendered.into_data(),
+        Some(Err(e)) => {
+            app.frames
+                .no_data(route, format!("its render on the server failed: {e}"));
+            return None;
+        }
+        None => None,
+    };
+    let Some(data) = data else {
+        app.frames
+            .no_data(route, "its load rendered no document or scene".into());
+        return None;
+    };
+    let kind = data.kind();
+    let compressed = app.frames.data(route, &data, app.config.zstd_level)?;
+    let frame = match kind {
+        DataKind::Document => Frame::Document(compressed),
+        DataKind::Scene => Frame::Scene(compressed),
+    };
+    Some((kind, frame))
 }
 
 impl http_body::Body for FrameBody {
@@ -954,50 +1299,9 @@ impl http_body::Body for FrameBody {
                     Poll::Pending
                 }
                 Poll::Ready(outcome) => {
-                    let frame = props_frame(&loading.route, outcome);
-                    let mut encoder = loading.encoder;
-                    if let (Some(job), Frame::InitialProps(props)) = (loading.first_frame, &frame) {
-                        // A page whose render fails sends no frame (logged once per route).
-                        let rendered = job.app.frames.render(
-                            &loading.route,
-                            job.render,
-                            job.params,
-                            props.clone(),
-                            job.app.config.zstd_level,
-                        );
-                        if let Some(Err(e)) = rendered.map(|f| encoder.push(&Frame::FirstFrame(f)))
-                        {
-                            tracing::error!(route = loading.route, error = %e, "cannot send the first frame");
-                        }
-                    }
-                    if loading.frame_only {
-                        // Nothing else but the loader's failure.
-                        if let Frame::ServerError(_) = &frame {
-                            let _ = encoder.push(&frame);
-                        }
-                        return Poll::Ready(Some(Ok(http_body::Frame::data(Bytes::from(
-                            encoder.take_bytes(),
-                        )))));
-                    }
-                    if let (Some(offer), Frame::InitialProps(props)) = (&loading.guest, &frame) {
-                        // Refused (too large, say): the props come without it, and a client
-                        // shows the page interpreted.
-                        let pushed = guest_input(offer, props)
-                            .and_then(|f| encoder.push(&f).map_err(|e| e.to_string()));
-                        if let Err(e) = pushed {
-                            tracing::error!(route = loading.route, error = %e, "cannot send the guest module's input");
-                        }
-                    }
-                    if let Err(e) = encoder.push(&frame) {
-                        tracing::error!(route = loading.route, error = %e, "cannot encode the props");
-                        let _ = encoder.push(&Frame::ServerError(ServerError {
-                            status: 500,
-                            message: "the server could not send this page's props".into(),
-                        }));
-                    }
-                    Poll::Ready(Some(Ok(http_body::Frame::data(Bytes::from(
-                        encoder.take_bytes(),
-                    )))))
+                    let outcome = load_outcome(&loading.route, outcome);
+                    let bytes = after_load(&loading.route, loading.next, outcome);
+                    Poll::Ready(Some(Ok(http_body::Frame::data(Bytes::from(bytes)))))
                 }
             },
             BodyState::Done => Poll::Ready(None),

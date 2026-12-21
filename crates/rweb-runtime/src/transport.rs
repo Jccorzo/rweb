@@ -21,10 +21,11 @@ use std::pin::Pin;
 use std::rc::Rc;
 
 use futures_core::Stream;
+use rweb::data::PageData;
 use rweb::rpc::RpcError;
 use rweb_protocol::cookie::SiteContext;
 use rweb_protocol::frame::{Compressed, StreamFlags};
-use rweb_protocol::http::{self, RequestMode};
+use rweb_protocol::http::{self, DataKind, DataKinds, RequestMode};
 use rweb_protocol::payload::{CodeBundle, GuestInput, GuestModule, RouteHeader, ServerError};
 use rweb_protocol::{
     CacheDigest, Frame, FrameDecoder, FrameLimits, RpcName, SchemaHash, SymbolHash,
@@ -177,7 +178,7 @@ pub enum TransferKind {
     /// A frame of a page or conflict stream arrived whole.
     Frame {
         /// The frame's kind (`route header`, `code`, `props`, `deferred code`, `delta`,
-        /// `server error`).
+        /// `guest module`, `guest input`, `first frame`, `document`, `scene`, `server error`).
         kind: &'static str,
         /// The bytes it took on the wire (the stream's header included, for the first).
         bytes: usize,
@@ -381,30 +382,36 @@ pub fn decompress(c: &Compressed, limits: &FrameLimits) -> Result<Vec<u8>, LoadE
     Ok(out)
 }
 
-/// The request for a page: `GET` with the frame media type, the cache digest and the mode, as
-/// a navigation started in cookie context `site`.
+/// The request for a page: `GET` with the frame media type, the cache digest, the mode and the
+/// kinds of page the client draws from data (`drawn`; no header when none), as a navigation
+/// started in cookie context `site`.
 pub fn page_request(
     origin: &str,
     path: &str,
     digest: &CacheDigest,
     mode: RequestMode,
+    drawn: DataKinds,
     site: SiteContext,
 ) -> Request {
+    let mut headers = vec![
+        ("accept".into(), http::MEDIA_FRAME.into()),
+        (http::HEADER_CACHE.into(), digest.to_header()),
+        (http::HEADER_MODE.into(), mode.as_str().into()),
+    ];
+    if let Some(value) = drawn.to_header() {
+        headers.push((http::HEADER_DATA.into(), value));
+    }
     Request {
         method: Method::Get,
         url: format!("{origin}{path}"),
-        headers: vec![
-            ("accept".into(), http::MEDIA_FRAME.into()),
-            (http::HEADER_CACHE.into(), digest.to_header()),
-            (http::HEADER_MODE.into(), mode.as_str().into()),
-        ],
+        headers,
         body: Vec::new(),
         credentials: Credentials::Navigation(site),
     }
 }
 
 /// One decoded unit of a page or conflict stream.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum StreamItem {
     /// The route header: what the page needs.
     Header(RouteHeader),
@@ -423,6 +430,14 @@ pub enum StreamItem {
     /// The page's first frame, rendered by the server (`FIRST_FRAME_ZSTD`): the bytes of a
     /// view snapshot batch, decompressed but not yet applied to a tree.
     FirstFrame(Vec<u8>),
+    /// A document or scene page's data (`DOCUMENT_ZSTD`, `SCENE_ZSTD`), decompressed and
+    /// decoded: the value the page renders, drawn without its code.
+    Data {
+        /// The value.
+        data: PageData,
+        /// Its encoded size (the frame's payload decompressed).
+        bytes: usize,
+    },
     /// The server failed after the header (the stream ends here).
     ServerError(ServerError),
 }
@@ -536,7 +551,18 @@ impl PageStream {
             Frame::GuestModule(g) => StreamItem::GuestModule(g),
             Frame::GuestInput(i) => StreamItem::GuestInput(i),
             Frame::FirstFrame(c) => StreamItem::FirstFrame(decompress(&c, &self.limits)?),
+            Frame::Document(c) => self.data(DataKind::Document, &c)?,
+            Frame::Scene(c) => self.data(DataKind::Scene, &c)?,
             Frame::ServerError(e) => StreamItem::ServerError(e),
+        })
+    }
+
+    fn data(&self, kind: DataKind, c: &Compressed) -> Result<StreamItem, LoadError> {
+        let bytes = decompress(c, &self.limits)?;
+        let data = PageData::decode(kind, &bytes).map_err(|e| LoadError::Frames(e.to_string()))?;
+        Ok(StreamItem::Data {
+            data,
+            bytes: bytes.len(),
         })
     }
 
@@ -557,6 +583,8 @@ fn frame_kind(frame: &Frame) -> &'static str {
         Frame::GuestModule(_) => "guest module",
         Frame::GuestInput(_) => "guest input",
         Frame::FirstFrame(_) => "first frame",
+        Frame::Document(_) => "document",
+        Frame::Scene(_) => "scene",
         Frame::ServerError(_) => "server error",
     }
 }
@@ -573,11 +601,12 @@ pub async fn open_page(
     path: &str,
     digest: &CacheDigest,
     mode: RequestMode,
+    drawn: DataKinds,
     site: SiteContext,
     limits: &RuntimeLimits,
     stats: &TransferStats,
 ) -> Result<PageStream, LoadError> {
-    let request = page_request(origin, path, digest, mode, site);
+    let request = page_request(origin, path, digest, mode, drawn, site);
     let url = request.url.clone();
     stats.add_request(&url);
     let response = fetcher
@@ -1358,6 +1387,7 @@ mod tests {
                 "/p",
                 &digest,
                 RequestMode::Full,
+                DataKinds::NONE,
                 SiteContext::SameSite,
                 &limits,
                 &stats,
@@ -1395,6 +1425,7 @@ mod tests {
                 path,
                 &digest,
                 RequestMode::Full,
+                DataKinds::NONE,
                 site,
                 &limits,
                 &stats,

@@ -23,10 +23,113 @@ pub const HEADER_MODE: &str = "x-rweb-mode";
 /// strength of old code.
 pub const HEADER_IDEMPOTENT: &str = "x-rweb-idempotent";
 
+/// Request header on a page `GET` that accepts frames: the kinds of page the client draws from
+/// their data rather than by running their code ([`DataKinds`]), as a comma-separated list of
+/// [`DataKind`] tokens (`document, scene`). A server answers such a client's request for such a
+/// page with a page-data stream
+/// ([`StreamFlags::PAGE_DATA`](crate::frame::StreamFlags::PAGE_DATA)); a server that predates
+/// the header ignores it, and so does a server for the tokens it does not know.
+pub const HEADER_DATA: &str = "x-rweb-data";
+
 /// The `Vary` value of every page response. The body depends on the representation (`Accept`),
-/// on the mode (`X-Rweb-Mode`) and, for sliced frame streams, on the cache digest
-/// (`X-Rweb-Cache`), so shared caches must key on all three.
-pub const VARY_PAGE: &str = "Accept, X-Rweb-Mode, X-Rweb-Cache";
+/// on the mode (`X-Rweb-Mode`), for sliced frame streams on the cache digest (`X-Rweb-Cache`),
+/// and on the kinds of page the client draws from data (`X-Rweb-Data`), so shared caches must
+/// key on all four.
+pub const VARY_PAGE: &str = "Accept, X-Rweb-Mode, X-Rweb-Cache, X-Rweb-Data";
+
+/// A kind of page whose output a client can draw from data: what its function returns, sent
+/// as a frame instead of the code that builds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DataKind {
+    /// A document page (it returns the SDK's `Document`): token `document`, frame
+    /// `DOCUMENT_ZSTD`.
+    Document,
+    /// A 3D scene page (it returns the SDK's `Scene3dDesc`): token `scene`, frame
+    /// `SCENE_ZSTD`.
+    Scene,
+}
+
+impl DataKind {
+    /// Every kind.
+    pub const ALL: [DataKind; 2] = [Self::Document, Self::Scene];
+
+    /// Its token in [`HEADER_DATA`].
+    pub const fn token(self) -> &'static str {
+        match self {
+            Self::Document => "document",
+            Self::Scene => "scene",
+        }
+    }
+
+    /// The frame that carries such a page's data.
+    pub const fn frame_kind(self) -> crate::frame::FrameKind {
+        match self {
+            Self::Document => crate::frame::FrameKind::Document,
+            Self::Scene => crate::frame::FrameKind::Scene,
+        }
+    }
+
+    const fn bit(self) -> u8 {
+        match self {
+            Self::Document => 1,
+            Self::Scene => 2,
+        }
+    }
+}
+
+/// The kinds of page a client draws from data: a set of [`DataKind`], read from and written to
+/// [`HEADER_DATA`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct DataKinds(u8);
+
+impl DataKinds {
+    /// None: every page comes with its code (a client that sends no header).
+    pub const NONE: Self = Self(0);
+    /// Every kind this crate knows.
+    pub const ALL: Self = Self(DataKind::Document.bit() | DataKind::Scene.bit());
+
+    /// The same set, with `kind`.
+    #[must_use]
+    pub const fn with(self, kind: DataKind) -> Self {
+        Self(self.0 | kind.bit())
+    }
+
+    /// Whether `kind` is in it.
+    pub const fn contains(self, kind: DataKind) -> bool {
+        self.0 & kind.bit() != 0
+    }
+
+    /// Whether it is empty.
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The header value (`None` for the empty set: a client then sends no header).
+    pub fn to_header(self) -> Option<String> {
+        let tokens: Vec<&str> = DataKind::ALL
+            .into_iter()
+            .filter(|k| self.contains(*k))
+            .map(DataKind::token)
+            .collect();
+        (!tokens.is_empty()).then(|| tokens.join(", "))
+    }
+
+    /// Reads the header value (`None` when the header is absent). Tokens are matched without
+    /// regard to case; tokens this crate does not know, and empty ones, are ignored, so a newer
+    /// client's header still means what this side understands of it.
+    pub fn from_header(value: Option<&str>) -> Self {
+        let mut kinds = Self::NONE;
+        for token in value.unwrap_or("").split(',').map(str::trim) {
+            if let Some(kind) = DataKind::ALL
+                .into_iter()
+                .find(|k| k.token().eq_ignore_ascii_case(token))
+            {
+                kinds = kinds.with(kind);
+            }
+        }
+        kinds
+    }
+}
 
 /// Media type of a frame stream (see [`frame`](crate::frame)).
 pub const MEDIA_FRAME: &str = "application/x-rweb-frame";
@@ -550,6 +653,37 @@ mod tests {
         ] {
             assert_eq!(RequestMode::from_header(Some(mode.as_str())), Ok(mode));
         }
+    }
+
+    #[test]
+    fn data_header() {
+        let doc = DataKinds::NONE.with(DataKind::Document);
+        assert_eq!(DataKinds::from_header(None), DataKinds::NONE);
+        assert_eq!(DataKinds::from_header(Some("")), DataKinds::NONE);
+        assert_eq!(DataKinds::from_header(Some("document")), doc);
+        assert_eq!(
+            DataKinds::from_header(Some(" Scene ,document,")),
+            DataKinds::ALL
+        );
+        // Tokens from a newer client are ignored; what is known still counts.
+        assert_eq!(DataKinds::from_header(Some("hologram, document")), doc);
+        assert_eq!(DataKinds::from_header(Some("hologram")), DataKinds::NONE);
+        assert_eq!(DataKinds::NONE.to_header(), None);
+        assert_eq!(doc.to_header().as_deref(), Some("document"));
+        assert_eq!(
+            DataKinds::ALL.to_header().as_deref(),
+            Some("document, scene")
+        );
+        for kinds in [DataKinds::NONE, doc, DataKinds::ALL] {
+            assert_eq!(DataKinds::from_header(kinds.to_header().as_deref()), kinds);
+        }
+        assert!(DataKinds::ALL.contains(DataKind::Scene) && !doc.contains(DataKind::Scene));
+        assert_eq!(
+            DataKind::Document.frame_kind(),
+            crate::frame::FrameKind::Document
+        );
+        assert_eq!(DataKind::Scene.frame_kind(), crate::frame::FrameKind::Scene);
+        assert!(VARY_PAGE.contains("X-Rweb-Data"));
     }
 
     #[test]

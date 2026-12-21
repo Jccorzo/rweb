@@ -23,6 +23,7 @@ use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
 
 use crate::caps::{Capability, CapabilityMask};
+use crate::http::DataKind;
 use crate::route::RoutePattern;
 
 /// The arguments of `#[page(..)]`: a route literal and an optional `loader = path`. The macro
@@ -105,20 +106,33 @@ pub struct PageSignature {
 }
 
 impl PageSignature {
-    /// Whether the server can render the page itself into its document for HTML and Markdown:
-    /// the function returns `Document` (the type's last path segment) and takes no window or
-    /// app context, which only exist in a browser. Every other page is described to those
-    /// readers from its props instead.
-    pub fn renders_document(&self, sig: &syn::Signature) -> bool {
-        let returns_document = match &sig.output {
-            syn::ReturnType::Type(_, ty) => last_segment(ty).as_deref() == Some("Document"),
-            syn::ReturnType::Default => false,
+    /// What the server can render the page into itself, natively, from its loader's props: a
+    /// [`DataKind::Document`] for a function that returns `Document`, a [`DataKind::Scene`] for
+    /// one that returns `Scene3dDesc` (the type's last path segment), when it takes no window
+    /// or app context, which only exist in a browser. Such a page's output is data: HTML and
+    /// Markdown readers get the document, and a client that draws such pages from data gets
+    /// the value instead of the code. Every other page (`None`) is described to HTML and
+    /// Markdown readers from its props.
+    pub fn data_kind(&self, sig: &syn::Signature) -> Option<DataKind> {
+        let kind = match &sig.output {
+            syn::ReturnType::Type(_, ty) => match last_segment(ty).as_deref() {
+                Some("Document") => DataKind::Document,
+                Some("Scene3dDesc") => DataKind::Scene,
+                _ => return None,
+            },
+            syn::ReturnType::Default => return None,
         };
-        returns_document
-            && !self
-                .params
-                .iter()
-                .any(|(_, p)| matches!(p, PageParam::Context(_)))
+        let browser_only = self
+            .params
+            .iter()
+            .any(|(_, p)| matches!(p, PageParam::Context(_)));
+        (!browser_only).then_some(kind)
+    }
+
+    /// Whether the server renders the page into its own document (see
+    /// [`PageSignature::data_kind`]).
+    pub fn renders_document(&self, sig: &syn::Signature) -> bool {
+        self.data_kind(sig) == Some(DataKind::Document)
     }
 
     /// The props parameter's type, if the page has one.
@@ -332,6 +346,35 @@ mod tests {
             let f: syn::ItemFn = syn::parse_str(other).unwrap();
             let sig = analyze(&f.sig, &route, false).unwrap();
             assert!(!sig.renders_document(&f.sig), "{other}");
+        }
+    }
+
+    #[test]
+    fn data_kinds() {
+        let route = RoutePattern::parse("/{id}").unwrap();
+        for (src, kind) in [
+            (
+                "fn p(id: u64) -> rweb::doc::Document { todo!() }",
+                Some(DataKind::Document),
+            ),
+            (
+                "fn p(id: u64) -> rweb::scene::Scene3dDesc { todo!() }",
+                Some(DataKind::Scene),
+            ),
+            (
+                "fn p(id: u64) -> Scene3dDesc { todo!() }",
+                Some(DataKind::Scene),
+            ),
+            (
+                "fn p(id: u64, cx: &mut App) -> Scene3dDesc { todo!() }",
+                None,
+            ),
+            ("fn p(id: u64) -> Div { todo!() }", None),
+            ("fn p(id: u64) {}", None),
+        ] {
+            let f: syn::ItemFn = syn::parse_str(src).unwrap();
+            let sig = analyze(&f.sig, &route, false).unwrap();
+            assert_eq!(sig.data_kind(&f.sig), kind, "{src}");
         }
     }
 

@@ -87,7 +87,7 @@ pub enum GuestModuleError {
     DuplicateRoute(String),
     /// The section names a route the app does not have.
     UnknownRoute(String),
-    /// The section names a document page.
+    /// The section names a document or scene page (whose output is data, not code to run).
     DocumentPage(String),
 }
 
@@ -132,7 +132,7 @@ impl fmt::Display for GuestModuleError {
             }
             Self::DocumentPage(r) => write!(
                 f,
-                "the guest module names route `{r}`, a document page (only interactive pages run as guests)"
+                "the guest module names route `{r}`, a document or scene page (only interactive pages run as guests)"
             ),
         }
     }
@@ -196,7 +196,7 @@ impl GuestModule {
                 .iter()
                 .find(|r| r.pattern.as_str() == route)
                 .ok_or_else(|| GuestModuleError::UnknownRoute(route.clone()))?;
-            if bound.meta.renders_document {
+            if bound.meta.data.is_some() {
                 return Err(GuestModuleError::DocumentPage(route.clone()));
             }
         }

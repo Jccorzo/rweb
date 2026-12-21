@@ -170,8 +170,9 @@ pub struct PageDecl {
     pub has_loader: bool,
     /// The capabilities its signature asks for.
     pub capabilities: CapabilityMask,
-    /// Whether it renders its own document.
-    pub renders_document: bool,
+    /// What kind of data its output is, when the server renders it natively (a document or
+    /// a scene page).
+    pub data: Option<rweb_protocol::http::DataKind>,
     /// Where it is declared.
     pub at: Location,
 }
@@ -743,7 +744,7 @@ impl Builder {
             route,
             has_loader: args.loader.is_some(),
             capabilities: signature.capabilities,
-            renders_document: signature.renders_document(&f.sig),
+            data: signature.data_kind(&f.sig),
             at,
         });
     }

@@ -1,10 +1,15 @@
-//! An interactive page's first frame, rendered on the server (`docs/SERVER.md`).
+//! What a page sends as soon as its loader has finished, rendered on the server
+//! (`docs/SERVER.md`): an interactive page's first frame, or a document or scene page's data.
 //!
 //! When its loader has finished, an interactive page is rendered once, natively, through the
 //! same adapter and the same view producer a guest uses ([`rweb::guest::first_frame`]): from
 //! its route values (as the browser's page gets them) and its loader's props, with no task
 //! run, no capability granted and no origin. The snapshot batch it gives goes into the page's
-//! stream as a `FIRST_FRAME_ZSTD` frame.
+//! stream as a `FIRST_FRAME_ZSTD` frame, and into its HTML as the page's body.
+//!
+//! A document or scene page is rendered by its load itself ([`rweb::meta::Wants`]); its value
+//! goes into a `DOCUMENT_ZSTD` or `SCENE_ZSTD` frame ([`FirstFrames::data`]) for a client that
+//! draws such pages from data.
 //!
 //! A render that fails or panics sends no frame, and the page loads as it would without one.
 //! Its failure is logged once per route, not once per request. Each frame's size, raw and
@@ -17,18 +22,21 @@ use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 
+use rweb::data::PageData;
 use rweb::guest::RenderFn;
-use rweb_protocol::frame::{Compressed, MAX_FRAME_BYTES};
+use rweb_protocol::frame::{Compressed, FrameKind, MAX_FRAME_BYTES};
 
 /// The bytes a server can send before its first round trip ends (about ten TCP segments): a
 /// frame stream whose first frame fits in them can be drawn before the client could have asked
 /// for anything more. Reported against, never enforced.
 pub const FIRST_FLIGHT_BUDGET: usize = 14 * 1024;
 
-/// A first frame's size.
+/// A first frame's size, or a page's data's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameSize {
-    /// The snapshot batch's bytes.
+    /// The frame's kind: `FirstFrame`, `Document` or `Scene`.
+    pub kind: FrameKind,
+    /// The snapshot batch's bytes, or the data's postcard bytes.
     pub raw: usize,
     /// On the wire, compressed (the frame's payload).
     pub compressed: usize,
@@ -41,12 +49,12 @@ impl FrameSize {
     }
 }
 
-/// What the latest render of a route's first frame came to.
+/// What the latest render of a route's first frame (or data) came to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FirstFrameOutcome {
     /// It was rendered and sent, this big.
     Sent(FrameSize),
-    /// It could not be rendered (or panicked): no frame was sent. Why.
+    /// It could not be rendered (or panicked, or encoded): no frame was sent. Why.
     Failed(String),
 }
 
@@ -67,32 +75,73 @@ pub(crate) struct FirstFrames {
 
 impl FirstFrames {
     /// Renders the first frame of the page at `route` with `render`, from its route values
-    /// `params` and its loader's `props`, compressed at `zstd_level`. `None` when it cannot be
-    /// rendered or sent (recorded, and logged once per route).
+    /// `params` and its loader's `props`: the snapshot batch's bytes. `None` when it cannot be
+    /// rendered (recorded, and logged once per route).
     pub(crate) fn render(
         &self,
         route: &str,
         render: RenderFn,
         params: Vec<(String, String)>,
         props: Vec<u8>,
-        zstd_level: i32,
-    ) -> Option<Compressed> {
+    ) -> Option<Vec<u8>> {
         let rendered = catch_unwind(AssertUnwindSafe(|| {
             rweb::guest::first_frame(render, params, props)
         }));
         let result = match rendered {
-            Ok(Ok(raw)) => compress(&raw, zstd_level),
+            Ok(Ok(raw)) => Ok(raw),
             Ok(Err(e)) => Err(format!("its first render failed: {e}")),
             Err(_) => Err("its first render panicked".to_owned()),
         };
-        match result {
+        result.map_err(|reason| self.failed(route, reason)).ok()
+    }
+
+    /// The first frame `raw` (from [`FirstFrames::render`]) as a frame payload, compressed at
+    /// `zstd_level`; its size is recorded. `None` when it cannot be sent (recorded, and logged
+    /// once per route).
+    pub(crate) fn first_frame(
+        &self,
+        route: &str,
+        raw: &[u8],
+        zstd_level: i32,
+    ) -> Option<Compressed> {
+        self.sent(route, FrameKind::FirstFrame, compress(raw, zstd_level))
+    }
+
+    /// The payload of the frame carrying `data`, the value a document or scene page rendered,
+    /// compressed at `zstd_level`; its size is recorded. `None` when it cannot be sent
+    /// (recorded, and logged once per route).
+    pub(crate) fn data(&self, route: &str, data: &PageData, zstd_level: i32) -> Option<Compressed> {
+        let kind = data.kind().frame_kind();
+        let frame = data
+            .encode()
+            .map_err(|e| e.to_string())
+            .and_then(|raw| compress(&raw, zstd_level));
+        self.sent(route, kind, frame)
+    }
+
+    /// Records that a document or scene page at `route` rendered no data: why (logged once
+    /// per route).
+    pub(crate) fn no_data(&self, route: &str, reason: String) {
+        self.failed(route, reason);
+    }
+
+    /// Records the outcome of making a frame of `kind` for `route`.
+    fn sent(
+        &self,
+        route: &str,
+        kind: FrameKind,
+        frame: Result<Compressed, String>,
+    ) -> Option<Compressed> {
+        match frame {
             Ok(frame) => {
                 let size = FrameSize {
+                    kind,
                     raw: frame.uncompressed_len as usize,
                     compressed: frame.bytes.len(),
                 };
                 tracing::debug!(
                     route,
+                    kind = ?size.kind,
                     raw = size.raw,
                     compressed = size.compressed,
                     budget = FIRST_FLIGHT_BUDGET,
@@ -103,15 +152,20 @@ impl FirstFrames {
                 Some(frame)
             }
             Err(reason) => {
-                if self.record(route, FirstFrameOutcome::Failed(reason.clone())) {
-                    tracing::error!(
-                        route,
-                        error = %reason,
-                        "no first frame for this page (logged once per route; the page loads without one)"
-                    );
-                }
+                self.failed(route, reason);
                 None
             }
+        }
+    }
+
+    /// Records a failure of `route`'s frame, logged if it is the route's first.
+    fn failed(&self, route: &str, reason: String) {
+        if self.record(route, FirstFrameOutcome::Failed(reason.clone())) {
+            tracing::error!(
+                route,
+                error = %reason,
+                "no first frame for this page (logged once per route; the page loads without one)"
+            );
         }
     }
 
@@ -155,7 +209,7 @@ fn compress(raw: &[u8], level: i32) -> Result<Compressed, String> {
         .filter(|l| *l <= MAX_FRAME_BYTES)
         .ok_or_else(|| {
             format!(
-                "its first frame is {} bytes, over the frame limit",
+                "its frame would be {} bytes, over the frame limit",
                 raw.len()
             )
         })?;
@@ -179,6 +233,7 @@ mod tests {
         assert!(!frames.record("/a", failed()), "logged once");
         assert!(frames.record("/b", failed()), "another route logs its own");
         let size = FrameSize {
+            kind: FrameKind::FirstFrame,
             raw: 100,
             compressed: 40,
         };
@@ -191,6 +246,7 @@ mod tests {
     #[test]
     fn the_budget_is_the_compressed_size() {
         let size = |compressed| FrameSize {
+            kind: FrameKind::Document,
             raw: 100_000,
             compressed,
         };

@@ -11,7 +11,9 @@ use serde::de::DeserializeOwned;
 
 use crate::caps::CapabilityValue;
 pub use crate::doc::Document;
-pub use crate::meta::{BoxFuture, HandlerError, LoadError, Loaded, RouteParams, Wants};
+pub use crate::meta::{
+    BoxFuture, HandlerError, LoadError, Loaded, RenderError, Rendered, RouteParams, Wants,
+};
 pub use crate::rpc::DecodeLimits;
 use crate::rpc::{RpcError, RpcReturn};
 
@@ -37,6 +39,41 @@ where
         name: name.to_owned(),
         message: e.to_string(),
     })
+}
+
+/// Reads route parameter `name` as the type the page takes, for its render on the server.
+pub fn render_param<T>(params: &RouteParams, name: &str) -> Result<T, RenderError>
+where
+    T: FromStr,
+    T::Err: Display,
+{
+    route_param(params, name).map_err(|e| match e {
+        LoadError::BadParam { name, message } => RenderError::BadParam { name, message },
+        other => RenderError::BadParam {
+            name: name.to_owned(),
+            message: other.to_string(),
+        },
+    })
+}
+
+/// Runs a page's render on the server: a route value that does not parse, or a panic in the
+/// page, is a render error rather than a failed load (the props are still good).
+pub fn render_page(
+    render: impl FnOnce() -> Result<Rendered, RenderError>,
+) -> Result<Rendered, RenderError> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(render)) {
+        Ok(result) => result,
+        Err(panic) => Err(RenderError::Panicked(panic_message(&*panic))),
+    }
+}
+
+/// The message of a caught panic.
+fn panic_message(panic: &(dyn Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic with no message".to_owned())
 }
 
 /// A loader's `Result`, with its error as text and an HTTP status: a loader that fails with an

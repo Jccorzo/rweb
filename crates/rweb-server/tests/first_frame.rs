@@ -1,7 +1,7 @@
 //! Interactive pages' first frames, rendered by the server: the frame in a guest page's stream
 //! (the page's first render from its route values and props, compressed), its size on record,
-//! the frame-only request (the route header and the frame, nothing else), and a page whose
-//! render fails or panics, which loads without a frame.
+//! the frame-only request (the route header and the frame, nothing else; a document page's
+//! document), and a page whose render fails or panics, which loads without a frame.
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
@@ -174,10 +174,10 @@ async fn a_frame_only_request_gets_the_route_header_and_the_frame_and_nothing_el
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(bytes[5], StreamFlags::FRAME_ONLY.bits());
 
-    // A document page has no first frame: the route header alone.
+    // A document page has no first frame: the route header and its document instead.
     let (flags, frames) = stream(&server, "/orders/1", Some("frame")).await;
     assert_eq!(flags, StreamFlags::FRAME_ONLY);
-    assert_eq!(kinds(&frames), [0x01]);
+    assert_eq!(kinds(&frames), [0x01, 0x43]);
 
     // A loader that fails: its error, as in a load.
     let (_, frames) = stream(&server, "/orders/99", Some("frame")).await;

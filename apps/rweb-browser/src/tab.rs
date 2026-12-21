@@ -633,7 +633,9 @@ impl BrowserTab {
                 address,
                 progress: Progress::Code,
             },
-            TabState::AwaitingProps { .. } => LoadState::Loading {
+            // The page's data is on its way: its props, or a document or scene page drawn
+            // from its data.
+            TabState::AwaitingProps { .. } | TabState::AwaitingData { .. } => LoadState::Loading {
                 address,
                 progress: Progress::Props,
             },
@@ -1454,6 +1456,7 @@ impl BrowserTab {
                 TabState::Fetching { .. }
                     | TabState::Compiling { .. }
                     | TabState::AwaitingProps { .. }
+                    | TabState::AwaitingData { .. }
                     | TabState::Held { .. }
             )
         });

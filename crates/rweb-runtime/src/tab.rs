@@ -19,9 +19,20 @@
 //!                   with a banner,                        └──┘ render   │  │
 //!                   or an error page)                                    ▼  │ upgraded
 //!                                                                    Upgrading
+//!   Fetching ── page-data header ──▶ AwaitingData ── data decoded ──▶ Ready
 //!   any ── close ──▶ Closed
 //!   Ready / Failed ── local edit (devtools) ──▶ Ready
 //! ```
+//!
+//! # Pages drawn from data
+//!
+//! A runtime that draws document and scene pages from their data
+//! ([`crate::Runtime::with_page_data`]) says so in its page requests; the server answers such a
+//! page with a page-data stream: its route header and its `Document` or `Scene3dDesc`,
+//! rendered natively from the loader's props, and no code. The tab keeps it as a
+//! [`DataPage`]: nothing is requested, compiled or run for it, it holds no engine, no
+//! capability and no task, and rendering it returns the value as it came. Back, forward and
+//! reload treat it as any other page.
 //!
 //! A failed load, compile, render or upgrade keeps the last page that loaded and rendered (the
 //! view shows it with a banner and the diagnostic); with no such page the view is an error
@@ -35,9 +46,11 @@ use std::task::Waker;
 
 use hot_ui::types::TypeHint;
 use hot_ui::{CompileConfig, Ctx, HotEngine, HotTask, HotVal, RtVal, TaskStep, WireType};
+use rweb::data::PageData;
 use rweb::doc::Document;
 use rweb::scene::Scene3dDesc;
 use rweb_protocol::cookie::SiteContext;
+use rweb_protocol::frame::StreamFlags;
 use rweb_protocol::http::RequestMode;
 use rweb_protocol::page::PageParam;
 use rweb_protocol::payload::{CodeBundle, GuestModule as GuestOffer, ModuleManifest, RouteHeader};
@@ -198,6 +211,16 @@ pub enum TabState {
         /// The last good page, shown meanwhile.
         last_good: Option<PageId>,
     },
+    /// A page-data stream's route header is in: the page's data (its document or scene) is
+    /// on its way, and no code comes for it.
+    AwaitingData {
+        /// The navigation.
+        nav: NavId,
+        /// The path requested.
+        path: String,
+        /// The last good page, shown meanwhile.
+        last_good: Option<PageId>,
+    },
     /// A page whose stream announced a guest module, held for the embedder that runs it: its
     /// code is kept as it came, not compiled, while the guest shows the page. When the guest
     /// cannot run, [`TabHandle::compile_held`] compiles it and the page loads as any other.
@@ -251,6 +274,7 @@ impl TabState {
             Self::Fetching { .. } => "fetching",
             Self::Compiling { .. } => "compiling",
             Self::AwaitingProps { .. } => "awaiting-props",
+            Self::AwaitingData { .. } => "awaiting-data",
             Self::Held { .. } => "held",
             Self::Ready { .. } => "ready",
             Self::Rendering { .. } => "rendering",
@@ -265,7 +289,8 @@ impl TabState {
         match self {
             Self::Fetching { nav, .. }
             | Self::Compiling { nav, .. }
-            | Self::AwaitingProps { nav, .. } => Some(*nav),
+            | Self::AwaitingProps { nav, .. }
+            | Self::AwaitingData { nav, .. } => Some(*nav),
             _ => None,
         }
     }
@@ -279,6 +304,7 @@ impl TabState {
             Self::Fetching { last_good, .. }
             | Self::Compiling { last_good, .. }
             | Self::AwaitingProps { last_good, .. }
+            | Self::AwaitingData { last_good, .. }
             | Self::Failed { last_good, .. } => *last_good,
             // The guest shows it, not the tab.
             Self::Held { .. } | Self::Idle | Self::Closed => None,
@@ -293,6 +319,7 @@ impl TabState {
             | Self::Fetching { last_good, .. }
             | Self::Compiling { last_good, .. }
             | Self::AwaitingProps { last_good, .. }
+            | Self::AwaitingData { last_good, .. }
             | Self::Held { last_good, .. }
             | Self::Failed { last_good, .. } => *last_good,
             Self::Idle | Self::Closed => None,
@@ -378,6 +405,20 @@ pub enum TabEvent {
         caps: Vec<CapabilityHandle>,
         /// The guest module the stream announced for the page, if any.
         guest: Option<GuestOffer>,
+    },
+    /// A page-data stream's route header arrived: the page comes as its data.
+    DataHeader {
+        /// The navigation.
+        nav: NavId,
+    },
+    /// The page's data arrived and decoded: it becomes the tab's page.
+    DataReady {
+        /// The navigation.
+        nav: NavId,
+        /// The id the page gets.
+        page: PageId,
+        /// The page.
+        data: Box<DataPage>,
     },
     /// The props arrived for a page whose guest module the embedder runs: the page is held,
     /// its code not compiled.
@@ -501,6 +542,57 @@ impl LoadedPage {
     }
 }
 
+/// A page drawn from its data: the document or scene a document or scene page rendered on the
+/// server, kept as it came. It has no code, engine, capability or task.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DataPage {
+    /// The path it was loaded from.
+    pub path: String,
+    /// The route header it came with (no modules).
+    pub header: RouteHeader,
+    /// What the page rendered.
+    pub data: PageData,
+    /// The data's encoded size, which the tab's memory account counts for it.
+    pub bytes: usize,
+}
+
+/// A page the tab holds: loaded with its code, or drawn from its data.
+#[derive(Debug)]
+enum TabPage {
+    Code(Box<LoadedPage>),
+    Data(DataPage),
+}
+
+impl TabPage {
+    fn path(&self) -> &str {
+        match self {
+            Self::Code(p) => &p.path,
+            Self::Data(p) => &p.path,
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Code(p) => p.bytes(),
+            Self::Data(p) => p.bytes,
+        }
+    }
+
+    fn code(&self) -> Option<&LoadedPage> {
+        match self {
+            Self::Code(p) => Some(&**p),
+            Self::Data(_) => None,
+        }
+    }
+
+    fn code_mut(&mut self) -> Option<&mut LoadedPage> {
+        match self {
+            Self::Code(p) => Some(&mut **p),
+            Self::Data(_) => None,
+        }
+    }
+}
+
 /// What a page renders to.
 pub enum PageOutput<E> {
     /// A document (the SDK value the page built).
@@ -606,7 +698,7 @@ pub struct TabInstance<B: TabBackend> {
     state: TabState,
     next_nav: u64,
     next_page: u64,
-    pages: BTreeMap<PageId, LoadedPage>,
+    pages: BTreeMap<PageId, TabPage>,
     history: Vec<HistoryEntry>,
     cursor: Option<usize>,
     pending_target: Option<HistoryTarget>,
@@ -721,14 +813,28 @@ impl<B: TabBackend> TabInstance<B> {
         }
     }
 
-    /// A loaded page.
+    /// A page loaded with its code (`None` for one drawn from data: see
+    /// [`TabInstance::data_page`]).
     pub fn page(&self, id: PageId) -> Option<&LoadedPage> {
-        self.pages.get(&id)
+        self.pages.get(&id).and_then(TabPage::code)
     }
 
-    /// A loaded page, to change.
+    /// A page loaded with its code, to change.
     pub fn page_mut(&mut self, id: PageId) -> Option<&mut LoadedPage> {
-        self.pages.get_mut(&id)
+        self.pages.get_mut(&id).and_then(TabPage::code_mut)
+    }
+
+    /// A page drawn from its data (`None` for one loaded with its code).
+    pub fn data_page(&self, id: PageId) -> Option<&DataPage> {
+        match self.pages.get(&id) {
+            Some(TabPage::Data(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// The path a page the tab holds was loaded from.
+    fn page_path(&self, id: PageId) -> Option<&str> {
+        self.pages.get(&id).map(TabPage::path)
     }
 
     /// The pages the tab holds.
@@ -776,11 +882,14 @@ impl<B: TabBackend> TabInstance<B> {
             used.code += staged.program.bytes();
         }
         for (id, page) in &self.pages {
-            if Some(*id) == shown {
-                used.code += page.program.bytes();
-                used.props += page.props.as_ref().map_or(0, arena::value_bytes);
-            } else {
-                used.history += page.bytes();
+            match page {
+                TabPage::Code(page) if Some(*id) == shown => {
+                    used.code += page.program.bytes();
+                    used.props += page.props.as_ref().map_or(0, arena::value_bytes);
+                }
+                // A page drawn from data holds its data, as a code page holds its props.
+                TabPage::Data(page) if Some(*id) == shown => used.props += page.bytes,
+                page => used.history += page.bytes(),
             }
         }
         used
@@ -829,6 +938,39 @@ impl<B: TabBackend> TabInstance<B> {
                 },
                 Applied::Yes,
             ),
+            (
+                S::Fetching {
+                    nav,
+                    path,
+                    last_good,
+                },
+                TabEvent::DataHeader { nav: n },
+            ) if n == nav => (
+                S::AwaitingData {
+                    nav,
+                    path,
+                    last_good,
+                },
+                Applied::Yes,
+            ),
+            (
+                S::AwaitingData { nav, last_good, .. },
+                TabEvent::DataReady {
+                    nav: n,
+                    page: id,
+                    data,
+                },
+            ) if n == nav => {
+                self.pages.insert(id, TabPage::Data(*data));
+                self.record_history(id);
+                (
+                    S::Ready {
+                        page: id,
+                        last_good,
+                    },
+                    Applied::Yes,
+                )
+            }
             (S::Compiling { nav, last_good, .. }, TabEvent::Compiled { nav: n, staged })
                 if n == nav =>
             {
@@ -900,7 +1042,8 @@ impl<B: TabBackend> TabInstance<B> {
             (
                 S::Fetching { nav, last_good, .. }
                 | S::Compiling { nav, last_good, .. }
-                | S::AwaitingProps { nav, last_good, .. },
+                | S::AwaitingProps { nav, last_good, .. }
+                | S::AwaitingData { nav, last_good, .. },
                 TabEvent::LoadFailed { nav: n, error },
             ) if n == nav => {
                 self.pending_target = None;
@@ -916,7 +1059,8 @@ impl<B: TabBackend> TabInstance<B> {
             (
                 S::Fetching { last_good, .. }
                 | S::Compiling { last_good, .. }
-                | S::AwaitingProps { last_good, .. },
+                | S::AwaitingProps { last_good, .. }
+                | S::AwaitingData { last_good, .. },
                 TabEvent::Cancel,
             ) => {
                 self.pending_target = None;
@@ -1045,7 +1189,7 @@ impl<B: TabBackend> TabInstance<B> {
     }
 
     fn record_history(&mut self, page: PageId) {
-        let path = self.pages[&page].path.clone();
+        let path = self.pages[&page].path().to_owned();
         self.record_history_entry(path, Some(page));
     }
 
@@ -1089,7 +1233,7 @@ impl<B: TabBackend> TabInstance<B> {
             .copied()
             .collect();
         for id in gone {
-            if let Some(p) = self.pages.remove(&id) {
+            if let Some(TabPage::Code(p)) = self.pages.remove(&id) {
                 self.cache.borrow_mut().unpin(&p.program.items());
             }
         }
@@ -1115,7 +1259,7 @@ impl<B: TabBackend> TabInstance<B> {
 
     fn keep_page(&mut self, id: PageId, page: LoadedPage) -> PageId {
         self.cache.borrow_mut().pin(&page.program.items());
-        self.pages.insert(id, page);
+        self.pages.insert(id, TabPage::Code(Box::new(page)));
         id
     }
 
@@ -1168,7 +1312,7 @@ impl<B: TabBackend> TabInstance<B> {
         let limits = self.ctx.shared.limits;
         let heap =
             arena::run_heap_bound(&self.memory(), &limits.memory, limits.eval.max_heap_bytes);
-        if let Some(p) = self.pages.get_mut(&page) {
+        if let Some(p) = self.page_mut(page) {
             p.engine.set_limits(limits.eval.with_max_heap_bytes(heap));
         }
     }
@@ -1246,7 +1390,7 @@ impl<B: TabBackend> TabInstance<B> {
     /// notice; the failures of event handlers and tasks are kept for
     /// [`TabInstance::take_page_errors`].
     fn collect_state_resets(&mut self, page: PageId) {
-        if let Some(p) = self.pages.get(&page) {
+        if let Some(p) = self.page(page) {
             for d in p.engine.take_callback_errors() {
                 if d.message.starts_with("keyed state") {
                     self.notices.push(Notice::StateReset(Diagnostic::from(&d)));
@@ -1277,9 +1421,22 @@ impl<B: TabBackend> TabInstance<B> {
         cx: &mut B::Cx,
     ) -> Result<PageOutput<B::Element>, TabError> {
         let args = {
-            let p = self.pages.get(&page).ok_or_else(|| {
-                TabError::Render(Diagnostic::general("tab", "the page is no longer held"))
-            })?;
+            let p = match self.pages.get(&page) {
+                Some(TabPage::Code(p)) => p,
+                // A page drawn from data shows its data as it came: no code runs.
+                Some(TabPage::Data(p)) => {
+                    return Ok(match &p.data {
+                        PageData::Document(d) => PageOutput::Document(d.clone()),
+                        PageData::Scene(s) => PageOutput::Scene(s.clone()),
+                    });
+                }
+                None => {
+                    return Err(TabError::Render(Diagnostic::general(
+                        "tab",
+                        "the page is no longer held",
+                    )));
+                }
+            };
             page_args(p, &self.ctx).map_err(|e| match e {
                 ArgError::Cap(c) => TabError::Capability(c),
                 ArgError::Props(d) => TabError::Props(d),
@@ -1287,7 +1444,12 @@ impl<B: TabBackend> TabInstance<B> {
         };
         self.set_run_limits(page);
         self.ctx.page.set(Some(page));
-        let p = &self.pages[&page];
+        let Some(p) = self.page(page) else {
+            return Err(TabError::Render(Diagnostic::general(
+                "tab",
+                "the page is no longer held",
+            )));
+        };
         let value = p.engine.call(
             &self.backend,
             &p.entry.module,
@@ -1734,6 +1896,12 @@ impl<B: TabBackend> TabHandle<B> {
             } else {
                 RequestMode::Full
             },
+            // A code-only request is for a page whose props the embedder has: its code.
+            if inline_props.is_some() {
+                rweb_protocol::http::DataKinds::NONE
+            } else {
+                shared.draws_data.get()
+            },
             site,
             &limits,
             &ctx.stats,
@@ -1776,6 +1944,17 @@ impl<B: TabBackend> TabHandle<B> {
                         return Err(load_err(LoadError::Frames(
                             "the stream's route header is not a page's".into(),
                         )));
+                    }
+                    if stream.flags().contains(StreamFlags::PAGE_DATA) {
+                        // The page comes as its data: no code to assemble or compile.
+                        if inline_props.is_some() {
+                            return Err(load_err(LoadError::Frames(
+                                "page data in the answer to a code-only request".into(),
+                            )));
+                        }
+                        header = Some(h);
+                        self.borrow_mut().apply(TabEvent::DataHeader { nav });
+                        continue;
                     }
                     header = Some(h);
                     self.borrow_mut().apply(TabEvent::Header { nav });
@@ -1851,6 +2030,30 @@ impl<B: TabBackend> TabHandle<B> {
                     if runs_guests && guest.is_some() {
                         self.borrow_mut().frame(nav, bytes);
                     }
+                }
+                Some(StreamItem::Data { data, bytes }) => {
+                    let (Some(h), true) = (
+                        header.take(),
+                        matches!(self.borrow().state, TabState::AwaitingData { .. }),
+                    ) else {
+                        return Err(load_err(LoadError::Frames(
+                            "page data in a stream that is not a page-data stream".into(),
+                        )));
+                    };
+                    let mut tab = self.borrow_mut();
+                    let page = tab.reserve_page();
+                    tab.apply(TabEvent::DataReady {
+                        nav,
+                        page,
+                        data: Box::new(DataPage {
+                            path: path.to_owned(),
+                            header: h,
+                            data,
+                            bytes,
+                        }),
+                    });
+                    tab.enforce_memory();
+                    return Ok(());
                 }
                 Some(StreamItem::Delta(_)) => {}
                 Some(StreamItem::ServerError(e)) => {
@@ -2063,7 +2266,7 @@ impl<B: TabBackend> TabHandle<B> {
             .into_iter()
             .filter(|r| r.page.is_some() && r.page == shown)
             .filter_map(|r| {
-                let path = &tab.pages.get(&r.page?)?.path;
+                let path = tab.page_path(r.page?)?;
                 crate::nav::resolve(&ctx.origin, path, &r.target).ok()
             })
             .collect()
@@ -2077,8 +2280,8 @@ impl<B: TabBackend> TabHandle<B> {
         let current = tab
             .state
             .shown()
-            .and_then(|p| tab.pages.get(&p))
-            .map_or("/", |p| p.path.as_str());
+            .and_then(|p| tab.page_path(p))
+            .unwrap_or("/");
         crate::nav::resolve(&ctx.origin, current, href)
     }
 
@@ -2106,7 +2309,7 @@ impl<B: TabBackend> TabHandle<B> {
             .map_err(|e| TabError::Load(Diagnostic::general(&header.target, e.to_string())))?;
         let merged = {
             let tab = self.borrow();
-            let Some(p) = tab.pages.get(&page) else {
+            let Some(p) = tab.page(page) else {
                 return Err(TabError::Load(Diagnostic::general(
                     &header.target,
                     "the page that made the call is gone",
@@ -2187,7 +2390,7 @@ impl<B: TabBackend> TabHandle<B> {
             return fail(self, TabError::Compile(ds));
         }
         let mut tab = self.borrow_mut();
-        let Some(p) = tab.pages.get_mut(&page) else {
+        let Some(p) = tab.page_mut(page) else {
             drop(tab);
             return fail(
                 self,
@@ -2255,10 +2458,7 @@ impl<B: TabBackend> TabHandle<B> {
                     "the page is not the one the tab shows, or a navigation is in flight",
                 ));
             }
-            let p = tab
-                .pages
-                .get(&page)
-                .ok_or_else(|| refuse("the page is gone"))?;
+            let p = tab.page(page).ok_or_else(|| refuse("the page is gone"))?;
             if !p.program.modules.iter().any(|m| m.name == module) {
                 return Err(refuse("the page has no module of that name"));
             }
@@ -2289,8 +2489,7 @@ impl<B: TabBackend> TabHandle<B> {
         {
             let mut tab = self.borrow_mut();
             let p = tab
-                .pages
-                .get_mut(&page)
+                .page_mut(page)
                 .ok_or_else(|| refuse("the page is gone"))?;
             let mut errors = Vec::new();
             for m in &program.modules {
@@ -2318,8 +2517,7 @@ impl<B: TabBackend> TabHandle<B> {
     fn stub(&self, page: PageId, name: &str) -> Result<crate::program::RpcStub, String> {
         let tab = self.borrow();
         let p = tab
-            .pages
-            .get(&page)
+            .page(page)
             .ok_or("the page that made the call is gone")?;
         p.program
             .stubs
@@ -2336,8 +2534,7 @@ impl<B: TabBackend> TabHandle<B> {
     ) -> Result<Vec<u8>, String> {
         let tab = self.borrow();
         let p = tab
-            .pages
-            .get(&page)
+            .page(page)
             .ok_or("the page that made the call is gone")?;
         p.engine
             .with_types(|reg| {
@@ -2361,8 +2558,7 @@ impl<B: TabBackend> TabHandle<B> {
     ) -> Result<HotVal, String> {
         let tab = self.borrow();
         let p = tab
-            .pages
-            .get(&page)
+            .page(page)
             .ok_or("the page that made the call is gone")?;
         let limits = tab.ctx.shared.limits.wire;
         p.engine

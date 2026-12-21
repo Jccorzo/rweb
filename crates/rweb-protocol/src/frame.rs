@@ -5,7 +5,7 @@
 //! ```text
 //! stream header   [u8; 4] magic = "RWEB"
 //!                 u8      protocol major = 1
-//!                 u8      stream flags (StreamFlags; bits 5..7 must be 0)
+//!                 u8      stream flags (StreamFlags; bits 6..7 must be 0)
 //! frame header    u8      kind (FrameKind)
 //!                 u32 LE  uncompressed payload length
 //!                 u32 LE  payload length on the wire
@@ -52,13 +52,33 @@
 //! Being in the extension range, all three are skipped by a decoder that predates them, which
 //! then reads the stream exactly as without them.
 //!
+//! Two more carry what a document page or a 3D scene page renders, for a client that draws
+//! such pages from data:
+//!
+//! - `DOCUMENT_ZSTD` (`0x43`, [`Frame::Document`]): zstd-compressed postcard bytes of the
+//!   page's `Document` (the SDK's value).
+//! - `SCENE_ZSTD` (`0x44`, [`Frame::Scene`]): zstd-compressed postcard bytes of the page's
+//!   `Scene3dDesc`.
+//!
+//! Their payloads are opaque to this crate; they are versioned with the protocol. Each comes
+//! at most once, as the last frame of a page-data stream or of a frame-only stream.
+//!
+//! # Page-data streams
+//!
+//! A stream flagged [`StreamFlags::PAGE_DATA`] (the answer to a client that said it draws
+//! document or scene pages from data, for such a page) holds the route header, with no item
+//! bundled, then exactly one `DOCUMENT_ZSTD` or `SCENE_ZSTD`, and nothing else: no code, no
+//! guest module, no props. A server sends it only to a client that asked, so a decoder that
+//! predates the flag never sees one (and would refuse its reserved bit).
+//!
 //! # Frame-only streams
 //!
 //! A stream flagged [`StreamFlags::FRAME_ONLY`] (the answer to an `X-Rweb-Mode: frame`
 //! request) holds the route header, with no item bundled, then at most one `FIRST_FRAME_ZSTD`,
 //! and nothing else: no code, no guest module, no input, no props. It may end right after the
-//! route header (the page has no first frame). A stream cannot be both code-only and
-//! frame-only.
+//! route header (the page has no first frame). For a document or scene page, the frame is
+//! its `DOCUMENT_ZSTD` or `SCENE_ZSTD` instead of a first frame. A stream is at most one of
+//! code-only, frame-only and page-data.
 //!
 //! # Unknown frame kinds
 //!
@@ -99,18 +119,21 @@ impl StreamFlags {
     /// Bit 4: the stream carries the route header and the page's first frame only (a `frame`
     /// mode request): no code, no guest module, no props.
     pub const FRAME_ONLY: Self = Self(1 << 4);
+    /// Bit 5: the stream carries the route header and the page's data only (a document page's
+    /// `DOCUMENT_ZSTD` or a scene page's `SCENE_ZSTD`): no code, no guest module, no props.
+    pub const PAGE_DATA: Self = Self(1 << 5);
     /// No flags.
     pub const NONE: Self = Self(0);
 
-    const KNOWN: u8 = 0b1_1111;
+    const KNOWN: u8 = 0b11_1111;
 
     /// Reads the flags byte, refusing reserved bits and flags that exclude each other
-    /// (code-only and frame-only).
+    /// (at most one of code-only, frame-only and page-data).
     pub const fn from_bits(bits: u8) -> Result<Self, FrameError> {
-        let both = Self::CODE_ONLY.0 | Self::FRAME_ONLY.0;
+        let exclusive = bits & (Self::CODE_ONLY.0 | Self::FRAME_ONLY.0 | Self::PAGE_DATA.0);
         if bits & !Self::KNOWN != 0 {
             Err(FrameError::ReservedFlags(bits))
-        } else if bits & both == both {
+        } else if exclusive.count_ones() > 1 {
             Err(FrameError::ConflictingFlags(bits))
         } else {
             Ok(Self(bits))
@@ -150,6 +173,7 @@ impl fmt::Debug for StreamFlags {
             (Self::LIVE_STREAM, "LIVE_STREAM"),
             (Self::CODE_ONLY, "CODE_ONLY"),
             (Self::FRAME_ONLY, "FRAME_ONLY"),
+            (Self::PAGE_DATA, "PAGE_DATA"),
         ];
         f.debug_set()
             .entries(
@@ -184,6 +208,10 @@ pub enum FrameKind {
     /// `0x42`: an optional extension with the page's first frame, rendered by the server: a
     /// zstd-compressed view snapshot batch.
     FirstFrame = 0x42,
+    /// `0x43`: a document page's data: zstd-compressed postcard bytes of its `Document`.
+    Document = 0x43,
+    /// `0x44`: a 3D scene page's data: zstd-compressed postcard bytes of its `Scene3dDesc`.
+    Scene = 0x44,
     /// `0x7F`: the server failed ([`ServerError`]); the stream ends.
     ServerError = 0x7F,
 }
@@ -201,7 +229,7 @@ pub enum KindClass {
 
 impl FrameKind {
     /// Every known kind.
-    pub const ALL: [FrameKind; 9] = [
+    pub const ALL: [FrameKind; 11] = [
         Self::RouteHeader,
         Self::CodeBundle,
         Self::InitialProps,
@@ -210,6 +238,8 @@ impl FrameKind {
         Self::GuestModule,
         Self::GuestInput,
         Self::FirstFrame,
+        Self::Document,
+        Self::Scene,
         Self::ServerError,
     ];
 
@@ -231,7 +261,7 @@ impl FrameKind {
     pub const fn is_compressed(self) -> bool {
         matches!(
             self,
-            Self::CodeBundle | Self::DeferredCode | Self::FirstFrame
+            Self::CodeBundle | Self::DeferredCode | Self::FirstFrame | Self::Document | Self::Scene
         )
     }
 }
@@ -265,6 +295,10 @@ pub enum Frame {
     GuestInput(GuestInput),
     /// `FIRST_FRAME_ZSTD`: the page's first frame, a compressed view snapshot batch.
     FirstFrame(Compressed),
+    /// `DOCUMENT_ZSTD`: a document page's data, compressed.
+    Document(Compressed),
+    /// `SCENE_ZSTD`: a scene page's data, compressed.
+    Scene(Compressed),
     /// `SERVER_ERROR`.
     ServerError(ServerError),
 }
@@ -281,6 +315,8 @@ impl Frame {
             Self::GuestModule(_) => FrameKind::GuestModule,
             Self::GuestInput(_) => FrameKind::GuestInput,
             Self::FirstFrame(_) => FrameKind::FirstFrame,
+            Self::Document(_) => FrameKind::Document,
+            Self::Scene(_) => FrameKind::Scene,
             Self::ServerError(_) => FrameKind::ServerError,
         }
     }
@@ -397,9 +433,11 @@ pub enum StreamPhase {
     /// A guest stream's first frame arrived: its `GUEST_INPUT` (or, without one, the props)
     /// comes next.
     GuestFramed,
-    /// A frame-only stream's route header arrived: its first frame comes next, or the stream
-    /// ends.
+    /// A frame-only stream's route header arrived: its first frame (or, for a document or
+    /// scene page, its data) comes next, or the stream ends.
     AwaitingFrame,
+    /// A page-data stream's route header arrived: the page's data comes next.
+    AwaitingData,
     /// Everything the first render needs has arrived; only optional frames may follow.
     Tail,
     /// A `SERVER_ERROR` arrived: the stream is over.
@@ -422,6 +460,8 @@ pub enum SequenceError {
     Truncated(StreamPhase),
     /// A frame-only stream's route header bundles code.
     CodeInFrameOnly,
+    /// A page-data stream's route header bundles code.
+    CodeInPageData,
 }
 
 impl fmt::Display for SequenceError {
@@ -436,6 +476,9 @@ impl fmt::Display for SequenceError {
             Self::Truncated(phase) => write!(f, "stream ended while {phase:?}"),
             Self::CodeInFrameOnly => {
                 f.write_str("the route header of a frame-only stream bundles code")
+            }
+            Self::CodeInPageData => {
+                f.write_str("the route header of a page-data stream bundles code")
             }
         }
     }
@@ -452,9 +495,14 @@ impl StreamPhase {
             (_, FrameKind::ServerError) => true,
             (Self::AwaitingRouteHeader | Self::AwaitingGuestHeader, FrameKind::RouteHeader) => true,
             // A guest module is for a page's first render, so never in a code-only stream, and
-            // a frame-only stream carries no code to run.
+            // frame-only and page-data streams carry no code to run.
             (Self::AwaitingRouteHeader, FrameKind::GuestModule) => {
-                !flags.contains(StreamFlags::CODE_ONLY) && !flags.contains(StreamFlags::FRAME_ONLY)
+                !flags.contains(StreamFlags::CODE_ONLY)
+                    && !flags.contains(StreamFlags::FRAME_ONLY)
+                    && !flags.contains(StreamFlags::PAGE_DATA)
+            }
+            (Self::AwaitingFrame | Self::AwaitingData, FrameKind::Document | FrameKind::Scene) => {
+                true
             }
             (Self::AwaitingCode | Self::AwaitingGuestCode, FrameKind::CodeBundle) => true,
             (Self::AwaitingGuestInput | Self::GuestFramed, FrameKind::GuestInput) => true,
@@ -511,6 +559,13 @@ impl StreamPhase {
                 }
                 Self::AwaitingFrame
             }
+            Frame::RouteHeader(header) if flags.contains(StreamFlags::PAGE_DATA) => {
+                if header.bundles_code() {
+                    return Err(SequenceError::CodeInPageData);
+                }
+                Self::AwaitingData
+            }
+            Frame::Document(_) | Frame::Scene(_) => Self::Tail,
             Frame::FirstFrame(_) => match self {
                 Self::AwaitingGuestInput => Self::GuestFramed,
                 Self::AwaitingFrame => Self::Tail,
@@ -545,7 +600,8 @@ pub enum FrameError {
     UnsupportedVersion(u8),
     /// Reserved stream flag bits were set.
     ReservedFlags(u8),
-    /// Stream flags that exclude each other were set together (code-only and frame-only).
+    /// Stream flags that exclude each other were set together (more than one of code-only,
+    /// frame-only and page-data).
     ConflictingFlags(u8),
     /// An unknown frame kind outside the ignorable range.
     UnknownKind(u8),
@@ -602,7 +658,7 @@ impl fmt::Display for FrameError {
             Self::ReservedFlags(bits) => write!(f, "reserved stream flags set: {bits:#04x}"),
             Self::ConflictingFlags(bits) => write!(
                 f,
-                "stream flags {bits:#04x} are both code-only and frame-only"
+                "stream flags {bits:#04x} set more than one of code-only, frame-only and page-data"
             ),
             Self::UnknownKind(kind) => write!(f, "unknown frame kind {kind:#04x}"),
             Self::FrameTooLarge { kind, len, limit } => write!(
@@ -939,6 +995,14 @@ impl FrameDecoder {
                 uncompressed_len,
                 bytes: payload,
             }),
+            FrameKind::Document => Frame::Document(Compressed {
+                uncompressed_len,
+                bytes: payload,
+            }),
+            FrameKind::Scene => Frame::Scene(Compressed {
+                uncompressed_len,
+                bytes: payload,
+            }),
             FrameKind::ServerError => {
                 Frame::ServerError(ServerError::decode(&payload).map_err(payload_error)?)
             }
@@ -1015,9 +1079,11 @@ impl FrameEncoder {
                 encoded = input.encode();
                 (encoded.len(), &encoded)
             }
-            Frame::CodeBundle(c) | Frame::DeferredCode(c) | Frame::FirstFrame(c) => {
-                (c.uncompressed_len as usize, &c.bytes)
-            }
+            Frame::CodeBundle(c)
+            | Frame::DeferredCode(c)
+            | Frame::FirstFrame(c)
+            | Frame::Document(c)
+            | Frame::Scene(c) => (c.uncompressed_len as usize, &c.bytes),
             Frame::InitialProps(bytes) | Frame::StreamDelta(bytes) => (bytes.len(), bytes),
         };
         let too_large = |len: usize| u32::try_from(len).ok().filter(|l| *l <= MAX_FRAME_BYTES);
@@ -1236,8 +1302,8 @@ mod tests {
             Err(FrameError::UnsupportedVersion(2))
         );
         assert_eq!(
-            decode_all(b"RWEB\x01\x20", limits),
-            Err(FrameError::ReservedFlags(0x20))
+            decode_all(b"RWEB\x01\x40", limits),
+            Err(FrameError::ReservedFlags(0x40))
         );
         assert_eq!(
             decode_all(&header_then(0x06, 0, 0), limits),
@@ -1599,11 +1665,134 @@ mod tests {
             decode_all(b"RWEB\x01\x18", FrameLimits::DEFAULT),
             Err(FrameError::ConflictingFlags(0b1_1000))
         );
-        // Bit 5 is still reserved.
+        // Bit 6 is still reserved.
         assert_eq!(
-            StreamFlags::from_bits(0b10_0000),
-            Err(FrameError::ReservedFlags(0b10_0000))
+            StreamFlags::from_bits(0b100_0000),
+            Err(FrameError::ReservedFlags(0b100_0000))
         );
+    }
+
+    fn document() -> Frame {
+        Frame::Document(Compressed {
+            uncompressed_len: 30,
+            bytes: vec![3; 9],
+        })
+    }
+
+    fn scene() -> Frame {
+        Frame::Scene(Compressed {
+            uncompressed_len: 20,
+            bytes: vec![4; 7],
+        })
+    }
+
+    #[test]
+    fn a_page_data_stream_is_the_route_header_and_the_page_s_data() {
+        let data = StreamFlags::PAGE_DATA;
+        for frames in [
+            vec![route(false), document()],
+            vec![route(false), scene()],
+            // The loader failed after all.
+            vec![
+                route(false),
+                Frame::ServerError(ServerError {
+                    status: 404,
+                    message: "no such order".into(),
+                }),
+            ],
+        ] {
+            let bytes = stream(data, &frames).unwrap();
+            assert_eq!(bytes[5], 0b10_0000);
+            assert_eq!(decode_all(&bytes, FrameLimits::DEFAULT).unwrap(), frames);
+        }
+        assert_eq!(with_kind_byte(document(), data), 0x43);
+        assert_eq!(with_kind_byte(scene(), data), 0x44);
+        assert!(FrameKind::Document.is_compressed() && FrameKind::Scene.is_compressed());
+        assert_eq!(
+            FrameKind::classify(0x43),
+            KindClass::Known(FrameKind::Document)
+        );
+        assert_eq!(
+            FrameKind::classify(0x44),
+            KindClass::Known(FrameKind::Scene)
+        );
+
+        let refused = |frames: &[Frame]| stream(data, frames).is_err();
+        let code = Frame::CodeBundle(Compressed {
+            uncompressed_len: 0,
+            bytes: Vec::new(),
+        });
+        // No code, no module, no input, no props, no first frame, and the data must come.
+        assert_eq!(
+            stream(data, &[route(true), code.clone()]),
+            Err(FrameError::Sequence(SequenceError::CodeInPageData))
+        );
+        assert!(refused(&[module(), route(false), document()]));
+        assert!(refused(&[route(false), input(), document()]));
+        assert!(refused(&[route(false), Frame::InitialProps(vec![1])]));
+        assert!(refused(&[route(false), first_frame()]));
+        assert!(refused(&[route(false), document(), document()]));
+        assert!(refused(&[route(false), document(), scene()]));
+        assert!(refused(&[
+            route(false),
+            document(),
+            Frame::InitialProps(vec![1])
+        ]));
+        assert!(refused(&[document(), route(false)]));
+        assert_eq!(
+            stream(data, &[route(false)]),
+            Err(FrameError::Sequence(SequenceError::Truncated(
+                StreamPhase::AwaitingData
+            )))
+        );
+        // At most one of code-only, frame-only and page-data, on either side.
+        for other in [StreamFlags::CODE_ONLY, StreamFlags::FRAME_ONLY] {
+            let both = (data | other).bits();
+            assert_eq!(
+                StreamFlags::from_bits(both),
+                Err(FrameError::ConflictingFlags(both))
+            );
+            assert_eq!(
+                decode_all(&[b'R', b'W', b'E', b'B', 1, both], FrameLimits::DEFAULT),
+                Err(FrameError::ConflictingFlags(both))
+            );
+        }
+        // The data frames belong to page-data and frame-only streams only.
+        assert!(stream(StreamFlags::NONE, &[route(false), document()]).is_err());
+        assert!(
+            stream(
+                StreamFlags::NONE,
+                &[route(false), Frame::InitialProps(vec![1]), scene()]
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_frame_only_stream_answers_a_document_or_scene_page_with_its_data() {
+        let only = StreamFlags::FRAME_ONLY;
+        for frames in [vec![route(false), document()], vec![route(false), scene()]] {
+            let bytes = stream(only, &frames).unwrap();
+            assert_eq!(decode_all(&bytes, FrameLimits::DEFAULT).unwrap(), frames);
+            // A decoder that predates the data frames skips them: the stream it reads is a
+            // frame-only stream of a page with no first frame.
+            assert_eq!(
+                strip(&bytes, &[0x43, 0x44]),
+                stream(only, &[route(false)]).unwrap()
+            );
+        }
+        let refused = |frames: &[Frame]| stream(only, frames).is_err();
+        assert!(refused(&[route(false), first_frame(), document()]));
+        assert!(refused(&[route(false), document(), first_frame()]));
+        assert!(refused(&[route(false), scene(), scene()]));
+    }
+
+    fn with_kind_byte(frame: Frame, flags: StreamFlags) -> u8 {
+        let mut enc = FrameEncoder::new(flags);
+        enc.push(&route(false)).unwrap();
+        enc.take_bytes();
+        enc.push(&frame).unwrap();
+        enc.take_bytes()[0]
     }
 
     fn with_first_byte(frame: Frame) -> u8 {

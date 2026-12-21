@@ -396,9 +396,9 @@ impl AppBundle {
                 decl.has_loader.to_string(),
             );
             mismatch(
-                "its own document",
-                meta.renders_document.to_string(),
-                decl.renders_document.to_string(),
+                "its output as data",
+                format!("{:?}", meta.data),
+                format!("{:?}", decl.data),
             );
             match meta.pattern() {
                 Ok(pattern) => routes.push(BoundRoute {

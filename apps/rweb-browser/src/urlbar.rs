@@ -66,7 +66,8 @@ pub enum Progress {
     Fetching,
     /// The route header is in; the code is being assembled and compiled.
     Code,
-    /// The code compiled; the page's data is on its way.
+    /// The page's data is on its way: its props once its code compiled, or a document or
+    /// scene page drawn from its data, which comes with no code.
     Props,
     /// The answer was an HTML page: a web surface is loading it.
     WebPage,

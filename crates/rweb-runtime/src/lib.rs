@@ -134,6 +134,7 @@ impl Runtime {
                 grants: RefCell::new(GrantTable::new()),
                 kv: RefCell::new(HashMap::new()),
                 runs_guests: Cell::new(false),
+                draws_data: Cell::new(rweb_protocol::http::DataKinds::NONE),
             }),
             stores: None,
             caches: RefCell::new(HashMap::new()),
@@ -152,6 +153,22 @@ impl Runtime {
         self.guest_engine = Some(engine);
         self.shared.runs_guests.set(true);
         self
+    }
+
+    /// The same runtime, asking for pages of the kinds in `kinds` as their data: a document
+    /// page comes as its `Document` and a scene page as its `Scene3dDesc`, rendered by the
+    /// server, and the tab requests, compiles and runs no code for them (see `docs/RUNTIME.md`).
+    /// The embedder must draw what such a page shows ([`tab::PageOutput::Document`] and
+    /// [`tab::PageOutput::Scene`]) as it would the value the page's code returns. Without it
+    /// (the default) every page comes with its code, as an older client's does.
+    pub fn with_page_data(self, kinds: rweb_protocol::http::DataKinds) -> Self {
+        self.shared.draws_data.set(kinds);
+        self
+    }
+
+    /// The kinds of page the runtime asks for as their data ([`Runtime::with_page_data`]).
+    pub fn page_data(&self) -> rweb_protocol::http::DataKinds {
+        self.shared.draws_data.get()
     }
 
     /// The guest engine, if the embedder gave one.

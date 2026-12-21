@@ -2,6 +2,7 @@
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote, quote_spanned};
+use rweb_protocol::http::DataKind;
 use rweb_protocol::page::{self, PageArgs, PageParam};
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
@@ -31,7 +32,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
         };
         syn::Error::new(span, e.message)
     })?;
-    let renders_document = signature.renders_document(&func.sig);
+    let data_kind = signature.data_kind(&func.sig);
 
     let name = func.sig.ident.unraw();
     let ident = &func.sig.ident;
@@ -63,7 +64,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
         }
     };
 
-    let document = if renders_document {
+    let rendered = if let Some(kind) = data_kind {
         let mut lets = Vec::new();
         let mut call_args = Vec::new();
         for (index, (param, input)) in signature.params.iter().zip(&func.sig.inputs).enumerate() {
@@ -89,24 +90,48 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
                         }
                         other => quote!(#other),
                     };
-                    quote!(::rweb::__private::route_param::<#ty>(&__rweb_params, #route_name)?)
+                    quote!(::rweb::__private::render_param::<#ty>(&__rweb_params, #route_name)?)
                 }
                 PageParam::Capability(_) => {
                     quote!(::rweb::__private::server_capability::<#ty>())
                 }
                 PageParam::Context(_) => {
-                    unreachable!("a page that takes a context does not render its document")
+                    unreachable!("a page that takes a context is not rendered on the server")
                 }
             };
             lets.push(quote!(let #var = #value;));
             call_args.push(if by_ref { quote!(&#var) } else { quote!(#var) });
         }
+        let rendered = match kind {
+            DataKind::Document => {
+                quote!(::rweb::__private::Rendered::Document(#ident(#(#call_args),*)))
+            }
+            DataKind::Scene => quote!(::rweb::__private::Rendered::Scene {
+                scene: ::std::boxed::Box::new(#ident(#(#call_args),*)),
+                described: ::rweb::__private::describe_props(&__rweb_props),
+            }),
+        };
         quote!({
             #(#lets)*
-            #ident(#(#call_args),*)
+            ::core::result::Result::Ok(#rendered)
         })
     } else {
-        quote!(::rweb::__private::describe_props(&__rweb_props))
+        quote!(::core::result::Result::Ok(
+            ::rweb::__private::Rendered::Described(::rweb::__private::describe_props(
+                &__rweb_props
+            ))
+        ))
+    };
+    let data = match data_kind {
+        Some(DataKind::Document) => {
+            quote!(::core::option::Option::Some(
+                ::rweb::data::DataKind::Document
+            ))
+        }
+        Some(DataKind::Scene) => {
+            quote!(::core::option::Option::Some(::rweb::data::DataKind::Scene))
+        }
+        None => quote!(::core::option::Option::None),
     };
 
     let (guest, first_frame) = match guest_adapter(&func, &signature, &name, &vis, route_str) {
@@ -131,15 +156,15 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
             ::std::boxed::Box::pin(async move {
                 #props
                 let __rweb_bytes = ::rweb::__private::encode_props(&__rweb_props)?;
-                let __rweb_document = match __rweb_wants {
+                let __rweb_rendered = match __rweb_wants {
                     ::rweb::__private::Wants::Props => ::core::option::Option::None,
-                    ::rweb::__private::Wants::PropsAndDocument => {
-                        ::core::option::Option::Some(#document)
-                    }
+                    ::rweb::__private::Wants::PropsAndRender => ::core::option::Option::Some(
+                        ::rweb::__private::render_page(|| #rendered),
+                    ),
                 };
                 ::core::result::Result::Ok(::rweb::__private::Loaded {
                     props: __rweb_bytes,
-                    document: __rweb_document,
+                    rendered: __rweb_rendered,
                 })
             })
         }
@@ -153,7 +178,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
             function: #name_str,
             capabilities: ::rweb::__private::capability_mask(#caps),
             has_loader: #has_loader,
-            renders_document: #renders_document,
+            data: #data,
             load: #load_ident,
             first_frame: #first_frame,
             file: ::core::file!(),
@@ -293,8 +318,10 @@ mod tests {
         assert!(out.contains("let __rweb_props : Order"));
         assert!(out.contains("capability_mask (1u32)"));
         assert!(out.contains("has_loader : true"));
-        assert!(out.contains("renders_document : false"));
+        assert!(out.contains("data : :: core :: option :: Option :: None"));
         assert!(out.contains("describe_props (& __rweb_props)"));
+        assert!(out.contains("Wants :: PropsAndRender"));
+        assert!(out.contains("render_page"));
         assert_eq!(out.matches("# [cfg (feature = \"ssr\")]").count(), 2);
     }
 
@@ -354,11 +381,33 @@ mod tests {
         )
         .unwrap()
         .to_string();
-        assert!(out.contains("renders_document : true"));
         assert!(out.contains(
-            "route_param :: < :: std :: string :: String > (& __rweb_params , \"name\")"
+            "data : :: core :: option :: Option :: Some (:: rweb :: data :: DataKind :: Document)"
+        ));
+        assert!(out.contains(
+            "render_param :: < :: std :: string :: String > (& __rweb_params , \"name\")"
         ));
         assert!(out.contains("server_capability :: < Navigator > ()"));
-        assert!(out.contains("user (& __rweb_arg_0 , & __rweb_arg_1)"));
+        assert!(out.contains("Rendered :: Document (user (& __rweb_arg_0 , & __rweb_arg_1))"));
+    }
+
+    #[test]
+    fn scene_pages_are_rendered_on_the_server_too() {
+        let out = expand(
+            "\"/showroom\"".parse().unwrap(),
+            "pub fn showroom() -> Scene3dDesc { todo!() }"
+                .parse()
+                .unwrap(),
+        )
+        .unwrap()
+        .to_string();
+        assert!(out.contains(
+            "data : :: core :: option :: Option :: Some (:: rweb :: data :: DataKind :: Scene)"
+        ));
+        assert!(out.contains("scene : :: std :: boxed :: Box :: new (showroom ())"));
+        assert!(
+            out.contains("described : :: rweb :: __private :: describe_props (& __rweb_props)")
+        );
+        assert!(!out.contains("__rweb_guest"));
     }
 }

@@ -46,7 +46,9 @@ pub fn guest_engine() -> Result<Rc<dyn rweb_runtime::guest::GuestEngine>, String
 }
 
 /// The browser's runtime: over `fetcher` and `embedder` with `limits`, timing transfers from
-/// now, and keeping symbol caches under `cache_dir` when given (else in memory).
+/// now, asking for document and scene pages as their data (the browser draws documents in
+/// `rweb_flow`'s view and scenes in `rweb_3d`'s, with no page code run for them), and keeping
+/// symbol caches under `cache_dir` when given (else in memory).
 pub fn runtime(
     fetcher: Rc<dyn Fetcher>,
     embedder: Rc<dyn Embedder>,
@@ -54,7 +56,9 @@ pub fn runtime(
     cache_dir: Option<std::path::PathBuf>,
 ) -> Runtime {
     let start = Instant::now();
-    let rt = Runtime::new(fetcher, embedder, limits).with_clock(Rc::new(move || start.elapsed()));
+    let rt = Runtime::new(fetcher, embedder, limits)
+        .with_clock(Rc::new(move || start.elapsed()))
+        .with_page_data(rweb_protocol::http::DataKinds::ALL);
     match cache_dir {
         Some(dir) => rt.with_cache_dir(dir),
         None => rt,
