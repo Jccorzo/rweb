@@ -1,6 +1,6 @@
 //! The wasm shell's files through the example's router: immutable caching keyed by the set's
-//! hash, entity tags, content types, the module script in pages only when a shell is
-//! configured, and `404` for every path that is not one of its files.
+//! hash, entity tags, content types, no page loading it without a guest module, and `404` for
+//! every path that is not one of its files.
 
 use axum::body::Body;
 use bytes::Bytes;
@@ -160,50 +160,30 @@ async fn unknown_hashes_names_and_hostile_paths_are_404() {
 }
 
 #[tokio::test]
-async fn pages_load_the_shell_only_when_one_is_configured() {
+async fn without_a_guest_module_no_page_loads_the_shell() {
     let shell = shell();
     let with = server(Some(shell.clone()));
-    let without = server(None);
-    let page = |accept: &str| {
-        Request::get("/orders/1")
+    let page = |path: &str, accept: &str| {
+        Request::get(path)
             .header("accept", accept)
             .body(Body::empty())
             .unwrap()
     };
-    let r = call(&with, page(BROWSER)).await;
-    assert_eq!(r.status, StatusCode::OK);
-    let html = r.text();
-    let script = format!(
-        "<script type=\"module\" src=\"/_rweb/shell/{}/boot.js\"></script>",
-        shell.hash()
-    );
-    assert!(html.contains(&script), "{html}");
-    assert!(html.contains(&format!(
-        "<link rel=\"preload\" href=\"/_rweb/shell/{}/rweb_wasm_shell_bg.wasm\" as=\"fetch\" type=\"application/wasm\" crossorigin>",
-        shell.hash()
-    )));
-    // The script loads after the head; the page's content and boot data are in the HTML.
-    assert!(html.find(&script).unwrap() < html.find("<main>").unwrap());
-    assert!(html.contains("<main>\n<article>\n"));
-    assert!(html.contains("id=\"rweb-boot\""));
-
-    let r = call(&without, page(BROWSER)).await;
-    assert!(!r.text().contains("/_rweb/shell/"));
-    assert_eq!(r.text().matches("<script").count(), 1, "the boot data only");
-
-    // Error pages have no boot data and load no shell.
-    let r = call(
-        &with,
-        Request::get("/nope")
-            .header("accept", BROWSER)
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
+    // A document page, and the interactive page with no guest module to run it: the HTML is
+    // the page, with no script (`crates/rweb-server/tests/guest_module.rs` has the pages a
+    // guest runs).
+    for path in ["/orders/1", "/orders/1/actions"] {
+        let r = call(&with, page(path, BROWSER)).await;
+        assert_eq!(r.status, StatusCode::OK);
+        let html = r.text();
+        assert!(!html.contains("/_rweb/shell/"), "{html}");
+        assert!(!html.contains("<script"), "{html}");
+    }
+    // Error pages load nothing.
+    let r = call(&with, page("/nope", BROWSER)).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
     assert!(!r.text().contains("<script"));
-
     // Markdown is untouched.
-    let r = call(&with, page("text/markdown")).await;
+    let r = call(&with, page("/orders/1", "text/markdown")).await;
     assert!(!r.text().contains("_rweb"));
 }
