@@ -211,7 +211,10 @@ impl Ctx<'_> {
         sample.transfer = seen.counts.since(from);
         match &seen.line {
             SmokeLine::Ok {
-                state, ms: printed, ..
+                state,
+                ms: printed,
+                first_frame,
+                ..
             } => {
                 if launch {
                     sample
@@ -219,6 +222,9 @@ impl Ctx<'_> {
                         .push((Metric::LaunchToLine, ms(seen.at - smoked.spawned)));
                 }
                 sample.metrics.push((Metric::Printed, *printed as f64));
+                if let Some(first) = first_frame {
+                    sample.metrics.push((Metric::FirstFrame, *first as f64));
+                }
                 sample.detail.push(("state", state.clone()));
                 if let Some(at) = at_previous {
                     sample.detail.push((

@@ -97,8 +97,10 @@ impl Case {
 pub enum Metric {
     /// rweb: process launch to its smoke line, by this tool's clock.
     LaunchToLine,
-    /// rweb: the milliseconds its smoke line prints.
+    /// rweb: the milliseconds its smoke line prints (to the interactive page's frame).
     Printed,
+    /// rweb: the milliseconds its smoke line prints to the first frame that showed the page.
+    FirstFrame,
     /// Chrome: process launch to first contentful paint (this tool's launch time against
     /// the page's `timeOrigin` plus its FCP, on the system clock).
     LaunchToFcp,
@@ -118,6 +120,7 @@ impl Metric {
         match self {
             Self::LaunchToLine => "launch_to_line_ms",
             Self::Printed => "printed_ms",
+            Self::FirstFrame => "first_frame_ms",
             Self::LaunchToFcp => "launch_to_fcp_ms",
             Self::ResponseStart => "response_start_ms",
             Self::Fcp => "fcp_ms",
@@ -131,6 +134,7 @@ impl Metric {
         match self {
             Self::LaunchToLine => "launch to line",
             Self::Printed => "printed",
+            Self::FirstFrame => "first frame",
             Self::LaunchToFcp => "launch to FCP",
             Self::ResponseStart => "response start",
             Self::Fcp => "FCP",

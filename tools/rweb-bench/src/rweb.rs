@@ -12,7 +12,7 @@ use crate::proxy::Counts;
 /// One line of a smoke run, parsed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SmokeLine {
-    /// `ok <url> <state> <ms>`.
+    /// `ok <url> <state> <ms> [first-frame <ms>]`.
     Ok {
         /// The URL.
         url: String,
@@ -20,6 +20,10 @@ pub enum SmokeLine {
         state: String,
         /// The browser's milliseconds from that URL's start to its drawn frame.
         ms: u64,
+        /// The browser's milliseconds from that URL's start to the first frame that showed
+        /// the page (the server's first frame, when one was drawn before the page was
+        /// interactive). `None` from a browser that does not print it.
+        first_frame: Option<u64>,
     },
     /// `error <url> <reason>`.
     Error {
@@ -35,11 +39,19 @@ pub fn parse_smoke_line(line: &str) -> Option<SmokeLine> {
     let mut words = line.splitn(3, ' ');
     match (words.next()?, words.next()?, words.next()) {
         ("ok", url, Some(rest)) => {
-            let (state, ms) = rest.split_once(' ')?;
+            let mut fields = rest.split(' ');
+            let state = fields.next()?;
+            let ms = fields.next()?.parse().ok()?;
+            let first_frame = match (fields.next(), fields.next(), fields.next()) {
+                (None, _, _) => None,
+                (Some("first-frame"), Some(ms), None) => Some(ms.parse().ok()?),
+                _ => return None,
+            };
             Some(SmokeLine::Ok {
                 url: url.to_owned(),
                 state: state.to_owned(),
-                ms: ms.parse().ok()?,
+                ms,
+                first_frame,
             })
         }
         ("error", url, reason) => Some(SmokeLine::Error {
@@ -160,8 +172,28 @@ mod tests {
             Some(SmokeLine::Ok {
                 url: "http://127.0.0.1:5/orders".into(),
                 state: "ready".into(),
-                ms: 37
+                ms: 37,
+                first_frame: None,
             })
+        );
+        assert_eq!(
+            parse_smoke_line("ok http://h/orders/1/actions ready 90 first-frame 21"),
+            Some(SmokeLine::Ok {
+                url: "http://h/orders/1/actions".into(),
+                state: "ready".into(),
+                ms: 90,
+                first_frame: Some(21),
+            })
+        );
+        assert_eq!(parse_smoke_line("ok http://h/x ready 9 first-frame"), None);
+        assert_eq!(
+            parse_smoke_line("ok http://h/x ready 9 first-frame x"),
+            None
+        );
+        assert_eq!(parse_smoke_line("ok http://h/x ready 9 frame 3"), None);
+        assert_eq!(
+            parse_smoke_line("ok http://h/x ready 9 first-frame 3 4"),
+            None
         );
         assert_eq!(
             parse_smoke_line("error http://h/x http://h/x answered 404"),

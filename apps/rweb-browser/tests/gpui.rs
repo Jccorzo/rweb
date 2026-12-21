@@ -403,6 +403,109 @@ async fn the_actions_page_runs_as_a_guest_in_the_window(cx: &mut TestAppContext)
     );
 }
 
+/// [`serve_guest_example`] whose module requests wait until the returned gate gets permits.
+fn serve_gated_guest_example() -> (
+    tokio::runtime::Runtime,
+    String,
+    std::sync::Arc<tokio::sync::Semaphore>,
+) {
+    use hyper_util::rt::TokioIo;
+    use tower::ServiceExt;
+    let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let module = rweb_guest_build::build("rweb-example-orders-guest", &workspace)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .bytes;
+    let bundle = orders::server().bundle().clone();
+    let module = rweb_server::guest::GuestModule::from_bytes(module, &bundle).unwrap();
+    let server = rweb_server::http::Server::new(
+        bundle,
+        rweb_server::http::ServerConfig::default().with_guest(module),
+    );
+    let router = rweb_example_orders::router(&server);
+    let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let listener = rt
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let g = gate.clone();
+    rt.spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (router, g) = (router.clone(), g.clone());
+            let service = hyper::service::service_fn(move |req: hyper::Request<_>| {
+                let (router, g) = (router.clone(), g.clone());
+                async move {
+                    if req.uri().path().starts_with("/_rweb/guest/") {
+                        let _pass = g.acquire().await;
+                    }
+                    router.oneshot(req.map(axum::body::Body::new)).await
+                }
+            });
+            tokio::spawn(
+                hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service),
+            );
+        }
+    });
+    (rt, origin, gate)
+}
+
+#[gpui_kit::test]
+async fn the_server_s_first_frame_shows_until_the_guest_takes_over(cx: &mut TestAppContext) {
+    use rweb_browser::guest::{FramePhase, TakenBy, Takeover};
+    let (_server, origin, gate) = serve_gated_guest_example();
+    let h = open_with(cx, network(), true);
+    h.update(cx, |w, cx| {
+        w.submit(&format!("{origin}/orders/1/actions"), cx)
+    });
+    // The module's answer waits: the server's frame shows, and the page area draws it.
+    h.until(cx, "the server's first frame", |w, _| {
+        w.active().frame_phase() == Some(FramePhase::Shown { waiting: 0 })
+    })
+    .await;
+    assert!(matches!(
+        h.update(cx, |w, _| w.active().load_state()),
+        LoadState::Loading { .. }
+    ));
+    assert_eq!(h.update(cx, |w, _| status(w)), "Order #1");
+    // A real click on it waits for the guest.
+    h.frame(cx, |w, cx| w.within("page").click("refresh", cx));
+    assert_eq!(
+        h.update(cx, |w, _| w.active().frame_phase()),
+        Some(FramePhase::Shown { waiting: 1 })
+    );
+
+    gate.add_permits(1024);
+    h.until(cx, "the guest to take over", |w, _| {
+        matches!(w.active().frame_phase(), Some(FramePhase::TakenOver(_)))
+    })
+    .await;
+    assert_eq!(
+        h.update(cx, |w, _| w.active().frame_phase()),
+        Some(FramePhase::TakenOver(Takeover::Matched {
+            by: TakenBy::Guest,
+            delivered: 1
+        }))
+    );
+    // The click reached the guest: its server function's answer is drawn.
+    h.until(cx, "the refresh to finish", |w, _| status(w) != "Order #1")
+        .await;
+    let text = h.update(cx, |w, _| status(w));
+    assert!(text.contains("for $"), "{text}");
+    let line = h.update(cx, |w, _| {
+        rweb_browser::devtools::Snapshot::of(w.active()).first_frame_line()
+    });
+    assert!(
+        line.as_deref()
+            .is_some_and(|l| l.contains("taken over by the guest")),
+        "{line:?}"
+    );
+}
+
 /// The text of the active page's `status` element.
 fn status(w: &mut BrowserWindow) -> String {
     match w.active_mut().render() {
