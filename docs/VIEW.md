@@ -93,7 +93,11 @@ shape (`create`, `insert`, `remove`, `root`) that has bytes after its last field
 `trailing_bytes`. A `set` or `clear` with no properties is valid and changes nothing.
 
 Commands (records a page sends to ask the browser for something) share the operations' tag
-space. None is assigned yet.
+space. They travel only inside a guest page's output, as requests (`docs/GUEST.md`), never in
+a batch: a batch holding one is refused like any unknown record. Every command tag is odd, so
+a host that does not know a command answers it as unsupported rather than refusing the page.
+The vocabulary (section 12) lists each with its payload, the capability it needs and its
+answer; the `outcome` values say how a request ended.
 
 ### Property records and values
 
@@ -370,7 +374,9 @@ order to one tree that starts empty. A step has:
 - `error`, when the batch is refused: `offset` and `code`;
 - `dump`: the tree's dump after the step, as lines (unchanged by a refused step).
 
-`05-events.json` lists events with their bytes. An encoder must turn each record's text into
+`05-events.json` lists events with their bytes. `06-guest.json` lists each command as a
+request record, each response record and each input record of the guest contract with its
+bytes (`docs/GUEST.md`, section 7). An encoder must turn each record's text into
 its bytes, and each canonical step's tree into exactly the step's bytes; a reader must turn
 each step's bytes into its dump or its error.
 
@@ -388,8 +394,9 @@ vocabulary level it appeared in, and a description. Tags are only ever added:
   the vocabulary file; a test fails when either is stale. Run
   `RWEB_VIEW_BLESS=1 cargo test -p rweb-view --test vocabulary` after a change.
 - New entries carry the next level. A new property whose absence a reader may ignore gets an
-  odd tag; one a reader must understand gets an even tag. Nothing negotiates the level between
-  a reader and a producer yet: today both are built together.
+  odd tag; one a reader must understand gets an even tag. A guest page is told the level its
+  reader understands in its start record (`docs/GUEST.md`); otherwise nothing negotiates the
+  level between a reader and a producer yet: today both are built together.
 
 <!-- vocabulary: generated from crates/rweb-view/vocabulary.json -->
 

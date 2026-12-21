@@ -8,6 +8,7 @@ of each mechanism are in the document named with it.
 | Boundary | Untrusted side | Trusted side | Enforced by |
 |---|---|---|---|
 | Page code | Rust source a server sends | the runtime, the embedder | the hot-ui VM and the runtime's host table ([`RUNTIME.md`](RUNTIME.md)) |
+| Guest page code | a WebAssembly module (no server sends one yet) | the runtime, the embedder, the browser's process | the module's hash, the engine's sandbox and limits, the runtime's checks on every output ([`GUEST.md`](GUEST.md)) |
 | The wire | every byte from the network | the decoders | `rweb-protocol`'s frame decoder, the runtime's transport limits ([`PROTOCOL.md`](PROTOCOL.md)) |
 | Capabilities | page code | the user's clipboard, files, other origins | tokens, the grant table, prompts ([`RUNTIME.md`](RUNTIME.md#capabilities), [`BROWSER.md`](BROWSER.md#permissions)) |
 | The GPU | page-written WGSL, glTF files | the driver, other tabs' memory | the shader gate, the glTF loader, per-origin quotas ([`THREE_D.md`](THREE_D.md)) |
@@ -30,6 +31,40 @@ the host's output. Evaluation steps, recursion depth, heap, live tasks and busy 
 bounded on every run and every backend, and each tab's memory has a soft and a hard bound: a page over them gets an error
 page in its own tab, never a crashed browser (the desktop browser also catches a panic in a
 tab's page code and shows it as that tab's error).
+
+## Guest page code
+
+A guest page is a core WebAssembly module following the guest contract ([`GUEST.md`](GUEST.md)).
+No server sends one yet and the browser does not load one yet; the runtime and the engine that
+run it are built and tested.
+
+- **What it can reach.** One import, `rweb.output`, through which it hands the host bytes. A
+  module that imports anything else (WASI, a table, a memory, another function) is refused
+  before it is instantiated. It has no clock, no randomness, no files, no sockets and no
+  threads; everything else it gets is the input records the host writes into its memory.
+- **What it can ask.** Its output is view batches and requests, each request one of the
+  vocabulary's commands. The host checks a whole output before any of it takes effect. Each
+  capability command needs a grant of that kind for the page; asking without one stops the
+  guest. With a grant, every use goes through the same grant table, prompts and checks as an
+  interpreted page's capability methods, so a revoked or denied grant is answered `refused`.
+  A server function call goes only to the page's own origin.
+- **What stops it.** The module must match its BLAKE3 hash and the size limit before an engine
+  sees it. The engine (`rweb-guest`, Wasmtime with Cranelift) runs it with WebAssembly's own
+  isolation and bounds checks, without WASI, the component model, a code cache on disk or
+  loading of precompiled code. Each call has a time budget, enforced by epoch interruption;
+  memory and tables grow only up to their limits; output per call, requests per call, requests
+  in flight and queued events are bounded. A guest that runs out of time, memory or output,
+  traps, writes malformed output, asks out of turn or gives up is stopped, for good: a stopped
+  guest is never called again, and an answer that arrives after the stop is dropped. Its
+  neighbours, other guests and the browser keep running (tested with hostile modules in
+  `crates/rweb-guest/tests/hostile.rs`).
+- **What it cannot do to the view.** A batch goes through the same `ViewReader` checks as an
+  interpreted page's: the format's limits, a patch only on top of the frame it follows. A
+  refused patch keeps the last good frame and the guest is asked for a snapshot; a refused
+  snapshot stops it.
+- **What is not defended yet.** The time budget is per call, so a guest can keep a core busy for
+  that long on every input; the browser decides how many guests to run, not the runtime. There
+  is no fuel metering, so how far a guest gets within its budget depends on the machine.
 
 ## Capabilities and prompts
 

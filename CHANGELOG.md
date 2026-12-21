@@ -289,6 +289,30 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `tools/rweb-bench`: times page loads of the orders example behind a loopback delay proxy, in
   the desktop browser (its `--smoke` run) and, for reference, in headless Chrome on the server's
   HTML (over the DevTools protocol); Markdown tables and the raw runs as JSON. Reports only.
+- Guest pages: a page's logic as a core WebAssembly module (`docs/GUEST.md`, the contract). No
+  server sends one yet and the browser does not load one yet.
+  - `rweb-view`: the vocabulary's commands (`call`, `origin_get`, `store_get`, `store_set`,
+    `store_remove`, `navigate`, `clipboard_read`, `clipboard_write`, `pick_file`,
+    `cross_origin_get`) with their answers' outcomes, at vocabulary level 2; `rweb_view::guest`,
+    the codec of the records a guest and its host exchange; `vectors/06-guest.json`.
+  - `rweb-runtime`: `guest`, the host side: `GuestState` with one transition function,
+    `GuestPage` (the driver, the view through a `ViewReader`, requests carried out by the
+    server function exchange and the capability code interpreted pages use), `ModuleHash` and
+    `VerifiedModule` (BLAKE3), the `GuestEngine` traits, `GuestLimits` in `RuntimeLimits`,
+    `Runtime::open_guest_page`. The runtime still builds for `wasm32-unknown-unknown` and has
+    no engine.
+  - `rweb-guest`: the native engine on Wasmtime (Cranelift; no WASI, component model or disk
+    cache), each call with an epoch deadline, memory and output limits, compiled modules
+    cached by hash; tested with hostile modules written in WebAssembly text.
+  - `rweb-sdk`: `rweb::guest`, an app's client build as a guest (a small executor, server
+    function calls and capability uses as requests, renders through `NativeView`);
+    `guest_pages!`; `#[page]` writes each interactive page's guest adapter; capability values
+    gained asynchronous methods a guest uses (`OriginHttp::get`, `OriginKvStore::get`/`set`/
+    `remove`, `Navigator::go`, `ClipboardRead::read`, `ClipboardWrite::write`,
+    `FilePickerRead::pick`, `CrossOriginHttp::get`).
+  - `tools/rweb-guest-build`: builds an app's guest module and prints its hash and size.
+  - `examples/orders-guest`: the actions page as a guest; the example's `tests/guest.rs` runs it
+    interpreted and as a guest against one server and compares every step.
 - `apps/rweb-browser`: `--smoke` may be repeated; the URLs load one after another in one tab of
   one process, one line each (`cli::SmokeRun`).
 

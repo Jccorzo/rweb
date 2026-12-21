@@ -12,6 +12,7 @@ and has no GPUI, tokio, threads or clocks in its core, so it builds for
 | `cache::CacheStore` | persistence for verified items and their order of use | `cache::MemoryStore`, `cache::disk::DiskStore` (not on wasm32) |
 | `caps::Embedder` | permission decisions, the clipboard, the file picker | `caps::DefaultEmbedder` (ordinary capabilities allowed, elevated denied without a prompt, services unavailable) |
 | `bridge::TabBackend` | which tab a running call belongs to | `tree::TreeBackend` (headless), `gpui::GpuiBackend` (feature `gpui`) |
+| `guest::GuestEngine` (with `GuestModule`, `GuestInstance`) | compiling and running a guest page's WebAssembly module | `rweb_guest::WasmtimeEngine` (crate `rweb-guest`, native only), test engines |
 
 Futures are plain `Future`s polled by whatever executor the embedder has; nothing in the core
 spawns.
@@ -287,6 +288,7 @@ diagnostic with a location; the tab and the runtime stay usable.
 | symbol fetches per load / size of one item | 256 / 1 MiB |
 | server function response | 16 MiB |
 | key-value store per origin | 1 MiB |
+| a guest page (`GuestLimits`): module size, time per call, memory, output per call, requests per call and in flight, queued events | 16 MiB, 1 s, 64 MiB, 16 MiB + 64 KiB, 64, 64, 64 (`docs/GUEST.md`, section 6) |
 | history entries | 50 |
 | symbol cache per origin | 32 MiB, in memory and per process on disk (least recently used unpinned items go first) |
 | tab memory, soft / hard | 48 MiB / 96 MiB |
@@ -490,6 +492,57 @@ the embedder's. With feature `gpui`, `gpui::TabView` draws both: documents with 
 `TabViewEvent::ScenePicked` for clicks on pickable models. A model's source must be a path on
 the page's own origin (`transport::asset_url`); `transport::fetch_asset` fetches it with a GET,
 accepts only `200`, and stops reading at the size limit.
+
+## Guest pages
+
+A guest page's logic is a core WebAssembly module that follows the guest contract
+(`docs/GUEST.md`), not Rust source the runtime interprets. `guest` holds everything about one
+except running its code, which is an engine's (`GuestEngine`). No server sends a guest page
+yet and the browser does not load one yet; the embedder (today, tests) opens one with
+`Runtime::open_guest_page(origin, engine, module, info)`, in a tab context of its own.
+
+- **Identity.** A module is its BLAKE3 hash (`ModuleHash`). `VerifiedModule::verify` checks the
+  bytes against the announced hash and the size limit; an engine is only ever given a
+  `VerifiedModule`.
+- **One state, one place that moves it.** `GuestState` (`Verified`, `Compiling`, `Compiled`,
+  `Starting`, `Idle`, `Handling`, `Stopped(reason)`) changes only in `GuestState::apply`; a
+  stopped guest is never called again. Stopping bumps a generation: a call or a request begun
+  before the stop brings its result back to a page that drops it. The driver
+  (`GuestPage::settle`) carries a mark cleared on every outcome; dropping it in the middle of a
+  step stops the guest (`StopReason::Abandoned`), since what that step did is lost.
+- **Calls.** `settle` compiles, instantiates and starts the guest the first time, then delivers
+  queued input (events, answers, a resync) in one `rweb_input` call while the guest is idle,
+  and waits for its requests' answers. `click`, `queue_events`, `stop` and `close` change what
+  it does next. Events queue up to a bound while the guest is busy.
+- **Output.** Each call's output is checked whole before any of it takes effect
+  (`check_output`): the export's result, the size, the records, a snapshot where one is due,
+  increasing request numbers, only capabilities the page was granted, and the bounds on
+  requests per call and in flight. Then the batch goes to the page's `ViewReader`, and the
+  requests begin.
+- **The view.** A patch the reader refuses keeps the last good frame, and the guest is sent
+  `resync`; a refused snapshot stops it. `GuestPage::tree` is the frame to draw and
+  `GuestPage::banner` (one function, from the state) what to show over it.
+- **Requests** are carried out by the code interpreted pages use: a `call` by the same server
+  function exchange (a `409` is answered `stale` with the server's schema, and no upgrade
+  happens); the capability commands by the same checks and work as the capability methods
+  (`capuse`, shared with `bridge`): the grant table, the store, the navigation queue
+  (`GuestPage::take_navigation_requests`), the embedder. The page's grants are minted when it
+  opens, from the capabilities `GuestPageInfo` lists; the start record lists those granted. A
+  request for a capability the guest was not granted stops it; a use the user refused, revoked
+  or has not answered is answered `refused`.
+- **Engines** compile, instantiate and call, each returning a future, moving bytes only, so an
+  engine may run the guest on another thread or on the web platform's own WebAssembly. The
+  engine enforces the time of each call and the guest's memory (`InstanceLimits`); the core
+  reads no clock and starts no thread, and keeps building for `wasm32-unknown-unknown` without
+  any engine. `check_interface` is the contract's import and export check every engine runs.
+
+`rweb-guest` is the native engine: Wasmtime with Cranelift, default features off (no WASI, no
+component model, no async, no code cache on disk, no loading of precompiled code). Compiling
+runs on a thread of its own and each instance on a thread that owns its store, answering
+futures, so nothing blocks the thread that drives the page. Each call has an epoch deadline
+(a ticker thread advances the epoch), a resource limiter refuses memory growth past the limit,
+every length the guest gives is checked before anything is copied, and compiled modules are
+kept by hash, at most 16.
 
 ## SDK modules
 

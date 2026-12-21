@@ -235,10 +235,30 @@ decode each to its fields.
 ## 8. Guests written with rweb
 
 An rweb app's guest is its client build (no `ssr` feature) compiled to
-`wasm32-unknown-unknown`, with one declaration of the pages it exposes (`rweb::guest!`); the
-`rweb-guest-build` tool builds it and prints its hash and size. The SDK's guest side runs
-each page's render through `rweb::view::NativeView`, so its batches are the bytes the
-interpreted page gives, and turns server function calls and capability uses into requests.
+`wasm32-unknown-unknown`, with one declaration of the pages it exposes:
+
+```rust
+rweb::guest_pages!(my_app::orders::order_actions);
+```
+
+`#[page]` already wrote, for each interactive page (one returning `Div` whose only contexts are
+the window and the app), the adapter the declaration lists; page and server function code is
+unchanged. The declaration sits in a small crate of its own that depends on the app without
+`ssr` (`examples/orders-guest`), because the app's source is also what the server projects for
+interpreted clients, and the projector refuses item macros. `cargo run -p rweb-guest-build --
+<crate>` builds it with the `guest` profile (size-optimized, LTO, `panic = "abort"`) and prints
+its hash and size.
+
+The SDK's guest side runs each page's render through `rweb::view::NativeView`, so its batches
+are the bytes the interpreted page gives, and turns server function calls and capability uses
+into requests. A small single-threaded executor runs the page's tasks; each call renders at
+most once per notify, and a second render in one call is folded into a snapshot, so a call
+never gives two batches. Capability values gained asynchronous methods for this
+(`OriginHttp::get`, `OriginKvStore::get`/`set`/`remove`, `Navigator::go`,
+`ClipboardRead::read`, `ClipboardWrite::write`, `FilePickerRead::pick`,
+`CrossOriginHttp::get`). Interpreted pages call some of the same uses synchronously
+(the store, navigation, clipboard writes), so a page that uses one of those cannot yet be one
+source for both.
 
 What follows is the SDK's convention, not part of the contract: the start record's `input` is
 a postcard `PageInput { props: Vec<u8>, schemas: Vec<(String, u64)> }`, the page's props and

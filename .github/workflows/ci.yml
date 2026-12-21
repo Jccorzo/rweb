@@ -52,6 +52,14 @@ jobs:
           cargo tree -p rweb-runtime --all-features -e normal,build > runtime-tree.txt
           cargo tree -p rweb-wasm-shell --target wasm32-unknown-unknown -e normal,build > shell-tree.txt
           ! grep -i -E 'rweb-webview|wry|webkit|webview|servo' runtime-tree.txt shell-tree.txt
+      # Guest pages: the engine is its own crate, and the runtime and the wasm shell never
+      # compile it. The example's guest module builds with the build tool (its test builds it
+      # too, through `cargo test --workspace` above).
+      - name: no WebAssembly engine in the runtime or the wasm shell
+        run: |
+          ! grep -i -E 'wasmtime|cranelift|rweb-guest' runtime-tree.txt shell-tree.txt
+      - run: cargo clippy -p rweb-example-orders-guest --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo run -p rweb-guest-build -- rweb-example-orders-guest
 
   msrv:
     name: MSRV (1.100)
@@ -61,6 +69,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.100
         with:
           components: clippy
+          # The orders example's guest test builds its WebAssembly module.
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
