@@ -7,7 +7,7 @@
 //! clicks on `<main>` and keeps the first ones, instantiates this module, then calls [`boot`]
 //! and hands every later click to [`Page::click`].
 //!
-//! The worker (`worker.js`) holds one instance of the guest and runs one call at a time (see
+//! The worker (`js/worker.js`, written into the loader) holds one instance of the guest and runs one call at a time (see
 //! `docs/WEB.md` for its messages). Each call (and the instantiation, which may run the guest's
 //! start function) has a timer of the page's time per call: when it fires first, the worker is
 //! ended, which stops the guest wherever it is, and the call fails with

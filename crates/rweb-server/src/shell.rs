@@ -123,9 +123,6 @@ impl fmt::Debug for ShellAssets {
 impl ShellAssets {
     /// The module script every page loads.
     pub const ENTRY: &'static str = "boot.js";
-    /// The worker script the entry starts (when the set has one): not preloaded, since no
-    /// preload destination matches a worker in every browser.
-    pub const WORKER: &'static str = "worker.js";
     /// The most bytes the files may have together.
     pub const MAX_BYTES: u64 = 64 << 20;
     /// The most characters a file name may have.

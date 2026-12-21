@@ -6,8 +6,15 @@
 //
 // Before the shell's module is in, it starts the guest's worker, starts compiling the guest
 // module the head preloads, and keeps the first clicks on the page's buttons; then it hands all
-// of that to the shell, and every later click.
+// of that to the shell, and every later click. Everything it loads the head already asked for:
+// the worker's source is written into this file when the shell is built, so starting the
+// worker costs no request.
 import init, { boot } from "./rweb_wasm_shell.js";
+
+performance.mark("rweb-loader");
+
+// `worker.js`, as a string: `tools/rweb-shell-build` puts it in place of this placeholder.
+const WORKER_SOURCE = "@rweb-worker-source@";
 
 const MAX_EARLY_CLICKS = 64;
 const main = document.querySelector("main");
@@ -57,7 +64,9 @@ const compile = (url) => {
 const preloaded = document.querySelector('link[rel="preload"][href^="/_rweb/guest/"]');
 if (preloaded) compile(preloaded.getAttribute("href")).catch(() => {});
 
-const worker = new Worker(new URL("./worker.js", import.meta.url));
+const worker = new Worker(
+  URL.createObjectURL(new Blob([WORKER_SOURCE], { type: "text/javascript" })),
+);
 
 init({ module_or_path: new URL("./rweb_wasm_shell_bg.wasm", import.meta.url) })
   .then(() => {

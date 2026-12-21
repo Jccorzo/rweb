@@ -15,8 +15,9 @@
 //!
 //! - `rweb_wasm_shell_bg.wasm`, the module;
 //! - `rweb_wasm_shell.js`, its glue (an ES module);
-//! - `boot.js`, the loader a page a guest runs loads;
-//! - `worker.js`, the worker the guest runs in.
+//! - `boot.js`, the loader a page a guest runs loads, with the source of the worker the guest
+//!   runs in (`js/worker.js`) written into it as a string, so the worker starts from a `blob:`
+//!   URL and costs the page no request.
 //!
 //! The directory is written whole: the files go to a sibling directory first, which then takes
 //! its place, so a server never reads a mix of two builds.
@@ -29,8 +30,11 @@ use std::process::ExitCode;
 
 /// The loader, from the shell's crate.
 const BOOT_JS: &str = include_str!("../../../apps/rweb-wasm-shell/js/boot.js");
-/// The guest's worker, from the shell's crate.
+/// The guest's worker, from the shell's crate: its one source, which [`loader`] writes into the
+/// loader.
 const WORKER_JS: &str = include_str!("../../../apps/rweb-wasm-shell/js/worker.js");
+/// Where the loader takes the worker's source: a string literal, replaced whole.
+const WORKER_PLACEHOLDER: &str = "\"@rweb-worker-source@\"";
 /// The glue's file stem, which `boot.js` imports.
 const STEM: &str = "rweb_wasm_shell";
 
@@ -77,11 +81,47 @@ fn build(input: &Path, out: &Path) -> Result<Vec<(String, usize)>, String> {
     let files = vec![
         (format!("{STEM}_bg.wasm"), output.wasm_mut().emit_wasm()),
         (format!("{STEM}.js"), output.js().as_bytes().to_vec()),
-        ("boot.js".to_owned(), BOOT_JS.as_bytes().to_vec()),
-        ("worker.js".to_owned(), WORKER_JS.as_bytes().to_vec()),
+        (
+            "boot.js".to_owned(),
+            loader(BOOT_JS, WORKER_JS)?.into_bytes(),
+        ),
     ];
     replace_dir(out, &files)?;
     Ok(files.into_iter().map(|(n, b)| (n, b.len())).collect())
+}
+
+/// The loader `boot` with the worker's source `worker` in place of [`WORKER_PLACEHOLDER`],
+/// which must be there exactly once.
+fn loader(boot: &str, worker: &str) -> Result<String, String> {
+    if boot.matches(WORKER_PLACEHOLDER).count() != 1 {
+        return Err(format!(
+            "the loader must hold {WORKER_PLACEHOLDER} exactly once, for the worker's source"
+        ));
+    }
+    Ok(boot.replace(WORKER_PLACEHOLDER, &js_string(worker)))
+}
+
+/// `s` as a JavaScript string literal between double quotes, on one line: backslash, the
+/// quote, every control character and the two line separators JavaScript ends lines at
+/// (U+2028, U+2029) escaped.
+fn js_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() || c == '\u{2028}' || c == '\u{2029}' => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// Makes `dir` hold exactly `files`: written into a sibling directory, which then takes the
@@ -155,14 +195,33 @@ mod tests {
     }
 
     #[test]
-    fn the_loader_imports_the_glue_and_the_worker_by_their_names() {
+    fn the_loader_imports_the_glue_by_its_name_and_holds_the_worker() {
         assert!(BOOT_JS.contains(&format!("\"./{STEM}.js\"")));
         assert!(BOOT_JS.contains(&format!("\"./{STEM}_bg.wasm\"")));
-        assert!(BOOT_JS.contains("\"./worker.js\""));
+        // The worker is not a file the loader loads: its source is written in.
+        assert!(!BOOT_JS.contains("worker.js\""));
+        let built = loader(BOOT_JS, WORKER_JS).unwrap();
+        assert!(!built.contains(WORKER_PLACEHOLDER));
+        assert!(built.contains(&js_string(WORKER_JS)));
         // The worker answers the messages the shell sends.
         for t in ["\"init\"", "\"ready\"", "\"failed\"", "\"done\""] {
             assert!(WORKER_JS.contains(t), "{t}");
         }
+    }
+
+    #[test]
+    fn the_worker_s_source_is_one_string_literal() {
+        assert_eq!(
+            js_string("a\"b\\c\nd\re\tf\u{0}g\u{2028}h\u{2029}é"),
+            r#""a\"b\\c\nd\re\tf\u0000g\u2028h\u2029é""#
+        );
+        let s = js_string(WORKER_JS);
+        assert!(!s.contains('\n') && !s.contains('\r'));
+        // A loader without the placeholder, or with two, is refused.
+        assert!(loader("const x = 1;", "w").is_err());
+        let two = format!("{WORKER_PLACEHOLDER}{WORKER_PLACEHOLDER}");
+        assert!(loader(&two, "w").is_err());
+        assert_eq!(loader(WORKER_PLACEHOLDER, "w").unwrap(), "\"w\"");
     }
 
     #[test]

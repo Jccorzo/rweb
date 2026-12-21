@@ -309,7 +309,6 @@ fn shell() -> ShellAssets {
             "rweb_wasm_shell_bg.wasm".to_owned(),
             b"\0asm\x01\0\0\0".to_vec(),
         ),
-        ("worker.js".to_owned(), b"onmessage = null;".to_vec()),
     ])
     .unwrap()
 }

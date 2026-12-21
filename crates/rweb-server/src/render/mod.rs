@@ -223,7 +223,7 @@ fn shell_tags(shell: &ShellPage<'_>, out: &mut String) {
     );
     for file in shell.assets.files() {
         let path = shell.assets.path(file.name());
-        if file.name() == ShellAssets::ENTRY || file.name() == ShellAssets::WORKER {
+        if file.name() == ShellAssets::ENTRY {
             continue;
         } else if file.is_wasm() {
             wasm(&path, out);
@@ -403,13 +403,12 @@ mod tests {
             .block(DocBlock::Quote(vec![DocBlock::text(EVIL)]))
     }
 
-    /// A shell of three files and a worker.
+    /// A shell of three files.
     fn test_shell() -> ShellAssets {
         ShellAssets::from_files([
             ("boot.js".to_owned(), b"import './glue.js';".to_vec()),
             ("glue.js".to_owned(), b"export {}".to_vec()),
             ("glue_bg.wasm".to_owned(), b"\0asm".to_vec()),
-            ("worker.js".to_owned(), b"onmessage = null;".to_vec()),
         ])
         .unwrap()
     }
@@ -602,9 +601,8 @@ mod tests {
                 ),
                 format!("<script type=\"module\" src=\"{base}/boot.js\"></script>"),
             ],
-            "the module first, then the shell; the worker is not preloaded: {head}"
+            "the module first, then the shell: {head}"
         );
-        assert!(!out.contains("worker.js"), "{out}");
         assert_eq!(
             out.matches("<script").count(),
             2,
