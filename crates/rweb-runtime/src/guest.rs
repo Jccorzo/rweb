@@ -394,6 +394,7 @@ pub async fn fetch_module(
         })
         .await
         .map_err(|e| ModuleFetchError::Fetch(e.0))?;
+    stats.add_answer(&response);
     if response.status != 200 {
         return Err(ModuleFetchError::Status(response.status));
     }

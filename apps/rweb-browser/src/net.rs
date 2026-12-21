@@ -39,6 +39,7 @@ struct Head {
     url: String,
     status: u16,
     headers: Vec<(String, String)>,
+    reused: Option<bool>,
     body: mpsc::Receiver<Chunk>,
 }
 
@@ -109,6 +110,7 @@ async fn run(fetcher: Rc<dyn Fetcher>, job: Job) {
         url: response.url,
         status: response.status,
         headers: response.headers,
+        reused: response.reused,
         body: rx,
     }));
     if sent.is_err() {
@@ -151,7 +153,7 @@ impl Fetcher for ThreadedFetcher {
                 .map_err(|_| FetchError("the network thread dropped the request".into()))??;
             let body: Body = Box::pin(ChannelBody(head.body));
             Ok(Response {
-                reused: None,
+                reused: head.reused,
                 url: head.url,
                 status: head.status,
                 headers: head.headers,

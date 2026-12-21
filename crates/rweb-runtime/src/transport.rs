@@ -190,6 +190,16 @@ pub enum TransferKind {
         /// Its URL.
         url: String,
     },
+    /// A request's answer began: its status and headers arrived.
+    Answer {
+        /// The URL that answered (after the redirects the fetcher followed).
+        url: String,
+        /// Its status.
+        status: u16,
+        /// Whether it came on a connection kept from an earlier request (see
+        /// [`Response::reused`]; `None` when the fetcher cannot tell).
+        reused: Option<bool>,
+    },
     /// A frame of a page or conflict stream arrived whole.
     Frame {
         /// The frame's kind (`route header`, `code`, `props`, `deferred code`, `delta`,
@@ -252,6 +262,14 @@ impl TransferStats {
         self.requests.set(self.requests.get() + 1);
         self.record(TransferKind::Request {
             url: url.to_owned(),
+        });
+    }
+
+    pub(crate) fn add_answer(&self, response: &Response) {
+        self.record(TransferKind::Answer {
+            url: response.url.clone(),
+            status: response.status,
+            reused: response.reused,
         });
     }
 
@@ -629,6 +647,7 @@ pub async fn open_page(
         .fetch(request)
         .await
         .map_err(|e| LoadError::Fetch(e.0))?;
+    stats.add_answer(&response);
     let answered = rweb_protocol::url::parse_url(&response.url).map(|u| u.origin());
     if !answered
         .as_ref()
@@ -699,6 +718,7 @@ pub async fn fetch_asset(
         })
         .await
         .map_err(|e| LoadError::Fetch(e.0))?;
+    stats.add_answer(&response);
     if response.status != 200 {
         return Err(LoadError::Status {
             status: response.status,
@@ -740,6 +760,7 @@ pub async fn fetch_symbols(
             })
             .await
             .map_err(|e| LoadError::Fetch(e.0))?;
+        stats.add_answer(&response);
         if response.status != 200 {
             return Err(LoadError::Status {
                 status: response.status,
@@ -904,6 +925,7 @@ pub async fn rpc_exchange(
         })
         .await
         .map_err(|e| RpcError::Transport(e.0))?;
+    stats.add_answer(&response);
     let current = response
         .header(http::HEADER_SCHEMA)
         .and_then(|v| http::parse_schema_header(v).ok());

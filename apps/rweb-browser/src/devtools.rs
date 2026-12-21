@@ -430,8 +430,8 @@ impl Snapshot {
             .collect()
     }
 
-    /// The transfer log as lines: `+12.3 ms  GET http://…` and `+12.9 ms  code  4.1 KB`, times
-    /// from the first entry.
+    /// The transfer log as lines: `+12.3 ms  request  http://…`, `+12.8 ms  answer  200  reused
+    /// connection` and `+12.9 ms  code  4.1 KB`, times from the first entry.
     pub fn transfer_lines(&self) -> Vec<String> {
         let start = self.transfers.iter().find_map(|e| e.at);
         self.transfers
@@ -445,6 +445,11 @@ impl Snapshot {
                 };
                 match &e.kind {
                     TransferKind::Request { url } => format!("{at}  request  {url}"),
+                    TransferKind::Answer { status, reused, .. } => match reused {
+                        Some(true) => format!("{at}  answer  {status}  reused connection"),
+                        Some(false) => format!("{at}  answer  {status}  new connection"),
+                        None => format!("{at}  answer  {status}"),
+                    },
                     TransferKind::Frame { kind, bytes } => {
                         format!("{at}  {kind}  {}", bytes_text(*bytes as u64))
                     }
@@ -522,6 +527,14 @@ mod tests {
                     },
                 },
                 TransferEvent {
+                    at: Some(Duration::from_micros(110_000)),
+                    kind: TransferKind::Answer {
+                        url: "http://127.0.0.1:1/orders".into(),
+                        status: 200,
+                        reused: Some(true),
+                    },
+                },
+                TransferEvent {
                     at: Some(Duration::from_micros(112_300)),
                     kind: TransferKind::Frame {
                         kind: "code",
@@ -542,6 +555,7 @@ mod tests {
             s.transfer_lines(),
             [
                 "+0.0 ms  request  http://127.0.0.1:1/orders",
+                "+10.0 ms  answer  200  reused connection",
                 "+12.3 ms  code  4.1 KB",
                 "-  props  12 B"
             ]

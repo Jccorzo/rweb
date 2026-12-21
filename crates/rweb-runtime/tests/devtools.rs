@@ -84,6 +84,7 @@ fn the_transfer_log_times_the_request_and_each_frame() {
         .iter()
         .map(|e| match &e.kind {
             TransferKind::Request { url } => format!("request {url}"),
+            TransferKind::Answer { status, .. } => format!("answer {status}"),
             TransferKind::Frame { kind, .. } => (*kind).to_owned(),
         })
         .collect();
@@ -91,6 +92,7 @@ fn the_transfer_log_times_the_request_and_each_frame() {
         kinds,
         [
             format!("request {ORIGIN}/count"),
+            "answer 200".into(),
             "route header".into(),
             "code".into(),
             "props".into()
