@@ -374,13 +374,24 @@ async fn browse_find_devtools_and_hot_edit_against_the_example(cx: &mut TestAppC
     assert!(text.contains("for $"), "{text}");
 }
 
+/// The orders example's guest module, built once per test process: two tests building it at
+/// once would race on the build tool's output file.
+fn orders_module() -> Vec<u8> {
+    static MODULE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    MODULE
+        .get_or_init(|| {
+            let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            rweb_guest_build::build("rweb-example-orders-guest", &workspace)
+                .unwrap_or_else(|e| panic!("{e}"))
+                .bytes
+        })
+        .clone()
+}
+
 /// The example's server offering its guest module (built by the build tool), on a loopback
 /// port.
 fn serve_guest_example() -> (tokio::runtime::Runtime, String) {
-    let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let module = rweb_guest_build::build("rweb-example-orders-guest", &workspace)
-        .unwrap_or_else(|e| panic!("{e}"))
-        .bytes;
+    let module = orders_module();
     let bundle = orders::server().bundle().clone();
     let module = rweb_server::guest::GuestModule::from_bytes(module, &bundle).unwrap();
     let server = rweb_server::http::Server::new(
@@ -435,10 +446,7 @@ fn serve_gated_guest_example() -> (
 ) {
     use hyper_util::rt::TokioIo;
     use tower::ServiceExt;
-    let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let module = rweb_guest_build::build("rweb-example-orders-guest", &workspace)
-        .unwrap_or_else(|e| panic!("{e}"))
-        .bytes;
+    let module = orders_module();
     let bundle = orders::server().bundle().clone();
     let module = rweb_server::guest::GuestModule::from_bytes(module, &bundle).unwrap();
     let server = rweb_server::http::Server::new(
