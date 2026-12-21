@@ -19,7 +19,8 @@
 //!   at most [`contract::log::MAX_LINES`] per call and [`contract::log::MAX_LINE_BYTES`] per
 //!   line, and kept when the call that wrote them then failed (a trap after a panic);
 //! - fetching its module from the page's origin by hash and verifying it
-//!   ([`fetch_module`]).
+//!   ([`fetch_module`]); the runtime keeps verified bytes on disk where it keeps its caches
+//!   ([`crate::cache::modules`]), read back through the same check.
 //!
 //! Running the code is an engine's: [`GuestEngine`] compiles a verified module,
 //! [`GuestModule`] instantiates it, [`GuestInstance`] calls its exports. Each returns a future
@@ -568,6 +569,10 @@ impl std::error::Error for StopReason {}
 /// Starting ── returned ──▶ Idle ── call ──▶ Handling ── returned ──▶ Idle
 /// any but Stopped ── stop(reason) ──▶ Stopped(reason)          Stopped: every event dropped
 /// ```
+///
+/// A page made from a verified module ([`crate::Runtime::open_guest_page`]) starts at
+/// `Verified`; one made from a module the embedder already compiled, while the page's stream
+/// still arrived ([`crate::Runtime::open_compiled_guest_page`]), starts at `Compiled`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GuestState {
     /// The bytes were verified against their hash; nothing compiled yet.

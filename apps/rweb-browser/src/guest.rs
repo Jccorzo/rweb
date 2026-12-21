@@ -22,7 +22,7 @@
 //!   Compiled ──Start(page)──▶ Page            (only once a page is bound)
 //!   Page ──Fail(compile | start)──▶ FellBack  (the guest page closes)
 //!   any before Page ──Fail(offer)──▶ FellBack (the stream sent no input for the module)
-//!   any before Page ──Bind(page)──▶ same      (the page was held: its key and path)
+//!   any unbound ──Bind(page)──▶ same          (the page was held: its key and path)
 //!   any ──begin──▶ (none)                     (a new navigation, stop, close: the page closes)
 //! ```
 //!

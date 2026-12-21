@@ -321,23 +321,33 @@ Nothing is on crates.io; every crate has `publish = false`.
     (contract level, vocabulary level, routes); `log` output records (lines, error lines, a
     panic's message, which the SDK writes from a panic hook), shown in the page's console and
     kept when the call then traps.
-  - `rweb-protocol`: the `GUEST_PAGE` frame (`0x40`, an optional extension, right before the
-    props: the module's hash, size, levels and the page's input), the `/_rweb/guest/<hash>`
-    path. A reader that does not know the frame sees the same stream without it.
+  - `rweb-protocol`: the `GUEST_MODULE` frame (`0x40`, an optional extension, the stream's
+    first frame: the module's hash, size and levels) and the `GUEST_INPUT` frame (`0x41`, right
+    before the props: the page's input), with their phases in `StreamPhase`; the
+    `/_rweb/guest/<hash>` path. A reader that does not know the frames sees the same stream
+    without them.
   - `rweb-server`: `ServerConfig::with_guest` and `guest::GuestModule` (loaded at startup from
     its self-description, refused when the server cannot offer it); the frame for each page the
     module serves; the module at `/_rweb/guest/<hash>`, immutable. The server links no engine
     (a `cargo tree` check in CI). The orders example offers the module the build tool wrote.
   - `rweb-runtime`: `LoadedPage::guest`, `Runtime::with_guest_engine`,
     `Runtime::fetch_guest_module`, `CallFailed` (a failed call's output), `GuestPage::started`,
-    `has_work` and `stale_answers`.
+    `has_work` and `stale_answers`; the announced module handed over as soon as it arrives
+    (`TabHandle::announced_module`); with a guest engine, a page whose stream announced a module
+    is held with its code uncompiled (`TabState::Held`) and compiled only if its guest cannot
+    run (`TabHandle::compile_held`); `Runtime::open_compiled_guest_page`; verified module bytes
+    kept on disk beside the symbol caches (`cache::modules::ModuleStore`, per origin, bounded
+    by `GuestLimits::max_stored_module_bytes`, read back through the fetch's check).
   - `rweb-guest`: Cranelift compiles in parallel on the engine's own thread pool, at
     optimisation level `none`; one compile at a time per engine, the rest first come first
     served (`CompileGate`).
   - `apps/rweb-browser`: runs announced guest pages on one engine per process
-    (`rweb_browser::guest`: one state per tab, one mover, an epoch per navigation); fallbacks to
-    the interpreted page; a guest that stopped keeps its last frame; a `stale` answer reloads
-    the page once; `--interpreted`; devtools show what produces the page.
+    (`rweb_browser::guest`: one state per tab, one mover, an epoch per navigation); the module
+    fetched and compiled while the rest of the page's stream arrives, the guest started once
+    both the compiled module and the page are there; the interpreted code compiled only for a
+    fallback; fallbacks to the interpreted page; a guest that stopped keeps its last frame; a
+    `stale` answer reloads the page once; `--interpreted`; devtools show what produces the
+    page.
 - `apps/rweb-browser`: `--smoke` may be repeated; the URLs load one after another in one tab of
   one process, one line each (`cli::SmokeRun`).
 

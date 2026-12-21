@@ -191,8 +191,9 @@ or behind a TLS terminator) and shuts down gracefully, finishing open responses.
   &bundle)?)` (or `GuestModule::from_bytes`) reads an app's guest module once, at startup, from
   its self-description (`docs/GUEST.md`, section 10), and refuses one it cannot offer: no
   self-description, another contract level, a route the app does not have or that renders a
-  document, more than 16 MiB. The frame stream of each page the module lists carries a
-  `GUEST_PAGE` frame right before the props, with the page's input (its props and the schema
+  document, more than 16 MiB. The frame stream of each page the module lists starts with a
+  `GUEST_MODULE` frame (the module's hash, size, contract and vocabulary levels) and carries a
+  `GUEST_INPUT` frame right before the props, with the page's input (its props and the schema
   hash of each server function its code can reach), and the module is served immutable at
   `/_rweb/guest/<hash>` (`docs/PROTOCOL.md`, sections 3.4 and 4.7). The server never runs the
   module and links no WebAssembly engine. The example server offers

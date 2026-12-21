@@ -12,9 +12,11 @@ this document and the code disagree, that is a bug in one of them.
 **Where things stand.** The contract, the host, the native engine and the SDK's guest side
 exist and are tested end to end against a loopback server. A server given an app's module at
 startup announces it in the frame stream of each page the module serves and serves its bytes
-by hash (`docs/PROTOCOL.md`, the `GUEST_PAGE` frame); the desktop browser fetches, verifies,
-compiles and runs it, and falls back to the interpreted page when it cannot
-(`docs/BROWSER.md`, guest pages). The wasm shell does not run guests: it shows every page
+by hash (`docs/PROTOCOL.md`, the `GUEST_MODULE` and `GUEST_INPUT` frames); the desktop browser
+fetches, verifies and compiles it while the rest of the stream arrives, runs it, and falls back
+to the interpreted page when it cannot, compiling the page's interpreted code only then
+(`docs/BROWSER.md`, guest pages). It keeps verified module bytes on disk for its next process,
+never compiled code. The wasm shell does not run guests: it shows every page
 interpreted. Document and scene pages are never guests.
 
 Words used below: a **record** is the view format's `tag, length, payload`; an **integer** is
@@ -206,7 +208,8 @@ any but stopped ── stop(reason) ──▶ stopped(reason)
 ```
 
 - **verified**: the module's bytes were checked against the BLAKE3 hash they were announced
-  with, and against the size limit, before any engine saw them;
+  with, and against the size limit, before any engine saw them (bytes a host kept on disk are
+  checked again, the same way, when they are read back);
 - **compiling**, **compiled**: the engine compiles the module and checks its imports and
   exports, then makes an instance (its memory, nothing called);
 - **starting**: the `rweb_start` call runs;

@@ -103,22 +103,38 @@ and starting the module.
 ## Guest pages
 
 When the frame stream of the page a navigation lands on announces a guest module (the
-`GUEST_PAGE` frame, `PROTOCOL.md`), the navigation goes on after the runtime's load: the tab
-fetches the module from `/_rweb/guest/<hash>` on the page's origin (with the origin's cookies,
-at most the announced size, and no more than the 16 MiB module limit), verifies its length and
-BLAKE3 hash before the engine sees it, compiles it, makes an instance and calls its start with
-the page's input from the announcement (`GUEST.md`). The navigation finishes when the start
-call returned (the guest drew its first frame) or the guest fell back; the requests its start
-made are answered afterwards, as the page's tasks. Meanwhile the URL bar's progress says
-"loading the page's module", then "starting the page's module", and the page area is blank:
-the interpreted page is not rendered, so it never makes the requests the guest makes.
+`GUEST_MODULE` frame, the stream's first, `PROTOCOL.md`), the tab starts on the module at
+once, while the rest of the stream arrives: it fetches the module from `/_rweb/guest/<hash>`
+on the page's origin (with the origin's cookies, at most the announced size, and no more than
+the 16 MiB module limit), or reads the bytes it kept from an earlier process (below), verifies
+their length and BLAKE3 hash before the engine sees them, and compiles them. The page's code
+arrives meanwhile and is kept as it came, not compiled: the runtime holds the page once its
+input (`GUEST_INPUT`) and props arrived. The guest starts when both the compiled module and
+the held page are there: the tab makes an instance and calls its start with the page's input
+(`GUEST.md`). The navigation finishes when the start call returned (the guest drew its first
+frame) or the guest fell back; the requests its start made are answered afterwards, as the
+page's tasks. Meanwhile the URL bar's progress says "loading the page's module", then
+"starting the page's module", and the page area is blank: the interpreted page is not
+rendered, so it never makes the requests the guest makes.
+
+The page's interpreted code is parsed and compiled only when the guest cannot run: a
+fallback compiles the held code and props then (the same page, under the same history entry),
+so the tab shows the interpreted page exactly as a load that compiled it at once. A load
+stopped before its guest started does the same, as the tab's next task.
 
 The process has one guest engine (Wasmtime, crate `rweb-guest`), shared by every tab, made at
 startup unless `--interpreted` is given. It keeps the last 16 modules it compiled, by hash, so
 a module already compiled in this process starts without compiling again. A compile spreads
 over all cores but one; one module compiles at a time, and the others wait their turn, in
-order. Compiled code is never written to disk,
-and the module's bytes are fetched again in each new process.
+order. Compiled code is never written to disk.
+
+The module's bytes are kept on disk, beside the symbol caches (`<cache dir>/rweb/modules/v1`,
+one directory per origin, a file per module named by its hash), so a new process reads them
+instead of fetching the module again. They are written whole (a temporary file, then a
+rename), at most 128 MiB in all, the least recently used dropped first. Bytes read back pass
+the same check as a fetched module (at most the announced size, then the hash); a file that
+fails it is removed and the module is fetched. Where the browser keeps no cache directory (no
+home directory), nothing is kept.
 
 A running guest produces the page: its tree is drawn, clicks in the page area go to it, its
 requests (server functions, origin fetches, the store, navigation) are carried out by the same
@@ -129,10 +145,14 @@ page start the guest again from the page's input.
 A tab moves its guest through one state, kept in one place (`rweb_browser::guest`):
 
 ```text
-announced ──▶ fetching ──▶ verified ──▶ compiling ──▶ starting ──▶ running ──▶ stopped
-    │             │            │             │             │
-    └─────────────┴────────────┴─────────────┴─────────────┴──▶ fell back (interpreted)
+announced ──▶ fetching ──▶ compiling ──▶ starting ──▶ running ──▶ stopped
+    │             │             │             │
+    └─────────────┴─────────────┴─────────────┴──▶ fell back (interpreted)
 ```
+
+The first three run alongside the stream; the page is bound to the guest when the runtime
+holds it, and the guest starts once it is compiled and bound. Each move is made in one place
+(`GuestCell::advance`); the module documentation of `rweb_browser::guest` has the table.
 
 - **Fell back.** The announcement asks for another contract or a newer vocabulary level than
   this browser has, the module cannot be fetched, its bytes do not verify, it does not compile
@@ -145,7 +165,8 @@ announced ──▶ fetching ──▶ verified ──▶ compiling ──▶ st
 - **Closed or left in the middle.** Each navigation begins a new epoch of the tab's guest, and
   every step writes with the epoch it began in: a tab closed, stopped or navigated while its
   module is fetched or compiled drops what the fetch or compile brings back, and the guest it
-  was starting is stopped.
+  was starting is stopped. A held page whose load was stopped is compiled and shown
+  interpreted.
 
 **Stale.** A server function the guest calls may be answered `stale`: the server runs a build
 whose schema of that function is not the one in the page's input. The tab then loads the page
@@ -329,15 +350,17 @@ line, within the tab's console bound.
 
 ## Storage
 
-The only thing written to disk is the symbol cache: verified code items, per origin, under
-`v1/<partition>/` in
+The only things written to disk are the symbol cache (verified code items, per origin, under
+`v1/<partition>/`) and the bytes of verified guest modules (per origin, under
+`modules/v1/<partition>/`, see [Guest pages](#guest-pages)), in
 
 - macOS: `~/Library/Caches/rweb`
 - Linux and others: `$XDG_CACHE_HOME/rweb`, else `~/.cache/rweb`
 - Windows: `%LOCALAPPDATA%\rweb`
 
 The partition name is derived from the origin, so one origin's items never serve another's.
-Each origin's cache is held to its budget. Grants, history, cookies and each origin's key-value
+Each origin's cache is held to its budget, and the guest modules to 128 MiB in all. Compiled
+code is never written. Grants, history, cookies and each origin's key-value
 store live in memory and end with the browser.
 
 Web views on macOS keep their own storage, apart from all of that: with `--web-ephemeral` each

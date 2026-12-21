@@ -49,6 +49,15 @@ runs it ([`BROWSER.md`](BROWSER.md#guest-pages)).
   address, reading at most the announced size; its length and BLAKE3 hash must match the
   announcement before an engine sees a byte. A module that fails any of these, or does not
   compile, or whose start fails, is not run, and the page shows interpreted.
+- **Bytes kept on disk.** The browser keeps the bytes of modules that passed those checks in
+  its cache directory, per origin (`modules/v1/<partition>/<hash>`, the partition named as the
+  symbol cache's, so the names do not show the origin), written whole, at most 128 MiB in all.
+  Nothing else about a guest is written: no compiled code, no instance state. A kept module is
+  read back only for the origin it was fetched from, and only through the fetch's check: at most
+  the announced size is read, and the bytes must hash to the name the page's stream announced.
+  A file that fails is removed and the module is fetched. So a file changed on disk cannot run
+  as a module the server did not announce; at worst it costs a fetch. Like the symbol cache,
+  the files show that the user visited some origin that serves a guest page, not which.
 
 - **What it can reach.** One import, `rweb.output`, through which it hands the host bytes. A
   module that imports anything else (WASI, a table, a memory, another function) is refused

@@ -33,10 +33,22 @@ decodes the stream as it arrives:
 3. The props, decoded against the page's props type; route values converted to their parameter
    types; capabilities obtained (see below).
 
-A `GUEST_PAGE` frame before the props (`docs/PROTOCOL.md`, section 4.7) is kept with the page
-(`LoadedPage::guest`): the module's hash, size, contract and vocabulary levels, and the page's
-input. The tab never runs it; an embedder with a guest engine may (see [Guest pages](#guest-pages)).
-The page loads and runs interpreted exactly as without the frame.
+A `GUEST_MODULE` frame at the head of the stream (`docs/PROTOCOL.md`, section 4.7) is kept
+for the load in flight and handed to the embedder as soon as it arrives
+(`TabHandle::announced_module`, `TabInstance::announced_module`), so it can fetch and compile
+the module while the rest of the stream arrives; the tab never runs it. In a runtime without a
+guest engine, the frame changes nothing: the page loads and runs interpreted exactly as
+without it, with the module kept on the page (`LoadedPage::guest`).
+
+In a runtime with a guest engine, a load whose stream announced a module keeps the code as it
+arrived and does not compile it. When the `GUEST_INPUT` frame and the props have arrived, the
+tab moves to `Held` (`TabState::Held`, a `HeldPage`: the path, the route header, the module,
+the input, the code and the props), with a page id reserved and a history entry recorded: the
+embedder's guest draws the page. If the guest cannot run (a fallback, or a stop before it
+started), the embedder calls `TabHandle::compile_held`, which compiles the held code and props
+as a load that replaces the history entry and keeps the page id, so the page shows interpreted
+exactly as a load that compiled it at once. A stream that announced a module but sent no input
+is compiled at once. Going back to a held page loads it again.
 
 A wrong hash, a malformed stream, a non-UTF-8 item or a server error never puts anything in the
 cache that was not verified; a server error after the code keeps the verified code cached.
@@ -506,8 +518,19 @@ except running its code, which is an engine's (`GuestEngine`). The embedder give
 its engine (`Runtime::with_guest_engine`; one for every tab), fetches an announced module with
 `Runtime::fetch_guest_module` (from the origin's `/_rweb/guest/<hash>`, at most the announced
 size, verified) and opens the page with `Runtime::open_guest_page(origin, engine, module,
-info)`, in a tab context of its own. The desktop browser does this for a page whose stream
-announced a module (`docs/BROWSER.md`, guest pages).
+info)`, in a tab context of its own, or compiles the module itself while the stream arrives
+and opens the page with `Runtime::open_compiled_guest_page`, which starts at `Compiled`. The
+desktop browser does the latter for a page whose stream announced a module
+(`docs/BROWSER.md`, guest pages).
+
+- **Module bytes on disk.** A runtime with a cache directory (`Runtime::with_cache_dir`) keeps
+  each module it fetched and verified under `<root>/modules/v1/<partition>/<hash>`
+  (`cache::modules::ModuleStore`): per origin, in the partition the symbol cache uses, written
+  whole (a temporary file, then a rename), at most `GuestLimits::max_stored_module_bytes`
+  across every origin, the least recently used dropped first. `fetch_guest_module` reads a
+  kept module back through the fetch's check (at most the announced size, then
+  `VerifiedModule::verify`), removes a file that fails it and fetches the module instead.
+  Compiled code is never written. Without a cache directory, nothing is kept.
 
 - **Identity.** A module is its BLAKE3 hash (`ModuleHash`). `VerifiedModule::verify` checks the
   bytes against the announced hash and the size limit; an engine is only ever given a

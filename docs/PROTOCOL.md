@@ -207,7 +207,8 @@ allocates for a payload only as its bytes arrive.
 | `0x03` | `INITIAL_PROPS_POSTCARD` | no | the page's props, postcard-encoded |
 | `0x04` | `DEFERRED_CODE_ZSTD` | zstd | code bundle (4.5) not needed for the first render |
 | `0x05` | `STREAM_DELTA_POSTCARD` | no | an update of a live stream, postcard-encoded |
-| `0x40` | `GUEST_PAGE` | no | the guest module that may run the page instead of its code (4.7); an optional extension |
+| `0x40` | `GUEST_MODULE` | no | the guest module that may run the page instead of its code (4.7); an optional extension |
+| `0x41` | `GUEST_INPUT` | no | the page's input for that module (4.7); an optional extension |
 | `0x7F` | `SERVER_ERROR` | no | server error (4.6) |
 
 Unknown kinds in `0x40..=0x7E` are optional extensions: a reader that does not know one skips
@@ -225,9 +226,13 @@ A stream moves through these phases; a frame not allowed in the current phase is
 | Phase | Allowed next | Then |
 |---|---|---|
 | awaiting route header | `ROUTE_HEADER` | awaiting code if the header marks any item as bundled; else (`CODE_ONLY`) tail; else awaiting props |
+| awaiting route header | `GUEST_MODULE` (a reader that knows it; not with `CODE_ONLY`) | awaiting guest header |
 | awaiting code | `CODE_BUNDLE_ZSTD` | tail if `CODE_ONLY`, else awaiting props |
 | awaiting props | `INITIAL_PROPS_POSTCARD` | tail |
-| awaiting props | `GUEST_PAGE` (a reader that knows it) | awaiting guest props |
+| awaiting guest header | `ROUTE_HEADER` | awaiting guest code if the header marks any item as bundled, else awaiting guest input |
+| awaiting guest code | `CODE_BUNDLE_ZSTD` | awaiting guest input |
+| awaiting guest input | `GUEST_INPUT` | awaiting guest props |
+| awaiting guest input | `INITIAL_PROPS_POSTCARD` | tail |
 | awaiting guest props | `INITIAL_PROPS_POSTCARD` | tail |
 | tail | `DEFERRED_CODE_ZSTD` (only with `HAS_DEFERRED_CODE`), `STREAM_DELTA_POSTCARD` (only with `LIVE_STREAM`) | tail |
 | failed | nothing | |
@@ -236,9 +241,11 @@ A stream moves through these phases; a frame not allowed in the current phase is
 only in tail or failed; ending anywhere else (or inside a frame) is a truncated stream. So:
 exactly one route header, first; exactly one code bundle when the route header announces bundled
 items and none otherwise; the code before the props; exactly one props frame unless
-`CODE_ONLY`, where there is none; nothing after an error. A reader that knows `GUEST_PAGE`
-allows at most one, right before the props; one that does not skips it (section 4.2), so for
-it the stream is the same stream without that frame, byte for byte.
+`CODE_ONLY`, where there is none; nothing after an error. A reader that knows the guest frames
+allows at most one `GUEST_MODULE`, first (before the route header), and at most one
+`GUEST_INPUT`, only after a `GUEST_MODULE` and right before the props; one that does not know
+them skips them (section 4.2), so for it the stream is the same stream without those frames,
+byte for byte.
 
 ### 4.4 Route header
 
@@ -290,26 +297,45 @@ the only frame, with the same HTTP status), and for a loader that fails after th
 
 ### 4.7 Guest page
 
+A guest page is announced in two frames: the module first, so a client can fetch and compile
+it while the rest of the stream arrives, and the page's input where the props are, once the
+page's loader produced it.
+
+`GUEST_MODULE`:
+
 ```text
 [u8; 32]          module: the BLAKE3 hash of the module's bytes (its address, section 3.4)
 u32               size: the module's length in bytes
 u32               contract: the guest contract level it speaks
 u32               level: the view vocabulary level it needs
+```
+
+`GUEST_INPUT`:
+
+```text
 u32 len, [u8]     input: the start record's `input` for this page
 ```
 
-All integers little-endian. Bytes after `input` are ignored, so later fields can be added
-without a new major. For an rweb app `input` is a postcard `PageInput { props, schemas }`
-(`docs/GUEST.md`, section 8): the props, as the props frame carries them, and the schema hash
-(section 8) of each server function the page's code can reach.
+All integers little-endian. Bytes after the last field of either frame are ignored, so later
+fields can be added without a new major. For an rweb app `input` is a postcard
+`PageInput { props, schemas }` (`docs/GUEST.md`, section 8): the props, as the props frame
+carries them, and the schema hash (section 8) of each server function the page's code can
+reach.
 
-The server sends it only in a full stream (not `CODE_ONLY`) of a page whose route the module
-lists, after the code and right before the props, once the page's loader produced them. The
-interpreted page is complete without it: the code and the props are all there, so a client
-that runs the module and one that does not read the same stream, and a client that cannot run
-the module (or chose not to) shows the page interpreted. A client that runs it fetches the
-module from `/_rweb/guest/<module>` on the page's origin, checks its length and hash before
-any engine sees it, and checks `contract` and `level` against its own before fetching.
+The server sends `GUEST_MODULE` only in a full stream (not `CODE_ONLY`) of a page whose route
+the module lists, as the stream's first frame, before the route header: it knows the module
+from the route alone, before the loader runs. It sends `GUEST_INPUT` after the code and right
+before the props. If it cannot write the input (the props do not encode), it sends the props
+without it, and a client shows the page interpreted.
+
+The interpreted page is complete without either frame: the code and the props are all there,
+so a client that runs the module and one that does not read the same stream, and a client
+that cannot run the module (or chose not to) shows the page interpreted. A client that runs it
+checks `contract` and `level` against its own and `size` against its module limit as soon as
+`GUEST_MODULE` arrives, then fetches the module from `/_rweb/guest/<module>` on the page's
+origin (or reads bytes it kept, through the same check), checks its length and hash before
+any engine sees it, and compiles it, all while the stream goes on. The guest starts once both
+the compiled module and the input are there.
 
 ## 5. Items and their hashes
 
