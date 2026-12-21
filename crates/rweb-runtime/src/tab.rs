@@ -516,6 +516,16 @@ impl TabInstance {
             .map(|a| &a.module)
     }
 
+    /// The guest module the newest navigation's stream announced, whether its load is still in
+    /// flight, held the page or failed (`None` when it announced none, or a newer navigation
+    /// began): what an embedder ends when that load failed.
+    pub fn last_announced(&self) -> Option<&GuestOffer> {
+        self.ahead
+            .as_ref()
+            .filter(|a| self.is_newest(a.nav))
+            .map(|a| &a.module)
+    }
+
     /// The first frame of the page the navigation in flight loads (once its stream sent one),
     /// or of the page the tab holds.
     pub fn first_frame(&self) -> Option<&FirstFrame> {

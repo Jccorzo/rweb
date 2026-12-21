@@ -39,7 +39,10 @@ one feature is `native` (the native fetcher and the cookie jar, not for wasm32).
 1. `GUEST_MODULE` (section 4.7): the module that runs the page, known before anything else. It
    is kept for the load in flight and handed to the embedder as soon as it arrives
    (`TabHandle::announced_module`, `TabInstance::announced_module`), so it can fetch and
-   compile the module while the rest of the stream arrives. The tab never runs it.
+   compile the module while the rest of the stream arrives. The tab never runs it. Once the
+   load is over, `TabInstance::last_announced` still says which module the newest
+   navigation's stream announced (until a newer navigation begins), so an embedder whose load
+   failed can end what it began for that module, whether or not it saw the announcement.
 2. `ROUTE_HEADER` (section 4.4): the route pattern and the capability mask, nothing else. A
    stream whose route header comes without a module announced fails with
    `TabError::NoGuest(NoGuest::NotOffered)`: the server has no module for the page, and no

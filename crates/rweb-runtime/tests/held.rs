@@ -131,6 +131,9 @@ fn a_stream_that_ends_before_the_module_s_input_fails_to_load() {
         panic!("{:?}", tab.state())
     };
     assert!(d.message.contains("stream ended"), "{}", d.message);
+    // What its stream announced stays known after the load failed, for an embedder to end.
+    assert!(tab.announced_module().is_none());
+    assert!(tab.last_announced().is_some());
 }
 
 #[test]
@@ -158,6 +161,7 @@ fn a_stream_of_another_major_fails_saying_which_side_is_out_of_date() {
         );
         // Nothing of the page was shown: no module announced, no first frame, only the error.
         assert!(tab.announced_module().is_none() && tab.first_frame().is_none());
+        assert!(tab.last_announced().is_none());
         assert!(
             matches!(tab.view(), View::Error(TabError::Version(s)) if s == skew),
             "major {major}"
