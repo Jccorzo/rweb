@@ -3,7 +3,10 @@
 //! streams: the held page drawn at once, before the load's answer arrives; the same page from
 //! the load changing nothing, a different one replacing it (counted); a hidden tab, a reload
 //! and the switch fetching or using nothing ahead; devtools saying what is held; and every
-//! request of it on the one connection kept open.
+//! request of it on the one connection kept open. And what is done where the user may go next
+//! (`Tabs::may_go`): a connection opened to the origin of a link that leaves the page's, or of
+//! a typed address the user was at before, carrying nothing until the navigation takes it; and
+//! nothing where the user was not, may not go, or does not want it.
 
 use std::future::Future;
 use std::rc::Rc;
@@ -17,12 +20,16 @@ use hyper::body::{Bytes, Incoming};
 use hyper_util::rt::TokioIo;
 use rweb::data::PageData;
 use rweb::doc::{DocBlock, Document, InlineSpan};
+use rweb_browser::address::Address;
+use rweb_browser::ahead::{Ahead, MayGo, NotAhead};
 use rweb_browser::devtools::Snapshot;
 use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::guest::{FramePhase, TakenBy, Takeover};
 use rweb_browser::net::ThreadedFetcher;
 use rweb_browser::tab::PageOutput;
 use rweb_browser::tab::{BrowserTab, Nav, PageView};
+use rweb_browser::tabs::Tabs;
+use rweb_browser::web::{WebProfile, WebSurfaces};
 use rweb_protocol::frame::{Compressed, StreamFlags};
 use rweb_protocol::http::{self, MEDIA_FRAME};
 use rweb_protocol::payload::RouteHeader;
@@ -31,7 +38,8 @@ use rweb_runtime::RuntimeLimits;
 use rweb_runtime::ahead::{AheadLimits, AheadPhase, NotFetched};
 use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::native::NativeConfig;
-use rweb_runtime::transport::LocalFuture;
+use rweb_runtime::transport::{LocalFuture, NotConnected};
+use rweb_webview::{UnlistedHtml, WebFallbackMode};
 
 // ---- driving futures ------------------------------------------------------------------------
 
@@ -154,6 +162,11 @@ struct Served {
 
 impl Served {
     fn start() -> Self {
+        Self::keeping(true)
+    }
+
+    /// One that keeps its connections open after an answer (`keep`), or closes each.
+    fn keeping(keep: bool) -> Self {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -205,6 +218,7 @@ impl Served {
                 });
                 tokio::spawn(
                     hyper::server::conn::http1::Builder::new()
+                        .keep_alive(keep)
                         .serve_connection(TokioIo::new(tcp), service),
                 );
             }
@@ -384,4 +398,145 @@ fn a_hidden_tab_a_reload_and_the_switch_use_nothing_ahead() {
         ["fetch ahead: off".to_owned()]
     );
     assert!(served.seen().iter().all(|s| !s.ahead));
+}
+
+// ---- where the user may go next ---------------------------------------------------------------
+
+/// A window's tabs under `mode`, the first showing `served`'s `/`.
+fn tabs_at_home(served: &Served, mode: WebFallbackMode, connect_ahead: bool) -> Tabs {
+    let fetcher = ThreadedFetcher::native(NativeConfig::default(), CookieJar::default()).unwrap();
+    let embedder = Rc::new(BrowserEmbedder::new());
+    let runtime = rweb_browser::runtime(
+        Rc::new(fetcher),
+        embedder.clone(),
+        RuntimeLimits::DEFAULT,
+        None,
+    )
+    .with_connect_ahead(connect_ahead);
+    let profile = WebProfile::new(mode, [""; 0], CookieJar::default()).unwrap();
+    let web = WebSurfaces::new(Rc::new(profile), embedder);
+    let mut tabs = Tabs::with_web(Rc::new(runtime), Rc::new(web));
+    visit(&mut tabs, &served.url("/"));
+    assert_eq!(title(&tabs.active_mut().render()), Some("Home".into()));
+    tabs
+}
+
+/// Types `url` in the active tab, enters it and sees its load to the end.
+fn visit(tabs: &mut Tabs, url: &str) {
+    let nav = tabs.active_mut().submit(url);
+    drive(tabs.active_mut(), nav);
+}
+
+fn link<'a>(tabs: &Tabs, href: &'a str) -> MayGo<'a> {
+    let tab = tabs.id(tabs.active_index()).unwrap();
+    MayGo::Link { tab, href }
+}
+
+/// How the connection opened ahead for `to` went.
+fn connected(tabs: &Tabs, to: MayGo<'_>) -> Result<(), NotConnected> {
+    match tabs.may_go(to) {
+        Ok(Ahead::Connection(opening)) => block_on(opening),
+        other => panic!("a connection, not {other:?}"),
+    }
+}
+
+#[test]
+fn a_link_to_another_origin_is_connected_to_ahead_and_carries_the_navigation() {
+    let (served, other) = (Served::start(), Served::start());
+    let mut tabs = tabs_at_home(&served, WebFallbackMode::UnrestrictedPublic, true);
+    let href = other.url("/next");
+    assert_eq!(connected(&tabs, link(&tabs, &href)), Ok(()));
+    // Resting there again opens no second one.
+    let again = connected(&tabs, link(&tabs, &href));
+    assert_eq!(again, Err(NotConnected::Connected));
+    // The navigation's request is the first thing the server hears, on that one connection.
+    let nav = tabs.active_mut().follow_link(&href).unwrap();
+    drive(tabs.active_mut(), Some(nav));
+    assert_eq!(title(&tabs.active_mut().render()), Some("Next".into()));
+    assert_eq!(other.seen(), [seen("/next", false)]);
+    assert_eq!(other.accepts.load(Ordering::SeqCst), 1);
+
+    // A link on the page's own origin is fetched ahead instead.
+    let ahead = tabs.may_go(link(&tabs, "/"));
+    assert!(matches!(ahead, Ok(Ahead::Page(_))), "{ahead:?}");
+}
+
+#[test]
+fn a_typed_address_is_connected_to_ahead_only_where_the_user_was() {
+    let served = Served::start();
+    // Each answer closes its connection: only one opened ahead can be open.
+    let other = Served::keeping(false);
+    let mut tabs = tabs_at_home(&served, WebFallbackMode::UnrestrictedPublic, true);
+    let typed = other.url("/next");
+    let nothing = |tabs: &Tabs, text: &str| tabs.may_go(MayGo::Typed(text)).unwrap_err();
+    assert_eq!(nothing(&tabs, &typed), NotAhead::NeverShown);
+    // An address that never showed anything was not visited.
+    let mut address = Address::parse(&typed).unwrap();
+    address.path = "/missing".into();
+    let nav = tabs.active_mut().open(address);
+    drive(tabs.active_mut(), Some(nav));
+    assert_eq!(nothing(&tabs, &typed), NotAhead::NeverShown);
+    assert_eq!(other.accepts.load(Ordering::SeqCst), 1);
+
+    // The user was there, in any tab of the window: what is typed so far goes there.
+    visit(&mut tabs, &typed);
+    assert_eq!(other.accepts.load(Ordering::SeqCst), 2);
+    tabs.new_tab();
+    let host = typed.trim_start_matches("http://").to_owned();
+    assert_eq!(connected(&tabs, MayGo::Typed(&host)), Ok(()));
+    visit(&mut tabs, &host);
+    assert_eq!(title(&tabs.active_mut().render()), Some("Next".into()));
+    assert_eq!(other.accepts.load(Ordering::SeqCst), 3);
+    assert_eq!(other.seen().len(), 3);
+
+    // Not another port of the host, nor what is no address.
+    let port = other.origin.rsplit(':').next().unwrap();
+    let less = other.origin.strip_suffix(&port[1..]).unwrap();
+    assert_eq!(nothing(&tabs, less), NotAhead::NeverShown);
+    for text in ["", "two words", "http://example.com/", "file:///etc/passwd"] {
+        let why = nothing(&tabs, text);
+        assert!(matches!(why, NotAhead::NoAddress(_)), "{text:?}: {why}");
+    }
+}
+
+#[test]
+fn nothing_is_connected_to_ahead_where_the_page_may_not_go_or_when_switched_off() {
+    let (served, other) = (Served::start(), Served::start());
+    let href = other.url("/next");
+    let mut tabs = tabs_at_home(&served, WebFallbackMode::UnrestrictedPublic, true);
+    for bad in ["http://example.com/", "mailto:a@b.example", "https://"] {
+        let why = tabs.may_go(link(&tabs, bad)).unwrap_err();
+        assert!(matches!(why, NotAhead::BadLink(_)), "{bad}: {why}");
+    }
+    tabs.active_mut().set_hidden(true);
+    let why = tabs.may_go(link(&tabs, &href)).unwrap_err();
+    assert_eq!(why, NotAhead::Hidden);
+    let gone = MayGo::Link {
+        tab: 99,
+        href: &href,
+    };
+    assert_eq!(tabs.may_go(gone).unwrap_err(), NotAhead::NotShowing);
+
+    // The policy sends the link out of this browser.
+    let mode = WebFallbackMode::BrandedAppShell {
+        primary_rust_origin: served.origin.clone(),
+        allowed_html_hosts: Vec::new(),
+        unlisted: UnlistedHtml::OpenExternally,
+    };
+    let tabs = tabs_at_home(&served, mode, true);
+    let why = tabs.may_go(link(&tabs, &href)).unwrap_err();
+    assert_eq!(why, NotAhead::NotAllowed);
+
+    // Off, for a link and for an address the user was at; devtools say so.
+    let mut tabs = tabs_at_home(&served, WebFallbackMode::UnrestrictedPublic, false);
+    let off = Err(NotConnected::Off);
+    assert_eq!(connected(&tabs, link(&tabs, &href)), off);
+    assert_eq!(connected(&tabs, MayGo::Typed(&served.origin)), off);
+    let lines = Snapshot::of(tabs.active()).ahead_lines();
+    assert_eq!(lines, ["connect ahead: off", "fetch ahead: nothing held"]);
+
+    // The server has heard of none of it: this visit's connection is its first.
+    visit(&mut tabs, &href);
+    assert_eq!(other.seen(), [seen("/next", false)]);
+    assert_eq!(other.accepts.load(Ordering::SeqCst), 1);
 }

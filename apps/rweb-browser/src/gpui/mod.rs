@@ -82,6 +82,7 @@ use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{PageId, Runtime, TabContext, TabId};
 use rweb_webview::surface::SurfaceBounds;
 
+use crate::ahead::MayGo;
 use crate::cli::{SmokeLine, SmokeLoads, SmokeNext, SmokeRun};
 use crate::devtools::{Devtools, DevtoolsEvent, Snapshot, bytes_text};
 use crate::embedder::{BrowserEmbedder, ServiceRequest};
@@ -329,8 +330,8 @@ struct TabUi {
     scene: Option<(TabId, Entity<Scene3dView>)>,
     shown: Option<(TabId, PageId)>,
     nav: Option<Task<()>>,
-    /// The wait before fetching ahead the link the pointer rests on: replaced (so cancelled)
-    /// when the pointer moves to another link or off the links. A fetch once started is not.
+    /// The wait before acting ahead on the link the pointer rests on: replaced (so cancelled)
+    /// when the pointer moves to another link or off the links. What it started is not.
     hover: Option<Task<()>>,
     /// The wait before fetching ahead the links in view, once a document loaded: cancelled by
     /// the next navigation.
@@ -340,7 +341,7 @@ struct TabUi {
     _subscription: Subscription,
 }
 
-/// How long the pointer rests on a link before its answer is fetched ahead.
+/// How long the pointer rests on a link before the browser acts ahead on it.
 const HOVER_REST: Duration = Duration::from_millis(80);
 /// How long after a document loads its links in view are fetched ahead.
 const IDLE_AFTER: Duration = Duration::from_millis(500);
@@ -715,7 +716,7 @@ impl BrowserWindow {
             .filter_map(|i| self.tabs.id(i))
             .collect();
         self.ui.retain(|id, _| live.contains(id));
-        // Only the tab in front is shown: the others fetch nothing ahead.
+        // Only the tab in front is shown: the others do nothing ahead.
         let active = self.tabs.active_index();
         for i in 0..self.tabs.len() {
             if let Some(tab) = self.tabs.get_mut(i) {
@@ -724,10 +725,21 @@ impl BrowserWindow {
         }
     }
 
-    // --- Fetching ahead ----------------------------------------------------------------------
+    // --- Ahead of a navigation ---------------------------------------------------------------
+
+    /// The user may go to `to` next: whatever sees that calls this, and [`Tabs::may_go`]
+    /// decides what is done about it. The returned task is what it started (dropping it
+    /// abandons that), and devtools redraw when it ends. `None` when nothing was started.
+    fn may_go(&mut self, to: MayGo<'_>, cx: &mut Context<Self>) -> Option<Task<()>> {
+        let ahead = self.tabs.may_go(to).ok()?;
+        Some(cx.spawn(async move |this, cx| {
+            ahead.done().await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        }))
+    }
 
     /// The pointer of tab `id`'s document came to rest on `href` (or left the links): after
-    /// [`HOVER_REST`] still there, its answer is fetched ahead.
+    /// [`HOVER_REST`] still there, the user may follow it.
     fn link_hovered(&mut self, id: u64, href: Option<String>, cx: &mut Context<Self>) {
         let Some(ui) = self.ui.get_mut(&id) else {
             return;
@@ -735,9 +747,13 @@ impl BrowserWindow {
         ui.hover = href.map(|href| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(HOVER_REST).await;
-                // Once started, the fetch runs to its end whatever the pointer does.
-                if let Ok(Some(fetch)) = this.update(cx, |w, cx| w.fetch_ahead(id, &href, cx)) {
-                    fetch.detach();
+                // Once started, it runs to its end whatever the pointer does.
+                let link = |w: &mut Self, cx: &mut Context<Self>| {
+                    let href = &href;
+                    w.may_go(MayGo::Link { tab: id, href }, cx)
+                };
+                if let Ok(Some(ahead)) = this.update(cx, link) {
+                    ahead.detach();
                 }
             })
         });
@@ -1236,6 +1252,10 @@ impl BrowserWindow {
         match ev {
             InputEvent::Change => {
                 let text = state.read(cx).value().to_string();
+                // It runs to its end whatever is typed next.
+                if let Some(ahead) = self.may_go(MayGo::Typed(&text), cx) {
+                    ahead.detach();
+                }
                 self.tabs.active_mut().type_event(TypingEvent::Edit(text));
             }
             InputEvent::PressEnter { .. } => {
@@ -1380,17 +1400,17 @@ impl BrowserWindow {
         self.start_smoke_load(cx);
     }
 
-    /// Starts the smoke run's current load, with its guard; a link to follow is fetched ahead
-    /// first, when it can be (its clock starts once that ended).
+    /// Starts the smoke run's current load, with its guard; what the pointer resting on a link
+    /// to follow would have started is done first (its clock starts once that ended).
     fn start_smoke_load(&mut self, cx: &mut Context<Self>) {
         let Some(smoke) = &self.smoke else { return };
         if let Some((index, url)) = smoke.run.preparing() {
             let url = url.to_owned();
-            let id = self.active_id();
-            match self.fetch_ahead(id, &url, cx) {
-                Some(fetch) => cx
+            let (tab, href) = (self.active_id(), url.as_str());
+            match self.may_go(MayGo::Link { tab, href }, cx) {
+                Some(ahead) => cx
                     .spawn(async move |this, cx| {
-                        fetch.await;
+                        ahead.await;
                         let _ = this.update(cx, |w, cx| w.begin_smoke_link(index, cx));
                     })
                     .detach(),

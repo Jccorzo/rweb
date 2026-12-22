@@ -26,7 +26,7 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let (url, smoke, web, fetch_ahead, loads, click) = match command {
+    let (url, smoke, web, ahead, loads, click) = match command {
         Command::Help => {
             println!("{USAGE}");
             return;
@@ -35,15 +35,24 @@ fn main() {
             url,
             web,
             fetch_ahead,
-        } => (url, Vec::new(), web, fetch_ahead, SmokeLoads::Typed, None),
+            connect_ahead,
+        } => {
+            let ahead = (fetch_ahead, connect_ahead);
+            (url, Vec::new(), web, ahead, SmokeLoads::Typed, None)
+        }
         Command::Smoke {
             urls,
             web,
             fetch_ahead,
+            connect_ahead,
             loads,
             click,
-        } => (urls.first().cloned(), urls, web, fetch_ahead, loads, click),
+        } => {
+            let ahead = (fetch_ahead, connect_ahead);
+            (urls.first().cloned(), urls, web, ahead, loads, click)
+        }
     };
+    let (fetch_ahead, connect_ahead) = ahead;
     let smoke_run = !smoke.is_empty();
     // The profile's cookies: one jar for the process, in memory, on the system clock.
     let cookies = CookieJar::default();
@@ -87,7 +96,8 @@ fn main() {
             RuntimeLimits::DEFAULT,
             cache_dir(),
         )
-        .with_fetch_ahead(fetch_ahead);
+        .with_fetch_ahead(fetch_ahead)
+        .with_connect_ahead(connect_ahead);
         // One guest engine for the process, shared by every tab: interactive pages run only as
         // guests.
         let runtime = Rc::new(runtime.with_guest_engine(engine));

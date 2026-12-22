@@ -96,6 +96,8 @@ pub struct Snapshot {
     pub known_origins: usize,
     /// Whether the runtime fetches links' answers ahead (the browser's switch).
     pub fetch_ahead: bool,
+    /// Whether the runtime opens connections ahead (the browser's switch).
+    pub connect_ahead: bool,
     /// What the tab fetched ahead from the page shown, oldest first.
     pub ahead: Vec<AheadEntry>,
 }
@@ -196,6 +198,7 @@ impl Snapshot {
         let policy = profile.mode_name();
         let known_origins = profile.known_origins();
         let fetch_ahead = tab.runtime().fetch_ahead();
+        let connect_ahead = tab.runtime().connects_ahead();
         let ahead = tab.ahead();
         let Some(t) = tab.runtime_tab() else {
             return Self {
@@ -207,6 +210,7 @@ impl Snapshot {
                 policy,
                 known_origins,
                 fetch_ahead,
+                connect_ahead,
                 ahead,
                 ..Self::default()
             };
@@ -270,6 +274,7 @@ impl Snapshot {
             policy,
             known_origins,
             fetch_ahead,
+            connect_ahead,
             ahead,
         }
     }
@@ -304,10 +309,19 @@ impl Snapshot {
         ))
     }
 
-    /// The fetch ahead lines: `fetch ahead: off`, or one line per target the tab fetched ahead
-    /// from the page shown (`fetched ahead: /orders/2  held  1.2 KB`), or `fetch ahead: nothing
-    /// held`. Nothing fetched ahead is in the transfer log: these lines are where it shows.
+    /// The lines on what is done ahead: `connect ahead: off` when it is, then `fetch ahead:
+    /// off`, or one line per target the tab fetched ahead from the page shown (`fetched ahead:
+    /// /orders/2  held  1.2 KB`), or `fetch ahead: nothing held`. Nothing fetched ahead is in
+    /// the transfer log: these lines are where it shows.
     pub fn ahead_lines(&self) -> Vec<String> {
+        let mut lines = self.fetch_ahead_lines();
+        if !self.connect_ahead {
+            lines.insert(0, "connect ahead: off".to_owned());
+        }
+        lines
+    }
+
+    fn fetch_ahead_lines(&self) -> Vec<String> {
         if !self.fetch_ahead {
             return vec!["fetch ahead: off".to_owned()];
         }
