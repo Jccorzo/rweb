@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::behaviour::ToggleError;
+use crate::behaviour::{ShortcutError, ToggleError};
 use crate::op::NodeId;
 use crate::url::UrlError;
 use crate::vocab::Prop;
@@ -205,6 +205,18 @@ pub enum ErrorKind {
         /// What is wrong with the node it names.
         why: ToggleError,
     },
+    /// A `shortcut` a page may not bind.
+    BadShortcut {
+        /// What is wrong with it.
+        why: ShortcutError,
+    },
+    /// The tree would bind more keys than the limit.
+    TooManyShortcuts {
+        /// How many it would bind.
+        shortcuts: usize,
+        /// The limit.
+        limit: usize,
+    },
 
     // ---- the tree
     /// A create names a node that exists.
@@ -329,6 +341,8 @@ impl ErrorKind {
             Self::TooManyStateStyles { .. } => "too_many_state_styles",
             Self::TooManyDisclosures { .. } => "too_many_disclosures",
             Self::BadToggle { .. } => "bad_toggle",
+            Self::BadShortcut { .. } => "bad_shortcut",
+            Self::TooManyShortcuts { .. } => "too_many_shortcuts",
             Self::Misplaced(_) => "misplaced",
             Self::MissingProperty { .. } => "missing_property",
             Self::DuplicateName { .. } => "duplicate_name",
@@ -458,6 +472,12 @@ impl fmt::Display for ErrorKind {
             }
             Self::BadToggle { node, why } => {
                 write!(f, "node {node} toggles no node it can: {why}")
+            }
+            Self::BadShortcut { why } => {
+                write!(f, "a page may not bind this `shortcut`: {why}")
+            }
+            Self::TooManyShortcuts { shortcuts, limit } => {
+                write!(f, "the tree would bind {shortcuts} keys, more than {limit}")
             }
             Self::Misplaced(id) => write!(f, "node {id} is where its element may not be"),
             Self::MissingProperty { node, prop } => {

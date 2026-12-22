@@ -79,6 +79,23 @@ struct Behaviours {
     state_styles: Vec<String>,
     /// The longest quiet time of a text input, in milliseconds.
     max_quiet_time: u32,
+    /// The keys a shortcut may name.
+    shortcut_keys: Vec<String>,
+    /// The keys it names by the character they type.
+    typed_shortcut_keys: Vec<String>,
+    /// The keys a page may not bind.
+    reserved_keys: Vec<ReservedKey>,
+}
+
+/// A key a page may not bind.
+#[derive(Clone, Debug)]
+struct ReservedKey {
+    /// The key with its modifiers.
+    chord: String,
+    /// Who does something with it: `browser`, `page` or `web`.
+    by: String,
+    /// What it does.
+    doc: String,
 }
 
 fn behaviours(root: &Json) -> Behaviours {
@@ -93,6 +110,18 @@ fn behaviours(root: &Json) -> Behaviours {
             .collect(),
         state_styles: strings(b, "state_styles", what),
         max_quiet_time: number(b, "max_quiet_time", what),
+        shortcut_keys: strings(b, "shortcut_keys", what),
+        typed_shortcut_keys: strings(b, "typed_shortcut_keys", what),
+        reserved_keys: field(b, "reserved_keys", what)
+            .as_array()
+            .expect("`behaviours.reserved_keys` is a list")
+            .iter()
+            .map(|k| ReservedKey {
+                chord: string(k, "chord", what),
+                by: string(k, "by", what),
+                doc: string(k, "doc", what),
+            })
+            .collect(),
     }
 }
 
@@ -394,6 +423,28 @@ fn check_behaviours(v: &Vocabulary) {
             !prefixed || pairs.contains(&p.name),
             "`{}` is no listed style of a state",
             p.name
+        );
+    }
+    check_keys(b);
+}
+
+/// Every key is listed once, and every reserved one says who takes it, and what for.
+fn check_keys(b: &Behaviours) {
+    let mut keys = BTreeSet::new();
+    for key in b.shortcut_keys.iter().chain(&b.typed_shortcut_keys) {
+        assert!(!key.is_empty() && keys.insert(key), "key `{key}`");
+    }
+    assert!(
+        b.typed_shortcut_keys.iter().all(|k| k.chars().count() == 1),
+        "a key named by what it types is one character"
+    );
+    let mut reserved = BTreeSet::new();
+    for k in &b.reserved_keys {
+        assert!(reserved.insert(&k.chord), "`{}` is listed twice", k.chord);
+        assert!(
+            ["browser", "page", "web"].contains(&k.by.as_str()) && !k.doc.is_empty(),
+            "`{}`",
+            k.chord
         );
     }
 }
@@ -709,6 +760,47 @@ fn behaviour_bounds(out: &mut String, b: &Behaviours) {
     .unwrap();
 }
 
+fn behaviour_keys(out: &mut String, b: &Behaviours) {
+    let list = |out: &mut String, keys: &[String]| {
+        for row in keys.chunks(12) {
+            let row: Vec<String> = row.iter().map(|k| format!("{k:?}")).collect();
+            writeln!(out, "    {},", row.join(", ")).unwrap();
+        }
+        writeln!(out, "];\n").unwrap();
+    };
+    writeln!(
+        out,
+        "/// The keys a `shortcut` may name, with or without `shift` ([`crate::behaviour::Shortcut`]).\npub const SHORTCUT_KEYS: [&str; {}] = [",
+        b.shortcut_keys.len()
+    )
+    .unwrap();
+    list(out, &b.shortcut_keys);
+    writeln!(
+        out,
+        "/// The keys a `shortcut` may name by the character they type, so without `shift`.\npub const TYPED_SHORTCUT_KEYS: [&str; {}] = [",
+        b.typed_shortcut_keys.len()
+    )
+    .unwrap();
+    list(out, &b.typed_shortcut_keys);
+    writeln!(
+        out,
+        "/// The keys a page may not bind, each with who does something with it: the one list of them.\n/// The browser binds its own shortcuts from it.\npub const RESERVED_KEYS: [(&str, KeyOwner); {}] = [",
+        b.reserved_keys.len()
+    )
+    .unwrap();
+    for k in &b.reserved_keys {
+        writeln!(
+            out,
+            "    // {}\n    ({:?}, KeyOwner::{}),",
+            k.doc,
+            k.chord,
+            camel(&k.by)
+        )
+        .unwrap();
+    }
+    writeln!(out, "];\n").unwrap();
+}
+
 fn generate_rust(v: &Vocabulary) -> String {
     let mut out = String::new();
     out.push_str(
@@ -716,6 +808,7 @@ fn generate_rust(v: &Vocabulary) -> String {
          // vocabulary file and run `RWEB_VIEW_BLESS=1 cargo test -p rweb-view --test vocabulary`.\n\n\
          //! The vocabulary's tables, generated from `vocabulary.json`: record tags, elements,\n\
          //! properties, enumerated values and events. `docs/VIEW.md` describes each.\n\n\
+         use crate::behaviour::KeyOwner;\n\
          use crate::url::Url;\n\
          use crate::value::{Color, Content, Length, Props};\n\n",
     );
@@ -789,6 +882,7 @@ fn generate_rust(v: &Vocabulary) -> String {
 
     state_enum(&mut out, &v.behaviours);
     behaviour_bounds(&mut out, &v.behaviours);
+    behaviour_keys(&mut out, &v.behaviours);
 
     // The value types properties use, in first use.
     let mut types: Vec<String> = vec![
@@ -1180,6 +1274,26 @@ fn docs_behaviours(out: &mut String, b: &Behaviours) {
         b.max_quiet_time
     )
     .unwrap();
+    let list = |keys: &[String]| {
+        let keys: Vec<String> = keys.iter().map(|k| format!("`{k}`")).collect();
+        keys.join(", ")
+    };
+    writeln!(
+        out,
+        "\nKeys a `shortcut` (section 16) may name, with or without `shift-`: {}. Those it names by the character they type, so without it: {}.",
+        list(&b.shortcut_keys),
+        list(&b.typed_shortcut_keys)
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "\nKeys a `shortcut` may not take, each with who does something with it: the `browser` (its own shortcuts), the `page` (what the browser does with the key in a page), or `web` browsers, which show the same pages:\n"
+    )
+    .unwrap();
+    writeln!(out, "| Key | Who | What it does |\n|---|---|---|").unwrap();
+    for k in &b.reserved_keys {
+        writeln!(out, "| `{}` | {} | {} |", k.chord, k.by, md(&k.doc)).unwrap();
+    }
 }
 
 // ---- the assigned tags ----------------------------------------------------------------------

@@ -3,8 +3,10 @@
 
 use std::time::Duration;
 
-use rweb_view::behaviour::{StateStyle, ToggleError, unusable};
-use rweb_view::vocab::{MAX_QUIET_TIME, State};
+use rweb_view::behaviour::{
+    KeyOwner, Keystroke, Shortcut, ShortcutError, StateStyle, ToggleError, unusable,
+};
+use rweb_view::vocab::{MAX_QUIET_TIME, RESERVED_KEYS, SHORTCUT_KEYS, State, TYPED_SHORTCUT_KEYS};
 use rweb_view::{
     Action, BatchKind, Color, ControlError, ControlValue, Controls, Element, Error, ErrorKind,
     Event, Focus, Limits, NodeId, NodeKind, Op, Phase, Prop, PropEntry, Props, Tree, Write, encode,
@@ -910,6 +912,290 @@ fn a_quiet_time_is_bounded() {
     );
 }
 
+// ---- keys -----------------------------------------------------------------------------------
+
+/// Nodes of each kind a key may activate, and some it may not. `k` is bound by a disabled button
+/// (2), a hidden one (4) and two the user can use (5, 6).
+const KEYED: &str = r#"
+create 1 box
+set 1 shortcut="x"
+root 1
+create 2 button fallback=box
+set 2 clickable=true disabled=true shortcut="k"
+insert 1 0 2
+create 3 box
+set 3 key="more"
+insert 1 1 3
+create 4 button fallback=box
+set 4 clickable=true shortcut="k"
+insert 3 0 4
+create 5 button fallback=box
+set 5 clickable=true shortcut="k"
+insert 1 2 5
+create 6 box
+set 6 clickable=true shortcut="k"
+insert 1 3 6
+create 7 disclosure fallback=box
+set 7 toggles="more" shortcut="?"
+insert 1 4 7
+create 8 checkbox fallback=box
+set 8 shortcut="secondary-shift-k"
+insert 1 5 8
+create 9 link_box fallback=box
+set 9 href="/a" shortcut="shift-a"
+insert 1 6 9
+create 10 text_input fallback=text
+set 10 shortcut="f"
+insert 1 7 10
+create 11 select fallback=box
+set 11 shortcut="f"
+insert 1 8 11
+create 12 button fallback=box
+set 12 clickable=true shortcut="secondary-enter"
+insert 1 9 12
+"#;
+
+/// A key pressed with the modifiers of `held`: `^` secondary, `+` shift, `*` any other.
+fn stroke<'a>(held: &str, key: &'a str) -> Keystroke<'a> {
+    Keystroke {
+        key,
+        secondary: held.contains('^'),
+        shift: held.contains('+'),
+        other: held.contains('*'),
+    }
+}
+
+impl Page {
+    /// The node a key activates now.
+    fn key(&self, held: &str, key: &str) -> Option<u32> {
+        self.controls
+            .shortcut(&self.tree, &stroke(held, key))
+            .map(NodeId::get)
+    }
+}
+
+#[test]
+fn a_page_may_bind_no_key_somebody_else_does_something_with() {
+    let mut t = page(KEYED);
+    let mut set = |chord: &str| {
+        patch(
+            &mut t,
+            &format!("set 5 shortcut={chord:?}"),
+            &Limits::DEFAULT,
+        )
+        .map_err(|e| e.kind)
+    };
+    for (chord, owner) in RESERVED_KEYS {
+        assert_eq!(
+            set(chord),
+            Err(ErrorKind::BadShortcut {
+                why: ShortcutError::Reserved(owner)
+            }),
+            "{chord}"
+        );
+    }
+    // The browser scrolls with these.
+    for chord in [
+        "up",
+        "down",
+        "pageup",
+        "pagedown",
+        "space",
+        "shift-space",
+        "home",
+        "end",
+        "secondary-up",
+        "secondary-down",
+    ] {
+        let owner = RESERVED_KEYS.iter().find(|(c, _)| *c == chord);
+        assert_eq!(owner, Some(&(chord, KeyOwner::Page)));
+    }
+    // Every other key of the lists may be bound, in each of its forms.
+    let mut free = 0;
+    for held in ["", "shift-", "secondary-", "secondary-shift-"] {
+        let typed: &[&str] = if held.contains("shift-") {
+            &[]
+        } else {
+            &TYPED_SHORTCUT_KEYS
+        };
+        for key in SHORTCUT_KEYS.iter().chain(typed) {
+            let chord = format!("{held}{key}");
+            if !RESERVED_KEYS.iter().any(|(c, _)| *c == chord) {
+                assert_eq!(set(&chord), Ok(()), "{chord}");
+                free += 1;
+            }
+        }
+    }
+    assert!(free > 0);
+    for bad in [
+        "",
+        "-",
+        "secondary-",
+        "shift-",
+        "k-",
+        " k",
+        "K",
+        "kk",
+        "f1",
+        "alt-k",
+        "ctrl-k",
+        "cmd-k",
+        "shift-secondary-k",
+        "secondary-secondary-k",
+        "shift-shift-k",
+        "shift-1",
+        "secondary-shift-/",
+        "secondary-T",
+        "é",
+    ] {
+        assert_eq!(
+            set(bad),
+            Err(ErrorKind::BadShortcut {
+                why: ShortcutError::Malformed
+            }),
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn a_key_is_its_modifiers_and_what_it_types() {
+    let is =
+        |chord: &str, held: &str, key: &str| Shortcut::parse(chord).unwrap().is(&stroke(held, key));
+    for (chord, held, key) in [
+        ("k", "", "k"),
+        // Caps lock types the letter in upper case, and shift says so itself.
+        ("k", "", "K"),
+        ("shift-k", "+", "K"),
+        ("secondary-k", "^", "k"),
+        ("secondary-shift-k", "^+", "K"),
+        ("secondary-enter", "^", "Enter"),
+        // Which keys type a character depends on the keyboard.
+        ("?", "+", "?"),
+        ("?", "", "?"),
+        ("1", "+", "1"),
+        ("secondary-/", "^+", "/"),
+    ] {
+        assert!(is(chord, held, key), "{chord} is {held}{key}");
+        assert!(!is(chord, &format!("{held}*"), key), "{chord} with another");
+    }
+    for (chord, held, key) in [
+        ("k", "", "j"),
+        ("k", "+", "K"),
+        ("k", "^", "k"),
+        ("shift-k", "", "k"),
+        ("secondary-k", "", "k"),
+        ("secondary-k", "^+", "K"),
+        ("secondary-shift-k", "^", "k"),
+        ("/", "^", "/"),
+        ("k", "", "kk"),
+        ("k", "", ""),
+    ] {
+        assert!(!is(chord, held, key), "{chord} is not {held}{key}");
+    }
+}
+
+#[test]
+fn a_key_activates_the_first_node_that_binds_it_and_the_user_can_use() {
+    let mut p = Page::of(KEYED);
+    // Not what is disabled, nor what is hidden.
+    assert_eq!(p.key("", "k"), Some(5));
+    p.act(Action::Toggle(id(7))).unwrap();
+    assert_eq!(p.key("", "k"), Some(4));
+    p.act(Action::Toggle(id(7))).unwrap();
+    p.patch("set 5 pending=true").unwrap();
+    assert_eq!(p.key("", "k"), Some(6));
+    p.patch("set 6 clickable=false").unwrap();
+    assert_eq!(p.key("", "k"), None);
+    // Of each kind that takes a press, and of no other.
+    assert_eq!(p.key("+", "?"), Some(7));
+    assert_eq!(p.key("^+", "K"), Some(8));
+    assert_eq!(p.key("+", "A"), Some(9));
+    assert_eq!(p.key("^", "Enter"), Some(12));
+    assert_eq!(p.key("", "f"), None);
+    assert_eq!(p.key("", "x"), None);
+    assert_eq!(p.key("", "z"), None);
+    // The page takes it away.
+    p.patch("clear 12 shortcut").unwrap();
+    assert_eq!(p.key("^", "Enter"), None);
+}
+
+#[test]
+fn a_key_that_types_activates_nothing_where_the_user_types() {
+    let mut p = Page::of(KEYED);
+    for (focused, types) in [(10, true), (11, true), (5, false), (8, false)] {
+        p.act(Action::Focus(id(focused))).unwrap();
+        assert_eq!(p.key("", "k").is_none(), types, "{focused}");
+        assert_eq!(p.key("+", "?").is_none(), types, "{focused}");
+        assert_eq!(p.key("^", "Enter"), Some(12), "{focused}");
+        assert_eq!(p.key("^+", "K"), Some(8), "{focused}");
+    }
+    p.act(Action::Focus(id(10))).unwrap();
+    let node = id(10);
+    p.act(Action::Compose { node, active: true }).unwrap();
+    assert_eq!(p.key("^", "Enter"), None);
+    p.act(Action::Compose {
+        node,
+        active: false,
+    })
+    .unwrap();
+    assert_eq!(p.key("^", "Enter"), Some(12));
+}
+
+#[test]
+fn the_keys_of_a_tree_are_bounded_exactly() {
+    let mut t = page(KEYED);
+    let limits = Limits {
+        max_shortcuts: 11,
+        ..Limits::DEFAULT
+    };
+    // Setting a key it has already is no other key.
+    patch(&mut t, "set 5 shortcut=\"j\"", &limits).unwrap();
+    assert_eq!(
+        patch(&mut t, "set 3 shortcut=\"j\"", &limits)
+            .unwrap_err()
+            .kind,
+        ErrorKind::TooManyShortcuts {
+            shortcuts: 12,
+            limit: 11
+        }
+    );
+    patch(&mut t, "clear 5 shortcut\nset 3 shortcut=\"j\"", &limits).unwrap();
+    patch(&mut t, "remove 12\nset 5 shortcut=\"j\"", &limits).unwrap();
+}
+
+#[test]
+fn a_key_is_said_where_the_page_is_read_aloud() {
+    let t = page(KEYED);
+    let html = html::tree(&t);
+    let said = |n: u32| {
+        let at = html.find(&format!("data-rweb-node=\"{n}\"")).unwrap();
+        // The element's own tag, and an input's that starts it.
+        let end = html[at..].find("</").map_or(html.len(), |e| at + e);
+        let own = &html[at..end];
+        let next = own[1..].find("data-rweb-node").map_or(own.len(), |e| e + 1);
+        let own = &own[..next];
+        own.split("aria-keyshortcuts=\"")
+            .nth(1)
+            .map(|v| v.split('"').next().unwrap().to_owned())
+    };
+    assert_eq!(said(5).as_deref(), Some("K"));
+    assert_eq!(said(6).as_deref(), Some("K"));
+    assert_eq!(said(7).as_deref(), Some("?"));
+    assert_eq!(
+        said(8).as_deref(),
+        Some("Control+Shift+K Meta+Shift+K"),
+        "{html}"
+    );
+    assert_eq!(said(9).as_deref(), Some("Shift+A"));
+    assert_eq!(said(12).as_deref(), Some("Control+Enter Meta+Enter"));
+    // What no key activates says none.
+    for n in [1, 10, 11] {
+        assert_eq!(said(n), None, "{n}");
+    }
+    assert!(!html.contains("accesskey"));
+}
+
 // ---- a reader of an earlier level -----------------------------------------------------------
 
 /// The operations that build `tree`, as a reader of a level before the behaviours reads them:
@@ -1011,4 +1297,17 @@ fn a_reader_that_does_not_know_a_quiet_time_reports_each_edit() {
     p.tick(0);
     p.act(Action::Focus(id(2))).unwrap();
     assert_eq!(p.types(2, "a"), [typed(2, 1, "a")]);
+}
+
+#[test]
+fn a_reader_that_does_not_know_a_key_does_nothing_on_it() {
+    let mut p = Page::of(KEYED);
+    p.tree = as_older(&p.tree);
+    assert_eq!(p.key("", "k"), None);
+    assert!(!html::tree(&p.tree).contains("aria-keyshortcuts"));
+    // The button is there, and does what it does.
+    assert_eq!(
+        p.act(Action::Activate(id(5))),
+        Ok(vec![Event::Click { node: id(5) }])
+    );
 }

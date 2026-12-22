@@ -61,6 +61,9 @@ export type ViewErrorCode =
   | "too_many_disclosures"
   /** A disclosure that names no node of the page it can show and hide. */
   | "bad_toggle"
+  /** A `shortcut` a page may not bind: no key it may name, or one somebody else does something with. */
+  | "bad_shortcut"
+  | "too_many_shortcuts"
   // A producer's own.
   /** A property or element name the vocabulary does not have. */
   | "unknown_name"

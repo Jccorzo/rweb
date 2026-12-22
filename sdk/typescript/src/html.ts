@@ -6,6 +6,7 @@
 
 import type { Tree, TreeNode } from "./tree.js";
 import { drawnElement, elementOfTag, isStateStyle, propOfTag, propsInOrder } from "./tree.js";
+import { ariaShortcut } from "./shortcut.js";
 import { safeUrl } from "./url.js";
 import { enumName, formatF32, type Value } from "./values.js";
 import { PROPERTIES, STATES, STATE_STYLES, type PropName } from "./vocab.js";
@@ -218,6 +219,12 @@ function given(name: string, value: string | undefined): Attribute[] {
   return value === undefined ? [] : [[name, value]];
 }
 
+/** The key that activates `node`, for a page read aloud. */
+function shortcut(node: TreeNode): Attribute[] {
+  const chord = str(node, "shortcut");
+  return given("aria-keyshortcuts", chord === undefined ? undefined : ariaShortcut(chord));
+}
+
 /** The boolean attribute `name`, when `on`. */
 function when(name: string, on: boolean): Attribute[] {
   return on ? [[name, true]] : [];
@@ -280,6 +287,7 @@ export function shape(tree: Tree, id: number): Shape | undefined {
       if (clickable) out.push(["tabindex", "0"]);
       const label = str(node, "label");
       if (label !== undefined) out.push(["aria-label", label]);
+      if (clickable) out.push(...shortcut(node));
       return { tag: TAG, attributes: out };
     }
     case "form":
@@ -288,11 +296,11 @@ export function shape(tree: Tree, id: number): Shape | undefined {
       const pending = flag(node, "pending");
       const type: Attribute = ["type", flag(node, "submits") ? "submit" : "button"];
       const busy = pending ? "true" : undefined;
-      return { tag: "button", attributes: [...common(node, "rweb-button"), type, ...when("disabled", flag(node, "disabled") || pending), ...given("aria-busy", busy)] };
+      return { tag: "button", attributes: [...common(node, "rweb-button"), ...shortcut(node), type, ...when("disabled", flag(node, "disabled") || pending), ...given("aria-busy", busy)] };
     }
     case "disclosure":
       // Whether what it toggles is shown is the user's: no HTML says it, and without a script everything is shown.
-      return { tag: "button", attributes: [...common(node, "rweb-disclosure"), ["type", "button"], ...when("disabled", flag(node, "disabled"))] };
+      return { tag: "button", attributes: [...common(node, "rweb-disclosure"), ...shortcut(node), ["type", "button"], ...when("disabled", flag(node, "disabled"))] };
     case "text_input":
       return {
         tag: INPUT,
@@ -309,6 +317,7 @@ export function shape(tree: Tree, id: number): Shape | undefined {
         ...when("required", flag(node, "required")),
         ...when("disabled", flag(node, "disabled")),
         ...when("checked", flag(node, "checked")),
+        ...shortcut(node),
       ];
       return { tag: "label", attributes: common(node, drawn === "switch" ? "rweb-switch" : "rweb-check"), lead };
     }
@@ -332,11 +341,11 @@ export function shape(tree: Tree, id: number): Shape | undefined {
     case "link":
       return {
         tag: "a",
-        attributes: [["class", "rweb-link"], ...given("data-rweb-id", str(node, "key")), ...given("aria-label", str(node, "label")), ...given("href", str(node, "href"))],
+        attributes: [["class", "rweb-link"], ...given("data-rweb-id", str(node, "key")), ...given("aria-label", str(node, "label")), ...shortcut(node), ...given("href", str(node, "href"))],
         text: true,
       };
     case "link_box":
-      return { tag: "a", attributes: [...common(node, "rweb-link-box", undefined, "display:block;color:inherit;text-decoration:none;"), ...given("href", str(node, "href"))] };
+      return { tag: "a", attributes: [...common(node, "rweb-link-box", undefined, "display:block;color:inherit;text-decoration:none;"), ...shortcut(node), ...given("href", str(node, "href"))] };
     case "image":
       return {
         tag: IMAGE,

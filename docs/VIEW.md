@@ -182,7 +182,8 @@ operation's record):
   skippable unknown ones are ignored. A URL is at most `max_url_bytes` (`url_too_long`); a
   `heading_level` is 1 to 6, an `image_width` or `image_height` 1 to `max_image_side`, an opacity
   of a state 0 to 100, and a `quiet_time` at most the vocabulary's bound (section 12)
-  (`out_of_range`).
+  (`out_of_range`). A `shortcut` is a key a page may bind, written the one way section 16 says
+  (`bad_shortcut`).
 - `text`: the node holds text (`not_text`); the text is at most `max_text_bytes`, and at most
   `max_input_bytes` on a text input (`input_too_long`).
 - `insert`: the parent exists and holds children (`not_container`); the child exists, is not
@@ -264,6 +265,7 @@ Limits are always on. One `Limits` value is passed to every decode, apply and re
 | `max_images` | 256 | images in the tree |
 | `max_state_styles` | 8,192 | styles of states (section 16) in the tree |
 | `max_disclosures` | 1,024 | disclosures in the tree |
+| `max_shortcuts` | 256 | keys the tree binds |
 
 The depth and node defaults are the bounds on an interactive page in the browser and the wasm
 shell: a text node counts as a level and as a node, and a failure shown in place is two nodes (a
@@ -288,10 +290,10 @@ Every refusal is an error code and a byte offset into the batch:
 | `too_many_ops` | the first record past the limit |
 | `id_in_use`, `id_reused`, `no_such_node`, `not_text`, `not_container`, `cycle`, `root_as_child`, `has_parent`, `index_out_of_range`, `too_deep` (on insert) | the operation's record |
 | `input_too_long` | the operation's record; in an event, the value's first byte |
-| `url_too_long`, `out_of_range` | the operation's record |
+| `url_too_long`, `out_of_range`, `bad_shortcut` | the operation's record |
 | `edits_backwards`, `edits_ahead` | the record of the operation that carries the count |
 | `submit_too_large` | the event's record |
-| `unattached`, `too_many_nodes`, `tree_too_large`, `too_many_images`, `too_many_state_styles`, `too_many_disclosures`, `misplaced`, `too_many_options`, `duplicate_name`, `too_many_controls`, `missing_property`, `too_many_runs`, `too_deep` (at the end), `bad_toggle` | the batch's length (`too_many_controls` in a submit event: its number of fields) |
+| `unattached`, `too_many_nodes`, `tree_too_large`, `too_many_images`, `too_many_state_styles`, `too_many_disclosures`, `too_many_shortcuts`, `misplaced`, `too_many_options`, `duplicate_name`, `too_many_controls`, `missing_property`, `too_many_runs`, `too_deep` (at the end), `bad_toggle` | the batch's length (`too_many_controls` in a submit event: its number of fields) |
 
 ## 6. What a reader does with what it does not know
 
@@ -618,6 +620,7 @@ Properties (a reader that does not know a property may skip it when its tag is o
 | 111 | `disabled_opacity` | `count` | 5 | How opaque the node and all in it are, 0 to 100 percent, while the node is disabled, or a pending button. |
 | 113 | `toggles` | `string` | 5 | The `key` of the node a disclosure shows and hides. Every disclosure must have one, and it names one node of the page that is not the disclosure itself, nor around it, nor another disclosure's. |
 | 115 | `quiet_time` | `count` | 5 | How long, in milliseconds, the user must not have typed before a text input with `report` `edit` reports what they typed (at once when absent). At most `max_quiet_time`. |
+| 117 | `shortcut` | `string` | 5 | The key that activates the node, with its modifiers, while the page has the focus: `secondary-` (command on macOS, control elsewhere) and `shift-`, in that order, before a key of `shortcut_keys`; never one of `reserved_keys`. On a button, a link, a disclosure, a checkbox, a switch or a clickable box. |
 
 Enumerated values:
 
@@ -671,6 +674,86 @@ States a node's look may differ in (section 16), each with a property `<state>_<
 
 The longest `quiet_time` (section 16) is 10000 milliseconds.
 
+Keys a `shortcut` (section 16) may name, with or without `shift-`: `a`, `b`, `c`, `d`, `e`, `f`, `g`, `h`, `i`, `j`, `k`, `l`, `m`, `n`, `o`, `p`, `q`, `r`, `s`, `t`, `u`, `v`, `w`, `x`, `y`, `z`, `enter`. Those it names by the character they type, so without it: `0`, `1`, `2`, `3`, `4`, `5`, `6`, `7`, `8`, `9`, `/`, `?`.
+
+Keys a `shortcut` may not take, each with who does something with it: the `browser` (its own shortcuts), the `page` (what the browser does with the key in a page), or `web` browsers, which show the same pages:
+
+| Key | Who | What it does |
+|---|---|---|
+| `secondary-t` | browser | Opens a tab. |
+| `secondary-w` | browser | Closes the tab. |
+| `secondary-r` | browser | Loads the page again. |
+| `secondary-.` | browser | Stops the load. |
+| `secondary-[` | browser | Goes back. |
+| `secondary-]` | browser | Goes forward. |
+| `alt-left` | browser | Goes back. |
+| `alt-right` | browser | Goes forward. |
+| `secondary-l` | browser | Goes to the URL bar. |
+| `secondary-f` | browser | Opens find. |
+| `secondary-alt-i` | browser | Shows or hides the developer tools. |
+| `secondary-c` | browser | Copies. |
+| `secondary-x` | browser | Cuts. |
+| `secondary-v` | browser | Pastes. |
+| `secondary-a` | browser | Selects everything. |
+| `secondary-q` | browser | Quits. |
+| `escape` | browser | Closes what the browser opened. |
+| `up` | page | Scrolls. |
+| `down` | page | Scrolls. |
+| `pageup` | page | Scrolls. |
+| `pagedown` | page | Scrolls. |
+| `space` | page | Scrolls, and activates what has the focus. |
+| `shift-space` | page | Scrolls. |
+| `home` | page | Scrolls. |
+| `end` | page | Scrolls. |
+| `secondary-up` | page | Scrolls. |
+| `secondary-down` | page | Scrolls. |
+| `tab` | page | Moves the focus on. |
+| `shift-tab` | page | Moves the focus back. |
+| `enter` | page | Activates what has the focus. |
+| `shift-enter` | page | Ends a line in a text input. |
+| `left` | page | Moves in what has the focus. |
+| `right` | page | Moves in what has the focus. |
+| `backspace` | page | Edits text. |
+| `secondary-z` | page | Takes an edit back. |
+| `secondary-shift-z` | page | Makes it again. |
+| `secondary-n` | web | Opens a window. |
+| `secondary-o` | web | Opens a file. |
+| `secondary-p` | web | Prints. |
+| `secondary-d` | web | Keeps a bookmark. |
+| `secondary-g` | web | Finds the next. |
+| `secondary-h` | web | Shows the history, or hides the browser. |
+| `secondary-j` | web | Shows the downloads. |
+| `secondary-m` | web | Makes the window small. |
+| `secondary-u` | web | Shows the page's source. |
+| `secondary-y` | web | Shows the history. |
+| `secondary-0` | web | Goes to a tab, or sets the size of the page. |
+| `secondary-1` | web | Goes to a tab, or sets the size of the page. |
+| `secondary-2` | web | Goes to a tab, or sets the size of the page. |
+| `secondary-3` | web | Goes to a tab, or sets the size of the page. |
+| `secondary-4` | web | Goes to a tab, or sets the size of the page. |
+| `secondary-5` | web | Goes to a tab, or sets the size of the page. |
+| `secondary-6` | web | Goes to a tab, or sets the size of the page. |
+| `secondary-7` | web | Goes to a tab, or sets the size of the page. |
+| `secondary-8` | web | Goes to a tab, or sets the size of the page. |
+| `secondary-9` | web | Goes to a tab, or sets the size of the page. |
+| `secondary-?` | web | Opens the help. |
+| `secondary-shift-a` | web | Finds a tab. |
+| `secondary-shift-b` | web | Shows the bookmarks. |
+| `secondary-shift-c` | web | Inspects the page. |
+| `secondary-shift-d` | web | Keeps bookmarks of all tabs. |
+| `secondary-shift-g` | web | Finds the one before. |
+| `secondary-shift-h` | web | Goes to the first page. |
+| `secondary-shift-i` | web | Shows the developer tools. |
+| `secondary-shift-j` | web | Shows the console. |
+| `secondary-shift-m` | web | Changes the profile. |
+| `secondary-shift-n` | web | Opens a private window. |
+| `secondary-shift-o` | web | Shows the bookmarks. |
+| `secondary-shift-p` | web | Opens a private window. |
+| `secondary-shift-q` | web | Leaves the session. |
+| `secondary-shift-r` | web | Loads the page again, all of it. |
+| `secondary-shift-t` | web | Opens the tab closed last. |
+| `secondary-shift-w` | web | Closes the window. |
+
 <!-- end of vocabulary -->
 
 ## 13. HTML
@@ -690,10 +773,12 @@ bytes for the same tree.
   node's id in decimal, on every node's element), then for a box: `class` (`rweb-error` when
   its role is `alert`, else `rweb-box`), `style` (when its style below is not empty),
   `data-rweb-id` (its `key`), `role` (its `role`, or `button` when it has none and is `clickable`), `tabindex="0"`
-  (when `clickable` is true) and `aria-label` (its `label`). A property that is absent, or a
-  bool that is false, writes nothing.
+  (when `clickable` is true), `aria-label` (its `label`) and `aria-keyshortcuts` (its `shortcut`,
+  when `clickable` is true, as below). A property that is absent, or a bool that is false, writes
+  nothing.
 - **Text, links and images.** After `data-rweb-node`, a run has `class` (a `link` only),
-  `data-rweb-id` (its `key`), and a `link` then `aria-label` (its `label`) and `href`. The
+  `data-rweb-id` (its `key`), and a `link` then `aria-label` (its `label`), `aria-keyshortcuts` and
+  `href`. The
   others have `class`, `style`, `data-rweb-id`, `role` and `aria-label` as a control has
   (below), and then the attributes of the last column. Their `style` is never empty: it starts
   with the declarations of the table, and the node's own follow.
@@ -704,7 +789,7 @@ bytes for the same tree.
   | `heading` | `h1` to `h6`, by its `heading_level` | `rweb-heading` | `margin:0;` | |
   | `strong`, `emphasis`, `code` | `strong`, `em`, `code` | | | |
   | `link` | `a` | `rweb-link` | | `href` |
-  | `link_box` | `a` | `rweb-link-box` | `display:block;color:inherit;text-decoration:none;` | `href` |
+  | `link_box` | `a` | `rweb-link-box` | `display:block;color:inherit;text-decoration:none;` | `aria-keyshortcuts`, `href` |
   | `image` | `img` | `rweb-image` | `display:block;max-width:100%;object-fit:contain;` | `src`, `alt` (its text, also when empty), `width`, `height`, both in decimal |
 
   A run holds its text; a paragraph, a heading and a `link_box` hold their children. An `img` has
@@ -722,8 +807,8 @@ bytes for the same tree.
   | Element | Tag | `class` | `role` | Then |
   |---|---|---|---|---|
   | `form` | `form` | `rweb-form` | `form` | `method="dialog"` |
-  | `button` | `button` | `rweb-button` | | `type` (`submit` when it `submits`, else `button`), *`disabled`* (when it is `disabled` or `pending`), `aria-busy="true"` (when it is `pending`) |
-  | `disclosure` | `button` | `rweb-disclosure` | | `type="button"`, *`disabled`* |
+  | `button` | `button` | `rweb-button` | | `aria-keyshortcuts`, `type` (`submit` when it `submits`, else `button`), *`disabled`* (when it is `disabled` or `pending`), `aria-busy="true"` (when it is `pending`) |
+  | `disclosure` | `button` | `rweb-disclosure` | | `aria-keyshortcuts`, `type="button"`, *`disabled`* |
   | `text_input` | `input` | `rweb-input` | | `type="text"`, `name`, `value` (its text, also when empty), `placeholder`, `maxlength`, *`required`*, *`readonly`*, *`disabled`* |
   | `text_area` | `textarea` | `rweb-textarea` | | `name`, `placeholder`, `maxlength`, *`required`*, *`readonly`*, *`disabled`* |
   | `checkbox` | `label` | `rweb-check` | | |
@@ -738,7 +823,7 @@ bytes for the same tree.
   its text. Each `label` starts with an `input` that has no node id, no content and no end tag,
   and then holds the node's children, or an option's text:
   - in a checkbox or switch: `type="checkbox"`, `role="switch"` (a switch only), `name`,
-    *`required`*, *`disabled`*, *`checked`*;
+    *`required`*, *`disabled`*, *`checked`*, `aria-keyshortcuts`;
   - in an option: `type="radio"`, `name` (`rweb-` and the parent's node id, in decimal), `value`
     (empty when it has none), *`disabled`* (when it or its radio group is `disabled`),
     *`checked`* (when its radio group has a `value` and it is this option's).
@@ -747,6 +832,11 @@ bytes for the same tree.
   `submits`, `report` and `edits` write no attribute beyond the `type` above. Nor do a
   disclosure's `toggles` and `checked`: without the shell nothing could show again what was hidden,
   so what a disclosure toggles is always in the HTML and in sight (section 16).
+- **`aria-keyshortcuts`** says a node's `shortcut` (section 16) where it is of one of the elements above
+  that have it: `Shift+` when it has `shift-`, then the key with its first letter in upper case. One
+  with `secondary-` is two keys with a space between, `Control+` and `Meta+` before the rest, since the
+  server cannot know which one the reader's keyboard has: `Control+Enter Meta+Enter`. It tells
+  assistive technology of the key and binds nothing; there is never an `accesskey`.
 - **Style**, of a box, a control and the elements above that have one: one group of declarations per property, in this order,
   each `name:value;`: `flow` row or column as `display:flex;flex-direction:row;` or `…column;`
   (`block` writes nothing); the four paddings as one `padding:` when all four are set and equal, else
@@ -1070,3 +1160,42 @@ reader that does not know it reports each edit.
 `Controls::tick` takes the reader's time and returns the report that is due, and
 `Controls::next_report` says when one will be: neither the controls nor anything under them reads a
 clock.
+
+### Keys
+
+A node may name a key that activates it, as its `shortcut`: pressing the key does what a click on the
+node does, and the page hears of it as of a click, or not at all, just the same. A button, a link, a
+box that is `clickable` or a `link_box`, a disclosure, a checkbox and a switch can have one. On any
+other node it does nothing.
+
+- **How it is written.** `secondary-` when command (on macOS) or control (elsewhere) is held, then
+  `shift-` when shift is, then the key: `k`, `shift-k`, `secondary-enter`. The keys are two lists of the
+  vocabulary (section 12). A letter and `enter` are themselves, in lower case. A digit, `/` and `?` are
+  the character typed, whatever a keyboard needs for it, so they are never written with `shift-`. No
+  other modifier can be named: on many keyboards they type characters. Each key is written in one
+  way, and anything else is refused (`bad_shortcut`).
+- **What a page may not bind** is one list, `reserved_keys` in the vocabulary: the browser's own
+  shortcuts, what it does with keys in every page (scrolling, moving the focus, editing text) and what
+  web browsers do with them, since they show the same pages. The browser binds its own shortcuts from
+  that list and the check of a batch refuses what is on it, so a page can take none of them and never
+  finds out by trying. Keys that web browsers have a use for and that pages take by custom (`secondary-s`,
+  `secondary-k`, `secondary-b`, `secondary-e`, `secondary-i`) are not on it.
+- **When it counts.** While the page has the focus: a key pressed in the URL bar, in find or anywhere
+  else of the browser's is not the page's. Where the user types (a text input, or a select, in which a
+  letter chooses an option) only a key with `secondary-` counts, and none while an input method
+  composes. A key held down counts once.
+- **Which node.** The first, in the order of the tree, that names the key and that the user could
+  click: not one that is disabled, pending or hidden. So a page may name one key in several places of
+  which it shows one.
+- **The key goes no further.** A key that activates a node does nothing else: `secondary-enter` in a text
+  input is no Enter there. A key that activates none is as if the page had not named it.
+- **It is a click in every way.** Before the page's code runs it waits as a click does, and a report that
+  waits for its quiet time is sent before it.
+- **For assistive technology** the node says its key.
+
+A reader that does not know a `shortcut` does nothing on the key, and the node is there to be clicked:
+a page says in its text what the key does, and lets nothing depend on it. The two lists are part of a
+level: a page that names a key a later level adds is refused by a reader of this one, so a key that
+pages may bind is not taken back, and one that is added gets a property of its own.
+
+`Controls::shortcut` is the one place that says which node a key activates.

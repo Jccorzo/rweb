@@ -6,14 +6,16 @@ import { test } from "node:test";
 
 import type { Desc } from "../src/build.js";
 import { ManualClock } from "../src/clock.js";
-import { box, button, disclosure, form, paragraph, strong, text, text_input } from "../src/elements.js";
+import { box, button, checkbox, disclosure, form, paragraph, strong, text, text_input } from "../src/elements.js";
 import { ViewError } from "../src/errors.js";
 import { treeHtml } from "../src/html.js";
 import { DEFAULT_LIMITS } from "../src/limits.js";
 import { livePage, type LivePage } from "../src/live.js";
 import { Producer } from "../src/producer.js";
+import { shortcutProblem } from "../src/shortcut.js";
 import { Site } from "../src/site.js";
 import { formatOp } from "../src/text.js";
+import { RESERVED_KEYS } from "../src/vocab.js";
 import { Client, direct, event, events } from "./client.js";
 
 function refuses(desc: Desc, code: string, p = new Producer()): void {
@@ -63,6 +65,35 @@ test("a disclosure that toggles no node it can is refused, and so is a patch tha
   refuses(page(), "bad_toggle", p);
   refuses(page(box({})), "bad_toggle", p);
   assert.deepEqual(p.render(page(box({ key: "more" }))).ops, []);
+});
+
+test("a key somebody else does something with, or that is none, is refused", () => {
+  const bound = (shortcut: string) => button({ shortcut }, text("Go"));
+  for (const chord of RESERVED_KEYS.keys()) refuses(bound(chord), "bad_shortcut");
+  for (const bad of ["", "K", "kk", "f1", "alt-k", "shift-secondary-k", "shift-1", "secondary-", "k\n"]) refuses(bound(bad), "bad_shortcut");
+  for (const chord of ["k", "shift-k", "secondary-k", "secondary-shift-k", "secondary-enter", "?", "/", "1", "secondary-/"]) {
+    assert.equal(shortcutProblem(chord), undefined, chord);
+    new Producer().render(bound(chord));
+  }
+  const many = (n: number) => box({}, ...Array.from({ length: n }, () => bound("k")));
+  refuses(many(DEFAULT_LIMITS.maxShortcuts + 1), "too_many_shortcuts");
+  const p = new Producer();
+  p.render(many(DEFAULT_LIMITS.maxShortcuts));
+  // As many still, one of them another.
+  p.render(box({}, bound("j"), ...Array.from({ length: DEFAULT_LIMITS.maxShortcuts - 1 }, () => bound("k"))));
+});
+
+test("a key is said where the page is read aloud, on what it activates", () => {
+  const said = (desc: Desc) => {
+    const p = new Producer();
+    p.render(desc);
+    return /aria-keyshortcuts="([^"]*)"/.exec(treeHtml(p.tree))?.[1];
+  };
+  assert.equal(said(button({ shortcut: "secondary-enter" })), "Control+Enter Meta+Enter");
+  assert.equal(said(box({ clickable: true, shortcut: "shift-k" })), "Shift+K");
+  assert.equal(said(checkbox({ shortcut: "?" })), "?");
+  assert.equal(said(box({ shortcut: "k" })), undefined);
+  assert.equal(said(text_input("", { shortcut: "k" })), undefined);
 });
 
 test("a live page hears of a disclosure when it handles its change, and never in a submit", async () => {

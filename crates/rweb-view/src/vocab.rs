@@ -4,6 +4,7 @@
 //! The vocabulary's tables, generated from `vocabulary.json`: record tags, elements,
 //! properties, enumerated values and events. `docs/VIEW.md` describes each.
 
+use crate::behaviour::KeyOwner;
 use crate::url::Url;
 use crate::value::{Color, Content, Length, Props};
 
@@ -967,6 +968,169 @@ impl State {
 /// 16).
 pub const MAX_QUIET_TIME: u32 = 10000;
 
+/// The keys a `shortcut` may name, with or without `shift` ([`crate::behaviour::Shortcut`]).
+pub const SHORTCUT_KEYS: [&str; 27] = [
+    "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l",
+    "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x",
+    "y", "z", "enter",
+];
+
+/// The keys a `shortcut` may name by the character they type, so without `shift`.
+pub const TYPED_SHORTCUT_KEYS: [&str; 12] = [
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "/", "?",
+];
+
+/// The keys a page may not bind, each with who does something with it: the one list of them.
+/// The browser binds its own shortcuts from it.
+pub const RESERVED_KEYS: [(&str, KeyOwner); 73] = [
+    // Opens a tab.
+    ("secondary-t", KeyOwner::Browser),
+    // Closes the tab.
+    ("secondary-w", KeyOwner::Browser),
+    // Loads the page again.
+    ("secondary-r", KeyOwner::Browser),
+    // Stops the load.
+    ("secondary-.", KeyOwner::Browser),
+    // Goes back.
+    ("secondary-[", KeyOwner::Browser),
+    // Goes forward.
+    ("secondary-]", KeyOwner::Browser),
+    // Goes back.
+    ("alt-left", KeyOwner::Browser),
+    // Goes forward.
+    ("alt-right", KeyOwner::Browser),
+    // Goes to the URL bar.
+    ("secondary-l", KeyOwner::Browser),
+    // Opens find.
+    ("secondary-f", KeyOwner::Browser),
+    // Shows or hides the developer tools.
+    ("secondary-alt-i", KeyOwner::Browser),
+    // Copies.
+    ("secondary-c", KeyOwner::Browser),
+    // Cuts.
+    ("secondary-x", KeyOwner::Browser),
+    // Pastes.
+    ("secondary-v", KeyOwner::Browser),
+    // Selects everything.
+    ("secondary-a", KeyOwner::Browser),
+    // Quits.
+    ("secondary-q", KeyOwner::Browser),
+    // Closes what the browser opened.
+    ("escape", KeyOwner::Browser),
+    // Scrolls.
+    ("up", KeyOwner::Page),
+    // Scrolls.
+    ("down", KeyOwner::Page),
+    // Scrolls.
+    ("pageup", KeyOwner::Page),
+    // Scrolls.
+    ("pagedown", KeyOwner::Page),
+    // Scrolls, and activates what has the focus.
+    ("space", KeyOwner::Page),
+    // Scrolls.
+    ("shift-space", KeyOwner::Page),
+    // Scrolls.
+    ("home", KeyOwner::Page),
+    // Scrolls.
+    ("end", KeyOwner::Page),
+    // Scrolls.
+    ("secondary-up", KeyOwner::Page),
+    // Scrolls.
+    ("secondary-down", KeyOwner::Page),
+    // Moves the focus on.
+    ("tab", KeyOwner::Page),
+    // Moves the focus back.
+    ("shift-tab", KeyOwner::Page),
+    // Activates what has the focus.
+    ("enter", KeyOwner::Page),
+    // Ends a line in a text input.
+    ("shift-enter", KeyOwner::Page),
+    // Moves in what has the focus.
+    ("left", KeyOwner::Page),
+    // Moves in what has the focus.
+    ("right", KeyOwner::Page),
+    // Edits text.
+    ("backspace", KeyOwner::Page),
+    // Takes an edit back.
+    ("secondary-z", KeyOwner::Page),
+    // Makes it again.
+    ("secondary-shift-z", KeyOwner::Page),
+    // Opens a window.
+    ("secondary-n", KeyOwner::Web),
+    // Opens a file.
+    ("secondary-o", KeyOwner::Web),
+    // Prints.
+    ("secondary-p", KeyOwner::Web),
+    // Keeps a bookmark.
+    ("secondary-d", KeyOwner::Web),
+    // Finds the next.
+    ("secondary-g", KeyOwner::Web),
+    // Shows the history, or hides the browser.
+    ("secondary-h", KeyOwner::Web),
+    // Shows the downloads.
+    ("secondary-j", KeyOwner::Web),
+    // Makes the window small.
+    ("secondary-m", KeyOwner::Web),
+    // Shows the page's source.
+    ("secondary-u", KeyOwner::Web),
+    // Shows the history.
+    ("secondary-y", KeyOwner::Web),
+    // Goes to a tab, or sets the size of the page.
+    ("secondary-0", KeyOwner::Web),
+    // Goes to a tab, or sets the size of the page.
+    ("secondary-1", KeyOwner::Web),
+    // Goes to a tab, or sets the size of the page.
+    ("secondary-2", KeyOwner::Web),
+    // Goes to a tab, or sets the size of the page.
+    ("secondary-3", KeyOwner::Web),
+    // Goes to a tab, or sets the size of the page.
+    ("secondary-4", KeyOwner::Web),
+    // Goes to a tab, or sets the size of the page.
+    ("secondary-5", KeyOwner::Web),
+    // Goes to a tab, or sets the size of the page.
+    ("secondary-6", KeyOwner::Web),
+    // Goes to a tab, or sets the size of the page.
+    ("secondary-7", KeyOwner::Web),
+    // Goes to a tab, or sets the size of the page.
+    ("secondary-8", KeyOwner::Web),
+    // Goes to a tab, or sets the size of the page.
+    ("secondary-9", KeyOwner::Web),
+    // Opens the help.
+    ("secondary-?", KeyOwner::Web),
+    // Finds a tab.
+    ("secondary-shift-a", KeyOwner::Web),
+    // Shows the bookmarks.
+    ("secondary-shift-b", KeyOwner::Web),
+    // Inspects the page.
+    ("secondary-shift-c", KeyOwner::Web),
+    // Keeps bookmarks of all tabs.
+    ("secondary-shift-d", KeyOwner::Web),
+    // Finds the one before.
+    ("secondary-shift-g", KeyOwner::Web),
+    // Goes to the first page.
+    ("secondary-shift-h", KeyOwner::Web),
+    // Shows the developer tools.
+    ("secondary-shift-i", KeyOwner::Web),
+    // Shows the console.
+    ("secondary-shift-j", KeyOwner::Web),
+    // Changes the profile.
+    ("secondary-shift-m", KeyOwner::Web),
+    // Opens a private window.
+    ("secondary-shift-n", KeyOwner::Web),
+    // Shows the bookmarks.
+    ("secondary-shift-o", KeyOwner::Web),
+    // Opens a private window.
+    ("secondary-shift-p", KeyOwner::Web),
+    // Leaves the session.
+    ("secondary-shift-q", KeyOwner::Web),
+    // Loads the page again, all of it.
+    ("secondary-shift-r", KeyOwner::Web),
+    // Opens the tab closed last.
+    ("secondary-shift-t", KeyOwner::Web),
+    // Closes the window.
+    ("secondary-shift-w", KeyOwner::Web),
+];
+
 /// The type of a property's value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ValueType {
@@ -1268,11 +1432,16 @@ pub enum Prop {
     /// How long, in milliseconds, the user must not have typed before a text input with
     /// `report` `edit` reports what they typed (at once when absent). At most `max_quiet_time`.
     QuietTime,
+    /// The key that activates the node, with its modifiers, while the page has the focus:
+    /// `secondary-` (command on macOS, control elsewhere) and `shift-`, in that order, before a
+    /// key of `shortcut_keys`; never one of `reserved_keys`. On a button, a link, a disclosure,
+    /// a checkbox, a switch or a clickable box.
+    Shortcut,
 }
 
 impl Prop {
     /// Every one, in tag order.
-    pub const ALL: [Self; 58] = [Self::Key, Self::Label, Self::Role, Self::Clickable, Self::Flow, Self::PaddingTop, Self::PaddingRight, Self::PaddingBottom, Self::PaddingLeft, Self::Gap, Self::Grow, Self::FullWidth, Self::FullHeight, Self::Align, Self::Justify, Self::TextSize, Self::Bold, Self::BorderWidth, Self::CornerRadius, Self::Cursor, Self::Background, Self::TextColor, Self::BorderColor, Self::Name, Self::Value, Self::Checked, Self::Edits, Self::Disabled, Self::ReadOnly, Self::Required, Self::Placeholder, Self::MaxLength, Self::Pending, Self::Submits, Self::Report, Self::Href, Self::HeadingLevel, Self::Src, Self::ImageWidth, Self::ImageHeight, Self::HoverBackground, Self::HoverTextColor, Self::HoverBorderColor, Self::HoverOpacity, Self::PressedBackground, Self::PressedTextColor, Self::PressedBorderColor, Self::PressedOpacity, Self::FocusBackground, Self::FocusTextColor, Self::FocusBorderColor, Self::FocusOpacity, Self::DisabledBackground, Self::DisabledTextColor, Self::DisabledBorderColor, Self::DisabledOpacity, Self::Toggles, Self::QuietTime];
+    pub const ALL: [Self; 59] = [Self::Key, Self::Label, Self::Role, Self::Clickable, Self::Flow, Self::PaddingTop, Self::PaddingRight, Self::PaddingBottom, Self::PaddingLeft, Self::Gap, Self::Grow, Self::FullWidth, Self::FullHeight, Self::Align, Self::Justify, Self::TextSize, Self::Bold, Self::BorderWidth, Self::CornerRadius, Self::Cursor, Self::Background, Self::TextColor, Self::BorderColor, Self::Name, Self::Value, Self::Checked, Self::Edits, Self::Disabled, Self::ReadOnly, Self::Required, Self::Placeholder, Self::MaxLength, Self::Pending, Self::Submits, Self::Report, Self::Href, Self::HeadingLevel, Self::Src, Self::ImageWidth, Self::ImageHeight, Self::HoverBackground, Self::HoverTextColor, Self::HoverBorderColor, Self::HoverOpacity, Self::PressedBackground, Self::PressedTextColor, Self::PressedBorderColor, Self::PressedOpacity, Self::FocusBackground, Self::FocusTextColor, Self::FocusBorderColor, Self::FocusOpacity, Self::DisabledBackground, Self::DisabledTextColor, Self::DisabledBorderColor, Self::DisabledOpacity, Self::Toggles, Self::QuietTime, Self::Shortcut];
 
     /// Its tag.
     pub const fn tag(self) -> u32 {
@@ -1335,6 +1504,7 @@ impl Prop {
             Self::DisabledOpacity => 111,
             Self::Toggles => 113,
             Self::QuietTime => 115,
+            Self::Shortcut => 117,
         }
     }
 
@@ -1399,6 +1569,7 @@ impl Prop {
             111 => Some(Self::DisabledOpacity),
             113 => Some(Self::Toggles),
             115 => Some(Self::QuietTime),
+            117 => Some(Self::Shortcut),
             _ => None,
         }
     }
@@ -1464,6 +1635,7 @@ impl Prop {
             Self::DisabledOpacity => "disabled_opacity",
             Self::Toggles => "toggles",
             Self::QuietTime => "quiet_time",
+            Self::Shortcut => "shortcut",
         }
     }
 
@@ -1528,6 +1700,7 @@ impl Prop {
             "disabled_opacity" => Some(Self::DisabledOpacity),
             "toggles" => Some(Self::Toggles),
             "quiet_time" => Some(Self::QuietTime),
+            "shortcut" => Some(Self::Shortcut),
             _ => None,
         }
     }
@@ -1593,6 +1766,7 @@ impl Prop {
             Self::DisabledOpacity => 5,
             Self::Toggles => 5,
             Self::QuietTime => 5,
+            Self::Shortcut => 5,
         }
     }
 
@@ -1657,6 +1831,7 @@ impl Prop {
             Self::DisabledOpacity => ValueType::Count,
             Self::Toggles => ValueType::String,
             Self::QuietTime => ValueType::Count,
+            Self::Shortcut => ValueType::String,
         }
     }
 }
@@ -2437,5 +2612,21 @@ impl Props {
     /// Sets `quiet_time`.
     pub fn set_quiet_time(&mut self, value: u32) {
         self.put(Prop::QuietTime, Value::Count(value));
+    }
+
+    /// `shortcut`: The key that activates the node, with its modifiers, while the page has the
+    /// focus: `secondary-` (command on macOS, control elsewhere) and `shift-`, in that order,
+    /// before a key of `shortcut_keys`; never one of `reserved_keys`. On a button, a link, a
+    /// disclosure, a checkbox, a switch or a clickable box.
+    pub fn shortcut(&self) -> Option<&str> {
+        match self.get(Prop::Shortcut) {
+            Some(Value::String(v)) => Some(v.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Sets `shortcut`.
+    pub fn set_shortcut(&mut self, value: impl Into<String>) {
+        self.put(Prop::Shortcut, Value::String(value.into()));
     }
 }

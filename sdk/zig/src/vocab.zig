@@ -38,6 +38,131 @@ pub const state_styles = [_]Property{
 /// The longest `quiet_time` a text input may ask for, in milliseconds.
 pub const max_quiet_time: u32 = 10000;
 
+/// The keys a `shortcut` may name, with or without `shift-`.
+pub const shortcut_keys = [_][]const u8{
+    "a",
+    "b",
+    "c",
+    "d",
+    "e",
+    "f",
+    "g",
+    "h",
+    "i",
+    "j",
+    "k",
+    "l",
+    "m",
+    "n",
+    "o",
+    "p",
+    "q",
+    "r",
+    "s",
+    "t",
+    "u",
+    "v",
+    "w",
+    "x",
+    "y",
+    "z",
+    "enter",
+};
+
+/// The keys a `shortcut` may name by the character they type, so without `shift-`.
+pub const typed_shortcut_keys = [_][]const u8{
+    "0",
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8",
+    "9",
+    "/",
+    "?",
+};
+
+/// The keys a page may not bind: the browser's own shortcuts, what it does with keys in a page,
+/// and what web browsers do with them.
+pub const reserved_keys = [_][]const u8{
+    "secondary-t",
+    "secondary-w",
+    "secondary-r",
+    "secondary-.",
+    "secondary-[",
+    "secondary-]",
+    "alt-left",
+    "alt-right",
+    "secondary-l",
+    "secondary-f",
+    "secondary-alt-i",
+    "secondary-c",
+    "secondary-x",
+    "secondary-v",
+    "secondary-a",
+    "secondary-q",
+    "escape",
+    "up",
+    "down",
+    "pageup",
+    "pagedown",
+    "space",
+    "shift-space",
+    "home",
+    "end",
+    "secondary-up",
+    "secondary-down",
+    "tab",
+    "shift-tab",
+    "enter",
+    "shift-enter",
+    "left",
+    "right",
+    "backspace",
+    "secondary-z",
+    "secondary-shift-z",
+    "secondary-n",
+    "secondary-o",
+    "secondary-p",
+    "secondary-d",
+    "secondary-g",
+    "secondary-h",
+    "secondary-j",
+    "secondary-m",
+    "secondary-u",
+    "secondary-y",
+    "secondary-0",
+    "secondary-1",
+    "secondary-2",
+    "secondary-3",
+    "secondary-4",
+    "secondary-5",
+    "secondary-6",
+    "secondary-7",
+    "secondary-8",
+    "secondary-9",
+    "secondary-?",
+    "secondary-shift-a",
+    "secondary-shift-b",
+    "secondary-shift-c",
+    "secondary-shift-d",
+    "secondary-shift-g",
+    "secondary-shift-h",
+    "secondary-shift-i",
+    "secondary-shift-j",
+    "secondary-shift-m",
+    "secondary-shift-n",
+    "secondary-shift-o",
+    "secondary-shift-p",
+    "secondary-shift-q",
+    "secondary-shift-r",
+    "secondary-shift-t",
+    "secondary-shift-w",
+};
+
 /// Operations: the record tags of a batch.
 pub const Operation = enum(u32) {
     /// Creates a detached node: its id, its element tag and a fallback element tag (0 for
@@ -457,6 +582,11 @@ pub const Property = enum(u32) {
     /// How long, in milliseconds, the user must not have typed before a text input with
     /// `report` `edit` reports what they typed (at once when absent). At most `max_quiet_time`.
     quiet_time = 115,
+    /// The key that activates the node, with its modifiers, while the page has the focus:
+    /// `secondary-` (command on macOS, control elsewhere) and `shift-`, in that order, before a
+    /// key of `shortcut_keys`; never one of `reserved_keys`. On a button, a link, a disclosure,
+    /// a checkbox, a switch or a clickable box.
+    shortcut = 117,
 };
 
 /// A property with its value, typed as the vocabulary says.
@@ -519,6 +649,7 @@ pub const Prop = union(Property) {
     disabled_opacity: u32,
     toggles: []const u8,
     quiet_time: u32,
+    shortcut: []const u8,
 };
 
 /// Events: the record tags of an event sequence.

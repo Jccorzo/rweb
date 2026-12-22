@@ -51,6 +51,8 @@ export function rng(seed: number): () => number {
 }
 
 const URLS = ["/", "/a?b='1'&c=2#d", "https://shop.test/x", "mailto:a@b.test", "?q"];
+/** Keys a page may bind. */
+const SHORTCUTS = ["k", "shift-k", "secondary-k", "secondary-shift-k", "secondary-enter", "?", "1", "secondary-/"];
 const WORDS = ["a", "b", "go", "list", "row", "é", "😀", "x\"y", "<&>", "", " ", "\n"];
 
 /** A random value for `prop`. */
@@ -61,6 +63,7 @@ function value(r: () => number, prop: PropName): unknown {
     case "bool":
       return r() < 0.5;
     case "string":
+      if (prop === "shortcut") return pick(SHORTCUTS);
       return pick(WORDS);
     case "length": {
       const kinds = [() => Math.floor(r() * 40), () => r() * 100, () => pick([0, 0.1, 0.5, 1e-30, 3.4e38, 16777217, 1 / 3])];

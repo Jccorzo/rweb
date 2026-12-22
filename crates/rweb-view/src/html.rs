@@ -24,7 +24,8 @@
 //! into markup: `class` (`rweb-box`, `rweb-error` for an alert, `rweb-unknown`, or the
 //! element's own), `style` (only declarations [`css`] writes; colors only in hex form),
 //! `data-rweb-id` (the author's id), `role`, `tabindex="0"` on a box with a click handler (so
-//! it is reachable from the keyboard), `aria-label`, and the controls' own (`type`, `name`,
+//! it is reachable from the keyboard), `aria-label`, `aria-keyshortcuts` (the key that
+//! activates it, which a shell carries out), and the controls' own (`type`, `name`,
 //! `value`, `placeholder`, `maxlength`, `required`, `readonly`, `disabled`, `checked`,
 //! `selected`, `aria-busy`, `method`), a link's `href`, and an image's `src`, `alt`, `width`
 //! and `height`. They are what the producer wrote: what the user
@@ -42,6 +43,7 @@
 
 use std::fmt::Write as _;
 
+use crate::behaviour::Shortcut;
 use crate::vocab::{Align, Cursor, Element, Flow, Justify, Prop, Role, State, Value};
 use crate::{Color, Length, NodeId, NodeKind, Props, Tree};
 
@@ -55,13 +57,14 @@ pub const LEAD_TAG: &str = "input";
 pub const NODE_ATTRIBUTE: &str = "data-rweb-node";
 
 /// The attributes [`shape`] may give an element, in the order it gives them.
-pub const ATTRIBUTES: [&str; 23] = [
+pub const ATTRIBUTES: [&str; 24] = [
     "class",
     "style",
     "data-rweb-id",
     "role",
     "tabindex",
     "aria-label",
+    "aria-keyshortcuts",
     "method",
     "type",
     "name",
@@ -82,8 +85,15 @@ pub const ATTRIBUTES: [&str; 23] = [
 ];
 
 /// The attributes [`shape`] may give a lead element, in the order it gives them.
-pub const LEAD_ATTRIBUTES: [&str; 7] = [
-    "type", "role", "name", "value", "required", "disabled", "checked",
+pub const LEAD_ATTRIBUTES: [&str; 8] = [
+    "type",
+    "role",
+    "name",
+    "value",
+    "required",
+    "disabled",
+    "checked",
+    "aria-keyshortcuts",
 ];
 
 /// The attributes that are on or off: [`shape`] gives them an empty value, and HTML writes
@@ -162,6 +172,7 @@ pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
         }
         Some(Element::Button) => {
             let mut a = control_attrs(p, "rweb-button", None);
+            shortcut(&mut a, p);
             let submits = p.submits() == Some(true);
             a.push(("type", if submits { "submit" } else { "button" }.to_owned()));
             flag(
@@ -176,6 +187,7 @@ pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
             // Whether what it toggles is shown is the user's, and no HTML says it: without a
             // script everything is shown.
             let mut a = control_attrs(p, "rweb-disclosure", None);
+            shortcut(&mut a, p);
             a.push(("type", "button".to_owned()));
             flag(&mut a, "disabled", p.disabled() == Some(true));
             plain("button", a)
@@ -221,6 +233,7 @@ pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
             flag(&mut lead, "required", p.required() == Some(true));
             flag(&mut lead, "disabled", p.disabled() == Some(true));
             flag(&mut lead, "checked", p.checked() == Some(true));
+            shortcut(&mut lead, p);
             Shape {
                 tag: "label",
                 attrs: a,
@@ -266,6 +279,7 @@ pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
             if let Some(label) = p.label() {
                 a.push(("aria-label", label.to_owned()));
             }
+            shortcut(&mut a, p);
             href(&mut a, p);
             run("a", a)
         }
@@ -273,6 +287,7 @@ pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
             // A box that leads somewhere looks like a box: its text is not a link's.
             let base = "display:block;color:inherit;text-decoration:none;";
             let mut a = text_attrs(p, "rweb-link-box", base);
+            shortcut(&mut a, p);
             href(&mut a, p);
             plain("a", a)
         }
@@ -360,6 +375,21 @@ fn id_attrs(p: &Props) -> Vec<(&'static str, String)> {
         .map(|key| ("data-rweb-id", key.to_owned()))
         .into_iter()
         .collect()
+}
+
+/// The key that activates the node, for a page read aloud. Which key `secondary-` is depends on
+/// where the page is read, so both are said.
+fn shortcut(a: &mut Vec<(&'static str, String)>, p: &Props) {
+    let Some(key) = p.shortcut().and_then(|s| Shortcut::parse(s).ok()) else {
+        return;
+    };
+    let (control, command) = (key.aria("Control"), key.aria("Meta"));
+    let said = if control == command {
+        control
+    } else {
+        format!("{control} {command}")
+    };
+    a.push(("aria-keyshortcuts", said));
 }
 
 /// Where a link leads.
@@ -456,6 +486,9 @@ fn box_attrs(p: &Props) -> Vec<(&'static str, String)> {
     if let Some(label) = p.label() {
         out.push(("aria-label", label.to_owned()));
     }
+    if clickable {
+        shortcut(&mut out, p);
+    }
     out
 }
 
@@ -467,7 +500,7 @@ pub fn affected(prop: Prop) -> &'static [&'static str] {
         Prop::Key => &["data-rweb-id"],
         Prop::Label => &["aria-label"],
         Prop::Role => &["class", "role"],
-        Prop::Clickable => &["class", "role", "tabindex"],
+        Prop::Clickable => &["class", "role", "tabindex", "aria-keyshortcuts"],
         Prop::Name => &["name"],
         Prop::Value => &["value", "selected", "checked"],
         Prop::Checked => &["checked"],
@@ -481,6 +514,7 @@ pub fn affected(prop: Prop) -> &'static [&'static str] {
         Prop::Edits | Prop::Report | Prop::Toggles => &[],
         Prop::Href => &["href"],
         Prop::Src => &["src"],
+        Prop::Shortcut => &["aria-keyshortcuts"],
         Prop::ImageWidth => &["width"],
         Prop::ImageHeight => &["height"],
         // Its element: see [`retags`].

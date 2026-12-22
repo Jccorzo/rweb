@@ -131,3 +131,4 @@ property disabled_border_color 109 color
 property disabled_opacity 111 count
 property toggles 113 string
 property quiet_time 115 count
+property shortcut 117 string

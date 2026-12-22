@@ -284,6 +284,8 @@ export const PROPERTIES = {
   toggles: { tag: 113, level: 5, type: "string" },
   /** How long, in milliseconds, the user must not have typed before a text input with `report` `edit` reports what they typed (at once when absent). At most `max_quiet_time`. */
   quiet_time: { tag: 115, level: 5, type: "count" },
+  /** The key that activates the node, with its modifiers, while the page has the focus: `secondary-` (command on macOS, control elsewhere) and `shift-`, in that order, before a key of `shortcut_keys`; never one of `reserved_keys`. On a button, a link, a disclosure, a checkbox, a switch or a clickable box. */
+  shortcut: { tag: 117, level: 5, type: "string" },
 } as const;
 
 /** The name of a property. */
@@ -407,6 +409,8 @@ export interface PropValues {
   toggles: string;
   /** How long, in milliseconds, the user must not have typed before a text input with `report` `edit` reports what they typed (at once when absent). At most `max_quiet_time`. */
   quiet_time: number;
+  /** The key that activates the node, with its modifiers, while the page has the focus: `secondary-` (command on macOS, control elsewhere) and `shift-`, in that order, before a key of `shortcut_keys`; never one of `reserved_keys`. On a button, a link, a disclosure, a checkbox, a switch or a clickable box. */
+  shortcut: string;
 }
 
 /** The events: record tags of an event sequence, which readers send back. */
@@ -454,3 +458,83 @@ export const STATES = ["focus", "hover", "pressed", "disabled"] as const;
 export const STATE_STYLES = ["background", "text_color", "border_color", "opacity"] as const;
 /** The longest `quiet_time` a text input may ask for, in milliseconds. */
 export const MAX_QUIET_TIME = 10000;
+/** The keys a `shortcut` may name, with or without `shift-`. */
+export const SHORTCUT_KEYS: readonly string[] = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "enter"];
+/** The keys a `shortcut` may name by the character they type, so without `shift-`. */
+export const TYPED_SHORTCUT_KEYS: readonly string[] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "/", "?"];
+/** The keys a page may not bind, each with who does something with it. */
+export const RESERVED_KEYS: ReadonlyMap<string, "browser" | "page" | "web"> = new Map([
+  ["secondary-t", "browser"],
+  ["secondary-w", "browser"],
+  ["secondary-r", "browser"],
+  ["secondary-.", "browser"],
+  ["secondary-[", "browser"],
+  ["secondary-]", "browser"],
+  ["alt-left", "browser"],
+  ["alt-right", "browser"],
+  ["secondary-l", "browser"],
+  ["secondary-f", "browser"],
+  ["secondary-alt-i", "browser"],
+  ["secondary-c", "browser"],
+  ["secondary-x", "browser"],
+  ["secondary-v", "browser"],
+  ["secondary-a", "browser"],
+  ["secondary-q", "browser"],
+  ["escape", "browser"],
+  ["up", "page"],
+  ["down", "page"],
+  ["pageup", "page"],
+  ["pagedown", "page"],
+  ["space", "page"],
+  ["shift-space", "page"],
+  ["home", "page"],
+  ["end", "page"],
+  ["secondary-up", "page"],
+  ["secondary-down", "page"],
+  ["tab", "page"],
+  ["shift-tab", "page"],
+  ["enter", "page"],
+  ["shift-enter", "page"],
+  ["left", "page"],
+  ["right", "page"],
+  ["backspace", "page"],
+  ["secondary-z", "page"],
+  ["secondary-shift-z", "page"],
+  ["secondary-n", "web"],
+  ["secondary-o", "web"],
+  ["secondary-p", "web"],
+  ["secondary-d", "web"],
+  ["secondary-g", "web"],
+  ["secondary-h", "web"],
+  ["secondary-j", "web"],
+  ["secondary-m", "web"],
+  ["secondary-u", "web"],
+  ["secondary-y", "web"],
+  ["secondary-0", "web"],
+  ["secondary-1", "web"],
+  ["secondary-2", "web"],
+  ["secondary-3", "web"],
+  ["secondary-4", "web"],
+  ["secondary-5", "web"],
+  ["secondary-6", "web"],
+  ["secondary-7", "web"],
+  ["secondary-8", "web"],
+  ["secondary-9", "web"],
+  ["secondary-?", "web"],
+  ["secondary-shift-a", "web"],
+  ["secondary-shift-b", "web"],
+  ["secondary-shift-c", "web"],
+  ["secondary-shift-d", "web"],
+  ["secondary-shift-g", "web"],
+  ["secondary-shift-h", "web"],
+  ["secondary-shift-i", "web"],
+  ["secondary-shift-j", "web"],
+  ["secondary-shift-m", "web"],
+  ["secondary-shift-n", "web"],
+  ["secondary-shift-o", "web"],
+  ["secondary-shift-p", "web"],
+  ["secondary-shift-q", "web"],
+  ["secondary-shift-r", "web"],
+  ["secondary-shift-t", "web"],
+  ["secondary-shift-w", "web"],
+]);

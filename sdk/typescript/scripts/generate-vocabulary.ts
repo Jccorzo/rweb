@@ -57,7 +57,13 @@ interface Behaviours {
   states: { name: string; doc: string }[];
   styles: string[];
   maxQuietTime: number;
+  shortcutKeys: string[];
+  typedShortcutKeys: string[];
+  reservedKeys: { chord: string; by: string }[];
 }
+
+/** Who may do something with a key a page may not bind. */
+const KEY_OWNERS = ["browser", "page", "web"];
 
 class VocabularyError extends Error {}
 
@@ -127,7 +133,26 @@ function readBehaviours(v: unknown, properties: readonly { name: string }[]): Be
       if (!properties.some((p) => p.name === `${s.name}_${style}`)) fail(`state \`${s.name}\` has no property \`${s.name}_${style}\``);
     }
   }
-  return { states, styles, maxQuietTime: u32(v["max_quiet_time"], "`max_quiet_time`") };
+  const keys = (key: string): string[] => {
+    const l = v[key];
+    if (!Array.isArray(l)) fail(`\`${key}\` is not a list`);
+    return l.map((k) => str(k, `a key in \`${key}\``));
+  };
+  const reservedKeys = list(v, "reserved_keys").map((k) => {
+    const chord = str(k["chord"], "a reserved key");
+    const by = ident(k["by"], `who takes \`${chord}\``);
+    if (!KEY_OWNERS.includes(by)) fail(`\`${chord}\` is taken by \`${by}\`, which is none of ${KEY_OWNERS.join(", ")}`);
+    return { chord, by };
+  });
+  unique(reservedKeys.map((k) => k.chord), "reserved key");
+  return {
+    states,
+    styles,
+    maxQuietTime: u32(v["max_quiet_time"], "`max_quiet_time`"),
+    shortcutKeys: keys("shortcut_keys"),
+    typedShortcutKeys: keys("typed_shortcut_keys"),
+    reservedKeys,
+  };
 }
 
 /** Reads and checks the vocabulary file's text. */
@@ -327,6 +352,15 @@ function behavioursTables(b: Behaviours): string {
   out += `export const STATE_STYLES = ${JSON.stringify(b.styles).replaceAll(",", ", ")} as const;\n`;
   out += doc("The longest `quiet_time` a text input may ask for, in milliseconds.");
   out += `export const MAX_QUIET_TIME = ${b.maxQuietTime};\n`;
+  const keys = (l: readonly string[]) => JSON.stringify(l).replaceAll('","', '", "');
+  out += doc("The keys a `shortcut` may name, with or without `shift-`.");
+  out += `export const SHORTCUT_KEYS: readonly string[] = ${keys(b.shortcutKeys)};\n`;
+  out += doc("The keys a `shortcut` may name by the character they type, so without `shift-`.");
+  out += `export const TYPED_SHORTCUT_KEYS: readonly string[] = ${keys(b.typedShortcutKeys)};\n`;
+  out += doc("The keys a page may not bind, each with who does something with it.");
+  out += "export const RESERVED_KEYS: ReadonlyMap<string, \"browser\" | \"page\" | \"web\"> = new Map([\n";
+  for (const k of b.reservedKeys) out += `  [${q(k.chord)}, ${q(k.by)}],\n`;
+  out += "]);\n";
   return out;
 }
 

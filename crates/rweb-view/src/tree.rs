@@ -168,6 +168,8 @@ struct Declared {
     state_styles: usize,
     /// Disclosures.
     disclosures: usize,
+    /// Keys bound.
+    shortcuts: usize,
 }
 
 impl Declared {
@@ -176,17 +178,20 @@ impl Declared {
         Self {
             state_styles: crate::behaviour::state_styles(&node.props),
             disclosures: usize::from(node.kind == NodeKind::Known(Element::Disclosure)),
+            shortcuts: crate::behaviour::shortcuts(&node.props),
         }
     }
 
     fn add(&mut self, more: Self) {
         self.state_styles += more.state_styles;
         self.disclosures += more.disclosures;
+        self.shortcuts += more.shortcuts;
     }
 
     fn take(&mut self, less: Self) {
         self.state_styles -= less.state_styles;
         self.disclosures -= less.disclosures;
+        self.shortcuts -= less.shortcuts;
     }
 }
 
@@ -221,6 +226,11 @@ impl Tree {
     /// Every disclosure with the node it shows and hides.
     pub fn toggles(&self) -> impl Iterator<Item = (NodeId, NodeId)> + '_ {
         self.toggles.iter().map(|(d, t)| (*d, *t))
+    }
+
+    /// How many keys it binds.
+    pub(crate) fn shortcuts(&self) -> usize {
+        self.declared.shortcuts
     }
 
     /// How many nodes it holds.
@@ -667,6 +677,11 @@ impl Batch<'_> {
                                     bytes: s.len(),
                                     limit: self.limits.max_value_bytes,
                                 });
+                            }
+                            if let (Prop::Shortcut, crate::vocab::Value::String(s)) = (*prop, v)
+                                && let Err(why) = crate::behaviour::Shortcut::parse(s)
+                            {
+                                return Err(ErrorKind::BadShortcut { why });
                             }
                             if let crate::vocab::Value::Url(u) = v
                                 && u.as_str().len() > self.limits.max_url_bytes
@@ -1316,6 +1331,7 @@ impl Batch<'_> {
         let Declared {
             state_styles,
             disclosures,
+            shortcuts,
         } = self.tree.declared;
         if state_styles > self.limits.max_state_styles {
             return Err(ErrorKind::TooManyStateStyles {
@@ -1327,6 +1343,12 @@ impl Batch<'_> {
             return Err(ErrorKind::TooManyDisclosures {
                 disclosures,
                 limit: self.limits.max_disclosures,
+            });
+        }
+        if shortcuts > self.limits.max_shortcuts {
+            return Err(ErrorKind::TooManyShortcuts {
+                shortcuts,
+                limit: self.limits.max_shortcuts,
             });
         }
         Ok(())

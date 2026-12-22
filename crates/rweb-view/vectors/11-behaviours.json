@@ -1,5 +1,5 @@
 {
-  "about": "What a page declares and the browser carries out (docs/VIEW.md, section 16), in the canonical order; then what a reader refuses: an opacity past a hundred percent, and a disclosure that toggles no node, text, itself, what is around it, one of two nodes with the key, or what another toggles, and a quiet time over its bound. Then the same page as a reader sees it that does not know the level: the same bytes with each of the level's elements and properties under a tag no level has; the last step shows the tree still takes patches.",
+  "about": "What a page declares and the browser carries out (docs/VIEW.md, section 16), in the canonical order; then what a reader refuses: an opacity past a hundred percent, and a disclosure that toggles no node, text, itself, what is around it, one of two nodes with the key, or what another toggles, and a quiet time over its bound, and a key that is none, that is not written in the one way it has, or that somebody else does something with. Then the same page as a reader sees it that does not know the level: the same bytes with each of the level's elements and properties under a tag no level has; the last step shows the tree still takes patches.",
   "steps": [
     {
       "name": "a page that declares them",
@@ -10,7 +10,7 @@
         ["set 1 key=\"page\" flow=column gap=8px", "04110101047061676509010213050000000041"],
         ["root 1", "0e0101"],
         ["create 2 button fallback=box", "0203020401"],
-        ["set 2 key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0", "046402010473656e640701012b04333333ff5104eeeeeeff5304000000ff5504aaaaaaff57015a5904ccccccff5b04111111ff5d04999999ff5f01506104ddddffff63040000ffff65040000ffff67015f6904f8f8f8ff6b04999999806d04dddddd006f0100"],
+        ["set 2 key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0 shortcut=\"secondary-enter\"", "047502010473656e640701012b04333333ff5104eeeeeeff5304000000ff5504aaaaaaff57015a5904ccccccff5b04111111ff5d04999999ff5f01506104ddddffff63040000ffff65040000ffff67015f6904f8f8f8ff6b04999999806d04dddddd006f0100750f7365636f6e646172792d656e746572"],
         ["insert 1 0 2", "0a03010002"],
         ["create 3 text", "0203030200"],
         ["text 3 \"Send\"", "08050353656e64"],
@@ -33,7 +33,7 @@
       ],
       "dump": [
         "1 box key=\"page\" flow=column gap=8px",
-        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0 shortcut=\"secondary-enter\"",
         "    3 text \"Send\"",
         "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
         "    5 text \"More\"",
@@ -51,7 +51,7 @@
       "error": { "offset": 0, "code": "out_of_range" },
       "dump": [
         "1 box key=\"page\" flow=column gap=8px",
-        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0 shortcut=\"secondary-enter\"",
         "    3 text \"Send\"",
         "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
         "    5 text \"More\"",
@@ -69,7 +69,7 @@
       "error": { "offset": 9, "code": "bad_toggle" },
       "dump": [
         "1 box key=\"page\" flow=column gap=8px",
-        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0 shortcut=\"secondary-enter\"",
         "    3 text \"Send\"",
         "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
         "    5 text \"More\"",
@@ -87,7 +87,7 @@
       "error": { "offset": 3, "code": "bad_toggle" },
       "dump": [
         "1 box key=\"page\" flow=column gap=8px",
-        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0 shortcut=\"secondary-enter\"",
         "    3 text \"Send\"",
         "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
         "    5 text \"More\"",
@@ -106,7 +106,7 @@
       "error": { "offset": 13, "code": "bad_toggle" },
       "dump": [
         "1 box key=\"page\" flow=column gap=8px",
-        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0 shortcut=\"secondary-enter\"",
         "    3 text \"Send\"",
         "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
         "    5 text \"More\"",
@@ -125,7 +125,7 @@
       "error": { "offset": 13, "code": "bad_toggle" },
       "dump": [
         "1 box key=\"page\" flow=column gap=8px",
-        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0 shortcut=\"secondary-enter\"",
         "    3 text \"Send\"",
         "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
         "    5 text \"More\"",
@@ -143,7 +143,7 @@
       "error": { "offset": 5, "code": "bad_toggle" },
       "dump": [
         "1 box key=\"page\" flow=column gap=8px",
-        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0 shortcut=\"secondary-enter\"",
         "    3 text \"Send\"",
         "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
         "    5 text \"More\"",
@@ -161,7 +161,7 @@
       "error": { "offset": 9, "code": "bad_toggle" },
       "dump": [
         "1 box key=\"page\" flow=column gap=8px",
-        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0 shortcut=\"secondary-enter\"",
         "    3 text \"Send\"",
         "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
         "    5 text \"More\"",
@@ -181,7 +181,7 @@
       "error": { "offset": 19, "code": "bad_toggle" },
       "dump": [
         "1 box key=\"page\" flow=column gap=8px",
-        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0 shortcut=\"secondary-enter\"",
         "    3 text \"Send\"",
         "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
         "    5 text \"More\"",
@@ -199,7 +199,7 @@
       "error": { "offset": 5, "code": "misplaced" },
       "dump": [
         "1 box key=\"page\" flow=column gap=8px",
-        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0 shortcut=\"secondary-enter\"",
         "    3 text \"Send\"",
         "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
         "    5 text \"More\"",
@@ -217,7 +217,7 @@
       "error": { "offset": 4, "code": "missing_property" },
       "dump": [
         "1 box key=\"page\" flow=column gap=8px",
-        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0 shortcut=\"secondary-enter\"",
         "    3 text \"Send\"",
         "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
         "    5 text \"More\"",
@@ -235,7 +235,151 @@
       "error": { "offset": 0, "code": "out_of_range" },
       "dump": [
         "1 box key=\"page\" flow=column gap=8px",
-        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0 shortcut=\"secondary-enter\"",
+        "    3 text \"Send\"",
+        "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
+        "    5 text \"More\"",
+        "  6 box key=\"more\"",
+        "    7 text \"By road\"",
+        "  8 text_input fallback=text name=\"find\" report=edit quiet_time=300 \"\""
+      ]
+    },
+    {
+      "name": "no key",
+      "kind": "patch",
+      "records": [
+        ["set 2 shortcut=\"\"", "0403027500"]
+      ],
+      "error": { "offset": 0, "code": "bad_shortcut" },
+      "dump": [
+        "1 box key=\"page\" flow=column gap=8px",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0 shortcut=\"secondary-enter\"",
+        "    3 text \"Send\"",
+        "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
+        "    5 text \"More\"",
+        "  6 box key=\"more\"",
+        "    7 text \"By road\"",
+        "  8 text_input fallback=text name=\"find\" report=edit quiet_time=300 \"\""
+      ]
+    },
+    {
+      "name": "a key a shortcut may not name",
+      "kind": "patch",
+      "records": [
+        ["set 2 shortcut=\"secondary-f5\"", "040f02750c7365636f6e646172792d6635"]
+      ],
+      "error": { "offset": 0, "code": "bad_shortcut" },
+      "dump": [
+        "1 box key=\"page\" flow=column gap=8px",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0 shortcut=\"secondary-enter\"",
+        "    3 text \"Send\"",
+        "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
+        "    5 text \"More\"",
+        "  6 box key=\"more\"",
+        "    7 text \"By road\"",
+        "  8 text_input fallback=text name=\"find\" report=edit quiet_time=300 \"\""
+      ]
+    },
+    {
+      "name": "modifiers in another order",
+      "kind": "patch",
+      "records": [
+        ["set 2 shortcut=\"shift-secondary-k\"", "041402751173686966742d7365636f6e646172792d6b"]
+      ],
+      "error": { "offset": 0, "code": "bad_shortcut" },
+      "dump": [
+        "1 box key=\"page\" flow=column gap=8px",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0 shortcut=\"secondary-enter\"",
+        "    3 text \"Send\"",
+        "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
+        "    5 text \"More\"",
+        "  6 box key=\"more\"",
+        "    7 text \"By road\"",
+        "  8 text_input fallback=text name=\"find\" report=edit quiet_time=300 \"\""
+      ]
+    },
+    {
+      "name": "a character with shift",
+      "kind": "patch",
+      "records": [
+        ["set 2 shortcut=\"secondary-shift-/\"", "04140275117365636f6e646172792d73686966742d2f"]
+      ],
+      "error": { "offset": 0, "code": "bad_shortcut" },
+      "dump": [
+        "1 box key=\"page\" flow=column gap=8px",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0 shortcut=\"secondary-enter\"",
+        "    3 text \"Send\"",
+        "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
+        "    5 text \"More\"",
+        "  6 box key=\"more\"",
+        "    7 text \"By road\"",
+        "  8 text_input fallback=text name=\"find\" report=edit quiet_time=300 \"\""
+      ]
+    },
+    {
+      "name": "a letter in upper case",
+      "kind": "patch",
+      "records": [
+        ["set 2 shortcut=\"K\"", "04040275014b"]
+      ],
+      "error": { "offset": 0, "code": "bad_shortcut" },
+      "dump": [
+        "1 box key=\"page\" flow=column gap=8px",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0 shortcut=\"secondary-enter\"",
+        "    3 text \"Send\"",
+        "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
+        "    5 text \"More\"",
+        "  6 box key=\"more\"",
+        "    7 text \"By road\"",
+        "  8 text_input fallback=text name=\"find\" report=edit quiet_time=300 \"\""
+      ]
+    },
+    {
+      "name": "the browser's own shortcut",
+      "kind": "patch",
+      "records": [
+        ["set 2 shortcut=\"secondary-t\"", "040e02750b7365636f6e646172792d74"]
+      ],
+      "error": { "offset": 0, "code": "bad_shortcut" },
+      "dump": [
+        "1 box key=\"page\" flow=column gap=8px",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0 shortcut=\"secondary-enter\"",
+        "    3 text \"Send\"",
+        "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
+        "    5 text \"More\"",
+        "  6 box key=\"more\"",
+        "    7 text \"By road\"",
+        "  8 text_input fallback=text name=\"find\" report=edit quiet_time=300 \"\""
+      ]
+    },
+    {
+      "name": "a key the page scrolls with",
+      "kind": "patch",
+      "records": [
+        ["set 2 shortcut=\"pagedown\"", "040b02750870616765646f776e"]
+      ],
+      "error": { "offset": 0, "code": "bad_shortcut" },
+      "dump": [
+        "1 box key=\"page\" flow=column gap=8px",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0 shortcut=\"secondary-enter\"",
+        "    3 text \"Send\"",
+        "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
+        "    5 text \"More\"",
+        "  6 box key=\"more\"",
+        "    7 text \"By road\"",
+        "  8 text_input fallback=text name=\"find\" report=edit quiet_time=300 \"\""
+      ]
+    },
+    {
+      "name": "a key web browsers take",
+      "kind": "patch",
+      "records": [
+        ["set 2 shortcut=\"secondary-shift-t\"", "04140275117365636f6e646172792d73686966742d74"]
+      ],
+      "error": { "offset": 0, "code": "bad_shortcut" },
+      "dump": [
+        "1 box key=\"page\" flow=column gap=8px",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0 shortcut=\"secondary-enter\"",
         "    3 text \"Send\"",
         "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
         "    5 text \"More\"",
@@ -252,7 +396,7 @@
       ],
       "dump": [
         "1 box key=\"page\" flow=column gap=8px",
-        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=100 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=100 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0 shortcut=\"secondary-enter\"",
         "    3 text \"Send\"",
         "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
         "    5 text \"More\"",
@@ -269,9 +413,27 @@
       ],
       "dump": [
         "1 box key=\"page\" flow=column gap=8px",
-        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=100 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=100 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0 shortcut=\"secondary-enter\"",
         "    3 text \"Send\"",
         "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
+        "    5 text \"More\"",
+        "  6 box key=\"more\"",
+        "    7 text \"By road\"",
+        "  8 text_input fallback=text name=\"find\" report=edit quiet_time=10000 \"\""
+      ]
+    },
+    {
+      "name": "keys in each form",
+      "kind": "patch",
+      "records": [
+        ["set 2 shortcut=\"secondary-shift-k\"", "04140275117365636f6e646172792d73686966742d6b"],
+        ["set 4 shortcut=\"?\"", "04040475013f"]
+      ],
+      "dump": [
+        "1 box key=\"page\" flow=column gap=8px",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=100 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0 shortcut=\"secondary-shift-k\"",
+        "    3 text \"Send\"",
+        "  4 disclosure fallback=box checked=true report=edit toggles=\"more\" shortcut=\"?\"",
         "    5 text \"More\"",
         "  6 box key=\"more\"",
         "    7 text \"By road\"",
@@ -286,7 +448,7 @@
         ["set 1 key=\"page\" flow=column gap=8px", "04110101047061676509010213050000000041"],
         ["root 1", "0e0101"],
         ["create 2 button fallback=box", "0203020401"],
-        ["set 2 key=\"send\" clickable=true text_color=#333333ff ?1081=x\"ffeeeeee\"", "041702010473656e640701012b04333333ffb90804ffeeeeee"],
+        ["set 2 key=\"send\" clickable=true text_color=#333333ff ?1081=x\"ffeeeeee\" ?1117=x\"7365636f6e646172792d656e746572\"", "042902010473656e640701012b04333333ffb90804ffeeeeeedd080f7365636f6e646172792d656e746572"],
         ["insert 1 0 2", "0a03010002"],
         ["create 3 text", "0203030200"],
         ["text 3 \"Send\"", "08050353656e64"],

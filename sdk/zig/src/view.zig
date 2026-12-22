@@ -39,6 +39,8 @@ pub const Limits = struct {
     max_state_styles: u32 = 8192,
     /// The disclosures in the tree.
     max_disclosures: u32 = 1024,
+    /// The keys the tree binds.
+    max_shortcuts: u32 = 256,
     max_tree_bytes: usize = 16 << 20,
     max_ops: u32 = 131_072,
     max_batch_bytes: usize = 16 << 20,
@@ -236,8 +238,11 @@ pub const TreeError = error{
     /// event of a control.
     EditsAhead,
     /// A heading's level that is not 1 to 6, an image's width or height that is 0 or over
-    /// `max_image_side`, or an opacity over 100.
+    /// `max_image_side`, an opacity over 100, or a quiet time over `vocab.max_quiet_time`.
     OutOfRange,
+    /// A `shortcut` a page may not bind: no key it may name, or one somebody else does something
+    /// with (`vocab.reserved_keys`).
+    BadShortcut,
     OutOfMemory,
 } || ValueError;
 
@@ -262,6 +267,7 @@ pub const TreeCheck = error{
     /// own (a text, a run of text, an option), of itself or of a node around it, or of one that
     /// another disclosure toggles.
     BadToggle,
+    TooManyShortcuts,
     TooManyOptions,
     TooManyControls,
     /// Two controls of one form with one name.
@@ -316,6 +322,22 @@ fn inRange(p: vocab.Prop, limits: Limits) bool {
         .quiet_time => |n| n <= vocab.max_quiet_time,
         else => true,
     };
+}
+
+/// Whether a page may bind `chord` as a `shortcut`.
+fn mayBind(chord: []const u8) bool {
+    if (oneOf(chord, &vocab.reserved_keys)) return false;
+    const rest = if (std.mem.startsWith(u8, chord, "secondary-")) chord["secondary-".len..] else chord;
+    const shifted = std.mem.startsWith(u8, rest, "shift-");
+    const key = if (shifted) rest["shift-".len..] else rest;
+    return oneOf(key, &vocab.shortcut_keys) or (!shifted and oneOf(key, &vocab.typed_shortcut_keys));
+}
+
+fn oneOf(text: []const u8, list: []const []const u8) bool {
+    for (list) |one| {
+        if (std.mem.eql(u8, text, one)) return true;
+    }
+    return false;
 }
 
 /// Whether the property `tag` sets a style of a node in a state.
@@ -434,6 +456,7 @@ pub const Tree = struct {
             const tag = @backingInt(std.meta.activeTag(p));
             if (p == .edits and p.edits != 0) return error.EditsAhead;
             if (!inRange(p, t.limits)) return error.OutOfRange;
+            if (p == .shortcut and !mayBind(p.shortcut)) return error.BadShortcut;
             for (props[0..i]) |q| {
                 if (@backingInt(std.meta.activeTag(q)) == tag) return error.PropertyTwice;
             }
@@ -620,6 +643,7 @@ pub const Tree = struct {
         var images: u32 = 0;
         var state_styles: u32 = 0;
         var disclosures: u32 = 0;
+        var shortcuts: u32 = 0;
         while (stack.pop()) |item| {
             if (item.level > t.limits.max_depth) return error.TooDeep;
             const node = t.nodes.getPtr(item.id).?;
@@ -628,7 +652,9 @@ pub const Tree = struct {
             for (node.props.items) |p| {
                 if (isString(p.tag)) strings += p.value.len;
                 state_styles += @intFromBool(isStateStyle(p.tag));
+                shortcuts += @intFromBool(p.tag == @backingInt(vocab.Property.shortcut));
             }
+            if (shortcuts > t.limits.max_shortcuts) return error.TooManyShortcuts;
             if (state_styles > t.limits.max_state_styles) return error.TooManyStateStyles;
             if (strings > t.limits.max_tree_bytes) return error.TreeTooLarge;
             const form = isOne(node.element, &.{.form});
@@ -1075,6 +1101,29 @@ test "a disclosure names one node it can hide, as a reader checks it" {
         try t.set(one, &.{.{ .toggles = key }});
     }
     try testing.expectError(error.TooManyDisclosures, t.check());
+}
+
+test "a page binds no key it may not, as a reader checks it" {
+    var t = Tree.init(testing.allocator, .{ .max_shortcuts = 1 });
+    defer t.deinit();
+    const root = try t.create(.box);
+    try t.setRoot(root);
+    for (vocab.reserved_keys) |chord| {
+        try testing.expectError(error.BadShortcut, t.set(root, &.{.{ .shortcut = chord }}));
+    }
+    for ([_][]const u8{ "", "K", "kk", "f1", "alt-k", "shift-secondary-k", "shift-1", "secondary-" }) |chord| {
+        try testing.expectError(error.BadShortcut, t.set(root, &.{.{ .shortcut = chord }}));
+    }
+    for ([_][]const u8{ "k", "shift-k", "secondary-shift-k", "secondary-enter", "?", "secondary-/" }) |chord| {
+        try t.set(root, &.{.{ .shortcut = chord }});
+    }
+    try t.check();
+    const button = try t.create(.button);
+    try t.append(root, button);
+    try t.set(button, &.{.{ .shortcut = "k" }});
+    try testing.expectError(error.TooManyShortcuts, t.check());
+    try t.clear(root, &.{.shortcut});
+    try t.check();
 }
 
 test "a page that hears no edit cannot write over one" {

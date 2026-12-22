@@ -130,7 +130,9 @@ It reads no event of a control. A page can draw forms and controls (`.form`, `.t
 a form's submit (`docs/VIEW.md`, section 14) are passed over, and only `click` reaches the page.
 So the page never hears of an edit: a value it writes to a control the user has changed is
 dropped by the reader, and an edit count (`.edits`) other than 0 is an error in the page.
-Links need no event: the browser follows a `.link` or `.link_box` by itself.
+Links need no event: the browser follows a `.link` or `.link_box` by itself. Nor do the looks of a node
+under the pointer (`.hover_background` and the like), a `.disclosure`, a text input's `.quiet_time` or a
+`.shortcut`: a page declares them as properties, and the browser carries them out.
 
 It calls no server functions: a `call` request is written as the contract says (`Request.call`),
 but the function's schema hash comes in the page's input, which the rweb server writes as

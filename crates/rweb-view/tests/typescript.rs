@@ -183,6 +183,16 @@ fn vocabulary() -> &'static Vec<(Prop, String, Vec<String>)> {
 fn value(ty: &str, names: &[String], prop: Prop) -> BoxedStrategy<Value> {
     match ty {
         "bool" => any::<bool>().prop_map(Value::Bool).boxed(),
+        "string" if prop == Prop::Shortcut => prop::sample::select(vec![
+            "k",
+            "shift-k",
+            "secondary-shift-k",
+            "secondary-enter",
+            "?",
+            "secondary-/",
+        ])
+        .prop_map(|s| Value::String(s.to_owned()))
+        .boxed(),
         "string" => prop::sample::select(vec![
             "", "a", "b", "go", "é", "😀", "x\"y", "<&>'`", "\\", "\n\t", "\u{1b}", "a b",
         ])

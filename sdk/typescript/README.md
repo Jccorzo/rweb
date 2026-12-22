@@ -108,6 +108,10 @@ test says so.
   same patch the Rust producer writes, which a Rust reader applies.
 - **Links that need nothing.** `link` and `link_box` lead to their `href`, which the browser
   follows: they work on these pages, though nothing here answers an event.
+- **What the browser does by itself.** A node's looks under the pointer, pressed, focused and disabled
+  (`hover_background` and the like), a `disclosure` that shows and hides the node its `toggles` names,
+  a text input's `quiet_time` and a `shortcut` are properties: the browser carries them out and
+  asks this server for nothing. `shortcutProblem` says why a page may not bind a key.
 - **Reading.** `Tree` applies snapshots and patches whole or not at all, with the reader's
   errors and byte offsets. `dump`, `parseOps` and `formatOp` are the text forms.
 - **HTML.** `treeHtml(tree)` is the tree's HTML (section 13 of the view format). `pageHtml`

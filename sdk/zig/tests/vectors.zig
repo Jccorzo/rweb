@@ -410,9 +410,15 @@ test "the page's tree refuses each arrangement of controls, text and links the v
             var tree = view.Tree.init(arena, .{});
             for (steps[0].object.get("records").?.array.items) |pair| try applyOp(arena, &tree, pair.array.items[0].string);
             const ops = step.object.get("records").?.array.items;
-            if (std.mem.eql(u8, code, "out_of_range")) {
-                // The page hears of this one where it sets the value.
-                try testing.expectError(error.OutOfRange, applyOp(arena, &tree, ops[0].array.items[0].string));
+            // The page hears of these where it sets the value.
+            const at_set: ?anyerror = if (std.mem.eql(u8, code, "out_of_range"))
+                error.OutOfRange
+            else if (std.mem.eql(u8, code, "bad_shortcut"))
+                error.BadShortcut
+            else
+                null;
+            if (at_set) |want| {
+                try testing.expectError(want, applyOp(arena, &tree, ops[0].array.items[0].string));
                 refused += 1;
                 continue;
             }

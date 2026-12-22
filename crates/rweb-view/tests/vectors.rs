@@ -318,7 +318,7 @@ insert 1 2 300
         },
         Source {
             file: "11-behaviours.json",
-            about: "What a page declares and the browser carries out (docs/VIEW.md, section 16), in the canonical order; then what a reader refuses: an opacity past a hundred percent, and a disclosure that toggles no node, text, itself, what is around it, one of two nodes with the key, or what another toggles, and a quiet time over its bound. Then the same page as a reader sees it that does not know the level: the same bytes with each of the level's elements and properties under a tag no level has; the last step shows the tree still takes patches.",
+            about: "What a page declares and the browser carries out (docs/VIEW.md, section 16), in the canonical order; then what a reader refuses: an opacity past a hundred percent, and a disclosure that toggles no node, text, itself, what is around it, one of two nodes with the key, or what another toggles, and a quiet time over its bound, and a key that is none, that is not written in the one way it has, or that somebody else does something with. Then the same page as a reader sees it that does not know the level: the same bytes with each of the level's elements and properties under a tag no level has; the last step shows the tree still takes patches.",
             steps: vec![
                 Step {
                     name: "a page that declares them",
@@ -343,8 +343,35 @@ insert 1 2 300
                 patch("a disclosure in a button", "insert 2 0 4"),
                 patch("a disclosure without a node", "clear 4 toggles"),
                 patch("a quiet time over its bound", "set 8 quiet_time=10001"),
+                patch("no key", "set 2 shortcut=\"\""),
+                patch(
+                    "a key a shortcut may not name",
+                    "set 2 shortcut=\"secondary-f5\"",
+                ),
+                patch(
+                    "modifiers in another order",
+                    "set 2 shortcut=\"shift-secondary-k\"",
+                ),
+                patch(
+                    "a character with shift",
+                    "set 2 shortcut=\"secondary-shift-/\"",
+                ),
+                patch("a letter in upper case", "set 2 shortcut=\"K\""),
+                patch(
+                    "the browser's own shortcut",
+                    "set 2 shortcut=\"secondary-t\"",
+                ),
+                patch("a key the page scrolls with", "set 2 shortcut=\"pagedown\""),
+                patch(
+                    "a key web browsers take",
+                    "set 2 shortcut=\"secondary-shift-t\"",
+                ),
                 patch("a hundred percent", "set 2 hover_opacity=100"),
                 patch("the longest quiet time", "set 8 quiet_time=10000"),
+                patch(
+                    "keys in each form",
+                    "set 2 shortcut=\"secondary-shift-k\"\nset 4 shortcut=\"?\"",
+                ),
                 Step {
                     name: "the page for a reader that does not know the level",
                     snapshot: true,
@@ -362,7 +389,7 @@ create 1 box
 set 1 key="page" flow=column gap=8px
 root 1
 create 2 button fallback=box
-set 2 key="send" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0
+set 2 key="send" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0 shortcut="secondary-enter"
 insert 1 0 2
 create 3 text
 text 3 "Send"
@@ -389,7 +416,7 @@ create 1 box
 set 1 key="page" flow=column gap=8px
 root 1
 create 2 button fallback=box
-set 2 key="send" clickable=true text_color=#333333ff ?1081=x"ffeeeeee"
+set 2 key="send" clickable=true text_color=#333333ff ?1081=x"ffeeeeee" ?1117=x"7365636f6e646172792d656e746572"
 insert 1 0 2
 create 3 text
 text 3 "Send"

@@ -11,14 +11,20 @@
 //! ([`Tree::toggled`]), so a tree never holds one that toggles nothing. Whether the node is shown
 //! is the disclosure's state, which the user moves and the page writes like any control's
 //! ([`crate::Controls`]); what is hidden is [`crate::Controls::hidden`].
+//!
+//! **Shortcuts**: a key that activates a node while the page has the focus ([`Shortcut`]). The
+//! keys a page may not bind are one list, [`crate::vocab::RESERVED_KEYS`], which the check of a
+//! batch reads and the browser binds its own shortcuts from. Which node a key activates now is
+//! [`crate::Controls::shortcut`].
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
+use crate::control::ControlKind;
 use crate::op::NodeId;
 use crate::tree::{NodeKind, Tree};
 use crate::value::{Color, Props};
-use crate::vocab::{Element, State, Value};
+use crate::vocab::{Element, RESERVED_KEYS, SHORTCUT_KEYS, State, TYPED_SHORTCUT_KEYS, Value};
 
 /// What a node's look is in a state, where it differs: each style the page declared.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -48,6 +54,55 @@ impl StateStyle {
                 Some(Value::Count(n)) => Some(*n),
                 _ => None,
             },
+        }
+    }
+
+    /// Declares this as the look of a node with properties `p` in `state`: what [`StateStyle::of`]
+    /// reads. A style it leaves out stays as `p` has it.
+    pub fn declare(&self, p: &mut Props, state: State) {
+        for (prop, color) in [
+            (state.background(), self.background),
+            (state.text_color(), self.text_color),
+            (state.border_color(), self.border_color),
+        ] {
+            if let Some(c) = color {
+                p.put(prop, Value::Color(c));
+            }
+        }
+        if let Some(percent) = self.opacity {
+            p.put(state.opacity(), Value::Count(percent));
+        }
+    }
+
+    /// With this background color.
+    pub fn bg(self, color: Color) -> Self {
+        Self {
+            background: Some(color),
+            ..self
+        }
+    }
+
+    /// With this color of text, in the node and its descendants.
+    pub fn text_color(self, color: Color) -> Self {
+        Self {
+            text_color: Some(color),
+            ..self
+        }
+    }
+
+    /// With this border color.
+    pub fn border_color(self, color: Color) -> Self {
+        Self {
+            border_color: Some(color),
+            ..self
+        }
+    }
+
+    /// As opaque as this, 0 to 100 percent, with all in it.
+    pub fn opacity(self, percent: u32) -> Self {
+        Self {
+            opacity: Some(percent),
+            ..self
         }
     }
 
@@ -184,4 +239,134 @@ pub(crate) fn within(tree: &Tree, node: NodeId, is: impl Fn(NodeId) -> bool) -> 
         cur = tree.get(id).and_then(|n| n.parent());
     }
     false
+}
+
+/// Who does something of its own with a key a page may not bind
+/// ([`crate::vocab::RESERVED_KEYS`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum KeyOwner {
+    /// The browser: the key is one of its shortcuts.
+    Browser,
+    /// The browser, in a page: the key scrolls, moves the focus or edits text.
+    Page,
+    /// The web browsers that show the same pages.
+    Web,
+}
+
+/// Why a page may not bind a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ShortcutError {
+    /// It is not written as a key a shortcut may name.
+    Malformed,
+    /// Somebody else does something with it.
+    Reserved(KeyOwner),
+}
+
+impl fmt::Display for ShortcutError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Malformed => "it is no key a shortcut may name",
+            Self::Reserved(KeyOwner::Browser) => "it is a shortcut of the browser's",
+            Self::Reserved(KeyOwner::Page) => "the browser does something with it in every page",
+            Self::Reserved(KeyOwner::Web) => "web browsers do something with it",
+        })
+    }
+}
+
+/// A key the user pressed, with the modifiers they held.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Keystroke<'a> {
+    /// The character it types, in either case; or its name, for one that types none (`enter`).
+    pub key: &'a str,
+    /// Whether command (on macOS) or control (elsewhere) was held.
+    pub secondary: bool,
+    /// Whether shift was held.
+    pub shift: bool,
+    /// Whether any other modifier was held.
+    pub other: bool,
+}
+
+/// A key a page binds: the value of a node's `shortcut` (`docs/VIEW.md`, section 16).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Shortcut {
+    secondary: bool,
+    /// Whether shift is held; `None` for a key named by the character it types, which says so
+    /// itself on the keyboards that need it.
+    shift: Option<bool>,
+    key: &'static str,
+}
+
+impl Shortcut {
+    /// The key `chord` names, or why a page may not bind it. There is one way to write each key,
+    /// so two pages that bind the same one say the same.
+    pub fn parse(chord: &str) -> Result<Self, ShortcutError> {
+        if let Some((_, owner)) = RESERVED_KEYS.iter().find(|(c, _)| *c == chord) {
+            return Err(ShortcutError::Reserved(*owner));
+        }
+        let held = |rest: &mut &str, modifier: &str| {
+            let without = rest.strip_prefix(modifier);
+            *rest = without.unwrap_or(rest);
+            without.is_some()
+        };
+        let mut rest = chord;
+        let secondary = held(&mut rest, "secondary-");
+        let shift = held(&mut rest, "shift-");
+        let named = |keys: &[&'static str]| keys.iter().copied().find(|k| *k == rest);
+        if let Some(key) = named(&SHORTCUT_KEYS) {
+            return Ok(Self {
+                secondary,
+                shift: Some(shift),
+                key,
+            });
+        }
+        match named(&TYPED_SHORTCUT_KEYS) {
+            Some(key) if !shift => Ok(Self {
+                secondary,
+                shift: None,
+                key,
+            }),
+            _ => Err(ShortcutError::Malformed),
+        }
+    }
+
+    /// Whether `stroke` is this key.
+    pub fn is(&self, stroke: &Keystroke<'_>) -> bool {
+        !stroke.other
+            && self.secondary == stroke.secondary
+            && self.shift.is_none_or(|shift| shift == stroke.shift)
+            && self.key.eq_ignore_ascii_case(stroke.key)
+    }
+
+    /// This key as `aria-keyshortcuts` says it, with `secondary` the name of the modifier that
+    /// `secondary-` is (`Control`, or `Meta` for command).
+    pub fn aria(&self, secondary: &str) -> String {
+        let mut out = String::new();
+        if self.secondary {
+            out.push_str(secondary);
+            out.push('+');
+        }
+        if self.shift == Some(true) {
+            out.push_str("Shift+");
+        }
+        let mut key = self.key.chars();
+        out.extend(key.next().map(|c| c.to_ascii_uppercase()));
+        out.push_str(key.as_str());
+        out
+    }
+}
+
+/// How many keys `p` binds ([`crate::Limits::max_shortcuts`] counts them over a whole tree).
+pub(crate) fn shortcuts(p: &Props) -> usize {
+    usize::from(p.shortcut().is_some())
+}
+
+/// Whether a key may activate a node of `kind`: what the user activates by a press, so not a
+/// text input or a list of options, which are used in other ways.
+pub(crate) fn takes_shortcut(kind: NodeKind) -> bool {
+    match ControlKind::of(kind) {
+        Some(ControlKind::Checkbox | ControlKind::Switch | ControlKind::Disclosure) => true,
+        Some(_) => false,
+        // What of the rest takes a press is what takes the focus.
+        None => true,
+    }
 }

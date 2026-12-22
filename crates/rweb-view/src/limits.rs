@@ -41,6 +41,8 @@ pub struct Limits {
     pub max_state_styles: usize,
     /// The most disclosures in a whole tree.
     pub max_disclosures: usize,
+    /// The most keys a whole tree may bind.
+    pub max_shortcuts: usize,
 }
 
 impl Limits {
@@ -50,7 +52,7 @@ impl Limits {
     /// controls in a form, 1 MiB in a submit; and bounds on text and images: 1,024 runs in a
     /// paragraph, 8 KiB in a URL (as long as the browser follows), 8,192 pixels on an image's
     /// side, 256 images; and bounds on what a page declares for the browser to carry out: 8,192
-    /// styles of states and 1,024 disclosures.
+    /// styles of states, 1,024 disclosures and 256 keys.
     pub const DEFAULT: Self = Self {
         max_depth: 128,
         max_nodes: 20_000,
@@ -69,6 +71,7 @@ impl Limits {
         max_images: 256,
         max_state_styles: 8192,
         max_disclosures: 1024,
+        max_shortcuts: 256,
     };
 
     /// The size of a request that carries a page's events to a server (`docs/PROTOCOL.md`,

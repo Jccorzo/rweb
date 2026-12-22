@@ -184,6 +184,13 @@ fn behaviours(w: *std.Io.Writer, root: std.json.ObjectMap) GenError!void {
     }
     try w.writeAll("};\n\n");
     try w.print("/// The longest `quiet_time` a text input may ask for, in milliseconds.\npub const max_quiet_time: u32 = {d};\n\n", .{try integer(try field(b, "max_quiet_time"))});
+    try w.writeAll("/// The keys a `shortcut` may name, with or without `shift-`.\npub const shortcut_keys = [_][]const u8{\n");
+    for (try array(try field(b, "shortcut_keys"))) |k| try w.print("    \"{f}\",\n", .{std.zig.fmtString(try string(k))});
+    try w.writeAll("};\n\n/// The keys a `shortcut` may name by the character they type, so without `shift-`.\npub const typed_shortcut_keys = [_][]const u8{\n");
+    for (try array(try field(b, "typed_shortcut_keys"))) |k| try w.print("    \"{f}\",\n", .{std.zig.fmtString(try string(k))});
+    try w.writeAll("};\n\n/// The keys a page may not bind: the browser's own shortcuts, what it does with keys in a page,\n/// and what web browsers do with them.\npub const reserved_keys = [_][]const u8{\n");
+    for (try array(try field(b, "reserved_keys"))) |k| try w.print("    \"{f}\",\n", .{std.zig.fmtString(try string(try field(try object(k), "chord")))});
+    try w.writeAll("};\n\n");
 }
 
 /// The Zig type of a property of vocabulary type `ty`.

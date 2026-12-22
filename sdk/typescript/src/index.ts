@@ -20,6 +20,7 @@ export * from "./protocol.js";
 export * from "./records.js";
 export * from "./request.js";
 export * from "./routes.js";
+export * from "./shortcut.js";
 export * from "./site.js";
 export * from "./text.js";
 export * from "./tree.js";

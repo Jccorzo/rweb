@@ -29,6 +29,8 @@ export interface Limits {
   readonly maxStateStyles: number;
   /** Disclosures in the tree. */
   readonly maxDisclosures: number;
+  /** Keys the tree binds. */
+  readonly maxShortcuts: number;
   /** Bytes of all text and string values in the tree. */
   readonly maxTreeBytes: number;
   /** Records in one batch. */
@@ -54,6 +56,7 @@ export const DEFAULT_LIMITS: Limits = Object.freeze({
   maxImages: 256,
   maxStateStyles: 8192,
   maxDisclosures: 1024,
+  maxShortcuts: 256,
   maxTreeBytes: 16 << 20,
   maxOps: 131_072,
   maxBatchBytes: 16 << 20,

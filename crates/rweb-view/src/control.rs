@@ -37,6 +37,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::Duration;
 
+use crate::behaviour::{Keystroke, Shortcut};
 use crate::error::{Error, ErrorKind};
 use crate::event::Event;
 use crate::limits::Limits;
@@ -1016,6 +1017,35 @@ impl Controls {
             }
         }
         out
+    }
+
+    /// The node of `tree` that key `stroke` activates now, if any: the first in tree order that
+    /// binds it, of those the user can use and see. The one definition the browser and the shell
+    /// use, for a key pressed while the page has the focus. In a text input or a select a key is
+    /// typed, so only one with `secondary` held activates anything, and none while an input
+    /// method composes.
+    pub fn shortcut(&self, tree: &Tree, stroke: &Keystroke<'_>) -> Option<NodeId> {
+        if tree.shortcuts() == 0 {
+            return None;
+        }
+        let typed_in = match self.focus {
+            Focus::None => None,
+            Focus::Composing(_) => return None,
+            Focus::On(node) => tree.get(node).and_then(|n| ControlKind::of(n.kind())),
+        };
+        if typed_in.is_some_and(|k| k.is_text() || k == ControlKind::Select) && !stroke.secondary {
+            return None;
+        }
+        self.focus_order(tree).into_iter().find(|id| {
+            tree.get(*id).is_some_and(|n| {
+                crate::behaviour::takes_shortcut(n.kind())
+                    && !crate::behaviour::unusable(n.kind(), n.props())
+                    && n.props()
+                        .shortcut()
+                        .and_then(|s| Shortcut::parse(s).ok())
+                        .is_some_and(|s| s.is(stroke))
+            })
+        })
     }
 
     /// Carries out `action` on `tree`'s controls: the one place a user's action moves them.

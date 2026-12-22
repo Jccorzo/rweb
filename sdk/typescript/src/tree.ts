@@ -8,6 +8,7 @@ import { DEFAULT_LIMITS, type Limits } from "./limits.js";
 import { opLength, opTag, payloadLength, skippable, type Op, type PropEntry } from "./ops.js";
 import { decodeValue, fitsProperty, valueLength, type Value } from "./values.js";
 import { ELEMENTS, MAX_QUIET_TIME, PROPERTIES, STATES, STATE_STYLES, type ElementName, type PropName } from "./vocab.js";
+import { shortcutProblem } from "./shortcut.js";
 import { urlProblem } from "./url.js";
 import { ulebLength, utf8Length } from "./wire.js";
 
@@ -65,6 +66,7 @@ const REQUIRED: { readonly [E in ElementName]?: readonly PropName[] } = {
   disclosure: ["toggles"],
 };
 const CLICKABLE = PROPERTIES.clickable.tag;
+const SHORTCUT = PROPERTIES.shortcut.tag;
 
 /** The least and the most a count property may be, for those with a range. */
 function rangeOf(prop: PropName, limits: Limits): readonly [number, number] | undefined {
@@ -98,15 +100,16 @@ export function isStateStyle(tag: number): boolean {
 interface Declared {
   readonly stateStyles: number;
   readonly disclosures: number;
+  readonly shortcuts: number;
 }
 
-const NOTHING_DECLARED: Declared = { stateStyles: 0, disclosures: 0 };
+const NOTHING_DECLARED: Declared = { stateStyles: 0, disclosures: 0, shortcuts: 0 };
 
 /** What `n` declares. */
 function declaredBy(n: MutNode): Declared {
   let stateStyles = 0;
   for (const tag of n.props.keys()) if (STATE_PROPS.has(tag)) stateStyles += 1;
-  return { stateStyles, disclosures: n.kind.element === DISCLOSURE ? 1 : 0 };
+  return { stateStyles, disclosures: n.kind.element === DISCLOSURE ? 1 : 0, shortcuts: n.props.has(SHORTCUT) ? 1 : 0 };
 }
 
 /** The elements without a box of their own, which nothing can show or hide. */
@@ -355,6 +358,7 @@ export class Tree {
     this.declared = {
       stateStyles: this.declared.stateStyles - before.stateStyles + now.stateStyles,
       disclosures: this.declared.disclosures - before.disclosures + now.disclosures,
+      shortcuts: this.declared.shortcuts - before.shortcuts + now.shortcuts,
     };
   }
 }
@@ -543,6 +547,10 @@ class Batch {
       if (range !== undefined && v?.type === "count" && (v.value < range[0] || v.value > range[1])) {
         return new Refusal("out_of_range", `property \`${propOfTag(tag)}\` is ${v.value}, not ${range[0]} to ${range[1]}`, id);
       }
+      if (tag === SHORTCUT && v?.type === "string") {
+        const why = shortcutProblem(v.value);
+        if (why !== undefined) return new Refusal("bad_shortcut", `a page may not bind \`${v.value}\`: ${why}`, id);
+      }
     }
     if (changes.some(([tag]) => tag === NAME)) this.named.push(id);
     if (changes.some(([tag]) => namesNode(tag))) this.keyed = true;
@@ -668,12 +676,15 @@ class Batch {
 
   /** The bounds on what the page declares for the browser to carry out, over the whole tree. */
   private checkDeclared(): Refusal | undefined {
-    const { stateStyles, disclosures } = this.tree._declared();
+    const { stateStyles, disclosures, shortcuts } = this.tree._declared();
     if (stateStyles > this.limits.maxStateStyles) {
       return new Refusal("too_many_state_styles", `the tree has ${stateStyles} styles of states, over the limit of ${this.limits.maxStateStyles}`);
     }
     if (disclosures > this.limits.maxDisclosures) {
       return new Refusal("too_many_disclosures", `the tree has ${disclosures} disclosures, over the limit of ${this.limits.maxDisclosures}`);
+    }
+    if (shortcuts > this.limits.maxShortcuts) {
+      return new Refusal("too_many_shortcuts", `the tree binds ${shortcuts} keys, over the limit of ${this.limits.maxShortcuts}`);
     }
     return undefined;
   }
