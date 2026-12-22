@@ -94,8 +94,9 @@
 //!
 //! Every failure before the guest ran ends in [`GuestRun::Failed`], with the step and why:
 //!
-//! - the page came with no module, or with one this browser cannot use (another contract, a
-//!   newer vocabulary level, a module over the size limit): the offer;
+//! - the page came with no module and its server does not drive it, or it came with a module
+//!   this browser cannot use (another contract, a newer vocabulary level, a module over the
+//!   size limit): the offer;
 //! - the module cannot be fetched, its bytes do not verify, it does not compile or
 //!   instantiate, or its start call fails or it stops before that call returned (before its
 //!   first frame);
@@ -1108,6 +1109,18 @@ impl GuestCell {
                 reason,
             },
         )
+    }
+
+    /// [`GuestCell::refuse`] for a page the runtime tab holds (`page`, loaded from `path`): the
+    /// failure is that page's, so its first frame shows, not interactive.
+    pub fn refuse_page(
+        &mut self,
+        epoch: u64,
+        page: (TabId, PageId),
+        path: String,
+        reason: String,
+    ) -> bool {
+        self.refuse(epoch, reason) && self.advance(epoch, GuestMove::Bind { page, path })
     }
 
     /// The load of epoch `epoch` ended without the page, for `reason` (what the tab's error

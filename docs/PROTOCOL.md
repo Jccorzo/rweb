@@ -176,7 +176,8 @@ from here. Module scripts run after the document is parsed, so the boot data is 
 shell starts.
 
 Every other page has no script at all: documents, scenes, interactive pages without a guest
-module or driven by their server (section 11), error pages, and every page of a server without a shell.
+module or driven by their server (section 11), error pages, and every page of a server without a
+shell.
 With or without the shell, the page's HTML is complete without scripting.
 
 ### 3.3 The wasm shell's files
@@ -205,9 +206,10 @@ WebAssembly, following the guest contract (`docs/GUEST.md`). The server reads th
 self-description (`docs/GUEST.md`, section 10) when it starts, refuses to start with a module
 it cannot offer (no self-description, another contract level, a route the app does not have, a
 document page, more than 16 MiB), and announces the module in the frame stream of each page
-whose route the module lists (section 4.7). The reference server does not start while an
-interactive page of the app has no module serving it: no client could run that page. Nor does
-it start with a module that does not carry the identity of the app build its pages were
+whose route the module lists (section 4.7), unless the server drives that page itself (section
+11). The reference server does not start while an interactive page that runs as a guest has no
+module serving it: no client could run that page. Nor does it start with a module for such pages
+that does not carry the identity of the app build its pages were
 compiled from (the self-description's optional `build` field): its page code is not the
 server's (`docs/SERVER.md`, section 2).
 
@@ -307,8 +309,10 @@ So the client learns which module to fetch and compile before anything else, dra
 first frame before the module runs, and gets the module's bytes, when they come in the stream,
 after everything the page shows first. A stream without a `GUEST_MODULE` is the route header and
 at most a first frame, and then, when the page's logic stays on its server, a `SERVER_PAGE`.
-Without that frame the server has no module for the page, and a client cannot run it: it knows
-so when the stream ends.
+Without that frame nothing runs the page: it is a page without logic, and its first frame, if
+it came, is all of it. A client shows that frame, says that it does not respond to input, and
+knows so when the stream ends; without a first frame there is nothing to show, and it is an
+error.
 
 A stream moves through these phases; a frame not allowed in the current phase is an error:
 

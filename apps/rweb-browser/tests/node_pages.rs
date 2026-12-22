@@ -3,7 +3,7 @@
 //! runtime loads the same route header and first frame from each and builds the same tree, the
 //! window draws the same boxes and text, and an ordinary browser, an agent and a client get the
 //! same answers (statuses, headers, HTML, Markdown and frames) to the same requests, failures
-//! included.
+//! included. A browser tab opens the page Node serves: its first frame, not interactive.
 //!
 //! The TypeScript page has no guest module: it is served as its first frame. The Rust server
 //! here serves the same page with a stand-in module (it starts only with a module for every
@@ -23,6 +23,7 @@ use std::future::Future;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
@@ -36,8 +37,10 @@ use rweb::meta::{
     AppManifest, BoxFuture, LoadError, Loaded, PageMeta, Rendered, RouteParams, Runs, Wants,
 };
 use rweb::ui::{App, Div, Window, div, v_flex};
+use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::net::ThreadedFetcher;
 use rweb_browser::page::draw;
+use rweb_browser::tab::{BrowserTab, PageOutput, PageView};
 use rweb_protocol::CapabilityMask;
 use rweb_protocol::cookie::SiteContext;
 use rweb_protocol::frame::{Frame, FrameDecoder, FrameKind, FrameLimits};
@@ -45,6 +48,7 @@ use rweb_protocol::http::{MEDIA_FRAME, RequestMode};
 use rweb_protocol::payload::RouteHeader;
 use rweb_runtime::RuntimeLimits;
 use rweb_runtime::cookies::CookieJar;
+use rweb_runtime::guest::{GuestEngine, GuestModule as Compiled, StopReason, VerifiedModule};
 use rweb_runtime::native::NativeConfig;
 use rweb_runtime::transport::{LocalFuture, StreamItem, TransferStats, decompress, open_page};
 use rweb_server::AppBundle;
@@ -544,6 +548,45 @@ fn tree_of(frame: &[u8]) -> Tree {
     tree
 }
 
+/// An engine for a browser that runs guests: a page without a module never asks it.
+struct Untouched;
+
+impl GuestEngine for Untouched {
+    fn compile(&self, _: VerifiedModule) -> LocalFuture<Result<Rc<dyn Compiled>, StopReason>> {
+        panic!("a module was compiled for a page that has none")
+    }
+}
+
+/// What a browser tab shows of the page at `path` on `addr`: its text, the banner over it and
+/// the notice line.
+fn opened(fetcher: &ThreadedFetcher, addr: &str, path: &str) -> (String, String, String) {
+    let runtime = rweb_browser::runtime(
+        Rc::new(fetcher.clone()),
+        Rc::new(BrowserEmbedder::new()),
+        RuntimeLimits::DEFAULT,
+        None,
+    )
+    .with_guest_engine(Rc::new(Untouched));
+    let mut tab = BrowserTab::new(Rc::new(runtime));
+    let mut next = tab.submit(&format!("http://{addr}{path}"));
+    while let Some(nav) = next.take() {
+        let result = block_on(nav.future);
+        next = tab.finished(nav.generation, result).next();
+    }
+    let notice = tab.notice().unwrap_or_default().to_owned();
+    match tab.render() {
+        PageView::Page {
+            output: PageOutput::Element(root),
+            banner,
+            ..
+        } => {
+            let banner = banner.map(|b| b.to_string()).unwrap_or_default();
+            (root.text(), banner, notice)
+        }
+        other => panic!("not the page's first frame: {other:?}"),
+    }
+}
+
 // ---- the test -----------------------------------------------------------------------------
 
 #[test]
@@ -581,6 +624,12 @@ fn a_page_served_by_node_is_the_page_served_by_rust() {
             assert_eq!(rust_others, ["guest module", "guest input"]);
             assert!(node_others.is_empty(), "{node_others:?}");
         }
+
+        // A tab opens the page: its first frame, and word that nothing runs it.
+        let (text, banner, notice) = opened(&fetcher, &node.addr, "/hello/Ada");
+        assert!(text.contains("Hello, Ada") && text.contains(NOTE), "{text}");
+        assert!(banner.contains("not interactive"), "{banner}");
+        assert!(notice.contains("does not respond to input"), "{notice}");
 
         // Every request: the same status, headers and body from both.
         for (method, path, headers) in requests() {

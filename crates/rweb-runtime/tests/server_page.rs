@@ -787,7 +787,9 @@ impl GuestEngine for NoEngine {
     }
 }
 
-fn stream(with_token: bool) -> Vec<u8> {
+/// The page's stream: its route header, its first frame (`with_frame`) and its token
+/// (`with_token`).
+fn stream(with_frame: bool, with_token: bool) -> Vec<u8> {
     let mut enc = FrameEncoder::new(rweb_protocol::frame::StreamFlags::NONE);
     enc.push(&Frame::RouteHeader(RouteHeader {
         target: "/count/{start}".into(),
@@ -797,7 +799,9 @@ fn stream(with_token: bool) -> Vec<u8> {
     let Some((_, frame)) = Native::start().1.batch else {
         panic!("no first frame")
     };
-    enc.push(&Frame::FirstFrame(compress(&frame))).unwrap();
+    if with_frame {
+        enc.push(&Frame::FirstFrame(compress(&frame))).unwrap();
+    }
     if with_token {
         enc.push(&Frame::ServerPage(ServerPage {
             token: token(),
@@ -813,7 +817,7 @@ fn stream(with_token: bool) -> Vec<u8> {
 #[test]
 fn a_page_driven_by_its_server_is_held_with_its_token_and_no_module_is_asked_for() {
     let server = Server::default();
-    server.answer("/count/0", Answer::frames(&stream(true)));
+    server.answer("/count/0", Answer::frames(&stream(true, true)));
     let rt = Runtime::new(
         Rc::new(server.clone()),
         Rc::new(DefaultEmbedder),
@@ -850,9 +854,10 @@ fn a_page_driven_by_its_server_is_held_with_its_token_and_no_module_is_asked_for
 }
 
 #[test]
-fn a_page_with_neither_a_module_nor_a_server_is_not_interactive() {
+fn a_page_with_neither_a_module_nor_a_server_is_its_first_frame_and_nothing_runs_it() {
     let server = Server::default();
-    server.answer("/count/0", Answer::frames(&stream(false)));
+    server.answer("/count/0", Answer::frames(&stream(true, false)));
+    server.answer("/count/1", Answer::frames(&stream(false, false)));
     let rt = Runtime::new(
         Rc::new(server),
         Rc::new(DefaultEmbedder),
@@ -861,6 +866,17 @@ fn a_page_with_neither_a_module_nor_a_server_is_not_interactive() {
     .with_guest_engine(Rc::new(NoEngine));
     let t = rt.open_tab(ORIGIN).unwrap();
     run(t.navigate("/count/0"));
+    {
+        let tab = t.borrow();
+        let TabState::Held { held, .. } = tab.state() else {
+            panic!("not held: {:?}", tab.state())
+        };
+        assert!(matches!(held.runs, HeldRuns::Nothing), "{:?}", held.runs);
+        assert!(held.frame.is_some());
+        assert!(held.module().is_none());
+    }
+    // Without a first frame there is nothing to show.
+    run(t.navigate("/count/1"));
     let tab = t.borrow();
     assert!(
         matches!(

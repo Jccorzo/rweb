@@ -46,9 +46,10 @@ await serve(new Site([hello]), 8080);
   Node's `http` module.
 
 Not here yet: events, the page token, a server-driven exchange, request bodies. An ordinary
-browser shows such a page as HTML that does not respond to input. The rweb browser does not
-open it yet (it says the page cannot run here): it runs an interactive page only from a guest
-module, and these pages come without one.
+browser shows such a page as HTML that does not respond to input. The rweb browser shows its
+first frame, marked not interactive, and says that it does not respond to input: nothing runs
+the page, since it comes without a guest module and without the frame of a server that drives it
+(`docs/PROTOCOL.md`, sections 4.10 and 11).
 
 ## Generated tables
 

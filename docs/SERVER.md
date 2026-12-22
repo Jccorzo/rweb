@@ -129,7 +129,8 @@ runs only as a guest. The error names those routes and the command that builds a
 interactive pages are all driven by the server (section 5, "Server-driven pages").
 
 It returns `StartError::OtherSource` when the module was built from other source than the
-server's app. `#[page]` records, in both builds of the crate it is used in, the crate's **build
+server's app. Like the check above it looks only at the pages that run as guests: the module
+of a page the server drives is never sent, so it stops nothing. `#[page]` records, in both builds of the crate it is used in, the crate's **build
 identity** (`rweb::meta::BuildIdentity`): a BLAKE3 hash, computed when the crate is compiled,
 of its `Cargo.toml` and every file under its `src/` folder whose name does not start with `.`
 (each by its path relative to the crate's folder, `/` between folders, and its bytes, with

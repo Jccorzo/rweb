@@ -108,8 +108,7 @@ use rweb_runtime::ahead::{Held, HeldPage};
 use rweb_runtime::caps::{Ask, GrantScope, Prompt};
 use rweb_runtime::guest::{GuestPage, GuestPageInfo};
 use rweb_runtime::nav::{NavTarget, parse_url};
-use rweb_runtime::tab::HeldRuns;
-use rweb_runtime::tab::{TabError, TabState, View};
+use rweb_runtime::tab::{HeldRuns, NoGuest, TabError, TabState, View};
 use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{Diagnostic, PageId, Runtime, TabContext, TabHandle, TabId};
 use rweb_view::{NodeId, Tree};
@@ -2047,13 +2046,16 @@ impl BrowserTab {
                 return Some(Producer::Data);
             }
             match instance.state() {
-                TabState::Held { held, .. } => match held.module() {
-                    Some(m) => rweb_runtime::guest::ModuleHash(m.module),
-                    None => {
+                TabState::Held { held, .. } => match &held.runs {
+                    HeldRuns::Guest { module, .. } => {
+                        rweb_runtime::guest::ModuleHash(module.module)
+                    }
+                    HeldRuns::Server(_) => {
                         return Some(Producer::Server {
                             phase: self.guest_phase().unwrap_or(GuestPhase::Starting),
                         });
                     }
+                    HeldRuns::Nothing => return Some(Producer::NoModule),
                 },
                 _ => return None,
             }
@@ -2292,6 +2294,14 @@ async fn after_load(h: &TabHandle, cell: Rc<RefCell<GuestCell>>, epoch: u64, run
                 busy: server.busy,
             };
             (Vec::new(), Some(start))
+        }
+        // Nothing runs it: its first frame shows, not interactive, and the notice says so.
+        HeldRuns::Nothing => {
+            let reason = NoGuest::NotOffered.to_string();
+            cell.borrow_mut()
+                .refuse_page(epoch, (tab, page), held.path.clone(), reason);
+            frame.await;
+            return;
         }
     };
     let info = GuestPageInfo {

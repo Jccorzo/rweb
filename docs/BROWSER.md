@@ -253,7 +253,7 @@ holds it, and the guest starts once it is compiled and bound. Each move is made 
 
   | Step | When |
   | --- | --- |
-  | offer | The page came with no module, or with one this browser cannot use: another contract, a newer vocabulary level, over the size limit |
+  | offer | The page came with no module and its server does not drive it, or it came with a module this browser cannot use: another contract, a newer vocabulary level, over the size limit |
   | fetch | The module's address does not answer it (a status, a network error, more bytes than announced) |
   | verify | Its bytes do not hash to the announced hash |
   | compile | It is not valid WebAssembly, imports what the host does not offer, lacks an export, or does not instantiate |

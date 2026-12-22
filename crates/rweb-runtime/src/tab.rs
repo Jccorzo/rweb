@@ -101,7 +101,8 @@ pub enum TabError {
 /// Why an interactive page cannot run as a guest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoGuest {
-    /// The server offered no guest module for the page.
+    /// The server offered no guest module for the page, does not drive it, and sent no first
+    /// frame to show in its place.
     NotOffered,
     /// The server announced the page's guest module, and the runtime has no guest engine to
     /// run it on ([`crate::Runtime::with_guest_engine`]).
@@ -267,7 +268,8 @@ impl TabState {
 }
 
 /// What a held page's stream brought for what runs it ([`TabState::Held`]): its guest module
-/// with its input, or the token of its instance on its server; and the page's first frame.
+/// with its input, the token of its instance on its server, or neither; and the page's first
+/// frame.
 #[derive(Clone, Debug)]
 pub struct HeldPage {
     /// The path it was loaded from (where the fetcher's redirects ended).
@@ -294,6 +296,9 @@ pub enum HeldRuns {
     },
     /// On its server (`SERVER_PAGE`): the browser sends the page's events up.
     Server(ServerPage),
+    /// Nowhere: the stream ended after the first frame, with no module announced and no
+    /// instance named. The frame is all there is of the page, and it takes no input.
+    Nothing,
 }
 
 impl HeldPage {
@@ -302,6 +307,7 @@ impl HeldPage {
         let input = match &self.runs {
             HeldRuns::Guest { input, .. } => input.len(),
             HeldRuns::Server(s) => s.token.as_str().len(),
+            HeldRuns::Nothing => 0,
         };
         input + self.frame.as_ref().map_or(0, |f| f.bytes.len())
     }
@@ -310,7 +316,7 @@ impl HeldPage {
     pub fn module(&self) -> Option<&GuestOffer> {
         match &self.runs {
             HeldRuns::Guest { module, .. } => Some(module),
-            HeldRuns::Server(_) => None,
+            HeldRuns::Server(_) | HeldRuns::Nothing => None,
         }
     }
 
@@ -318,7 +324,7 @@ impl HeldPage {
     pub fn input(&self) -> Option<&[u8]> {
         match &self.runs {
             HeldRuns::Guest { input, .. } => Some(input),
-            HeldRuns::Server(_) => None,
+            HeldRuns::Server(_) | HeldRuns::Nothing => None,
         }
     }
 }
@@ -588,6 +594,13 @@ impl TabInstance {
             bytes,
         });
         self.wake();
+    }
+
+    /// Whether navigation `nav`'s first frame came.
+    fn framed(&self, nav: NavId) -> bool {
+        self.ahead
+            .as_ref()
+            .is_some_and(|a| a.nav == nav && a.frame.is_some())
     }
 
     /// Notes that navigation `nav`'s route header came with no module announced: a page that
@@ -1447,9 +1460,15 @@ impl TabHandle {
                     });
                 }
                 // An interactive page whose stream announced no module and named no instance
-                // on its server: nothing can run it.
-                None if header.is_some() && guest.is_none() => {
-                    return Err(TabError::NoGuest(NoGuest::NotOffered));
+                // on its server: nothing runs it. Its first frame, if it came, is the page.
+                None if guest.is_none()
+                    && let Some(h) = header.as_ref() =>
+                {
+                    if !self.borrow().framed(nav) {
+                        return Err(TabError::NoGuest(NoGuest::NotOffered));
+                    }
+                    self.hold(nav, path, h, HeldRuns::Nothing);
+                    return Ok(());
                 }
                 None => return Err(malformed("the stream ended before the page")),
             }

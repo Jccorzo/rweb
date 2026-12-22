@@ -494,7 +494,11 @@ Nothing is on crates.io; every crate has `publish = false`.
     `RuntimeLimits::{server_answer_time, max_answer_outputs}`; `HeldPage::runs`;
   - `apps/rweb-browser` runs them: loading while an answer is on its way, one reload per
     navigation when the server no longer has the page, and what devtools say of them;
-  - the orders example runs its actions page either way (`RWEB_SERVER_DRIVEN=1`).
+  - the orders example runs its actions page either way (`RWEB_SERVER_DRIVEN=1`);
+  - an interactive page that comes with neither a guest module nor a server that drives it is a
+    page without logic: the tab holds it with its first frame (`HeldRuns::Nothing`), and
+    `apps/rweb-browser` shows that frame, not interactive, and says so, where it said the page
+    cannot run (which is left for such a page without a first frame).
 - `apps/rweb-browser`: `--smoke-click KEY` clicks an element of each page of a smoke run and times
   the click to the drawn answer; `tools/rweb-bench` times it for the actions page as a guest and
   driven by its server.

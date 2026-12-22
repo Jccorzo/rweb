@@ -45,9 +45,10 @@ one feature is `native` (the native fetcher and the cookie jar, not for wasm32).
    navigation's stream announced (until a newer navigation begins), so an embedder whose load
    failed can end what it began for that module, whether or not it saw the announcement.
 2. `ROUTE_HEADER` (section 4.4): the route pattern and the capability mask, nothing else. A
-   stream that announced no module and ends without a `SERVER_PAGE` (below) fails with
-   `TabError::NoGuest(NoGuest::NotOffered)`: the server has no module for the page, and no
-   client can run it. In a runtime without a guest engine, a route header after the
+   stream that announced no module and ends without a `SERVER_PAGE` (below) is a page without
+   logic: the tab holds it with its first frame (`HeldRuns::Nothing`), which is all of it. If no
+   first frame came either, there is nothing to show, and the load fails with
+   `TabError::NoGuest(NoGuest::NotOffered)`. In a runtime without a guest engine, a route header after the
    announcement fails the load with `TabError::NoGuest(NoGuest::NoEngine)`.
 3. `FIRST_FRAME_ZSTD` (section 4.8), when the server rendered one: decompressed under the
    frame limits and kept for the load in flight, with the page's id reserved then
@@ -67,8 +68,8 @@ one feature is `native` (the native fetcher and the cookie jar, not for wasm32).
 
 A page **driven by its server** (section 4.10) is the route header, the first frame, then
 `SERVER_PAGE`. The tab holds it when that frame came, as it holds a page whose input came:
-`HeldPage::runs` (`HeldRuns`) says which of the two it is, a module with its input or the
-server's token, and never both.
+`HeldPage::runs` (`HeldRuns`) says which of the three it is, a module with its input, the
+server's token, or nothing that runs it, and never two of them.
 
 Where those bytes stand is one record of the navigation that brought them, moved in one place
 (`TabInstance::move_bytes`): not promised, expected, arrived, handed out once
@@ -152,7 +153,8 @@ for it (`View::Blank`). `Cancel` returns to the last data page, if the tab still
 `TabError` says why a page is not showing: `Load` (the network, the server or the stream),
 `Version` (another protocol major, above), `Server` (a `SERVER_ERROR` frame), `Guest` (the
 page's guest failed or could not run; the embedder says why), `OutOfMemory`, `NotFrames`,
-`Redirected`, and `NoGuest` (`NotOffered`: the server offered no module; `NoEngine`: the
+`Redirected`, and `NoGuest` (`NotOffered`: the server offered
+no module, does not drive the page and sent no first frame; `NoEngine`: the
 runtime has no engine to run it).
 
 History keeps at most `max_history` entries. Back and forward restore a kept data page without
