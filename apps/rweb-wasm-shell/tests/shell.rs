@@ -45,7 +45,7 @@ use rweb_view::{
 };
 use rweb_wasm_shell::dom::{DomItem, DomRead, adoption, fill};
 use rweb_wasm_shell::platform::check_module;
-use rweb_wasm_shell::shell::{NOT_LIVE, STARTED_AGAIN};
+use rweb_wasm_shell::shell::{NOT_LIVE, STARTED_AGAIN, STARTED_AGAIN_EMPTY};
 use rweb_wasm_shell::{
     BootGuest, Kept, Method, Mount, Platform, Shell, ShellState, Stopped, Takeover, Waiting,
     WebRequest, WebResponse,
@@ -2977,6 +2977,50 @@ fn a_form_its_server_runs_keeps_what_is_typed_while_its_answer_is_held_and_saves
         );
         assert_eq!(s.notice(), None);
         s.agrees();
+    });
+}
+
+#[test]
+fn a_form_started_again_says_that_what_was_entered_in_it_is_gone() {
+    run(async {
+        // What the user entered, whether the browser fills it in again, and what is said.
+        for (typed, filled_in, said) in [
+            (Some("Ada"), false, STARTED_AGAIN_EMPTY),
+            (Some("Ada"), true, STARTED_AGAIN),
+            // Emptied again, there is nothing to lose.
+            (Some(""), false, STARTED_AGAIN),
+            (None, false, STARTED_AGAIN),
+        ] {
+            let mut tab = Tab::at(FORM, counting_page);
+            let s = tab.live().await;
+            if let Some(text) = typed {
+                work(s.types("recipient", "A")).await;
+                work(s.types("recipient", text)).await;
+            }
+            tab.restart();
+            s.clicks("save").await;
+            assert_eq!(s.shell.state(), ShellState::Reloading);
+            let again = tab.load().await;
+            if filled_in {
+                again.doc.borrow_mut().type_into("recipient", "Ada");
+            }
+            again.boot().await;
+            assert_eq!(
+                again.notice().as_deref(),
+                Some(said),
+                "{typed:?} {filled_in}"
+            );
+            let shown = if filled_in { "Ada" } else { "" };
+            assert_eq!(again.value("recipient"), shown);
+            // It says so as long as it lives, and the mark is gone with the first start.
+            again.clicks("save").await;
+            assert_eq!(again.notice().as_deref(), Some(said));
+            assert_eq!(tab.live().await.notice(), None);
+            // It was that navigation's one time.
+            tab.restart();
+            again.clicks("save").await;
+            assert_eq!(again.notice().as_deref(), Some(NOT_LIVE));
+        }
     });
 }
 

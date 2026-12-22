@@ -29,7 +29,9 @@
 //! When its server no longer has such a page ([`StopReason::ServerGone`]), the page is loaded
 //! again once per navigation ([`rweb_host::guest::stale_step`]). The load is a new document, so
 //! the shell leaves it a session mark, which the next start takes away: that page says it was
-//! started again, and is not loaded again; a load by the user later finds no mark.
+//! started again, and is not loaded again; a load by the user later finds no mark. What the user
+//! had entered does not come along, and the mark says whether there was any, so that the page
+//! says that too.
 //!
 //! The takeover follows the rweb browser's rules: when the guest's first snapshot is the frame
 //! the page shows, nothing is redrawn and the clicks that waited are delivered once, in order
@@ -300,18 +302,22 @@ enum Runs {
 
 /// A page its server runs, beside its driver.
 struct ServerSide {
-    /// The session mark of the one time this navigation may load it again ([`restart_mark`]).
-    mark: String,
-    /// That time was used: the server did not have the page this one was loaded again for.
-    restarted: bool,
+    /// Its path, which the session mark of the one time this navigation may load it again names
+    /// ([`restart_mark`]).
+    path: String,
+    /// That time was used: the server did not have the page this one was loaded again for. The
+    /// notice that says so.
+    restarted: Option<&'static str>,
     /// The page's instance on its server, once its stream named it.
     page: Option<RemotePage>,
 }
 
 /// The session mark a page at `path` leaves when it is loaded again because its server no
-/// longer had it, for the page that comes.
-pub fn restart_mark(path: &str) -> String {
-    format!("rweb-restarted:{path}")
+/// longer had it, for the page that comes: one of two, by whether the user had `entered`
+/// something in it.
+pub fn restart_mark(path: &str, entered: bool) -> String {
+    let what = if entered { "-entered" } else { "" };
+    format!("rweb-restarted{what}:{path}")
 }
 
 /// What the shell and its guest's host share.
@@ -781,10 +787,15 @@ fn start(
             Box::pin(async move { Ok((compiled.await?, setup)) })
         }
         BootRuns::Server => {
-            let mark = restart_mark(&info.path);
-            let restarted = inner.platform.take_mark(&mark);
+            let take = |entered| inner.platform.take_mark(&restart_mark(&info.path, entered));
+            let restarted = match (take(true), take(false)) {
+                // A browser may fill a form in again by itself when it loads a page again.
+                (true, _) if !filled_in(inner) => Some(STARTED_AGAIN_EMPTY),
+                (false, false) => None,
+                _ => Some(STARTED_AGAIN),
+            };
             *inner.runs.borrow_mut() = Runs::Server(ServerSide {
-                mark,
+                path: info.path.clone(),
                 restarted,
                 page: None,
             });
@@ -795,6 +806,18 @@ fn start(
             })
         }
     }
+}
+
+/// Whether the frame taken over held anything the user entered.
+fn filled_in(inner: &Inner) -> bool {
+    let frame = inner.frame.borrow();
+    frame.as_ref().is_some_and(|(t, c)| entered(t, c))
+}
+
+/// Whether the user entered anything in `controls`, those of `tree`: what a page with none of
+/// them would have no place for.
+fn entered(tree: &Tree, controls: &Controls) -> bool {
+    !controls.restarted(tree, &Tree::new()).left.is_empty()
 }
 
 /// Opens the page on the server that runs it: asks for its frame stream, which makes its
@@ -955,7 +978,7 @@ fn after(inner: &Inner, driver: &GuestDriver) {
         return;
     }
     if let Some(reason) = driver.state().stopped() {
-        if *reason == StopReason::ServerGone && restart(inner) {
+        if *reason == StopReason::ServerGone && restart(inner, driver) {
             return;
         }
         if inner.apply(ShellEvent::Stop(reason.clone())) == Moved::Yes {
@@ -989,8 +1012,8 @@ fn after(inner: &Inner, driver: &GuestDriver) {
     }
     let outdated = inner.outdated.get().then(|| OUTDATED.to_owned());
     let restarted = match &*inner.runs.borrow() {
-        Runs::Server(side) if side.restarted => Some(STARTED_AGAIN.to_owned()),
-        _ => None,
+        Runs::Server(side) => side.restarted.map(str::to_owned),
+        Runs::Unknown | Runs::Guest(_) => None,
     };
     inner.notice(driver.banner().or(outdated).or(restarted).as_deref());
 }
@@ -998,9 +1021,12 @@ fn after(inner: &Inner, driver: &GuestDriver) {
 /// The server that runs the page no longer has it: the page is loaded again, once per
 /// navigation (`false` when it was already, or cannot be: without session marks, a second time
 /// could not be told from the first).
-fn restart(inner: &Inner) -> bool {
+fn restart(inner: &Inner, driver: &GuestDriver) -> bool {
     let first = match &*inner.runs.borrow() {
-        Runs::Server(side) => !side.restarted && inner.platform.mark_once(&side.mark),
+        Runs::Server(side) => {
+            let mark = restart_mark(&side.path, entered(&driver.tree(), &driver.controls()));
+            side.restarted.is_none() && inner.platform.mark_once(&mark)
+        }
         Runs::Unknown | Runs::Guest(_) => false,
     };
     match rweb_host::guest::stale_step(first) {
@@ -1018,9 +1044,10 @@ fn restart(inner: &Inner) -> bool {
 /// again once (the rule and its words are the host core's, shared with the browser).
 pub const OUTDATED: &str = rweb_host::guest::OUTDATED;
 
-/// The notice of a page that was loaded again because the server that runs it no longer had it,
-/// and that of one its server did not have then either (the host core's words, too).
-pub use rweb_host::guest::{NOT_LIVE, STARTED_AGAIN};
+/// The notices of a page that was loaded again because the server that runs it no longer had it,
+/// without and with something lost by it, and that of one its server did not have then either (the
+/// host core's words, too).
+pub use rweb_host::guest::{NOT_LIVE, STARTED_AGAIN, STARTED_AGAIN_EMPTY};
 
 /// `reason` as the end of a sentence. What a server refuses is told in the page's own words, which
 /// may end one already.

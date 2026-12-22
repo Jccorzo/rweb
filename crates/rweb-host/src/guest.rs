@@ -671,6 +671,11 @@ pub fn stale_step(first_mark: bool) -> StaleStep {
 /// longer had it.
 pub const STARTED_AGAIN: &str = "This page was started again: its server no longer had it.";
 
+/// [`STARTED_AGAIN`] where what the user had entered in the page before did not come along (the
+/// wasm shell, which loads the page as a new document).
+pub const STARTED_AGAIN_EMPTY: &str = "This page was started again: its server no longer had it. \
+                                       What you had entered in it is gone.";
+
 /// The most characters of each value the user entered that a notice repeats.
 const SAID_CHARS: usize = 200;
 
