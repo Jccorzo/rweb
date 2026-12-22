@@ -797,6 +797,11 @@ The kinds of `ended`; one a client does not know is shown as 0:
 | 2 `broken` | The request broke the exchange's rules (section 11.2). |
 | 3 `evicted` | The server ended it to stay within its bounds. |
 
+The message of `failed` says that the page failed and nothing of how: an error's text can name what
+is behind the server, and whoever has the page reads it. What failed goes to the server's log. The
+same holds for the `SERVER_ERROR` in place of the first frame of a page that cannot be started
+(section 4.10). Only what the page's own code says to the user, a refusal, goes down in its words.
+
 ### 11.4 Requests of the page
 
 Commands in an `output` (`docs/GUEST.md`, section 4) go to the client, which carries them out or

@@ -1599,7 +1599,10 @@ async fn server_rest(job: ServerJob, outcome: Result<Loaded, ServerError>) -> Se
         schemas: Vec::new(),
     }) {
         Ok(i) => i,
-        Err(e) => return fail(encoder, 500, format!("the page's input: {e}")),
+        Err(e) => {
+            tracing::error!(route = pattern, error = %e, "cannot write the page's input");
+            return fail(encoder, 500, "the server could not start this page".into());
+        }
     };
     let start = rweb_view::guest::encode_input(&[rweb_view::guest::Input::Start(
         rweb_view::guest::Start {

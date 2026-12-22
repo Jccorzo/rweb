@@ -284,12 +284,18 @@ impl Default for ClockHandle {
 
 // ---- an instance ------------------------------------------------------------------------------
 
-/// Why an instance ended: the `ended` record's kind and message.
+/// Why an instance ended: the `ended` record's kind and message, which a stranger may read, and
+/// what only the server's log gets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Ending {
     kind: u32,
     message: String,
+    /// What failed, for a page whose own code did.
+    detail: Option<String>,
 }
+
+/// What a client is told of a page that failed, whatever failed in it.
+const FAILED: &str = "the page failed on its server";
 
 impl Ending {
     /// Whether a loader or function refused the user.
@@ -302,10 +308,19 @@ impl Ending {
         &self.message
     }
 
-    fn failed(message: impl Into<String>) -> Self {
+    /// The page failed: `detail` says how, to the log only ([`Ending::log`]).
+    fn failed(detail: impl Into<String>) -> Self {
         Self {
             kind: ended::FAILED,
-            message: message.into(),
+            message: FAILED.to_owned(),
+            detail: Some(detail.into()),
+        }
+    }
+
+    /// Writes to the server's log what the client of the page at `route` is not told.
+    fn log(&self, route: &str) {
+        if let Some(detail) = &self.detail {
+            tracing::error!(route, %detail, "a page driven by the server failed");
         }
     }
 
@@ -313,6 +328,7 @@ impl Ending {
         Self {
             kind: ended::REFUSED,
             message,
+            detail: None,
         }
     }
 
@@ -320,6 +336,7 @@ impl Ending {
         Self {
             kind: ended::BROKEN,
             message: message.into(),
+            detail: None,
         }
     }
 
@@ -327,6 +344,7 @@ impl Ending {
         Self {
             kind: ended::EVICTED,
             message: message.into(),
+            detail: None,
         }
     }
 }
@@ -364,6 +382,8 @@ enum PhaseMove {
 /// One page's instance.
 struct Instance {
     token: PageToken,
+    /// Its route's pattern.
+    route: &'static str,
     /// The `Host` its page was loaded from: its events must come from there.
     site: String,
     /// The page, running.
@@ -406,7 +426,7 @@ impl Instance {
 
     /// The output of one call of the page.
     fn run(&mut self, input: &[u8]) -> Result<Vec<u8>, Ending> {
-        self.rt.run(&self.ctx, |rt| rt.input(input))
+        self.rt.input(&self.ctx, input)
     }
 
     fn busy(&self) -> bool {
@@ -496,19 +516,33 @@ impl Drop for Running {
     }
 }
 
-/// What a client is told of a panic (the details are the log's).
-const PANICKED: &str = "the page panicked";
-
 impl Running {
-    /// Runs the page's code `f` in context `ctx`: a panic, a fault, or a function refusing the
-    /// user is why the page ends.
+    /// The output of the page's start call, with the start record `start`.
+    fn start(&mut self, ctx: &Arc<RequestContext>, start: &[u8]) -> Result<Vec<u8>, Ending> {
+        // The record is the server's own, so whatever is wrong with it is no client's doing.
+        self.run(ctx, |rt| rt.start(start))?
+            .map_err(|fault| Ending::failed(fault.to_string()))
+    }
+
+    /// The output of a call of the page with `input`.
+    fn input(&mut self, ctx: &Arc<RequestContext>, input: &[u8]) -> Result<Vec<u8>, Ending> {
+        self.run(ctx, |rt| rt.input(input))?
+            .map_err(|fault| match fault {
+                // What came up is not what a client sends (events past a bound, say).
+                GuestFault::BadInput(_) => Ending::broken(fault.to_string()),
+                _ => Ending::failed(fault.to_string()),
+            })
+    }
+
+    /// Runs the page's code `f` in context `ctx`: a panic, or a function refusing the user, is
+    /// why the page ends.
     fn run(
         &mut self,
         ctx: &Arc<RequestContext>,
         f: impl FnOnce(&mut GuestRuntime) -> Result<Vec<u8>, GuestFault>,
-    ) -> Result<Vec<u8>, Ending> {
+    ) -> Result<Result<Vec<u8>, GuestFault>, Ending> {
         let Some(rt) = self.0.as_mut() else {
-            return Err(Ending::failed(PANICKED));
+            return Err(Ending::failed("it runs no more"));
         };
         let out = {
             let _entered = enter(ctx.clone());
@@ -517,17 +551,14 @@ impl Running {
         if let Some(message) = ctx.refused() {
             return Err(Ending::refused(message));
         }
-        match out {
-            Ok(out) => out.map_err(|fault| match fault {
-                // What came up is not what a client sends (events past a bound, say).
-                GuestFault::BadInput(_) => Ending::broken(fault.to_string()),
-                _ => Ending::failed(format!("the page failed: {fault}")),
-            }),
-            Err(_) => {
-                tracing::error!("a page driven by the server panicked");
-                Err(Ending::failed(PANICKED))
-            }
-        }
+        out.map_err(|panic| {
+            let said = panic
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| panic.downcast_ref::<&str>().copied())
+                .unwrap_or("(no message)");
+            Ending::failed(format!("it panicked: {said}"))
+        })
     }
 }
 
@@ -629,7 +660,7 @@ impl Drop for Undelivered {
 /// Why a page load got no instance.
 #[derive(Debug)]
 pub(crate) enum NotCreated {
-    /// The page failed, or a loader or function refused the user (the message).
+    /// The page failed, or a loader or function refused the user.
     Failed(Ending),
     /// The table is full of instances handling a request.
     Full,
@@ -847,6 +878,7 @@ impl Table {
             return;
         };
         self.by_token.remove(&i.token);
+        ending.log(i.route);
         if let Phase::Handling { answer, .. } = &i.phase {
             let _ = answer.send(Bytes::from(
                 AnswerRecord::Ended {
@@ -885,7 +917,11 @@ impl Table {
                 table,
                 reply,
             } => {
+                let route = def.route;
                 let created = self.create(def, &start, site, ctx, table);
+                if let Err(NotCreated::Failed(ending)) = &created {
+                    ending.log(route);
+                }
                 // Nobody waits for it any more: it is dropped here, and so given up.
                 let _ = reply.send(created);
             }
@@ -953,15 +989,14 @@ impl Table {
         let token = new_token().map_err(|e| NotCreated::Failed(Ending::failed(e)))?;
         self.next_id += 1;
         let id = self.next_id;
+        let route = def.route;
         let mut rt = GuestRuntime::with_pages(vec![def]);
         rt.set_waker(Waker::from(Arc::new(InstanceWaker {
             id,
             tx: self.wake_tx.clone(),
         })));
         let mut rt = Running(Some(rt));
-        let out = rt
-            .run(&ctx, |rt| rt.start(start))
-            .map_err(NotCreated::Failed)?;
+        let out = rt.start(&ctx, start).map_err(NotCreated::Failed)?;
         let decoded = decode_output(&out, self.limits.max_requests_per_output)
             .map_err(|e| NotCreated::Failed(Ending::failed(format!("its first output: {e}"))))?;
         let Some((BatchKind::Snapshot, frame)) = decoded.batch else {
@@ -971,6 +1006,7 @@ impl Table {
         };
         let mut instance = Instance {
             token: token.clone(),
+            route,
             site,
             rt,
             phase: Phase::Idle { since: now },

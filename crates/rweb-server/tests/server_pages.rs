@@ -851,8 +851,113 @@ async fn an_answer_ends_at_its_time_bound_while_work_goes_on() {
     assert_eq!(server.live_pages().await, 1);
 }
 
+/// The server's log: the lines of every test here.
+static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+struct Log;
+
+impl tracing::Subscriber for Log {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut line = String::new();
+        event.record(
+            &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                line.push_str(&format!("{field}={value:?} "));
+            },
+        );
+        LOG.lock().unwrap().push(line);
+    }
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// Whether a line of the server's log holds `text`.
+fn logged(text: &str) -> bool {
+    LOG.lock().unwrap().iter().any(|l| l.contains(text))
+}
+
+/// A tree no page may draw, naming what only its server should know.
+fn undrawn(n: u32) -> Div {
+    let url = format!("javascript:db.internal/{n}");
+    v_flex().child(paragraph().child(link(&url, "Read on")))
+}
+
+fn undrawn_at_its_start(_: &PageArgs, _: &mut Window, _: &mut App) -> Result<Div, PageError> {
+    Ok(undrawn(1))
+}
+
+fn undrawn_once_clicked(_: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, PageError> {
+    let state = window.use_keyed_state("clicked", cx, |_, _| false);
+    if *state.read(cx) {
+        return Ok(undrawn(2));
+    }
+    Ok(div().id("click").child("Click").on_click(move |_, _, cx| {
+        state.update(cx, |clicked, cx| {
+            *clicked = true;
+            cx.notify();
+        });
+    }))
+}
+
+#[tokio::test]
+async fn a_client_hears_that_a_page_failed_and_the_log_hears_why() {
+    let _ = tracing::subscriber::set_global_default(Log);
+    const FAILED: &str = "the page failed on its server";
+    let actions = *rweb_example_orders::manifest()
+        .pages()
+        .iter()
+        .find(|p| p.function == "order_actions")
+        .unwrap();
+    let server = |page| {
+        let bundle = bundle().with_page(PageMeta {
+            first_frame: Some(page),
+            ..actions
+        });
+        server_with(bundle, config())
+    };
+
+    // While it starts: in place of its first frame.
+    let req = Request::get("/orders/1/actions")
+        .header(header::ACCEPT, MEDIA_FRAME)
+        .header(header::HOST, HOST)
+        .body(Body::empty())
+        .unwrap();
+    let frames = frames_of(&server(undrawn_at_its_start), req).await;
+    let [Frame::RouteHeader(_), Frame::ServerError(e)] = &frames[..] else {
+        panic!("{frames:?}")
+    };
+    assert_eq!((e.status, e.message.as_str()), (500, FAILED));
+    assert!(logged("db.internal/1"));
+
+    // While it handles an event: in the answer.
+    let server = server(undrawn_once_clicked);
+    let page = load(&server, "/orders/1/actions").await;
+    let answer = events(&server, &page.token, 1, click(&page.tree, "click")).await;
+    let failed = AnswerRecord::Ended {
+        kind: ended::FAILED,
+        message: FAILED.into(),
+    };
+    assert_eq!(answer.records, [failed]);
+    assert!(logged("db.internal/2"));
+    assert_eq!(server.live_pages().await, 0);
+}
+
 #[tokio::test]
 async fn a_page_that_panics_ends_alone_and_says_nothing_of_why() {
+    let _ = tracing::subscriber::set_global_default(Log);
     let server = server_with(guarded_bundle(), config());
     let bad = load(&server, "/orders/1/actions").await;
     let good = load(&server, "/orders/1/actions").await;
@@ -861,7 +966,8 @@ async fn a_page_that_panics_ends_alone_and_says_nothing_of_why() {
         panic!("{:?}", answer.records)
     };
     assert_eq!(*kind, ended::FAILED);
-    assert!(!message.contains("db.internal"), "{message}");
+    assert_eq!(message, "the page failed on its server");
+    assert!(logged("the page panicked at db.internal"));
     // The other page, on the same thread, goes on.
     let answer = events(&server, &good.token, 1, encode_input(&[Input::Resync])).await;
     assert_eq!(answer.last(), &AnswerRecord::End { busy: false });

@@ -422,7 +422,9 @@ the server drives, so work that blocks belongs on a blocking pool. Work spawned 
 | handling | nothing of the page runs, or `answer_bound` passed, or the client gave the answer up | idle |
 | any | the page's code fails or panics; a loader or function refuses the user; a request breaks the exchange; its output is over a bound; the client leaves | ended |
 
-An ended instance is gone, and its token with it: a request for it is answered `410`. Time in
+An ended instance is gone, and its token with it: a request for it is answered `410`. When a page's
+own code fails, its client is told only `the page failed on its server`; what failed goes to the
+log (`tracing`, an error with the page's route). Time in
 the table is one clock (`PageClock`): the system's, or in tests one the test turns
 (`ManualClock`, with `ServerConfig::with_page_clock`).
 
