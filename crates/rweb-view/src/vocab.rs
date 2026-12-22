@@ -91,8 +91,8 @@ pub mod event {
     /// `change`: The user changed a checkbox, switch, radio group or select: its edit count (an
     /// integer), then its new state (docs/VIEW.md, section 13).
     pub const CHANGE: u32 = 5;
-    /// `submit`: The user submitted a form: every named control in it, in tree order, each its
-    /// name (a string), its edit count and its state.
+    /// `submit`: The user submitted a form: how many named controls it has, then each in tree
+    /// order: its node id, its name (a string), its edit count and its state.
     pub const SUBMIT: u32 = 7;
 }
 

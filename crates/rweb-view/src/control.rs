@@ -17,7 +17,8 @@
 //! | otherwise | the user's count | applied ([`Write::Applied`]) |
 //!
 //! A dropped write changes nothing else: the rest of its batch applies. Creating a control
-//! sets its state from the producer's value, with no edits. The edit count starts at 0, goes
+//! sets its state from the producer's value, with no edits (a reader that joins a page the
+//! user already changed starts each control at the count its first snapshot carries). The edit count starts at 0, goes
 //! up by one per user edit and never goes down while the node lives; a snapshot keeps the
 //! state of every control whose node and kind it keeps.
 //!
@@ -25,7 +26,7 @@
 //! returns the events to send: a value report as the input's `report` mode says, a change,
 //! a submit with every named control's state.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::error::{Error, ErrorKind};
@@ -554,7 +555,7 @@ impl Controls {
     }
 
     /// Refuses a batch whose writes to controls carry a count the producer cannot have:
-    /// lower than one it wrote before, or higher than the user's.
+    /// lower than one it wrote before (in this batch too), or higher than the user's.
     fn check_counts(
         &self,
         tree: &Tree,
@@ -562,7 +563,16 @@ impl Controls {
         ops: &[Op],
         offset: impl Fn(usize) -> usize,
     ) -> Result<(), Error> {
-        let mut created: BTreeMap<NodeId, NodeKind> = BTreeMap::new();
+        // The controls the batch creates, with the operation that does.
+        let mut created: BTreeMap<NodeId, (ControlKind, usize)> = BTreeMap::new();
+        // The last count the batch wrote for each control.
+        let mut counted: BTreeMap<NodeId, u32> = BTreeMap::new();
+        let refuse = |i: usize, kind: ErrorKind| {
+            Err(Error {
+                offset: offset(i),
+                kind,
+            })
+        };
         for (i, op) in ops.iter().enumerate() {
             let (id, count) = match op {
                 Op::Create {
@@ -570,7 +580,9 @@ impl Controls {
                     element,
                     fallback,
                 } => {
-                    created.insert(*id, NodeKind::from_tags(*element, *fallback));
+                    if let Some(c) = ControlKind::of(NodeKind::from_tags(*element, *fallback)) {
+                        created.insert(*id, (c, i));
+                    }
                     continue;
                 }
                 Op::Set { id, props } => {
@@ -586,92 +598,98 @@ impl Controls {
                 Op::Clear { id, tags } if tags.contains(&Prop::Edits.tag()) => (*id, 0),
                 _ => continue,
             };
-            let node_kind = match (created.get(&id), kind) {
-                (Some(k), _) => Some(*k),
-                (None, BatchKind::Patch) => tree.get(id).map(|n| n.kind()),
+            let control = match (created.get(&id), kind) {
+                (Some((c, _)), _) => Some(*c),
+                (None, BatchKind::Patch) => tree.get(id).and_then(|n| ControlKind::of(n.kind())),
                 (None, BatchKind::Snapshot) => None,
             };
-            let Some(control) = node_kind.and_then(ControlKind::of) else {
+            let Some(control) = control else {
                 continue;
             };
-            // A node created by a patch is new: it has no edits. A snapshot keeps the state
-            // of a control whose node and kind it keeps.
-            let new_node = kind == BatchKind::Patch && created.contains_key(&id);
-            let (edits, written) = match self.controls.get(&id) {
-                Some(c) if c.kind == control && !new_node => (c.edits, c.written),
-                _ => (0, 0),
-            };
-            let at = offset(i);
-            if count < written {
-                return Err(Error {
-                    offset: at,
-                    kind: ErrorKind::EditsBackwards {
+            let known = self
+                .kept(id, control, kind, created.contains_key(&id))
+                .map(|c| (c.edits, c.written));
+            let before = counted
+                .insert(id, count)
+                .unwrap_or(0)
+                .max(known.map_or(0, |(_, written)| written));
+            if count < before {
+                return refuse(
+                    i,
+                    ErrorKind::EditsBackwards {
                         node: id,
                         edits: count,
-                        before: written,
+                        before,
                     },
-                });
+                );
             }
-            if count > edits {
-                return Err(Error {
-                    offset: at,
-                    kind: ErrorKind::EditsAhead {
+            // A control this reader starts with a snapshot starts at the count it carries.
+            let user = match (known, kind) {
+                (Some((edits, _)), _) => edits,
+                (None, BatchKind::Snapshot) => continue,
+                (None, BatchKind::Patch) => 0,
+            };
+            if count > user {
+                return refuse(
+                    i,
+                    ErrorKind::EditsAhead {
                         node: id,
                         edits: count,
-                        user: edits,
+                        user,
                     },
-                });
+                );
             }
         }
         // A snapshot that keeps a control the producer wrote counts for, without a count,
         // takes the count back to 0.
         if kind == BatchKind::Snapshot {
-            for (i, op) in ops.iter().enumerate() {
-                let Op::Create {
-                    id,
-                    element,
-                    fallback,
-                } = op
-                else {
+            for (id, (control, i)) in &created {
+                if counted.contains_key(id) {
                     continue;
-                };
-                let Some(control) = ControlKind::of(NodeKind::from_tags(*element, *fallback))
-                else {
-                    continue;
-                };
-                let counted = ops.iter().any(|o| {
-                    matches!(o, Op::Set { id: s, props } if s == id
-                        && props.iter().any(|p| p.tag() == Prop::Edits.tag()))
-                });
-                if let Some(c) = self.controls.get(id)
-                    && c.kind == control
+                }
+                if let Some(c) = self.kept(*id, *control, kind, true)
                     && c.written > 0
-                    && !counted
                 {
-                    return Err(Error {
-                        offset: offset(i),
-                        kind: ErrorKind::EditsBackwards {
+                    return refuse(
+                        *i,
+                        ErrorKind::EditsBackwards {
                             node: *id,
                             edits: 0,
                             before: c.written,
                         },
-                    });
+                    );
                 }
             }
         }
         Ok(())
     }
 
+    /// The state control `id` of `control`'s kind keeps through a batch of `kind`: none when a
+    /// patch creates it (it is new), what the user did when a snapshot creates it again.
+    fn kept(
+        &self,
+        id: NodeId,
+        control: ControlKind,
+        kind: BatchKind,
+        created: bool,
+    ) -> Option<&Control> {
+        self.controls
+            .get(&id)
+            .filter(|c| c.kind == control && !(created && kind == BatchKind::Patch))
+    }
+
     /// Brings the controls in line with `tree` after `applied`: forgets the controls that
     /// left, starts the new ones from the producer's value, and decides every write.
     fn sync(&mut self, tree: &Tree, kind: BatchKind, applied: &Applied) -> Vec<(NodeId, Write)> {
-        let mut created: Vec<NodeId> = Vec::new();
-        let mut written: Vec<NodeId> = Vec::new();
+        let mut created: BTreeSet<NodeId> = BTreeSet::new();
+        // The nodes created or written, in the order of their first operation.
+        let mut touched: Vec<NodeId> = Vec::new();
         for op in &applied.ops {
             if let Op::Create { id, .. } = op {
-                created.push(*id);
+                created.insert(*id);
+                touched.push(*id);
             } else if let Some(id) = writes_value(op) {
-                written.push(id);
+                touched.push(id);
             }
         }
         match kind {
@@ -694,8 +712,8 @@ impl Controls {
             }
         }
         let mut writes = Vec::new();
-        let mut done = std::collections::BTreeSet::new();
-        for id in created.iter().chain(&written) {
+        let mut done = BTreeSet::new();
+        for id in &touched {
             if !done.insert(*id) {
                 continue;
             }
@@ -721,9 +739,9 @@ impl Controls {
                         Control {
                             kind: control,
                             value,
-                            edits: 0,
+                            edits: count,
                             written: count,
-                            reported: 0,
+                            reported: count,
                         },
                     );
                     writes.push((*id, Write::Applied));

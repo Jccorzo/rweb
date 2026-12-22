@@ -174,7 +174,7 @@
     { "name": "change", "tag": 5, "level": 3, "payload": "edits state",
       "doc": "The user changed a checkbox, switch, radio group or select: its edit count (an integer), then its new state (docs/VIEW.md, section 13)." },
     { "name": "submit", "tag": 7, "level": 3, "payload": "fields",
-      "doc": "The user submitted a form: every named control in it, in tree order, each its name (a string), its edit count and its state." }
+      "doc": "The user submitted a form: how many named controls it has, then each in tree order: its node id, its name (a string), its edit count and its state." }
   ],
   "commands": [
     { "name": "call", "tag": 15, "level": 2, "payload": "name schema body", "capability": "none",

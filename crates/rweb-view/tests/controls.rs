@@ -5,7 +5,7 @@ use rweb_view::control::{focus_order, submitter};
 use rweb_view::vocab::Report;
 use rweb_view::{
     Action, BatchKind, ControlError, ControlValue, Controls, Desc, DescContent, Element, ErrorKind,
-    Event, Field, Focus, Limits, NodeId, NodeKind, Producer, Prop, Props, Tree, Value, Write,
+    Event, Field, Focus, Limits, NodeId, NodeKind, Op, Producer, Prop, Props, Tree, Value, Write,
     decode_events, encode_events, parse_ops,
 };
 
@@ -616,6 +616,47 @@ fn hostile_batches_are_refused_whole() {
             ..
         }
     ));
+    // Backwards within one batch.
+    assert!(matches!(
+        refuse(&mut page, &format!("set {n} edits=1\nset {n} edits=0")),
+        ErrorKind::EditsBackwards { edits: 0, .. }
+    ));
+    // A new control whose value is based on edits nobody made.
+    let order = page.id("order");
+    assert!(matches!(
+        refuse(
+            &mut page,
+            &format!("create 900 checkbox fallback=box\nset 900 edits=1\ninsert {order} 0 900")
+        ),
+        ErrorKind::EditsAhead { user: 0, .. }
+    ));
+    // A snapshot that forgets the count written before.
+    let bytes = page.producer.tree().snapshot_ops();
+    let forgot: Vec<Op> = bytes
+        .into_iter()
+        .map(|op| match op {
+            Op::Set { id, props } => Op::Set {
+                id,
+                props: props
+                    .into_iter()
+                    .filter(|p| p.tag() != Prop::Edits.tag())
+                    .collect(),
+            },
+            op => op,
+        })
+        .collect();
+    let refused = page
+        .controls
+        .apply_ops(&mut page.tree, BatchKind::Snapshot, &forgot, &page.limits)
+        .unwrap_err();
+    assert!(matches!(
+        refused.kind,
+        ErrorKind::EditsBackwards {
+            edits: 0,
+            before: 1,
+            ..
+        }
+    ));
     // A count the producer cannot have seen.
     assert!(matches!(
         refuse(&mut page, &format!("set {n} edits=7")),
@@ -646,7 +687,6 @@ fn hostile_batches_are_refused_whole() {
         ErrorKind::TooManyOptions { limit: 2, .. }
     ));
     page.limits.max_form_controls = 4;
-    let order = page.id("order");
     assert!(matches!(
         refuse(
             &mut page,
@@ -690,16 +730,16 @@ fn an_older_reader_draws_each_new_element_as_its_fallback() {
         vec![Desc::text("Fast")],
     );
     let page = Page::new(&form("Ada", Report::Submit, false, vec![switch]));
-    let ops: Vec<rweb_view::Op> = page
+    let ops: Vec<Op> = page
         .tree
         .snapshot_ops()
         .into_iter()
         .map(|op| match op {
-            rweb_view::Op::Create {
+            Op::Create {
                 id,
                 element,
                 fallback,
-            } if element >= Element::Form.tag() => rweb_view::Op::Create {
+            } if element >= Element::Form.tag() => Op::Create {
                 id,
                 element: element + 1000,
                 fallback,
@@ -781,5 +821,39 @@ fn control_events_are_bounded_when_read() {
             .unwrap_err()
             .kind,
         ErrorKind::BadState
+    );
+}
+
+#[test]
+fn a_reader_that_joins_a_page_starts_at_the_counts_its_snapshot_carries() {
+    let mut page = Page::new(&form("", Report::Edit, false, Vec::new()));
+    let events = edit(&mut page, "name", "Ada");
+    page.deliver(&events);
+    page.render(&form("Ada", Report::Edit, false, Vec::new()));
+    let (mut tree, mut controls) = (Tree::new(), Controls::new());
+    controls
+        .apply(
+            &mut tree,
+            BatchKind::Snapshot,
+            &page.producer.tree().snapshot(),
+            &page.limits,
+        )
+        .unwrap();
+    let name = page.id("name");
+    let joined = controls.get(name).unwrap();
+    assert_eq!((joined.edits(), joined.value().text()), (1, Some("Ada")));
+    let events = controls
+        .act(
+            &tree,
+            Action::Edit {
+                node: name,
+                text: "Ada L".to_owned(),
+            },
+            &page.limits,
+        )
+        .unwrap();
+    assert!(
+        matches!(&events[..], [Event::Value { edits: 2, .. }]),
+        "{events:?}"
     );
 }
