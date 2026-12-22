@@ -42,7 +42,7 @@ export type ViewErrorCode =
   | "bad_state"
   /** A submit event over the limit. */
   | "submit_too_large"
-  /** An option outside a select or radio group, anything else in one, a form in a form, a button, control or link in a button, checkbox or switch, a run of text outside a paragraph or heading, anything else in one, or something the user acts on in a link. */
+  /** An option outside a select or radio group, anything else in one, a form in a form, a button, control or link in a button, checkbox or switch, a run of text outside a paragraph or heading, anything else in one, something the user acts on in a link, or a row or `list_rest` outside a list, anything else in one, or anything after its `list_rest`. */
   | "misplaced"
   | "too_many_options"
   | "too_many_controls"
@@ -51,12 +51,26 @@ export type ViewErrorCode =
   /** A URL a page may not lead to or load. */
   | "bad_url"
   | "url_too_long"
-  /** A heading's level, or an image's width or height, outside its range. */
+  /** A heading's level, an image's width or height, or a list's total or its rows' height, outside its range. */
   | "out_of_range"
-  /** A link without its `href`, a heading without its level, an image without its `src`, width or height. */
+  /** A link without its `href`, a heading without its level, an image without its `src`, width or height, a list without its total or its rows' height, a row without its index. */
   | "missing_property"
   | "too_many_runs"
   | "too_many_images"
+  /** A row whose index is not below its list's total. */
+  | "row_outside"
+  /** A row whose index is not after the row's before it in its list. */
+  | "row_order"
+  /** More rows in a list at once than the limit. */
+  | "too_many_rows"
+  /** A list whose rows, each as high as it says, come to more than the limit. */
+  | "list_too_high"
+  /** A list inside more lists than the limit. */
+  | "list_too_deep"
+  /** A list that does not hold all its rows and does not say so. */
+  | "missing_rest"
+  /** A viewport event whose first row is after its last. */
+  | "bad_range"
   // A producer's own.
   /** A property or element name the vocabulary does not have. */
   | "unknown_name"

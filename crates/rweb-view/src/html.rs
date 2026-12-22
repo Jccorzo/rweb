@@ -15,7 +15,9 @@
 //! Text is the platform's own too: a paragraph is a `p`, a heading an `h1` to `h6` by its
 //! level, strong text a `strong`, emphasis an `em`, code a `code`, a link in text an `a`; an
 //! image is an `img` whose text is its `alt`, and a box that is a link is an `a` around its
-//! children. So a page's links work without any script. A `href` or `src` holds a
+//! children. So a page's links work without any script. A scroll container is a `div` whose
+//! `overflow` scrolls it, and a list a `div` with the `list` role and the rows it holds, each
+//! saying which of how many it is (`aria-posinset`, `aria-setsize`). A `href` or `src` holds a
 //! [`crate::url::Url`], which only a check makes: this module cannot write a URL a reader
 //! would refuse.
 //!
@@ -26,8 +28,8 @@
 //! `data-rweb-id` (the author's id), `role`, `tabindex="0"` on a box with a click handler (so
 //! it is reachable from the keyboard), `aria-label`, and the controls' own (`type`, `name`,
 //! `value`, `placeholder`, `maxlength`, `required`, `readonly`, `disabled`, `checked`,
-//! `selected`, `aria-busy`, `method`), a link's `href`, and an image's `src`, `alt`, `width`
-//! and `height`. They are what the producer wrote: what the user
+//! `selected`, `aria-busy`, `method`), a link's `href`, an image's `src`, `alt`, `width`
+//! and `height`, and a row's `aria-setsize` and `aria-posinset`. They are what the producer wrote: what the user
 //! changed since lives in the elements' properties (`value`, `checked`), never in markup.
 //! Every element also has [`NODE_ATTRIBUTE`], its node id, first.
 //!
@@ -37,7 +39,7 @@
 
 use std::fmt::Write as _;
 
-use crate::vocab::{Align, Cursor, Element, Flow, Justify, Prop, Role};
+use crate::vocab::{Align, Cursor, Element, Flow, Justify, Prop, Role, ScrollAxis};
 use crate::{Color, Length, NodeId, NodeKind, Props, Tree};
 
 /// The tag of a box's element.
@@ -50,7 +52,7 @@ pub const LEAD_TAG: &str = "input";
 pub const NODE_ATTRIBUTE: &str = "data-rweb-node";
 
 /// The attributes [`shape`] may give an element, in the order it gives them.
-pub const ATTRIBUTES: [&str; 23] = [
+pub const ATTRIBUTES: [&str; 25] = [
     "class",
     "style",
     "data-rweb-id",
@@ -74,6 +76,8 @@ pub const ATTRIBUTES: [&str; 23] = [
     "alt",
     "width",
     "height",
+    "aria-setsize",
+    "aria-posinset",
 ];
 
 /// The attributes [`shape`] may give a lead element, in the order it gives them.
@@ -283,6 +287,35 @@ pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
                 text: Some(TextAt::Alt),
             }
         }
+        Some(Element::Scroll) => plain(
+            TAG,
+            text_attrs(&scroll_props(p), "rweb-scroll", &overflow(p)),
+        ),
+        Some(Element::List) => {
+            // Its rows are where it puts them, one below the other.
+            let base = "display:flex;flex-direction:column;";
+            let p = without(p, &[ROOM, &[Prop::Flow, Prop::Align, Prop::Justify]]);
+            let mut a = text_attrs(&p, "rweb-list", base);
+            list_role(&mut a, &p, "list");
+            plain(TAG, a)
+        }
+        Some(Element::Row) => {
+            let mut a = control_attrs(p, "rweb-row", None);
+            list_role(&mut a, p, "listitem");
+            let total = parent
+                .filter(|l| l.kind().drawn() == Some(Element::List))
+                .and_then(|l| l.props().total_rows());
+            if let (Some(total), Some(index)) = (total, p.row_index()) {
+                a.push(("aria-setsize", total.to_string()));
+                a.push(("aria-posinset", index.saturating_add(1).to_string()));
+            }
+            plain(TAG, a)
+        }
+        Some(Element::ListRest) => {
+            let mut a = control_attrs(p, "rweb-rest", None);
+            list_role(&mut a, p, "listitem");
+            plain(TAG, a)
+        }
         Some(Element::Option) => {
             let value = p.value().unwrap_or("");
             let list = parent.filter(|l| {
@@ -367,6 +400,58 @@ fn text_attrs(p: &Props, class: &str, base: &str) -> Vec<(&'static str, String)>
     a
 }
 
+/// What a list's own room would be made of: its rows' room is theirs.
+const ROOM: &[Prop] = &[
+    Prop::PaddingTop,
+    Prop::PaddingRight,
+    Prop::PaddingBottom,
+    Prop::PaddingLeft,
+    Prop::Gap,
+];
+
+/// `p` without the properties an element does not have, though it is given them.
+fn without(p: &Props, props: &[&[Prop]]) -> Props {
+    let mut p = p.clone();
+    for prop in props.iter().copied().flatten() {
+        p.remove(*prop);
+    }
+    p
+}
+
+/// The properties a scroll container's box has: how a horizontal one lays out its children is
+/// settled ([`overflow`]).
+fn scroll_props(p: &Props) -> Props {
+    match p.scroll_axis() {
+        Some(ScrollAxis::Horizontal) => without(p, &[&[Prop::Flow, Prop::Justify]]),
+        Some(ScrollAxis::Vertical) | None => p.clone(),
+    }
+}
+
+/// How a scroll container scrolls: in its one direction, with what does not fit in the other
+/// cut off. The children of a horizontal one are in a row, each as wide as it asks to be
+/// (columns of a grid: they need no style of their own for it).
+fn overflow(p: &Props) -> String {
+    let mut out = match p.scroll_axis() {
+        Some(ScrollAxis::Horizontal) => {
+            "overflow:auto hidden;display:grid;grid-auto-flow:column;grid-auto-columns:max-content;"
+        }
+        Some(ScrollAxis::Vertical) | None => "overflow:hidden auto;",
+    }
+    .to_owned();
+    if let Some(l) = p.max_height() {
+        px(&mut out, "max-height", l);
+    }
+    out
+}
+
+/// A list's or row's role, unless its author gave it one the format has.
+fn list_role(a: &mut Vec<(&'static str, String)>, p: &Props, role: &str) {
+    if p.role().is_none() {
+        a.push(("role", role.to_owned()));
+        sort(a);
+    }
+}
+
 /// Puts `a` in [`ATTRIBUTES`] order.
 fn sort(a: &mut [(&'static str, String)]) {
     a.sort_by_key(|(n, _)| ATTRIBUTES.iter().position(|x| x == n).unwrap_or(usize::MAX));
@@ -448,7 +533,7 @@ fn box_attrs(p: &Props) -> Vec<(&'static str, String)> {
 
 /// The attributes a change to property `prop` can change, on the node's element and its lead
 /// element. A change to a select's or radio group's `value` or `disabled` also changes its
-/// options' ([`shape`] of each).
+/// options' ([`shape`] of each), and one to a list's `total_rows` its rows'.
 pub fn affected(prop: Prop) -> &'static [&'static str] {
     match prop {
         Prop::Key => &["data-rweb-id"],
@@ -472,6 +557,9 @@ pub fn affected(prop: Prop) -> &'static [&'static str] {
         Prop::ImageHeight => &["height"],
         // Its element: see [`retags`].
         Prop::HeadingLevel => &[],
+        Prop::RowIndex => &["aria-posinset"],
+        // A list's rows say it; about how high they are is for a reader that leaves room.
+        Prop::TotalRows | Prop::RowHeight => &[],
         _ => &["style"],
     }
 }

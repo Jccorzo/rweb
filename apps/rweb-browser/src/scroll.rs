@@ -5,19 +5,28 @@
 //! begins at its top, and at the place its history entry keeps when the user goes back or
 //! forward to it ([`Scrolls::restore`]), which is a [`ScrollAnchor`] as a document's is.
 //!
-//! An area's place ([`Place`]) is not a number of pixels from the top: what is above the view may
-//! turn out taller or shorter than it was thought to be, and what the user reads must stay
-//! where it is. The offset is worked out from the place, once per frame, with what the frame's
-//! layout measured ([`Scrolls::laid`]).
+//! An area's place (`Place`) is not always a number of pixels from the top: rows of a long list
+//! (`docs/VIEW.md`, section 16) above the view come and go, and turn out taller or shorter than
+//! they were thought to be, and what the user reads must stay where it is. So below the top of a
+//! list it is a place in the list, a [`Landmark`], and the offset is worked out from it, once per
+//! frame, with what the frame's layout measured ([`Scrolls::laid`]).
+//!
+//! A long list scrolls with the area it is in. Where its rows are, and which the page is asked
+//! for, is [`rweb_view::list`]'s, as in every reader; what the list holds is told here once per
+//! frame ([`Scrolls::sync`]), and what of it needs rows is asked here ([`Scrolls::wanted`]).
+//! While nothing takes what the user does (the page stopped, or could not run) a list is the
+//! rows it holds, with no room for the others.
 //!
 //! Nothing here knows a window: the window gives sizes and what the user did, and draws at the
 //! offset it gets back.
 
-use std::collections::BTreeMap;
-
 use rweb_flow::fenwick::ScrollAnchor;
 use rweb_flow::units::{Lu, Rect};
-use rweb_view::NodeId;
+use rweb_view::list::{Landmark, ListRows, Seen, UNITS, landmark};
+use rweb_view::vocab::ScrollAxis;
+use rweb_view::{Element, NodeId, RowRange, Tree};
+
+use crate::kept::Kept;
 
 /// How far one press of an arrow moves.
 pub const LINE: Lu = Lu::whole_px(24);
@@ -61,6 +70,14 @@ pub enum Key {
     End,
 }
 
+/// The direction a scroll container that says `axis` scrolls in.
+pub fn axis(axis: Option<ScrollAxis>) -> Axis {
+    match axis {
+        Some(ScrollAxis::Horizontal) => Axis::Horizontal,
+        Some(ScrollAxis::Vertical) | None => Axis::Vertical,
+    }
+}
+
 /// Where `rect` begins and ends along `axis`.
 fn along(rect: Rect, axis: Axis) -> (Lu, Lu) {
     match axis {
@@ -74,13 +91,22 @@ fn along(rect: Rect, axis: Axis) -> (Lu, Lu) {
 enum Place {
     /// So far from the beginning of its content.
     From(Lu),
+    /// At a place of a long list in it, the nearest above the top of the view.
+    In { list: NodeId, mark: Landmark },
+    /// Where a history entry kept it, until the page's lists are known.
+    Kept(ScrollAnchor),
 }
 
-/// One area: where it is scrolled to, and what the last layout said of it.
+/// One area: where it is scrolled to, what is in it, and what the last layout said of it.
 #[derive(Clone, Debug)]
 struct Area {
     axis: Axis,
     place: Place,
+    /// The offset last worked out from its place: where it stays when its place is in a list
+    /// that is gone.
+    at: Lu,
+    /// The long lists that scroll with it, in document order.
+    lists: Vec<NodeId>,
     /// Where it is in the window.
     view: Rect,
     /// How long its content is, along its axis.
@@ -92,6 +118,8 @@ impl Area {
         Self {
             axis,
             place: Place::From(Lu::ZERO),
+            at: Lu::ZERO,
+            lists: Vec::new(),
             view: Rect::default(),
             content: Lu::ZERO,
         }
@@ -109,10 +137,32 @@ impl Area {
     }
 }
 
-/// Where a page and its scroll containers are scrolled to. See the module documentation.
+/// A long list of the page.
+#[derive(Clone, Debug, Default)]
+struct List {
+    /// Where its rows are, and what the page was asked for.
+    rows: ListRows,
+    /// The rows it holds, in order.
+    held: Vec<u32>,
+    /// The areas it is in that scroll up and down, the innermost first: that one it scrolls
+    /// with.
+    areas: Vec<AreaId>,
+    /// It is in a row of another list.
+    inner: bool,
+    /// Where it begins in the content of the area it scrolls with, by the last layout.
+    top: Lu,
+}
+
+/// Where a page and its scroll containers are scrolled to, and its long lists. See the module
+/// documentation.
 #[derive(Clone, Debug)]
 pub struct Scrolls {
-    areas: BTreeMap<AreaId, Area>,
+    page: Area,
+    boxes: Kept<Area>,
+    lists: Kept<List>,
+    /// Whether the page takes what the user does, and so answers for the rows its lists do not
+    /// hold.
+    live: bool,
 }
 
 impl Default for Scrolls {
@@ -125,23 +175,225 @@ impl Scrolls {
     /// A page at its top, that was not laid out yet.
     pub fn new() -> Self {
         Self {
-            areas: BTreeMap::from([(AreaId::Page, Area::new(Axis::Vertical))]),
+            page: Area::new(Axis::Vertical),
+            boxes: Kept::default(),
+            lists: Kept::default(),
+            live: true,
+        }
+    }
+
+    fn area(&self, id: AreaId) -> Option<&Area> {
+        match id {
+            AreaId::Page => Some(&self.page),
+            AreaId::Node(node) => self.boxes.get(node),
+        }
+    }
+
+    fn area_mut(&mut self, id: AreaId) -> Option<&mut Area> {
+        match id {
+            AreaId::Page => Some(&mut self.page),
+            AreaId::Node(node) => self.boxes.get_mut(node),
         }
     }
 
     /// The page was scrolled to `anchor` when the user left it, and shows again.
     pub fn restore(&mut self, anchor: ScrollAnchor) {
-        let place = Place::From(anchor.offset);
-        if let Some(page) = self.areas.get_mut(&AreaId::Page) {
-            page.place = place;
+        self.page.place = Place::Kept(anchor);
+    }
+
+    /// Where the page is scrolled to, as its history entry keeps it: block 0 is the top of the
+    /// page, and the blocks after it are the rows of its lists (those in no other list) one after
+    /// another, with the end of each list after its last row. So the user comes back to the row
+    /// they left, whatever is above it.
+    pub fn anchor(&self) -> ScrollAnchor {
+        let at = self.offset(AreaId::Page);
+        let mark = (self.live && at > Lu::ZERO).then(|| {
+            landmark(
+                self.outer().map(|(id, l)| (id, l.top.0, &l.rows.heights)),
+                at.0,
+            )
+        });
+        let Some((list, mark)) = mark.flatten() else {
+            return ScrollAnchor {
+                block: 0,
+                offset: at,
+            };
+        };
+        let mut block = 1;
+        for (id, l) in self.outer() {
+            let total = l.rows.heights.total();
+            if id == list {
+                block += mark.row.unwrap_or(total) as usize;
+                break;
+            }
+            block += total as usize + 1;
+        }
+        ScrollAnchor {
+            block,
+            offset: Lu(mark.below),
         }
     }
 
-    /// Where the page is scrolled to, as its history entry keeps it.
-    pub fn anchor(&self) -> ScrollAnchor {
-        ScrollAnchor {
-            block: 0,
-            offset: self.offset(AreaId::Page),
+    /// The lists that scroll with the page and are in no other, in document order.
+    fn outer(&self) -> impl Iterator<Item = (NodeId, &List)> {
+        let lists = self.page.lists.iter();
+        lists
+            .filter_map(|id| Some((*id, self.lists.get(*id)?)))
+            .filter(|(_, l)| !l.inner)
+    }
+
+    /// The place [`Scrolls::anchor`] made `anchor` of, in the page as it is now.
+    fn resolve(&self, anchor: ScrollAnchor) -> Place {
+        let Some(mut row) = anchor.block.checked_sub(1) else {
+            return Place::From(anchor.offset);
+        };
+        let mut last = Place::From(Lu::ZERO);
+        for (list, l) in self.outer() {
+            let total = l.rows.heights.total();
+            if row <= total as usize {
+                let row = u32::try_from(row).ok().filter(|r| *r < total);
+                let below = anchor.offset.0;
+                return Place::In {
+                    list,
+                    mark: Landmark { row, below },
+                };
+            }
+            row -= total as usize + 1;
+            last = Place::In {
+                list,
+                mark: Landmark {
+                    row: None,
+                    below: 0,
+                },
+            };
+        }
+        // Its lists are shorter now.
+        last
+    }
+
+    /// The page is `tree` now, and `live` says whether it takes what the user does: its scroll
+    /// containers and lists are those of the tree, each where it was ([`Kept::sync`]).
+    pub fn sync(&mut self, tree: &Tree, live: bool) {
+        self.live = live;
+        let mut boxes = Vec::new();
+        let mut lists = Vec::new();
+        // What the node walked to is in: scroll containers, and lists (`None`).
+        let mut inside: Vec<(usize, Option<AreaId>)> = Vec::new();
+        for (id, n, depth) in tree.walk() {
+            while inside.last().is_some_and(|(d, _)| *d >= depth) {
+                inside.pop();
+            }
+            let p = n.props();
+            match n.kind().drawn() {
+                Some(Element::Scroll) => {
+                    let axis = axis(p.scroll_axis());
+                    boxes.push((id, p.key(), axis));
+                    if axis == Axis::Vertical {
+                        inside.push((depth, Some(AreaId::Node(id))));
+                    }
+                }
+                Some(Element::List) => {
+                    let around = inside.iter().rev().filter_map(|(_, area)| *area);
+                    let held = n.children().iter().filter_map(|c| tree.get(*c));
+                    lists.push((
+                        id,
+                        p.key(),
+                        (p.total_rows().unwrap_or(0), p.row_height().unwrap_or(1)),
+                        List {
+                            held: held.filter_map(|c| c.props().row_index()).collect(),
+                            areas: around.chain([AreaId::Page]).collect(),
+                            inner: inside.iter().any(|(_, area)| area.is_none()),
+                            ..List::default()
+                        },
+                    ));
+                    inside.push((depth, None));
+                }
+                _ => {}
+            }
+        }
+        self.boxes
+            .sync(boxes.iter().map(|(id, key, _)| (*id, *key)), |_| {
+                Area::new(Axis::Vertical)
+            });
+        for (id, _, axis) in boxes {
+            if let Some(area) = self.boxes.get_mut(id) {
+                area.lists.clear();
+                if area.axis != axis {
+                    *area = Area::new(axis);
+                }
+            }
+        }
+        self.page.lists.clear();
+        let moved = self
+            .lists
+            .sync(lists.iter().map(|(id, key, ..)| (*id, *key)), |_| {
+                List::default()
+            });
+        for (id, _, (total, height), now) in lists {
+            if let Some(area) = now.areas.first().and_then(|a| self.area_mut(*a)) {
+                area.lists.push(id);
+            }
+            if let Some(list) = self.lists.get_mut(id) {
+                list.rows.declare(total, i64::from(height) * UNITS);
+                (list.held, list.areas, list.inner) = (now.held, now.areas, now.inner);
+            }
+        }
+        for area in self
+            .boxes
+            .iter_mut()
+            .map(|(_, a)| a)
+            .chain([&mut self.page])
+        {
+            if let Place::In { list, mark } = area.place {
+                let now = moved.iter().find(|(was, _)| *was == list);
+                let list = now.map_or(list, |(_, now)| *now);
+                area.place = if area.lists.contains(&list) {
+                    Place::In { list, mark }
+                } else {
+                    Place::From(area.at)
+                };
+            }
+        }
+        if let Place::Kept(anchor) = self.page.place
+            && tree.root().is_some()
+        {
+            self.page.place = self.resolve(anchor);
+        }
+    }
+
+    /// The page was started again: it knows of nothing its lists asked for.
+    pub fn restarted(&mut self) {
+        for (_, list) in self.lists.iter_mut() {
+            list.rows.restarted();
+        }
+    }
+
+    /// The empty room of list `list`: above each row it holds, and below the last. Empty when
+    /// it has none, since nobody answers for the rows it does not hold.
+    pub fn rooms(&self, list: NodeId) -> Vec<Lu> {
+        match self.lists.get(list) {
+            Some(l) if self.live => {
+                let rooms = l.rows.heights.rooms(&l.held);
+                rooms.into_iter().map(Lu).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The long lists that scroll with `area`, in document order.
+    pub fn lists_of(&self, area: AreaId) -> Vec<NodeId> {
+        self.area(area).map_or_else(Vec::new, |a| a.lists.clone())
+    }
+
+    /// A frame laid list `list` out: it begins at `top` in the content of the area it scrolls
+    /// with, and the rows it holds are as high as `rows` says. Told before that area is
+    /// [`Scrolls::laid`].
+    pub fn listed(&mut self, list: NodeId, top: Lu, rows: impl IntoIterator<Item = (u32, Lu)>) {
+        if let Some(l) = self.lists.get_mut(list) {
+            l.top = top;
+            for (row, height) in rows {
+                l.rows.heights.measure(row, height.0);
+            }
         }
     }
 
@@ -150,7 +402,7 @@ impl Scrolls {
     /// the user moves it. An area that was scrolled further than there is content now is at its
     /// end.
     pub fn laid(&mut self, area: AreaId, view: Rect, content: Lu) -> Lu {
-        let Some(a) = self.areas.get_mut(&area) else {
+        let Some(a) = self.area_mut(area) else {
             return Lu::ZERO;
         };
         (a.view, a.content) = (view, content);
@@ -161,10 +413,23 @@ impl Scrolls {
 
     /// How far from its beginning `area` is scrolled.
     pub fn offset(&self, area: AreaId) -> Lu {
-        let Some(a) = self.areas.get(&area) else {
+        let Some(a) = self.area(area) else {
             return Lu::ZERO;
         };
-        let Place::From(at) = a.place;
+        let at = match a.place {
+            Place::From(offset) => offset,
+            Place::In { list, mark } => self.lists.get(list).map_or(a.at, |l| {
+                let heights = &l.rows.heights;
+                l.top
+                    + Lu(if self.live {
+                        heights.place(mark)
+                    } else {
+                        heights.place_among(&l.held, mark)
+                    })
+            }),
+            Place::Kept(anchor) if anchor.block == 0 => anchor.offset,
+            Place::Kept(_) => Lu::ZERO,
+        };
         at.clamp(Lu::ZERO, a.end())
     }
 
@@ -172,12 +437,51 @@ impl Scrolls {
     /// it moved.
     fn go(&mut self, area: AreaId, to: Lu) -> bool {
         let from = self.offset(area);
-        let Some(a) = self.areas.get_mut(&area) else {
+        let Some(a) = self.area(area) else {
             return false;
         };
         let to = to.clamp(Lu::ZERO, a.end());
-        a.place = Place::From(to);
+        let lists = a.lists.iter().filter_map(|id| {
+            let l = self.lists.get(*id)?;
+            Some((*id, l.top.0, &l.rows.heights))
+        });
+        // At the very top it stays there: what comes above the rest shows.
+        let place = (self.live && to > Lu::ZERO)
+            .then(|| landmark(lists, to.0))
+            .flatten()
+            .map_or(Place::From(to), |(list, mark)| Place::In { list, mark });
+        if let Some(a) = self.area_mut(area) {
+            (a.place, a.at) = (place, to);
+        }
         to != from
+    }
+
+    /// The rows to ask the page for, at most `max`, and the list that needs them, by where the
+    /// last frame drew it: one list at a time. The window says with [`Scrolls::asked`] that it
+    /// did ask.
+    pub fn wanted(&mut self, max: usize) -> Option<(NodeId, RowRange)> {
+        if !self.live {
+            return None;
+        }
+        let ids: Vec<NodeId> = self.lists.iter().map(|(id, _)| id).collect();
+        ids.into_iter().find_map(|id| {
+            let list = self.lists.get(id)?;
+            let with = *list.areas.first()?;
+            // Where it begins in the window.
+            let top = self.area(with)?.view.y - self.offset(with) + list.top;
+            let areas = list.areas.iter().filter_map(|a| self.area(*a));
+            let through = areas.map(|a| ((a.view.y - top).0, (a.view.bottom() - top).0));
+            let seen = Seen::through(through)?;
+            let list = self.lists.get_mut(id)?;
+            Some((id, list.rows.wanted(&list.held, seen, max)?))
+        })
+    }
+
+    /// The page was asked for `rows` of list `list`.
+    pub fn asked(&mut self, list: NodeId, rows: RowRange) {
+        if let Some(l) = self.lists.get_mut(list) {
+            l.rows.asked(rows);
+        }
     }
 
     /// The user turned the wheel, or moved two fingers, by `by` (a length to the right and one
@@ -187,7 +491,7 @@ impl Scrolls {
     pub fn wheel(&mut self, over: &[AreaId], by: (Lu, Lu)) -> bool {
         let mut along = |axis, by: Lu| {
             over.iter().any(|&area| {
-                self.areas.get(&area).is_some_and(|a| a.axis == axis)
+                self.area(area).is_some_and(|a| a.axis == axis)
                     && self.go(area, self.offset(area) + by)
             })
         };
@@ -200,7 +504,7 @@ impl Scrolls {
     /// whether one did.
     pub fn key(&mut self, key: Key, within: &[AreaId]) -> bool {
         within.iter().any(|&area| {
-            let Some(a) = self.areas.get(&area) else {
+            let Some(a) = self.area(area) else {
                 return false;
             };
             if a.axis != Axis::Vertical {
@@ -232,7 +536,7 @@ impl Scrolls {
         );
         let mut moved = false;
         for &area in within {
-            let Some(a) = self.areas.get(&area) else {
+            let Some(a) = self.area(area) else {
                 continue;
             };
             let axis = a.axis;
@@ -256,7 +560,7 @@ impl Scrolls {
     /// The thumb of `area`'s scroll bar: where it begins and how long it is, in the area's view
     /// along its axis. `None` when all of its content shows.
     pub fn thumb(&self, area: AreaId) -> Option<(Lu, Lu)> {
-        let a = self.areas.get(&area)?;
+        let a = self.area(area)?;
         let (room, end) = (a.room(), a.end());
         if end == Lu::ZERO || room <= Lu::ZERO {
             return None;
@@ -271,6 +575,8 @@ impl Scrolls {
 
 #[cfg(test)]
 mod tests {
+    use rweb_view::{Limits, encode, parse_ops};
+
     use super::*;
 
     const fn px(n: i64) -> Lu {
@@ -387,5 +693,339 @@ mod tests {
         // Never too short to see.
         s.laid(AreaId::Page, rect(0, 50, 400, 300), px(1_000_000));
         assert_eq!(s.thumb(AreaId::Page).unwrap().1, px(24));
+    }
+
+    // --- Long lists and containers ---
+
+    fn id(n: u32) -> NodeId {
+        NodeId::new(n).unwrap()
+    }
+
+    /// The operations of a list `list` of `total` rows of 20 pixels, put at `at` in `parent`,
+    /// which holds `rows` of them: row `r` is node `list * 1000 + r`.
+    fn list(list: u32, at: (u32, u32), total: u32, rows: std::ops::Range<u32>) -> String {
+        let (parent, index) = at;
+        let held = rows.len();
+        let mut ops = format!(
+            "create {list} list fallback=box\nset {list} key=\"list-{list}\" total_rows={total} \
+             row_height=20\ninsert {parent} {index} {list}\n"
+        );
+        for (i, row) in rows.enumerate() {
+            let node = list * 1000 + row;
+            ops += &format!(
+                "create {node} row fallback=box\nset {node} row_index={row}\n\
+                 insert {list} {i} {node}\n"
+            );
+        }
+        let rest = list * 10;
+        ops + &format!("create {rest} list_rest fallback=box\ninsert {list} {held} {rest}\n")
+    }
+
+    fn tree(ops: &str) -> Tree {
+        let mut t = Tree::new();
+        let ops = format!("create 1 box\nroot 1\n{ops}");
+        t.apply_snapshot(&encode(&parse_ops(&ops).unwrap()), &Limits::DEFAULT)
+            .unwrap();
+        t
+    }
+
+    const VIEW: Rect = Rect {
+        x: px(0),
+        y: px(50),
+        w: px(400),
+        h: px(300),
+    };
+
+    /// Lays out a page of 100 pixels, its lists one below the other, and 100 more pixels: the
+    /// rows each holds are as high as `tall` says. Returns where it is scrolled to.
+    fn lay(s: &mut Scrolls, tall: impl Fn(NodeId, u32) -> i64) -> Lu {
+        let mut top = px(100);
+        for list in s.lists_of(AreaId::Page) {
+            let held = s.lists.get(list).unwrap().held.clone();
+            let rows: Vec<(u32, Lu)> = held.iter().map(|r| (*r, px(tall(list, *r)))).collect();
+            let rooms = s.rooms(list).into_iter().fold(Lu::ZERO, |a, b| a + b);
+            let high = rows.iter().fold(rooms, |a, (_, h)| a + *h);
+            s.listed(list, top, rows);
+            top += high;
+        }
+        s.laid(AreaId::Page, VIEW, top + px(100))
+    }
+
+    #[test]
+    fn what_the_user_reads_stays_while_rows_above_it_come_and_turn_out_taller() {
+        let page = [AreaId::Page];
+        let mut s = Scrolls::new();
+        s.sync(&tree(&list(2, (1, 0), 1000, 0..40)), true);
+        assert_eq!(lay(&mut s, |_, _| 20), px(0));
+        // Row 495 begins 10_000 pixels down.
+        assert!(s.wheel(&page, (px(0), px(10_005))));
+        assert_eq!(lay(&mut s, |_, _| 20), px(10_005));
+        // Rows above and below it came, each 30 pixels high: it is where it was in the view.
+        s.sync(&tree(&list(2, (1, 0), 1000, 480..520)), true);
+        assert_eq!(lay(&mut s, |_, _| 30), px(10_005 + 15 * 10));
+        // And stays there when they are drawn again, or go.
+        assert_eq!(lay(&mut s, |_, _| 30), px(10_155));
+        s.sync(&tree(&list(2, (1, 0), 1000, 500..530)), true);
+        assert_eq!(lay(&mut s, |_, _| 30), px(10_155));
+        // At its very top the page stays at its top.
+        s.key(Key::Start, &page);
+        s.sync(&tree(&list(2, (1, 0), 1000, 0..40)), true);
+        assert_eq!(lay(&mut s, |_, _| 60), px(0));
+        // Below the list what is there stays too.
+        s.key(Key::End, &page);
+        let end = s.offset(AreaId::Page);
+        s.sync(&tree(&list(2, (1, 0), 1000, 100..140)), true);
+        assert_eq!(lay(&mut s, |_, _| 25), end + px(40 * 5));
+    }
+
+    #[test]
+    fn a_page_at_its_top_shows_what_comes_above_its_list() {
+        let mut s = Scrolls::new();
+        s.sync(&tree(&list(2, (1, 0), 1000, 0..40)), true);
+        // The list is the first thing of the page; then a line of text comes before it.
+        for top in [0, 30] {
+            s.listed(id(2), px(top), (0..40).map(|r| (r, px(20))));
+            assert_eq!(s.laid(AreaId::Page, VIEW, px(top + 20_000)), px(0));
+        }
+        // Not so once the user is in the list.
+        s.wheel(&[AreaId::Page], (px(0), px(50)));
+        s.listed(id(2), px(90), []);
+        assert_eq!(s.laid(AreaId::Page, VIEW, px(20_090)), px(110));
+    }
+
+    #[test]
+    fn a_list_that_goes_leaves_the_page_where_it_was() {
+        let page = [AreaId::Page];
+        let mut s = Scrolls::new();
+        let two = list(2, (1, 0), 100, 0..40) + &list(3, (1, 1), 100, 0..40);
+        s.sync(&tree(&two), true);
+        lay(&mut s, |_, _| 20);
+        s.wheel(&page, (px(0), px(2_500)));
+        lay(&mut s, |_, _| 20);
+        // The second list, where the view begins, is gone.
+        s.sync(&tree(&list(2, (1, 0), 1000, 0..40)), true);
+        assert_eq!(lay(&mut s, |_, _| 20), px(2_500));
+    }
+
+    #[test]
+    fn a_page_started_again_keeps_its_place_by_the_lists_id() {
+        let mut s = Scrolls::new();
+        s.sync(&tree(&list(2, (1, 0), 1000, 0..40)), true);
+        lay(&mut s, |_, _| 20);
+        s.wheel(&[AreaId::Page], (px(0), px(5_000)));
+        lay(&mut s, |_, _| 20);
+        let asked = s.wanted(1000).unwrap();
+        s.asked(asked.0, asked.1);
+        assert_eq!(s.wanted(1000), None);
+        // The same list, at another node.
+        let again = list(7, (1, 0), 1000, 0..40).replace("list-7", "list-2");
+        s.sync(&tree(&again), true);
+        s.restarted();
+        assert_eq!(lay(&mut s, |_, _| 24), px(5_000 + 40 * 4));
+        // And it is asked again: what it was asked before is gone with it.
+        assert_eq!(s.wanted(1000), Some((id(7), asked.1)));
+    }
+
+    #[test]
+    fn the_page_is_asked_for_the_rows_of_one_list_at_a_time() {
+        let page = [AreaId::Page];
+        let mut s = Scrolls::new();
+        let two = list(2, (1, 0), 10, 0..5) + &list(3, (1, 1), 1000, 0..5);
+        s.sync(&tree(&two), true);
+        lay(&mut s, |_, _| 20);
+        // The view shows 300 pixels: up to 600 below it are needed.
+        assert_eq!(s.wanted(1000), Some((id(2), rows(0, 9))));
+        assert_eq!(s.wanted(1000), Some((id(2), rows(0, 9))));
+        s.asked(id(2), rows(0, 9));
+        // The second begins 300 pixels down: it is asked for what is within two views, to 900.
+        assert_eq!(s.wanted(1000), Some((id(3), rows(0, 29))));
+        s.asked(id(3), rows(0, 29));
+        assert_eq!(s.wanted(1000), None);
+        // The answer to the first came; the user goes on before the second's.
+        s.sync(
+            &tree(&(list(2, (1, 0), 10, 0..10) + &list(3, (1, 1), 1000, 0..5))),
+            true,
+        );
+        lay(&mut s, |_, _| 20);
+        assert_eq!(s.wanted(1000), None);
+        s.wheel(&page, (px(0), px(2_300)));
+        lay(&mut s, |_, _| 20);
+        assert_eq!(s.wanted(1000), Some((id(3), rows(70, 144))));
+        // Never more than a list may hold, around the middle of the view.
+        assert_eq!(s.wanted(21), Some((id(3), rows(97, 117))));
+        // Nobody is asked when nothing takes it.
+        s.sync(&tree(&two), false);
+        lay(&mut s, |_, _| 20);
+        assert_eq!(s.wanted(1000), None);
+    }
+
+    #[test]
+    fn a_list_nobody_answers_for_is_the_rows_it_holds() {
+        let mut s = Scrolls::new();
+        s.sync(&tree(&list(2, (1, 0), 1000, 480..520)), true);
+        assert_eq!(s.rooms(id(2)).len(), 41);
+        assert_eq!(
+            (s.rooms(id(2))[0], s.rooms(id(2))[40]),
+            (px(9600), px(9600))
+        );
+        lay(&mut s, |_, _| 20);
+        s.wheel(&[AreaId::Page], (px(0), px(9_845)));
+        assert_eq!(lay(&mut s, |_, _| 20), px(9_845));
+        // The page stopped: row 487, at the top of the view, is there still, eighth of forty.
+        s.sync(&tree(&list(2, (1, 0), 1000, 480..520)), false);
+        assert_eq!(s.rooms(id(2)), []);
+        assert_eq!(lay(&mut s, |_, _| 20), px(245));
+        // The user scrolls what there is.
+        assert!(s.key(Key::End, &[AreaId::Page]));
+        assert_eq!(lay(&mut s, |_, _| 20), px(700));
+        assert_eq!(lay(&mut s, |_, _| 20), px(700));
+    }
+
+    #[test]
+    fn the_history_keeps_the_row_the_user_left() {
+        let page = [AreaId::Page];
+        let mut s = Scrolls::new();
+        let two = |first: std::ops::Range<u32>, second: std::ops::Range<u32>| {
+            tree(&(list(2, (1, 0), 100, first) + &list(3, (1, 1), 1000, second)))
+        };
+        s.sync(&two(0..40, 0..40), true);
+        lay(&mut s, |_, _| 20);
+        // Above the lists, a number of pixels.
+        s.wheel(&page, (px(0), px(60)));
+        assert_eq!((s.anchor().block, s.anchor().offset), (0, px(60)));
+        // Row 200 of the second, whose rows come after the first's hundred and its end.
+        s.wheel(&page, (px(0), px(2_040 + 200 * 20 + 7)));
+        lay(&mut s, |_, _| 20);
+        let kept = s.anchor();
+        assert_eq!((kept.block, kept.offset), (1 + 101 + 200, px(7)));
+        // The page is there again, holds other rows, and they are higher.
+        let mut again = Scrolls::new();
+        again.restore(kept);
+        again.sync(&Tree::new(), true);
+        again.sync(&two(0..10, 190..230), true);
+        let at = lay(&mut again, |_, _| 30);
+        assert_eq!(at, px(100 + 90 * 20 + 10 * 30 + 190 * 20 + 10 * 30 + 7));
+        assert_eq!(again.anchor(), kept);
+        // Its lists are shorter now: it is after the last row there is.
+        let mut short = Scrolls::new();
+        short.restore(kept);
+        short.sync(&tree(&list(2, (1, 0), 100, 0..40)), true);
+        assert_eq!(lay(&mut short, |_, _| 20), px(1_900));
+        // It has none.
+        let mut none = Scrolls::new();
+        none.restore(kept);
+        none.sync(&tree(""), true);
+        assert_eq!(none.laid(AreaId::Page, VIEW, px(2_000)), px(0));
+        // The rows of a list in a row are not counted: they come and go with that row.
+        let mut nested = Scrolls::new();
+        nested.restore(kept);
+        let inner = list(4, (2001, 0), 500, 0..5);
+        let ops = list(2, (1, 0), 100, 0..40) + &inner + &list(3, (1, 1), 1000, 190..230);
+        nested.sync(&tree(&ops), true);
+        for (list, top) in [(2, 100), (4, 120), (3, 12_100)] {
+            nested.listed(id(list), px(top), []);
+        }
+        let at = nested.laid(AreaId::Page, VIEW, px(40_000));
+        assert_eq!(at, px(12_100 + 200 * 20 + 7));
+        assert_eq!(nested.anchor(), kept);
+        // Between the lists, and after a list: the end of one, and how far below it.
+        s.key(Key::Start, &page);
+        s.wheel(&page, (px(0), px(100 + 100 * 20 + 1000 * 20 - 230)));
+        assert_eq!(s.anchor().block, 1 + 101 + 988);
+    }
+
+    #[test]
+    fn a_container_scrolls_first_and_then_what_is_around_it() {
+        let mut s = Scrolls::new();
+        let ops = "create 2 scroll fallback=box\nset 2 key=\"a\" max_height=100px\ninsert 1 0 2\n\
+                   create 3 scroll fallback=box\nset 3 key=\"b\" scroll_axis=horizontal\n\
+                   insert 2 0 3\n";
+        s.sync(&tree(ops), true);
+        let (up, side) = (AreaId::Node(id(2)), AreaId::Node(id(3)));
+        let over = [side, up, AreaId::Page];
+        let lay = |s: &mut Scrolls| {
+            s.laid(AreaId::Page, VIEW, px(1000));
+            s.laid(up, rect(10, 60, 200, 100), px(150));
+            s.laid(side, rect(10, 60, 200, 50), px(300));
+        };
+        lay(&mut s);
+        assert!(s.wheel(&over, (px(30), px(30))));
+        let at = |s: &Scrolls| (s.offset(side), s.offset(up), s.offset(AreaId::Page));
+        assert_eq!(at(&s), (px(30), px(30), px(0)));
+        // To its end; then the page goes on. Nothing around it scrolls sideways.
+        assert!(s.wheel(&over, (px(100), px(100))));
+        assert_eq!(at(&s), (px(100), px(50), px(0)));
+        assert!(s.wheel(&over, (px(100), px(100))));
+        assert_eq!(at(&s), (px(100), px(50), px(100)));
+        assert!(!s.wheel(&over, (px(100), px(0))));
+        // The keys too, from where the focus is.
+        assert!(s.key(Key::LineUp, &over));
+        assert_eq!(at(&s), (px(100), px(26), px(100)));
+        assert!(s.key(Key::Start, &over));
+        assert!(s.key(Key::Start, &over));
+        assert_eq!(at(&s), (px(100), px(0), px(0)));
+        // What gets the focus is brought into view in each: this is to the right of what the
+        // innermost shows, and below what the one around it does.
+        s.wheel(&[side], (px(-100), px(0)));
+        s.wheel(&[AreaId::Page], (px(0), px(40)));
+        lay(&mut s);
+        assert!(s.reveal(rect(270, 120, 40, 50), &over));
+        assert_eq!(at(&s), (px(100), px(10) + AROUND, px(40)));
+        assert!(!s.reveal(rect(100, 80, 40, 30), &over));
+        // The page brings into view the place a container brought it to.
+        s.laid(up, rect(10, 300, 200, 100), px(150));
+        s.key(Key::Start, &[up]);
+        assert!(s.reveal(rect(20, 400, 40, 20), &[up, AreaId::Page]));
+        assert_eq!(s.offset(up), px(20) + AROUND);
+        assert_eq!(s.offset(AreaId::Page), px(40 + 50));
+        s.key(Key::Start, &[up]);
+        s.key(Key::Start, &[AreaId::Page]);
+        // The page is drawn again: each is where it was, and at its node or its author's id.
+        lay(&mut s);
+        assert_eq!(at(&s), (px(100), px(0), px(0)));
+        let again = ops
+            .replace("create 3", "create 9")
+            .replace("set 3", "set 9")
+            .replace("insert 2 0 3", "insert 2 0 9");
+        s.sync(&tree(&again), true);
+        assert_eq!(s.offset(side), px(0));
+        assert_eq!(s.offset(AreaId::Node(id(9))), px(100));
+        // One that scrolls the other way now begins there.
+        s.sync(&tree(&again.replace("horizontal", "vertical")), true);
+        s.laid(AreaId::Node(id(9)), rect(10, 60, 200, 50), px(300));
+        assert_eq!(s.offset(AreaId::Node(id(9))), px(0));
+    }
+
+    #[test]
+    fn a_list_in_a_container_needs_only_what_shows_through_it_and_the_page() {
+        let mut s = Scrolls::new();
+        let ops =
+            String::from("create 2 scroll fallback=box\nset 2 max_height=100px\ninsert 1 0 2\n")
+                + &list(3, (2, 0), 1000, 0..5);
+        s.sync(&tree(&ops), true);
+        let inner = AreaId::Node(id(2));
+        assert_eq!(s.lists_of(AreaId::Page), []);
+        assert_eq!(s.lists_of(inner), [id(3)]);
+        let lay = |s: &mut Scrolls, y: i64| {
+            s.laid(AreaId::Page, VIEW, px(2000));
+            s.listed(id(3), px(0), (0..5).map(|r| (r, px(20))));
+            s.laid(inner, rect(0, y, 400, 100), px(20_000));
+        };
+        // In view: a hundred pixels of it show, and two hundred more are asked for.
+        lay(&mut s, 60);
+        assert_eq!(s.wanted(1000), Some((id(3), rows(0, 14))));
+        // Below what the page shows.
+        lay(&mut s, 400);
+        assert_eq!(s.wanted(1000), None);
+        // Its place is its container's, and the page's history says nothing of it.
+        lay(&mut s, 60);
+        s.wheel(&[inner, AreaId::Page], (px(0), px(1_000)));
+        lay(&mut s, 60);
+        assert_eq!((s.offset(inner), s.anchor().block), (px(1_000), 0));
+        assert_eq!(s.wanted(1000), Some((id(3), rows(40, 64))));
+    }
+
+    fn rows(first: u32, last: u32) -> RowRange {
+        RowRange { first, last }
     }
 }

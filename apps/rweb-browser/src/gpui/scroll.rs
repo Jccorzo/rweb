@@ -2,13 +2,15 @@
 //! offset [`Scrolls`] gives, which is worked out in the frame's own layout, so what the user
 //! reads does not move by a frame when something above it turns out taller.
 //!
-//! What a frame draws is noted while it is drawn ([`PageScrolls`]): the areas on screen, and
-//! where the element with the focus is. The keys and the wheel move the areas of the last frame,
-//! and an element that got the focus with the keyboard is brought into view after the frame that
-//! first draws it so.
+//! What a frame draws is noted while it is drawn ([`PageScrolls`]): the areas on screen, where
+//! the element with the focus is, and the long lists with the rows they hold. The keys and the
+//! wheel move the areas of the last frame, and an element that got the focus with the keyboard is
+//! brought into view after the frame that first draws it so. After each frame the page is asked
+//! for the rows one of its lists needs, if one does (`BrowserWindow::page_viewport`): at most
+//! once a frame, by where that frame drew it.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui_kit::prelude::*;
@@ -20,17 +22,18 @@ use gpui_kit::{
 };
 use rweb_flow::fenwick::ScrollAnchor;
 use rweb_flow::units::{Lu, Rect};
-use rweb_view::{NodeId, Tree};
+use rweb_view::{Limits, NodeId, RowRange, Tree};
 
 use super::BrowserWindow;
 use super::page::{Holds, holds_focus};
-use crate::scroll::{AreaId, Key, LINE, Scrolls};
+use crate::kept::Kept;
+use crate::scroll::{AreaId, Axis, Key, LINE, Scrolls};
 
 fn lu(p: Pixels) -> Lu {
     Lu::px(p.into())
 }
 
-fn to_px(l: Lu) -> Pixels {
+pub(super) fn to_px(l: Lu) -> Pixels {
     px(l.to_px())
 }
 
@@ -52,6 +55,15 @@ struct Focused {
     within: Vec<AreaId>,
 }
 
+/// A long list in the frame being drawn.
+#[derive(Default)]
+struct Listed {
+    /// Its box, and how thick the box's border is: its rows begin inside it.
+    laid: Option<(LayoutId, Lu)>,
+    /// The rows it holds, in order.
+    rows: Vec<(u32, LayoutId)>,
+}
+
 #[derive(Default)]
 struct State {
     scrolls: Scrolls,
@@ -59,10 +71,15 @@ struct State {
     drawing: Vec<AreaId>,
     /// The areas the last frame drew, each before those in it.
     drawn: Vec<(AreaId, Hitbox)>,
+    /// The long lists of the frame being drawn.
+    listed: BTreeMap<NodeId, Listed>,
     focused: Option<Focused>,
     /// The element whose focus was dealt with: brought into view, or left where the pointer
     /// gave it the focus.
     seen: Option<NodeId>,
+    /// A container holds more than it shows since this frame, or no longer does: whether Tab
+    /// reaches it is decided when it is drawn next.
+    stops: bool,
 }
 
 /// Where the page shown is scrolled to, and what its last frame drew. Cheap to clone: every
@@ -78,6 +95,61 @@ impl PageScrolls {
             new.0.borrow_mut().scrolls.restore(at);
         }
         new
+    }
+
+    /// The page is `tree` in this frame, and `live` says whether it takes what the user does.
+    pub(super) fn sync(&self, tree: &Tree, live: bool) {
+        self.0.borrow_mut().scrolls.sync(tree, live);
+    }
+
+    /// The page was started again: it knows of nothing its lists asked for.
+    pub(super) fn restarted(&self) {
+        self.0.borrow_mut().scrolls.restarted();
+    }
+
+    /// The empty room of list `list` in this frame: above each row it holds, and below the last.
+    pub(super) fn rooms(&self, list: NodeId) -> Vec<Lu> {
+        self.0.borrow().scrolls.rooms(list)
+    }
+
+    /// Whether container `node` holds more than it shows, as the last frame drew it.
+    pub(super) fn overflows(&self, node: NodeId) -> bool {
+        self.0.borrow().scrolls.thumb(AreaId::Node(node)).is_some()
+    }
+
+    /// The page was asked for `rows` of list `list`.
+    pub(super) fn asked(&self, list: NodeId, rows: RowRange) {
+        self.0.borrow_mut().scrolls.asked(list, rows);
+    }
+
+    /// The rows the last frame showed that the page is to be asked for, and their list.
+    fn wanted(&self) -> Option<(NodeId, RowRange)> {
+        let max = Limits::DEFAULT.max_list_rows;
+        self.0.borrow_mut().scrolls.wanted(max)
+    }
+
+    /// `list`, the box of long list `node` with a border `border` thick, noted as this frame lays
+    /// it out.
+    pub(super) fn list(
+        &self,
+        node: NodeId,
+        border: Lu,
+        list: impl IntoElement,
+    ) -> impl IntoElement {
+        Noted {
+            scrolls: self.clone(),
+            what: Note::List { node, border },
+            element: list.into_any_element(),
+        }
+    }
+
+    /// `row`, row `index` of long list `list`, noted as this frame lays it out.
+    pub(super) fn row(&self, list: NodeId, index: u32, row: impl IntoElement) -> impl IntoElement {
+        Noted {
+            scrolls: self.clone(),
+            what: Note::Row { list, index },
+            element: row.into_any_element(),
+        }
     }
 
     /// Where the page is scrolled to, as its history entry keeps it.
@@ -147,18 +219,101 @@ pub(super) struct Around {
     pub(super) tab: u64,
 }
 
+/// What [`Noted`] notes.
+#[derive(Clone, Copy)]
+enum Note {
+    List { node: NodeId, border: Lu },
+    Row { list: NodeId, index: u32 },
+}
+
+/// An element, as it is, whose place in the frame's layout is noted: the area it scrolls with
+/// reads it before it is drawn.
+struct Noted {
+    scrolls: PageScrolls,
+    what: Note,
+    element: AnyElement,
+}
+
+impl IntoElement for Noted {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for Noted {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let laid = self.element.request_layout(window, cx);
+        let listed = &mut self.scrolls.0.borrow_mut().listed;
+        match self.what {
+            Note::List { node, border } => {
+                listed.entry(node).or_default().laid = Some((laid, border));
+            }
+            Note::Row { list, index } => {
+                listed.entry(list).or_default().rows.push((index, laid));
+            }
+        }
+        (laid, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.element.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.element.paint(window, cx);
+    }
+}
+
 /// A scroll area: its content, as long as it is, seen through the room the area has. The page's
 /// takes all the room there is; a container's is a part of the box it is put in, a flex column.
 pub(super) struct Area {
     id: AreaId,
+    axis: Axis,
     around: Around,
     content: AnyElement,
 }
 
 impl Area {
-    pub(super) fn new(id: AreaId, around: Around, content: impl IntoElement) -> Self {
+    pub(super) fn new(id: AreaId, axis: Axis, around: Around, content: impl IntoElement) -> Self {
         Self {
             id,
+            axis,
             around,
             content: content.into_any_element(),
         }
@@ -193,10 +348,16 @@ impl Element for Area {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, LayoutId) {
+        if self.id == AreaId::Page {
+            self.around.scrolls.0.borrow_mut().listed.clear();
+        }
         let content = self.content.request_layout(window, cx);
         let mut style = Style {
             display: Display::Flex,
-            flex_direction: FlexDirection::Column,
+            flex_direction: match self.axis {
+                Axis::Vertical => FlexDirection::Column,
+                Axis::Horizontal => FlexDirection::Row,
+            },
             // Its content's length is not its own.
             overflow: Point {
                 x: Overflow::Hidden,
@@ -205,7 +366,12 @@ impl Element for Area {
             ..Style::default()
         };
         style.size.width = relative(1.).into();
-        style.size.height = relative(1.).into();
+        if self.id == AreaId::Page {
+            style.size.height = relative(1.).into();
+        } else {
+            // As high as its content, or as its box lets it be.
+            style.flex_grow = 1.;
+        }
         (window.request_layout(style, [content], cx), content)
     }
 
@@ -219,7 +385,11 @@ impl Element for Area {
         cx: &mut App,
     ) -> Option<Bounds<Pixels>> {
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        let long = window.layout_bounds(*content).size.height;
+        let content = window.layout_bounds(*content);
+        let long = match self.axis {
+            Axis::Vertical => content.size.height,
+            Axis::Horizontal => content.size.width,
+        };
         let (at, thumb) = {
             let state = &mut *self.around.scrolls.0.borrow_mut();
             if self.id == AreaId::Page {
@@ -229,11 +399,32 @@ impl Element for Area {
             }
             state.drawing.push(self.id);
             state.drawn.push((self.id, hitbox));
+            for list in state.scrolls.lists_of(self.id) {
+                let Some(Listed {
+                    laid: Some((laid, border)),
+                    rows,
+                }) = state.listed.remove(&list)
+                else {
+                    continue;
+                };
+                let top = window.layout_bounds(laid).origin.y - content.origin.y;
+                let rows = rows
+                    .into_iter()
+                    .map(|(row, laid)| (row, lu(window.layout_bounds(laid).size.height)));
+                state.scrolls.listed(list, lu(top) + border, rows);
+            }
+            let before = state.scrolls.thumb(self.id);
             let at = state.scrolls.laid(self.id, rect(bounds), lu(long));
-            (at, state.scrolls.thumb(self.id))
+            let thumb = state.scrolls.thumb(self.id);
+            state.stops |= self.id != AreaId::Page && before.is_some() != thumb.is_some();
+            (at, thumb)
         };
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            window.with_element_offset(point(px(0.), -to_px(at)), |window| {
+            let at = match self.axis {
+                Axis::Vertical => point(px(0.), -to_px(at)),
+                Axis::Horizontal => point(-to_px(at), px(0.)),
+            };
+            window.with_element_offset(at, |window| {
                 self.content.prepaint(window, cx);
             });
         });
@@ -244,19 +435,32 @@ impl Element for Area {
                 window: browser,
                 tab,
             } = self.around.clone();
-            // The focus moves once per press, so most frames move nothing.
+            // The focus moves once per press, and rows are asked for once per range, so most
+            // frames do nothing here.
             window.defer(cx, move |window, cx| {
+                if std::mem::take(&mut scrolls.0.borrow_mut().stops) {
+                    let _ = browser.update(cx, |_, cx| cx.notify());
+                }
                 if scrolls.drawn(window.last_input_was_keyboard()) {
                     let _ = browser.update(cx, |w, cx| w.page_scrolled(tab, cx));
+                } else if let Some((list, rows)) = scrolls.wanted() {
+                    let _ = browser.update(cx, |w, cx| w.page_viewport(tab, list, rows, cx));
                 }
             });
         }
-        thumb.map(|(from, long)| {
-            let thick = px(6.);
-            Bounds::new(
+        let (axis, thick) = (self.axis, px(6.));
+        thumb.map(|(from, long)| match axis {
+            Axis::Vertical => Bounds::new(
                 point(bounds.right() - thick - px(2.), bounds.top() + to_px(from)),
                 size(thick, to_px(long)),
-            )
+            ),
+            Axis::Horizontal => Bounds::new(
+                point(
+                    bounds.left() + to_px(from),
+                    bounds.bottom() - thick - px(2.),
+                ),
+                size(to_px(long), thick),
+            ),
         })
     }
 
@@ -309,14 +513,12 @@ impl Element for Area {
 /// knows which one has it.
 #[derive(Default)]
 pub(super) struct PageFocus {
-    held: HashMap<NodeId, Held>,
+    held: Kept<Held>,
 }
 
 /// The focus of one node.
 struct Held {
     holds: Holds,
-    /// Its author's id.
-    key: Option<Rc<str>>,
     handle: FocusHandle,
 }
 
@@ -327,44 +529,28 @@ impl PageFocus {
     }
 
     /// Gives each node of `tree` that takes the focus a handle, and forgets those of nodes gone.
-    /// A page that was started again may name its nodes otherwise: the handle goes with the
-    /// author's id then, and the focus with it.
+    /// The handle of a node goes along when the page was started again ([`Kept::sync`]), and the
+    /// focus with it.
     pub(super) fn sync(&mut self, tree: &Tree, cx: &mut Context<BrowserWindow>) {
-        let mut before = std::mem::take(&mut self.held);
-        let mut new = Vec::new();
-        for (id, n, _) in tree.walk() {
-            let Some(holds) = holds_focus(n) else {
-                continue;
-            };
-            let key = n.props().key();
-            match before.remove(&id) {
-                Some(held) if held.key.as_deref() == key => {
-                    self.held.insert(id, Held { holds, ..held });
-                }
-                held => {
-                    before.extend(held.map(|held| (id, held)));
-                    new.push((id, holds, key));
-                }
-            }
-        }
-        let mut named: HashMap<Rc<str>, FocusHandle> = before
-            .into_values()
-            .filter_map(|held| Some((held.key?, held.handle)))
+        let nodes: Vec<_> = tree
+            .walk()
+            .filter_map(|(id, n, _)| Some((id, n.props().key(), holds_focus(n)?)))
             .collect();
-        for (id, holds, key) in new {
-            let handle = key.and_then(|key| named.remove(key));
-            let held = Held {
-                holds,
-                key: key.map(Rc::from),
-                handle: handle.unwrap_or_else(|| cx.focus_handle()),
-            };
-            self.held.insert(id, held);
+        self.held
+            .sync(nodes.iter().map(|(id, key, _)| (*id, *key)), |_| Held {
+                holds: Holds::Itself,
+                handle: cx.focus_handle(),
+            });
+        for (id, _, holds) in nodes {
+            if let Some(held) = self.held.get_mut(id) {
+                held.holds = holds;
+            }
         }
     }
 
     /// The handle of node `id`.
     pub(super) fn get(&self, id: NodeId) -> Option<&FocusHandle> {
-        self.held.get(&id).map(|held| &held.handle)
+        self.held.get(id).map(|held| &held.handle)
     }
 
     /// The node with the focus.
@@ -374,6 +560,6 @@ impl PageFocus {
             Holds::Within => held.handle.contains_focused(window, cx),
         };
         let mut held = self.held.iter();
-        held.find(|(_, held)| has_it(held)).map(|(id, _)| *id)
+        held.find(|(_, held)| has_it(held)).map(|(id, _)| id)
     }
 }

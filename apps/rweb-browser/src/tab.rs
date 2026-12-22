@@ -111,7 +111,7 @@ use rweb_runtime::nav::{NavTarget, parse_url};
 use rweb_runtime::tab::{HeldRuns, NoGuest, TabError, TabState, View};
 use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{Diagnostic, PageId, Runtime, TabContext, TabHandle, TabId};
-use rweb_view::{Action, ControlValue, NodeId, Tree};
+use rweb_view::{Action, ControlValue, NodeId, RowRange, Tree};
 use rweb_webview::surface::{Frame, NavigationRequest, SurfaceEvent};
 use rweb_webview::{
     BlockReason, Decision, FallbackRequest, Initiator, NavigationVerdict, RequestKind, SurfaceId,
@@ -2115,6 +2115,19 @@ impl BrowserTab {
                 Err(d)
             }
         }
+    }
+
+    /// Asks the page last drawn for `rows` of its long list `list`, for where the user scrolled
+    /// to (`rweb_host::guest::GuestDriver::viewport`): the tasks the question wakes, as a future
+    /// for the window to drive. `None` when it is not asked: the server's first frame shows, or
+    /// what produces the page takes nothing now. The window asks again then, when it still needs
+    /// them.
+    pub fn viewport(&self, list: NodeId, rows: RowRange) -> Option<Tasks> {
+        if self.guest.borrow().frame_shown().is_some() {
+            return None;
+        }
+        let guest = self.guest_page()?;
+        guest.driver().viewport(list, rows).then(|| self.tasks())
     }
 
     /// The node of the page last drawn that has the keyboard focus, by its controls: the

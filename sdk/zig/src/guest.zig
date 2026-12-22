@@ -5,6 +5,7 @@
 //!
 //!     pub fn start(page: *rweb.Page) !void              // build the first frame
 //!     pub fn click(page: *rweb.Page, node: rweb.NodeId) !void
+//!     pub fn viewport(page: *rweb.Page, list: rweb.NodeId, rows: rweb.Rows) !void
 //!     pub fn answer(page: *rweb.Page, answer: rweb.Answer) !void
 //!
 //! `exportGuest(Page)` gives the module what the contract needs and nothing else: the
@@ -83,6 +84,10 @@ pub const InputError = wire.Error || error{
     BadAnswer,
     /// A node id of 0.
     ZeroId,
+    /// A viewport event whose first row is after its last.
+    BadRange,
+    /// A viewport event that asks for more rows than a list may hold at once.
+    TooManyRows,
 };
 
 /// What the host said about the page in the start record.
@@ -191,15 +196,21 @@ pub const Answer = struct {
     }
 };
 
+/// Rows of a list, from one to another, both included.
+pub const Rows = struct { first: u32, last: u32 };
+
 /// An event (`docs/VIEW.md`, section 2, events).
 pub const Event = union(enum) {
     click: view.NodeId,
+    /// The rows list `node` should hold: the ones that show, and those around them. The list may
+    /// have fewer by now.
+    viewport: struct { node: view.NodeId, rows: Rows },
     /// A skippable event this SDK does not know: its tag, its node and the rest of its payload.
     other: struct { tag: u32, node: view.NodeId, rest: []const u8 },
 };
 
-/// Reads one event record. A click has its node and nothing after it; an unknown event with an
-/// even tag cannot be read.
+/// Reads one event record. A click has its node and nothing after it, a viewport its first and
+/// last row; an unknown event with an even tag cannot be read.
 pub fn readEvent(e: wire.Record) InputError!Event {
     var r = wire.Reader.init(e.payload);
     const node = try r.integer();
@@ -207,6 +218,14 @@ pub fn readEvent(e: wire.Record) InputError!Event {
     if (e.tag == @backingInt(vocab.Event.click)) {
         try r.end();
         return .{ .click = node };
+    }
+    if (e.tag == @backingInt(vocab.Event.viewport)) {
+        const rows: Rows = .{ .first = try r.integer(), .last = try r.integer() };
+        try r.end();
+        if (rows.first > rows.last) return error.BadRange;
+        const limits: view.Limits = .{};
+        if (rows.last - rows.first >= limits.max_list_rows) return error.TooManyRows;
+        return .{ .viewport = .{ .node = node, .rows = rows } };
     }
     if (!wire.skippable(e.tag)) return error.UnknownRecord;
     return .{ .other = .{ .tag = e.tag, .node = node, .rest = r.rest() } };
@@ -438,12 +457,14 @@ pub fn Driver(comptime App: type) type {
                         var ev = wire.Reader.init(rec.payload);
                         while (!ev.atEnd()) {
                             const e = readEvent(ev.record() catch unreachable) catch unreachable;
-                            const node = switch (e) {
-                                .click => |n| n,
-                                .other => continue,
-                            };
-                            if (@hasDecl(App, "click")) {
-                                App.click(&d.page, node) catch |err| return d.giveUpWith("the page's click", err);
+                            switch (e) {
+                                .click => |node| if (@hasDecl(App, "click")) {
+                                    App.click(&d.page, node) catch |err| return d.giveUpWith("the page's click", err);
+                                },
+                                .viewport => |v| if (@hasDecl(App, "viewport")) {
+                                    App.viewport(&d.page, v.node, v.rows) catch |err| return d.giveUpWith("the page's viewport", err);
+                                },
+                                .other => {},
                             }
                         }
                     },

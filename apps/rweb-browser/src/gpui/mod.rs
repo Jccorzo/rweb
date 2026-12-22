@@ -92,7 +92,7 @@ use crate::cli::{SmokeLine, SmokeLoads, SmokeNext, SmokeRun};
 use crate::devtools::{Devtools, DevtoolsEvent, Snapshot, bytes_text};
 use crate::embedder::{BrowserEmbedder, ServiceRequest};
 use crate::find::{FindBar, FindEvent};
-use crate::scroll::{AreaId, Key};
+use crate::scroll::{AreaId, Axis, Key};
 use crate::tab::{BrowserTab, Finished, LoadState, Nav, PageView, Slot, Tasks};
 use crate::tabs::Tabs;
 use crate::urlbar::{EngineBadge, Typing, TypingEvent, UrlBar};
@@ -1093,6 +1093,30 @@ impl BrowserWindow {
         cx.notify();
     }
 
+    /// The page of tab `id` is asked for `rows` of its long list `list`, by where the last frame
+    /// drew it. One that cannot be asked yet is asked after a later frame.
+    fn page_viewport(
+        &mut self,
+        id: u64,
+        list: rweb_view::NodeId,
+        rows: rweb_view::RowRange,
+        cx: &mut Context<Self>,
+    ) {
+        let tab = self
+            .tabs
+            .index_of(id)
+            .and_then(|index| self.tabs.all().get(index));
+        let Some(tasks) = tab.and_then(|t| t.viewport(list, rows)) else {
+            return;
+        };
+        if let Some(page) = self.ui.get(&id).and_then(|ui| ui.scrolls.as_ref()) {
+            page.asked(list, rows);
+        }
+        self.run_tasks(id, tasks, cx);
+        // Another list of it may need rows too: it is asked for after the next frame.
+        cx.notify();
+    }
+
     // --- Page events and tasks ---------------------------------------------------------------
 
     /// Clicks node `node` of the page of tab `id` (what a click in the page area does).
@@ -1775,6 +1799,9 @@ impl BrowserWindow {
         let new_page = ui.shown != shown && continued.is_none();
         if let Some(moved) = &continued {
             ui.inputs.follow(moved);
+            if let Some(scrolls) = &ui.scrolls {
+                scrolls.restarted();
+            }
         }
         ui.shown = shown;
         // Where the history entry gone back to was left. The page before it may show while it
@@ -1855,6 +1882,7 @@ impl BrowserWindow {
                 let scrolls = ui
                     .scrolls
                     .get_or_insert_with(|| scroll::PageScrolls::new(restore));
+                scrolls.sync(frame.tree(), frame.is_interactive());
                 let focused = ui.inputs.focused(window, cx);
                 let drawn = page::Drawn {
                     inputs: &ui.inputs,
@@ -1875,7 +1903,7 @@ impl BrowserWindow {
                     .w_full()
                     .p(px(8.))
                     .child(page::element(&frame, drawn, id, cx));
-                scroll::Area::new(AreaId::Page, around, content).into_any_element()
+                scroll::Area::new(AreaId::Page, Axis::Vertical, around, content).into_any_element()
             }
         };
         div()

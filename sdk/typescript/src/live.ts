@@ -68,6 +68,16 @@ export interface SubmitEvent extends EventBase {
   chosen(name: string): string | undefined;
 }
 
+/**
+ * The rows of a list that show, and those around them: the ones the browser asks the list to
+ * hold, `last` included. Rendered with fewer or others, the list shows room where they would be.
+ */
+export interface ViewportEvent extends EventBase {
+  readonly type: "viewport";
+  readonly first: number;
+  readonly last: number;
+}
+
 /** The origin's key-value store, in the browser. Needs the capability `OriginKvStore`. */
 export interface OriginStore {
   get(key: string): Promise<string | undefined>;
@@ -107,6 +117,7 @@ export interface Handlers<S> {
   readonly value?: Readonly<Record<string, Handler<S, ValueEvent>>>;
   readonly change?: Readonly<Record<string, Handler<S, ChangeEvent>>>;
   readonly submit?: Readonly<Record<string, Handler<S, SubmitEvent>>>;
+  readonly viewport?: Readonly<Record<string, Handler<S, ViewportEvent>>>;
 }
 
 /** A page whose logic runs on this server (`docs/PROTOCOL.md`, section 11). */
@@ -444,6 +455,10 @@ export class PageRun<S> {
         });
       case "submit":
         return call<SubmitEvent>("submit", on.submit, (b) => ({ ...b, ...submitted(this.page.route, this.fields(event.node, event.fields)) }));
+      case "viewport": {
+        const last = Math.min(event.last, rowsOf(tree.get(event.node)!) - 1);
+        return call<ViewportEvent>("viewport", on.viewport, (b) => ({ ...b, type: "viewport", first: event.first, last }));
+      }
       case "unknown":
         return;
     }
@@ -581,6 +596,9 @@ export class PageRun<S> {
         return event.edits >= editsOf(node) && controlOf(node.kind.element) !== "text" && userMayGive(tree, node, event.state);
       case "submit":
         return elementOfTag(node.kind.element) === "form" && [...within(tree, event.node)].some(([, n]) => elementOfTag(n.kind.element) === "button" && flag(n, "submits") && !isOff(n));
+      case "viewport":
+        // The list may have fewer rows by now.
+        return elementOfTag(node.kind.element) === "list" && event.first < rowsOf(node);
       case "unknown":
         return false;
     }
@@ -652,6 +670,12 @@ function flag(node: TreeNode, name: PropName): boolean {
 function str(node: TreeNode, name: PropName): string | undefined {
   const v = node.props.get(PROPERTIES[name].tag);
   return v?.type === "string" ? v.value : undefined;
+}
+
+/** How many rows list `node` says it has. */
+function rowsOf(node: TreeNode): number {
+  const v = node.props.get(PROPERTIES.total_rows.tag);
+  return v?.type === "count" ? v.value : 0;
 }
 
 /** A button that takes nothing now. */

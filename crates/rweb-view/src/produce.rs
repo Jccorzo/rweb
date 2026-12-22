@@ -383,10 +383,30 @@ fn index_u32(i: usize) -> u32 {
     u32::try_from(i).unwrap_or(u32::MAX)
 }
 
+/// What a node is matched by among its siblings, besides its element.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Mark<'a> {
+    /// The author's id.
+    Key(&'a str),
+    /// A row without one: which row it is, so the rows a list goes on holding stay the same
+    /// nodes when it takes in others.
+    Row(u32),
+}
+
+impl<'a> Mark<'a> {
+    fn of(kind: NodeKind, props: &'a Props) -> Option<Self> {
+        match props.key() {
+            Some(key) => Some(Self::Key(key)),
+            None if kind == NodeKind::Known(Element::Row) => props.row_index().map(Self::Row),
+            None => None,
+        }
+    }
+}
+
 /// Whether node `kind`/`props` of the last tree is the same node as `desc`: the same element
-/// and the same key (or both without one).
+/// and the same mark (or both without one).
 fn same(kind: NodeKind, props: &Props, desc: &Desc) -> bool {
-    kind == desc.kind && props.key() == desc.key()
+    kind == desc.kind && Mark::of(kind, props) == Mark::of(desc.kind, &desc.props)
 }
 
 /// The operations that turn `tree` into `desc`.
@@ -473,31 +493,31 @@ fn diff_children(
     {
         return Ok(old.iter().map(|id| Some(*id)).collect());
     }
-    let info: Vec<(NodeKind, Option<&str>)> = old
+    let info: Vec<(NodeKind, Option<Mark<'_>>)> = old
         .iter()
         .map(|id| {
             tree.get(*id)
                 .map_or((NodeKind::Known(Element::Box), None), |n| {
-                    (n.kind(), n.props().key())
+                    (n.kind(), Mark::of(n.kind(), n.props()))
                 })
         })
         .collect();
     let mut used = vec![false; old.len()];
-    let mut keyed: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    let mut keyed: BTreeMap<Mark<'_>, Vec<usize>> = BTreeMap::new();
     let mut unkeyed: Vec<usize> = Vec::new();
     for (i, (_, key)) in info.iter().enumerate() {
         match key {
-            Some(k) => keyed.entry(k).or_default().push(i),
+            Some(k) => keyed.entry(*k).or_default().push(i),
             None => unkeyed.push(i),
         }
     }
-    // Each new child's old index: by key among siblings, else the k-th unkeyed new child
+    // Each new child's old index: by mark among siblings, else the k-th unkeyed new child
     // with the k-th unkeyed old child, when the elements match.
     let mut matched: Vec<Option<usize>> = Vec::with_capacity(new.len());
     let mut nth_unkeyed = 0;
     for d in new {
-        let m = match d.key() {
-            Some(k) => keyed.get(k).and_then(|candidates| {
+        let m = match Mark::of(d.kind, &d.props) {
+            Some(k) => keyed.get(&k).and_then(|candidates| {
                 candidates
                     .iter()
                     .copied()

@@ -35,6 +35,16 @@ pub const Limits = struct {
     max_image_side: u32 = 8192,
     /// The images in the tree.
     max_images: u32 = 256,
+    /// The rows in one list at once.
+    max_list_rows: u32 = 1000,
+    /// The rows a list says it has.
+    max_total_rows: u32 = 1_000_000,
+    /// The pixels a list says each of its rows is high.
+    max_row_height: u32 = 8192,
+    /// The pixels a list's rows come to, by what it says.
+    max_list_height: u32 = 8 << 20,
+    /// Lists inside one another.
+    max_list_depth: u32 = 2,
     max_tree_bytes: usize = 16 << 20,
     max_ops: u32 = 131_072,
     max_batch_bytes: usize = 16 << 20,
@@ -231,8 +241,9 @@ pub const TreeError = error{
     /// An edit count over the user's edits this side has heard of: none, since the SDK reads no
     /// event of a control.
     EditsAhead,
-    /// A heading's level that is not 1 to 6, or an image's width or height that is 0 or over
-    /// `max_image_side`.
+    /// A heading's level that is not 1 to 6, an image's width or height that is 0 or over
+    /// `max_image_side`, a list's total over `max_total_rows`, or its rows' height that is 0 or
+    /// over `max_row_height`.
     OutOfRange,
     OutOfMemory,
 } || ValueError;
@@ -244,10 +255,11 @@ pub const TreeCheck = error{
     TreeTooLarge,
     /// An option outside a select or radio group, or something else in one; a form in a form; a
     /// button, control or link in a button, checkbox or switch; a run of text outside a paragraph
-    /// or heading, or something else in one; something the user acts on in a link.
+    /// or heading, or something else in one; something the user acts on in a link; a row or a
+    /// `list_rest` outside a list, something else in one, or something after its `list_rest`.
     Misplaced,
     /// A link without its `href`, a heading without its level, an image without its `src`, width
-    /// or height.
+    /// or height, a list without its total or its rows' height, a row without its index.
     MissingProperty,
     TooManyRuns,
     TooManyImages,
@@ -255,6 +267,16 @@ pub const TreeCheck = error{
     TooManyControls,
     /// Two controls of one form with one name.
     DuplicateName,
+    /// A row whose index is not below its list's total.
+    RowOutside,
+    /// A row whose index is not after the row's before it.
+    RowOrder,
+    TooManyRows,
+    /// A list whose rows, each as high as it says, come to more than `max_list_height`.
+    ListTooHigh,
+    ListTooDeep,
+    /// A list that does not hold all its rows and has no `list_rest` that says so.
+    MissingRest,
     OutOfMemory,
 };
 
@@ -289,6 +311,8 @@ fn required(tag: u32) []const vocab.Property {
         .heading => &.{.heading_level},
         .link, .link_box => &.{.href},
         .image => &.{ .src, .image_width, .image_height },
+        .list => &.{ .total_rows, .row_height },
+        .row => &.{.row_index},
         else => &.{},
     };
 }
@@ -298,6 +322,8 @@ fn inRange(p: vocab.Prop, limits: Limits) bool {
     return switch (p) {
         .heading_level => |n| n >= 1 and n <= 6,
         .image_width, .image_height => |n| n >= 1 and n <= limits.max_image_side,
+        .total_rows => |n| n <= limits.max_total_rows,
+        .row_height => |n| n >= 1 and n <= limits.max_row_height,
         else => true,
     };
 }
@@ -343,6 +369,13 @@ const Node = struct {
             if (p.tag == tag) return i;
         }
         return null;
+    }
+
+    /// The count its property `property` holds, 0 when it has none.
+    fn number(n: *const Node, property: vocab.Property) u32 {
+        const at = n.find(@backingInt(property)) orelse return 0;
+        var r = wire.Reader.init(n.props.items[at].value);
+        return r.integer() catch 0;
     }
 };
 
@@ -567,7 +600,8 @@ pub const Tree = struct {
     /// node is reachable from the root (or the tree is empty), none is deeper than
     /// `max_depth` levels, its text and string values fit `max_tree_bytes`, forms, controls and
     /// options are where they may be, each form's names different, and so are runs of text, links
-    /// and images, each with the properties it must have.
+    /// and images, each with the properties it must have; and each long list holds rows it has,
+    /// in order, and says so when they are not all.
     pub fn check(t: *const Tree) TreeCheck!void {
         if (t.root == 0) return if (t.nodes.count() == 0) {} else error.Unattached;
         const Item = struct {
@@ -578,6 +612,10 @@ pub const Tree = struct {
             in_list: bool = false,
             in_text: bool = false,
             in_link: bool = false,
+            /// Its parent is a long list.
+            in_rows: bool = false,
+            /// The long lists it is in.
+            lists: u32 = 0,
         };
         var stack: std.ArrayList(Item) = .empty;
         defer stack.deinit(t.gpa);
@@ -623,6 +661,12 @@ pub const Tree = struct {
                 images += 1;
                 if (images > t.limits.max_images) return error.TooManyImages;
             }
+            const long = isOne(node.element, &.{.list});
+            if (item.in_rows != isOne(node.element, &.{ .row, .list_rest })) return error.Misplaced;
+            if (long) {
+                if (item.lists >= t.limits.max_list_depth) return error.ListTooDeep;
+                try t.checkList(node);
+            }
             if (form) names.clearRetainingCapacity();
             if (control and item.in_form) if (node.find(@backingInt(vocab.Property.name))) |at| {
                 if ((try names.getOrPut(t.gpa, node.props.items[at].value)).found_existing) return error.DuplicateName;
@@ -636,9 +680,38 @@ pub const Tree = struct {
                 .in_list = list,
                 .in_text = text,
                 .in_link = item.in_link or isOne(node.element, &.{.link_box}),
+                .in_rows = long,
+                .lists = item.lists + @intFromBool(long),
             });
         }
         if (reached != t.nodes.count()) return error.Unattached;
+    }
+
+    /// What the long list `list` holds: rows, each once and in the order of their indices, all
+    /// below its total, then at most one `list_rest`, which it must have when it does not hold all
+    /// its rows.
+    fn checkList(t: *const Tree, list: *const Node) TreeCheck!void {
+        const total = list.number(.total_rows);
+        if (@as(u64, total) * list.number(.row_height) > t.limits.max_list_height) return error.ListTooHigh;
+        var next: u32 = 0;
+        var held: u32 = 0;
+        var rest = false;
+        for (list.children.items) |id| {
+            if (rest) return error.Misplaced;
+            const node = t.nodes.getPtr(id).?;
+            if (isOne(node.element, &.{.list_rest})) {
+                rest = true;
+                continue;
+            }
+            if (!isOne(node.element, &.{.row})) return error.Misplaced;
+            held += 1;
+            if (held > t.limits.max_list_rows) return error.TooManyRows;
+            const index = node.number(.row_index);
+            if (index >= total) return error.RowOutside;
+            if (index < next) return error.RowOrder;
+            next = index + 1;
+        }
+        if (held < total and !rest) return error.MissingRest;
     }
 
     /// The pending patch's bytes; `takePatch` forgets them.
@@ -953,4 +1026,76 @@ test "a page that hears no edit cannot write over one" {
     const before = t.pendingPatch().len;
     try testing.expectError(error.EditsAhead, t.set(input, &.{.{ .edits = 1 }}));
     try testing.expectEqual(before, t.pendingPatch().len);
+}
+
+test "a long list is checked as a reader checks it" {
+    var t = Tree.init(testing.allocator, .{ .max_list_rows = 3, .max_total_rows = 50, .max_row_height = 40, .max_list_height = 1000 });
+    defer t.deinit();
+    const root = try t.create(.box);
+    try t.setRoot(root);
+    const list = try t.create(.list);
+    try t.append(root, list);
+    try testing.expectError(error.MissingProperty, t.check());
+    try testing.expectError(error.OutOfRange, t.set(list, &.{.{ .total_rows = 51 }}));
+    for ([_]u32{ 0, 41 }) |n| try testing.expectError(error.OutOfRange, t.set(list, &.{.{ .row_height = n }}));
+    try t.set(list, &.{ .{ .total_rows = 0 }, .{ .row_height = 40 } });
+    try t.check();
+    // It holds no row and has some: it must say so, with nothing after it.
+    try t.set(list, &.{.{ .total_rows = 25 }});
+    try testing.expectError(error.MissingRest, t.check());
+    const rest = try t.create(.list_rest);
+    try t.append(list, rest);
+    try t.check();
+    try t.set(list, &.{.{ .total_rows = 26 }});
+    try testing.expectError(error.ListTooHigh, t.check());
+    try t.set(list, &.{.{ .total_rows = 5 }});
+    const first = try t.create(.row);
+    try t.insert(list, 0, first);
+    try testing.expectError(error.MissingProperty, t.check());
+    try t.set(first, &.{.{ .row_index = 2 }});
+    try t.check();
+    try t.append(list, first);
+    try testing.expectError(error.Misplaced, t.check());
+    try t.insert(list, 0, first);
+    // Rows are in order, each once, and below the total.
+    const second = try t.create(.row);
+    try t.insert(list, 1, second);
+    for ([_]u32{ 0, 1, 2 }) |n| {
+        try t.set(second, &.{.{ .row_index = n }});
+        try testing.expectError(error.RowOrder, t.check());
+    }
+    try t.set(second, &.{.{ .row_index = 5 }});
+    try testing.expectError(error.RowOutside, t.check());
+    try t.set(second, &.{.{ .row_index = 4 }});
+    try t.check();
+    for ([_]u32{ 0, 1 }) |n| {
+        const more = try t.create(.row);
+        try t.insert(list, n, more);
+        try t.set(more, &.{.{ .row_index = n }});
+        try if (n == 0) t.check() else testing.expectError(error.TooManyRows, t.check());
+        if (n == 1) try t.remove(more);
+    }
+    // Only rows and what is said of the others are in a list, and those nowhere else.
+    try t.append(root, second);
+    try testing.expectError(error.Misplaced, t.check());
+    try t.remove(second);
+    const box = try t.create(.box);
+    try t.insert(list, 0, box);
+    try testing.expectError(error.Misplaced, t.check());
+    try t.append(root, rest);
+    try t.append(root, box);
+    try testing.expectError(error.Misplaced, t.check());
+    try t.append(list, rest);
+    // A list in a row of a list, and no deeper.
+    var row = first;
+    for (0..2) |depth| {
+        const inner = try t.create(.list);
+        try t.set(inner, &.{ .{ .total_rows = 1 }, .{ .row_height = 1 } });
+        const only = try t.create(.row);
+        try t.set(only, &.{.{ .row_index = 0 }});
+        try t.append(inner, only);
+        try t.append(row, inner);
+        try if (depth == 0) t.check() else testing.expectError(error.ListTooDeep, t.check());
+        row = only;
+    }
 }

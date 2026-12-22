@@ -536,8 +536,7 @@ fn serve_gated_guest_example() -> (
 }
 
 /// The example, its interactive pages' logic running `on`, whose requests to addresses under
-/// `gated` wait for a permit of the
-/// returned gate each, and give it back when answered.
+/// `gated` wait as [`serve_gated`] says.
 fn serve_gated_example(
     on: On,
     gated: &'static str,
@@ -546,12 +545,23 @@ fn serve_gated_example(
     String,
     std::sync::Arc<tokio::sync::Semaphore>,
 ) {
+    let config = on.config(rweb_server::http::ServerConfig::default());
+    let router = rweb_example_orders::router(&orders::server_with(config));
+    serve_gated(router, gated)
+}
+
+/// What `router` answers, whose requests to addresses under `gated` wait for a permit of the
+/// returned gate each, and give it back when answered.
+fn serve_gated(
+    router: axum::Router,
+    gated: &'static str,
+) -> (
+    tokio::runtime::Runtime,
+    String,
+    std::sync::Arc<tokio::sync::Semaphore>,
+) {
     use hyper_util::rt::TokioIo;
     use tower::ServiceExt;
-    let router = {
-        let config = on.config(rweb_server::http::ServerConfig::default());
-        rweb_example_orders::router(&orders::server_with(config))
-    };
     let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)

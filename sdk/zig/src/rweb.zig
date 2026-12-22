@@ -35,6 +35,7 @@ pub const Page = guest.Page;
 pub const Start = guest.Start;
 pub const Answer = guest.Answer;
 pub const Request = guest.Request;
+pub const Rows = guest.Rows;
 pub const Capability = caps.Capability;
 pub const Prop = vocab.Prop;
 pub const Element = vocab.Element;

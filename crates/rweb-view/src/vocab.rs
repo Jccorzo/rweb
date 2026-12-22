@@ -8,7 +8,7 @@ use crate::url::Url;
 use crate::value::{Color, Content, Length, Props};
 
 /// The vocabulary level this crate reads and writes.
-pub const LEVEL: u32 = 4;
+pub const LEVEL: u32 = 5;
 
 /// The schemes an absolute URL in a page or document may have: the one list of them
 /// ([`crate::url`]).
@@ -102,6 +102,9 @@ pub mod event {
     /// `submit`: The user submitted a form: how many named controls it has, then each in tree
     /// order: its node id, its name (a string), its edit count and its state.
     pub const SUBMIT: u32 = 7;
+    /// `viewport`: A list needs other rows than it holds, for where the user scrolled to: the
+    /// first and the last it should hold, counted from 0 (two integers, both included).
+    pub const VIEWPORT: u32 = 17;
 }
 
 /// An element: what a node is.
@@ -156,11 +159,24 @@ pub enum Element {
     /// A box that leads, as a whole, to its `href`: the browser follows it, and the page is not
     /// asked.
     LinkBox,
+    /// A box whose content scrolls inside it along its `scroll_axis`: the reader says where it
+    /// is scrolled to, and the page is not told.
+    Scroll,
+    /// A long list: it says how many rows it has (`total_rows`) and about how high one is
+    /// (`row_height`), and holds only some of them, each a `row`, in order; a list that does
+    /// not hold all of them has a `list_rest` after them (docs/VIEW.md, section 16).
+    List,
+    /// A row of a list: a box, at the place its `row_index` says.
+    Row,
+    /// What a list says where only the rows it holds are shown: that they are not all, and a
+    /// link to the others if there is one. A reader that asks for the rows it needs does not
+    /// draw it.
+    ListRest,
 }
 
 impl Element {
     /// Every one, in tag order.
-    pub const ALL: [Self; 19] = [Self::Box, Self::Text, Self::Form, Self::Button, Self::TextInput, Self::TextArea, Self::Checkbox, Self::Switch, Self::RadioGroup, Self::Select, Self::Option, Self::Paragraph, Self::Heading, Self::Strong, Self::Emphasis, Self::Code, Self::Link, Self::Image, Self::LinkBox];
+    pub const ALL: [Self; 23] = [Self::Box, Self::Text, Self::Form, Self::Button, Self::TextInput, Self::TextArea, Self::Checkbox, Self::Switch, Self::RadioGroup, Self::Select, Self::Option, Self::Paragraph, Self::Heading, Self::Strong, Self::Emphasis, Self::Code, Self::Link, Self::Image, Self::LinkBox, Self::Scroll, Self::List, Self::Row, Self::ListRest];
 
     /// Its tag.
     pub const fn tag(self) -> u32 {
@@ -184,6 +200,10 @@ impl Element {
             Self::Link => 17,
             Self::Image => 18,
             Self::LinkBox => 19,
+            Self::Scroll => 24,
+            Self::List => 25,
+            Self::Row => 26,
+            Self::ListRest => 27,
         }
     }
 
@@ -209,6 +229,10 @@ impl Element {
             17 => Some(Self::Link),
             18 => Some(Self::Image),
             19 => Some(Self::LinkBox),
+            24 => Some(Self::Scroll),
+            25 => Some(Self::List),
+            26 => Some(Self::Row),
+            27 => Some(Self::ListRest),
             _ => None,
         }
     }
@@ -235,6 +259,10 @@ impl Element {
             Self::Link => "link",
             Self::Image => "image",
             Self::LinkBox => "link_box",
+            Self::Scroll => "scroll",
+            Self::List => "list",
+            Self::Row => "row",
+            Self::ListRest => "list_rest",
         }
     }
 
@@ -260,6 +288,10 @@ impl Element {
             "link" => Some(Self::Link),
             "image" => Some(Self::Image),
             "link_box" => Some(Self::LinkBox),
+            "scroll" => Some(Self::Scroll),
+            "list" => Some(Self::List),
+            "row" => Some(Self::Row),
+            "list_rest" => Some(Self::ListRest),
             _ => None,
         }
     }
@@ -286,6 +318,10 @@ impl Element {
             Self::Link => 4,
             Self::Image => 4,
             Self::LinkBox => 4,
+            Self::Scroll => 5,
+            Self::List => 5,
+            Self::Row => 5,
+            Self::ListRest => 5,
         }
     }
 
@@ -311,6 +347,10 @@ impl Element {
             Self::Link => Content::Text,
             Self::Image => Content::Text,
             Self::LinkBox => Content::Children,
+            Self::Scroll => Content::Children,
+            Self::List => Content::Children,
+            Self::Row => Content::Children,
+            Self::ListRest => Content::Children,
         }
     }
 
@@ -337,6 +377,10 @@ impl Element {
             Self::Link => Some(Self::Text),
             Self::Image => Some(Self::Text),
             Self::LinkBox => Some(Self::Box),
+            Self::Scroll => Some(Self::Box),
+            Self::List => Some(Self::Box),
+            Self::Row => Some(Self::Box),
+            Self::ListRest => Some(Self::Box),
         }
     }
 }
@@ -870,6 +914,62 @@ impl Report {
     }
 }
 
+/// The one direction a scroll container scrolls in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ScrollAxis {
+    /// Up and down (the default).
+    Vertical,
+    /// From side to side: its children are in a row, each as wide as it asks to be.
+    Horizontal,
+}
+
+impl ScrollAxis {
+    /// Every value, in order.
+    pub const ALL: [Self; 2] = [Self::Vertical, Self::Horizontal];
+
+    /// Its number on the wire.
+    pub const fn value(self) -> u32 {
+        match self {
+            Self::Vertical => 0,
+            Self::Horizontal => 1,
+        }
+    }
+
+    /// The value numbered `value`.
+    pub const fn from_value(value: u32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Vertical),
+            1 => Some(Self::Horizontal),
+            _ => None,
+        }
+    }
+
+    /// Its name in the vocabulary.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Vertical => "vertical",
+            Self::Horizontal => "horizontal",
+        }
+    }
+
+    /// The one named `name`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "vertical" => Some(Self::Vertical),
+            "horizontal" => Some(Self::Horizontal),
+            _ => None,
+        }
+    }
+
+    /// The vocabulary level it appeared in.
+    pub const fn level(self) -> u32 {
+        match self {
+            Self::Vertical => 5,
+            Self::Horizontal => 5,
+        }
+    }
+}
+
 /// The type of a property's value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ValueType {
@@ -897,6 +997,8 @@ pub enum ValueType {
     Report,
     /// A URL a page may lead to or load ([`crate::url`]).
     Url,
+    /// A value of the `scroll_axis` enum.
+    ScrollAxis,
 }
 
 impl ValueType {
@@ -915,6 +1017,7 @@ impl ValueType {
             Self::Cursor => "enum:cursor",
             Self::Report => "enum:report",
             Self::Url => "url",
+            Self::ScrollAxis => "enum:scroll_axis",
         }
     }
 }
@@ -946,6 +1049,8 @@ pub enum Value {
     Report(Report),
     /// A `url`.
     Url(Url),
+    /// A `enum:scroll_axis`.
+    ScrollAxis(ScrollAxis),
 }
 
 impl Value {
@@ -964,6 +1069,7 @@ impl Value {
             Self::Cursor(_) => ValueType::Cursor,
             Self::Report(_) => ValueType::Report,
             Self::Url(_) => ValueType::Url,
+            Self::ScrollAxis(_) => ValueType::ScrollAxis,
         }
     }
 
@@ -976,6 +1082,7 @@ impl Value {
             Self::Justify(v) => Some(v.value()),
             Self::Cursor(v) => Some(v.value()),
             Self::Report(v) => Some(v.value()),
+            Self::ScrollAxis(v) => Some(v.value()),
             _ => None,
         }
     }
@@ -1007,6 +1114,10 @@ impl Value {
                 Some(v) => Some(Self::Report(v)),
                 None => None,
             },
+            ValueType::ScrollAxis => match ScrollAxis::from_value(code) {
+                Some(v) => Some(Self::ScrollAxis(v)),
+                None => None,
+            },
             _ => None,
         }
     }
@@ -1020,6 +1131,7 @@ impl Value {
             Self::Justify(v) => Some(v.name()),
             Self::Cursor(v) => Some(v.name()),
             Self::Report(v) => Some(v.name()),
+            Self::ScrollAxis(v) => Some(v.name()),
             _ => None,
         }
     }
@@ -1033,6 +1145,7 @@ impl Value {
             ValueType::Justify => Justify::from_name(name).map(Self::Justify),
             ValueType::Cursor => Cursor::from_name(name).map(Self::Cursor),
             ValueType::Report => Report::from_name(name).map(Self::Report),
+            ValueType::ScrollAxis => ScrollAxis::from_name(name).map(Self::ScrollAxis),
             _ => None,
         }
     }
@@ -1127,11 +1240,22 @@ pub enum Prop {
     /// An image's own height, in pixels: its box has it before the bytes arrive. Every image
     /// must have one.
     ImageHeight,
+    /// The one direction a scroll container scrolls in (vertical when absent).
+    ScrollAxis,
+    /// The most a scroll container is high: content longer than it scrolls.
+    MaxHeight,
+    /// How many rows a list has, held or not. Every list must say it.
+    TotalRows,
+    /// About how high a row of a list is, in pixels: the room of a row the reader has not drawn
+    /// yet. Every list must say it.
+    RowHeight,
+    /// Which of its list's rows a row is, counted from 0. Every row must say it.
+    RowIndex,
 }
 
 impl Prop {
     /// Every one, in tag order.
-    pub const ALL: [Self; 40] = [Self::Key, Self::Label, Self::Role, Self::Clickable, Self::Flow, Self::PaddingTop, Self::PaddingRight, Self::PaddingBottom, Self::PaddingLeft, Self::Gap, Self::Grow, Self::FullWidth, Self::FullHeight, Self::Align, Self::Justify, Self::TextSize, Self::Bold, Self::BorderWidth, Self::CornerRadius, Self::Cursor, Self::Background, Self::TextColor, Self::BorderColor, Self::Name, Self::Value, Self::Checked, Self::Edits, Self::Disabled, Self::ReadOnly, Self::Required, Self::Placeholder, Self::MaxLength, Self::Pending, Self::Submits, Self::Report, Self::Href, Self::HeadingLevel, Self::Src, Self::ImageWidth, Self::ImageHeight];
+    pub const ALL: [Self; 45] = [Self::Key, Self::Label, Self::Role, Self::Clickable, Self::Flow, Self::PaddingTop, Self::PaddingRight, Self::PaddingBottom, Self::PaddingLeft, Self::Gap, Self::Grow, Self::FullWidth, Self::FullHeight, Self::Align, Self::Justify, Self::TextSize, Self::Bold, Self::BorderWidth, Self::CornerRadius, Self::Cursor, Self::Background, Self::TextColor, Self::BorderColor, Self::Name, Self::Value, Self::Checked, Self::Edits, Self::Disabled, Self::ReadOnly, Self::Required, Self::Placeholder, Self::MaxLength, Self::Pending, Self::Submits, Self::Report, Self::Href, Self::HeadingLevel, Self::Src, Self::ImageWidth, Self::ImageHeight, Self::ScrollAxis, Self::MaxHeight, Self::TotalRows, Self::RowHeight, Self::RowIndex];
 
     /// Its tag.
     pub const fn tag(self) -> u32 {
@@ -1176,6 +1300,11 @@ impl Prop {
             Self::Src => 75,
             Self::ImageWidth => 77,
             Self::ImageHeight => 79,
+            Self::ScrollAxis => 121,
+            Self::MaxHeight => 123,
+            Self::TotalRows => 125,
+            Self::RowHeight => 127,
+            Self::RowIndex => 129,
         }
     }
 
@@ -1222,6 +1351,11 @@ impl Prop {
             75 => Some(Self::Src),
             77 => Some(Self::ImageWidth),
             79 => Some(Self::ImageHeight),
+            121 => Some(Self::ScrollAxis),
+            123 => Some(Self::MaxHeight),
+            125 => Some(Self::TotalRows),
+            127 => Some(Self::RowHeight),
+            129 => Some(Self::RowIndex),
             _ => None,
         }
     }
@@ -1269,6 +1403,11 @@ impl Prop {
             Self::Src => "src",
             Self::ImageWidth => "image_width",
             Self::ImageHeight => "image_height",
+            Self::ScrollAxis => "scroll_axis",
+            Self::MaxHeight => "max_height",
+            Self::TotalRows => "total_rows",
+            Self::RowHeight => "row_height",
+            Self::RowIndex => "row_index",
         }
     }
 
@@ -1315,6 +1454,11 @@ impl Prop {
             "src" => Some(Self::Src),
             "image_width" => Some(Self::ImageWidth),
             "image_height" => Some(Self::ImageHeight),
+            "scroll_axis" => Some(Self::ScrollAxis),
+            "max_height" => Some(Self::MaxHeight),
+            "total_rows" => Some(Self::TotalRows),
+            "row_height" => Some(Self::RowHeight),
+            "row_index" => Some(Self::RowIndex),
             _ => None,
         }
     }
@@ -1362,6 +1506,11 @@ impl Prop {
             Self::Src => 4,
             Self::ImageWidth => 4,
             Self::ImageHeight => 4,
+            Self::ScrollAxis => 5,
+            Self::MaxHeight => 5,
+            Self::TotalRows => 5,
+            Self::RowHeight => 5,
+            Self::RowIndex => 5,
         }
     }
 
@@ -1408,6 +1557,11 @@ impl Prop {
             Self::Src => ValueType::Url,
             Self::ImageWidth => ValueType::Count,
             Self::ImageHeight => ValueType::Count,
+            Self::ScrollAxis => ValueType::ScrollAxis,
+            Self::MaxHeight => ValueType::Length,
+            Self::TotalRows => ValueType::Count,
+            Self::RowHeight => ValueType::Count,
+            Self::RowIndex => ValueType::Count,
         }
     }
 }
@@ -1939,5 +2093,71 @@ impl Props {
     /// Sets `image_height`.
     pub fn set_image_height(&mut self, value: u32) {
         self.put(Prop::ImageHeight, Value::Count(value));
+    }
+
+    /// `scroll_axis`: The one direction a scroll container scrolls in (vertical when absent).
+    pub fn scroll_axis(&self) -> Option<ScrollAxis> {
+        match self.get(Prop::ScrollAxis) {
+            Some(Value::ScrollAxis(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `scroll_axis`.
+    pub fn set_scroll_axis(&mut self, value: ScrollAxis) {
+        self.put(Prop::ScrollAxis, Value::ScrollAxis(value));
+    }
+
+    /// `max_height`: The most a scroll container is high: content longer than it scrolls.
+    pub fn max_height(&self) -> Option<Length> {
+        match self.get(Prop::MaxHeight) {
+            Some(Value::Length(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `max_height`.
+    pub fn set_max_height(&mut self, value: Length) {
+        self.put(Prop::MaxHeight, Value::Length(value));
+    }
+
+    /// `total_rows`: How many rows a list has, held or not. Every list must say it.
+    pub fn total_rows(&self) -> Option<u32> {
+        match self.get(Prop::TotalRows) {
+            Some(Value::Count(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `total_rows`.
+    pub fn set_total_rows(&mut self, value: u32) {
+        self.put(Prop::TotalRows, Value::Count(value));
+    }
+
+    /// `row_height`: About how high a row of a list is, in pixels: the room of a row the reader
+    /// has not drawn yet. Every list must say it.
+    pub fn row_height(&self) -> Option<u32> {
+        match self.get(Prop::RowHeight) {
+            Some(Value::Count(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `row_height`.
+    pub fn set_row_height(&mut self, value: u32) {
+        self.put(Prop::RowHeight, Value::Count(value));
+    }
+
+    /// `row_index`: Which of its list's rows a row is, counted from 0. Every row must say it.
+    pub fn row_index(&self) -> Option<u32> {
+        match self.get(Prop::RowIndex) {
+            Some(Value::Count(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `row_index`.
+    pub fn set_row_index(&mut self, value: u32) {
+        self.put(Prop::RowIndex, Value::Count(value));
     }
 }

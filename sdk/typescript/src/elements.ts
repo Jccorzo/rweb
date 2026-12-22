@@ -99,6 +99,26 @@ export function link_box(props: Props = {}, ...children: Desc[]): Desc {
   return element("link_box", props, children);
 }
 
+/** A box whose content scrolls inside it along its `scroll_axis`: the reader says where it is scrolled to, and the page is not told. */
+export function scroll(props: Props = {}, ...children: Desc[]): Desc {
+  return element("scroll", props, children);
+}
+
+/** A long list: it says how many rows it has (`total_rows`) and about how high one is (`row_height`), and holds only some of them, each a `row`, in order; a list that does not hold all of them has a `list_rest` after them (docs/VIEW.md, section 16). */
+export function list(props: Props = {}, ...children: Desc[]): Desc {
+  return element("list", props, children);
+}
+
+/** A row of a list: a box, at the place its `row_index` says. */
+export function row(props: Props = {}, ...children: Desc[]): Desc {
+  return element("row", props, children);
+}
+
+/** What a list says where only the rows it holds are shown: that they are not all, and a link to the others if there is one. A reader that asks for the rows it needs does not draw it. */
+export function list_rest(props: Props = {}, ...children: Desc[]): Desc {
+  return element("list_rest", props, children);
+}
+
 /** A length of `value` in px: Pixels. */
 export function px(value: number): Length {
   return length(value, "px");

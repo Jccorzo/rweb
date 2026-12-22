@@ -141,6 +141,7 @@ id; what follows depends on the event:
 | 3 | `value` | the edit count (an integer), then the value: UTF-8, to the end of the payload |
 | 5 | `change` | the edit count (an integer), then the new state (below) |
 | 7 | `submit` | the number of fields (an integer), then each field: the control's node id (an integer), its name (its length, then UTF-8), its edit count (an integer) and its state |
+| 17 | `viewport` | the first and the last row (two integers), counted from 0, both included |
 
 A control's **state** is one byte, and for two of them a string (its length as an integer, then
 UTF-8):
@@ -153,10 +154,11 @@ UTF-8):
 | 3 | an option chosen (a radio group or select) | the option's `value` |
 | 4 | no option chosen | nothing |
 
-Any other byte is `bad_state`. Section 14 says when each event is sent and what the counts
-mean. An unknown event with an odd tag is kept as unknown (its node and the rest of its payload) for
-the receiver to ignore; an unknown even tag is `unknown_record`. The batch limits on bytes and
-records apply.
+Any other byte is `bad_state`. A `viewport` whose first row is after its last is `bad_range`, and
+one of more than `max_list_rows` rows `too_many_rows`. Sections 14 and 16 say when each event is
+sent and what the counts mean. An unknown event with an odd tag is kept as unknown (its node and
+the rest of its payload) for the receiver to ignore; an unknown even tag is `unknown_record`. The
+batch limits on bytes and records apply.
 
 ## 3. Applying a batch
 
@@ -180,8 +182,8 @@ operation's record):
   removed) before the batch ends.
 - `set`, `clear`: the node exists (`no_such_node`). Known properties are set or cleared;
   skippable unknown ones are ignored. A URL is at most `max_url_bytes` (`url_too_long`); a
-  `heading_level` is 1 to 6, and an `image_width` or `image_height` 1 to `max_image_side`
-  (`out_of_range`).
+  `heading_level` is 1 to 6, an `image_width` or `image_height` 1 to `max_image_side`, a
+  `total_rows` 0 to `max_total_rows`, and a `row_height` 1 to `max_row_height` (`out_of_range`).
 - `text`: the node holds text (`not_text`); the text is at most `max_text_bytes`, and at most
   `max_input_bytes` on a text input (`input_too_long`).
 - `insert`: the parent exists and holds children (`not_container`); the child exists, is not
@@ -215,9 +217,16 @@ After the last operation, in this order (at the offset equal to the batch's leng
    inside a `button`, `checkbox` or `switch`;
 9. a node has what its element cannot do without (`missing_property`, naming both): a `link` or
    `link_box` its `href`, a `heading` its `heading_level`, an `image` its `src`, `image_width`
-   and `image_height`;
+   and `image_height`, a `list` its `total_rows` and `row_height`, a `row` its `row_index`;
 10. a `paragraph` or `heading` has at most `max_runs` children (`too_many_runs`);
-11. no node is deeper than `max_depth` levels, the root being level 1 (`too_deep`).
+11. long lists hold what they may. A `row` or `list_rest` is a child of a `list` (`misplaced`),
+    and a list is inside at most `max_list_depth` lists, itself counted (`list_too_deep`). Then
+    each list: its `total_rows` times its `row_height` is at most `max_list_height`
+    (`list_too_high`); it holds nothing but rows and, after them, at most one `list_rest`
+    (`misplaced`), at most `max_list_rows` rows (`too_many_rows`), each with an index below its
+    `total_rows` (`row_outside`) and above the row's before it (`row_order`: no two rows have one
+    index); and one that does not hold all its rows has a `list_rest` (`missing_rest`);
+12. no node is deeper than `max_depth` levels, the root being level 1 (`too_deep`).
 
 An element a reader does not know counts as the element it draws instead (section 6). Checks 8
 to 10 are made node by node.
@@ -226,14 +235,15 @@ A reader that keeps the user's side of the controls also refuses a batch whose w
 control is based on an edit count its producer cannot have (`edits_backwards`, `edits_ahead`,
 at the operation that carries the count): section 14.
 
-A batch may exceed the node bound in the middle (create, then remove) as long as it holds at the
-end.
+A batch may exceed the node bound, and hold a list's rows out of order or twice, in the middle
+(create, then remove) as long as it holds at the end.
 
 Cost: an `insert` walks up from the parent (at most `max_depth` steps) and scans the old and new
 parent's children; the depth check at the end visits the subtrees the batch inserted or made
 root, or the whole tree when that is cheaper; the checks on controls visit the same subtrees and
-the forms and lists around them, and those on text and links the same subtrees and the nodes a
-`set` or `clear` could have broken. Nothing recurses on the input's depth.
+the forms and lists around them, and those on text and links and on long lists the same subtrees
+and the nodes a `set`, `clear`, `insert` or `remove` could have broken. Nothing recurses on the
+input's depth, and nothing is counted up to, or allocated by, a number a list declares.
 
 ## 4. Limits
 
@@ -256,6 +266,11 @@ Limits are always on. One `Limits` value is passed to every decode, apply and re
 | `max_url_bytes` | 8 KiB | one URL (as long as the browser follows) |
 | `max_image_side` | 8,192 | the pixels of an image's width, and of its height |
 | `max_images` | 256 | images in the tree |
+| `max_list_rows` | 1,000 | rows a list holds at once, and rows one `viewport` event asks for |
+| `max_total_rows` | 1,000,000 | rows a list says it has |
+| `max_row_height` | 8,192 | the pixels a list says a row is high |
+| `max_list_height` | 8,388,608 | the pixels of a list: its rows times the height it says they have |
+| `max_list_depth` | 2 | lists inside one another |
 
 The depth and node defaults are the bounds on an interactive page in the browser and the wasm
 shell: a text node counts as a level and as a node, and a failure shown in place is two nodes (a
@@ -283,7 +298,8 @@ Every refusal is an error code and a byte offset into the batch:
 | `url_too_long`, `out_of_range` | the operation's record |
 | `edits_backwards`, `edits_ahead` | the record of the operation that carries the count |
 | `submit_too_large` | the event's record |
-| `unattached`, `too_many_nodes`, `tree_too_large`, `too_many_images`, `misplaced`, `too_many_options`, `duplicate_name`, `too_many_controls`, `missing_property`, `too_many_runs`, `too_deep` (at the end) | the batch's length (`too_many_controls` in a submit event: its number of fields) |
+| `bad_range`, `too_many_rows` (in an event) | the first row's first byte |
+| `unattached`, `too_many_nodes`, `tree_too_large`, `too_many_images`, `misplaced`, `too_many_options`, `duplicate_name`, `too_many_controls`, `missing_property`, `too_many_runs`, `list_too_deep`, `list_too_high`, `too_many_rows`, `row_outside`, `row_order`, `missing_rest`, `too_deep` (at the end) | the batch's length (`too_many_controls` in a submit event: its number of fields) |
 
 ## 6. What a reader does with what it does not know
 
@@ -301,7 +317,9 @@ that holds the same kind of content, and a producer always sends it, so an older
 form as boxes and text: each control's label, each text input's value and each option, without
 a way to change them. It shows a paragraph or heading as a box with each run's words, a link as
 its words, an image as its alternative text, and a box that is a link as a box: everything there
-is to read, with nowhere to go.
+is to read, with nowhere to go. It shows a scroll container as a box with all that is in it, and a
+long list as the rows it holds, then how many there are in all and the link to them: not all of
+them, and it says so (section 16).
 
 ## 7. One tree, one encoding
 
@@ -371,8 +389,9 @@ The vocabulary covers what interactive pages build today with the SDK's `rweb::u
 (`docs/RUNTIME.md`): `div`, `h_flex` and `v_flex` are all a `box`; text is a `text` node; the controls (`form`,
 `button`, `text_input`, `text_area`, `checkbox`, `switch`, `radio_group`, `select` and their
 options) are the elements of those names, with the properties their methods name, and take the
-same styles. So are `paragraph`, `heading`, `image` and `link_box`, which take them too, and the
-runs `strong`, `emphasis`, `code` and `link`, which take none (section 15).
+same styles. So are `paragraph`, `heading`, `image` and `link_box`, which take them too, the
+runs `strong`, `emphasis`, `code` and `link`, which take none (section 15), and `scroll`, `list`,
+`row` and `list_rest` (section 16).
 `style::box_props(kind, styles)` turns a node's kind and its style calls, as the SDK records
 them (`p_2`, `bg(#ff0000)`), into
 properties carrying exactly what the browser computes from the same record: a later call wins,
@@ -461,12 +480,14 @@ order to one tree that starts empty. A step has:
 
 `05-events.json` and `08-control-events.json` list events with their bytes, `07-controls.json`
 has a form with every control and the structures a reader refuses, and `10-text-and-links.json` a
-page of text, links and an image and what is refused of those. `06-guest.json` lists each command as a
-request record, each response record and each input record of the guest contract with its
-bytes (`docs/GUEST.md`, section 7), and `09-answers.json` the answers of a server that drives a
-page (`docs/PROTOCOL.md`, section 11.3). An encoder must turn each record's text into
-its bytes, and each canonical step's tree into exactly the step's bytes; a reader must turn
-each step's bytes into its dump or its error.
+page of text, links and an image and what is refused of those. `11-scroll-and-lists.json` has
+scroll containers and a long list whose rows come and go, with what is refused of those, and
+`12-viewport-events.json` its event. `06-guest.json` lists each command as a request record, each
+response record and each input record of the guest contract with its bytes (`docs/GUEST.md`,
+section 7), and `09-answers.json` the answers of a server that drives a page (`docs/PROTOCOL.md`,
+section 11.3). An encoder must turn each record's text into its bytes, and each canonical step's
+tree into exactly the step's bytes; a reader must turn each step's bytes into its dump or its
+error.
 
 ## 12. The vocabulary and how it grows
 
@@ -489,7 +510,7 @@ vocabulary level it appeared in, and a description. Tags are only ever added:
 
 <!-- vocabulary: generated from crates/rweb-view/vocabulary.json -->
 
-Vocabulary level 4.
+Vocabulary level 5.
 
 A `url` value holds ASCII letters, ASCII digits and `-._~:/?#[]@!$&'()*+,;=%`, and no other character; one that names a scheme names `http`, `https`, `mailto`.
 
@@ -543,6 +564,10 @@ Elements:
 | 17 | `link` | text | `text` | 4 | A run of text in a paragraph or heading that leads to its `href`: the browser follows it, and the page is not asked. |
 | 18 | `image` | text | `text` | 4 | The image at its `src`, in a box of its `image_width` and `image_height`; its text is its alternative text (empty for a decoration). |
 | 19 | `link_box` | children | `box` | 4 | A box that leads, as a whole, to its `href`: the browser follows it, and the page is not asked. |
+| 24 | `scroll` | children | `box` | 5 | A box whose content scrolls inside it along its `scroll_axis`: the reader says where it is scrolled to, and the page is not told. |
+| 25 | `list` | children | `box` | 5 | A long list: it says how many rows it has (`total_rows`) and about how high one is (`row_height`), and holds only some of them, each a `row`, in order; a list that does not hold all of them has a `list_rest` after them (docs/VIEW.md, section 16). |
+| 26 | `row` | children | `box` | 5 | A row of a list: a box, at the place its `row_index` says. |
+| 27 | `list_rest` | children | `box` | 5 | What a list says where only the rows it holds are shown: that they are not all, and a link to the others if there is one. A reader that asks for the rows it needs does not draw it. |
 
 Properties (a reader that does not know a property may skip it when its tag is odd):
 
@@ -588,6 +613,11 @@ Properties (a reader that does not know a property may skip it when its tag is o
 | 75 | `src` | `url` | 4 | Where an image's bytes are. Every image must have one. |
 | 77 | `image_width` | `count` | 4 | An image's own width, in pixels: its box has it before the bytes arrive. Every image must have one. |
 | 79 | `image_height` | `count` | 4 | An image's own height, in pixels: its box has it before the bytes arrive. Every image must have one. |
+| 121 | `scroll_axis` | `enum:scroll_axis` | 5 | The one direction a scroll container scrolls in (vertical when absent). |
+| 123 | `max_height` | `length` | 5 | The most a scroll container is high: content longer than it scrolls. |
+| 125 | `total_rows` | `count` | 5 | How many rows a list has, held or not. Every list must say it. |
+| 127 | `row_height` | `count` | 5 | About how high a row of a list is, in pixels: the room of a row the reader has not drawn yet. Every list must say it. |
+| 129 | `row_index` | `count` | 5 | Which of its list's rows a row is, counted from 0. Every row must say it. |
 
 Enumerated values:
 
@@ -620,6 +650,8 @@ Enumerated values:
 | `report` | 0 | `submit` | 3 | Only in its form's submit (the default). |
 | `report` | 1 | `done` | 3 | When the user is done with it: the focus leaves it, or Enter in a single-line input, after an edit. |
 | `report` | 2 | `edit` | 3 | After every edit. |
+| `scroll_axis` | 0 | `vertical` | 5 | Up and down (the default). |
+| `scroll_axis` | 1 | `horizontal` | 5 | From side to side: its children are in a row, each as wide as it asks to be. |
 
 Events (record tags of an event sequence):
 
@@ -629,6 +661,7 @@ Events (record tags of an event sequence):
 | 3 | `value` | edits string | 3 | A text input's value as its report mode says: the input's edit count (an integer), then the value (the rest). |
 | 5 | `change` | edits state | 3 | The user changed a checkbox, switch, radio group or select: its edit count (an integer), then its new state (docs/VIEW.md, section 14). |
 | 7 | `submit` | fields | 3 | The user submitted a form: how many named controls it has, then each in tree order: its node id, its name (a string), its edit count and its state. |
+| 17 | `viewport` | first last | 5 | A list needs other rows than it holds, for where the user scrolled to: the first and the last it should hold, counted from 0 (two integers, both included). |
 
 <!-- end of vocabulary -->
 
@@ -670,6 +703,19 @@ bytes for the same tree.
   no content and no end tag. A `heading` whose level changes is another element around the same
   children. A `text` in a paragraph has no element of its own, as anywhere: a producer that wants
   its page taken over as it is (`docs/WEB.md`) writes no two in a row.
+- **Scroll containers and long lists** (section 16) are each a `div` with the attributes of a
+  control (below), in the same order, and their children in it:
+
+  | Element | `class` | `role` | `style` starts with | Then |
+  |---|---|---|---|---|
+  | `scroll` | `rweb-scroll` | | `overflow:hidden auto;`, or for a `horizontal` one `overflow:auto hidden;display:grid;grid-auto-flow:column;grid-auto-columns:max-content;`; then its `max_height` as `max-height:` | |
+  | `list` | `rweb-list` | `list` | `display:flex;flex-direction:column;` | |
+  | `row` | `rweb-row` | `listitem` | | `aria-setsize` (its list's `total_rows`), `aria-posinset` (its `row_index` and one more), both in decimal |
+  | `list_rest` | `rweb-rest` | `listitem` | | |
+
+  A horizontal container has no `flow` and no `justify`, and a list no `flow`, `align`, `justify`,
+  `gap` or padding, though they are set: where their children are is settled. No attribute says
+  how high a row is thought to be, and nothing leaves room for the rows that are not there.
 - **Controls.** After `data-rweb-node`, each has these, in this order: `class` (in the table),
   `style` (when its style is not empty), `data-rweb-id` (its `key`), `role` (its `role`, or the
   one in the table when it has none) and `aria-label` (its `label`). Then come the attributes of
@@ -812,17 +858,20 @@ one queue, the same for a guest and for a server:
 | typed: a `value` | an older `value` of the same input, and no `submit` carrying the input after it | it takes that one's place in the queue: one report, the newest text, its count |
 | typed: a `value` | anything else | it goes last |
 | a click, a `change`, a `submit` | anything | it goes last; it is never merged with another or left out |
+| scrolled a long list: a `viewport` | an older `viewport` of the same list | it takes that one's place in the queue: one question, for where the user is now |
+| scrolled a long list: a `viewport` | anything else | it goes last |
 
-A value is state, so only the newest matters; the others happened, each of them. A page may
+A value is state, and so is where a list is scrolled to: only the newest matters. The others
+happened, each of them. A page may
 therefore see an input's count rise by more than one between two `value` events. A `value` typed
 after a `submit` that waits stays after it: a page that heard the newer text first would take the
 submit's older text for the newest.
 
 A click, a `change` or a `submit` that finds the queue full does nothing: the control does not
-change, and a `value` still finds room, so no typing is lost. A `submit` holds what the form
-shows when it is made. A button the page does not draw as `pending` takes a second click, and a
-second submit goes after the first: a page that must act once checks its own state in the
-handler, as it does for a guest.
+change, and a `value` still finds room, so no typing is lost. A `viewport` that finds no room is
+not sent, and the reader asks again. A `submit` holds what the form shows when it is made. A
+button the page does not draw as `pending` takes a second click, and a second submit goes after
+the first: a page that must act once checks its own state in the handler, as it does for a guest.
 
 ### A page started again
 
@@ -895,6 +944,75 @@ controls.
 **What rweb's readers do** is in `docs/BROWSER.md` (following, fetching ahead, loading) and
 `docs/WEB.md` (the same elements in an ordinary browser, which follows and loads by itself).
 
-**Not in the vocabulary:** lists, tables, quotations and blocks of code (documents have them);
-selecting and copying a page's text where the platform does not give it; styles for a link under the
-pointer or one already followed; several sources for one image; video and sound.
+**Not in the vocabulary:** bulleted and numbered lists, tables, quotations and blocks of code
+(documents have them); selecting and copying a page's text where the platform does not give it;
+styles for a link under the pointer or one already followed; several sources for one image; video
+and sound.
+
+## 16. Scrolling and long lists
+
+**The browser scrolls.** How far a page, or a scroll container in it, is scrolled belongs to the
+browser, as the focus does: the user moves it, and the browser brings into view what gets the
+focus. A page is not told that it was scrolled, cannot ask where it is, and cannot set it.
+
+A page taller than its room scrolls up and down without saying anything. A **`scroll`** is a box
+whose content scrolls inside it, in the one direction its `scroll_axis` says: up and down, or from
+side to side with its children in a row, each as wide as it asks to be. It is at most `max_height`
+high; without one it is as high as its content (or as the box it `grow`s in leaves it). Containers
+may be inside one another: the innermost under the pointer scrolls, and at its end the one around
+it goes on.
+
+**A long list** has more rows than are worth sending. A **`list`** says how many it has in all
+(`total_rows`) and about how high one is (`row_height`), and holds only some of them: each a
+**`row`** with its `row_index`, counted from 0, in ascending order. Rows need not follow each
+other. What a list does not hold, it admits: a list with fewer rows than it has ends with a
+**`list_rest`**, which says that there are more and links to them if the page has a place for
+that.
+
+A list is laid out in what is around it: it has no scrolling of its own, and scrolls with the page
+or the container it is in.
+
+**A reader that asks for rows** (one that runs the page, or is connected to what does):
+
+- puts each row at its place among all the list has, with **empty room** where rows are missing:
+  as high as they were when they were last drawn, or as the list says if they never were. It does
+  not draw the `list_rest`;
+- measures the rows it draws, and works out from their real heights where the others are;
+- keeps the user's place: what is at the top of the view is a row and a distance into it, not a
+  number of pixels. So rows above it may come, go, or turn out higher than they were thought to
+  be, and what the user reads stays. At the very top of what scrolls it stays at the top;
+- sends the page a **`viewport`** event with the first and the last row the list should hold, when
+  a row within one height of the view, above or below it, is not there: for everything within two
+  heights of the view. So an event is sent once per height scrolled, not per movement, and the
+  user can go on for one more before they see empty room;
+- sends at most one per drawn frame, never one for what it already asked for, and does not hold a
+  new range back while an answer for another is on its way. Of two that wait in the queue for the
+  same list only the newer is sent (section 14).
+
+The page answers with a patch like any other: it renders the rows of the range it was told, and
+the producer sends the rows that are new and removes those that are gone. A row keeps its node
+while it has the same `key`, or, without keys, only its place among the rows held; so rows have
+keys. An answer for a place the user has left still applies, puts its rows at their places, and
+moves nothing. A page may hold more or fewer rows than it was asked for, and rows elsewhere too
+(the first ones, say). The event says what is needed, not what must be done.
+
+`rweb_view::list` is all of this but the drawing: where rows are (`RowHeights`), when to ask and
+for what (`ListRows`), and what keeps the user's place (`Landmark`). The desktop browser and the
+wasm shell both use it. Its memory is by the rows that were measured, never by the number a list
+declares.
+
+**A reader that does not ask** (HTML with no script, a reader of an earlier level, a page that
+stopped) shows the rows the list holds, one after another, and then the `list_rest`. It leaves no
+room for the others and does not look as if it were all.
+
+**For assistive technology** a list is a list and a row an item of it that says which one it is
+and of how many, held or not (`aria-posinset` and `aria-setsize` in HTML). A page says neither:
+they follow from `row_index` and `total_rows`.
+
+**Bounds.** A list is refused when what it says and what it holds do not agree (section 3), and
+its numbers are bounded (section 4): a million rows, and as many pixels as positions are drawn
+exactly for. One inside a row of another is allowed, and no deeper.
+
+**Not in the vocabulary:** long lists that scroll sideways, grids, headers that stay in view,
+lists that do not know how many rows they have, moving rows by dragging, and a way for a page to
+scroll.

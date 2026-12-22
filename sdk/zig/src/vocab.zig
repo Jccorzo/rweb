@@ -6,7 +6,7 @@ const values = @import("values.zig");
 const Capability = @import("caps.zig").Capability;
 
 /// The vocabulary level these tables were generated from.
-pub const level: u32 = 4;
+pub const level: u32 = 5;
 
 /// The schemes a URL that is not relative may have, in lower case.
 pub const url_schemes = [_][]const u8{ "http", "https", "mailto" };
@@ -143,6 +143,19 @@ pub const Element = enum(u32) {
     /// A box that leads, as a whole, to its `href`: the browser follows it, and the page is not
     /// asked.
     link_box = 19,
+    /// A box whose content scrolls inside it along its `scroll_axis`: the reader says where it
+    /// is scrolled to, and the page is not told.
+    scroll = 24,
+    /// A long list: it says how many rows it has (`total_rows`) and about how high one is
+    /// (`row_height`), and holds only some of them, each a `row`, in order; a list that does
+    /// not hold all of them has a `list_rest` after them (docs/VIEW.md, section 16).
+    list = 25,
+    /// A row of a list: a box, at the place its `row_index` says.
+    row = 26,
+    /// What a list says where only the rows it holds are shown: that they are not all, and a
+    /// link to the others if there is one. A reader that asks for the rows it needs does not
+    /// draw it.
+    list_rest = 27,
 
     /// What a node of the element holds.
     pub fn content(e: Element) Content {
@@ -166,6 +179,10 @@ pub const Element = enum(u32) {
             .link => .text,
             .image => .text,
             .link_box => .children,
+            .scroll => .children,
+            .list => .children,
+            .row => .children,
+            .list_rest => .children,
         };
     }
 
@@ -192,6 +209,10 @@ pub const Element = enum(u32) {
             .link => .text,
             .image => .text,
             .link_box => .box,
+            .scroll => .box,
+            .list => .box,
+            .row => .box,
+            .list_rest => .box,
         };
     }
 };
@@ -284,6 +305,14 @@ pub const Report = enum(u32) {
     done = 1,
     /// After every edit.
     edit = 2,
+};
+
+/// The one direction a scroll container scrolls in.
+pub const ScrollAxis = enum(u32) {
+    /// Up and down (the default).
+    vertical = 0,
+    /// From side to side: its children are in a row, each as wide as it asks to be.
+    horizontal = 1,
 };
 
 /// A length: a unit and a finite number, not negative.
@@ -383,6 +412,17 @@ pub const Property = enum(u32) {
     /// An image's own height, in pixels: its box has it before the bytes arrive. Every image
     /// must have one.
     image_height = 79,
+    /// The one direction a scroll container scrolls in (vertical when absent).
+    scroll_axis = 121,
+    /// The most a scroll container is high: content longer than it scrolls.
+    max_height = 123,
+    /// How many rows a list has, held or not. Every list must say it.
+    total_rows = 125,
+    /// About how high a row of a list is, in pixels: the room of a row the reader has not drawn
+    /// yet. Every list must say it.
+    row_height = 127,
+    /// Which of its list's rows a row is, counted from 0. Every row must say it.
+    row_index = 129,
 };
 
 /// A property with its value, typed as the vocabulary says.
@@ -427,6 +467,11 @@ pub const Prop = union(Property) {
     src: Url,
     image_width: u32,
     image_height: u32,
+    scroll_axis: ScrollAxis,
+    max_height: Length,
+    total_rows: u32,
+    row_height: u32,
+    row_index: u32,
 };
 
 /// Events: the record tags of an event sequence.
@@ -442,4 +487,7 @@ pub const Event = enum(u32) {
     /// The user submitted a form: how many named controls it has, then each in tree order: its
     /// node id, its name (a string), its edit count and its state.
     submit = 7,
+    /// A list needs other rows than it holds, for where the user scrolled to: the first and the
+    /// last it should hold, counted from 0 (two integers, both included).
+    viewport = 17,
 };

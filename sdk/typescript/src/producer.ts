@@ -35,7 +35,8 @@ export interface Produced {
 interface Spec {
   readonly kind: NodeKind;
   readonly props: Map<number, Value>;
-  readonly key: string | undefined;
+  /** What it is matched by among its siblings, besides its element (`markOf`). */
+  readonly mark: string | undefined;
   readonly children: Spec[] | undefined;
   readonly text: string | undefined;
   /** Where it is in the description, for messages. */
@@ -80,11 +81,11 @@ function check(desc: Desc, limits: Limits): Spec {
       }
     }
     props.delete(EDITS);
-    const k = props.get(KEY);
+    const kind = kindOf(e.tag, 0);
     return {
-      kind: kindOf(e.tag, 0),
+      kind,
       props,
-      key: k?.type === "string" ? k.value : undefined,
+      mark: markOf(kind, props),
       children: text ? undefined : [],
       text: text ? (d.content as string) : undefined,
       where,
@@ -234,14 +235,21 @@ function create(ops: Op[], spec: Spec, attach: Attach, next: { n: number }, wher
   return first;
 }
 
-function keyOf(node: TreeNode): string | undefined {
-  const k = node.props.get(KEY);
-  return k?.type === "string" ? k.value : undefined;
+/**
+ * What a node is matched by among its siblings, besides its element: its author's key, else for a
+ * row which row it is, so the rows a list goes on holding stay the same nodes when it takes in
+ * others.
+ */
+function markOf(kind: NodeKind, props: ReadonlyMap<number, Value>): string | undefined {
+  const key = props.get(KEY);
+  if (key?.type === "string") return `key ${key.value}`;
+  const index = kind.element === ELEMENTS.row.tag ? props.get(PROPERTIES.row_index.tag) : undefined;
+  return index?.type === "count" ? `row ${index.value}` : undefined;
 }
 
-/** Whether a node of the last tree is the same node as `spec`: the same element and the same key (or both without one). */
+/** Whether a node of the last tree is the same node as `spec`: the same element and the same mark (or both without one). */
 function same(node: TreeNode, spec: Spec): boolean {
-  return node.kind.element === spec.kind.element && node.kind.fallback === spec.kind.fallback && keyOf(node) === spec.key;
+  return node.kind.element === spec.kind.element && node.kind.fallback === spec.kind.fallback && markOf(node.kind, node.props) === spec.mark;
 }
 
 /** The operations that turn `tree` into `spec`. */
@@ -308,17 +316,17 @@ function diffChildren(
   const keyed = new Map<string, number[]>();
   const unkeyed: number[] = [];
   info.forEach((n, i) => {
-    const k = keyOf(n);
+    const k = markOf(n.kind, n.props);
     if (k === undefined) unkeyed.push(i);
     else keyed.set(k, [...(keyed.get(k) ?? []), i]);
   });
-  // Each new child's old index: by key among siblings, else the k-th unkeyed new child with the k-th unkeyed old child, when the elements match.
+  // Each new child's old index: by mark among siblings, else the k-th unkeyed new child with the k-th unkeyed old child, when the elements match.
   const matched: (number | undefined)[] = [];
   let nthUnkeyed = 0;
   for (const s of now) {
     let m: number | undefined;
-    if (s.key !== undefined) {
-      m = keyed.get(s.key)?.find((i) => !used[i] && info[i]!.kind.element === s.kind.element && info[i]!.kind.fallback === s.kind.fallback);
+    if (s.mark !== undefined) {
+      m = keyed.get(s.mark)?.find((i) => !used[i] && info[i]!.kind.element === s.kind.element && info[i]!.kind.fallback === s.kind.fallback);
     } else {
       const i = unkeyed[nthUnkeyed];
       nthUnkeyed += 1;

@@ -1,6 +1,9 @@
 //! Interactive pages taller than the window: the browser scrolls them, with the keyboard, the
 //! wheel and the focus, and the page is told of none of it.
 
+mod boxes;
+mod lists;
+
 use gpui_kit::{Pixels, ScrollDelta, point};
 
 use super::*;
@@ -32,7 +35,7 @@ fn near(a: Pixels, b: Pixels) -> bool {
 }
 
 /// Where the page's element `id` begins and ends, and the page area, from top to bottom.
-fn place(h: &Harness, cx: &mut TestAppContext, id: &'static str) -> [Pixels; 4] {
+fn place(h: &Harness, cx: &mut TestAppContext, id: impl Into<gpui_kit::ElementId>) -> [Pixels; 4] {
     h.frame(cx, |w, _| {
         let b = w.within("page").find(id).bounds();
         let page = w.find("page").bounds();

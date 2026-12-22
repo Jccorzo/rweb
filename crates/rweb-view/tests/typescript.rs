@@ -188,6 +188,12 @@ fn value(ty: &str, names: &[String], prop: Prop) -> BoxedStrategy<Value> {
             .max_image_side)
             .prop_map(Value::Count)
             .boxed(),
+        "count" if prop == Prop::TotalRows => (0..=Limits::DEFAULT.max_total_rows)
+            .prop_map(Value::Count)
+            .boxed(),
+        "count" if prop == Prop::RowHeight => (1..=Limits::DEFAULT.max_row_height)
+            .prop_map(Value::Count)
+            .boxed(),
         // Integers of every length the encoding has.
         "count" => prop_oneof![
             any::<u32>(),
@@ -399,6 +405,38 @@ fn written() -> impl Strategy<Value = Desc> {
     prop_oneof![2 => block, 1 => image, 1 => card]
 }
 
+/// A scroll container, or a long list that holds some of its rows and says so.
+fn long() -> impl Strategy<Value = Desc> {
+    let plain = || prop::sample::select(vec!["x", "a <b>"]).prop_map(Desc::text);
+    let scroll = (props(), prop::collection::vec(plain(), 0..3))
+        .prop_map(|(p, c)| made(Element::Scroll, p, DescContent::Children(c)));
+    let row = (props(), any::<bool>(), plain());
+    let list = (
+        props(),
+        1u32..100,
+        prop::collection::vec(row, 0..6),
+        props(),
+    )
+        .prop_map(|(mut p, height, rows, rest)| {
+            let total = u32::try_from(rows.len()).expect("a few rows");
+            p.set_total_rows(total);
+            p.set_row_height(height);
+            let held = (0..total).zip(rows).filter(|(_, (_, held, _))| *held).map(
+                |(i, (mut p, _, text))| {
+                    p.set_row_index(i);
+                    made(Element::Row, p, DescContent::Children(vec![text]))
+                },
+            );
+            let mut children: Vec<Desc> = held.collect();
+            if children.len() < total as usize {
+                let c = DescContent::Children(vec![Desc::text("more")]);
+                children.push(made(Element::ListRest, rest, c));
+            }
+            made(Element::List, p, DescContent::Children(children))
+        });
+    prop_oneof![1 => scroll, 2 => list]
+}
+
 fn desc() -> impl Strategy<Value = Desc> {
     let text = (
         props(),
@@ -415,6 +453,7 @@ fn desc() -> impl Strategy<Value = Desc> {
         1 => control(),
         1 => form(),
         2 => written(),
+        1 => long(),
     ];
     let tree = leaf.prop_recursive(4, 40, 5, |inner| {
         (props(), prop::collection::vec(inner, 0..5)).prop_map(|(p, c)| Desc::boxed(p, c))

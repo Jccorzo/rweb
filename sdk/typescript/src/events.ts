@@ -29,6 +29,8 @@ export type ViewEvent =
   | { readonly event: "value"; readonly node: number; readonly edits: number; readonly value: string }
   | { readonly event: "change"; readonly node: number; readonly edits: number; readonly state: ControlState }
   | { readonly event: "submit"; readonly node: number; readonly fields: readonly SubmitField[] }
+  /** List `node` needs its rows from `first` to `last`, both included. */
+  | { readonly event: "viewport"; readonly node: number; readonly first: number; readonly last: number }
   /** One this vocabulary does not have, which may be ignored. */
   | { readonly event: "unknown"; readonly tag: number; readonly node: number; readonly rest: Uint8Array };
 
@@ -56,6 +58,16 @@ const READERS: { readonly [E in EventName]: Reads<E> } = {
       fields.push({ node: nodeId(r), name: valueText(r.sized(), limits), edits: r.uleb(), state: controlState(r, limits) });
     }
     return { event: "submit", node, fields };
+  },
+  viewport: (r, node, limits) => {
+    const at = r.offset;
+    const first = r.uleb();
+    const last = r.uleb();
+    if (last < first) throw new ViewError("bad_range", `a range of rows from ${first} to ${last}`, { offset: at });
+    if (last - first >= limits.maxListRows) {
+      throw new ViewError("too_many_rows", `a range of ${last - first + 1} rows, over the limit of ${limits.maxListRows}`, { offset: at });
+    }
+    return { event: "viewport", node, first, last };
   },
 };
 

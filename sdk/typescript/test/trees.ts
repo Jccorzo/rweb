@@ -2,7 +2,7 @@
 
 import { element, type Desc, type Props } from "../src/build.js";
 import {
-  box, button, checkbox, code, emphasis, form, heading, image, link, link_box, option, paragraph, radio_group, select, strong, switch_, text, text_area, text_input,
+  box, button, checkbox, code, emphasis, form, heading, image, link, link_box, list, list_rest, option, paragraph, radio_group, row, scroll, select, strong, switch_, text, text_area, text_input,
 } from "../src/elements.js";
 import { elementOfTag, propOfTag, type Tree } from "../src/tree.js";
 import { enumName, length, rgba, type Value } from "../src/values.js";
@@ -72,7 +72,8 @@ function value(r: () => number, prop: PropName): unknown {
       return pick(URLS);
     case "count":
       if (prop === "heading_level") return 1 + Math.floor(r() * 6);
-      if (prop === "image_width" || prop === "image_height") return 1 + Math.floor(r() * 8192);
+      if (prop === "image_width" || prop === "image_height" || prop === "row_height") return 1 + Math.floor(r() * 8192);
+      if (prop === "total_rows") return Math.floor(r() * 1_000_001);
       return pick([0, 1, 127, 128, 300, 0xffff_ffff, Math.floor(r() * 1000)]);
     case "enum":
       return pick(Object.keys(ENUMS[p.enum!]));
@@ -129,10 +130,22 @@ function written(r: () => number, keys: string[]): Desc {
   return kinds[Math.floor(r() * kinds.length)]!();
 }
 
+/** A random scroll container, or a long list that holds some of its rows and says so. */
+function long(r: () => number, keys: string[]): Desc {
+  const words = () => WORDS[Math.floor(r() * WORDS.length)]!;
+  if (r() < 0.3) return scroll(props(r, keys), text(words()), box(props(r, keys)));
+  const total_rows = Math.floor(r() * 9);
+  // Each with an id of its own or none: a list may not hold one twice.
+  const rows = Array.from({ length: total_rows }, (_, row_index) => row_index).filter(() => r() < 0.5);
+  const kids = rows.map((row_index) => row({ ...props(r, []), key: r() < 0.3 ? `row${row_index}` : undefined, row_index }, text(words())));
+  const rest = rows.length < total_rows || r() < 0.3 ? [list_rest(props(r, keys), text(words()))] : [];
+  return list({ ...props(r, keys), total_rows, row_height: 1 + Math.floor(r() * 100) }, ...kids, ...rest);
+}
+
 /** The properties of `d` that its element or its place needs: they stay when the others change. */
 function kept(d: Desc): Props {
-  const { name, value, href, src, heading_level, image_width, image_height } = d.props;
-  return { name, value, href, src, heading_level, image_width, image_height };
+  const { name, value, href, src, heading_level, image_width, image_height, total_rows, row_height, row_index } = d.props;
+  return { name, value, href, src, heading_level, image_width, image_height, total_rows, row_height, row_index };
 }
 
 /** A random form of controls, none of them inside another form. */
@@ -154,6 +167,10 @@ export function randomDesc(r: () => number, budget = 30, depth = 5): Desc {
     if (left > 8 && r() < 0.15) {
       left -= 5;
       return written(r, keys);
+    }
+    if (left > 8 && r() < 0.1) {
+      left -= 7;
+      return long(r, keys);
     }
     if (d >= depth || left <= 0 || r() < 0.3) return text(WORDS[Math.floor(r() * WORDS.length)]!, props(r, keys));
     const kids: Desc[] = [];

@@ -1,0 +1,346 @@
+{
+  "about": "A scroll container of each axis and a list that holds two of its hundred rows, each element created with the fallback it declares, in the canonical order; then rows that come and go as the user scrolls; then what a reader refuses: a row at the list's total, two rows with one index, rows out of order, a list that does not say it holds only some of its rows, a box in a list, a row outside one, a list without its rows' height, a total past the limit, a list too high, a list three deep and a scroll container's length that is negative. The last step shows the tree still takes patches.",
+  "steps": [
+    {
+      "name": "a page of scroll containers and a list",
+      "kind": "snapshot",
+      "canonical": true,
+      "records": [
+        ["create 1 box", "0203010100"],
+        ["set 1 flow=column", "040401090102"],
+        ["root 1", "0e0101"],
+        ["create 2 scroll fallback=box", "0203021801"],
+        ["set 2 flow=column gap=4px max_height=80px", "041202090102130500000080407b05000000a042"],
+        ["insert 1 0 2", "0a03010002"],
+        ["create 3 scroll fallback=box", "0203031801"],
+        ["set 3 gap=4px scroll_axis=horizontal", "040b0313050000008040790101"],
+        ["insert 1 1 3", "0a03010103"],
+        ["create 4 scroll fallback=box", "0203041801"],
+        ["set 4 scroll_axis=vertical", "040404790100"],
+        ["insert 1 2 4", "0a03010204"],
+        ["create 5 list fallback=box", "0203051901"],
+        ["set 5 key=\"orders\" total_rows=100 row_height=20", "040f0501066f72646572737d01647f0114"],
+        ["insert 1 3 5", "0a03010305"],
+        ["create 6 row fallback=box", "0203061a01"],
+        ["set 6 row_index=7", "04050681010107"],
+        ["insert 5 0 6", "0a03050006"],
+        ["create 7 text", "0203070200"],
+        ["text 7 \"Order 7\"", "0808074f726465722037"],
+        ["insert 6 0 7", "0a03060007"],
+        ["create 8 row fallback=box", "0203081a01"],
+        ["set 8 row_index=8", "04050881010108"],
+        ["insert 5 1 8", "0a03050108"],
+        ["create 9 text", "0203090200"],
+        ["text 9 \"Order 8\"", "0808094f726465722038"],
+        ["insert 8 0 9", "0a03080009"],
+        ["create 10 list_rest fallback=box", "02030a1b01"],
+        ["insert 5 2 10", "0a0305020a"],
+        ["create 11 text", "02030b0200"],
+        ["text 11 \"100 orders in all\"", "08120b313030206f726465727320696e20616c6c"],
+        ["insert 10 0 11", "0a030a000b"]
+      ],
+      "dump": [
+        "1 box flow=column",
+        "  2 scroll fallback=box flow=column gap=4px max_height=80px",
+        "  3 scroll fallback=box gap=4px scroll_axis=horizontal",
+        "  4 scroll fallback=box scroll_axis=vertical",
+        "  5 list fallback=box key=\"orders\" total_rows=100 row_height=20",
+        "    6 row fallback=box row_index=7",
+        "      7 text \"Order 7\"",
+        "    8 row fallback=box row_index=8",
+        "      9 text \"Order 8\"",
+        "    10 list_rest fallback=box",
+        "      11 text \"100 orders in all\""
+      ]
+    },
+    {
+      "name": "the user scrolled: one row goes, one stays, one comes",
+      "kind": "patch",
+      "records": [
+        ["remove 6", "0c0106"],
+        ["create 20 row fallback=box", "0203141a01"],
+        ["set 20 row_index=9", "04051481010109"],
+        ["insert 5 1 20", "0a03050114"],
+        ["create 21 text", "0203150200"],
+        ["text 21 \"Order 9\"", "0808154f726465722039"],
+        ["insert 20 0 21", "0a03140015"]
+      ],
+      "dump": [
+        "1 box flow=column",
+        "  2 scroll fallback=box flow=column gap=4px max_height=80px",
+        "  3 scroll fallback=box gap=4px scroll_axis=horizontal",
+        "  4 scroll fallback=box scroll_axis=vertical",
+        "  5 list fallback=box key=\"orders\" total_rows=100 row_height=20",
+        "    8 row fallback=box row_index=8",
+        "      9 text \"Order 8\"",
+        "    20 row fallback=box row_index=9",
+        "      21 text \"Order 9\"",
+        "    10 list_rest fallback=box",
+        "      11 text \"100 orders in all\""
+      ]
+    },
+    {
+      "name": "a row at the list's total",
+      "kind": "patch",
+      "records": [
+        ["create 30 row fallback=box", "02031e1a01"],
+        ["set 30 row_index=100", "04051e81010164"],
+        ["insert 5 2 30", "0a0305021e"]
+      ],
+      "error": { "offset": 17, "code": "row_outside" },
+      "dump": [
+        "1 box flow=column",
+        "  2 scroll fallback=box flow=column gap=4px max_height=80px",
+        "  3 scroll fallback=box gap=4px scroll_axis=horizontal",
+        "  4 scroll fallback=box scroll_axis=vertical",
+        "  5 list fallback=box key=\"orders\" total_rows=100 row_height=20",
+        "    8 row fallback=box row_index=8",
+        "      9 text \"Order 8\"",
+        "    20 row fallback=box row_index=9",
+        "      21 text \"Order 9\"",
+        "    10 list_rest fallback=box",
+        "      11 text \"100 orders in all\""
+      ]
+    },
+    {
+      "name": "two rows with one index",
+      "kind": "patch",
+      "records": [
+        ["create 30 row fallback=box", "02031e1a01"],
+        ["set 30 row_index=9", "04051e81010109"],
+        ["insert 5 2 30", "0a0305021e"]
+      ],
+      "error": { "offset": 17, "code": "row_order" },
+      "dump": [
+        "1 box flow=column",
+        "  2 scroll fallback=box flow=column gap=4px max_height=80px",
+        "  3 scroll fallback=box gap=4px scroll_axis=horizontal",
+        "  4 scroll fallback=box scroll_axis=vertical",
+        "  5 list fallback=box key=\"orders\" total_rows=100 row_height=20",
+        "    8 row fallback=box row_index=8",
+        "      9 text \"Order 8\"",
+        "    20 row fallback=box row_index=9",
+        "      21 text \"Order 9\"",
+        "    10 list_rest fallback=box",
+        "      11 text \"100 orders in all\""
+      ]
+    },
+    {
+      "name": "rows out of order",
+      "kind": "patch",
+      "records": [
+        ["insert 5 0 20", "0a03050014"]
+      ],
+      "error": { "offset": 5, "code": "row_order" },
+      "dump": [
+        "1 box flow=column",
+        "  2 scroll fallback=box flow=column gap=4px max_height=80px",
+        "  3 scroll fallback=box gap=4px scroll_axis=horizontal",
+        "  4 scroll fallback=box scroll_axis=vertical",
+        "  5 list fallback=box key=\"orders\" total_rows=100 row_height=20",
+        "    8 row fallback=box row_index=8",
+        "      9 text \"Order 8\"",
+        "    20 row fallback=box row_index=9",
+        "      21 text \"Order 9\"",
+        "    10 list_rest fallback=box",
+        "      11 text \"100 orders in all\""
+      ]
+    },
+    {
+      "name": "a list that does not say it is not whole",
+      "kind": "patch",
+      "records": [
+        ["remove 10", "0c010a"]
+      ],
+      "error": { "offset": 3, "code": "missing_rest" },
+      "dump": [
+        "1 box flow=column",
+        "  2 scroll fallback=box flow=column gap=4px max_height=80px",
+        "  3 scroll fallback=box gap=4px scroll_axis=horizontal",
+        "  4 scroll fallback=box scroll_axis=vertical",
+        "  5 list fallback=box key=\"orders\" total_rows=100 row_height=20",
+        "    8 row fallback=box row_index=8",
+        "      9 text \"Order 8\"",
+        "    20 row fallback=box row_index=9",
+        "      21 text \"Order 9\"",
+        "    10 list_rest fallback=box",
+        "      11 text \"100 orders in all\""
+      ]
+    },
+    {
+      "name": "a box in a list",
+      "kind": "patch",
+      "records": [
+        ["create 30 box", "02031e0100"],
+        ["insert 5 0 30", "0a0305001e"]
+      ],
+      "error": { "offset": 10, "code": "misplaced" },
+      "dump": [
+        "1 box flow=column",
+        "  2 scroll fallback=box flow=column gap=4px max_height=80px",
+        "  3 scroll fallback=box gap=4px scroll_axis=horizontal",
+        "  4 scroll fallback=box scroll_axis=vertical",
+        "  5 list fallback=box key=\"orders\" total_rows=100 row_height=20",
+        "    8 row fallback=box row_index=8",
+        "      9 text \"Order 8\"",
+        "    20 row fallback=box row_index=9",
+        "      21 text \"Order 9\"",
+        "    10 list_rest fallback=box",
+        "      11 text \"100 orders in all\""
+      ]
+    },
+    {
+      "name": "a row outside a list",
+      "kind": "patch",
+      "records": [
+        ["create 30 row fallback=box", "02031e1a01"],
+        ["set 30 row_index=0", "04051e81010100"],
+        ["insert 1 0 30", "0a0301001e"]
+      ],
+      "error": { "offset": 17, "code": "misplaced" },
+      "dump": [
+        "1 box flow=column",
+        "  2 scroll fallback=box flow=column gap=4px max_height=80px",
+        "  3 scroll fallback=box gap=4px scroll_axis=horizontal",
+        "  4 scroll fallback=box scroll_axis=vertical",
+        "  5 list fallback=box key=\"orders\" total_rows=100 row_height=20",
+        "    8 row fallback=box row_index=8",
+        "      9 text \"Order 8\"",
+        "    20 row fallback=box row_index=9",
+        "      21 text \"Order 9\"",
+        "    10 list_rest fallback=box",
+        "      11 text \"100 orders in all\""
+      ]
+    },
+    {
+      "name": "a list without its rows' height",
+      "kind": "patch",
+      "records": [
+        ["clear 5 row_height", "0602057f"]
+      ],
+      "error": { "offset": 4, "code": "missing_property" },
+      "dump": [
+        "1 box flow=column",
+        "  2 scroll fallback=box flow=column gap=4px max_height=80px",
+        "  3 scroll fallback=box gap=4px scroll_axis=horizontal",
+        "  4 scroll fallback=box scroll_axis=vertical",
+        "  5 list fallback=box key=\"orders\" total_rows=100 row_height=20",
+        "    8 row fallback=box row_index=8",
+        "      9 text \"Order 8\"",
+        "    20 row fallback=box row_index=9",
+        "      21 text \"Order 9\"",
+        "    10 list_rest fallback=box",
+        "      11 text \"100 orders in all\""
+      ]
+    },
+    {
+      "name": "a total past the limit",
+      "kind": "patch",
+      "records": [
+        ["set 5 total_rows=1000001", "0406057d03c1843d"]
+      ],
+      "error": { "offset": 0, "code": "out_of_range" },
+      "dump": [
+        "1 box flow=column",
+        "  2 scroll fallback=box flow=column gap=4px max_height=80px",
+        "  3 scroll fallback=box gap=4px scroll_axis=horizontal",
+        "  4 scroll fallback=box scroll_axis=vertical",
+        "  5 list fallback=box key=\"orders\" total_rows=100 row_height=20",
+        "    8 row fallback=box row_index=8",
+        "      9 text \"Order 8\"",
+        "    20 row fallback=box row_index=9",
+        "      21 text \"Order 9\"",
+        "    10 list_rest fallback=box",
+        "      11 text \"100 orders in all\""
+      ]
+    },
+    {
+      "name": "a list too high",
+      "kind": "patch",
+      "records": [
+        ["set 5 total_rows=1000000", "0406057d03c0843d"]
+      ],
+      "error": { "offset": 8, "code": "list_too_high" },
+      "dump": [
+        "1 box flow=column",
+        "  2 scroll fallback=box flow=column gap=4px max_height=80px",
+        "  3 scroll fallback=box gap=4px scroll_axis=horizontal",
+        "  4 scroll fallback=box scroll_axis=vertical",
+        "  5 list fallback=box key=\"orders\" total_rows=100 row_height=20",
+        "    8 row fallback=box row_index=8",
+        "      9 text \"Order 8\"",
+        "    20 row fallback=box row_index=9",
+        "      21 text \"Order 9\"",
+        "    10 list_rest fallback=box",
+        "      11 text \"100 orders in all\""
+      ]
+    },
+    {
+      "name": "a list three deep",
+      "kind": "patch",
+      "records": [
+        ["create 30 list fallback=box", "02031e1901"],
+        ["set 30 total_rows=1 row_height=20", "04071e7d01017f0114"],
+        ["create 31 row fallback=box", "02031f1a01"],
+        ["set 31 row_index=0", "04051f81010100"],
+        ["insert 30 0 31", "0a031e001f"],
+        ["create 32 list fallback=box", "0203201901"],
+        ["set 32 total_rows=0 row_height=20", "0407207d01007f0114"],
+        ["insert 31 0 32", "0a031f0020"],
+        ["insert 20 0 30", "0a0314001e"]
+      ],
+      "error": { "offset": 55, "code": "list_too_deep" },
+      "dump": [
+        "1 box flow=column",
+        "  2 scroll fallback=box flow=column gap=4px max_height=80px",
+        "  3 scroll fallback=box gap=4px scroll_axis=horizontal",
+        "  4 scroll fallback=box scroll_axis=vertical",
+        "  5 list fallback=box key=\"orders\" total_rows=100 row_height=20",
+        "    8 row fallback=box row_index=8",
+        "      9 text \"Order 8\"",
+        "    20 row fallback=box row_index=9",
+        "      21 text \"Order 9\"",
+        "    10 list_rest fallback=box",
+        "      11 text \"100 orders in all\""
+      ]
+    },
+    {
+      "name": "a negative length",
+      "kind": "patch",
+      "bytes": "0408027b0500000080bf",
+      "error": { "offset": 5, "code": "bad_value" },
+      "dump": [
+        "1 box flow=column",
+        "  2 scroll fallback=box flow=column gap=4px max_height=80px",
+        "  3 scroll fallback=box gap=4px scroll_axis=horizontal",
+        "  4 scroll fallback=box scroll_axis=vertical",
+        "  5 list fallback=box key=\"orders\" total_rows=100 row_height=20",
+        "    8 row fallback=box row_index=8",
+        "      9 text \"Order 8\"",
+        "    20 row fallback=box row_index=9",
+        "      21 text \"Order 9\"",
+        "    10 list_rest fallback=box",
+        "      11 text \"100 orders in all\""
+      ]
+    },
+    {
+      "name": "the list is shorter now",
+      "kind": "patch",
+      "records": [
+        ["remove 8", "0c0108"],
+        ["remove 10", "0c010a"],
+        ["set 5 total_rows=1", "0404057d0101"],
+        ["set 20 row_index=0", "04051481010100"]
+      ],
+      "dump": [
+        "1 box flow=column",
+        "  2 scroll fallback=box flow=column gap=4px max_height=80px",
+        "  3 scroll fallback=box gap=4px scroll_axis=horizontal",
+        "  4 scroll fallback=box scroll_axis=vertical",
+        "  5 list fallback=box key=\"orders\" total_rows=1 row_height=20",
+        "    20 row fallback=box row_index=0",
+        "      21 text \"Order 9\""
+      ]
+    }
+  ]
+}

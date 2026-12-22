@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use proptest::prelude::*;
 use rweb_view::url::Url;
-use rweb_view::vocab::{Align, Cursor, Flow, Justify, Report, Role, Unit};
+use rweb_view::vocab::{Align, Cursor, Flow, Justify, Report, Role, ScrollAxis, Unit};
 use rweb_view::{
     BatchKind, Color, Desc, DescContent, Element, ErrorKind, Length, Limits, NodeId, NodeKind, Op,
     Prop, PropEntry, Props, Tree, Value, ValueType, decode, encode,
@@ -66,6 +66,9 @@ fn value_of(ty: ValueType) -> BoxedStrategy<Value> {
             .boxed(),
         ValueType::Count => any::<u32>().prop_map(Value::Count).boxed(),
         ValueType::Url => url().prop_map(Value::Url).boxed(),
+        ValueType::ScrollAxis => prop::sample::select(ScrollAxis::ALL.to_vec())
+            .prop_map(Value::ScrollAxis)
+            .boxed(),
     }
 }
 
@@ -244,6 +247,30 @@ fn image() -> impl Strategy<Value = Desc> {
     })
 }
 
+/// A list that holds some of its rows, and says so when they are not all.
+fn list() -> impl Strategy<Value = Desc> {
+    let row = (props(), 0u32..12, prop::sample::select(vec!["", "a", "b"]));
+    (props(), 12u32..14, prop::collection::vec(row, 0..14)).prop_map(|(mut p, total, rows)| {
+        let mut held = std::collections::BTreeMap::new();
+        for (mut row, index, text) in rows {
+            row.set_row_index(index);
+            let text = Desc::text(text);
+            held.insert(
+                index,
+                known(Element::Row, row, DescContent::Children(vec![text])),
+            );
+        }
+        p.set_total_rows(total);
+        p.set_row_height(20);
+        let mut children: Vec<Desc> = held.into_values().collect();
+        if children.len() < total as usize {
+            let rest = DescContent::Children(vec![Desc::text("more")]);
+            children.push(known(Element::ListRest, Props::new(), rest));
+        }
+        known(Element::List, p, DescContent::Children(children))
+    })
+}
+
 fn desc() -> impl Strategy<Value = Desc> {
     let text = (
         prop::option::of(prop::sample::select(vec!["a", "b", "t"])),
@@ -265,9 +292,12 @@ fn desc() -> impl Strategy<Value = Desc> {
             p.set_href(to);
             known(Element::LinkBox, p, DescContent::Children(vec![inside]))
         }),
+        1 => list(),
     ];
     leaf.prop_recursive(4, 48, 6, |inner| {
-        (props(), prop::collection::vec(inner, 0..6)).prop_map(|(p, c)| Desc::boxed(p, c))
+        let element = prop::sample::select(vec![Element::Box, Element::Box, Element::Scroll]);
+        (element, props(), prop::collection::vec(inner, 0..6))
+            .prop_map(|(e, p, c)| known(e, p, DescContent::Children(c)))
     })
 }
 
@@ -539,6 +569,10 @@ fn units_and_elements_cover_today_only() {
             Element::Link,
             Element::Image,
             Element::LinkBox,
+            Element::Scroll,
+            Element::List,
+            Element::Row,
+            Element::ListRest,
         ]
     );
 }

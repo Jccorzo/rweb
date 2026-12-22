@@ -62,6 +62,8 @@ const REQUIRED: { readonly [E in ElementName]?: readonly PropName[] } = {
   link: ["href"],
   link_box: ["href"],
   image: ["src", "image_width", "image_height"],
+  list: ["total_rows", "row_height"],
+  row: ["row_index"],
 };
 const CLICKABLE = PROPERTIES.clickable.tag;
 
@@ -73,6 +75,10 @@ function rangeOf(prop: PropName, limits: Limits): readonly [number, number] | un
     case "image_width":
     case "image_height":
       return [1, limits.maxImageSide];
+    case "total_rows":
+      return [0, limits.maxTotalRows];
+    case "row_height":
+      return [1, limits.maxRowHeight];
     default:
       return undefined;
   }
@@ -82,6 +88,14 @@ function rangeOf(prop: PropName, limits: Limits): readonly [number, number] | un
 const CONTROLS: readonly number[] = [...TEXT_INPUTS, ELEMENTS.checkbox.tag, ELEMENTS.switch.tag, ...LISTS];
 const CHECKS: readonly number[] = [ELEMENTS.checkbox.tag, ELEMENTS.switch.tag];
 const NAME = PROPERTIES.name.tag;
+/** The properties that say something about a list's rows. */
+const OF_LISTS: readonly number[] = [PROPERTIES.total_rows.tag, PROPERTIES.row_height.tag, PROPERTIES.row_index.tag];
+
+/** The count property `name` of a node, 0 when it has none. */
+function countOf(node: TreeNode, name: PropName): number {
+  const v = node.props.get(PROPERTIES[name].tag);
+  return v?.type === "count" ? v.value : 0;
+}
 
 /** What the user changes in a node of element tag `element`: its text, whether it is on, or which of its options is chosen; `undefined` for one that is no control. */
 export function controlOf(element: number): "text" | "check" | "choice" | undefined {
@@ -321,6 +335,8 @@ class Batch {
   private readonly named: number[] = [];
   /** Nodes that lost a property, or whose `clickable` the batch set: they get the check on text and links at the end. */
   private readonly changed: number[] = [];
+  /** Nodes that lost a child, and lists and rows whose numbers the batch changed: their lists get the check on rows at the end. */
+  private readonly listed: number[] = [];
   private readonly nodes: Map<number, MutNode>;
 
   constructor(
@@ -384,6 +400,7 @@ class Batch {
         const n = this.node(op.id);
         if (n instanceof Refusal) return n;
         this.changed.push(op.id);
+        if (op.tags.some((tag) => OF_LISTS.includes(tag))) this.listed.push(op.id);
         this.touch(op.id);
         const node = this.nodes.get(op.id)!;
         const before = stringBytes(node);
@@ -473,6 +490,7 @@ class Batch {
     }
     if (changes.some(([tag]) => tag === NAME)) this.named.push(id);
     if (changes.some(([tag, v]) => tag === CLICKABLE || v === undefined)) this.changed.push(id);
+    if (changes.some(([tag]) => OF_LISTS.includes(tag))) this.listed.push(id);
     this.touch(id);
     const node = this.nodes.get(id)!;
     const before = stringBytes(node);
@@ -506,6 +524,7 @@ class Batch {
       this.touch(c.parent);
       const old = this.nodes.get(c.parent)!;
       old.children = old.children!.filter((x) => x !== child);
+      this.listed.push(c.parent);
     } else {
       this.detached.delete(child);
     }
@@ -528,6 +547,7 @@ class Batch {
       this.touch(n.parent);
       const p = this.nodes.get(n.parent)!;
       p.children = p.children!.filter((x) => x !== id);
+      this.listed.push(n.parent);
     } else this.detached.delete(id);
     const stack = [id];
     while (stack.length > 0) {
@@ -558,7 +578,7 @@ class Batch {
     }
     const images = this.tree._addImages(0);
     if (images > this.limits.maxImages) return new Refusal("too_many_images", `the tree has ${images} images, over the limit of ${this.limits.maxImages}`);
-    const refused = this.checkForms() ?? this.checkText();
+    const refused = this.checkForms() ?? this.checkText() ?? this.checkLists();
     if (refused !== undefined) return refused;
     if (this.placed.length === 0) return undefined;
     // Depth: every node the batch placed, and everything under it, each looked at once.
@@ -698,6 +718,96 @@ class Batch {
         for (let i = kids.length - 1; i >= 0; i--) stack.push([kids[i]!, holds, inLink || element === "link_box", inLabel || LABELS.includes(n.kind.element)]);
       }
     }
+    return undefined;
+  }
+
+  /**
+   * The checks on long lists, for every part of the tree the batch placed and every list whose
+   * rows or numbers it changed: a row or a `list_rest` is in a list, a list is inside at most
+   * `maxListDepth` lists (itself counted), and what each list holds is right (`checkList`). An
+   * element this vocabulary does not have is taken for what is drawn instead.
+   */
+  private checkLists(): Refusal | undefined {
+    const draws = (id: number): ElementName | undefined => {
+      const n = this.nodes.get(id);
+      return n === undefined ? undefined : drawnElement(n.kind);
+    };
+    const lists = new Set<number>();
+    const whole = this.placed.length > 0 && this.placed.length * this.limits.maxDepth >= this.nodes.size;
+    if (!whole) {
+      for (const id of this.listed) {
+        const element = draws(id);
+        if (element === "list") lists.add(id);
+        else if (element === "row") lists.add(this.nodes.get(id)!.parent);
+      }
+    }
+    const seen = new Set<number>();
+    for (const top of whole ? [this.tree.root] : this.placed) {
+      if (seen.has(top) || !this.nodes.has(top)) continue;
+      // Up: how many lists this part is in, and whether it is right in one.
+      const parent = this.nodes.get(top)!.parent;
+      let around = 0;
+      for (let up = parent; up !== 0; up = this.nodes.get(up)!.parent) if (draws(up) === "list") around += 1;
+      const inList = draws(parent) === "list";
+      if (inList) lists.add(parent);
+      // Down: everything in it, in order.
+      const stack: [number, boolean, number][] = [[top, inList, around]];
+      while (stack.length > 0) {
+        const [id, rowsGoHere, outer] = stack.pop()!;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const element = draws(id);
+        if ((element === "row" || element === "list_rest") && !rowsGoHere) {
+          return new Refusal("misplaced", `node ${id} is where its element may not be`, id);
+        }
+        const list = element === "list";
+        const depth = outer + (list ? 1 : 0);
+        if (list) {
+          if (depth > this.limits.maxListDepth) return new Refusal("list_too_deep", `list ${id} is inside more than ${this.limits.maxListDepth} lists, itself counted`, id);
+          lists.add(id);
+        }
+        const kids = this.nodes.get(id)!.children ?? [];
+        for (let i = kids.length - 1; i >= 0; i--) stack.push([kids[i]!, list, depth]);
+      }
+    }
+    for (const list of [...lists].sort((a, b) => a - b)) {
+      const refused = this.checkList(list);
+      if (refused !== undefined) return refused;
+    }
+    return undefined;
+  }
+
+  /**
+   * What list `id` holds: rows, each once and in the order of their indices, all below its
+   * total, within the limit, then at most one `list_rest`, which a list that does not hold all
+   * its rows must have; and its height, within the limit.
+   */
+  private checkList(id: number): Refusal | undefined {
+    const list = this.nodes.get(id);
+    if (list === undefined) return undefined;
+    const { maxListHeight, maxListRows } = this.limits;
+    const total = countOf(list, "total_rows");
+    const height = total * countOf(list, "row_height");
+    if (height > maxListHeight) return new Refusal("list_too_high", `list ${id} would be ${height} pixels high, over the limit of ${maxListHeight}`, id);
+    let next = 0;
+    let held = 0;
+    let rest = false;
+    for (const child of list.children ?? []) {
+      const n = this.nodes.get(child)!;
+      const element = drawnElement(n.kind);
+      if (rest || (element !== "row" && element !== "list_rest")) return new Refusal("misplaced", `node ${child} is where its element may not be`, child);
+      if (element === "list_rest") {
+        rest = true;
+        continue;
+      }
+      held += 1;
+      if (held > maxListRows) return new Refusal("too_many_rows", `list ${id} would hold more than ${maxListRows} rows at once`, id);
+      const index = countOf(n, "row_index");
+      if (index >= total) return new Refusal("row_outside", `row ${child} is row ${index} of a list that has ${total} rows, counted from 0`, child);
+      if (index < next) return new Refusal("row_order", `row ${child} is row ${index} of its list, not after the row before it`, child);
+      next = index + 1;
+    }
+    if (held < total && !rest) return new Refusal("missing_rest", `list ${id} does not hold all its rows and does not say so`, id);
     return undefined;
   }
 }

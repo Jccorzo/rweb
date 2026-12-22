@@ -4,6 +4,7 @@
 use crate::control::{ControlValue, Field};
 use crate::error::{Error, ErrorKind};
 use crate::limits::Limits;
+use crate::list::RowRange;
 use crate::op::NodeId;
 use crate::vocab::event;
 use crate::wire::{Reader, len_u32, put_uleb, skippable, uleb_len};
@@ -41,6 +42,13 @@ pub enum Event {
         /// Every named control in it, in tree order.
         fields: Vec<Field>,
     },
+    /// A list needs other rows than it holds, for where the user scrolled to.
+    Viewport {
+        /// The list.
+        node: NodeId,
+        /// The rows it should hold.
+        rows: RowRange,
+    },
     /// An event this reader does not know whose tag says it may be skipped: kept, and for the
     /// receiver to ignore.
     Unknown {
@@ -61,6 +69,7 @@ impl Event {
             Self::Value { .. } => event::VALUE,
             Self::Change { .. } => event::CHANGE,
             Self::Submit { .. } => event::SUBMIT,
+            Self::Viewport { .. } => event::VIEWPORT,
             Self::Unknown { tag, .. } => *tag,
         }
     }
@@ -72,6 +81,7 @@ impl Event {
             | Self::Value { node, .. }
             | Self::Change { node, .. }
             | Self::Submit { node, .. }
+            | Self::Viewport { node, .. }
             | Self::Unknown { node, .. } => *node,
         }
     }
@@ -94,6 +104,10 @@ impl Event {
                 for f in fields {
                     f.encode_into(&mut out);
                 }
+            }
+            Self::Viewport { rows, .. } => {
+                put_uleb(&mut out, rows.first);
+                put_uleb(&mut out, rows.last);
             }
             Self::Unknown { payload, .. } => out.extend_from_slice(payload),
         }
@@ -128,7 +142,7 @@ pub fn encode_events(events: &[Event]) -> Vec<u8> {
 /// The events in `bytes`, with the batch limits (bytes, and records as operations) and the
 /// bounds on forms: a value within [`Limits::max_input_bytes`], names and chosen values within
 /// [`Limits::max_value_bytes`], a submit within [`Limits::max_submit_bytes`] and
-/// [`Limits::max_form_controls`] fields.
+/// [`Limits::max_form_controls`] fields, a viewport's range within [`Limits::max_list_rows`].
 pub fn decode_events(bytes: &[u8], limits: &Limits) -> Result<Vec<Event>, Error> {
     if bytes.len() > limits.max_batch_bytes {
         return Err(Error {
@@ -151,7 +165,7 @@ pub fn decode_events(bytes: &[u8], limits: &Limits) -> Result<Vec<Event>, Error>
         let mut p = rec.payload;
         let known = matches!(
             rec.tag,
-            event::CLICK | event::VALUE | event::CHANGE | event::SUBMIT
+            event::CLICK | event::VALUE | event::CHANGE | event::SUBMIT | event::VIEWPORT
         );
         if !skippable(rec.tag) && !known {
             return Err(Error {
@@ -214,6 +228,26 @@ pub fn decode_events(bytes: &[u8], limits: &Limits) -> Result<Vec<Event>, Error>
                     return Err(p.error(ErrorKind::TrailingBytes));
                 }
                 Event::Submit { node, fields }
+            }
+            event::VIEWPORT => {
+                let at = p.offset();
+                let (first, last) = (p.uleb()?, p.uleb()?);
+                if !p.is_empty() {
+                    return Err(p.error(ErrorKind::TrailingBytes));
+                }
+                let rows = RowRange { first, last };
+                let kind = if first > last {
+                    ErrorKind::BadRange { first, last }
+                } else if rows.count() as usize > limits.max_list_rows {
+                    ErrorKind::TooManyRows {
+                        node,
+                        limit: limits.max_list_rows,
+                    }
+                } else {
+                    out.push(Event::Viewport { node, rows });
+                    continue;
+                };
+                return Err(Error { offset: at, kind });
             }
             tag => Event::Unknown {
                 tag,

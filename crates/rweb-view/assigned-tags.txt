@@ -112,3 +112,15 @@ property heading_level 73 count
 property src 75 url
 property image_width 77 count
 property image_height 79 count
+element scroll 24 children,fallback=box
+element list 25 children,fallback=box
+element row 26 children,fallback=box
+element list_rest 27 children,fallback=box
+value scroll_axis.vertical 0 -
+value scroll_axis.horizontal 1 -
+property scroll_axis 121 enum:scroll_axis
+property max_height 123 length
+property total_rows 125 count
+property row_height 127 count
+property row_index 129 count
+event viewport 17 first,last

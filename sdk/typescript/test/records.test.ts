@@ -36,12 +36,14 @@ function wanted(v: any): ViewEvent {
       return { event: "change", node: v.node, edits: v.edits, state: state(v.state) };
     case "submit":
       return { event: "submit", node: v.node, fields: v.fields.map((f: any) => ({ ...f, state: state(f.state) })) };
+    case "viewport":
+      return { event: "viewport", node: v.node, first: v.first, last: v.last };
     default:
       throw new Error(`the test does not know event ${v.event}`);
   }
 }
 
-for (const file of ["05-events.json", "08-control-events.json"]) {
+for (const file of ["05-events.json", "08-control-events.json", "12-viewport-events.json"]) {
   test(`vectors: ${file}`, () => {
     const { events } = vectors(file);
     assert.ok(events.length > 0);
@@ -56,7 +58,7 @@ function event(tag: number, payload: number[]): Uint8Array {
 }
 
 test("an event that is not exactly one is refused, with its code and where", () => {
-  const small = { ...DEFAULT_LIMITS, maxInputBytes: 4, maxValueBytes: 3, maxFormControls: 1, maxOps: 2, maxSubmitBytes: 12, maxBatchBytes: 40 };
+  const small = { ...DEFAULT_LIMITS, maxInputBytes: 4, maxValueBytes: 3, maxFormControls: 1, maxListRows: 3, maxOps: 2, maxSubmitBytes: 12, maxBatchBytes: 40 };
   const cases: [string, Uint8Array, string, number][] = [
     ["no payload", event(1, []), "unexpected_end", 2],
     ["a click with more after its node", event(1, [2, 9]), "trailing_bytes", 3],
@@ -72,6 +74,10 @@ test("an event that is not exactly one is refused, with its code and where", () 
     ["more fields than a form has", event(7, [1, 2]), "too_many_controls", 3],
     ["fewer fields than it says", event(7, [1, 1]), "unexpected_end", 4],
     ["a submit over the limit", event(7, new Array(13).fill(1)), "submit_too_large", 0],
+    ["rows from a later to an earlier", event(17, [3, 7, 6]), "bad_range", 3],
+    ["more rows than the limit", event(17, [3, 7, 10]), "too_many_rows", 3],
+    ["rows with no last", event(17, [3, 7]), "unexpected_end", 4],
+    ["rows with more after them", event(17, [3, 7, 8, 9]), "trailing_bytes", 5],
     ["more events than the limit", Uint8Array.of(1, 1, 2, 1, 1, 2, 1, 1, 2), "too_many_ops", 6],
     ["more bytes than the limit", event(9, new Array(40).fill(1)), "batch_too_large", 0],
   ];
@@ -90,7 +96,7 @@ test("an event that is not exactly one is refused, with its code and where", () 
 
 test("no bytes a client can send make the reader fail in another way", () => {
   // Every cut and every changed byte of real input is read or refused, typed.
-  const all = [...vectors("05-events.json").events, ...vectors("08-control-events.json").events].map((v: any) => v.bytes).join("");
+  const all = [...vectors("05-events.json").events, ...vectors("08-control-events.json").events, ...vectors("12-viewport-events.json").events].map((v: any) => v.bytes).join("");
   const events = hex(all);
   const body = new ByteWriter().uleb(4).uleb(events.length).bytes(events).bytes(hex("060803000168656c6c6f0800")).finish();
   assert.ok(readInput(body).length > 0);

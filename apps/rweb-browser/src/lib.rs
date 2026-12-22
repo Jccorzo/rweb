@@ -25,6 +25,7 @@ pub mod embedder;
 pub mod find;
 pub mod guest;
 pub mod history;
+pub mod kept;
 pub mod net;
 pub mod page;
 pub mod scroll;

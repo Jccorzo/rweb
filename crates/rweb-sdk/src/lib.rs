@@ -110,9 +110,10 @@ pub mod prelude {
     };
     pub use crate::ui::{
         AnyElement, App, AppContext, AsyncApp, ChangeEvent, ClickEvent, Context, Div, Entity,
-        FieldValue, InputEvent, IntoElement, Report, SubmitEvent, Task, Window, button, checkbox,
-        code, div, emphasis, form, h_flex, heading, image, link, link_box, paragraph, radio_group,
-        select, strong, switch, text_area, text_input, v_flex,
+        FieldValue, InputEvent, IntoElement, Report, SubmitEvent, Task, ViewportEvent, Window,
+        button, checkbox, code, div, emphasis, form, h_flex, heading, image, link, link_box, list,
+        list_rest, paragraph, radio_group, row, scroll, select, strong, switch, text_area,
+        text_input, v_flex,
     };
     pub use crate::{page, server};
 }

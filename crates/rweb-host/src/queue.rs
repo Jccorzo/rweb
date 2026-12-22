@@ -7,6 +7,8 @@
 //! | a text input's value | an older value of the same input, and no submit carrying the input after it | takes its place, there: one report, the newest value, its edit count |
 //! | a text input's value | anything else | goes last |
 //! | a click, a change, a submit | anything | goes last; never merged, never dropped |
+//! | the rows a list needs | the rows the same list needed before | takes their place, there: one question, for where the user is now |
+//! | the rows a list needs | anything else | goes last |
 //! | an answer | anything | goes last |
 //!
 //! A value is state, so only the newest matters; the rest are things that happened. A value
@@ -106,6 +108,10 @@ impl InputQueue {
                     Some(older) => *older = event,
                     None => rest.push(event),
                 },
+                Event::Viewport { node, .. } => match self.older_viewport(*node) {
+                    Some(older) => *older = event,
+                    None => rest.push(event),
+                },
                 _ => rest.push(event),
             }
         }
@@ -132,6 +138,24 @@ impl InputQueue {
     /// Queues the answer to a request.
     pub(crate) fn answer(&mut self, answer: Response) {
         self.waiting.push_back(Waiting::Answer(answer));
+    }
+
+    /// The rows list `node` needed before, while they wait: what newer ones take the place of.
+    fn older_viewport(&mut self, node: NodeId) -> Option<&mut Event> {
+        self.waiting
+            .iter_mut()
+            .filter_map(|w| match w {
+                Waiting::Events(events) => Some(events),
+                _ => None,
+            })
+            .flatten()
+            .find(|e| matches!(e, Event::Viewport { node: n, .. } if *n == node))
+    }
+
+    /// Whether the rows list `node` needs wait already: newer ones then take no room of their
+    /// own.
+    pub(crate) fn asks_for_rows(&mut self, node: NodeId) -> bool {
+        self.older_viewport(node).is_some()
     }
 
     /// The waiting value of text input `node` that one of `edits` edits takes the place of.
@@ -206,7 +230,7 @@ mod tests {
     use std::num::NonZeroU32;
 
     use rweb_view::guest::decode_input;
-    use rweb_view::{ControlValue, Field};
+    use rweb_view::{ControlValue, Field, RowRange};
 
     use super::*;
 
@@ -305,6 +329,37 @@ mod tests {
             after(vec![vec![submit(2, 1, "a")], vec![submit(2, 1, "a")]]),
             [submit(2, 1, "a"), submit(2, 1, "a")]
         );
+    }
+
+    #[test]
+    fn the_rows_a_list_needs_take_the_place_of_those_it_needed_before() {
+        let needs = |n: u32, first: u32| Event::Viewport {
+            node: node(n),
+            rows: RowRange {
+                first,
+                last: first + 50,
+            },
+        };
+        assert_eq!(
+            after(vec![
+                vec![needs(2, 0)],
+                vec![click(9)],
+                vec![needs(3, 0)],
+                vec![needs(2, 40)],
+                vec![click(9)],
+                // Back where it was: the newest is what counts, not the furthest.
+                vec![needs(2, 10)],
+            ]),
+            [needs(2, 10), click(9), needs(3, 0), click(9)]
+        );
+        // One that went is not one that waits.
+        let mut q = InputQueue::default();
+        q.push(vec![needs(2, 0)]);
+        assert!(q.asks_for_rows(node(2)) && !q.asks_for_rows(node(3)));
+        assert_eq!(events_in(&q.take(LIMIT, false)), [needs(2, 0)]);
+        assert!(!q.asks_for_rows(node(2)));
+        q.push(vec![needs(2, 40)]);
+        assert_eq!(events_in(&q.take(LIMIT, false)), [needs(2, 40)]);
     }
 
     #[test]

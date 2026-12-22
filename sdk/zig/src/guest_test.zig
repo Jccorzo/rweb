@@ -37,6 +37,11 @@ const Clicks = struct {
         try page.tree.setText(label, try std.fmt.bufPrint(&buf, "{d}", .{clicks}));
     }
 
+    pub fn viewport(page: *guest.Page, node: view.NodeId, rows: guest.Rows) !void {
+        var buf: [32]u8 = undefined;
+        try page.tree.setText(label, try std.fmt.bufPrint(&buf, "{d}: {d} to {d}", .{ node, rows.first, rows.last }));
+    }
+
     pub fn answer(_: *guest.Page, a: guest.Answer) !void {
         answers += 1;
         try testing.expectEqual(.store_get, a.command);
@@ -118,6 +123,29 @@ test "the start gives a snapshot, a click a patch, a resync a snapshot again" {
     const whole = try d.page.tree.snapshotBytes(gpa);
     defer gpa.free(whole);
     try testing.expectEqualSlices(u8, whole, snap.payload);
+}
+
+test "the page hears which rows a list needs" {
+    const gpa = testing.allocator;
+    var d = D.init(gpa);
+    defer d.deinit();
+    const start = try startRecord(gpa, &.{});
+    defer gpa.free(start);
+    try testing.expectEqual(guest.CallResult.ok, d.start(start));
+    // List 7 needs its rows 40 to 60.
+    try testing.expectEqual(guest.CallResult.ok, d.input("\x04\x05\x11\x03\x07\x28\x3c"));
+    try testing.expectEqualStrings("7: 40 to 60", d.page.tree.get(Clicks.label).?.text);
+    // From a later row to an earlier, and more than a list may hold.
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "\x04\x05\x11\x03\x07\x28\x27", "BadRange" },
+        .{ "\x04\x06\x11\x04\x07\x00\xe8\x07", "TooManyRows" },
+    }) |case| {
+        var again = D.init(gpa);
+        defer again.deinit();
+        try testing.expectEqual(guest.CallResult.ok, again.start(start));
+        try gaveUp(&again, again.input(case[0]));
+        try testing.expect(std.mem.indexOf(u8, again.output(), case[1]) != null);
+    }
 }
 
 test "a request goes out only when granted, and its answer comes back once" {

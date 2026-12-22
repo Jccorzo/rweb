@@ -16,6 +16,9 @@
 //!   [`code`] and [`link`], which flow and wrap as one text; [`image`] shows an image, and
 //!   [`link_box`] is a box that leads somewhere as a whole. A link is declared, not handled:
 //!   the browser follows it, and no code of the page runs (`docs/VIEW.md`, section 15);
+//! - [`scroll`] is a box whose content scrolls inside it, and [`list`] a list of many rows that
+//!   holds only some of them: the browser says which it needs ([`Div::on_viewport`]). Where
+//!   anything is scrolled to is the browser's alone (`docs/VIEW.md`, section 16);
 //! - [`Window::use_keyed_state`] keeps an [`Entity`] per key across renders;
 //! - [`Entity::read`] and [`Entity::update`] reach its value; [`Context::notify`] asks for a
 //!   render;
@@ -353,6 +356,36 @@ impl SubmitEvent {
     }
 }
 
+/// What a viewport handler receives: the rows a [`list`] should hold for what the user sees of
+/// it, and some around them. A page keeps it as its state, and holds those rows at its next
+/// render ([`ViewportEvent::rows`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewportEvent {
+    /// The first row, counted from 0.
+    pub first: u32,
+    /// The last row (it is one of them).
+    pub last: u32,
+}
+
+impl ViewportEvent {
+    /// The first `rows` rows (at least one): what a list may hold before the browser said
+    /// what it needs.
+    pub fn start(rows: u32) -> Self {
+        Self {
+            first: 0,
+            last: rows.saturating_sub(1),
+        }
+    }
+
+    /// The rows to hold of a list that has `total`: the list may have changed since the browser
+    /// asked, and a row past its end cannot be drawn.
+    pub fn rows(&self, total: u32) -> std::ops::Range<u32> {
+        let end = self.last.saturating_add(1).min(total);
+        self.first.min(end)..end
+    }
+}
+
+pub(crate) type ViewportHandler = Rc<dyn Fn(&ViewportEvent, &mut Window, &mut App)>;
 pub(crate) type InputHandler = Rc<dyn Fn(&InputEvent, &mut Window, &mut App)>;
 pub(crate) type ChangeHandler = Rc<dyn Fn(&ChangeEvent, &mut Window, &mut App)>;
 pub(crate) type SubmitHandler = Rc<dyn Fn(&SubmitEvent, &mut Window, &mut App)>;
@@ -409,6 +442,14 @@ pub enum Kind {
     Image,
     /// A box that is a link.
     LinkBox,
+    /// A box whose content scrolls inside it.
+    Scroll,
+    /// A list that holds some of its rows.
+    List,
+    /// A row of a list.
+    Row,
+    /// What a list says of the rows it does not hold.
+    ListRest,
 }
 
 impl Kind {
@@ -441,6 +482,16 @@ pub(crate) struct ControlProps {
     pub(crate) level: Option<u32>,
     /// An image's width and height, in pixels.
     pub(crate) size: Option<(u32, u32)>,
+    /// A scroll container scrolls from side to side.
+    pub(crate) horizontal: bool,
+    /// The most a scroll container is high, in pixels.
+    pub(crate) max_height: Option<u16>,
+    /// How many rows a list has, and about how high one is, in pixels.
+    pub(crate) rows: Option<(u32, u32)>,
+    /// Which of its list's rows a row is.
+    pub(crate) index: Option<u32>,
+    /// Where a list's other rows are, and what that link says.
+    pub(crate) more: Option<(String, String)>,
 }
 
 /// A box: children, an id, a label, a click handler and styles; or a control, with its
@@ -458,6 +509,7 @@ pub struct Div {
     on_input: Option<InputHandler>,
     on_change: Option<ChangeHandler>,
     on_submit: Option<SubmitHandler>,
+    on_viewport: Option<ViewportHandler>,
 }
 
 impl fmt::Debug for Div {
@@ -627,6 +679,42 @@ pub fn image(src: impl Into<String>, width: u32, height: u32, alt: impl Into<Str
     d
 }
 
+/// A box whose content scrolls inside it: up and down once it is higher than
+/// [`Div::max_height`], or from side to side ([`Div::horizontal`]). The browser scrolls it, and
+/// the page is not told.
+pub fn scroll() -> Div {
+    control(Kind::Scroll, "div")
+}
+
+/// A list of `total` rows, each about `row_height` pixels high, that holds only some of them:
+/// its children are [`row`]s, in order. It scrolls with the page, or with the [`scroll`] box it
+/// is in; the browser leaves room for the rows it does not hold, and asks for those it needs
+/// ([`Div::on_viewport`]).
+///
+/// Its rows are one below the other, whatever its style says; the room around and between
+/// them is theirs. Where only the rows it holds can be shown (without scripts, or in a browser
+/// that does not know lists), it says so after them: how many it has in all, and
+/// [`Div::more`]'s link, or what the page put in a [`list_rest`].
+pub fn list(total: u32, row_height: u32) -> Div {
+    let mut d = control(Kind::List, "div");
+    d.control.rows = Some((total, row_height));
+    d
+}
+
+/// Row `index` of a [`list`], counted from 0: a box. One with an id is the same row at another
+/// index; without one, a row is the row at its index.
+pub fn row(index: u32) -> Div {
+    let mut d = control(Kind::Row, "div");
+    d.control.index = Some(index);
+    d
+}
+
+/// What a [`list`] says, after its rows, where only those it holds are shown: in place of the
+/// text a list writes itself.
+pub fn list_rest() -> Div {
+    control(Kind::ListRest, "div")
+}
+
 macro_rules! styles {
     ($($name:ident),* $(,)?) => {
         $(
@@ -787,6 +875,35 @@ impl Div {
         self
     }
 
+    /// The scroll box scrolls from side to side: its children are in a row, each as wide as it
+    /// asks to be.
+    pub fn horizontal(mut self) -> Div {
+        self.control.horizontal = true;
+        self
+    }
+
+    /// The most the scroll box is high, in pixels: what is longer scrolls.
+    pub fn max_height(mut self, pixels: u16) -> Div {
+        self.control.max_height = Some(pixels);
+        self
+    }
+
+    /// Where the list's other rows can be read, for a reader that shows only those it holds:
+    /// a link, as [`link`] makes one.
+    pub fn more(mut self, href: impl Into<String>, text: impl Into<String>) -> Div {
+        self.control.more = Some((href.into(), text.into()));
+        self
+    }
+
+    /// Calls `handler` when the list needs other rows than it holds, because the user scrolled.
+    pub fn on_viewport(
+        mut self,
+        handler: impl Fn(&ViewportEvent, &mut Window, &mut App) + 'static,
+    ) -> Div {
+        self.on_viewport = Some(Rc::new(handler));
+        self
+    }
+
     /// What element it is.
     pub fn element(&self) -> Kind {
         self.element
@@ -811,6 +928,31 @@ impl Div {
 
     pub(crate) fn submit_handler(&self) -> Option<&SubmitHandler> {
         self.on_submit.as_ref()
+    }
+
+    pub(crate) fn viewport_handler(&self) -> Option<&ViewportHandler> {
+        self.on_viewport.as_ref()
+    }
+
+    /// What the list says itself of the rows it does not hold: `None` when it holds them all,
+    /// or the page says it. It does not change with the rows it holds.
+    pub(crate) fn rest(&self) -> Option<Div> {
+        let (total, _) = self.control.rows?;
+        let of = |kind| {
+            let children = self.children.iter();
+            children
+                .filter(|c| matches!(c, AnyElement::Div(d) if d.element == kind))
+                .count()
+        };
+        if of(Kind::ListRest) > 0 || of(Kind::Row) >= total as usize {
+            return None;
+        }
+        let mut says =
+            paragraph().child(format!("{total} in all. Not all of them are shown here."));
+        if let Some((href, text)) = &self.control.more {
+            says = says.child(" ").child(link(href, text));
+        }
+        Some(list_rest().child(says))
     }
 
     /// Calls `handler` when the box is clicked.

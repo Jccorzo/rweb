@@ -1,0 +1,317 @@
+//! Long lists: the page holds the rows the browser says it needs, each is drawn at its place
+//! among all of them, and what the user reads stays where it is while they come and go.
+
+use std::sync::Arc;
+
+use gpui_kit::{ElementId, SharedString};
+use rweb_fixture_guest::ROWS;
+use rweb_view::Element;
+
+use super::*;
+
+/// The fixture's long lists, open at `route`, whoever runs them. For the pages driven by their
+/// server, the gate its answers go through, open.
+struct Opened {
+    h: Harness,
+    server: Option<(tokio::runtime::Runtime, Arc<tokio::sync::Semaphore>)>,
+    scripted: scripted::Server,
+}
+
+async fn open_list(cx: &mut TestAppContext, on: On, route: &str) -> Opened {
+    let scripted = scripted::Server::default();
+    let (h, origin, server) = match on {
+        On::Guest => {
+            fixture::serve(&scripted, route, route, CapabilityMask::EMPTY);
+            let h = open(cx, Rc::new(scripted.clone()));
+            (h, ORIGIN.to_owned(), None)
+        }
+        On::Server => {
+            let app = rweb::manifest! {
+                pages: [rweb_fixture_guest::rows, rweb_fixture_guest::boxed],
+                server_fns: [],
+            };
+            let runs = rweb::meta::Runs::Server;
+            let config = rweb_server::http::ServerConfig::default()
+                .with_page_runs("/rows", runs)
+                .with_page_runs("/boxed", runs);
+            let app = rweb_server::AppBundle::new(app).unwrap();
+            let server = rweb_server::http::Server::new(app, config).unwrap();
+            let path = rweb_protocol::server_page::PAGE_PATH;
+            let (rt, origin, gate) = serve_gated(server.router(), path);
+            gate.add_permits(1);
+            (open(cx, network()), origin, Some((rt, gate)))
+        }
+    };
+    h.update(cx, |w, cx| w.open_address(&origin, route, cx));
+    h.ready(cx).await;
+    Opened {
+        h,
+        server,
+        scripted,
+    }
+}
+
+fn row(index: u32) -> ElementId {
+    ElementId::from(SharedString::from(format!("row-{index}")))
+}
+
+/// The rows the page's list holds.
+fn held(w: &BrowserWindow) -> Vec<u32> {
+    keyed(w).into_iter().map(|(index, _)| index).collect()
+}
+
+/// The same, each with its key.
+fn keyed(w: &BrowserWindow) -> Vec<(u32, SharedString)> {
+    let page = w.active().guest_page().expect("a page runs");
+    let tree = page.tree();
+    let rows = tree
+        .walk()
+        .filter(|(_, n, _)| n.kind().drawn() == Some(Element::Row));
+    rows.filter_map(|(_, n, _)| {
+        let key = n.props().key()?.to_owned();
+        Some((n.props().row_index()?, key.into()))
+    })
+    .collect()
+}
+
+/// How often the page was asked for rows, and for which last.
+fn told(h: &Harness, cx: &mut TestAppContext) -> (u32, u32, u32) {
+    let told = h.update(cx, |w, _| button(w, "told"));
+    let numbers: Vec<u32> = told
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|n| n.parse().ok())
+        .collect();
+    (numbers[0], numbers[1], numbers[2])
+}
+
+/// The rows drawn in element `area`: which, and where each begins and ends below its top.
+fn rows_in(h: &Harness, cx: &mut TestAppContext, area: &'static str) -> Vec<(u32, [Pixels; 2])> {
+    let held = h.update(cx, |w, _| keyed(w));
+    h.frame(cx, |w, _| {
+        let area = match area {
+            "page" => w.find("page").bounds(),
+            _ => w.within("page").find(area).bounds(),
+        };
+        let page = w.within("page");
+        let rows = held.into_iter().map(|(i, key)| {
+            let b = page.find(ElementId::from(key)).bounds();
+            (i, [b.top() - area.top(), b.bottom() - area.top()])
+        });
+        rows.filter(|(_, [top, bottom])| *bottom > px(0.) && *top < area.size.height)
+            .collect()
+    })
+}
+
+/// Waits until `area` is full of rows, one after another with nothing between them, and returns
+/// them as [`rows_in`] does.
+async fn full(h: &Harness, cx: &mut TestAppContext, area: &'static str) -> Vec<(u32, [Pixels; 2])> {
+    let height = h.frame(cx, |w, _| match area {
+        "page" => w.find("page").bounds().size.height,
+        _ => w.within("page").find(area).bounds().size.height,
+    });
+    let mut notes = pin!(cx.notifications(&h.view));
+    let mut guard = pin!(cx.executor().timer(Duration::from_secs(30)));
+    loop {
+        let rows = rows_in(h, cx, area);
+        let one_after_another = rows
+            .windows(2)
+            .all(|r| r[1].0 == r[0].0 + 1 && near(r[0].1[1], r[1].1[0]));
+        assert!(one_after_another, "{rows:?}");
+        if let (Some(first), Some(last)) = (rows.first(), rows.last())
+            && first.1[0] <= px(0.)
+            && last.1[1] >= height
+        {
+            return rows;
+        }
+        let woke = std::future::poll_fn(|c| {
+            if notes.as_mut().poll_next(c).is_ready() {
+                return Poll::Ready(true);
+            }
+            guard.as_mut().poll(c).map(|_| false)
+        });
+        assert!(woke.await, "deadlock guard: {area} has only {rows:?}");
+    }
+}
+
+/// Where the page is scrolled to, as its history entry keeps it.
+fn anchor(h: &Harness, cx: &mut TestAppContext) -> rweb_flow::fenwick::ScrollAnchor {
+    h.update(cx, |w, _| w.page_scroll()).expect("a page shows")
+}
+
+#[gpui_kit::test]
+async fn a_long_list_holds_the_rows_near_the_view_and_draws_them_at_their_places(
+    cx: &mut TestAppContext,
+) {
+    for on in On::BOTH {
+        scroll_through_the_rows(cx, on).await;
+    }
+}
+
+async fn scroll_through_the_rows(cx: &mut TestAppContext, on: On) {
+    let page = open_list(cx, on, "/rows").await;
+    let h = &page.h;
+    // It holds too few for the window: it is asked for more, once.
+    h.until(cx, "the first rows", |w, _| held(w).len() > 10)
+        .await;
+    h.frame(cx, |_, _| ());
+    let (times, first, last) = told(h, cx);
+    assert_eq!((times, first), (1, 0));
+    assert!(last > 20 && last < 80, "{last}");
+    h.frame(cx, |w, _| {
+        let page = w.within("page");
+        assert_eq!(page.find("list").role(), Some(gpui_kit::Role::List));
+        assert_eq!(page.find("list").label(), Some("Rows"));
+        assert_eq!(page.find(row(3)).role(), Some(gpui_kit::Role::ListItem));
+        // There is room for all of them, by what they are said to be high.
+        let list = page.find("list").bounds();
+        assert!(list.size.height > px(40. * ROWS as f32), "{list:?}");
+    });
+    // What it says when nobody can ask for the others is not drawn.
+    let more = |w: &mut gpui_kit::Window| w.within("page").try_find("more").is_some();
+    assert!(!h.frame(cx, |w, _| more(w)));
+    assert_eq!(anchor(h, cx).block, 0);
+
+    // A place far down: it is asked for once, and the rows are there, one after another.
+    wheel(h, cx, 20_000.);
+    let rows = full(h, cx, "page").await;
+    assert!(rows[0].0 > 400 && rows[0].0 < 550, "{rows:?}");
+    let (times, first, last) = told(h, cx);
+    assert_eq!(times, 2);
+    let holds = h.update(cx, |w, _| held(w));
+    assert_eq!(holds, (first..=last).collect::<Vec<_>>());
+    assert!(holds.len() < 80, "{}", holds.len());
+
+    // On a little: what it holds is enough, and what is drawn moves by as much.
+    wheel(h, cx, 100.);
+    let moved = rows_in(h, cx, "page");
+    let (fifth, was) = rows[4];
+    let now = moved.iter().find(|r| r.0 == fifth).unwrap().1;
+    assert_eq!(now[0], was[0] - px(100.));
+    assert_eq!(told(h, cx).0, 2);
+
+    // Every row turns out higher: the first one in view stays where it is.
+    let before = rows_in(h, cx, "page");
+    h.update(cx, |w, cx| {
+        let open = w.active().page_node("open").unwrap();
+        w.click_page(w.tabs().id(0).unwrap(), open, cx);
+    });
+    let (top, was) = before[0];
+    let mut now = was;
+    let mut notes = pin!(cx.notifications(&h.view));
+    while near(now[1] - now[0], was[1] - was[0]) {
+        std::future::poll_fn(|c| notes.as_mut().poll_next(c)).await;
+        let rows = rows_in(h, cx, "page");
+        now = rows.iter().find(|r| r.0 == top).unwrap().1;
+    }
+    assert!(near(now[1] - now[0], was[1] - was[0] + px(30.)));
+    assert!(near(now[0], was[0]), "{now:?}, {was:?}");
+
+    // The end, then the beginning.
+    h.press(cx, "end", 1);
+    h.until(cx, "the last rows", |w, _| held(w).contains(&(ROWS - 1)))
+        .await;
+    h.press(cx, "end", 1);
+    let [_, last, _, bottom] = place(h, cx, "last");
+    assert!(near(last, bottom - px(8.)), "{last} of {bottom}");
+    h.press(cx, "home", 1);
+    h.until(cx, "the first rows", |w, _| held(w).contains(&0))
+        .await;
+    assert_eq!(anchor(h, cx).block, 0);
+    let [top, ..] = place(h, cx, row(0));
+    let [_, open, ..] = place(h, cx, "open");
+    assert!(near(top, open), "{top}, {open}");
+}
+
+#[gpui_kit::test]
+async fn while_rows_are_on_their_way_there_is_empty_room_and_only_the_last_place_is_asked_for(
+    cx: &mut TestAppContext,
+) {
+    let page = open_list(cx, On::Server, "/rows").await;
+    let h = &page.h;
+    let (_, gate) = page.server.as_ref().unwrap();
+    h.until(cx, "the first rows", |w, _| held(w).len() > 10)
+        .await;
+    let before = told(h, cx).0;
+    let holds = h.update(cx, |w, _| held(w));
+
+    // The server's answers are held.
+    let held_back = gate.acquire().await.unwrap();
+    wheel(h, cx, 8_000.);
+    cx.run_until_parked();
+    assert_eq!(rows_in(h, cx, "page"), [], "nothing at a wrong place");
+    for _ in 0..3 {
+        wheel(h, cx, 6_000.);
+        assert_eq!(rows_in(h, cx, "page"), []);
+    }
+    assert_eq!(
+        h.update(cx, |w, _| held(w)),
+        holds,
+        "the page knows of nothing yet"
+    );
+    let place = anchor(h, cx);
+    assert!(place.block > 0);
+
+    // They come: of the places passed only the first, asked for at once, and the last are.
+    drop(held_back);
+    let rows = full(h, cx, "page").await;
+    assert_eq!(told(h, cx).0, before + 2);
+    // Neither answer moved the view.
+    assert_eq!(anchor(h, cx), place);
+    assert_eq!(rows[0].0 as usize + 1, place.block);
+    assert!(near(rows[0].1[0], -px(place.offset.to_px())));
+}
+
+#[gpui_kit::test]
+async fn a_long_list_in_a_container_scrolls_there_and_holds_what_the_container_needs(
+    cx: &mut TestAppContext,
+) {
+    for on in On::BOTH {
+        scroll_the_rows_in_a_container(cx, on).await;
+    }
+}
+
+async fn scroll_the_rows_in_a_container(cx: &mut TestAppContext, on: On) {
+    let page = open_list(cx, on, "/boxed").await;
+    let h = &page.h;
+    let turn = |cx: &mut TestAppContext, down: f32| {
+        h.frame(cx, |w, cx| {
+            let by = ScrollDelta::Pixels(point(px(0.), px(-down)));
+            w.within("page").scroll("around", by, cx);
+        });
+        h.frame(cx, |_, _| ());
+    };
+    full(h, cx, "around").await;
+    for down in [1_000., 10_000., 20_000., -7_000.] {
+        turn(cx, down);
+        let rows = full(h, cx, "around").await;
+        let holds = h.update(cx, |w, _| held(w));
+        // Two heights of the container on both sides of it, at the most.
+        assert!(holds.len() < 45, "{} rows for {}", holds.len(), rows.len());
+    }
+    assert_eq!(anchor(h, cx).block, 0, "the page is where it was");
+    assert_eq!(anchor(h, cx).offset.floor_px(), 0);
+}
+
+#[gpui_kit::test]
+async fn a_page_gone_back_to_shows_the_row_it_was_left_at(cx: &mut TestAppContext) {
+    let page = open_list(cx, On::Guest, "/rows").await;
+    let h = &page.h;
+    h.until(cx, "the first rows", |w, _| held(w).len() > 10)
+        .await;
+    wheel(h, cx, 9_000.);
+    full(h, cx, "page").await;
+    wheel(h, cx, 9_000.);
+    let left = full(h, cx, "page").await;
+
+    let scripted = &page.scripted;
+    scripted.answer("/b", scripted::Answer::frames(&doc_bytes("/b", "B")));
+    h.update(cx, |w, cx| w.click_link("/b", cx));
+    h.ready(cx).await;
+    fixture::serve_page(scripted, "/rows", "/rows", CapabilityMask::EMPTY);
+    h.update(cx, |w, cx| w.back(cx));
+    h.ready(cx).await;
+    // It begins with its first rows again, and is asked for those of the place.
+    let rows = full(h, cx, "page").await;
+    assert_eq!(rows[0].0, left[0].0);
+    assert!(near(rows[0].1[0], left[0].1[0]), "{rows:?}, {left:?}");
+}

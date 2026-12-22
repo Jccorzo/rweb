@@ -4,7 +4,7 @@
 import type { Color, Length } from "./values.js";
 
 /** The vocabulary level of this table: what a page built with it needs at most. */
-export const LEVEL = 4;
+export const LEVEL = 5;
 
 /** The schemes a URL that is not relative may have, in lower case. */
 export const URL_SCHEMES: readonly string[] = ["http", "https", "mailto"];
@@ -72,6 +72,14 @@ export const ELEMENTS = {
   image: { tag: 18, level: 4, content: "text", fallback: "text" },
   /** A box that leads, as a whole, to its `href`: the browser follows it, and the page is not asked. */
   link_box: { tag: 19, level: 4, content: "children", fallback: "box" },
+  /** A box whose content scrolls inside it along its `scroll_axis`: the reader says where it is scrolled to, and the page is not told. */
+  scroll: { tag: 24, level: 5, content: "children", fallback: "box" },
+  /** A long list: it says how many rows it has (`total_rows`) and about how high one is (`row_height`), and holds only some of them, each a `row`, in order; a list that does not hold all of them has a `list_rest` after them (docs/VIEW.md, section 16). */
+  list: { tag: 25, level: 5, content: "children", fallback: "box" },
+  /** A row of a list: a box, at the place its `row_index` says. */
+  row: { tag: 26, level: 5, content: "children", fallback: "box" },
+  /** What a list says where only the rows it holds are shown: that they are not all, and a link to the others if there is one. A reader that asks for the rows it needs does not draw it. */
+  list_rest: { tag: 27, level: 5, content: "children", fallback: "box" },
 } as const;
 
 /** The name of an element. */
@@ -156,6 +164,13 @@ export const ENUMS = {
     done: { value: 1, level: 3 },
     /** After every edit. */
     edit: { value: 2, level: 3 },
+  },
+  /** The one direction a scroll container scrolls in. */
+  scroll_axis: {
+    /** Up and down (the default). */
+    vertical: { value: 0, level: 5 },
+    /** From side to side: its children are in a row, each as wide as it asks to be. */
+    horizontal: { value: 1, level: 5 },
   },
 } as const;
 
@@ -246,6 +261,16 @@ export const PROPERTIES = {
   image_width: { tag: 77, level: 4, type: "count" },
   /** An image's own height, in pixels: its box has it before the bytes arrive. Every image must have one. */
   image_height: { tag: 79, level: 4, type: "count" },
+  /** The one direction a scroll container scrolls in (vertical when absent). */
+  scroll_axis: { tag: 121, level: 5, type: "enum", enum: "scroll_axis" },
+  /** The most a scroll container is high: content longer than it scrolls. */
+  max_height: { tag: 123, level: 5, type: "length" },
+  /** How many rows a list has, held or not. Every list must say it. */
+  total_rows: { tag: 125, level: 5, type: "count" },
+  /** About how high a row of a list is, in pixels: the room of a row the reader has not drawn yet. Every list must say it. */
+  row_height: { tag: 127, level: 5, type: "count" },
+  /** Which of its list's rows a row is, counted from 0. Every row must say it. */
+  row_index: { tag: 129, level: 5, type: "count" },
 } as const;
 
 /** The name of a property. */
@@ -333,6 +358,16 @@ export interface PropValues {
   image_width: number;
   /** An image's own height, in pixels: its box has it before the bytes arrive. Every image must have one. */
   image_height: number;
+  /** The one direction a scroll container scrolls in (vertical when absent). */
+  scroll_axis: EnumValueName<"scroll_axis">;
+  /** The most a scroll container is high: content longer than it scrolls. */
+  max_height: Length;
+  /** How many rows a list has, held or not. Every list must say it. */
+  total_rows: number;
+  /** About how high a row of a list is, in pixels: the room of a row the reader has not drawn yet. Every list must say it. */
+  row_height: number;
+  /** Which of its list's rows a row is, counted from 0. Every row must say it. */
+  row_index: number;
 }
 
 /** The events: record tags of an event sequence, which readers send back. */
@@ -345,6 +380,8 @@ export const EVENTS = {
   change: { tag: 5, level: 3, payload: "edits state" },
   /** The user submitted a form: how many named controls it has, then each in tree order: its node id, its name (a string), its edit count and its state. */
   submit: { tag: 7, level: 3, payload: "fields" },
+  /** A list needs other rows than it holds, for where the user scrolled to: the first and the last it should hold, counted from 0 (two integers, both included). */
+  viewport: { tag: 17, level: 5, payload: "first last" },
 } as const;
 
 /** The name of an event. */

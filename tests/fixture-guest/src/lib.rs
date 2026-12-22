@@ -1,8 +1,8 @@
 //! Interactive pages the browser's tests run as a guest module (`docs/GUEST.md`): a counter,
 //! a page with every style, a page whose labels follow its state, a counter that outgrows a
 //! text bound, a page nested too deep, a page that writes a text input's value, a page of
-//! links and images, a page taller than a window, and pages that use a capability
-//! (`Navigator`, `ClipboardRead`).
+//! links and images, a page taller than a window, a page of scroll containers, long lists, and
+//! pages that use a capability (`Navigator`, `ClipboardRead`).
 //!
 //! ```text
 //! cargo run -p rweb-guest-build -- rweb-fixture-guest
@@ -300,6 +300,136 @@ pub fn tall(window: &mut Window, cx: &mut App) -> Div {
         .child(button().id("last").child("Last").on_click(press(&state)))
 }
 
+/// Scroll containers, and room below them: one of pictures alone, one with another in it and
+/// buttons in both, and one that scrolls from side to side with a link at its end.
+#[page("/panels")]
+pub fn panels(window: &mut Window, cx: &mut App) -> Div {
+    let state = window.use_keyed_state("count", cx, |_, _| Big { n: 0 });
+    let n = state.read(cx).n;
+    let press = move |state: &Entity<Big>| {
+        let state = state.clone();
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            state.update(cx, |v, cx| {
+                v.n += 1;
+                cx.notify();
+            });
+        }
+    };
+    let picture = |width, height| image("/none.png", width, height, "");
+    v_flex()
+        .id("root")
+        .gap_2()
+        .child(div().id("n").child(format!("{n}")))
+        .child(
+            scroll()
+                .id("plain")
+                .aria_label("Pictures")
+                .max_height(100)
+                .child(picture(60, 500).id("picture")),
+        )
+        .child(
+            scroll()
+                .id("outer")
+                .max_height(200)
+                .child(button().id("a").child("A").on_click(press(&state)))
+                .child(
+                    scroll()
+                        .id("inner")
+                        .max_height(100)
+                        .child(picture(60, 300).id("top"))
+                        .child(button().id("deep").child("Deep").on_click(press(&state))),
+                )
+                .child(picture(60, 300))
+                .child(button().id("b").child("B").on_click(press(&state))),
+        )
+        .child(
+            scroll()
+                .horizontal()
+                .id("wide")
+                .child(picture(3000, 40).id("strip"))
+                .child(link_box("/b").id("side").child("At the end")),
+        )
+        .child(
+            scroll()
+                .id("small")
+                .max_height(100)
+                .child("No more than it shows"),
+        )
+        .child(picture(60, 2000).id("below"))
+}
+
+/// What a page with a long list holds.
+struct Listing {
+    rows: ViewportEvent,
+    told: u32,
+    open: bool,
+}
+
+/// How many rows the long lists have.
+pub const ROWS: u32 = 1_000;
+
+/// A long list of rows higher than they are said to be, and not all as high, between a text that
+/// says which rows it was asked for and how often, and a button; `inside` puts the list in what
+/// is around it. The first button makes every row higher.
+fn listing(window: &mut Window, cx: &mut App, inside: impl FnOnce(Div) -> Div) -> Div {
+    let state = window.use_keyed_state("listing", cx, |_, _| Listing {
+        rows: ViewportEvent::start(10),
+        told: 0,
+        open: false,
+    });
+    let s = state.read(cx);
+    let (rows, open) = (s.rows, s.open);
+    let told = format!("{} times, {} to {}", s.told, rows.first, rows.last);
+    let (asked, opened) = (state.clone(), state.clone());
+    let all =
+        list(ROWS, 40)
+            .id("list")
+            .aria_label("Rows")
+            .more("/all", "Every row")
+            .on_viewport(move |e, _, cx| {
+                let e = *e;
+                asked.update(cx, |v, cx| {
+                    v.rows = e;
+                    v.told += 1;
+                    cx.notify();
+                });
+            })
+            .children(rows.rows(ROWS).map(|i| {
+                let height = 20 + 20 * (i % 3) + if open { 30 } else { 0 };
+                row(i)
+                    .id(format!("row-{i}"))
+                    .child(image("/none.png", 60, height, ""))
+                    .child(paragraph().child(
+                        link(format!("/row/{i}"), format!("Row {i}")).id(format!("link-{i}")),
+                    ))
+            }));
+    v_flex()
+        .id("root")
+        .child(div().id("told").child(told))
+        .child(button().id("open").child("Open").on_click(move |_, _, cx| {
+            opened.update(cx, |v, cx| {
+                v.open = !v.open;
+                cx.notify();
+            });
+        }))
+        .child(inside(all))
+        .child(button().id("last").child("Last"))
+}
+
+/// A long list that scrolls with its page.
+#[page("/rows")]
+pub fn rows(window: &mut Window, cx: &mut App) -> Div {
+    listing(window, cx, |list| list)
+}
+
+/// A long list in a scroll container.
+#[page("/boxed")]
+pub fn boxed(window: &mut Window, cx: &mut App) -> Div {
+    listing(window, cx, |list| {
+        scroll().id("around").max_height(300).child(list)
+    })
+}
+
 /// Where [`navigate`] asks to go: `place` on another origin.
 pub const ELSEWHERE: &str = "http://localhost:4000";
 
@@ -380,5 +510,6 @@ pub async fn server_word() -> Result<String, RpcError> {
 }
 
 rweb::guest_pages!(
-    counter, styled, labels, growing, too_deep, navigate, clipboard, draft, links, tall
+    counter, styled, labels, growing, too_deep, navigate, clipboard, draft, links, tall, panels,
+    rows, boxed
 );

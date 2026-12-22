@@ -20,6 +20,11 @@
 //! fetches it ahead, and the page is sent nothing. An image has its box from its first frame,
 //! and shows in it its pixels or, when it cannot, the text that stands for it.
 //!
+//! A scroll container is a box around an [`Area`], and a long list the rows it holds with empty
+//! room between them for the others, so each is at its place among all the list has
+//! ([`crate::scroll`]). What the list says of the rows it does not hold is drawn only when
+//! nobody answers for them.
+//!
 //! What can be clicked can be reached with Tab, in tree order, and pressed with Enter or
 //! Space; disabled controls are skipped.
 
@@ -42,11 +47,13 @@ use gpui_kit::{
 };
 use rweb_flow::flat::style as text_style;
 use rweb_flow::gpui::{TextView, TextViews};
+use rweb_flow::units::Lu;
 use rweb_view::{Action, ControlValue, Element, Node, NodeId, Tree};
 
 use super::images::{Look, PageImages};
-use super::scroll::{PageFocus, PageScrolls};
+use super::scroll::{Area, Around, PageFocus, PageScrolls, to_px};
 use crate::page::{BoxStyle, Draw, Flow, Justify, PageFrame, draw, runs, text_under};
+use crate::scroll::{AreaId, Axis};
 
 use super::BrowserWindow;
 
@@ -700,6 +707,27 @@ impl Page<'_> {
                 }
                 out.push(d.children(rows).into_any_element());
             }
+            Draw::Scroll {
+                style,
+                content,
+                axis,
+                max_height,
+            } => {
+                let mut kids = Vec::with_capacity(n.children().len());
+                children(&mut kids);
+                out.push(self.scroll(tree, n, id, (&style, &content), axis, max_height, kids));
+            }
+            Draw::Rows(style) => out.push(self.rows(tree, n, id, &style)),
+            Draw::Row(style, index) => {
+                let mut kids = Vec::with_capacity(n.children().len());
+                children(&mut kids);
+                out.push(self.row(tree, n, id, &style, index, kids));
+            }
+            Draw::Rest(style) => {
+                let mut kids = Vec::with_capacity(n.children().len());
+                children(&mut kids);
+                out.push(self.page_box(n, id, &style, kids));
+            }
             // Drawn by their list; an option elsewhere cannot be in a tree.
             Draw::Option { label, .. } => out.push(
                 div()
@@ -861,6 +889,117 @@ impl Page<'_> {
         d.into_any_element()
     }
 
+    /// Scroll container `id`: its box, and in it `children`, laid out as `content` says, seen
+    /// through the room there is.
+    #[allow(clippy::too_many_arguments)]
+    fn scroll(
+        &self,
+        tree: &Tree,
+        n: &Node,
+        id: NodeId,
+        (style, content): (&BoxStyle, &BoxStyle),
+        axis: Axis,
+        max_height: Option<f32>,
+        children: Vec<AnyElement>,
+    ) -> AnyElement {
+        let content = styled(div(), content).flex_none();
+        let content = match axis {
+            Axis::Vertical => content.w_full().children(children),
+            // Each as wide as it asks to be, and all as high as the highest.
+            Axis::Horizontal => content.children(
+                children
+                    .into_iter()
+                    .map(|c| div().flex().flex_none().child(c)),
+            ),
+        };
+        let around = Around {
+            scrolls: self.drawn.scrolls.clone(),
+            window: self.cx.weak_entity(),
+            tab: self.tab,
+        };
+        let mut d = styled(div(), style)
+            .id(element_id(n, id))
+            .test_support()
+            .overflow_hidden()
+            .child(Area::new(AreaId::Node(id), axis, around, content));
+        if let Some(most) = max_height {
+            d = d.max_h(px(most));
+        }
+        if let Some(label) = n.props().label() {
+            d = d
+                .role(Role::Group)
+                .aria_label(SharedString::from(label.to_owned()));
+        }
+        // The keys scroll what has the focus: a container with nothing in it to have it takes it
+        // itself, once there is more in it than shows.
+        let stop = self.drawn.scrolls.overflows(id) && !takes_focus_inside(tree, n);
+        self.focus(id).on(d, stop).into_any_element()
+    }
+
+    /// Long list `id`: the rows it holds, each at its place, with empty room for the others.
+    fn rows(&self, tree: &Tree, n: &Node, id: NodeId, style: &BoxStyle) -> AnyElement {
+        let scrolls = self.drawn.scrolls;
+        let mut rooms = scrolls.rooms(id).into_iter();
+        // The page is asked for the rows it does not hold, or they are said to be missing.
+        let asks = rooms.len() > 0;
+        let mut kids = Vec::with_capacity(n.children().len() * 2 + 1);
+        let mut room = |kids: &mut Vec<AnyElement>| {
+            if let Some(room) = rooms.next().filter(|r| *r > Lu::ZERO) {
+                kids.push(div().flex_none().h(to_px(room)).into_any_element());
+            }
+        };
+        for &c in n.children() {
+            match tree.get(c).map(draw) {
+                Some(Draw::Row(..)) => room(&mut kids),
+                Some(Draw::Rest(_)) if asks => continue,
+                _ => {}
+            }
+            self.node(tree, c, &mut kids);
+        }
+        room(&mut kids);
+        let mut d = styled(div(), style)
+            .flex_none()
+            .id(element_id(n, id))
+            .test_support()
+            .role(Role::List)
+            .children(kids);
+        if let Some(label) = n.props().label() {
+            d = d.aria_label(SharedString::from(label.to_owned()));
+        }
+        scrolls
+            .list(id, Lu::px(style.border_width), d)
+            .into_any_element()
+    }
+
+    /// Row `index` of a long list, node `id`, around `children`.
+    fn row(
+        &self,
+        tree: &Tree,
+        n: &Node,
+        id: NodeId,
+        style: &BoxStyle,
+        index: u32,
+        children: Vec<AnyElement>,
+    ) -> AnyElement {
+        let mut d = styled(div(), style)
+            .flex_none()
+            .id(element_id(n, id))
+            .test_support()
+            .role(Role::ListItem)
+            .aria_position_in_set(index as usize + 1)
+            .children(children);
+        if let Some(label) = n.props().label() {
+            d = d.aria_label(SharedString::from(label.to_owned()));
+        }
+        let Some(list) = n.parent() else {
+            return d.into_any_element();
+        };
+        if let Some(total) = tree.get(list).and_then(|l| l.props().total_rows()) {
+            d = d.aria_size_of_set(total as usize);
+        }
+        self.drawn.scrolls.row(list, index, d).into_any_element()
+    }
+
     /// The focus of node `id`.
     fn focus(&self, id: NodeId) -> NodeFocus {
         NodeFocus {
@@ -889,8 +1028,33 @@ pub(super) fn holds_focus(n: &Node) -> Option<Holds> {
             Some(Holds::Within)
         }
         Draw::Text(_) if crate::page::link(n).is_some() => Some(Holds::Within),
+        Draw::Scroll { .. } => Some(Holds::Itself),
         _ => None,
     }
+}
+
+/// Whether something in `n` can be reached with Tab.
+fn takes_focus_inside(tree: &Tree, n: &Node) -> bool {
+    let mut inside: Vec<NodeId> = n.children().to_vec();
+    while let Some(n) = inside.pop().and_then(|id| tree.get(id)) {
+        let takes_it = match draw(n) {
+            Draw::Input { disabled, .. }
+            | Draw::Check { disabled, .. }
+            | Draw::Option { disabled, .. } => !disabled,
+            Draw::List { disabled: true, .. } => continue,
+            Draw::Button {
+                disabled, pending, ..
+            } => !(disabled || pending),
+            // It may have nothing to scroll.
+            Draw::Scroll { .. } => false,
+            _ => holds_focus(n).is_some(),
+        };
+        if takes_it {
+            return true;
+        }
+        inside.extend(n.children());
+    }
+    false
 }
 
 /// The focus of one node: its handle, and what notes where it is drawn while it has it.

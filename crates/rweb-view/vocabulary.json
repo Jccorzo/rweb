@@ -1,6 +1,6 @@
 {
   "about": "The vocabulary of the rweb view format: every record tag, element, property, enumerated value, event and command. docs/VIEW.md describes the format. The Rust tables (src/vocab.rs) and the vocabulary section of docs/VIEW.md are generated from this file; assigned-tags.txt records every tag ever assigned, and a tag is never reused or retyped. A record tag (operation, property, event, command) is skippable when its lowest bit is 1. Commands are the requests a guest page makes (docs/GUEST.md); a host that does not know a command answers it as unsupported, so every command tag is odd. `urls` is the one list of what a `url` value may be: the schemes an absolute one may have, and the characters besides ASCII letters and digits it may hold.",
-  "level": 4,
+  "level": 5,
   "urls": {
     "schemes": ["http", "https", "mailto"],
     "characters": "-._~:/?#[]@!$&'()*+,;=%"
@@ -59,7 +59,15 @@
     { "name": "image", "tag": 18, "level": 4, "content": "text", "fallback": "text",
       "doc": "The image at its `src`, in a box of its `image_width` and `image_height`; its text is its alternative text (empty for a decoration)." },
     { "name": "link_box", "tag": 19, "level": 4, "content": "children", "fallback": "box",
-      "doc": "A box that leads, as a whole, to its `href`: the browser follows it, and the page is not asked." }
+      "doc": "A box that leads, as a whole, to its `href`: the browser follows it, and the page is not asked." },
+    { "name": "scroll", "tag": 24, "level": 5, "content": "children", "fallback": "box",
+      "doc": "A box whose content scrolls inside it along its `scroll_axis`: the reader says where it is scrolled to, and the page is not told." },
+    { "name": "list", "tag": 25, "level": 5, "content": "children", "fallback": "box",
+      "doc": "A long list: it says how many rows it has (`total_rows`) and about how high one is (`row_height`), and holds only some of them, each a `row`, in order; a list that does not hold all of them has a `list_rest` after them (docs/VIEW.md, section 16)." },
+    { "name": "row", "tag": 26, "level": 5, "content": "children", "fallback": "box",
+      "doc": "A row of a list: a box, at the place its `row_index` says." },
+    { "name": "list_rest", "tag": 27, "level": 5, "content": "children", "fallback": "box",
+      "doc": "What a list says where only the rows it holds are shown: that they are not all, and a link to the others if there is one. A reader that asks for the rows it needs does not draw it." }
   ],
   "enums": [
     { "name": "unit", "level": 1, "doc": "The unit of a length.",
@@ -112,6 +120,11 @@
         { "name": "submit", "value": 0, "level": 3, "doc": "Only in its form's submit (the default)." },
         { "name": "done", "value": 1, "level": 3, "doc": "When the user is done with it: the focus leaves it, or Enter in a single-line input, after an edit." },
         { "name": "edit", "value": 2, "level": 3, "doc": "After every edit." }
+      ] },
+    { "name": "scroll_axis", "level": 5, "doc": "The one direction a scroll container scrolls in.",
+      "values": [
+        { "name": "vertical", "value": 0, "level": 5, "doc": "Up and down (the default)." },
+        { "name": "horizontal", "value": 1, "level": 5, "doc": "From side to side: its children are in a row, each as wide as it asks to be." }
       ] }
   ],
   "properties": [
@@ -194,7 +207,17 @@
     { "name": "image_width", "tag": 77, "level": 4, "type": "count",
       "doc": "An image's own width, in pixels: its box has it before the bytes arrive. Every image must have one." },
     { "name": "image_height", "tag": 79, "level": 4, "type": "count",
-      "doc": "An image's own height, in pixels: its box has it before the bytes arrive. Every image must have one." }
+      "doc": "An image's own height, in pixels: its box has it before the bytes arrive. Every image must have one." },
+    { "name": "scroll_axis", "tag": 121, "level": 5, "type": "enum:scroll_axis",
+      "doc": "The one direction a scroll container scrolls in (vertical when absent)." },
+    { "name": "max_height", "tag": 123, "level": 5, "type": "length",
+      "doc": "The most a scroll container is high: content longer than it scrolls." },
+    { "name": "total_rows", "tag": 125, "level": 5, "type": "count",
+      "doc": "How many rows a list has, held or not. Every list must say it." },
+    { "name": "row_height", "tag": 127, "level": 5, "type": "count",
+      "doc": "About how high a row of a list is, in pixels: the room of a row the reader has not drawn yet. Every list must say it." },
+    { "name": "row_index", "tag": 129, "level": 5, "type": "count",
+      "doc": "Which of its list's rows a row is, counted from 0. Every row must say it." }
   ],
   "events": [
     { "name": "click", "tag": 1, "level": 1, "payload": "none",
@@ -204,7 +227,9 @@
     { "name": "change", "tag": 5, "level": 3, "payload": "edits state",
       "doc": "The user changed a checkbox, switch, radio group or select: its edit count (an integer), then its new state (docs/VIEW.md, section 14)." },
     { "name": "submit", "tag": 7, "level": 3, "payload": "fields",
-      "doc": "The user submitted a form: how many named controls it has, then each in tree order: its node id, its name (a string), its edit count and its state." }
+      "doc": "The user submitted a form: how many named controls it has, then each in tree order: its node id, its name (a string), its edit count and its state." },
+    { "name": "viewport", "tag": 17, "level": 5, "payload": "first last",
+      "doc": "A list needs other rows than it holds, for where the user scrolled to: the first and the last it should hold, counted from 0 (two integers, both included)." }
   ],
   "commands": [
     { "name": "call", "tag": 15, "level": 2, "payload": "name schema body", "capability": "none",
