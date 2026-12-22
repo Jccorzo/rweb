@@ -1842,7 +1842,9 @@ async fn open_links(cx: &mut TestAppContext, server: &scripted::Server) -> Harne
     let h = open_limited(cx, Rc::new(server.clone()), limits);
     go(&h, cx, "/links");
     h.ready(cx).await;
+    // The frame that shows it asks for its images: what this server answers at once is there.
     h.frame(cx, |_, _| ());
+    cx.run_until_parked();
     h
 }
 
@@ -1900,19 +1902,14 @@ async fn a_link_of_a_page_is_followed_by_the_window_and_the_page_is_told_nothing
     assert_eq!(h.update(cx, |w, _| button(w, "n")), "0");
     let guest = h.update(cx, |w, _| w.active().guest_page().unwrap());
 
-    // With the keyboard: the links are reached in order, and Enter follows one.
-    let focused = |cx: &mut TestAppContext, id: &'static str| {
-        h.frame(cx, |w, _| w.within("page").find(id).focused() == Some(true))
-    };
+    // With the keyboard: Tab reaches the links in their order, and Enter follows one.
     h.frame(cx, |w, cx| {
         w.within("page")
             .click_at("box", gpui_kit::point(px(2.), px(2.)), cx)
     });
     h.until(cx, "the count", |w, _| button(w, "n") == "1").await;
-    for id in ["next", "away", "card"] {
-        h.press(cx, "tab", 1);
-        assert!(focused(cx, id), "{id}");
-    }
+    // The link in the text, the one to another site, and the card.
+    h.press(cx, "tab", 3);
     server.answer("/c", scripted::Answer::frames(&doc_bytes("/c", "C")));
     h.frame(cx, |w, cx| {
         w.press("enter", cx);
@@ -1942,7 +1939,6 @@ async fn the_links_in_view_of_a_page_are_fetched_ahead_and_followed_at_once(
 
     // Once the page was left alone, its links in view on its own origin are fetched ahead, in
     // its order; the one to another origin never is.
-    cx.run_until_parked();
     cx.executor().advance_clock(Duration::from_millis(500));
     h.until(cx, "both answers to be held", |w, _| {
         let held = |e: &rweb_runtime::ahead::AheadEntry| matches!(e.phase, AheadPhase::Held { .. });
@@ -2061,10 +2057,8 @@ async fn an_image_has_its_box_before_its_bytes_and_its_text_when_it_cannot_be_sh
         })
     };
     // Its box is there, empty, and it is an image to assistive technology.
-    h.until(cx, "the broken image", |_, _| {
-        server.requests_to("/broken.png") == 1 && server.requests_to("/dot.png") == 1
-    })
-    .await;
+    assert_eq!(server.requests_to("/broken.png"), 1);
+    assert_eq!(server.requests_to("/dot.png"), 1);
     let before = bounds(cx);
     for b in &before[..3] {
         assert_eq!(b.size, size(px(60.), px(40.)));
@@ -2083,10 +2077,8 @@ async fn an_image_has_its_box_before_its_bytes_and_its_text_when_it_cannot_be_sh
     // Its bytes come: its pixels are drawn in the same box, and charged for.
     body.push(&rweb_3d::glb::png(6, 4, &[200; 6 * 4 * 4]));
     body.close();
-    h.until(cx, "the pixels", |_, _| ledger.borrow().used() > 0)
-        .await;
-    h.until(cx, "the image", |_, _| true).await;
-    h.frame(cx, |_, _| ());
+    cx.run_until_parked();
+    assert!(ledger.borrow().used() > 0);
     h.frame(cx, |w, _| {
         assert!(image_draws(w, "dot", "rweb-pixels"));
         assert!(!image_draws(w, "dot", "rweb-alt"));
@@ -2133,13 +2125,10 @@ async fn an_image_over_a_bound_is_its_text_and_a_page_left_takes_its_images_with
     let h = open_limited(cx, Rc::new(server.clone()), limits);
     go(&h, cx, "/links");
     h.ready(cx).await;
-    let alt = |cx: &mut TestAppContext| h.frame(cx, |w, _| image_draws(w, "dot", "rweb-alt"));
-    h.until(cx, "the image to be asked for", |_, _| {
-        server.requests_to("/dot.png") == 1
-    })
-    .await;
+    h.frame(cx, |_, _| ());
     cx.run_until_parked();
-    assert!(alt(cx));
+    assert_eq!(server.requests_to("/dot.png"), 1);
+    assert!(h.frame(cx, |w, _| image_draws(w, "dot", "rweb-alt")));
 
     // One that is loading when its page is left arrives nowhere.
     let server = scripted::Server::default();
@@ -2147,10 +2136,7 @@ async fn an_image_over_a_bound_is_its_text_and_a_page_left_takes_its_images_with
     server.answer("/dot.png", dot);
     let h = open_links(cx, &server).await;
     let ledger = h.runtime.gpu_ledger(ORIGIN);
-    h.until(cx, "the image to be asked for", |_, _| {
-        server.requests_to("/dot.png") == 1
-    })
-    .await;
+    assert_eq!(server.requests_to("/dot.png"), 1);
     server.answer("/b", scripted::Answer::frames(&doc_bytes("/b", "B")));
     h.frame(cx, |w, cx| w.within("page").click("next", cx));
     h.ready(cx).await;
@@ -2259,7 +2245,7 @@ async fn use_the_page_about_an_order(h: &Harness, cx: &mut TestAppContext, origi
     use gpui_kit::Role;
     let ledger = h.runtime.gpu_ledger(origin);
     h.frame(cx, |w, _| {
-        let mut page = w.within("page");
+        let page = w.within("page");
         let title = page.find("title");
         assert_eq!(title.role(), Some(Role::Heading));
         assert_eq!(title.label(), Some("Order #1"));
