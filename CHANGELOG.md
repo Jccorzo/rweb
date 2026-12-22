@@ -569,6 +569,21 @@ Nothing is on crates.io; every crate has `publish = false`.
   which would not cover the Zig source. Its tests run it on Wasmtime call by call
   and in the native runtime; the browser's window test and `rweb-bench --shell-check` run it
   too, and CI has a Zig job.
+- The wasm shell drives a page whose logic stays on its server: such a page is interactive in an
+  ordinary browser too, with no module and no worker (`docs/WEB.md`).
+  - `rweb-host`: `server_page`, how such a page is driven, out of `rweb-runtime` (the exchange,
+    its bounds, the retry, the leave, the opening of a page from its stream; `ServerLink` is what
+    a client supplies), and `stream::decompress`, the bounded decompression of a stream's
+    frames; `rweb-runtime` calls both and behaves as before;
+  - `rweb-server`: the HTML of such a page loads the shell, and its boot data says
+    `"runs":"server"` in place of a guest;
+  - `apps/rweb-wasm-shell`: takes the HTML's first frame over, asks for the page's stream, and
+    sends the page's events up with `fetch`; loads the page again once when its server no
+    longer has it (`STARTED_AGAIN`, then `NOT_LIVE`); tells the server when the page is left, and
+    loads a page that was left again when the browser shows it from memory, as it now does for
+    any page left by a navigation of its own;
+  - `rweb-bench --shell-check` checks it in headless Chrome, with every answer held, lost or
+    replaced by the check.
 
 ### Changed
 

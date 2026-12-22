@@ -245,6 +245,9 @@ lost.
 ## Server-driven pages
 
 `server_page` runs the pages whose logic stays on their server (`docs/PROTOCOL.md`, section 11).
+How they are driven (the exchange below, its bounds, the retry, the leave, what a page's stream
+must hold) is `rweb_host::server_page`, which the wasm shell calls too (`docs/WEB.md`); this module
+carries its requests over the runtime's `Fetcher`, with the embedder's timer.
 Such a page is a `GuestPage` whose instance is remote: the same driver, the same check of every
 output, the same reader, grants, requests, states and notices. `Runtime::open_server_page(origin,
 info, start)` makes it, in a tab context of its own; its start call gives back the first frame the

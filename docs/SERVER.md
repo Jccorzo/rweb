@@ -384,8 +384,9 @@ nothing; `runs = server` on such a page does not compile.
 A full load of such a page runs its loader, then starts an instance of the page: the SDK's
 guest side (`rweb::guest::GuestRuntime`), compiled natively, with the start record a guest gets.
 The stream is the route header, the instance's first frame and its token; no module is
-announced, and the page's HTML loads no shell. The page's events come up to `POST /_rweb/page`,
-and what it draws goes down as the answer. A frame-only request makes no instance.
+announced. The page's events come up to `POST /_rweb/page`, and what it draws goes down as the
+answer. A frame-only request makes no instance, and neither does the page's HTML, which names
+none: it loads the shell when the server has one, and the shell asks for the stream.
 
 **Server functions run in place.** A `#[server]` function called by such a page is an ordinary
 call in the same process: no HTTP, no schema hash. The page's other requests (the store,
@@ -450,9 +451,11 @@ pub async fn cancel_order(id: u64) -> Result<Order, OrderError> {
 all, and a client then loads its page again, once. Behind a load balancer, a page's events must
 reach the server that loaded it (sticky sessions).
 
+In an ordinary browser the wasm shell drives such a page (below, and [`WEB.md`](WEB.md)); without
+the shell's files it is its HTML first frame, not interactive.
+
 Out of scope: a server that pushes without an event (what changes on the server shows at the
-page's next request), and running such a page in an ordinary browser, where it is its HTML first
-frame, not interactive.
+page's next request).
 
 ### HTML and Markdown
 
@@ -474,10 +477,12 @@ HTML. A route value that does not parse is a `404`.
 `ShellAssets::from_files` takes them from memory. They are served immutable under
 `/_rweb/shell/<hash>/` (`docs/PROTOCOL.md`, section 3.3). `Server::new` compresses each once
 (zstd, at the module's level) and keeps the compressed form where it is smaller. An interactive
-page loads the shell when the server has one, the module serves the page's route and the page's
-input encodes: its head preloads the module and the shell's files and loads `boot.js`, and its
+page loads the shell when the server has one and something runs the page: the module serves its
+route and its input encodes, or the server drives it. Its head preloads the module, if there is
+one, and the shell's files and loads `boot.js`, and its
 body ends with the boot data, which names the guest (the module's hash and size, its contract and
-vocabulary levels, the page's input) and carries the first frame as the view format's snapshot
+vocabulary levels, the page's input), or says that the server runs the page, and carries the
+first frame as the view format's snapshot
 when it rendered (`docs/PROTOCOL.md`, section 3.2). Every other page (documents, scenes,
 errors), and every page of a server without a shell, carries no script at all.
 
@@ -560,7 +565,8 @@ The other suites:
 - `crates/rweb-server/tests`: `guest_module.rs` (every refusal of a module at startup, the server
   that does not start while an interactive page has no module, the guest frames in the streams
   of the pages the module serves and only those, the module endpoint, the HTML that loads the
-  shell), `module_in_stream.rs`, `first_frame.rs`, `page_data.rs` and `fetch_ahead.rs`.
+  shell and what it says runs the page), `module_in_stream.rs`, `first_frame.rs`, `page_data.rs`
+  and `fetch_ahead.rs`.
 - `examples/orders/tests`: `e2e.rs` (HTTP/1.1 and HTTP/2 over a socket, the start of a stream on
   the wire before the loader finishes, graceful shutdown, the checks on page and server function
   requests, the retired mode and path, the short `409`, the canary of section 3), `client.rs`
