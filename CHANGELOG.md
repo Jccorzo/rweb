@@ -852,9 +852,9 @@ Nothing is on crates.io; every crate has `publish = false`.
   HTML stays the page. `rweb_host::stream` is gone: the client runtime, the one reader of
   compressed frames, has it as `transport::decompress`.
 - The wasm shell's loader asks for the stream of a page its server drives while the shell's module is
-  on its way, and hands it over, so such a page is live one round trip sooner. There is still one
-  request, and one instance, for each view: a loader or a shell with no use for the stream tells the
-  server that its instance is left.
+  on its way, and hands it over: the request no longer waits until that module is in, compiled and
+  started. There is still one request, and one instance, for each view: a loader or a shell with no
+  use for the stream tells the server that its instance is left.
 - `apps/rweb-wasm-shell`: a page that is loaded again keeps what the user had entered, by the rule of
   the rweb browser (`Controls::restarted`), and says what has no place in it; it said that what was
   entered is gone, or nothing. It is in the tab's session storage between the two documents, bounded

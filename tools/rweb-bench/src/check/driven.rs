@@ -219,7 +219,7 @@ fn next_document(c: &mut Chrome, before: f64, ready: &str) -> Result<()> {
     let expression = format!("performance.timeOrigin !== {before} && {ready}");
     loop {
         // Between two documents there is nothing to ask: that is "not yet".
-        let seen = c.evaluate(&expression, deadline);
+        let seen = c.evaluate(&expression, deadline + WAIT);
         if matches!(seen, Ok(Value::Bool(true))) {
             return Ok(());
         }
@@ -552,11 +552,13 @@ fn no_scripts(c: &mut Chrome, base: &str, server: &mut Server) -> Result<()> {
     c.keep_events("Network.");
     c.take_events();
     scripts(c, true)?;
-    let loaded = load(
-        c,
-        &url,
-        "document.readyState === 'complete' && typeof __rwebDriven === 'undefined'",
-    );
+    let loaded = load(c, &url, "document.readyState === 'complete'").and_then(|()| {
+        // The check's own script runs all the same.
+        let none = "performance.getEntriesByName('rweb-loader').length === 0";
+        expect(&c.evaluate(none, Instant::now() + WAIT)?, || {
+            "a script of the page ran".into()
+        })
+    });
     scripts(c, false)?;
     loaded?;
     let made = super::requests(&c.take_events().0);

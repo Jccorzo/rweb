@@ -207,6 +207,9 @@ when the whole answer is on its way and none of it was read. Nothing is asked fo
 head, although the browser would then ask sooner: a preload is fetched with scripting off too,
 which would cost an instance for each reader who only has the HTML, and it cannot say which
 representation it wants. So the HTML starts nothing, and a visit without scripts makes no instance.
+On a first visit the request therefore waits until the loader and the glue are in, which later ones
+have in the browser's cache. A script written into the HTML would not have to wait, but a site whose
+policy is the one below would block it; the HTML has none.
 
 **Forms** go by the rules of every client (`docs/VIEW.md`, section 14; "Controls in the DOM",
 below), with the server one answer behind. What the user types while an answer is on its way
