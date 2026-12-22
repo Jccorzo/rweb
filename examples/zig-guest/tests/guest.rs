@@ -81,7 +81,7 @@ struct Host {
 
 impl Host {
     async fn new() -> Self {
-        let engine = WasmtimeEngine::new().unwrap();
+        let engine = WasmtimeEngine::with_time_held().unwrap();
         let module = engine.compile(verified()).await.unwrap();
         let instance = module
             .instantiate(GuestLimits::DEFAULT.instance(1 << 20))
@@ -486,7 +486,7 @@ async fn open(rt: &Runtime) -> GuestPage {
     let page = rt
         .open_guest_page(
             ORIGIN,
-            Rc::new(WasmtimeEngine::new().unwrap()),
+            Rc::new(WasmtimeEngine::with_time_held().unwrap()),
             verified(),
             GuestPageInfo {
                 route: rweb_example_zig_guest::ROUTE.into(),

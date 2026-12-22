@@ -33,6 +33,9 @@
 //!
 //! The engine uses Wasmtime's safe API only, with Cranelift and without WASI, the component
 //! model or async support.
+//!
+//! With the feature `test-support` (for tests, off by default) a test can hold the clock the
+//! deadlines are on, so that only a call that never ends is ever stopped for time.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -276,7 +279,8 @@ struct Ticker {
 }
 
 /// The ticker's state, in one place: how many deadlines run, and whether to stop. The ticker
-/// thread waits on `changed`, which is told when the count leaves zero and when it must stop.
+/// thread waits on `changed`, which is told when the count leaves zero, when it must stop and
+/// when a test lets time pass.
 struct Clock {
     state: Mutex<ClockState>,
     changed: Condvar,
@@ -288,6 +292,8 @@ struct ClockState {
     running: usize,
     /// The engine is gone: the thread ends.
     stop: bool,
+    /// A test holds time: no tick comes (only feature `test-support` sets it).
+    held: bool,
 }
 
 /// What the ticker thread does next, decided from the state alone.
@@ -295,7 +301,7 @@ struct ClockState {
 enum Step {
     /// End the thread.
     Stop,
-    /// No deadline runs: wait until told, without a timeout.
+    /// No deadline runs, or time is held: wait until told, without a timeout.
     Sleep,
     /// A deadline runs: wait one tick, then advance the epoch if one still runs.
     Tick,
@@ -305,7 +311,7 @@ impl ClockState {
     fn step(self) -> Step {
         if self.stop {
             Step::Stop
-        } else if self.running == 0 {
+        } else if self.running == 0 || self.held {
             Step::Sleep
         } else {
             Step::Tick
@@ -370,6 +376,7 @@ impl Ticker {
             state: Mutex::new(ClockState {
                 running: 0,
                 stop: false,
+                held: false,
             }),
             changed: Condvar::new(),
         });
@@ -455,6 +462,30 @@ impl WasmtimeEngine {
     /// How many compiled modules it keeps now.
     pub fn cached_modules(&self) -> usize {
         self.cache().modules.len()
+    }
+
+    /// An engine whose time is held ([`WasmtimeEngine::hold_time`]) from the start.
+    #[cfg(feature = "test-support")]
+    pub fn with_time_held() -> Result<Self, String> {
+        let engine = Self::new()?;
+        engine.hold_time();
+        Ok(engine)
+    }
+
+    /// Holds the clock the time budgets are on: however long a call takes, it comes no nearer to
+    /// its deadline until [`WasmtimeEngine::let_time_pass`]. A call that never ends then runs
+    /// until time passes.
+    #[cfg(feature = "test-support")]
+    pub fn hold_time(&self) {
+        self.shared.ticker.clock.lock().held = true;
+    }
+
+    /// Lets the clock the time budgets are on run again.
+    #[cfg(feature = "test-support")]
+    pub fn let_time_pass(&self) {
+        let clock = &self.shared.ticker.clock;
+        clock.lock().held = false;
+        clock.changed.notify_all();
     }
 
     fn cache(&self) -> std::sync::MutexGuard<'_, ModuleCache> {
@@ -1099,7 +1130,15 @@ mod tests {
 
     #[test]
     fn the_ticker_sleeps_without_a_timeout_while_no_deadline_runs() {
-        let at = |running, stop| ClockState { running, stop }.step();
+        let at = |running, stop| {
+            let held = false;
+            ClockState {
+                running,
+                stop,
+                held,
+            }
+            .step()
+        };
         assert_eq!(at(0, false), Step::Sleep);
         assert_eq!(at(1, false), Step::Tick);
         assert_eq!(at(2, false), Step::Tick);
@@ -1108,11 +1147,28 @@ mod tests {
     }
 
     #[test]
+    fn no_tick_comes_while_time_is_held() {
+        let held = |running, stop| {
+            let held = true;
+            ClockState {
+                running,
+                stop,
+                held,
+            }
+            .step()
+        };
+        assert_eq!(held(0, false), Step::Sleep);
+        assert_eq!(held(2, false), Step::Sleep);
+        assert_eq!(held(2, true), Step::Stop);
+    }
+
+    #[test]
     fn deadlines_are_counted_until_their_guards_drop_on_every_outcome() {
         let clock = Clock {
             state: Mutex::new(ClockState {
                 running: 0,
                 stop: false,
+                held: false,
             }),
             changed: Condvar::new(),
         };

@@ -305,10 +305,11 @@ fn a_held_link_draws_at_once_and_the_same_page_from_the_load_changes_nothing() {
     let mut nav = tab.follow_link("/next").unwrap();
     assert_eq!(title(&tab.render()), Some("Next".into()));
     assert_eq!(tab.frame_phase(), Some(FramePhase::Ahead { waiting: 0 }));
-    let before = served.seen().len();
+    // (It is on its way: it may or may not be there yet.)
+    let so_far = served.seen();
     assert_eq!(
-        served.seen(),
-        [seen("/", false), seen("/next", true), seen("/next", false)][..before]
+        so_far,
+        [seen("/", false), seen("/next", true), seen("/next", false)][..so_far.len()]
     );
     served.gate.set(true);
     let result = poll_until(&mut nav.future, || false).unwrap();

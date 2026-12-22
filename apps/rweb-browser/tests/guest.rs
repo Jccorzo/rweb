@@ -33,6 +33,7 @@ use rweb_browser::tab::PageOutput;
 use rweb_browser::tab::{BrowserTab, LoadState, Nav, PageView, Producer, Tasks};
 use rweb_guest::WasmtimeEngine;
 use rweb_runtime::RuntimeLimits;
+use rweb_runtime::ahead::AheadLimits;
 use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::native::NativeConfig;
 use rweb_runtime::tab::TabState;
@@ -697,10 +698,12 @@ fn tab() -> BrowserTab {
 
 fn runtime() -> rweb_runtime::Runtime {
     let fetcher = ThreadedFetcher::native(NativeConfig::default(), CookieJar::default()).unwrap();
+    // No page fetched ahead here expires by time.
+    let ahead = AheadLimits::DEFAULT.with_lifetime(Duration::from_secs(86_400));
     rweb_browser::runtime(
         Rc::new(fetcher),
         Rc::new(BrowserEmbedder::new()),
-        RuntimeLimits::DEFAULT,
+        RuntimeLimits::DEFAULT.with_ahead(ahead),
         None,
     )
 }
@@ -709,7 +712,7 @@ fn runtime() -> rweb_runtime::Runtime {
 /// and module bytes under `dir`.
 fn process_tab(dir: &Path) -> (BrowserTab, Rc<WasmtimeEngine>) {
     let fetcher = ThreadedFetcher::native(NativeConfig::default(), CookieJar::default()).unwrap();
-    let engine = Rc::new(WasmtimeEngine::new().unwrap());
+    let engine = Rc::new(WasmtimeEngine::with_time_held().unwrap());
     let runtime = rweb_browser::runtime(
         Rc::new(fetcher),
         Rc::new(BrowserEmbedder::new()),
@@ -722,7 +725,7 @@ fn process_tab(dir: &Path) -> (BrowserTab, Rc<WasmtimeEngine>) {
 
 /// A tab running guests on a fresh engine, and the engine (to see what it compiled).
 fn tab_and_engine() -> (BrowserTab, Rc<WasmtimeEngine>) {
-    let engine = Rc::new(WasmtimeEngine::new().unwrap());
+    let engine = Rc::new(WasmtimeEngine::with_time_held().unwrap());
     let runtime = runtime().with_guest_engine(engine.clone());
     (BrowserTab::new(Rc::new(runtime)), engine)
 }
@@ -1169,7 +1172,7 @@ fn a_text_input_s_quiet_time_is_counted_by_the_runtime_s_clock() {
     let now = Rc::new(Cell::new(Duration::ZERO));
     let clock = now.clone();
     let runtime = runtime()
-        .with_guest_engine(Rc::new(WasmtimeEngine::new().unwrap()))
+        .with_guest_engine(Rc::new(WasmtimeEngine::with_time_held().unwrap()))
         .with_clock(Rc::new(move || clock.get()));
     let mut t = BrowserTab::new(Rc::new(runtime));
     open(&mut t, &served, ACTIONS);

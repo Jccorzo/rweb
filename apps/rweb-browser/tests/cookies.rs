@@ -222,7 +222,9 @@ fn runtime(fetcher: Rc<dyn Fetcher>) -> Rc<Runtime> {
             RuntimeLimits::DEFAULT,
             None,
         )
-        .with_guest_engine(Rc::new(rweb_guest::WasmtimeEngine::new().unwrap())),
+        .with_guest_engine(Rc::new(
+            rweb_guest::WasmtimeEngine::with_time_held().unwrap(),
+        )),
     )
 }
 

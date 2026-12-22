@@ -870,7 +870,7 @@ impl TestPlatform {
             unmarkable: Cell::new(false),
             now: Cell::new(None),
             router,
-            engine: Rc::new(WasmtimeEngine::new().unwrap()),
+            engine: Rc::new(WasmtimeEngine::with_time_held().unwrap()),
             modules: RefCell::new(HashMap::new()),
             compiles: Cell::new(0),
             fetches: RefCell::new(Vec::new()),
@@ -1443,6 +1443,7 @@ fn a_module_of_another_size_than_its_boot_data_says_is_refused() {
 fn an_endless_loop_at_start_is_stopped_for_time_and_the_server_s_page_stays() {
     run(async {
         let s = setup(hostile("(loop (br 0))", &[], "", &[], MEMORY), PATH).await;
+        s.platform.engine.let_time_pass();
         let st = boot_to_stop(&s).await;
         assert_eq!(st.reason, StopReason::Budget);
     });
@@ -1460,6 +1461,7 @@ fn an_endless_loop_in_a_click_is_stopped_for_time_and_the_last_frame_stays() {
         assert!(matches!(s.shell.state(), ShellState::Running(_)));
         let shown = s.doc.borrow().html();
         let root = s.shell.driver().unwrap().tree().root().unwrap();
+        s.platform.engine.let_time_pass();
         s.shell.click(root).expect("the guest runs").await;
         let st = stopped(&s);
         assert_eq!(st.reason, StopReason::Budget);
@@ -2962,6 +2964,11 @@ fn typing_while_the_server_s_answer_is_held_loses_nothing_and_the_button_is_busy
         let drive = tokio::task::spawn_local(drive);
         // Until the guest asked the server, and drew that it did.
         while s.platform.calls_to(SAVE) == 0 {
+            assert!(
+                !drive.is_finished(),
+                "it asked nothing: {:?}",
+                s.shell.state()
+            );
             tokio::task::yield_now().await;
         }
         let busy = |s: &Setup| {
