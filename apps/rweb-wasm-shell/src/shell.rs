@@ -55,7 +55,7 @@
 //! or closes what it toggles at once, before the page's code runs and after it stopped, too. Which
 //! elements are hidden follows from the user's side of the controls
 //! ([`rweb_view::Controls::hidden`]), set on the mount after each such click and each batch
-//! ([`show_disclosures`]).
+//! (`show_disclosures`).
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, VecDeque};
@@ -72,6 +72,7 @@ use rweb_host::server_page::{ANSWER_TIME, RemotePage, ServerPageLimits, open, st
 use rweb_host::{LocalFuture, PageId};
 use rweb_protocol::caps::CapabilityMask;
 use rweb_protocol::{Capability, FrameLimits};
+use rweb_view::behaviour::Keystroke;
 use rweb_view::control::submitter;
 use rweb_view::guest::{Logs, Request, log};
 use rweb_view::{
@@ -656,7 +657,7 @@ impl Shell {
     /// waits as clicks do). An action the page's rules refuse (a value over its bounds, a
     /// disabled or read-only control) or that finds too many events waiting for the guest puts
     /// the element's live state back to what the control shows. Returns the work that runs the guest until it has nothing to do, when none runs
-    /// yet, and the timer of a report that waits for its input's quiet time ([`report_in_time`]).
+    /// yet, and the timer of a report that waits for its input's quiet time (`report_in_time`).
     pub fn act(&self, action: Action) -> Option<LocalFuture<()>> {
         let inner = &self.inner;
         let toggles = matches!(action, Action::Toggle(n) if self.is_disclosure(n));
@@ -791,6 +792,17 @@ impl Shell {
             ControlKind::of(n.kind()).map(|k| (node, k))
         })
         .flatten()
+    }
+
+    /// The node that key `stroke` activates now, if the page bound it ([`Controls::shortcut`]):
+    /// the loader clicks its element, so a key does what a click does, whatever that is.
+    pub fn shortcut(&self, stroke: &Keystroke<'_>) -> Option<NodeId> {
+        if let Some(d) = self.inner.driver.borrow().as_ref() {
+            return d.controls().shortcut(&d.tree(), stroke);
+        }
+        let frame = self.inner.frame.borrow();
+        let (tree, controls) = frame.as_ref()?;
+        controls.shortcut(tree, stroke)
     }
 }
 

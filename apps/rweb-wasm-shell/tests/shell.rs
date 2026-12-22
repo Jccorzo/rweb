@@ -36,6 +36,7 @@ use rweb_protocol::server_page::{HEADER_LEAVE, HEADER_SEQ, MEDIA_OUTPUT, PageTok
 use rweb_server::guest::GuestModule;
 use rweb_server::http::{Server, ServerConfig};
 use rweb_server::shell::ShellAssets;
+use rweb_view::behaviour::Keystroke;
 use rweb_view::guest::answer::{AnswerRecord, ended};
 use rweb_view::guest::{Command, Request, encode_batch, encode_request};
 use rweb_view::vocab::Report;
@@ -3854,5 +3855,87 @@ fn a_page_that_goes_elsewhere_is_told_of_no_report_after() {
         s.platform.link.time_passes();
         timer.await.unwrap();
         assert_eq!(s.calls(), calls);
+    });
+}
+
+// ---- keys -----------------------------------------------------------------------------------
+
+/// The page of [`disclosed`], with a key for the clickable box `act` and one for the disclosure
+/// `toggle`, and a text input `note` (10).
+fn bound() -> Vec<Desc> {
+    let mut children = disclosed(Report::Submit);
+    for (child, key) in [(0, "?"), (3, "secondary-enter")] {
+        let key = Value::String(key.to_owned());
+        children[child].props.set(Prop::Shortcut, key).unwrap();
+    }
+    children.push(keyed(
+        Element::TextInput,
+        "note",
+        vec![],
+        DescContent::Text(String::new()),
+    ));
+    children
+}
+
+#[test]
+fn a_key_the_page_bound_names_its_node_before_the_page_runs_and_after() {
+    run(async {
+        let s = form_setup(bound(), bound(), "text 9 \"heard\"").await;
+        let key = |key: &str, secondary: bool| {
+            s.shell.shortcut(&Keystroke {
+                key,
+                secondary,
+                ..Keystroke::default()
+            })
+        };
+        let (toggle, act) = (s.id("toggle"), s.id("act"));
+        // Without the shell nothing takes a key, and the elements say which they are.
+        assert_eq!(key("?", false), None);
+        assert_eq!(
+            s.attr("act", "aria-keyshortcuts").as_deref(),
+            Some("Control+Enter Meta+Enter")
+        );
+        let boot = s.shell.boot(s.page.boot.as_deref(), PATH).unwrap();
+        let bound = || {
+            assert_eq!(key("?", false), Some(toggle));
+            assert_eq!(key("Enter", true), Some(act));
+            assert_eq!(key("Enter", false), None);
+        };
+        bound();
+        boot.await;
+        bound();
+        // Where the user types, only a key that types nothing is one.
+        assert!(s.shell.act(Action::Focus(s.id("note"))).is_none());
+        assert_eq!(key("?", false), None);
+        assert_eq!(key("Enter", true), Some(act));
+        assert!(s.shell.act(Action::Blur).is_none());
+        work(s.shell.click(act)).await;
+        bound();
+    });
+}
+
+#[test]
+fn a_page_that_takes_its_key_away_has_it_no_more() {
+    run(async {
+        let s = form_page(
+            bound(),
+            "clear 8 shortcut\nset 2 shortcut=\"secondary-enter\"",
+        )
+        .await;
+        let key = || {
+            s.shell.shortcut(&Keystroke {
+                key: "Enter",
+                secondary: true,
+                ..Keystroke::default()
+            })
+        };
+        assert_eq!(key(), Some(s.id("act")));
+        work(s.shell.click(s.id("act"))).await;
+        assert_eq!(key(), Some(s.id("toggle")));
+        assert_eq!(s.attr("act", "aria-keyshortcuts"), None);
+        assert_eq!(
+            s.attr("toggle", "aria-keyshortcuts").as_deref(),
+            Some("Control+Enter Meta+Enter")
+        );
     });
 }

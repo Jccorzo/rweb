@@ -417,6 +417,15 @@ clock is `performance.now()`, and there is one timer, asked for when the first e
 for what is left when the user typed on meanwhile. What is due is decided where it is for every
 reader (`rweb_view::Controls`), and goes to the guest or up to the server as any `value` does.
 
+**Keys.** The loader has one `keydown` listener for all the keys a page binds, on the document, first
+to see a key. It asks the shell which node a key pressed on the page activates now
+(`rweb_view::Controls::shortcut`) and clicks that node's element, so a key does what a click does,
+links included, and then stops the event: nothing else is done with the key. A key pressed in
+something of the site's own outside `<main>` is not the page's. No page can bind a key that web browsers
+have for themselves (the list is the vocabulary's), so none is taken from the browser the page is in.
+`secondary-` is command on Apple's systems and control elsewhere. Before the shell is in a key does
+nothing. Each node says its key as `aria-keyshortcuts`, and there is no `accesskey`.
+
 ## Content Security Policy
 
 The shell adds no policy. A site that sets one needs, for the shell:
@@ -462,7 +471,9 @@ one that reports tells the guest, and a write based on that applies; that what i
 again on an element built anew and taken off one no longer toggled; and that a full queue does not
 stop it. For a quiet time, with a clock turned by hand: that typing has one timer and is one report
 once the user paused, that a report that is due does not wait for a call under way, and that a page
-left, or one that goes elsewhere, is told of none. For text,
+left, or one that goes elsewhere, is told of none. For keys: which node one activates before the
+guest runs and after, that only one that types nothing does while the user types, and that a key the
+page takes away or gives to another node is so at once. For text,
 links and images: that the example's page about an order is the same elements in the HTML, in the
 DOM (taken over, and built from nothing) and in the tree, and that a change to one is made on the
 same nodes, a heading's level included. For a page
@@ -525,6 +536,7 @@ Chrome; other browsers are not checked by any tool here.
   browser.
 - A page driven by its server shows nothing the server did not draw for an event of the page.
 - The store lasts as long as the page, not across loads.
+- A key a page binds does nothing before the shell is in, while a click made then waits for it.
 - Links and history are full page loads, on interactive pages as on documents, and nothing is
   fetched ahead (the rweb browser does).
 - `cross-origin get`, the clipboard and the file picker are `unsupported` (they would need a

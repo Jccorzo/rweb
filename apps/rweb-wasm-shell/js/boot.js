@@ -124,6 +124,27 @@ if (main) {
   });
 }
 
+// The page's own keys (docs/VIEW.md, section 16): one listener for them all, first to see a key
+// pressed on the page. The shell says which node a key activates, if any, and the node is
+// clicked; the key does nothing else then, and one held down does it once. The keys that are the
+// browser's no page can bind, so none is taken from it.
+const apple = /^(Mac|iP)/.test(navigator.platform);
+document.addEventListener(
+  "keydown",
+  (event) => {
+    const t = event.target;
+    const here = t === document.body || t === document.documentElement || (main && main.contains(t));
+    if (!page || !here || event.isComposing) return;
+    const [secondary, other] = apple ? [event.metaKey, event.ctrlKey] : [event.ctrlKey, event.metaKey];
+    const n = page.key(event.key, secondary, event.shiftKey, other || event.altKey);
+    if (n === undefined) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) main.querySelector(`[data-rweb-node="${n}"]`).click();
+  },
+  true,
+);
+
 // The module at `url`, compiled as its bytes arrive, and its bytes (the shell reads the
 // module's interface from them): one fetch, the one the head's preload made.
 const compiled = new Map();

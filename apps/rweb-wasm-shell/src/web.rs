@@ -42,6 +42,7 @@ use rweb_host::guest::{
 };
 use rweb_host::module::Interface;
 use rweb_host::server_page::{AnswerBody, ServerAnswer, ServerLink, ServerRequest};
+use rweb_view::behaviour::Keystroke;
 use rweb_view::{Action, ControlKind, ControlValue, NodeId, Tree, html};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -115,6 +116,20 @@ impl Page {
         if let Some(node) = node_id(node) {
             self.act(Action::Enter(node));
         }
+    }
+
+    /// The node (its element's `data-rweb-node`) that a key pressed on the page activates now, if
+    /// the page bound it: `key` is the event's, `secondary` whether the platform's own modifier
+    /// was held (command on Apple's, control elsewhere), `other` whether one was that is neither
+    /// it nor shift.
+    pub fn key(&self, key: &str, secondary: bool, shift: bool, other: bool) -> Option<String> {
+        let stroke = Keystroke {
+            key,
+            secondary,
+            shift,
+            other,
+        };
+        self.shell.shortcut(&stroke).map(|node| node.to_string())
     }
 
     /// The checkbox or switch `node` is now `checked` (a `change`).
