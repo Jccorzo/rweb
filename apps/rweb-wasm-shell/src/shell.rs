@@ -1,4 +1,5 @@
-//! The shell: takes over a page the server wrote and runs its guest on it.
+//! The shell: takes over a page the server wrote and makes it live: by running its guest, or by
+//! driving it with its server when that is where the page runs.
 //!
 //! The shell's life is one value, [`ShellState`], and [`ShellState::apply`] is the one place it
 //! moves:
@@ -8,12 +9,27 @@
 //!   │                                 server's HTML stays the page
 //!   ▼
 //! Waiting ──► Running ──► Stopped     the frame taken over; clicks wait (at most
-//!   │            │  │                 MAX_QUEUED_CLICKS) until the guest's first snapshot
-//!   │            │  ├──► Reloading    a server function answered `stale`: loaded again, once
-//!   │            │  └──► Leaving      the guest asked to navigate: a full page load
-//!   └────────────┴──► Stopped         the guest stopped (or never compiled): its last frame,
-//!                                     or the server's HTML, stays, with a notice
+//!   │            │  │                 MAX_QUEUED_CLICKS) until the page's first snapshot
+//!   │            │  ├──► Reloading    a server function answered `stale`, or the page's server
+//!   │            │  │        ▲        no longer has it: loaded again, once
+//!   │            │  │        ├─────── shown again after it was left
+//!   │            │  ├──► Leaving      the page asked to navigate: a full page load
+//!   ├────────────┼──┴──► Left         the browser left a page its server runs: the server is
+//!   │            │                    told, and what was on its way lands nowhere
+//!   └────────────┴──► Stopped         the page stopped (or never started): its last frame, or
+//!                                     the server's HTML, stays, with a notice
 //! ```
+//!
+//! Below, "the guest" is the page's logic wherever it runs. A page that runs on its server
+//! ([`crate::boot::BootRuns::Server`]) has no module and no worker: its guest is remote
+//! ([`rweb_host::server_page`], the rules the rweb browser follows too), and what is compiled
+//! for another page is, for it, its frame stream, asked for once the HTML is taken over: that
+//! request makes the page's instance on the server and brings its name. All else is one path.
+//!
+//! When its server no longer has such a page ([`StopReason::ServerGone`]), the page is loaded
+//! again once per navigation ([`rweb_host::guest::stale_step`]). The load is a new document, so
+//! the shell leaves it a session mark, which the next start takes away: that page says it was
+//! started again, and is not loaded again; a load by the user later finds no mark.
 //!
 //! The takeover follows the rweb browser's rules: when the guest's first snapshot is the frame
 //! the page shows, nothing is redrawn and the clicks that waited are delivered once, in order
@@ -42,15 +58,17 @@ use rweb_host::guest::{
     Begun, GuestDriver, GuestHost, GuestLimits, GuestModule, GuestPageInfo, GuestSetup, ModuleHash,
     StaleStep, StopReason,
 };
+use rweb_host::server_page::{ANSWER_TIME, RemotePage, ServerPageLimits, open, stream_headers};
 use rweb_host::{LocalFuture, PageId};
-use rweb_protocol::Capability;
+use rweb_protocol::caps::CapabilityMask;
+use rweb_protocol::{Capability, FrameLimits};
 use rweb_view::control::submitter;
 use rweb_view::guest::{Logs, Request, log};
 use rweb_view::{
     Action, Applied, BatchKind, ControlKind, ControlValue, Controls, Limits, NodeId, NodeKind, Tree,
 };
 
-use crate::boot::{BootData, BootError};
+use crate::boot::{BootData, BootError, BootRuns};
 use crate::commands::{self, Effects, MAX_RESPONSE_BYTES, Store};
 use crate::dom::replay;
 use crate::mount::Mount;
@@ -132,8 +150,11 @@ pub enum ShellState {
     Stopped(Stopped),
     /// The page is being loaded again (final).
     Reloading,
-    /// The page is being left for another (final).
+    /// The page is being left for another (final, but for [`ShellEvent::Return`]).
     Leaving(String),
+    /// The browser left the page, whose server was told (final, but for
+    /// [`ShellEvent::Return`]).
+    Left,
 }
 
 /// What moves a shell.
@@ -160,6 +181,10 @@ pub enum ShellEvent {
     Reload,
     /// The page is left for `target`.
     Leave(String),
+    /// The browser is leaving the page, which its server runs.
+    Hide,
+    /// The browser shows the page again as it was when it was left.
+    Return,
 }
 
 /// What an event did.
@@ -176,11 +201,12 @@ pub enum Moved {
 }
 
 impl ShellState {
-    /// Whether no event moves it any more.
+    /// Whether nothing runs the page any more: no event moves it, but for a page that was left
+    /// and is shown again, which is loaded again.
     pub fn is_final(&self) -> bool {
         matches!(
             self,
-            Self::Kept(_) | Self::Stopped(_) | Self::Reloading | Self::Leaving(_)
+            Self::Kept(_) | Self::Stopped(_) | Self::Reloading | Self::Leaving(_) | Self::Left
         )
     }
 
@@ -252,11 +278,40 @@ impl ShellState {
             (Self::Waiting(_) | Self::Running(_), ShellEvent::Leave(target)) => {
                 (Self::Leaving(target), Moved::Yes)
             }
+            (Self::Waiting(_) | Self::Running(_), ShellEvent::Hide) => (Self::Left, Moved::Yes),
+            // What ran it is gone.
+            (Self::Left | Self::Leaving(_), ShellEvent::Return) => (Self::Reloading, Moved::Yes),
             (state, _) => (state, Moved::No),
         };
         *self = next;
         moved
     }
+}
+
+/// What runs the page.
+enum Runs {
+    /// The boot data did not say (it was not read yet, or is not valid).
+    Unknown,
+    /// This module, in the browser.
+    Guest(ModuleHash),
+    /// Its server.
+    Server(ServerSide),
+}
+
+/// A page its server runs, beside its driver.
+struct ServerSide {
+    /// The session mark of the one time this navigation may load it again ([`restart_mark`]).
+    mark: String,
+    /// That time was used: the server did not have the page this one was loaded again for.
+    restarted: bool,
+    /// The page's instance on its server, once its stream named it.
+    page: Option<RemotePage>,
+}
+
+/// The session mark a page at `path` leaves when it is loaded again because its server no
+/// longer had it, for the page that comes.
+pub fn restart_mark(path: &str) -> String {
+    format!("rweb-restarted:{path}")
 }
 
 /// What the shell and its guest's host share.
@@ -270,7 +325,7 @@ struct Inner {
     deliver: RefCell<Vec<NodeId>>,
     store: RefCell<Store>,
     effects: RefCell<Effects>,
-    module: Cell<Option<ModuleHash>>,
+    runs: RefCell<Runs>,
     /// The `stale` answers already acted on.
     stale_seen: Cell<u32>,
     /// A `stale` answer came after the page was loaded again once: say so until it goes.
@@ -392,7 +447,7 @@ impl Shell {
                 deliver: RefCell::new(Vec::new()),
                 store: RefCell::new(Store::default()),
                 effects: RefCell::new(Effects::default()),
-                module: Cell::new(None),
+                runs: RefCell::new(Runs::Unknown),
                 stale_seen: Cell::new(0),
                 outdated: Cell::new(false),
                 driving: Cell::new(false),
@@ -415,8 +470,9 @@ impl Shell {
 
     /// Reads the page's boot data `text` (the boot element's, if it has one) for the page at
     /// `path` and takes the page over: the frame the server wrote is adopted, then clicks wait.
-    /// Returns the work that compiles and starts the guest and runs it until it has nothing to
-    /// do, to run on the page's event loop; `None` when the page stays as it is.
+    /// Returns the work that compiles and starts the guest (or opens the page on the server that
+    /// runs it) and runs it until it has nothing to do, to run on the page's event loop; `None`
+    /// when the page stays as it is.
     pub fn boot(&self, text: Option<&str>, path: &str) -> Option<LocalFuture<()>> {
         let inner = &self.inner;
         let boot = match text.map(BootData::parse) {
@@ -482,39 +538,24 @@ impl Shell {
             frame: frame.as_ref().map(Tree::snapshot),
             adopted,
         });
-        inner.module.set(Some(boot.guest.module));
-        let mut granted: Vec<Capability> = Vec::new();
-        for cap in boot.capabilities.iter() {
-            if !granted.contains(&cap) {
-                granted.push(cap);
-            }
-        }
-        let setup = GuestSetup {
-            page: PageId(1),
-            origin: inner.platform.origin(),
-            info: GuestPageInfo {
-                route: boot.route.as_str().to_owned(),
-                path: path.to_owned(),
-                params,
-                capabilities: granted.clone(),
-                input: boot.guest.input.clone(),
-            },
-            // No prompt: the page gets what it asks for, and what the web cannot carry out is
-            // answered `unsupported`.
-            granted,
-            limits: GuestLimits::DEFAULT,
-            max_input_bytes: MAX_INPUT_BYTES,
+        let info = GuestPageInfo {
+            route: boot.route.as_str().to_owned(),
+            path: path.to_owned(),
+            params,
+            capabilities: Vec::new(),
+            input: Vec::new(),
         };
-        let compiled = inner.platform.compile(&boot.guest);
+        let started = start(inner, boot.runs, boot.capabilities, info);
         let guard = Driving(inner.clone());
         inner.driving.set(true);
         let inner = inner.clone();
         Some(Box::pin(async move {
-            let module: Rc<dyn GuestModule> = match compiled.await {
-                Ok(m) => m,
+            let (module, setup) = match started.await {
+                Ok(started) => started,
                 Err(reason) => {
-                    inner.apply(ShellEvent::Stop(reason));
-                    show_stopped(&inner);
+                    if inner.apply(ShellEvent::Stop(reason)) == Moved::Yes {
+                        show_stopped(&inner);
+                    }
                     drop(guard);
                     return;
                 }
@@ -681,6 +722,111 @@ impl Shell {
     }
 }
 
+impl Shell {
+    /// The browser is leaving the page (`pagehide`). The server that runs it is told, whatever
+    /// became of the page, if it still has it; a page a guest runs has nobody to tell.
+    pub fn hide(&self) {
+        let runs = self.inner.runs.borrow();
+        if let Runs::Server(side) = &*runs {
+            self.inner.apply(ShellEvent::Hide);
+            if let Some(page) = &side.page {
+                page.leave();
+            }
+        }
+    }
+
+    /// The browser shows the page again as it was when it was left (`pageshow` of a page kept in
+    /// memory). What was left is loaded again: nothing runs it any more.
+    pub fn show_again(&self) {
+        if self.inner.apply(ShellEvent::Return) == Moved::Yes {
+            self.inner.platform.reload();
+        }
+    }
+}
+
+/// What starting a page gives: the module to drive, and what to drive it with.
+type Started = (Rc<dyn GuestModule>, GuestSetup);
+
+/// Starts what runs the page: the guest's module is compiled, or the page is opened on the
+/// server that runs it. The one place the two differ.
+fn start(
+    inner: &Rc<Inner>,
+    runs: BootRuns,
+    capabilities: CapabilityMask,
+    info: GuestPageInfo,
+) -> LocalFuture<Result<Started, StopReason>> {
+    let origin = inner.platform.origin();
+    // No prompt: the page gets what it asks for, and what the web cannot carry out is answered
+    // `unsupported`.
+    let setup = |capabilities: CapabilityMask, info: GuestPageInfo| {
+        let granted: Vec<Capability> = capabilities.iter().collect();
+        GuestSetup {
+            page: PageId(1),
+            origin,
+            info: GuestPageInfo {
+                capabilities: granted.clone(),
+                ..info
+            },
+            granted,
+            limits: GuestLimits::DEFAULT,
+            max_input_bytes: MAX_INPUT_BYTES,
+        }
+    };
+    match runs {
+        BootRuns::Guest(guest) => {
+            *inner.runs.borrow_mut() = Runs::Guest(guest.module);
+            let compiled = inner.platform.compile(&guest);
+            let input = guest.input;
+            let setup = setup(capabilities, GuestPageInfo { input, ..info });
+            Box::pin(async move { Ok((compiled.await?, setup)) })
+        }
+        BootRuns::Server => {
+            let mark = restart_mark(&info.path);
+            let restarted = inner.platform.take_mark(&mark);
+            *inner.runs.borrow_mut() = Runs::Server(ServerSide {
+                mark,
+                restarted,
+                page: None,
+            });
+            let inner = inner.clone();
+            Box::pin(async move {
+                let (module, capabilities) = open_page(&inner, &info).await?;
+                Ok((module, setup(capabilities, info)))
+            })
+        }
+    }
+}
+
+/// Opens the page on the server that runs it: asks for its frame stream, which makes its
+/// instance there and names it, and keeps it ([`ServerSide::page`]). The capabilities are the
+/// stream's: it, not the HTML, is the page that runs.
+async fn open_page(
+    inner: &Inner,
+    info: &GuestPageInfo,
+) -> Result<(Rc<dyn GuestModule>, CapabilityMask), StopReason> {
+    let link = inner.platform.server();
+    let answer = inner.platform.open_page(&info.path, stream_headers());
+    let opened = open(answer, link.after(ANSWER_TIME), &FrameLimits::DEFAULT).await?;
+    let limits = ServerPageLimits::of(&GuestLimits::DEFAULT);
+    let page = RemotePage::new(link, opened.start, limits);
+    // The server has an instance from here on, so it is told of one nobody will drive.
+    if inner.state.borrow().is_final() {
+        page.leave();
+        return Err(StopReason::Ended);
+    }
+    if opened.route != info.route {
+        page.leave();
+        return Err(StopReason::ServerSilent(
+            "it answers with another page; load this one again".into(),
+        ));
+    }
+    let module = page.module();
+    if let Runs::Server(side) = &mut *inner.runs.borrow_mut() {
+        side.page = Some(page);
+    }
+    Ok((module, opened.capabilities))
+}
+
 /// The control whose live state an action changed in the DOM before it got here: a text the
 /// user typed, a box they flipped, an option they chose.
 fn changed_node(action: &Action) -> Option<NodeId> {
@@ -802,9 +948,16 @@ fn hand_over(inner: &Inner, driver: &GuestDriver) {
     }
 }
 
-/// What a settled guest leaves to the shell.
+/// What a settled guest leaves to the shell: nothing, once the page is over (it was left while
+/// an answer was on its way).
 fn after(inner: &Inner, driver: &GuestDriver) {
+    if inner.state.borrow().is_final() {
+        return;
+    }
     if let Some(reason) = driver.state().stopped() {
+        if *reason == StopReason::ServerGone && restart(inner) {
+            return;
+        }
         if inner.apply(ShellEvent::Stop(reason.clone())) == Moved::Yes {
             show_stopped(inner);
         }
@@ -813,7 +966,11 @@ fn after(inner: &Inner, driver: &GuestDriver) {
     let stale = driver.stale_answers();
     if stale > inner.stale_seen.get() {
         inner.stale_seen.set(stale);
-        let key = rweb_host::guest::reload_mark(inner.module.get());
+        let module = match &*inner.runs.borrow() {
+            Runs::Guest(module) => Some(*module),
+            Runs::Unknown | Runs::Server(_) => None,
+        };
+        let key = rweb_host::guest::reload_mark(module);
         match rweb_host::guest::stale_step(inner.platform.mark_once(&key)) {
             StaleStep::Reload => {
                 if inner.apply(ShellEvent::Reload) == Moved::Yes {
@@ -831,16 +988,44 @@ fn after(inner: &Inner, driver: &GuestDriver) {
         return;
     }
     let outdated = inner.outdated.get().then(|| OUTDATED.to_owned());
-    inner.notice(driver.banner().or(outdated).as_deref());
+    let restarted = match &*inner.runs.borrow() {
+        Runs::Server(side) if side.restarted => Some(STARTED_AGAIN.to_owned()),
+        _ => None,
+    };
+    inner.notice(driver.banner().or(outdated).or(restarted).as_deref());
+}
+
+/// The server that runs the page no longer has it: the page is loaded again, once per
+/// navigation (`false` when it was already, or cannot be: without session marks, a second time
+/// could not be told from the first).
+fn restart(inner: &Inner) -> bool {
+    let first = match &*inner.runs.borrow() {
+        Runs::Server(side) => !side.restarted && inner.platform.mark_once(&side.mark),
+        Runs::Unknown | Runs::Guest(_) => false,
+    };
+    match rweb_host::guest::stale_step(first) {
+        StaleStep::Reload => {
+            if inner.apply(ShellEvent::Reload) == Moved::Yes {
+                inner.platform.reload();
+            }
+            true
+        }
+        StaleStep::Outdated => false,
+    }
 }
 
 /// The notice of a page whose server function calls are answered `stale` after it was loaded
 /// again once (the rule and its words are the host core's, shared with the browser).
 pub const OUTDATED: &str = rweb_host::guest::OUTDATED;
 
+/// The notice of a page that was loaded again because the server that runs it no longer had it,
+/// and that of one its server did not have then either (the host core's words, too).
+pub use rweb_host::guest::{NOT_LIVE, STARTED_AGAIN};
+
 /// The notice of a guest that stopped.
 fn show_stopped(inner: &Inner) {
     let text = match &*inner.state.borrow() {
+        ShellState::Stopped(s) if s.reason == StopReason::ServerGone => NOT_LIVE.to_owned(),
         ShellState::Stopped(s) if s.took_over => format!("This page stopped: {}.", s.reason),
         ShellState::Stopped(s) => format!(
             "This page could not start: {}. It is shown as the server sent it.",
@@ -990,9 +1175,14 @@ mod tests {
                 ShellEvent::Stop(StopReason::Budget),
                 ShellEvent::Reload,
                 ShellEvent::Leave("/x".into()),
+                ShellEvent::Hide,
             ]
         };
-        let mut finals = vec![ShellState::Reloading, ShellState::Leaving("/y".into())];
+        let mut finals = vec![
+            ShellState::Reloading,
+            ShellState::Leaving("/y".into()),
+            ShellState::Left,
+        ];
         let mut kept = ShellState::Idle;
         kept.apply(ShellEvent::Keep(Kept::NoBootData));
         finals.push(kept);
@@ -1013,6 +1203,26 @@ mod tests {
                 assert_eq!(s.apply(e.clone()), Moved::No, "{state:?} {e:?}");
                 assert_eq!(s, state);
             }
+        }
+        // Shown again, a page that was left is loaded again; nothing else is.
+        for left in [ShellState::Left, ShellState::Leaving("/y".into())] {
+            let mut s = left;
+            assert_eq!(s.apply(ShellEvent::Return), Moved::Yes);
+            assert_eq!(s, ShellState::Reloading);
+            assert_eq!(s.apply(ShellEvent::Return), Moved::No);
+        }
+        let mut kept = ShellState::Idle;
+        kept.apply(ShellEvent::Keep(Kept::NoBootData));
+        let mut running = waiting(b"f");
+        running.apply(ShellEvent::FirstSnapshot(b"f".to_vec()));
+        for state in [ShellState::Idle, kept, waiting(b"f"), running.clone()] {
+            let mut s = state.clone();
+            assert_eq!(s.apply(ShellEvent::Return), Moved::No, "{state:?}");
+            assert_eq!(s, state);
+        }
+        for mut s in [waiting(b"f"), running] {
+            assert_eq!(s.apply(ShellEvent::Hide), Moved::Yes);
+            assert_eq!(s, ShellState::Left);
         }
         // Idle takes only the start of a boot.
         let mut s = ShellState::Idle;
