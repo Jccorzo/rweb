@@ -14,7 +14,7 @@ cargo build -p rweb-wasm-shell --target wasm32-unknown-unknown --profile shell
 cargo run -p rweb-shell-build -- \
     target/wasm32-unknown-unknown/shell/rweb_wasm_shell.wasm target/rweb-shell
 RWEB_SHELL_DIR=target/rweb-shell cargo run -p rweb-example-orders
-# then open http://127.0.0.1:3000/orders/1/actions
+# then open http://127.0.0.1:3000/orders/1/actions, or /orders/1/delivery (a form)
 ```
 
 In a server of your own: `ServerConfig::default().with_shell(ShellAssets::from_dir(dir)?)` and
@@ -68,7 +68,9 @@ HTML.
    (within the view format's limits) and walks `<main>` beside it. When every element has the
    node id, child count and text the tree says, the shell takes those DOM nodes over as they
    are, by node id; nothing is built or replaced, so the page keeps what the reader sees,
-   focus and selection. When they differ (a script or extension changed the page, or the
+   focus and selection. (An empty text is in no HTML; the shell makes that text node, which
+   shows nothing.) What the user already typed, checked, chose or focused in the page's
+   controls is read from the elements and kept ("Controls in the DOM" below). When they differ (a script or extension changed the page, or the
    parser merged two texts), the shell builds `<main>` again from the frame, in one task, so
    no empty `<main>` is ever painted.
 5. The guest compiles and starts (`docs/GUEST.md`, section 5) with the boot data's input. The
@@ -256,6 +258,54 @@ its properties):
   style methods map to those properties as `docs/VIEW.md` section 9 says; anything else is
   left out.
 
+## Controls in the DOM
+
+The controls of the view format (`docs/VIEW.md` section 13) are the platform's own elements,
+written the same by the server and the shell (`rweb_view::html::shape`):
+
+| Control | Element |
+|---|---|
+| form | `<form method="dialog">` |
+| text input | `<input type="text">`; what the page wrote is its `value` attribute |
+| text area | `<textarea>`; what the page wrote is its text |
+| checkbox, switch | a `<label>` around an `<input type="checkbox">` (`role="switch"` for a switch) and its text |
+| radio group | a `<div role="radiogroup">` of `<label>`s, each around an `<input type="radio">` and its text |
+| select | `<select>` of `<option>`s |
+| button | `<button>`: `type="submit"` when it submits its form, `disabled` when disabled or pending, `aria-busy="true"` when pending |
+
+The `<input>` inside a label is part of the label's node: it has no node id of its own, and the
+view's children come after it.
+
+**Attributes and live state.** The attributes say what the page wrote. What a control shows is
+the element's live state (`value`, `checked`), and one function decides it:
+`rweb_view::Controls::shown`, over the state the host core keeps for every client. The shell
+sets the live state of every control once when it takes the page over, and after that of the
+controls a batch touched, from that function. So a write that came too late, or one to the text
+input the user is in, changes the attribute and not what the user sees, and a text input that has
+the focus is never set: its text, caret and composition stay the user's.
+
+**Events.** The loader listens on `<main>` and hands the shell `input` (typing), `change`
+(checkbox, switch, radio, select), `focusin` and `focusout`, `compositionstart` and
+`compositionend`, and Enter in a single-line input, which is a click on the button that submits
+its form, if there is one that can be clicked. The browser's own `submit` is always prevented.
+Typing during a composition is not reported until it is committed. A change the page's rules
+refuse (over its length, a disabled or read-only control), or a toggle or choice made while too
+many events wait for the guest, puts the element back to what the control shows.
+
+**Before the guest runs.** The controls work from the first paint, since they are the
+browser's. Before the shell's module is in, the elements hold what the user does; the shell
+reads it from them when it adopts the frame (if an input method is composing then, it starts once
+the text is committed). Until the guest runs, the shell keeps the edits itself and a submit
+waits like a click. At the takeover, when the guest's first frame is the one shown, the guest is
+told once of each value it asked to be told of, then gets the clicks that waited, so a submit
+carries what was typed by then. When the first frame is another one, the page is built again: the
+clicks that waited are dropped and the focus is lost, but a control that kept its node id and
+element keeps what the user did in it, as after any snapshot, and the guest is told.
+
+**Without scripts** a form shows, and can be typed into, but submitting it does nothing:
+`method="dialog"` on a form in no dialog sends nothing and leaves the page where it is. An
+action that works without scripts is a later step.
+
 ## Content Security Policy
 
 The shell adds no policy. A site that sets one needs, for the shell: `script-src 'self'
@@ -283,7 +333,12 @@ page with the clicks dropped and counted; a changed DOM built again), hostile bo
 field), a module that is not served, does not compile, keeps another interface or has another
 size, a guest that loops at start or in a click, grows past the memory limit or hands back
 malformed output, requests the web answers `unsupported`, navigation with and without its
-capability, and a `stale` answer loading the page again once. The shell's state and the DOM
+capability, and a `stale` answer loading the page again once. For controls it checks that the
+server's HTML, the DOM and the tree of the example's form page agree, taken over, built from
+nothing and after changes; that what was typed before the shell and before the guest is kept and
+reported once; that a submit made then waits; that typing while a server's answer is held loses
+nothing and the pending button does not submit; that a late write, or one to the input in use,
+does not show; that a composition is left alone; and that a refused change goes back. The shell's state and the DOM
 model have unit tests. The server's side is tested in `crates/rweb-server/tests/guest_module.rs`
 and `examples/orders/tests/shell.rs`.
 
@@ -295,7 +350,10 @@ module and the shell's files its head names, each once, every one started before
 (it sets the `rweb-loader` mark first); that the takeover keeps the server's nodes; that a mouse
 click calls the server function and changes the text node in place; that Enter and Space on a
 focused button each act as one click and a held key's repeats do nothing; that a document page
-loads no script; and that a guest that loops forever on a click is stopped with its frame and a
+loads no script; that the example's form, typed into with the keyboard while the check holds
+the shell, then the guest, then the server's answer, keeps every character and the caret, submits
+once on Enter with its button busy, takes text composed with an input method once, saves with the
+button, and without scripts shows and submits nothing; and that a guest that loops forever on a click is stopped with its frame and a
 notice while the page still answers. It skips, saying
 so, when Chrome is not installed. CI does not run it (no browser there). It has been run only in
 Chrome; other browsers are not checked by any tool here.
