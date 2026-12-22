@@ -845,21 +845,13 @@ const SAYS: &[(&str, Said)] = &[
     ("a leave again", Said::Status(410)),
 ];
 
-/// What the Rust server is not held to here: its SDK may pass over an `events` record it cannot
-/// read, and over the events that follow one whose node is gone.
-const NOT_OF_RUST: &[&str] = &[
-    "an event of no kind",
-    "a click on node 0",
-    "a click on nothing, then a click",
-];
-
-/// Every answer that is not what the protocol says, but for those in `except`.
-fn unlike(said: &[(&'static str, Said)], except: &[&str]) -> Vec<String> {
+/// Every answer that is not what the protocol says.
+fn unlike(said: &[(&'static str, Said)]) -> Vec<String> {
     assert_eq!(said.len(), SAYS.len());
     said.iter()
         .zip(SAYS)
         .inspect(|((what, _), (name, _))| assert_eq!(what, name))
-        .filter(|((what, said), (_, says))| said != says && !except.contains(what))
+        .filter(|((_, said), (_, says))| said != says)
         .map(|((what, said), (_, says))| {
             format!("{what}: {said:?}, where the protocol says {says:?}")
         })
@@ -869,10 +861,7 @@ fn unlike(said: &[(&'static str, Said)], except: &[&str]) -> Vec<String> {
 #[test]
 fn the_rust_server_answers_a_hostile_client_as_the_protocol_says() {
     let rust = RustServer::start();
-    assert_eq!(
-        unlike(&hostile(&rust.rt, &rust.addr), NOT_OF_RUST),
-        Vec::<String>::new()
-    );
+    assert_eq!(unlike(&hostile(&rust.rt, &rust.addr)), Vec::<String>::new());
 }
 
 #[test]
@@ -880,7 +869,7 @@ fn the_rust_server_answers_a_hostile_client_as_the_protocol_says() {
 fn the_node_server_answers_a_hostile_client_as_the_protocol_says() {
     let rt = tokio::runtime::Runtime::new().expect("a runtime");
     let node = NodeServer::start(&[]);
-    assert_eq!(unlike(&hostile(&rt, &node.addr), &[]), Vec::<String>::new());
+    assert_eq!(unlike(&hostile(&rt, &node.addr)), Vec::<String>::new());
     // It serves on.
     let mut t = Tab::new(&node.addr);
     t.open(BASKET);
@@ -1023,9 +1012,15 @@ fn a_full_table_in_node_lets_the_page_idle_for_the_longest_go() {
     second.open(BASKET);
     second.click(&["add-one"]);
     assert_eq!(second.text(&["count"]), "Clicked 1 times");
+    first.types(&["name"], "Milk");
     first.click(&["add-one"]);
     assert_eq!(first.tab.notice(), Some(STARTED_AGAIN));
     assert_eq!(first.text(&["count"]), "Clicked 0 times");
+    // What was typed is in the page that started again, whose server takes it with the form.
+    let name = first.node(&["name"]);
+    assert_eq!(first.tab.control_text(name).as_deref(), Some("Milk"));
+    first.click(&["add-item"]);
+    assert!(first.text(&["items"]).contains("MilkRemove"));
 
     // No room for anyone: the load says so.
     let node = NodeServer::start(&[("RWEB_MAX_PAGES", "0")]);

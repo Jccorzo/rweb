@@ -146,7 +146,8 @@ more. A server that takes less ends the page of a user who did nothing wrong.
 - **The token** is a secret of its client. Leave it out of access logs (it is in a header, where
   many loggers do not look), out of error messages and out of what the page's code is given.
 - **A control's value** is the user's until the page hears of it. Write one with the edit count
-  the page last saw (`VIEW.md`, section 14).
+  the page last saw. `PROTOCOL.md`, section 11.8, lists what that asks of a server; `VIEW.md`,
+  section 14, is the browser's side.
 
 ## 7. Checking one
 
