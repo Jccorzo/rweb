@@ -2,7 +2,7 @@
 //! showroom.
 //!
 //! Its document and scene pages reach clients as data, rendered on the server; its interactive
-//! pages (an order's actions, and the form with its delivery details) reach them as its guest
+//! pages (an order's actions, the form with its delivery details, and the page about it) reach them as its guest
 //! module (the crate `rweb-example-orders-guest`, compiled to WebAssembly) and call its server
 //! functions by name; its loader, its receipt signing and
 //! its database stay on the server.
@@ -27,6 +27,7 @@ pub fn manifest() -> rweb::meta::AppManifest {
             orders::order_detail,
             orders::order_actions,
             orders::delivery_form,
+            orders::order_about,
             article::handbook_page,
             showroom::showroom_page,
         ],
@@ -34,10 +35,10 @@ pub fn manifest() -> rweb::meta::AppManifest {
     }
 }
 
-/// The app's router: its pages, server functions and models.
+/// The app's router: its pages, server functions, models and picture.
 #[cfg(feature = "ssr")]
 pub fn router(server: &rweb_server::http::Server) -> axum::Router {
-    assets::with_models(server.router())
+    assets::with_files(server.router())
 }
 
 /// The app: this binary's pages and server functions, checked.

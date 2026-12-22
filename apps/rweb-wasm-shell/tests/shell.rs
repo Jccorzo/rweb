@@ -122,7 +122,11 @@ fn hostile(start: &str, start_out: &[u8], input: &str, input_out: &[u8], memory:
     let description = rweb_view::guest::section::Description {
         contract: rweb_view::guest::CONTRACT,
         level: Some(rweb_view::vocab::LEVEL),
-        routes: vec![ACTIONS.to_owned(), "/orders/{id}/delivery".to_owned()],
+        routes: vec![
+            ACTIONS.to_owned(),
+            "/orders/{id}/delivery".to_owned(),
+            "/orders/{id}/about".to_owned(),
+        ],
         build: orders_build(),
     }
     .encode();

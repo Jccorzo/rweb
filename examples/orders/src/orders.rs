@@ -361,3 +361,111 @@ pub fn delivery_form(id: u64, window: &mut Window, cx: &mut App) -> Div {
         )
         .child(div().id("outcome").child(outcome))
 }
+
+/// The picture of a parcel: where the server has it, and its width and height.
+pub const PARCEL: (&str, u32, u32) = ("/images/parcel.png", 240, 150);
+
+/// What the page about an order keeps between renders.
+pub struct AboutState {
+    /// How often the note was opened.
+    pub opened: u32,
+    /// Whether the packing details show.
+    pub details: bool,
+}
+
+/// One order in words: text with links, a picture, and a card that leads to its delivery
+/// details, beside a control and a box with a click handler. The links are the browser's to
+/// follow: no code here runs for them, and they work in the page's HTML with no code at all.
+#[page("/orders/{id}/about")]
+pub fn order_about(id: u64, window: &mut Window, cx: &mut App) -> Div {
+    let state = window.use_keyed_state("about", cx, |_, _| AboutState {
+        opened: 0,
+        details: false,
+    });
+    let shown = state.read(cx);
+    let (note, toggle) = (state.clone(), state.clone());
+    let (picture, width, height) = PARCEL;
+    let mut page = v_flex()
+        .id("about")
+        .gap_2()
+        .child(heading(1).id("title").child(format!("Order #{id}")))
+        .child(
+            paragraph()
+                .id("words")
+                .child("This order was packed by hand and is on its way to the river depot. ")
+                .child(strong("Keep the box"))
+                .child(": a return is ")
+                .child(emphasis("free of charge"))
+                .child(" while the label, ")
+                .child(code(format!("RW-{id:04}")))
+                .child(", can be read. The ")
+                .child(link("/handbook", "handbook on packing and returns").id("handbook"))
+                .child(" says how, and ")
+                .child(link("https://carrier.example/", "the carrier").id("carrier"))
+                .child(" where it is now."),
+        )
+        .child(
+            image(
+                picture,
+                width,
+                height,
+                "A cardboard parcel, taped along its middle",
+            )
+            .id("picture"),
+        )
+        .child(
+            div()
+                .id("note")
+                .aria_label("Open the note")
+                .on_click(move |_, _, cx| {
+                    note.update(cx, |s, cx| {
+                        s.opened += 1;
+                        cx.notify();
+                    });
+                })
+                .child(
+                    paragraph()
+                        .child("A note is inside. See also ")
+                        .child(link(format!("/orders/{id}"), "the order").id("order"))
+                        .child("."),
+                ),
+        )
+        .child(
+            paragraph()
+                .id("opened")
+                .child(format!("Opened {} times.", shown.opened)),
+        )
+        .child(
+            checkbox(shown.details)
+                .id("details")
+                .on_change(move |e, _, cx| {
+                    if let ChangeEvent::Checked(c) = e {
+                        let c = *c;
+                        toggle.update(cx, |s, cx| {
+                            s.details = c;
+                            cx.notify();
+                        });
+                    }
+                })
+                .child("Show how it was packed"),
+        );
+    if shown.details {
+        page = page
+            .child(heading(2).id("packing").child("How it was packed"))
+            .child(
+                paragraph()
+                    .child("In ")
+                    .child(strong("one"))
+                    .child(" box, with paper."),
+            );
+    }
+    page.child(
+        link_box(format!("/orders/{id}/delivery"))
+            .id("card")
+            .p_2()
+            .border_1()
+            .rounded_md()
+            .child(heading(2).child("Delivery"))
+            .child(paragraph().child("Say who receives it, and when.")),
+    )
+}

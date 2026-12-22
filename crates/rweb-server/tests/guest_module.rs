@@ -23,6 +23,7 @@ use tower::ServiceExt;
 
 const ACTIONS: &str = "/orders/{id}/actions";
 const DELIVERY: &str = "/orders/{id}/delivery";
+const ABOUT: &str = "/orders/{id}/about";
 
 fn bundle() -> AppBundle {
     rweb_example_orders::bundle().unwrap()
@@ -80,7 +81,7 @@ fn describing_build(routes: &[&str], build: Option<Vec<u8>>) -> Vec<u8> {
 }
 
 fn loaded() -> GuestModule {
-    GuestModule::from_bytes(describing(&[ACTIONS, DELIVERY]), &bundle()).unwrap()
+    GuestModule::from_bytes(describing(&[ABOUT, ACTIONS, DELIVERY]), &bundle()).unwrap()
 }
 
 async fn send(server: &Server, req: Request<Body>) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
@@ -208,7 +209,7 @@ fn a_server_with_an_interactive_page_and_no_module_serving_it_does_not_start() {
     assert_eq!(
         e,
         StartError::UnservedPages {
-            routes: vec![ACTIONS.to_owned(), DELIVERY.to_owned()],
+            routes: vec![ABOUT.to_owned(), ACTIONS.to_owned(), DELIVERY.to_owned()],
             has_module: false
         }
     );
@@ -226,7 +227,7 @@ fn a_server_with_an_interactive_page_and_no_module_serving_it_does_not_start() {
         data: None,
         ..detail
     });
-    let module = GuestModule::from_bytes(describing(&[ACTIONS, DELIVERY]), &grown).unwrap();
+    let module = GuestModule::from_bytes(describing(&[ABOUT, ACTIONS, DELIVERY]), &grown).unwrap();
     let e = Server::new(grown, ServerConfig::default().with_guest(module)).unwrap_err();
     assert_eq!(
         e,
@@ -250,9 +251,11 @@ fn a_server_given_a_module_built_from_other_source_does_not_start() {
         .build
         .expect("the example's pages carry a build identity");
     let start = |build: Option<Vec<u8>>| {
-        let module =
-            GuestModule::from_bytes(describing_build(&[ACTIONS, DELIVERY], build), &bundle())
-                .unwrap();
+        let module = GuestModule::from_bytes(
+            describing_build(&[ABOUT, ACTIONS, DELIVERY], build),
+            &bundle(),
+        )
+        .unwrap();
         Server::new(bundle(), ServerConfig::default().with_guest(module))
     };
     // The same identity: it starts.
@@ -264,7 +267,7 @@ fn a_server_given_a_module_built_from_other_source_does_not_start() {
     assert_eq!(
         e,
         StartError::OtherSource {
-            routes: vec![ACTIONS.to_owned(), DELIVERY.to_owned()],
+            routes: vec![ABOUT.to_owned(), ACTIONS.to_owned(), DELIVERY.to_owned()],
             app,
             module: Some(other.clone()),
         }
@@ -286,7 +289,7 @@ fn a_server_given_a_module_built_from_other_source_does_not_start() {
     assert_eq!(
         e,
         StartError::OtherSource {
-            routes: vec![ACTIONS.to_owned(), DELIVERY.to_owned()],
+            routes: vec![ABOUT.to_owned(), ACTIONS.to_owned(), DELIVERY.to_owned()],
             app,
             module: None,
         }
@@ -302,6 +305,7 @@ fn the_start_up_checks_are_for_the_pages_that_run_as_guests() {
         ServerConfig::default()
             .with_page_runs(ACTIONS, Runs::Server)
             .with_page_runs(DELIVERY, Runs::Server)
+            .with_page_runs(ABOUT, Runs::Server)
     };
     let other = || Some(vec![1; 32]);
     let module = |routes: &[&str], app: &AppBundle| {
@@ -311,12 +315,13 @@ fn the_start_up_checks_are_for_the_pages_that_run_as_guests() {
     assert!(Server::new(bundle(), driving()).is_ok());
     // One source, either place: a module from other source is refused where the page runs as a
     // guest, and is nothing to the page where the server runs it.
-    let as_guest = ServerConfig::default().with_guest(module(&[ACTIONS, DELIVERY], &bundle()));
+    let as_guest =
+        ServerConfig::default().with_guest(module(&[ABOUT, ACTIONS, DELIVERY], &bundle()));
     assert!(matches!(
         Server::new(bundle(), as_guest).unwrap_err(),
-        StartError::OtherSource { routes, .. } if routes == [ACTIONS, DELIVERY]
+        StartError::OtherSource { routes, .. } if routes == [ABOUT, ACTIONS, DELIVERY]
     ));
-    let by_server = driving().with_guest(module(&[ACTIONS, DELIVERY], &bundle()));
+    let by_server = driving().with_guest(module(&[ABOUT, ACTIONS, DELIVERY], &bundle()));
     assert!(Server::new(bundle(), by_server).is_ok());
     // An app with a page in each place: only the guest's is checked, and named.
     let detail = *rweb_example_orders::manifest()
@@ -350,22 +355,21 @@ fn a_server_whose_pages_carry_no_build_identity_accepts_any_module() {
             .find(|p| p.route == route)
             .unwrap()
     };
-    let (actions, delivery) = (page(ACTIONS), page(DELIVERY));
+    let pages = [ABOUT, ACTIONS, DELIVERY].map(page);
     let without = || {
-        bundle()
-            .with_page(rweb::meta::PageMeta {
+        pages.into_iter().fold(bundle(), |b, page| {
+            b.with_page(rweb::meta::PageMeta {
                 build: None,
-                ..actions
+                ..page
             })
-            .with_page(rweb::meta::PageMeta {
-                build: None,
-                ..delivery
-            })
+        })
     };
     for build in [None, Some(vec![1; 32]), app_build()] {
-        let module =
-            GuestModule::from_bytes(describing_build(&[ACTIONS, DELIVERY], build), &without())
-                .unwrap();
+        let module = GuestModule::from_bytes(
+            describing_build(&[ABOUT, ACTIONS, DELIVERY], build),
+            &without(),
+        )
+        .unwrap();
         assert!(Server::new(without(), ServerConfig::default().with_guest(module)).is_ok());
     }
 }
