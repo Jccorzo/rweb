@@ -4,7 +4,8 @@
 //!
 //! A script put into the page before any of its own ([`DRIVE`]) sees each request of the
 //! exchange as the shell makes it, and does with its answer what a check asks for: holds it at
-//! a gate the check opens, loses it, or puts other bytes in its place. The server is the real
+//! a gate the check opens, loses it, or puts other bytes in its place. On an address ending in
+//! `?held` the page's stream waits at a gate too. The server is the real
 //! one and gets every request, so what the page shows at the end says what became of a click
 //! there. The page's long timers (an answer's time bound) pass when a check says so.
 
@@ -72,6 +73,7 @@ const DRIVE: &str = r#"if (location.pathname.endsWith('/actions')) {
     return compileStreaming.apply(WebAssembly, a);
   };
   const { setTimeout, clearTimeout, fetch } = window;
+  const open = new Promise((resolve) => { d.open = resolve; });
   let last = 0;
   window.setTimeout = (fire, ms, ...a) => {
     if (!(ms >= 10_000)) return setTimeout(fire, ms, ...a);
@@ -83,7 +85,11 @@ const DRIVE: &str = r#"if (location.pathname.endsWith('/actions')) {
     const send = () => fetch.apply(window, a);
     const r = a[0];
     if (!(r instanceof Request)) return send();
-    if (r.method === 'GET' && r.url === location.href) d.opened++;
+    if (r.method === 'GET' && r.url === location.href) {
+      d.opened++;
+      const answer = send();
+      return location.search === '?held' ? open.then(() => answer) : answer;
+    }
     if (!r.headers.has('x-rweb-seq')) return send();
     const sent = { page: r.headers.get('x-rweb-page'), seq: r.headers.get('x-rweb-seq') };
     d.sent.push(sent);
@@ -201,9 +207,14 @@ fn next_document(c: &mut Chrome, before: f64, ready: &str) -> Result<()> {
 
 /// Loads order `id`'s actions page and waits until it is live.
 fn live(c: &mut Chrome, base: &str, id: u32) -> Result<()> {
+    load(c, &format!("{base}/orders/{id}/actions"), QUIET)
+}
+
+/// Loads `url` and waits until `ready` is true in it.
+fn load(c: &mut Chrome, url: &str, ready: &str) -> Result<()> {
     let before = document(c)?;
-    c.navigate(&format!("{base}/orders/{id}/actions"))?;
-    next_document(c, before, QUIET)
+    c.navigate(url)?;
+    next_document(c, before, ready)
 }
 
 fn run(c: &mut Chrome, script: &str) -> Result<()> {
@@ -296,7 +307,7 @@ pub fn driven(c: &mut Chrome, base: &str) -> Vec<Outcome> {
     if !loaded_ok {
         return out;
     }
-    let checks: [(&'static str, Check); 9] = [
+    let checks: [(&'static str, Check); 10] = [
         (
             "its load asks for the HTML, the head's shell files and the page's stream, once \
              each: no module, and no worker",
@@ -325,6 +336,10 @@ pub fn driven(c: &mut Chrome, base: &str) -> Vec<Outcome> {
         (
             "clicks made while an answer is on its way go up in order, once each",
             while_held,
+        ),
+        (
+            "clicks made before the page is live wait, and go up together in order",
+            before_live,
         ),
         (
             "a lost answer is asked for again; its click is not applied twice",
@@ -424,6 +439,33 @@ fn while_held(c: &mut Chrome, _: &str) -> Result<()> {
     // The server cancelled the order, so it does not cancel it again.
     press(c, "cancel")?;
     status(c, "Could not cancel: ")
+}
+
+fn before_live(c: &mut Chrome, base: &str) -> Result<()> {
+    load(
+        c,
+        &format!("{base}/orders/2/actions?held"),
+        "__rwebDriven.opened === 1",
+    )?;
+    for key in ["refresh", "cancel", "refresh"] {
+        press(c, key)?;
+    }
+    expect(
+        &c.evaluate(
+            &format!(
+                "__rwebDriven.sent.length === 0 && {KEPT} \
+                 && performance.getEntriesByName('rweb-interactive').length === 0"
+            ),
+            Instant::now() + WAIT,
+        )?,
+        || "a click went up, or something was drawn, before the page was live".into(),
+    )?;
+    run(c, "__rwebDriven.open()")?;
+    wait_for(c, &format!("__rwebDriven.sent.length > 0 && {QUIET}"))?;
+    exchange(c, &[("1", &["refresh", "cancel", "refresh"])])?;
+    expect(&c.evaluate(KEPT, Instant::now() + WAIT)?, || {
+        "the page was drawn again, or a notice shows".into()
+    })
 }
 
 fn lost(c: &mut Chrome, base: &str) -> Result<()> {
@@ -558,9 +600,11 @@ fn left(c: &mut Chrome, base: &str) -> Result<()> {
         wait_for(c, QUIET)?;
     }
     let page = name(c)?;
-    let before = document(c)?;
-    c.navigate(&format!("{base}{}", super::DOCUMENT))?;
-    next_document(c, before, "document.readyState === 'complete'")?;
+    load(
+        c,
+        &format!("{base}{}", super::DOCUMENT),
+        "document.readyState === 'complete'",
+    )?;
     // A server that still had it would refuse the first request's number as an old one (409).
     wait_for(
         c,

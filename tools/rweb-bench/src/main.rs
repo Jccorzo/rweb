@@ -127,10 +127,10 @@ the example server it starts with --shell-dir, and prints one line per check:
   typed, Enter and the button submit it, and without scripts it shows and submits
   nothing. Then the interactive page with its logic on the server (RWEB_SERVER_DRIVEN=1):
   it goes live with no module and no worker asked for; a click changes the text in place;
-  clicks made while an answer is held go up in order, once each; a lost answer is asked
-  for again and its click not applied twice; a page the server dropped is loaded again
-  once; answers that are malformed, too large or never end stop it at its last frame; and
-  leaving it tells the server. Then, with a guest
+  clicks made while its stream or an answer is held go up in order, once each; a lost
+  answer is asked for again and its click not applied twice; a page the server dropped is
+  loaded again once; answers that are malformed, too large or never end stop it at its last
+  frame; and leaving it tells the server. Then, with a guest
   module of its own that loops forever when clicked, the guest is stopped for time, its
   frame stays with a notice, and the page still answers. Then the Zig guest example
   (examples/zig-guest, built with cargo build --release -p rweb-example-zig-guest): its

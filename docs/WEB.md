@@ -424,8 +424,9 @@ button, and without scripts shows and submits nothing; and that a guest that loo
 click is stopped with its frame and a notice while the page still answers. It loads the
 interactive page driven by its server too: that load's requests are the page, the shell's files
 and the page's stream, with no module and no worker; a click changes the text node in place;
-clicks made while the check holds an answer go up in order, once each; an answer the check loses
-is asked for again, its click not applied twice; a page the server dropped is loaded again once;
+clicks made while the check holds the stream, or an answer, go up in order, once each; an answer
+the check loses is asked for again, its click not applied twice; a page the server dropped is
+loaded again once;
 malformed, oversized and endless answers put in place of the server's stop the page at its last
 frame (its time bound passes when the check says so); and leaving the page is told to the
 server, and going back to it makes it live. Then it runs the Zig
