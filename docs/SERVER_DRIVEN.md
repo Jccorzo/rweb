@@ -133,6 +133,9 @@ more. A server that takes less ends the page of a user who did nothing wrong.
 - **An answer comes in parts.** Send each output when the page makes it. A proxy or a middleware
   that holds a response back until it is whole, or compresses it without flushing, holds the
   page back for as long as its code runs.
+- **A body that is refused has to go somewhere.** A server that answers and closes while the client
+  still sends resets the connection, and the answer is lost with it. Read on and throw away what
+  comes, or close only what you write.
 - **HTTP servers have timeouts of their own**, on a connection where nothing moves. They must be
   longer than an answer may stay open.
 - **A client that goes away** in the middle of an answer is ordinary. The page stays, idle, for
