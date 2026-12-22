@@ -660,6 +660,9 @@ Nothing is on crates.io; every crate has `publish = false`.
 
 ### Fixed
 
+- `apps/rweb-browser`: devtools' network list and byte count left out what a running page asked
+  for itself (its server function calls, its fetches); they are now in it, by time, after the
+  page's load.
 - `rweb-browser`: a load that ends without the page after its stream announced a guest
   module (the stream fails or is cut short, the server answers an error, the connection dies)
   ends the page's guest run in the same move (`GuestStep::Load`): nothing stays fetching or
