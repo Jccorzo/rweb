@@ -94,7 +94,7 @@ find the page (one past its time ends here)                              410
 the page's host is the request's                                         403
 the number is older than the last applied                                409
 the number is ahead of the next, or the body was over the limit          200, ended: broken
-the number is the last one again                                         200, a snapshot; the body is not read
+the number is the last one again                                         200, a snapshot; the body is not applied
 otherwise decode all of the body                                         200, ended: broken when it does not decode
 remember the number, then apply the body in order                        200
 ```
@@ -103,6 +103,11 @@ The order is what makes a failure harmless: nothing of the page changes before t
 The number is remembered before the page's code runs, so code that fails halfway is not run
 again by a retry. Between finding the page and moving it to handling nothing may wait, or two
 requests can both find it idle.
+
+A snapshot goes down for two reasons: the last number came again, or the body holds a `resync`
+record (the client refused the last batch). Either way it takes the place of whatever waited to go
+down, and every request of the page that still waits for the client's answer goes with it, under
+its own number.
 
 A page's code sees the headers and cookies of the request it runs for, never those of the load,
 and never the token.
