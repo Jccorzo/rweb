@@ -1,12 +1,14 @@
 //! What the shell needs from the platform it runs on: compiling the guest module, HTTP on the
-//! page's origin, the page's location and a session mark, and the developer's console. The
-//! browser's is `web::WebPlatform`; tests use Wasmtime and the example's server.
+//! page's origin, the exchange of a page that runs on its server, the page's location and
+//! session marks, and the developer's console. The browser's is `web::WebPlatform`; tests use
+//! Wasmtime and the example's server.
 
 use std::rc::Rc;
 
 use rweb_host::LocalFuture;
 use rweb_host::guest::{GuestModule, MAX_TABLE_ELEMENTS, MAX_TABLES, StopReason, check_interface};
 use rweb_host::module::{Interface, read_interface};
+use rweb_host::server_page::{ServerAnswer, ServerLink};
 
 use crate::boot::BootGuest;
 
@@ -58,6 +60,19 @@ pub trait Platform {
         max_body: usize,
     ) -> LocalFuture<Result<WebResponse, String>>;
 
+    /// Asks for the page's own address again, `path` with the location's query, with `headers`
+    /// (`GET`, with the page's cookies): the frame stream of a page that runs on its server. The
+    /// answer comes from the server, never from a cache, and from that address: a redirect is an
+    /// error. Its body is read as it arrives.
+    fn open_page(
+        &self,
+        path: &str,
+        headers: Vec<(String, String)>,
+    ) -> LocalFuture<Result<ServerAnswer, String>>;
+
+    /// What carries the exchange of a page that runs on its server.
+    fn server(&self) -> Rc<dyn ServerLink>;
+
     /// The page's origin (`https://example.com`).
     fn origin(&self) -> String;
 
@@ -71,7 +86,10 @@ pub trait Platform {
     /// as the browser tab's session).
     fn mark_once(&self, key: &str) -> bool;
 
-    /// The page became interactive: the guest took it over (`performance.mark`).
+    /// Takes the session mark `key` away and says whether it was set.
+    fn take_mark(&self, key: &str) -> bool;
+
+    /// The page became interactive: what runs it took it over (`performance.mark`).
     fn interactive(&self);
 
     /// A line for the developer's console.

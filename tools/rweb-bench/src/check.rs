@@ -3,11 +3,13 @@
 //! a fresh profile, and checks what the shell's native tests cannot: the browser's parser,
 //! WebAssembly, the worker, the DOM and the requests a cold load makes (Chrome's network log,
 //! `Network.requestWillBeSent`); then the page of text, links and a picture, its links
-//! followed; then the page with a form, typed into and submitted. Then a second server whose
-//! guest loops forever in a click.
+//! followed; then the page with a form, typed into and submitted. Then the interactive pages
+//! driven by their server ([`driven`]), and a server whose guest loops forever in a click.
 //! Each check prints `ok` or why it failed; any failure fails the run. It writes nothing and
 //! times nothing. Last, the Zig guest example's server (`examples/zig-guest`): a page with no
 //! first frame, whose guest was written in Zig against the guest contract alone.
+
+mod driven;
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -79,6 +81,14 @@ const HOLD: &str = r#"if (location.pathname.endsWith('/delivery')) {
   window.__rwebKey = (key) => document.querySelector(`[data-rweb-id="${key}"]`);
 }"#;
 
+/// True while the page shows the nodes the server wrote and no notice: the frame's root and the
+/// status text node are the ones [`AT_PARSE`] noted.
+const KEPT: &str = "document.querySelector('main [data-rweb-node]') === __rwebCheck.root \
+                    && __rwebCheck.root.isConnected \
+                    && document.querySelector('[data-rweb-id=\"status\"]').firstChild \
+                       === __rwebCheck.statusText \
+                    && document.querySelector('.rweb-notice') === null";
+
 /// The Zig guest example's page.
 const ZIG_PAGE: &str = "/counter";
 
@@ -128,6 +138,13 @@ pub fn run(
         let mut page = open(chrome, tmp, guard)?;
         outcomes.push(plain_form(&mut page, &base, guard));
         outcomes.push(plain_about(&mut page, &base, guard));
+        page.close();
+    }
+    {
+        let server = Server::start_driving(servers.orders, Some(shell_dir))?;
+        let base = format!("http://{}", server.addr());
+        let mut page = open(chrome, tmp, guard)?;
+        outcomes.extend(driven::driven(&mut page, &base));
         page.close();
     }
     {
@@ -231,7 +248,8 @@ fn click(c: &mut Chrome, selector: &str) -> Result<()> {
 }
 
 /// The `http(s)` requests in `events` (`Network.requestWillBeSent`): their URLs and when they
-/// started, in milliseconds since the Unix epoch.
+/// started, in milliseconds since the Unix epoch. The browser's own request for a site icon,
+/// made whenever it likes, is not the page's and is left out.
 fn requests(events: &[Value]) -> Vec<(String, f64)> {
     events
         .iter()
@@ -239,7 +257,8 @@ fn requests(events: &[Value]) -> Vec<(String, f64)> {
         .filter_map(|e| {
             let p = &e["params"];
             let url = p["request"]["url"].as_str()?;
-            (url.starts_with("http:") || url.starts_with("https:")).then(|| {
+            let web = url.starts_with("http:") || url.starts_with("https:");
+            (web && !url.ends_with("/favicon.ico")).then(|| {
                 (
                     url.to_owned(),
                     p["wallTime"].as_f64().unwrap_or(0.0) * 1000.0,
@@ -249,11 +268,20 @@ fn requests(events: &[Value]) -> Vec<(String, f64)> {
         .collect()
 }
 
-/// The requests of the cold load just made are exactly the page, the guest module and the
-/// shell's files its head names, each once, each started before the loader (`boot.js`, which
-/// sets `rweb-loader` first) runs. The browser's own request for a site icon is not the
-/// page's and is left out.
-fn cold_requests(c: &mut Chrome) -> Result<()> {
+/// The requests of a load that just went interactive.
+struct Cold {
+    /// The page, then what its head names (the shell's files, and a guest module if it has
+    /// one), each once.
+    expected: Vec<String>,
+    /// What was asked for, sorted.
+    made: Vec<String>,
+    /// What of it was asked for only once the loader (`boot.js`, which sets `rweb-loader`
+    /// first) ran.
+    late: Vec<String>,
+}
+
+/// Those of the load just made.
+fn cold_requests(c: &mut Chrome) -> Result<Cold> {
     let d = Instant::now() + WAIT;
     let head = c.evaluate(
         "JSON.stringify({ page: location.href, \
@@ -275,32 +303,43 @@ fn cold_requests(c: &mut Chrome) -> Result<()> {
             .flatten()
             .filter_map(|v| v.as_str().map(str::to_owned)),
     );
-    expected.sort();
     let (events, dropped) = c.take_events();
     if dropped > 0 {
         return Err(Error::new(format!("{dropped} network events were dropped")));
     }
-    let made: Vec<(String, f64)> = requests(&events)
-        .into_iter()
-        .filter(|(url, _)| !url.ends_with("/favicon.ico"))
-        .collect();
-    let mut urls: Vec<String> = made.iter().map(|(u, _)| u.clone()).collect();
-    urls.sort();
-    if urls != expected {
+    let mut made = Vec::new();
+    let mut late = Vec::new();
+    for (url, at) in requests(&events) {
+        if at >= loader {
+            late.push(url.clone());
+        }
+        made.push(url);
+    }
+    made.sort();
+    Ok(Cold {
+        expected,
+        made,
+        late,
+    })
+}
+
+/// The cold load just made asked for exactly the page, the guest module and the shell's files,
+/// each once, each before the loader ran.
+fn guest_requests(c: &mut Chrome) -> Result<()> {
+    let mut cold = cold_requests(c)?;
+    cold.expected.sort();
+    if cold.made != cold.expected {
         return Err(Error::new(format!(
-            "requests {urls:?}, expected {expected:?}"
+            "requests {:?}, expected {:?}",
+            cold.made, cold.expected
         )));
     }
-    let late: Vec<&String> = made
-        .iter()
-        .filter(|(_, at)| *at >= loader)
-        .map(|(u, _)| u)
-        .collect();
-    if late.is_empty() {
+    if cold.late.is_empty() {
         Ok(())
     } else {
         Err(Error::new(format!(
-            "started after the loader ran: {late:?}"
+            "started after the loader ran: {:?}",
+            cold.late
         )))
     }
 }
@@ -418,22 +457,14 @@ fn example(c: &mut Chrome, base: &str, guard: Duration) -> Vec<Outcome> {
     out.push(outcome(
         "a cold load requests the HTML, the module and the head's shell files, each once, \
          all before the loader runs",
-        cold_requests(c),
+        guest_requests(c),
     ));
     out.push(outcome(
         "the takeover keeps the server's nodes and shows no notice",
         (|| {
-            expect(
-                &c.evaluate(
-                    "document.querySelector('main [data-rweb-node]') === __rwebCheck.root \
-                     && __rwebCheck.root.isConnected \
-                     && document.querySelector('[data-rweb-id=\"status\"]').firstChild \
-                        === __rwebCheck.statusText \
-                     && document.querySelector('.rweb-notice') === null",
-                    d,
-                )?,
-                || "the frame was rebuilt, or a notice shows".into(),
-            )
+            expect(&c.evaluate(KEPT, d)?, || {
+                "the frame was rebuilt, or a notice shows".into()
+            })
         })(),
     ));
     out.push(outcome(
@@ -494,6 +525,33 @@ fn follow(c: &mut Chrome, key: &str, path: &str) -> Result<()> {
     )
 }
 
+/// On [`ABOUT`], just loaded: clicks the link in its clickable box, which is the browser's to
+/// follow, then the box, which is all the page hears of.
+fn link_is_the_browser_s(c: &mut Chrome) -> Result<()> {
+    // The check is asked last, so what the page did with the click is seen; then it
+    // keeps the browser on the page.
+    c.evaluate(
+        "window.addEventListener('click', (e) => { \
+         window.__rwebLink = !e.defaultPrevented; e.preventDefault(); }, { once: true })",
+        Instant::now() + WAIT,
+    )?;
+    click(c, "[data-rweb-id=\"order\"]")?;
+    wait_for(c, "window.__rwebLink === true")?;
+    // Clicks reach the page in order: had it heard of the first, this is the second.
+    c.evaluate(
+        "document.querySelector('[data-rweb-id=\"note\"]').click()",
+        Instant::now() + WAIT,
+    )?;
+    wait_for(c, &format!("{} !== 'Opened 0 times.'", text_of("opened")))?;
+    expect(
+        &c.evaluate(
+            &format!("{} === 'Opened 1 times.'", text_of("opened")),
+            Instant::now() + WAIT,
+        )?,
+        || "the page heard of the link".into(),
+    )
+}
+
 /// The example's page of text, links and a picture, run by its guest: what the browser does
 /// with the elements by itself, and that the page's code hears of none of it.
 fn about(c: &mut Chrome, base: &str, guard: Duration) -> Vec<Outcome> {
@@ -549,30 +607,7 @@ fn about(c: &mut Chrome, base: &str, guard: Duration) -> Vec<Outcome> {
     ));
     out.push(outcome(
         "a click on a link in a clickable box is the browser's, and the page hears nothing",
-        (|| {
-            // The check is asked last, so what the page did with the click is seen; then it
-            // keeps the browser on the page.
-            c.evaluate(
-                "window.addEventListener('click', (e) => { \
-                 window.__rwebLink = !e.defaultPrevented; e.preventDefault(); }, { once: true })",
-                Instant::now() + WAIT,
-            )?;
-            click(c, "[data-rweb-id=\"order\"]")?;
-            wait_for(c, "window.__rwebLink === true")?;
-            // Clicks reach the page in order: had it heard of the first, this is the second.
-            c.evaluate(
-                "document.querySelector('[data-rweb-id=\"note\"]').click()",
-                Instant::now() + WAIT,
-            )?;
-            wait_for(c, &format!("{} !== 'Opened 0 times.'", text_of("opened")))?;
-            expect(
-                &c.evaluate(
-                    &format!("{} === 'Opened 1 times.'", text_of("opened")),
-                    Instant::now() + WAIT,
-                )?,
-                || "the page heard of the link".into(),
-            )
-        })(),
+        link_is_the_browser_s(c),
     ));
     out.push(outcome(
         "a link in a paragraph and a card that is a link are followed",

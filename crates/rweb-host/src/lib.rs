@@ -9,6 +9,10 @@
 //!   calls a guest, checks what it hands back and keeps its view;
 //! - [`module`]: a module's interface read from its bytes, for a host whose engine cannot
 //!   say it (the web platform's);
+//! - [`server_page`]: a page driven by its server, whose instance is remote: how its events go
+//!   up and its answers come down, over whatever carries the bytes
+//!   ([`server_page::ServerLink`]);
+//! - [`stream`]: a page stream's compressed frames, decompressed within their bounds;
 //! - [`view`]: the drawing side of a page's view batches ([`view::ViewReader`]);
 //! - [`diag`]: the one diagnostic type a page's failures are reported in.
 //!
@@ -26,6 +30,8 @@ use std::pin::Pin;
 pub mod diag;
 pub mod guest;
 pub mod module;
+pub mod server_page;
+pub mod stream;
 pub mod view;
 
 pub use diag::Diagnostic;

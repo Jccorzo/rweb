@@ -102,8 +102,8 @@ impl RuntimeLimits {
         max_image_bytes: 8 * 1024 * 1024,
         guest: crate::guest::GuestLimits::DEFAULT,
         ahead: crate::ahead::AheadLimits::DEFAULT,
-        server_answer_time: std::time::Duration::from_secs(30),
-        max_answer_outputs: 64,
+        server_answer_time: rweb_host::server_page::ANSWER_TIME,
+        max_answer_outputs: rweb_view::guest::answer::AnswerLimits::DEFAULT.max_outputs,
     };
 
     /// With different frame decoder bounds.

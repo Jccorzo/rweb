@@ -6,7 +6,8 @@ the records they exchange, the requests a guest can make, and every way a guest 
 precise enough to write a guest in any language that compiles to core WebAssembly, or a host
 over another engine. The reference implementations are the codec in `rweb-view`
 (`crates/rweb-view/src/guest.rs`), the host core in `rweb-host` (`crates/rweb-host/src/guest.rs`:
-the lifecycle, the limits and the checks, with no engine), the client
+the lifecycle, the limits and the checks, with no engine; `server_page.rs` there: a page whose
+guest side runs on its server), the client
 runtime's use of it (`crates/rweb-runtime/src/guest.rs`), the native engine `rweb-guest`
 (Wasmtime), the web host in the wasm shell (`apps/rweb-wasm-shell`, the browser's WebAssembly in
 a worker; `docs/WEB.md`) and the guest side of the SDK (`rweb::guest`). Where this document and

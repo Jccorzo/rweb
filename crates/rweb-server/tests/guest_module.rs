@@ -584,7 +584,7 @@ async fn html_of(server: &Server, path: &str) -> String {
 }
 
 #[tokio::test]
-async fn only_the_pages_a_guest_runs_load_the_shell_and_their_boot_data_names_it() {
+async fn only_interactive_pages_load_the_shell_and_their_boot_data_says_what_runs_them() {
     let module = loaded();
     let shell = shell();
     let server = Server::new(
@@ -648,8 +648,9 @@ async fn only_the_pages_a_guest_runs_load_the_shell_and_their_boot_data_names_it
     assert_eq!(frame, streamed, "the same frame as the stream's");
     assert_eq!(b64(&boot["guest"]["input"]), input.input);
 
-    // The same page driven by the server, which has the same module and shell: its first frame
-    // and nothing else. No guest runs it, and the shell cannot drive it.
+    // The same page run by the server, which has the same module and shell: its first frame and
+    // the shell, no module, and boot data saying the server runs it. The HTML starts no
+    // instance and names none: most of its readers never run it.
     let driving = Server::new(
         bundle(),
         ServerConfig::default()
@@ -659,6 +660,32 @@ async fn only_the_pages_a_guest_runs_load_the_shell_and_their_boot_data_names_it
     )
     .unwrap();
     let html = html_of(&driving, "/orders/1/actions").await;
+    assert!(html.contains(&rweb_view::html::tree(&tree)), "{html}");
+    assert!(
+        html.contains(&format!(
+            "<script type=\"module\" src=\"/_rweb/shell/{}/boot.js\"></script>",
+            shell.hash()
+        )),
+        "{html}"
+    );
+    assert!(!html.contains("/_rweb/guest/"), "{html}");
+    let start = html.find(open).unwrap() + open.len();
+    let end = start + html[start..].find("</script>").unwrap();
+    let boot: serde_json::Value = serde_json::from_str(&html[start..end]).unwrap();
+    assert_eq!(keys(&boot), ["capabilities", "frame", "route", "runs"]);
+    assert_eq!(boot["runs"], "server");
+    assert_eq!(b64(&boot["frame"]), frame);
+    assert_eq!(driving.live_pages().await, 0, "HTML starts no instance");
+
+    // Without a shell it is its first frame and nothing else.
+    let bare = Server::new(
+        bundle(),
+        ServerConfig::default()
+            .with_guest(module.clone())
+            .with_page_runs(ACTIONS, Runs::Server),
+    )
+    .unwrap();
+    let html = html_of(&bare, "/orders/1/actions").await;
     assert!(html.contains(&rweb_view::html::tree(&tree)), "{html}");
     for shell_s in ["<script", "preload", "/_rweb/", "rweb-boot"] {
         assert!(!html.contains(shell_s), "{shell_s}: {html}");

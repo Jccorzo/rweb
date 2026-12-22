@@ -1,12 +1,13 @@
 //! A page's boot data: the `<script type="application/json" id="rweb-boot">` element the server
-//! writes into the HTML of a page a guest runs, read back strictly.
+//! writes into the HTML of an interactive page, read back strictly.
 //!
 //! It is the server's own output, but it arrives through the network and a page's markup, so it
 //! is read as hostile: a bounded size, exactly the expected fields, a route that parses,
-//! capability bits that exist, bytes in canonical base64url, a module hash of 64 lowercase hex
-//! digits, a module no larger than a guest may be, the contract this shell implements and a
-//! vocabulary level it reads. Anything else is a [`BootError`], and the shell leaves the page's
-//! HTML as it is.
+//! capability bits that exist, bytes in canonical base64url, and exactly one thing that runs the
+//! page ([`BootRuns`]): its server, or a guest whose module hash is 64 lowercase hex digits,
+//! whose module is no larger than a guest may be, built for the contract this shell implements
+//! at a vocabulary level it reads. Anything else is a [`BootError`], and the shell leaves the
+//! page's HTML as it is.
 
 use std::fmt;
 
@@ -31,6 +32,8 @@ pub enum BootError {
     Capabilities(u32),
     /// Its frame is not unpadded base64url.
     Frame,
+    /// It names nothing that runs the page, or two things that do.
+    Runs,
     /// Its module hash is not 64 lowercase hex digits.
     Module,
     /// Its module is larger than a guest may be.
@@ -62,6 +65,7 @@ impl fmt::Display for BootError {
                 write!(f, "the boot data asks for unknown capabilities ({bits:#x})")
             }
             Self::Frame => f.write_str("the boot data's frame is not base64url"),
+            Self::Runs => f.write_str("the boot data does not name one thing that runs the page"),
             Self::Module => f.write_str("the boot data's module is not a module hash"),
             Self::Size(n) => write!(
                 f,
@@ -107,6 +111,38 @@ impl BootGuest {
     pub fn path(&self) -> String {
         rweb_protocol::http::guest_path(&self.module.0)
     }
+
+    fn check(g: RawGuest) -> Result<Self, BootError> {
+        let module = parse_hash(&g.module).ok_or(BootError::Module)?;
+        let size = u32::try_from(g.size)
+            .ok()
+            .filter(|s| *s as usize <= GuestLimits::DEFAULT.max_module_bytes)
+            .ok_or(BootError::Size(g.size))?;
+        if g.contract != rweb_view::guest::CONTRACT {
+            return Err(BootError::Contract(g.contract));
+        }
+        if g.level > rweb_view::vocab::LEVEL {
+            return Err(BootError::Level(g.level));
+        }
+        let input = rweb_protocol::base64::decode(&g.input).ok_or(BootError::Input)?;
+        Ok(Self {
+            module,
+            size,
+            contract: g.contract,
+            level: g.level,
+            input,
+        })
+    }
+}
+
+/// What runs a page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BootRuns {
+    /// A guest module, in the browser.
+    Guest(BootGuest),
+    /// Its server. The page has no instance there yet: the request for its frame stream makes
+    /// one and brings its name.
+    Server,
 }
 
 /// A page's boot data, checked.
@@ -119,8 +155,8 @@ pub struct BootData {
     /// The first frame's snapshot bytes, which the server wrote `<main>` from (`None`: `<main>`
     /// holds the document).
     pub frame: Option<Vec<u8>>,
-    /// The guest that runs the page.
-    pub guest: BootGuest,
+    /// What runs the page.
+    pub runs: BootRuns,
 }
 
 #[derive(Deserialize)]
@@ -130,7 +166,18 @@ struct RawBoot {
     capabilities: u32,
     #[serde(default)]
     frame: Option<String>,
-    guest: RawGuest,
+    /// The guest that runs the page, or else `runs`.
+    #[serde(default)]
+    guest: Option<RawGuest>,
+    #[serde(default)]
+    runs: Option<RawRuns>,
+}
+
+/// What runs a page that no guest runs.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum RawRuns {
+    Server,
 }
 
 #[derive(Deserialize)]
@@ -158,30 +205,16 @@ impl BootData {
             None => None,
             Some(f) => Some(rweb_protocol::base64::decode(&f).ok_or(BootError::Frame)?),
         };
-        let g = raw.guest;
-        let module = parse_hash(&g.module).ok_or(BootError::Module)?;
-        let size = u32::try_from(g.size)
-            .ok()
-            .filter(|s| *s as usize <= GuestLimits::DEFAULT.max_module_bytes)
-            .ok_or(BootError::Size(g.size))?;
-        if g.contract != rweb_view::guest::CONTRACT {
-            return Err(BootError::Contract(g.contract));
-        }
-        if g.level > rweb_view::vocab::LEVEL {
-            return Err(BootError::Level(g.level));
-        }
-        let input = rweb_protocol::base64::decode(&g.input).ok_or(BootError::Input)?;
+        let runs = match (raw.guest, raw.runs) {
+            (Some(guest), None) => BootRuns::Guest(BootGuest::check(guest)?),
+            (None, Some(RawRuns::Server)) => BootRuns::Server,
+            (None, None) | (Some(_), Some(_)) => return Err(BootError::Runs),
+        };
         Ok(Self {
             route,
             capabilities,
             frame,
-            guest: BootGuest {
-                module,
-                size,
-                contract: g.contract,
-                level: g.level,
-                input,
-            },
+            runs,
         })
     }
 
@@ -240,10 +273,13 @@ mod tests {
         assert_eq!(b.route.as_str(), "/orders/{id}/actions");
         assert_eq!(b.capabilities, CapabilityMask::EMPTY);
         assert_eq!(b.frame.as_deref(), Some(&[1][..]));
-        assert_eq!(b.guest.module.to_string(), HASH);
-        assert_eq!(b.guest.path(), format!("/_rweb/guest/{HASH}"));
-        assert_eq!(b.guest.size, 152243);
-        assert_eq!(b.guest.input, [2, 3]);
+        let BootRuns::Guest(guest) = &b.runs else {
+            panic!("{b:?}")
+        };
+        assert_eq!(guest.module.to_string(), HASH);
+        assert_eq!(guest.path(), format!("/_rweb/guest/{HASH}"));
+        assert_eq!(guest.size, 152243);
+        assert_eq!(guest.input, [2, 3]);
         assert_eq!(
             b.params("/orders/7/actions").unwrap(),
             [("id".to_owned(), "7".to_owned())]
@@ -255,6 +291,34 @@ mod tests {
         // Without a frame.
         let none = good().replace(r#""frame":"AQ","#, "");
         assert_eq!(BootData::parse(&none).unwrap().frame, None);
+    }
+
+    /// The boot data of a page that runs on its server.
+    const SERVER: &str =
+        r#"{"route":"/orders/{id}/actions","capabilities":0,"frame":"AQ","runs":"server"}"#;
+
+    #[test]
+    fn a_page_its_server_runs_names_no_guest() {
+        let b = BootData::parse(SERVER).unwrap();
+        assert_eq!(b.route.as_str(), "/orders/{id}/actions");
+        assert_eq!(b.frame.as_deref(), Some(&[1][..]));
+        assert_eq!(b.runs, BootRuns::Server);
+        // Exactly one thing runs a page, and it is one this shell knows.
+        let nothing = SERVER.replace(r#","runs":"server""#, "");
+        assert_eq!(BootData::parse(&nothing), Err(BootError::Runs));
+        let both = good().replace(r#""guest":"#, r#""runs":"server","guest":"#);
+        assert_eq!(BootData::parse(&both), Err(BootError::Runs));
+        for other in [r#""guest""#, r#""Server""#, r#"["server"]"#, "1"] {
+            let text = SERVER.replace(r#""server""#, other);
+            let found = BootData::parse(&text);
+            assert!(
+                matches!(found, Err(BootError::Json(_))),
+                "{text}: {found:?}"
+            );
+        }
+        // It carries no name of an instance: one in the HTML would be anybody's who reads it.
+        let named = SERVER.replace(r#""runs":"#, r#""token":"t","runs":"#);
+        assert!(matches!(BootData::parse(&named), Err(BootError::Json(_))));
     }
 
     type Expect = fn(&BootError) -> bool;

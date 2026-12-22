@@ -37,7 +37,9 @@
 //! alone, and so does a render that fails (`500`).
 //! A page that runs on the server ([`Server::runs`]) gets no module: its stream is the route
 //! header, then, once the loader has finished and the page's instance started, its first frame
-//! and the `SERVER_PAGE` frame naming the instance ([`crate::pages`]).
+//! and the `SERVER_PAGE` frame naming the instance ([`crate::pages`]). Its HTML starts no
+//! instance and names none: with a shell configured it loads the shell, which asks for that
+//! stream.
 //!
 //! `stream_shape` is the one place that decides which stream a request gets.
 
@@ -79,7 +81,7 @@ use crate::build::{AppBundle, BoundRoute, schema_hash};
 use crate::first_frame::{FirstFrameOutcome, FirstFrames};
 use crate::guest::GuestModule;
 use crate::pages::{ClockHandle, PageClock, PageLimits, Pages};
-use crate::render::{self, Boot, BootGuest, HtmlPage, ShellPage};
+use crate::render::{self, Boot, BootGuest, BootRuns, HtmlPage, ShellPage};
 use crate::shell::ShellAssets;
 
 /// Limits and options of a [`Server`].
@@ -1079,34 +1081,17 @@ async fn document_page(
             .meta
             .first_frame
             .and_then(|render| first_frame(app, pattern, render, raw, &loaded.props));
-        // It loads the shell when a guest runs it and the server has a shell.
-        let shell = app.config.shell.as_ref().filter(|_| app.guest_runs(route));
-        let offer = shell.and_then(|_| guest_offer(app, route, GuestBytes::Address));
-        let input = match &offer {
-            Some(offer) => match page_input(offer, &loaded.props) {
-                Ok(input) => Some(input),
-                Err(e) => {
-                    tracing::error!(route = pattern, error = %e, "cannot encode the guest's input");
-                    None
-                }
-            },
-            None => None,
-        };
-        let module = app.config.guest.as_ref();
-        let shell = match (shell, &offer, &input, module) {
-            (Some(assets), Some(offer), Some(input), Some(module)) => Some(ShellPage {
+        // It loads the shell when the server has one and something runs the page.
+        let assets = app.config.shell.as_ref();
+        let runner = assets.and_then(|_| page_runner(app, route, &loaded.props));
+        let shell = match (assets, &runner) {
+            (Some(assets), Some(runner)) => Some(ShellPage {
                 assets,
                 boot: Boot {
                     route: pattern,
                     capabilities: route.meta.capabilities,
                     frame: frame.as_ref().map(|(bytes, _)| bytes.as_slice()),
-                    guest: BootGuest {
-                        module: module.hash_hex(),
-                        size: offer.frame.size,
-                        contract: offer.frame.contract,
-                        level: offer.frame.level,
-                        input,
-                    },
+                    runs: runner.boot(),
                 },
             }),
             _ => None,
@@ -1126,6 +1111,63 @@ async fn document_page(
     let mut res = Response::new(Body::from(body));
     set(res.headers_mut(), "content-type", repr.content_type());
     with_vary(res)
+}
+
+/// What runs an interactive page in an ordinary browser, as its HTML tells the shell.
+enum PageRunner {
+    /// The server's guest module.
+    Guest {
+        /// The module's hash in hex.
+        module: String,
+        /// The module, as a stream announces it.
+        offer: GuestModuleFrame,
+        /// The page's input.
+        input: Vec<u8>,
+    },
+    /// The server: the shell asks for the page's frame stream, which starts its instance.
+    Server,
+}
+
+impl PageRunner {
+    /// What the boot data says of it.
+    fn boot(&self) -> BootRuns<'_> {
+        match self {
+            Self::Guest {
+                module,
+                offer,
+                input,
+            } => BootRuns::Guest(BootGuest {
+                module,
+                size: offer.size,
+                contract: offer.contract,
+                level: offer.level,
+                input,
+            }),
+            Self::Server => BootRuns::Server,
+        }
+    }
+}
+
+/// What runs the page at `route`, whose loader produced `props`: the server, when it is an
+/// interactive page that runs there; the guest module serving it; nothing for a document or
+/// scene page, or an interactive page without a module. Nothing of the page is started here:
+/// HTML is read by programs that never run it.
+fn page_runner(app: &App, route: &BoundRoute, props: &[u8]) -> Option<PageRunner> {
+    if app.runs(route) == Runs::Server {
+        return Some(PageRunner::Server);
+    }
+    let offer = guest_offer(app, route, GuestBytes::Address)?;
+    match page_input(&offer, props) {
+        Ok(input) => Some(PageRunner::Guest {
+            module: app.config.guest.as_ref()?.hash_hex().to_owned(),
+            offer: offer.frame,
+            input,
+        }),
+        Err(e) => {
+            tracing::error!(route = route.pattern.as_str(), error = %e, "cannot encode the guest's input");
+            None
+        }
+    }
 }
 
 /// The first frame of the interactive page at `route`, rendered with `render` from its route

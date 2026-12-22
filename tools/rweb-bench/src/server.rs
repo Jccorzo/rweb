@@ -31,12 +31,11 @@ impl Server {
         Self::start_with(binary, shell_dir, None)
     }
 
-    /// The same without a shell, its actions page driven by the server
-    /// (`RWEB_SERVER_DRIVEN`).
-    pub fn start_driving(binary: &Path) -> Result<Self> {
+    /// The same, its actions page driven by the server (`RWEB_SERVER_DRIVEN`).
+    pub fn start_driving(binary: &Path, shell_dir: Option<&Path>) -> Result<Self> {
         let mut cmd = Command::new(binary);
         cmd.env("RWEB_SERVER_DRIVEN", "1");
-        Self::launch(cmd, binary, None, None)
+        Self::launch(cmd, binary, shell_dir, None)
     }
 
     /// [`Server::start`], with the guest module in the file `guest` instead of the one the
