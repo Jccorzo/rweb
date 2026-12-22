@@ -89,7 +89,13 @@ fn walk(
     for entry in entries {
         let entry =
             entry.map_err(|e| format!("`{rel}` cannot be listed for the build identity: {e}"))?;
-        let name = entry.file_name().to_string_lossy().into_owned();
+        // The path is written into the expansion (to track the file), so it must be UTF-8.
+        let name = entry.file_name().into_string().map_err(|name| {
+            format!(
+                "`{rel}/{}` has a name that is not UTF-8, which the build identity cannot cover",
+                name.to_string_lossy()
+            )
+        })?;
         if name.starts_with('.') {
             continue;
         }
