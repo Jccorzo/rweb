@@ -36,8 +36,9 @@ travels is a **batch** of operations:
 Whether a batch is a snapshot or a patch is said by whatever carries it (two entry points in the
 crate, `Tree::apply_snapshot` and `Tree::apply_patch`), never by a byte in the batch.
 
-**Events** (a click on a node) go from the reader back to the producer, in records of the same
-form.
+**Events** (a click on a node, what the user typed or chose, a submitted form) go from the
+reader back to the producer, in records of the same form. Who owns the value of an input, the
+user or the producer, is section 13.
 
 **Node ids** are chosen by the producer: non-zero 32-bit numbers, unique within a page instance,
 never reused (a reader detects reuse within one batch, section 5; it cannot remember every id a
@@ -112,10 +113,11 @@ bytes, by its property's type:
 | `color` | four bytes: red, green, blue, alpha (255 is opaque) |
 | `string` | UTF-8, the whole value, at most `max_value_bytes` |
 | `enum:<name>` | an integer: the number of a value of that enum, the whole value |
+| `count` | an integer, the whole value |
 
 A value that does not have its type's shape is `bad_value` (at the value's first byte): a bool
 byte of 2, a length of four bytes, a NaN, negative or negative-zero number, a color of three
-bytes. An enumerated value with bytes after its integer is `trailing_bytes`.
+bytes. An enumerated value or a count with bytes after its integer is `trailing_bytes`.
 
 A value that has its type's shape but names an enumerated value or a unit this reader does not
 know (from a later vocabulary) is not an error: the reader **clears** the property on that node,
@@ -129,8 +131,23 @@ id; what follows depends on the event:
 | Tag | Event | After the id |
 |---|---|---|
 | 1 | `click` | nothing |
+| 3 | `value` | the edit count (an integer), then the value: UTF-8, to the end of the payload |
+| 5 | `change` | the edit count (an integer), then the new state (below) |
+| 7 | `submit` | the number of fields (an integer), then each field: the control's node id (an integer), its name (its length, then UTF-8), its edit count (an integer) and its state |
 
-An unknown event with an odd tag is kept as unknown (its node and the rest of its payload) for
+A control's **state** is one byte, and for two of them a string (its length as an integer, then
+UTF-8):
+
+| Byte | State | Then |
+|---|---|---|
+| 0 | off (a checkbox or switch) | nothing |
+| 1 | on | nothing |
+| 2 | a text input's text | the text |
+| 3 | an option chosen (a radio group or select) | the option's `value` |
+| 4 | no option chosen | nothing |
+
+Any other byte is `bad_state`. Section 13 says when each event is sent and what the counts
+mean. An unknown event with an odd tag is kept as unknown (its node and the rest of its payload) for
 the receiver to ignore; an unknown even tag is `unknown_record`. The batch limits on bytes and
 records apply.
 
@@ -156,7 +173,8 @@ operation's record):
   removed) before the batch ends.
 - `set`, `clear`: the node exists (`no_such_node`). Known properties are set or cleared;
   skippable unknown ones are ignored.
-- `text`: the node holds text (`not_text`); the text is at most `max_text_bytes`.
+- `text`: the node holds text (`not_text`); the text is at most `max_text_bytes`, and at most
+  `max_input_bytes` on a text input (`input_too_long`).
 - `insert`: the parent exists and holds children (`not_container`); the child exists, is not
   the root (`root_as_child`) and is neither the parent nor one of its ancestors (`cycle`); the
   parent has fewer than `max_depth` ancestors (`too_deep`). The child is first taken out of its
@@ -175,14 +193,25 @@ After the last operation, in this order (at the offset equal to the batch's leng
 1. every node is reachable from the root (`unattached`, naming the smallest such id);
 2. the tree holds at most `max_nodes` nodes (`too_many_nodes`);
 3. it holds at most `max_tree_bytes` bytes of text and string values (`tree_too_large`);
-4. no node is deeper than `max_depth` levels, the root being level 1 (`too_deep`).
+4. controls are where they may be (`misplaced`, naming the node): an `option` is a child of a
+   `select` or `radio_group`, and those hold nothing else; no `form` is inside another; no
+   button or control is inside a `button`, `checkbox` or `switch`, whose children are its label;
+5. a `select` or `radio_group` holds at most `max_options` options (`too_many_options`);
+6. the controls of a form that have a `name` have different ones (`duplicate_name`) and are at
+   most `max_form_controls` (`too_many_controls`);
+7. no node is deeper than `max_depth` levels, the root being level 1 (`too_deep`).
+
+A reader that keeps the user's side of the controls also refuses a batch whose write to a
+control is based on an edit count its producer cannot have (`edits_backwards`, `edits_ahead`,
+at the operation that carries the count): section 13.
 
 A batch may exceed the node bound in the middle (create, then remove) as long as it holds at the
 end.
 
 Cost: an `insert` walks up from the parent (at most `max_depth` steps) and scans the old and new
 parent's children; the depth check at the end visits the subtrees the batch inserted or made
-root, or the whole tree when that is cheaper. Nothing recurses on the input's depth.
+root, or the whole tree when that is cheaper; the checks on controls visit the same subtrees and
+the forms and lists around them. Nothing recurses on the input's depth.
 
 ## 4. Limits
 
@@ -197,6 +226,10 @@ Limits are always on. One `Limits` value is passed to every decode, apply and re
 | `max_tree_bytes` | 16 MiB | all text and string values in the tree |
 | `max_ops` | 131,072 | records in one batch (or event sequence) |
 | `max_batch_bytes` | 16 MiB | bytes of one batch (the protocol's frame cap) |
+| `max_input_bytes` | 64 KiB | a text input's value: written by the producer, typed by the user, or in an event |
+| `max_options` | 1,024 | options of one select or radio group |
+| `max_form_controls` | 1,024 | named controls of one form, and fields of one submit |
+| `max_submit_bytes` | 1 MiB | the payload of one submit event |
 
 The depth and node defaults are the bounds on an interactive page in the browser and the wasm
 shell: a text node counts as a level and as a node, and a failure shown in place is two nodes (a
@@ -214,13 +247,16 @@ Every refusal is an error code and a byte offset into the batch:
 | `overlong_integer`, `integer_too_large`, `zero_id`, `zero_element` | the integer's first byte |
 | `length_past_end` | the record length's first byte |
 | `trailing_bytes` | the first byte left over |
-| `invalid_utf8`, `bad_value`, `text_too_long`, `value_too_long` | the first byte of the text or value |
+| `invalid_utf8`, `bad_value`, `text_too_long`, `value_too_long`, `bad_state` | the first byte of the text, value or state |
 | `unknown_record` | the record's tag |
 | `unknown_property`, `properties_out_of_order` | the property's tag |
 | `batch_too_large` | 0 |
 | `too_many_ops` | the first record past the limit |
 | `id_in_use`, `id_reused`, `no_such_node`, `not_text`, `not_container`, `cycle`, `root_as_child`, `has_parent`, `index_out_of_range`, `too_deep` (on insert) | the operation's record |
-| `unattached`, `too_many_nodes`, `tree_too_large`, `too_deep` (at the end) | the batch's length |
+| `input_too_long` | the operation's record; in an event, the value's first byte |
+| `edits_backwards`, `edits_ahead` | the record of the operation that carries the count |
+| `submit_too_large` | the event's record |
+| `unattached`, `too_many_nodes`, `tree_too_large`, `misplaced`, `too_many_options`, `duplicate_name`, `too_many_controls`, `too_deep` (at the end) | the batch's length (`too_many_controls` in a submit event: its number of fields) |
 
 ## 6. What a reader does with what it does not know
 
@@ -233,12 +269,18 @@ Every refusal is an error code and a byte offset into the batch:
   The node holds what its fallback holds (text for a `text` fallback), or children when the
   fallback is unknown too. A known element ignores its fallback.
 
+Every element added after the first level **declares** a fallback in the vocabulary (section 12)
+that holds the same kind of content, and a producer always sends it, so an older reader shows a
+form as boxes and text: each control's label, each text input's value and each option, without
+a way to change them.
+
 ## 7. One tree, one encoding
 
 The **snapshot** of a tree is its one encoding. For each node in document order (a parent
 before its children, children in order):
 
-1. `create` with its id, element and fallback (0 for a known element);
+1. `create` with its id, element and fallback (for a known element, the one its vocabulary
+   entry declares, 0 when it declares none);
 2. `set` with all its properties in tag order, if it has any;
 3. `text` with its text, if it is a text node and the text is not empty;
 4. `root` for the root, or `insert` under its parent at its index.
@@ -272,6 +314,13 @@ batch left (exactly what a reader that applied every batch holds).
   the longest run of matched children that kept their old relative order. Then its matched
   children, in order, the same way.
 - An unchanged description gives an empty patch.
+- **What the reader reports.** `Producer::saw` takes the state of a control and its edit count
+  from a `value`, `change` or `submit` event (section 13) into the last tree. The next render is
+  matched against that: a description that keeps the user's value changes nothing, and one that
+  differs writes the difference, based on the count just taken. The next batch starts with
+  what was taken, so the reader's tree stays the producer's. The `edits` property is the
+  producer's own to keep; a description does not set it. A report no newer than the last is
+  ignored.
 - A render that would break a limit or a rule fails with nothing changed; the ids it would have
   used stay free.
 - **Resync.** A reader that refused a batch no longer follows the producer. `Producer::resync`
@@ -289,7 +338,10 @@ batch. They must produce the same snapshot for the same tree (section 7).
 ## 9. Today's elements and styles
 
 The vocabulary covers what interactive pages build today with the SDK's `rweb::ui`
-(`docs/RUNTIME.md`): `div`, `h_flex` and `v_flex` are all a `box`; text is a `text` node.
+(`docs/RUNTIME.md`): `div`, `h_flex` and `v_flex` are all a `box`; text is a `text` node; the controls (`form`,
+`button`, `text_input`, `text_area`, `checkbox`, `switch`, `radio_group`, `select` and their
+options) are the elements of those names, with the properties their methods name, and take the
+same styles.
 `style::box_props(kind, styles)` turns a node's kind and its style calls, as the SDK records
 them (`p_2`, `bg(#ff0000)`), into
 properties carrying exactly what the browser computes from the same record: a later call wins,
@@ -332,7 +384,7 @@ The crate reads and writes operations as lines of text (`Op`'s `Display`, `Op::p
 written in them.
 
 Values: `true` and `false`; a length as its number (the shortest decimal that reads back as the
-same binary32) followed by its unit name, `8px`, `0.5px`; a color as `#rrggbbaa` in lowercase; a
+same binary32) followed by its unit name, `8px`, `0.5px`; a count in decimal; a color as `#rrggbbaa` in lowercase; a
 string in double quotes with `\"`, `\\`, `\n`, `\r`, `\t` and `\u{hex}` for other control
 characters; an enumerated value by name; raw bytes as `x"0aff"`. An element or property this
 crate does not know is written `?tag`.
@@ -342,8 +394,8 @@ Operations, one per line:
 ```
 create 1 box
 create 9 ?40 fallback=box
-set 1 key="list" flow=column gap=4px ?47=x"00"
-clear 1 gap ?47
+set 1 key="list" flow=column gap=4px ?1001=x"00"
+clear 1 gap ?1001
 text 2 "hello"
 insert 1 0 2
 remove 3
@@ -352,7 +404,7 @@ root 1
 ```
 
 A dump has one line per node in document order, indented two spaces per level: the id, the
-element (with ` fallback=` for an unknown one), the properties as `name=value` in tag order,
+element (with ` fallback=` when it has one, declared or sent), the properties as `name=value` in tag order,
 and for a text node its text, quoted. The empty tree is the empty string.
 
 ```
@@ -375,7 +427,8 @@ order to one tree that starts empty. A step has:
 - `error`, when the batch is refused: `offset` and `code`;
 - `dump`: the tree's dump after the step, as lines (unchanged by a refused step).
 
-`05-events.json` lists events with their bytes. `06-guest.json` lists each command as a
+`05-events.json` and `08-control-events.json` list events with their bytes, `07-controls.json`
+has a form with every control and the structures a reader refuses. `06-guest.json` lists each command as a
 request record, each response record and each input record of the guest contract with its
 bytes (`docs/GUEST.md`, section 7). An encoder must turn each record's text into
 its bytes, and each canonical step's tree into exactly the step's bytes; a reader must turn
@@ -394,7 +447,8 @@ vocabulary level it appeared in, and a description. Tags are only ever added:
 - The Rust tables (`crates/rweb-view/src/vocab.rs`) and the section below are generated from
   the vocabulary file; a test fails when either is stale. Run
   `RWEB_VIEW_BLESS=1 cargo test -p rweb-view --test vocabulary` after a change.
-- New entries carry the next level. A new property whose absence a reader may ignore gets an
+- New entries carry the next level, and a new element declares its `fallback`: an element of an
+  earlier level, with none of its own, that holds the same content. A new property whose absence a reader may ignore gets an
   odd tag; one a reader must understand gets an even tag. A guest page is told the level its
   reader understands in its start record (`docs/GUEST.md`); otherwise nothing negotiates the
   level between a reader and a producer yet: today both are built together.
@@ -525,6 +579,90 @@ Events (record tags of an event sequence):
 | 1 | `click` | none | 1 | The node was clicked or activated. |
 | 3 | `value` | edits string | 3 | A text input's value as its report mode says: the input's edit count (an integer), then the value (the rest). |
 | 5 | `change` | edits state | 3 | The user changed a checkbox, switch, radio group or select: its edit count (an integer), then its new state (docs/VIEW.md, section 13). |
-| 7 | `submit` | fields | 3 | The user submitted a form: every named control in it, in tree order, each its name (a string), its edit count and its state. |
+| 7 | `submit` | fields | 3 | The user submitted a form: how many named controls it has, then each in tree order: its node id, its name (a string), its edit count and its state. |
 
 <!-- end of vocabulary -->
+
+## 13. Controls: who owns what
+
+A text input is edited in two places at once: by the user, in the browser, and by the page,
+whose answer to a keystroke arrives after the next one. One rule keeps them apart: **the
+browser owns what the user is doing, and the page's value is a write that applies only where the
+user has not moved on.**
+
+| The browser owns | The page owns |
+|---|---|
+| a text input's value while it is edited, its caret, selection and composition (an input method's uncommitted text) | what each control is: its name, label, options, limits, whether it is disabled, read-only, required or pending |
+| whether a checkbox or switch is on and which option is chosen, from the user's last change on | the value each control starts with, and its writes to it (below) |
+| the focus, its order (the tree's order, without what is disabled) and what focus, hover, press, disabled and pending look like | nothing: a page cannot move the focus |
+
+`rweb_view::control` holds the browser's side (`Controls`) for every reader, next to its tree:
+the desktop browser and the wasm shell both use it, and neither decides anything of this section
+itself.
+
+### Edit counts and the page's writes
+
+Every control has an **edit count**: 0 when its node is created, one more after every change the
+user makes (an edit that leaves the same text is none), never lower while the node lives. Every
+event that carries a control's state carries its count.
+
+A producer writes a control's value with the operations of any property: a text input's `text`, a
+checkbox's or switch's `checked`, a radio group's or select's `value`. The control's `edits`
+property says which count the producer had seen; it stays as last set, and no `edits` is 0. A
+write of `edits` alone is not a write of the value. When a batch is applied, each value written
+in it is decided once, from the control's state and the tree the batch leaves:
+
+| The control | The write is based on | What happens |
+|---|---|---|
+| just created | (nothing yet) | its value is the producer's, with count 0 |
+| any | a lower count than the producer wrote before | the whole batch is refused: `edits_backwards` |
+| any | a higher count than the user's | the whole batch is refused: `edits_ahead` |
+| any | a lower count than the user's | dropped: the user changed it since |
+| a text input with the focus, composing or not | the user's count | dropped: it is never overwritten while the user is in it |
+| a text input without the focus; any other control | the user's count | applied; the count stays (a write is not an edit) |
+
+A dropped write is not an error and changes nothing of the control; the rest of its batch
+applies. The value a producer wrote stays in the tree, which is always what the producer's
+operations made it: what a control **shows** is asked of `Controls::shown`. A dropped write is
+not kept for later: a page that still wants its value writes it again, based on what it hears
+next.
+
+A snapshot replaces the tree, and keeps the state of every control whose node id and element it
+keeps; its values are writes like any others. A control a snapshot brings that the reader had no
+state of (a reader that joins a page the user already changed elsewhere) starts at the count the
+snapshot carries.
+
+A select whose value names none of its options shows its first one, and that is what a submit
+carries; a radio group's chooses none.
+
+### What the user does and what is sent
+
+| The user | Sent | Unless |
+|---|---|---|
+| edits a text input | a `value` when its `report` is `edit` | it is disabled or read-only, the text is longer than `max_length` characters or `max_input_bytes`, or holds a line break in a single-line input: refused, with the text as it was |
+| leaves a text input, or presses Enter in a single-line one | a `value` when its `report` is `done` and it changed since the last one | |
+| presses Enter in a single-line input | then its form's `submit` | the form has no submitting button that is neither disabled nor pending |
+| flips a checkbox or switch, or chooses another option | a `change` | it is disabled |
+| activates a button that `submits` | its form's `submit` | it is disabled or pending |
+| activates another button, or a box, that is `clickable` | a `click` | a button is disabled or pending |
+
+A text input whose `report` is `submit` (the default) sends its value only in its form's
+`submit`. A `submit` carries every control of the form that has a name, in tree order, disabled
+ones included, each with its count; one larger than `max_submit_bytes` is refused where it is
+made. Nothing is ever cut to fit a limit.
+
+Text an input method holds uncommitted is never an edit: it is not counted, not reported and not
+overwritten. What it commits is one edit.
+
+`required` is shown and not enforced: what a submit without the value means is the page's to
+say. So is every other check: a submit is a user's input, and the server that gets it checks it.
+
+### Before the page runs
+
+A page's first frame shows before its code runs, and its controls work at once: the reader keeps
+the user's side of that frame (`Controls::waiting`) and sends nothing. The first snapshot the
+page's code makes is applied over it like any other; it was built without knowing what the user
+typed, is based on count 0, and so overwrites nothing the user changed. Then
+(`Controls::takeover`) each text input that reports edits (`edit` or `done`) and each other
+control the user changed sends one event with its state, and a button pressed or Enter made
+meanwhile is carried out after them.

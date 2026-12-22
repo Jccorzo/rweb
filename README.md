@@ -48,7 +48,7 @@ pub fn order_actions(id: u64, window: &mut Window, cx: &mut App) -> Div {
 | `crates/rweb-flow` | The document view: a Fenwick-tree virtualizer with scroll anchoring, a two-tier shaping cache under one byte budget, UAX #14 line breaking with bidi, layout of every block kind, selection and copy (text and Markdown) across off-screen blocks, find with `memmem`; a pure-Rust HarfRust shaper and the `DocumentFlow` GPUI element (feature `gpui`). Its core builds for `wasm32-unknown-unknown`. See [`docs/FLOW.md`](docs/FLOW.md). | built |
 | `crates/rweb-3d` | The 3D view: a gate for page-written WGSL (parse, validate, interface, static cost bound), per-origin GPU memory quotas charged before anything is created, glTF 2.0 loading for hostile input, an orbit camera, BVH picking, a wgpu PBR renderer with MSAA and instancing (feature `wgpu`), and the `Scene3dView` GPUI element (feature `gpui`). Its core builds for `wasm32-unknown-unknown`. See [`docs/THREE_D.md`](docs/THREE_D.md). | built |
 | `crates/rweb-webview` | The rules of an HTML fallback, without a window: the origin policy (three modes, host patterns, downgrade protection), the known Rust origins, the web surface seam, the navigation rule, the cookie bridge rules, the surfaces' lifecycle and their hand-over to a window; behind feature `os-webview`, the macOS backend on WebKit (through wry). The browser's tab model applies them. See [`docs/WEBVIEW.md`](docs/WEBVIEW.md). | built; macOS backend only |
-| `crates/rweb-view` | The view format: a UI tree as bytes (records with tag, length and payload; a snapshot, then keyed patches; events), its vocabulary in one file with generated tables and a registry of assigned tags, a bounded decoder with typed errors at byte offsets, a retained tree that applies a batch whole or not at all, a producer that turns descriptions into batches, the mapping from today's elements and style calls, and conformance vectors. No dependencies; builds for `wasm32-unknown-unknown`. Interactive pages reach the desktop browser and the wasm shell in it, in one process. See [`docs/VIEW.md`](docs/VIEW.md). | built |
+| `crates/rweb-view` | The view format: a UI tree as bytes (records with tag, length and payload; a snapshot, then keyed patches; events), its vocabulary in one file with generated tables and a registry of assigned tags, a bounded decoder with typed errors at byte offsets, a retained tree that applies a batch whole or not at all, the user's side of a page's controls with the one rule for what a page may write to them, a producer that turns descriptions into batches, the mapping from today's elements and style calls, and conformance vectors. No dependencies; builds for `wasm32-unknown-unknown`. Interactive pages reach the desktop browser and the wasm shell in it, in one process. See [`docs/VIEW.md`](docs/VIEW.md). | built |
 | `crates/rweb-guest` | The native engine for guest pages, whose logic is a core WebAssembly module following the guest contract: Wasmtime with Cranelift, no WASI, no code cache on disk; each call with a time budget, memory and output bounded, every instance on a thread of its own. Not a dependency of the runtime or the server; the desktop browser runs announced guest pages on it. See [`docs/GUEST.md`](docs/GUEST.md). | built |
 | `apps/rweb-browser` | The desktop browser on GPUI: tabs, history across origins with scroll restore, a URL bar with security state and retry, permission prompts in the chrome with revocable grant pills, find and copy, a devtools drawer (what produces the page and where its guest module came from, transfers, memory, GPU, diagnostics, console, cookies), an in-memory cookie jar per process, a tab router that sends HTML answers through the HTML fallback policy (set on the command line) and hands a sign-in back to the Rust page with its session, HTML pages in WebKit web views over the page area on macOS with an engine badge in the URL bar, links' pages fetched ahead from the page's own origin when the pointer rests on them (`--no-fetch-ahead` turns it off) and drawn at once when followed, `--smoke`. Documents and scenes come as their data, interactive pages run as their guest modules, a page whose guest cannot run shows its first frame, not interactive, with why, and a stream of another protocol major shows a page saying whether the site or the browser is out of date. The window needs feature `gpui`. See [`docs/BROWSER.md`](docs/BROWSER.md). | built |
 | `crates/rweb-host` | The guest host's core, without an engine: the guest lifecycle and its one mover, the limits, the interface checks (also read from a module's bytes), the driver that runs a guest page and the view reader. The client runtime and the wasm shell both use it. Builds for `wasm32-unknown-unknown`. See [`docs/GUEST.md`](docs/GUEST.md). | built |
@@ -58,10 +58,11 @@ pub fn order_actions(id: u64, window: &mut Window, cx: &mut App) -> Div {
 | `tools/rweb-bench` | Times page loads of the orders example behind a loopback proxy that adds a round-trip time: the desktop browser's `--smoke` run and, for reference, the server's HTML in headless Chrome over the DevTools protocol, with the wasm shell's own "interactive" clock; `--shell-check` checks the shell in Chrome. Reports only. | built |
 
 `examples/orders` is a complete app: a list page and a page per order with loaders, an
-interactive page that calls both server functions from click handlers, a 25,000-word handbook
+interactive page that calls server functions from click handlers, a delivery form
+(`/orders/{id}/delivery`) that a server function checks and saves, a 25,000-word handbook
 (`/handbook`) for the document view, a 3D showroom (`/showroom`) whose models the server
-generates at start, two server functions (one idempotent), shared types, a
-server-only store and secrets that never reach clients. Its interactive page runs only as its
+generates at start, three server functions (one idempotent), shared types, a
+server-only store and secrets that never reach clients. Its interactive pages run only as its
 guest module, so build that first; then run it with `cargo run -p rweb-example-orders` and ask
 for one URL three ways:
 
@@ -74,7 +75,7 @@ curl -H 'Accept: application/x-rweb-frame' http://127.0.0.1:3000/orders/1 | xxd 
 ```
 
 Open it in the desktop browser, or in any web browser with the wasm shell (both run the
-actions page's guest module). The first build takes
+interactive pages' guest module). The first build takes
 a while: debug builds optimize the dependencies and the two drawing crates, because an
 unoptimized browser redraws 3D pages and scrolls long documents with visible lag.
 
@@ -86,20 +87,20 @@ cargo build -p rweb-wasm-shell --target wasm32-unknown-unknown --profile shell
 cargo run -p rweb-shell-build -- \
     target/wasm32-unknown-unknown/shell/rweb_wasm_shell.wasm target/rweb-shell
 RWEB_SHELL_DIR=target/rweb-shell cargo run -p rweb-example-orders
-# then open http://127.0.0.1:3000/orders/1/actions
+# then open http://127.0.0.1:3000/orders/1/actions or .../orders/1/delivery
 ```
 
 Its end-to-end tests run a real server on a loopback port. `tests/e2e.rs` checks the wire with
 the protocol crate's decoder; `tests/client.rs` runs the client runtime as the browser makes it
-against it: pages come as the server's data, the actions page runs as its guest and calls both
-server functions, a server with a new guest module answers the guest `stale` and nothing runs
+against it: pages come as the server's data, the actions page runs as its guest and calls
+server functions, the delivery form is typed in, submitted and saved, a server with a new guest module answers the guest `stale` and nothing runs
 twice, a late response is dropped, the guest gives the same trees as the page compiled
 natively, and the showroom's scene and models load.
 
-`examples/orders-guest` declares the actions page as a guest page; `tests/guest.rs` checks that
-the server's first frame of it is the guest's first snapshot. The example's server needs the
+`examples/orders-guest` declares the interactive pages as guest pages; `tests/guest.rs` checks
+that the server's first frame of each is the guest's first snapshot. The example's server needs the
 module the build tool wrote (it does not start without it, and names the command), and the
-desktop browser runs the actions page as a guest:
+desktop browser runs them as a guest:
 
 ```sh
 cargo run -p rweb-guest-build -- rweb-example-orders-guest   # prints the hash, size and path

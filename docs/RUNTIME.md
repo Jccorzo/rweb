@@ -298,7 +298,12 @@ the style methods `p_1 p_2 p_4 px_2 py_1 gap_1 gap_2 gap_4 flex flex_col flex_ro
 size_full w_full h_full items_center justify_between justify_center text_sm text_lg text_xl
 font_bold border_1 rounded_md cursor_pointer` and `bg text_color border_color` (with a color);
 `window.use_keyed_state(key, cx, init)`, `Entity.read`/`update`, `cx.notify()` and
-`cx.spawn(..)`. `rweb::view` turns each render into a batch with the mapping
+`cx.spawn(..)`. Forms add `form`, `button`, `text_input`, `text_area`, `checkbox`, `switch`,
+`radio_group` and `select` (with `.option(value, label)`), the same type with `.name`,
+`.disabled`, `.read_only`, `.required`, `.placeholder`, `.max_length`, `.pending`, `.submit`
+and `.report`, and the handlers `.on_input`, `.on_change` and `.on_submit`: a submit handler
+gets every named control's state. The value a page gives a text input is a write that applies
+only where the user has not moved on (`docs/VIEW.md`, section 13). `rweb::view` turns each render into a batch with the mapping
 `rweb_view::style::element_props` gives (`docs/VIEW.md`, section 9), so a guest and the
 server's first frame give the same bytes for the same tree. The SDK records a color style in a
 form the mapping does not read, so a color draws nothing yet.

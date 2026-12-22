@@ -108,7 +108,7 @@ and answers that queued while the guest was busy), in the order they happened.
 | Tag | Record | Payload |
 |---|---|---|
 | 2 | `start` | the page (below); always alone, in the call of `rweb_start` |
-| 4 | `events` | view format event records (`docs/VIEW.md`, section 2, events) |
+| 4 | `events` | view format event records: clicks, text inputs' values, changes of other controls and submits (`docs/VIEW.md`, section 2, events, and section 13) |
 | 6 | `response` | `request` (an integer), `outcome` (an integer), then the body (the rest) |
 | 8 | `resync` | empty: the host refused the last batch; this call's output must hold a snapshot |
 
@@ -274,6 +274,13 @@ once; not the same, and the guest's snapshot replaces the frame and those clicks
 Neither is an error. A guest that cannot start leaves the frame as it is, marked not
 interactive: the clicks made on it are dropped, and later ones do nothing.
 
+The controls of that frame work before the guest runs, and what the user did with them is kept
+either way, wherever the guest's snapshot has the same control at the same node: the snapshot's
+values do not overwrite it, and the guest hears of it once, before anything else
+(`docs/VIEW.md`, section 13, before the page runs). A guest that shows a control's value must
+take the events that carry it and write with their edit count (the `edits` property); one
+written with the SDK does (section 8).
+
 What makes a guest's first snapshot differ from the server's frame: a task the page spawns
 that changes state synchronously on the first turn (the start call then folds a second render
 into its snapshot), a `notify` during the render, code that renders differently in the server
@@ -298,7 +305,7 @@ by the rweb browser and the wasm shell alike):
 | output of one call | 16 MiB + 64 KiB (a whole batch and its requests) | the engine while the guest calls `output`, and the host again | the same (the worker while the guest calls `output`) |
 | requests in the output of one call | 64 | the host | the same |
 | requests waiting for their answer | 64 | the host | the same |
-| queued event records | 64 (more clicks are dropped while the guest is busy) | the host | the same; clicks made before the guest starts wait in a queue of the same size |
+| queued event records | 64 (while the guest is busy, more clicks, changes and submits do nothing; an input's newest value takes the place of its last one waiting) | the host | the same; clicks made before the guest starts wait in a queue of the same size |
 | log lines of one call | 64, each cut at 4096 bytes | the host (`rweb_view::guest::log`) | the same (to the developer console) |
 | modules compiling at once | 1 per engine (one engine per browser process); the others wait their turn, first come first served | the engine | one per page |
 | self-description (section 10) | 64 KiB, at most 256 routes | the server, when it loads the module | the same |
@@ -324,7 +331,7 @@ An rweb app's guest is its client build (no `ssr` feature) compiled to
 `wasm32-unknown-unknown`, with one declaration of the pages it exposes:
 
 ```rust
-rweb::guest_pages!(my_app::orders::order_actions);
+rweb::guest_pages!(my_app::orders::order_actions, my_app::orders::delivery_form);
 ```
 
 The declaration also writes the module's self-description (section 10), listing the routes
@@ -351,6 +358,11 @@ never gives two batches. Capability values gained asynchronous methods for this
 (`OriginHttp::get`, `OriginKvStore::get`/`set`/`remove`, `Navigator::go`,
 `ClipboardRead::read`, `ClipboardWrite::write`, `FilePickerRead::pick`,
 `CrossOriginHttp::get`).
+
+A `value`, `change` or `submit` event reaches the view's producer before the page's handler
+(`Producer::saw`), so the render that follows writes only where the page differs from what the
+user sees, and every write carries the count the page had heard of (`docs/VIEW.md`, sections 8
+and 13). Page code never sees a count.
 
 What follows is the SDK's convention, not part of the contract: the start record's `input` is
 a postcard `PageInput { props: Vec<u8>, schemas: Vec<(String, u64)> }`, the page's props and,

@@ -473,8 +473,36 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `tools/rweb-bench`: Chrome's "interactive" clock (the shell's mark) and `--shell-check`,
     the shell in headless Chrome against the example server and a guest that loops forever,
     with a cold load's requests from Chrome's network log and the keyboard path.
+- Forms and text input, in the view format, both browsers, the server's HTML and the SDK:
+  - `rweb-view`, vocabulary level 3: the elements `form`, `button`, `text_input`, `text_area`,
+    `checkbox`, `switch`, `radio_group`, `select` and `option`, each with a declared fallback
+    an older reader shows; their properties and roles; the value type `count`; the events
+    `value`, `change` and `submit`; the limits `max_input_bytes`, `max_options`,
+    `max_form_controls` and `max_submit_bytes`, with typed errors;
+  - `rweb-view::control`: the user's side of a page's controls (`Controls`), used by every
+    reader: edit counts, focus, an input method's uncommitted text, what each user action
+    sends, and the one rule for whether a page's write to a control applies. A late answer
+    never overwrites what the user typed after it, nor an input the user is in
+    (`docs/VIEW.md`, section 13);
+  - `rweb-view`: `Producer::saw` takes what the user did into the producer's tree;
+    `html::shape` is the one definition of an element's HTML tag, attributes and text, for the
+    server's HTML and the shell's DOM;
+  - `rweb-sdk`: `rweb::ui` builders `form`, `button`, `text_input`, `text_area`, `checkbox`,
+    `switch`, `radio_group` and `select`, with `on_input`, `on_change` and `on_submit`;
+  - `rweb-host`: `GuestDriver::act`, `shown`, `edits` and `focus`; what the user did in a
+    page's first frame is kept when its guest takes over, and reported once;
+  - `apps/rweb-browser`: draws the controls and edits text in them, with the platform's input
+    methods, selection and clipboard, focus by keyboard, and the same takeover;
+  - `apps/rweb-wasm-shell`: the browser's own `<input>`, `<textarea>`, `<select>`, `<button>`
+    and `<form>`; `rweb-bench --shell-check` types in and submits a form in Chrome;
+  - `examples/orders`: a delivery form (`/orders/{id}/delivery`) that a server function checks
+    and saves.
 
 ### Changed
+
+- `rweb-view`: `html::attrs` takes the tree and a node id; a producer sends the fallback a
+  known element's vocabulary entry declares; the entries of an element in `vocabulary.json`
+  and `assigned-tags.txt` can name a `fallback`.
 
 - The interpreter of Rust page source is gone, and with it everything that only served it;
   the only code an rweb client runs is WebAssembly, and no crate depends on `hot-ui`. An
