@@ -168,7 +168,8 @@ requests waiting for a client's answer, the time and the number of outputs of an
 request that breaks the exchange ends that instance and no other; a page that panics does too, and
 the client hears only that it did.
 
-**What the user entered outlives an instance** in the rweb browser. When a page is started again,
+**What the user entered outlives an instance**, in the rweb browser and in an ordinary one (which
+keeps it on the way: below). When a page is started again,
 what the user typed moves to the page that the same address of the same origin answers with,
 matched by the names of its form and controls. That page could have asked for it all along, so
 nothing reaches anyone new, but a site that puts two forms at one address in turn, with the same
@@ -191,9 +192,19 @@ stays in the memory of the two. The browser sets `Origin` on each events request
 against other sites' pages there too. **Any other script of the page can act on it**: it can read the
 stream as the shell does, and send events with the user's cookies, as it can already call the
 page's server functions. A page the server no longer has is loaded again once per navigation;
-what says that it was is a mark in the tab's session storage, which such a script can remove, so
-that the page is loaded again once more, as the script could do by itself. The mark says whether the
-user had entered anything, never what: none of it is written to the browser's storage.
+what says that it was is an item in the tab's session storage, which such a script can remove, so
+that the page is loaded again once more, as the script could do by itself.
+
+**What the user entered is written to the tab's session storage** when the shell loads a page again,
+by a page of either kind ([`WEB.md`](WEB.md), "What the user entered"), and only then: right before
+the load, at most 1 MiB, in one item that the next page of the tab with the shell takes away as it
+starts. Between the two it is where any script of the origin in that tab can read it, as such a
+script can read the form itself while the page shows; no other origin can, and nothing is sent
+anywhere but to the new page, as its inputs report. It stays longer when the load brings no page with
+the shell (the browser is offline, or the address asks to sign in): until one comes, or the tab is
+closed. A page with a control for secrets would have to leave it out (`ControlKind::may_be_kept`);
+there is none. What is found there is not trusted: it is checked before it is used, and the most a
+script can do by writing it is to fill in a form of its own page, which it can do anyway.
 
 **What it learns** that a guest's server would not: every click, when it is made, and the answers
 to the page's requests, such as what a granted clipboard read or a picked file holds. A guest

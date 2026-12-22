@@ -17,6 +17,7 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 
+use rweb_runtime::guest::STARTED_AGAIN;
 use rweb_view::guest::answer::{AnswerRecord, OUTPUT};
 use rweb_view::guest::{Input, decode_input, encode_batch};
 use rweb_view::{BatchKind, Event, Limits, NodeId, decode_events};
@@ -852,7 +853,7 @@ pub fn form(c: &mut Chrome, base: &str) -> Vec<Outcome> {
     if !loaded_ok {
         return out;
     }
-    let checks: [(&'static str, Check); 4] = [
+    let checks: [(&'static str, Check); 6] = [
         (
             "text typed before such a form is live stays as typed, and its server hears of it once",
             typed_before_live,
@@ -868,9 +869,19 @@ pub fn form(c: &mut Chrome, base: &str) -> Vec<Outcome> {
             saved,
         ),
         (
-            "started again because its server no longer has it, it says that what was entered is \
-             gone, and does not submit by itself",
+            "a text longer than its input takes goes back, and the page says why until it takes \
+             one",
+            too_long,
+        ),
+        (
+            "started again because its server no longer has it, which Chrome does with an empty \
+             form, it keeps what was entered, says that it was, and does not submit by itself",
             started_again,
+        ),
+        (
+            "left for another page and gone back to, it keeps what was entered, which was in the \
+             tab's storage only on the way",
+            gone_back_to,
         ),
     ];
     for (name, check) in checks {
@@ -961,31 +972,99 @@ fn saved(c: &mut Chrome, _: &str) -> Result<()> {
     as_served(c)
 }
 
-/// A page that is loaded again is a new document, and Chrome does not fill in its form.
-fn started_again(c: &mut Chrome, base: &str) -> Result<()> {
-    let url = format!("{base}/orders/3/delivery");
-    let texts = "__rwebKey('recipient').value + '|' + __rwebKey('note').value";
-    load(c, &url, QUIET)?;
+/// Goes on with the page of [`saved`].
+fn too_long(c: &mut Chrome, _: &str) -> Result<()> {
+    press(c, "note")?;
+    // As a paste does.
+    let long = json!({ "text": "x".repeat(Limits::DEFAULT.max_input_bytes) });
+    c.call("Input.insertText", long, Instant::now() + WAIT)?;
+    notice(c, "That text was not taken: ")?;
+    typed(c, "note", "Ring twice.")?;
+    type_text(c, "!")?;
+    wait_for(c, "document.querySelector('.rweb-notice') === null")
+}
+
+/// What the text inputs of the form show.
+const TEXTS: &str = "__rwebKey('recipient').value + '|' + __rwebKey('note').value";
+
+/// Loads the form of order 3 with the shell's module at a gate, in every document of that address,
+/// and fills it in once it is live.
+fn filled_in(c: &mut Chrome, base: &str) -> Result<()> {
+    load(c, &format!("{base}/orders/3/delivery?late"), LATE)?;
+    run(c, "__rwebDriven.late()")?;
+    wait_for(c, QUIET)?;
     press(c, "recipient")?;
     type_text(c, "Grace")?;
     // The user leaves the recipient, which tells its server and brings the page's name.
+    click(c, "[data-rweb-id=\"window\"] label")?;
     press(c, "note")?;
     wait_for(c, &format!("__rwebDriven.sent.length > 0 && {QUIET}"))?;
     type_text(c, "Ring once.")?;
-    wait_for(c, &format!("{texts} === 'Grace|Ring once.'"))?;
+    wait_for(c, &format!("{TEXTS} === 'Grace|Ring once.'"))
+}
+
+/// The document is whole, and the shell's module waits at its gate.
+const LATE: &str = "document.readyState === 'complete' && typeof __rwebDriven.late === 'function'";
+
+/// The document that came for the one of [`filled_in`], by a load the shell made, waits at its gate
+/// with the form as Chrome shows it: empty. Then the shell comes in, and fills it in.
+fn as_filled_in(c: &mut Chrome, said: &str) -> Result<()> {
+    let read = format!(
+        "JSON.stringify([{TEXTS}, Object.keys(sessionStorage), \
+         performance.getEntriesByType('navigation')[0].type])"
+    );
+    let seen = c.evaluate(&read, Instant::now() + WAIT)?;
+    if seen.as_str() != Some("[\"|\",[\"rweb-kept\"],\"reload\"]") {
+        return Err(Error::new(format!(
+            "before the shell, the texts, the storage and the load are {seen}"
+        )));
+    }
+    run(c, "__rwebDriven.late()")?;
+    wait_for(c, QUIET)?;
+    let shown = format!(
+        "{TEXTS} === 'Grace|Ring once.' \
+         && __rwebKey('window').querySelector('input').checked \
+         && (document.querySelector('.rweb-notice')?.textContent ?? '') === {} \
+         && sessionStorage.length === 0",
+        json!(said)
+    );
+    expect(&c.evaluate(&shown, Instant::now() + WAIT)?, || {
+        "the form is not as it was filled in, a notice is another, or the storage is not empty"
+            .into()
+    })?;
+    // Its server hears of what it asked to hear of; nothing is submitted.
+    let sent = sent(c)?;
+    if sent
+        .iter()
+        .flat_map(|s| &s.what.1)
+        .any(|w| w.ends_with("submitted"))
+    {
+        return Err(Error::new("it was submitted again"));
+    }
+    press(c, "save")?;
+    outcome_text(c, "Saved.")
+}
+
+/// A page that is loaded again is a new document, and Chrome does not fill in its form.
+fn started_again(c: &mut Chrome, base: &str) -> Result<()> {
+    filled_in(c, base)?;
     forget(c)?;
     let before = document(c)?;
     press(c, "save")?;
-    next_document(c, before, QUIET)?;
-    notice(c, "started again")?;
-    notice(c, "What you had entered in it is gone.")?;
-    wait_for(c, &format!("{texts} === '|'"))?;
-    // The submit its server never took is not sent again.
-    exchange(c, &[])?;
-    // The page works: it is filled in and saved.
-    press(c, "recipient")?;
-    type_text(c, "Grace")?;
-    click(c, "[data-rweb-id=\"window\"] label")?;
-    press(c, "save")?;
-    outcome_text(c, "Saved.")
+    next_document(c, before, LATE)?;
+    as_filled_in(c, STARTED_AGAIN)
+}
+
+/// Chrome keeps the page in memory, form and all; nothing runs it any more, so the shell loads it
+/// again.
+fn gone_back_to(c: &mut Chrome, base: &str) -> Result<()> {
+    filled_in(c, base)?;
+    away(c, base)?;
+    expect(
+        &c.evaluate("sessionStorage.length === 0", Instant::now() + WAIT)?,
+        || "a page that was left wrote to the storage".into(),
+    )?;
+    let here = document(c)?;
+    back(c, &format!("performance.timeOrigin > {here} && {LATE}"))?;
+    as_filled_in(c, "")
 }

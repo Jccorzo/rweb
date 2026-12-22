@@ -13,6 +13,8 @@
 //!   │            │  ├──► Reloading    a server function answered `stale`, or the page's server
 //!   │            │  │        ▲        no longer has it: loaded again, once
 //!   │            │  │        ├─────── shown again after it was left
+//!   │            │  │        │ └────► Unkept   but what the user entered cannot be kept: the
+//!   │            │  │        │                 page stays, with it and a notice
 //!   │            │  ├──► Leaving      the page asked to navigate: a full page load
 //!   ├────────────┼──┴──► Left         the browser left a page its server runs: the server is
 //!   │            │                    told, and what was on its way lands nowhere
@@ -30,10 +32,14 @@
 //!
 //! When its server no longer has such a page ([`StopReason::ServerGone`]), the page is loaded
 //! again once per navigation ([`rweb_host::guest::stale_step`]). The load is a new document, so
-//! the shell leaves it a session mark, which the next start takes away: that page says it was
-//! started again, and is not loaded again; a load by the user later finds no mark. What the user
-//! had entered does not come along, and the mark says whether there was any, so that the page
-//! says that too.
+//! the shell leaves it word ([`crate::again`]), which the next start takes away: that page says it
+//! was started again, and is not loaded again; a load by the user later finds none.
+//!
+//! **What the user entered outlives the document**, whatever the page is loaded again for: it is in
+//! that word, the page that comes puts it in its own controls by the rule of
+//! [`Controls::restarted`], and it says what has no place there. A page that cannot leave it (no
+//! session storage, or too much) is not loaded again: it stays as it is, with what was entered in
+//! view, and says so.
 //!
 //! The takeover follows the rweb browser's rules: when the guest's first snapshot is the frame
 //! the page shows, nothing is redrawn and the clicks that waited are delivered once, in order
@@ -60,18 +66,20 @@ use std::rc::{Rc, Weak};
 
 use rweb_host::guest::{
     Begun, GuestDriver, GuestHost, GuestLimits, GuestModule, GuestPageInfo, GuestSetup, ModuleHash,
-    StaleStep, StopReason,
+    StaleStep, StopReason, not_started_again,
 };
 use rweb_host::server_page::{ANSWER_TIME, RemotePage, ServerPageLimits, open, stream_headers};
 use rweb_host::{LocalFuture, PageId};
 use rweb_protocol::caps::CapabilityMask;
 use rweb_protocol::{Capability, FrameLimits};
-use rweb_view::control::submitter;
+use rweb_view::control::{ControlError, Focus, Restarted, submitter};
 use rweb_view::guest::{Logs, Request, log};
 use rweb_view::{
-    Action, Applied, BatchKind, ControlKind, ControlValue, Controls, Limits, NodeId, NodeKind, Tree,
+    Action, Applied, BatchKind, ControlKind, ControlValue, Controls, Left, Limits, NodeId,
+    NodeKind, Tree,
 };
 
+use crate::again::{Again, Entered, Handover, place};
 use crate::boot::{BootData, BootError, BootRuns};
 use crate::commands::{self, Effects, MAX_RESPONSE_BYTES, Store};
 use crate::dom::replay;
@@ -126,6 +134,30 @@ pub struct Waiting {
     pub clicks: VecDeque<NodeId>,
     /// Clicks dropped, over [`MAX_QUEUED_CLICKS`].
     pub dropped: usize,
+    /// What it has of the page before, when it was loaded again.
+    pub again: Option<Again>,
+}
+
+/// A guest that runs the page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Running {
+    /// How it took the page over.
+    pub takeover: Takeover,
+    /// As [`Waiting::again`].
+    pub again: Option<Again>,
+    /// Why the page did not take the last thing the user did, in words, until it takes one.
+    pub refused: Option<String>,
+}
+
+impl Running {
+    /// A guest that took a page over that was not loaded again.
+    pub fn new(takeover: Takeover) -> Self {
+        Self {
+            takeover,
+            again: None,
+            refused: None,
+        }
+    }
 }
 
 /// A guest that stopped.
@@ -137,6 +169,8 @@ pub struct Stopped {
     pub took_over: bool,
     /// Clicks that waited for it and were dropped.
     pub dropped: usize,
+    /// As [`Waiting::again`].
+    pub again: Option<Again>,
 }
 
 /// Where the shell is in its life. [`ShellState::apply`] is the one place that moves it.
@@ -149,11 +183,14 @@ pub enum ShellState {
     /// The page shows the server's frame; the guest is compiled and started.
     Waiting(Waiting),
     /// The guest runs the page.
-    Running(Takeover),
+    Running(Running),
     /// The guest stopped (final).
     Stopped(Stopped),
-    /// The page is being loaded again (final).
+    /// The page is being loaded again (final, but for [`ShellEvent::Return`]).
     Reloading,
+    /// The page would be loaded again, but what the user entered in it cannot be kept: it stays,
+    /// not interactive (final).
+    Unkept,
     /// The page is being left for another (final, but for [`ShellEvent::Return`]).
     Leaving(String),
     /// The browser left the page, whose server was told (final, but for
@@ -172,23 +209,35 @@ pub enum ShellEvent {
         frame: Option<Vec<u8>>,
         /// Whether the server's DOM was adopted.
         adopted: bool,
+        /// What there is of the page before, when this one was loaded again.
+        again: Option<Again>,
     },
+    /// What the user had entered in the page before ([`Entered::Waits`]) was put in this page's
+    /// first frame, but for these.
+    Place(Vec<Left>),
     /// The user clicked node `node`.
     Click(NodeId),
     /// This many clicks were dropped before the shell started (over the loader's bound).
     DroppedEarly(usize),
     /// The guest drew its first snapshot, which encodes as `snapshot`.
     FirstSnapshot(Vec<u8>),
+    /// The page did not take what the user just did, for this reason.
+    Refuse(String),
+    /// The page took what the user just did.
+    Take,
     /// The guest stopped.
     Stop(StopReason),
-    /// The page is loaded again.
+    /// The page is loaded again; what the user entered is kept.
     Reload,
     /// The page is left for `target`.
     Leave(String),
     /// The browser is leaving the page, which its server runs.
     Hide,
-    /// The browser shows the page again as it was when it was left.
-    Return,
+    /// The browser shows the page again as it was when it was left. It has to be loaded again.
+    Return {
+        /// Whether what the user entered is kept for the page that comes.
+        kept: bool,
+    },
 }
 
 /// What an event did.
@@ -208,10 +257,25 @@ impl ShellState {
     /// Whether nothing runs the page any more: no event moves it, but for a page that was left
     /// and is shown again, which is loaded again.
     pub fn is_final(&self) -> bool {
-        matches!(
-            self,
-            Self::Kept(_) | Self::Stopped(_) | Self::Reloading | Self::Leaving(_) | Self::Left
-        )
+        match self {
+            Self::Idle | Self::Waiting(_) | Self::Running(_) => false,
+            Self::Kept(_)
+            | Self::Stopped(_)
+            | Self::Reloading
+            | Self::Unkept
+            | Self::Leaving(_)
+            | Self::Left => true,
+        }
+    }
+
+    /// What it has of the page before, when it was loaded again.
+    pub fn again(&self) -> Option<&Again> {
+        match self {
+            Self::Waiting(w) => w.again.as_ref(),
+            Self::Running(r) => r.again.as_ref(),
+            Self::Stopped(s) => s.again.as_ref(),
+            _ => None,
+        }
     }
 
     /// The one mover.
@@ -219,12 +283,20 @@ impl ShellState {
         let state = std::mem::replace(self, Self::Idle);
         let (next, moved) = match (state, event) {
             (Self::Idle, ShellEvent::Keep(k)) => (Self::Kept(k), Moved::Yes),
-            (Self::Idle, ShellEvent::Wait { frame, adopted }) => (
+            (
+                Self::Idle,
+                ShellEvent::Wait {
+                    frame,
+                    adopted,
+                    again,
+                },
+            ) => (
                 Self::Waiting(Waiting {
                     frame,
                     adopted,
                     clicks: VecDeque::new(),
                     dropped: 0,
+                    again,
                 }),
                 Moved::Yes,
             ),
@@ -240,39 +312,56 @@ impl ShellState {
                 w.dropped += n;
                 (Self::Waiting(w), Moved::Yes)
             }
-            (Self::Running(t), ShellEvent::Click(node)) => (Self::Running(t), Moved::Forward(node)),
+            (Self::Running(r), ShellEvent::Click(node)) => (Self::Running(r), Moved::Forward(node)),
             (Self::Waiting(w), ShellEvent::FirstSnapshot(snapshot)) => {
-                if w.frame.as_deref() == Some(snapshot.as_slice()) {
+                let (takeover, moved) = if w.frame.as_deref() == Some(snapshot.as_slice()) {
                     let clicks: Vec<NodeId> = w.clicks.into_iter().collect();
+                    let (delivered, dropped) = (clicks.len(), w.dropped);
                     (
-                        Self::Running(Takeover::Matched {
-                            delivered: clicks.len(),
-                            dropped: w.dropped,
-                        }),
+                        Takeover::Matched { delivered, dropped },
                         Moved::Deliver(clicks),
                     )
                 } else {
-                    (
-                        Self::Running(Takeover::Replaced {
-                            dropped: w.clicks.len() + w.dropped,
-                        }),
-                        Moved::Yes,
-                    )
-                }
+                    let dropped = w.clicks.len() + w.dropped;
+                    (Takeover::Replaced { dropped }, Moved::Yes)
+                };
+                let running = Running {
+                    again: w.again,
+                    ..Running::new(takeover)
+                };
+                (Self::Running(running), moved)
+            }
+            (Self::Waiting(mut w), ShellEvent::Place(left)) => {
+                let moved = placed(&mut w.again, left);
+                (Self::Waiting(w), moved)
+            }
+            (Self::Running(mut r), ShellEvent::Place(left)) => {
+                let moved = placed(&mut r.again, left);
+                (Self::Running(r), moved)
+            }
+            (Self::Running(mut r), ShellEvent::Refuse(why)) => {
+                r.refused = Some(why);
+                (Self::Running(r), Moved::Yes)
+            }
+            (Self::Running(mut r), ShellEvent::Take) if r.refused.is_some() => {
+                r.refused = None;
+                (Self::Running(r), Moved::Yes)
             }
             (Self::Waiting(w), ShellEvent::Stop(reason)) => (
                 Self::Stopped(Stopped {
                     reason,
                     took_over: false,
                     dropped: w.clicks.len() + w.dropped,
+                    again: w.again,
                 }),
                 Moved::Yes,
             ),
-            (Self::Running(_), ShellEvent::Stop(reason)) => (
+            (Self::Running(r), ShellEvent::Stop(reason)) => (
                 Self::Stopped(Stopped {
                     reason,
                     took_over: true,
                     dropped: 0,
+                    again: r.again,
                 }),
                 Moved::Yes,
             ),
@@ -283,12 +372,26 @@ impl ShellState {
                 (Self::Leaving(target), Moved::Yes)
             }
             (Self::Waiting(_) | Self::Running(_), ShellEvent::Hide) => (Self::Left, Moved::Yes),
-            // What ran it is gone.
-            (Self::Left | Self::Leaving(_), ShellEvent::Return) => (Self::Reloading, Moved::Yes),
+            // What ran it is gone. (A page left while it was being loaded again never was.)
+            (Self::Left | Self::Leaving(_) | Self::Reloading, ShellEvent::Return { kept }) => {
+                let next = if kept { Self::Reloading } else { Self::Unkept };
+                (next, Moved::Yes)
+            }
             (state, _) => (state, Moved::No),
         };
         *self = next;
         moved
+    }
+}
+
+/// What was entered in the page before is in this one, but for `left`: once.
+fn placed(again: &mut Option<Again>, left: Vec<Left>) -> Moved {
+    match again {
+        Some(again) if matches!(again.entered, Entered::Waits(_)) => {
+            again.entered = Entered::Placed(left);
+            Moved::Yes
+        }
+        _ => Moved::No,
     }
 }
 
@@ -298,28 +401,8 @@ enum Runs {
     Unknown,
     /// This module, in the browser.
     Guest(ModuleHash),
-    /// Its server.
-    Server(ServerSide),
-}
-
-/// A page its server runs, beside its driver.
-struct ServerSide {
-    /// Its path, which the session mark of the one time this navigation may load it again names
-    /// ([`restart_mark`]).
-    path: String,
-    /// That time was used: the server did not have the page this one was loaded again for. The
-    /// notice that says so.
-    restarted: Option<&'static str>,
-    /// The page's instance on its server, once its stream named it.
-    page: Option<RemotePage>,
-}
-
-/// The session mark a page at `path` leaves when it is loaded again because its server no
-/// longer had it, for the page that comes: one of two, by whether the user had `entered`
-/// something in it.
-pub fn restart_mark(path: &str, entered: bool) -> String {
-    let what = if entered { "-entered" } else { "" };
-    format!("rweb-restarted{what}:{path}")
+    /// Its server: the page's instance there, once its stream named it.
+    Server(Option<RemotePage>),
 }
 
 /// What the shell and its guest's host share.
@@ -496,6 +579,8 @@ impl Shell {
         stream: Option<StreamAnswer>,
     ) -> Option<LocalFuture<()>> {
         let inner = &self.inner;
+        // Taken away whatever becomes of this page.
+        let mut again = take_handover(inner).map(Again::from);
         let boot = match text.map(BootData::parse) {
             None => Err(Kept::NoBootData),
             Some(Err(e)) => Err(Kept::BadBootData(e)),
@@ -521,6 +606,9 @@ impl Shell {
                     inner.platform.log(&format!("the page stays as it is: {e}"));
                 }
                 inner.apply(ShellEvent::Keep(kept));
+                if let Some(lost) = again.as_ref().and_then(Again::lost) {
+                    inner.notice(Some(&lost));
+                }
                 return None;
             }
         };
@@ -543,7 +631,14 @@ impl Shell {
         };
         if let Some(tree) = &frame {
             let mut mount = inner.mount.borrow_mut();
-            let (tree, controls) = frame_controls(tree, adopted, &**mount);
+            let entered = match again.as_ref().map(|a| &a.entered) {
+                Some(Entered::Waits(entered)) => Some(entered.as_slice()),
+                _ => None,
+            };
+            let (tree, controls, left) = frame_controls(tree, adopted, &**mount, entered);
+            if let Some(again) = &mut again {
+                again.entered = Entered::Placed(left);
+            }
             // From here on every control's element shows the state it is given, also when it is
             // the one it had: an element nobody touched yet would show what a later batch
             // writes to its attributes, whether or not the write is the control's.
@@ -558,6 +653,7 @@ impl Shell {
         inner.apply(ShellEvent::Wait {
             frame: frame.as_ref().map(Tree::snapshot),
             adopted,
+            again,
         });
         let info = GuestPageInfo {
             route: boot.route.as_str().to_owned(),
@@ -575,7 +671,7 @@ impl Shell {
                 Ok(started) => started,
                 Err(reason) => {
                     if inner.apply(ShellEvent::Stop(reason)) == Moved::Yes {
-                        show_stopped(&inner);
+                        show_over(&inner);
                     }
                     drop(guard);
                     return;
@@ -590,6 +686,7 @@ impl Shell {
                 driver.adopt_frame(Rc::new(tree), controls);
             }
             *inner.driver.borrow_mut() = Some(driver.clone());
+            place_in_first_frame(&inner, &driver).await;
             drive(&inner, &driver).await;
             drop(guard);
         }))
@@ -611,7 +708,7 @@ impl Shell {
         match inner.apply(ShellEvent::Click(node)) {
             Moved::Forward(node) => {
                 let driver = inner.driver.borrow().clone()?;
-                if !driver.click(node) || inner.driving.get() {
+                if !told(inner, driver.try_click(node)) || inner.driving.get() {
                     return None;
                 }
                 let guard = Driving(inner.clone());
@@ -634,8 +731,9 @@ impl Shell {
     /// sent, and Enter in an input whose form a button submits is a click on that button (it
     /// waits as clicks do). An action the page's rules refuse (a value over its bounds, a
     /// disabled or read-only control) or that finds too many events waiting for the guest puts
-    /// the element's live state back to what the control shows. Returns the work that runs the guest until it has nothing to do, when none runs
-    /// yet.
+    /// the element's live state back to what the control shows, and the page says so when it is for a
+    /// size, which nobody can see. Returns the work that runs the guest until it has nothing to do,
+    /// when none runs yet.
     pub fn act(&self, action: Action) -> Option<LocalFuture<()>> {
         let inner = &self.inner;
         let waiting = match &*inner.state.borrow() {
@@ -655,6 +753,10 @@ impl Shell {
             return None;
         }
         let changed = changed_node(&action);
+        let moves_only = matches!(
+            action,
+            Action::Focus(_) | Action::Blur | Action::Compose { .. }
+        );
         let driver = inner.driver.borrow().clone();
         let outcome = match &driver {
             Some(d) => d.act(action),
@@ -666,13 +768,9 @@ impl Shell {
             },
         };
         let taken = match outcome {
-            Ok(taken) => taken,
-            Err(e) => {
-                inner
-                    .platform
-                    .log(&format!("the page did not take that: {e}"));
-                false
-            }
+            // Nothing the user did is taken back by going elsewhere in the page.
+            Ok(taken) if moves_only => taken,
+            outcome => told(inner, outcome),
         };
         if !taken {
             if let Some(node) = changed {
@@ -748,19 +846,34 @@ impl Shell {
     /// became of the page, if it still has it; a page a guest runs has nobody to tell.
     pub fn hide(&self) {
         let runs = self.inner.runs.borrow();
-        if let Runs::Server(side) = &*runs {
+        if let Runs::Server(page) = &*runs {
             self.inner.apply(ShellEvent::Hide);
-            if let Some(page) = &side.page {
+            if let Some(page) = page {
                 page.leave();
             }
         }
     }
 
     /// The browser shows the page again as it was when it was left (`pageshow` of a page kept in
-    /// memory). What was left is loaded again: nothing runs it any more.
+    /// memory), with what the user had entered. What was left is loaded again, since nothing runs
+    /// it any more, and what they entered goes along.
     pub fn show_again(&self) {
-        if self.inner.apply(ShellEvent::Return) == Moved::Yes {
-            self.inner.platform.reload();
+        let inner = &self.inner;
+        let over = matches!(
+            *inner.state.borrow(),
+            ShellState::Left | ShellState::Leaving(_) | ShellState::Reloading
+        );
+        if !over {
+            return;
+        }
+        let kept = keep_entered(inner, false);
+        if inner.apply(ShellEvent::Return { kept }) != Moved::Yes {
+            return;
+        }
+        if kept {
+            inner.platform.reload();
+        } else {
+            show_over(inner);
         }
     }
 }
@@ -803,18 +916,7 @@ fn start(
             Box::pin(async move { Ok((compiled.await?, setup)) })
         }
         BootRuns::Server => {
-            let take = |entered| inner.platform.take_mark(&restart_mark(&info.path, entered));
-            let restarted = match (take(true), take(false)) {
-                // A browser may fill a form in again by itself when it loads a page again.
-                (true, _) if !filled_in(inner) => Some(STARTED_AGAIN_EMPTY),
-                (false, false) => None,
-                _ => Some(STARTED_AGAIN),
-            };
-            *inner.runs.borrow_mut() = Runs::Server(ServerSide {
-                path: info.path.clone(),
-                restarted,
-                page: None,
-            });
+            *inner.runs.borrow_mut() = Runs::Server(None);
             let inner = inner.clone();
             Box::pin(async move {
                 let (module, capabilities) = open_page(&inner, &info, stream).await?;
@@ -824,22 +926,127 @@ fn start(
     }
 }
 
-/// Whether the frame taken over held anything the user entered.
-fn filled_in(inner: &Inner) -> bool {
-    let frame = inner.frame.borrow();
-    frame.as_ref().is_some_and(|(t, c)| entered(t, c))
+/// What the page before left this one, taken away: `None` when there was none, or when it left it
+/// for another address (something else was loaded in its place).
+fn take_handover(inner: &Inner) -> Option<Handover> {
+    let text = inner.platform.take_kept()?;
+    match Handover::read(&text) {
+        Ok(left) => (left.address == inner.platform.address()).then_some(left),
+        Err(e) => {
+            let line = format!("what the page before left is not used: {e}");
+            inner.platform.log(&line);
+            None
+        }
+    }
 }
 
-/// Whether the user entered anything in `controls`, those of `tree`: what a page with none of
-/// them would have no place for.
-fn entered(tree: &Tree, controls: &Controls) -> bool {
-    !controls.restarted(tree, &Tree::new()).left.is_empty()
+/// Leaves word for the page that is loaded again in this one's place: that its server was `gone`,
+/// if it was, and what the user entered here. `false` when that cannot be kept: then this page
+/// must not go.
+fn keep_entered(inner: &Inner, gone: bool) -> bool {
+    let entered = entered(inner);
+    if !gone && entered.is_none() {
+        return true;
+    }
+    let left = Handover {
+        address: inner.platform.address(),
+        gone,
+        entered,
+    };
+    left.write().is_some_and(|text| inner.platform.keep(&text))
+}
+
+/// What the user entered in the page ([`Controls::entered`]), with the text an input method holds
+/// uncommitted: it is on the screen, and there will be no other time to take it.
+fn entered(inner: &Inner) -> Option<Vec<u8>> {
+    let driver = inner.driver.borrow();
+    let frame = inner.frame.borrow();
+    let (tree, mut controls) = match (&*driver, &*frame) {
+        (Some(d), _) => (d.tree(), d.controls()),
+        (None, Some((tree, controls))) => (Rc::new(tree.clone()), controls.clone()),
+        (None, None) => return None,
+    };
+    if let Focus::Composing(node) = controls.focus()
+        && let Some(kind) = tree.get(node).and_then(|n| ControlKind::of(n.kind()))
+        && let Some(ControlValue::Text(text)) = inner.mount.borrow().value(node, kind)
+    {
+        for action in [
+            Action::Compose {
+                node,
+                active: false,
+            },
+            Action::Edit { node, text },
+        ] {
+            let _ = controls.act(&tree, action, &Limits::DEFAULT);
+        }
+    }
+    controls.entered(&tree)
+}
+
+/// Puts what the user had entered in the page before into the first frame of a page whose HTML
+/// has none, as soon as its guest drew it.
+async fn place_in_first_frame(inner: &Inner, driver: &GuestDriver) {
+    let entered = match inner.state.borrow().again().map(|a| &a.entered) {
+        Some(Entered::Waits(entered)) => entered.clone(),
+        _ => return,
+    };
+    driver.start().await;
+    let made = place(&entered, &driver.tree());
+    let now: Vec<NodeId> = made.moved.iter().map(|(_, now)| *now).collect();
+    let left = if driver.carry_over(made.controls) {
+        inner.sync.borrow_mut().extend(now);
+        made.left
+    } else {
+        place(&entered, &Tree::new()).left
+    };
+    inner.apply(ShellEvent::Place(left));
+    hand_over(inner, driver);
+}
+
+/// What became of something the user did: whether the page took it. What its rules refuse is a line
+/// in the console, and a notice of the page when nothing else in it would show why ([`refusal`]),
+/// until it takes something.
+fn told(inner: &Inner, outcome: Result<bool, ControlError>) -> bool {
+    let (taken, event) = match outcome {
+        Ok(taken) => (taken, taken.then_some(ShellEvent::Take)),
+        Err(e) => {
+            let line = format!("the page did not take that: {e}");
+            inner.platform.log(&line);
+            (false, refusal(&e).map(ShellEvent::Refuse))
+        }
+    };
+    if event.is_some_and(|e| inner.apply(e) == Moved::Yes) {
+        say(inner);
+    }
+    taken
+}
+
+/// What the page says of a refusal: one for a size. The others the page shows (a control that is
+/// disabled, busy or read-only), or the user can do nothing about (what they acted on is gone).
+fn refusal(error: &ControlError) -> Option<String> {
+    match error {
+        ControlError::SubmitTooLarge { .. } => Some(format!("This form was not sent: {error}.")),
+        ControlError::TooManyChars { .. } | ControlError::TooLong { .. } => {
+            Some(format!("That text was not taken: {error}."))
+        }
+        ControlError::NoSuchNode(_)
+        | ControlError::WrongKind(_)
+        | ControlError::Disabled(_)
+        | ControlError::ReadOnly(_)
+        | ControlError::Pending(_)
+        | ControlError::NotFocusable(_)
+        | ControlError::NotFocused(_)
+        | ControlError::LineBreak(_)
+        | ControlError::NoSuchOption(_)
+        | ControlError::NoForm(_)
+        | ControlError::TooManyEdits(_)
+        | ControlError::NotRunning(_) => None,
+    }
 }
 
 /// Opens the page on the server that runs it: asks for its frame stream (`stream`, when it was
 /// asked for already), which makes its instance there and names it, and keeps it
-/// ([`ServerSide::page`]). The capabilities are the stream's: it, not the HTML, is the page that
-/// runs.
+/// ([`Runs::Server`]). The capabilities are the stream's: it, not the HTML, is the page that runs.
 async fn open_page(
     inner: &Inner,
     info: &GuestPageInfo,
@@ -869,9 +1076,7 @@ async fn open_page(
         ));
     }
     let module = page.module();
-    if let Runs::Server(side) = &mut *inner.runs.borrow_mut() {
-        side.page = Some(page);
-    }
+    *inner.runs.borrow_mut() = Runs::Server(Some(page));
     Ok((module, opened.capabilities))
 }
 
@@ -899,33 +1104,48 @@ fn focus_node(tree: &Tree, node: NodeId) -> NodeId {
 /// The frame shown before the guest runs, and the user's side of its controls: what the DOM
 /// holds when the shell takes it over (`adopted`: the server's elements, which the user may
 /// have typed into, toggled, chosen in or focused before the shell started), as edits nothing
-/// was told of yet ([`Controls::waiting`]).
-fn frame_controls(frame: &Tree, adopted: bool, mount: &dyn Mount) -> (Tree, Controls) {
+/// was told of yet ([`Controls::waiting`]). What the user had `entered` in the page before this one
+/// comes first, where it has a place ([`place`]); what they did in this one since is newer, and
+/// wins. Third, what of it is in no control.
+fn frame_controls(
+    frame: &Tree,
+    adopted: bool,
+    mount: &dyn Mount,
+    entered: Option<&[u8]>,
+) -> (Tree, Controls, Vec<Left>) {
     let mut tree = Tree::new();
-    let mut controls = Controls::waiting();
-    if controls
-        .apply(
-            &mut tree,
-            BatchKind::Snapshot,
-            &frame.snapshot(),
-            &Limits::DEFAULT,
-        )
-        .is_err()
-    {
-        return (Tree::new(), Controls::waiting());
+    let mut own = Controls::waiting();
+    let snapshot = frame.snapshot();
+    let read = own.apply(&mut tree, BatchKind::Snapshot, &snapshot, &Limits::DEFAULT);
+    let nothing = |controls| Restarted {
+        controls,
+        moved: Vec::new(),
+        left: Vec::new(),
+    };
+    let made = entered.map(|entered| place(entered, &tree));
+    if read.is_err() {
+        let left = made.map(|made| made.left).unwrap_or_default();
+        return (Tree::new(), Controls::waiting(), left);
     }
+    let Restarted {
+        mut controls,
+        moved,
+        mut left,
+    } = made.unwrap_or_else(|| nothing(own.clone()));
     if !adopted {
-        return (tree, controls);
+        return (tree, controls, left);
     }
     let found: Vec<(NodeId, ControlKind)> = tree
         .walk()
         .filter_map(|(id, n, _)| ControlKind::of(n.kind()).map(|k| (id, k)))
         .collect();
     for (id, kind) in found {
-        let (Some(live), Some(shown)) = (mount.value(id, kind), controls.shown(&tree, id)) else {
+        let shown = controls.shown(&tree, id);
+        let (Some(live), Some(shown)) = (mount.value(id, kind), shown) else {
             continue;
         };
-        if live == shown {
+        // An element that shows what the server wrote was not touched.
+        if live == shown || Some(&live) == own.shown(&tree, id).as_ref() {
             continue;
         }
         let action = match live {
@@ -934,14 +1154,22 @@ fn frame_controls(frame: &Tree, adopted: bool, mount: &dyn Mount) -> (Tree, Cont
             ControlValue::Chosen(Some(value)) => Action::Choose { node: id, value },
             ControlValue::Chosen(None) => continue,
         };
-        // What the page's rules refuse stays the server's.
-        let _ = controls.act(&tree, action, &Limits::DEFAULT);
+        // What the page's rules refuse stays as it was.
+        let taken = controls.act(&tree, action, &Limits::DEFAULT).is_ok();
+        if taken && moved.iter().any(|(_, now)| *now == id) {
+            let props = tree.get(id).map(|n| n.props());
+            let label = props.and_then(|p| p.name().or(p.key()));
+            left.push(Left {
+                label: label.map(str::to_owned),
+                value: shown,
+            });
+        }
     }
     if let Some(focused) = mount.focused() {
         let node = focus_node(&tree, focused);
         let _ = controls.act(&tree, Action::Focus(node), &Limits::DEFAULT);
     }
-    (tree, controls)
+    (tree, controls, left)
 }
 
 /// Runs the guest until it has nothing to do: settles it, handing it the clicks the takeover
@@ -972,7 +1200,7 @@ async fn drive(inner: &Rc<Inner>, driver: &Rc<GuestDriver>) {
 fn hand_over(inner: &Inner, driver: &GuestDriver) {
     let clicks = std::mem::take(&mut *inner.deliver.borrow_mut());
     for node in clicks {
-        driver.click(node);
+        told(inner, driver.try_click(node));
     }
     if inner.rebuilt.replace(false) && driver.focus().node().is_some() {
         // The elements were built again: the one that had the focus is gone.
@@ -1003,11 +1231,11 @@ fn after(inner: &Inner, driver: &GuestDriver) {
         return;
     }
     if let Some(reason) = driver.state().stopped() {
-        if *reason == StopReason::ServerGone && restart(inner, driver) {
+        if *reason == StopReason::ServerGone && restart(inner) {
             return;
         }
         if inner.apply(ShellEvent::Stop(reason.clone())) == Moved::Yes {
-            show_stopped(inner);
+            show_over(inner);
         }
         return;
     }
@@ -1019,7 +1247,8 @@ fn after(inner: &Inner, driver: &GuestDriver) {
             Runs::Unknown | Runs::Server(_) => None,
         };
         let key = rweb_host::guest::reload_mark(module);
-        match rweb_host::guest::stale_step(inner.platform.mark_once(&key)) {
+        let first = inner.platform.mark_once(&key) && keep_entered(inner, false);
+        match rweb_host::guest::stale_step(first) {
             StaleStep::Reload => {
                 if inner.apply(ShellEvent::Reload) == Moved::Yes {
                     inner.platform.reload();
@@ -1035,25 +1264,34 @@ fn after(inner: &Inner, driver: &GuestDriver) {
         inner.platform.navigate(&target);
         return;
     }
+    say(inner);
+}
+
+/// Shows what the page has to say while it runs: what is wrong with it, why it did not take what
+/// the user just did, and what it has no place for of the page before. None of them hides another.
+fn say(inner: &Inner) {
+    let driver = inner.driver.borrow();
+    let banner = driver.as_ref().and_then(|d| d.banner());
     let outdated = inner.outdated.get().then(|| OUTDATED.to_owned());
-    let restarted = match &*inner.runs.borrow() {
-        Runs::Server(side) => side.restarted.map(str::to_owned),
-        Runs::Unknown | Runs::Guest(_) => None,
+    let state = inner.state.borrow();
+    let refused = match &*state {
+        ShellState::Running(r) => r.refused.clone(),
+        _ => None,
     };
-    inner.notice(driver.banner().or(outdated).or(restarted).as_deref());
+    let again = state.again().and_then(Again::notice);
+    let said: Vec<String> = [banner.or(outdated), refused, again]
+        .into_iter()
+        .flatten()
+        .collect();
+    inner.notice((!said.is_empty()).then(|| said.join(" ")).as_deref());
 }
 
 /// The server that runs the page no longer has it: the page is loaded again, once per
-/// navigation (`false` when it was already, or cannot be: without session marks, a second time
-/// could not be told from the first).
-fn restart(inner: &Inner, driver: &GuestDriver) -> bool {
-    let first = match &*inner.runs.borrow() {
-        Runs::Server(side) => {
-            let mark = restart_mark(&side.path, entered(&driver.tree(), &driver.controls()));
-            side.restarted.is_none() && inner.platform.mark_once(&mark)
-        }
-        Runs::Unknown | Runs::Guest(_) => false,
-    };
+/// navigation (`false` when it was already, or cannot be: without a session storage, a second time
+/// could not be told from the first, and what the user entered would be lost).
+fn restart(inner: &Inner) -> bool {
+    let again = inner.state.borrow().again().is_some_and(|a| a.gone);
+    let first = !again && keep_entered(inner, true);
     match rweb_host::guest::stale_step(first) {
         StaleStep::Reload => {
             if inner.apply(ShellEvent::Reload) == Moved::Yes {
@@ -1070,9 +1308,16 @@ fn restart(inner: &Inner, driver: &GuestDriver) -> bool {
 pub const OUTDATED: &str = rweb_host::guest::OUTDATED;
 
 /// The notices of a page that was loaded again because the server that runs it no longer had it,
-/// without and with something lost by it, and that of one its server did not have then either (the
-/// host core's words, too).
-pub use rweb_host::guest::{NOT_LIVE, STARTED_AGAIN, STARTED_AGAIN_EMPTY};
+/// and that of one its server did not have then either (the host core's words, too).
+pub use rweb_host::guest::{NOT_LIVE, STARTED_AGAIN};
+
+/// Why a page whose server no longer had it is not loaded again: it would lose what was entered.
+const NOT_KEPT: &str = "this browser cannot keep what you entered";
+
+/// The notice of a page that has to be loaded again after it was left ([`ShellState::Unkept`]).
+pub const UNKEPT: &str = "This page responds to input only once it is loaded again, and this \
+                          browser cannot keep what you entered in it. It is still shown; copy it \
+                          before you load the page again.";
 
 /// `reason` as the end of a sentence. What a server refuses is told in the page's own words, which
 /// may end one already.
@@ -1084,9 +1329,20 @@ fn sentence(reason: &StopReason) -> String {
     text
 }
 
-/// The notice of a page that stopped.
-fn show_stopped(inner: &Inner) {
-    let text = match &*inner.state.borrow() {
+/// Shows the notice of a page nothing runs any more, with what it has no place for of the page
+/// before.
+fn show_over(inner: &Inner) {
+    let state = inner.state.borrow();
+    let text = match &*state {
+        ShellState::Unkept => UNKEPT.to_owned(),
+        // It would have been loaded again, but for what the user entered.
+        ShellState::Stopped(s)
+            if s.reason == StopReason::ServerGone
+                && !s.again.as_ref().is_some_and(|a| a.gone)
+                && entered(inner).is_some() =>
+        {
+            not_started_again(NOT_KEPT)
+        }
         ShellState::Stopped(s) if s.reason == StopReason::ServerGone => NOT_LIVE.to_owned(),
         ShellState::Stopped(s) if s.took_over => {
             format!("This page stopped: {}", sentence(&s.reason))
@@ -1098,7 +1354,9 @@ fn show_stopped(inner: &Inner) {
         _ => return,
     };
     inner.platform.log(&text);
-    inner.notice(Some(&text));
+    let lost = state.again().and_then(Again::lost);
+    let said: Vec<String> = [Some(text), lost].into_iter().flatten().collect();
+    inner.notice(Some(&said.join(" ")));
 }
 
 #[cfg(test)]
@@ -1114,7 +1372,8 @@ mod tests {
         assert_eq!(
             s.apply(ShellEvent::Wait {
                 frame: Some(frame.to_vec()),
-                adopted: true
+                adopted: true,
+                again: None,
             }),
             Moved::Yes
         );
@@ -1145,16 +1404,19 @@ mod tests {
         s.apply(ShellEvent::FirstSnapshot(b"f".to_vec()));
         assert_eq!(
             s,
-            ShellState::Running(Takeover::Matched {
+            ShellState::Running(Running::new(Takeover::Matched {
                 delivered: 1,
                 dropped: 5
-            })
+            }))
         );
         let mut s = waiting(b"f");
         s.apply(ShellEvent::DroppedEarly(5));
         s.apply(ShellEvent::Click(node(4)));
         s.apply(ShellEvent::FirstSnapshot(b"g".to_vec()));
-        assert_eq!(s, ShellState::Running(Takeover::Replaced { dropped: 6 }));
+        assert_eq!(
+            s,
+            ShellState::Running(Running::new(Takeover::Replaced { dropped: 6 }))
+        );
     }
 
     #[test]
@@ -1168,10 +1430,10 @@ mod tests {
         );
         assert_eq!(
             s,
-            ShellState::Running(Takeover::Matched {
+            ShellState::Running(Running::new(Takeover::Matched {
                 delivered: 2,
                 dropped: 0
-            })
+            }))
         );
         // A second snapshot is no takeover: nothing is delivered again.
         assert_eq!(s.apply(ShellEvent::FirstSnapshot(b"f".to_vec())), Moved::No);
@@ -1187,15 +1449,22 @@ mod tests {
             s.apply(ShellEvent::FirstSnapshot(b"g".to_vec())),
             Moved::Yes
         );
-        assert_eq!(s, ShellState::Running(Takeover::Replaced { dropped: 1 }));
+        assert_eq!(
+            s,
+            ShellState::Running(Running::new(Takeover::Replaced { dropped: 1 }))
+        );
         // A page without a frame never matches.
         let mut s = ShellState::Idle;
         s.apply(ShellEvent::Wait {
             frame: None,
             adopted: false,
+            again: None,
         });
         assert_eq!(s.apply(ShellEvent::FirstSnapshot(Vec::new())), Moved::Yes);
-        assert_eq!(s, ShellState::Running(Takeover::Replaced { dropped: 0 }));
+        assert_eq!(
+            s,
+            ShellState::Running(Running::new(Takeover::Replaced { dropped: 0 }))
+        );
     }
 
     #[test]
@@ -1208,7 +1477,8 @@ mod tests {
             ShellState::Stopped(Stopped {
                 reason: StopReason::Budget,
                 took_over: false,
-                dropped: 1
+                dropped: 1,
+                again: None,
             })
         );
         let mut s = waiting(b"f");
@@ -1219,9 +1489,55 @@ mod tests {
             ShellState::Stopped(Stopped {
                 reason: StopReason::Memory,
                 took_over: true,
-                dropped: 0
+                dropped: 0,
+                again: None,
             })
         );
+    }
+
+    #[test]
+    fn what_there_is_of_the_page_before_goes_from_state_to_state_and_is_placed_once() {
+        let again = |entered| Again {
+            gone: true,
+            entered,
+        };
+        let mut s = ShellState::Idle;
+        s.apply(ShellEvent::Wait {
+            frame: None,
+            adopted: false,
+            again: Some(again(Entered::Waits(vec![1]))),
+        });
+        s.apply(ShellEvent::FirstSnapshot(Vec::new()));
+        assert_eq!(s.again(), Some(&again(Entered::Waits(vec![1]))));
+        let left = vec![Left {
+            label: None,
+            value: ControlValue::Checked(true),
+        }];
+        assert_eq!(s.apply(ShellEvent::Place(left.clone())), Moved::Yes);
+        assert_eq!(s.apply(ShellEvent::Place(Vec::new())), Moved::No);
+        let placed = again(Entered::Placed(left));
+        assert_eq!(s.again(), Some(&placed));
+        s.apply(ShellEvent::Stop(StopReason::Memory));
+        assert_eq!(s.again(), Some(&placed));
+    }
+
+    #[test]
+    fn a_refusal_is_said_until_the_page_takes_something() {
+        let mut s = waiting(b"f");
+        let refuse = |why: &str| ShellEvent::Refuse(why.into());
+        assert_eq!(s.apply(refuse("early")), Moved::No, "nothing runs yet");
+        s.apply(ShellEvent::FirstSnapshot(b"f".to_vec()));
+        assert_eq!(s.apply(ShellEvent::Take), Moved::No, "nothing to end");
+        let refused = |s: &ShellState| match s {
+            ShellState::Running(r) => r.refused.clone(),
+            other => panic!("{other:?}"),
+        };
+        for why in ["one", "another"] {
+            assert_eq!(s.apply(refuse(why)), Moved::Yes);
+            assert_eq!(refused(&s).as_deref(), Some(why));
+        }
+        assert_eq!(s.apply(ShellEvent::Take), Moved::Yes);
+        assert_eq!(refused(&s), None);
     }
 
     #[test]
@@ -1232,7 +1548,11 @@ mod tests {
                 ShellEvent::Wait {
                     frame: None,
                     adopted: false,
+                    again: None,
                 },
+                ShellEvent::Place(Vec::new()),
+                ShellEvent::Refuse("too long".into()),
+                ShellEvent::Take,
                 ShellEvent::Click(node(1)),
                 ShellEvent::DroppedEarly(2),
                 ShellEvent::FirstSnapshot(Vec::new()),
@@ -1244,6 +1564,7 @@ mod tests {
         };
         let mut finals = vec![
             ShellState::Reloading,
+            ShellState::Unkept,
             ShellState::Leaving("/y".into()),
             ShellState::Left,
         ];
@@ -1268,20 +1589,29 @@ mod tests {
                 assert_eq!(s, state);
             }
         }
-        // Shown again, a page that was left is loaded again; nothing else is.
-        for left in [ShellState::Left, ShellState::Leaving("/y".into())] {
-            let mut s = left;
-            assert_eq!(s.apply(ShellEvent::Return), Moved::Yes);
+        // Shown again, a page that was left is loaded again when what was entered in it is kept,
+        // and stays otherwise; nothing else is.
+        let kept = |kept| ShellEvent::Return { kept };
+        for left in [
+            ShellState::Left,
+            ShellState::Leaving("/y".into()),
+            ShellState::Reloading,
+        ] {
+            let mut s = left.clone();
+            assert_eq!(s.apply(kept(true)), Moved::Yes);
             assert_eq!(s, ShellState::Reloading);
-            assert_eq!(s.apply(ShellEvent::Return), Moved::No);
+            let mut s = left;
+            assert_eq!(s.apply(kept(false)), Moved::Yes);
+            assert_eq!(s, ShellState::Unkept);
+            assert_eq!(s.apply(kept(true)), Moved::No);
         }
-        let mut kept = ShellState::Idle;
-        kept.apply(ShellEvent::Keep(Kept::NoBootData));
+        let mut html = ShellState::Idle;
+        html.apply(ShellEvent::Keep(Kept::NoBootData));
         let mut running = waiting(b"f");
         running.apply(ShellEvent::FirstSnapshot(b"f".to_vec()));
-        for state in [ShellState::Idle, kept, waiting(b"f"), running.clone()] {
+        for state in [ShellState::Idle, html, waiting(b"f"), running.clone()] {
             let mut s = state.clone();
-            assert_eq!(s.apply(ShellEvent::Return), Moved::No, "{state:?}");
+            assert_eq!(s.apply(kept(true)), Moved::No, "{state:?}");
             assert_eq!(s, state);
         }
         for mut s in [waiting(b"f"), running] {

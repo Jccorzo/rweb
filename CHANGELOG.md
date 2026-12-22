@@ -855,6 +855,15 @@ Nothing is on crates.io; every crate has `publish = false`.
   on its way, and hands it over, so such a page is live one round trip sooner. There is still one
   request, and one instance, for each view: a loader or a shell with no use for the stream tells the
   server that its instance is left.
+- `apps/rweb-wasm-shell`: a page that is loaded again keeps what the user had entered, by the rule of
+  the rweb browser (`Controls::restarted`), and says what has no place in it; it said that what was
+  entered is gone, or nothing. It is in the tab's session storage between the two documents, bounded
+  and taken away by the second. This holds for a page its server lost, a page left and gone back to,
+  and a guest's page after a `stale` answer; one that cannot keep it stays, with a notice.
+  `rweb_host::guest::STARTED_AGAIN_EMPTY` is gone; `loaded_again` is the notice of the other two.
+- `apps/rweb-wasm-shell`: a form too large to submit, or a text longer than its input takes, is said
+  in the page's notice; it was a line in the console, or nothing. `GuestDriver::try_click` gives the
+  reason.
 
 ### Fixed
 

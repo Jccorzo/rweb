@@ -98,7 +98,7 @@ section says so.
    applied to the tree and replayed on the DOM; its requests are carried out (below).
 
 The shell's life is one value (`shell::ShellState`: idle, kept, waiting, running, stopped,
-reloading, leaving, left) moved in one place (`ShellState::apply`); the guest's own life is the
+reloading, unkept, leaving, left) moved in one place (`ShellState::apply`); the guest's own life is the
 contract's (`rweb_host::guest::GuestState`), moved by the same driver the rweb browser uses
 (`rweb_host::guest::GuestDriver`). Every failure ends in a state with the page still usable:
 
@@ -109,10 +109,12 @@ contract's (`rweb_host::guest::GuestState`), moved by the same driver the rweb b
 | The guest stops before its first snapshot (time, memory, a trap, bad output) | The same. |
 | The guest stops later | Its last good frame, with a notice ("This page stopped: …"). |
 | A patch the view reader refuses | The last good frame, with the reader's banner; the guest is asked for a snapshot. |
-| A server function answers `stale` | The page is loaded again, once per module per browser tab session; after that, a notice that the page is out of date. |
+| A server function answers `stale` | The page is loaded again, once per module per browser tab session, with what the user had entered ("What the user entered", below); after that, a notice that the page is out of date. |
+| The user submits a form that is larger than a submit may be, or types more than an input takes | A notice that says so ("This form was not sent: …"), until the page takes something the user does. Nothing is sent, and a text that was not taken goes back to what it was. |
 | The guest asks to navigate | A full page load of the target once the call that asked returns. |
 
-A notice is a `<div class="rweb-notice" role="status">` put before `<main>`. The classes are
+A notice is a `<div class="rweb-notice" role="status">` put before `<main>`; when there are two
+things to say, it says both. The classes are
 there for the site's own CSS; the shell adds no stylesheet.
 
 ## A page driven by its server
@@ -154,13 +156,45 @@ timer, and the DOM.
 | An answer is malformed, too large, or asks for what the page was not granted | Its last good frame, with a notice. |
 | A batch in it the view reader refuses | The last good frame; a whole frame is asked for. |
 | The server ended the page, or refuses the user | Its last frame, with a notice. |
-| The server no longer has the page (`410`: it restarted, or the page was idle too long) | The page is loaded again, once, and the new one says that it was started again, and that what the user had entered in the old one is gone, if there was any. When the server does not have that one either, it stays, not interactive, with a notice. |
-| The user leaves the page | The server is told, best effort (a `keepalive` request as the browser hides the page); one that is not told lets the page go after its idle bound. Shown again from the browser's memory, the page is loaded again. |
+| The server no longer has the page (`410`: it restarted, or the page was idle too long) | The page is loaded again, once, and the new one says that it was started again, and holds what the user had entered in the old one. When the server does not have that one either, it stays, not interactive, with a notice. |
+| The user leaves the page | The server is told, best effort (a `keepalive` request as the browser hides the page); one that is not told lets the page go after its idle bound. Shown again from the browser's memory, the page is loaded again, with what the user had entered. |
 
-"Once" is once per navigation: the page that is loaded again finds a mark in the tab's session
+"Once" is once per navigation: the page that is loaded again finds word of it in the tab's session
 storage and takes it away, so a later load by the user starts anew. In a browser that keeps no
 session storage such a page is not loaded again at all, since a second time could not be told
-from the first. The mark also says whether the user had entered anything, and nothing of what.
+from the first.
+
+**What the user entered** outlives the document. The shell loads a page again for three reasons: its
+server lost it, it was left and is shown again from the browser's memory (where nothing runs it any
+more, and its form is as the user left it), or a guest's code is older than its server's. Each time
+the page that comes is a new document, whose form Chrome leaves empty. So the page that goes leaves
+word for it (`again::Handover`):
+
+- what it holds is why the page is loaded again, the address, and what the user entered
+  (`Controls::entered`: the controls they changed, in their forms, with what each shows, and the
+  text an input method still holds), at most 1 MiB of it. It is one item of the session storage,
+  written at once and right before the load, and never when the page is left in any other way;
+- the next page of the tab that has the shell takes it away as it starts, whatever becomes of it. It
+  uses it when the address is its own, and reads it as anything that comes from outside: its size,
+  its form, and the snapshot in it within the view format's limits. Anything else is a line in the
+  console;
+- each value goes to the control of the new page with the same form, kind and name
+  (`Controls::restarted_from`, the rule the rweb browser follows: `docs/VIEW.md`, section 14, "A
+  page started again"), before the page is live, and the page hears of it as of anything typed
+  before it ran. A page with no first frame in its HTML gets it with its guest's first one. What the
+  user did in the new page by then is newer, and stays;
+- what has no place in the new page is said in its notice, with its name and its value, in the words
+  the rweb browser uses. When all of it has one, a page its server lost says only that it was started
+  again, and the others say nothing. No click and no submit is sent again.
+
+A page that cannot leave word (the browser keeps no session storage, or there is too much of it) is
+not loaded again when the user had entered something: it stays, not interactive, with everything in
+view, and a notice asks the user to copy it. A page whose guest is out of date goes on running.
+
+Two things are lost all the same. When the address answers with a page that has no shell (a sign-in,
+say), the word waits in the storage until the tab's next page with one, and is dropped if that is
+another. And what the page wrote in a control the user never touched is not kept: it is the new
+page's to say.
 
 **One instance for each view.** The request for the stream costs the server an instance, so a page
 view makes it once, and one holder at a time answers for what it makes: the loader, until it hands
@@ -181,10 +215,7 @@ is larger than every server takes, so what does not fit goes with the one after 
 
 Not here: what the server draws without an event of the page (section 11 of the protocol has no
 such thing), and a page that goes on while the browser is offline: its events are lost with
-their second try. Nor does what the user entered outlive its page, as it does in the rweb browser:
-loading a page again makes a new document, whose form Chrome leaves empty. That is said when
-the server had lost the page; a page shown again after it was left is loaded again without a
-word of it. Such pages have been run only in Chrome; other browsers are not verified.
+their second try. Such pages have been run only in Chrome; other browsers are not verified.
 
 ## The worker
 
@@ -463,8 +494,13 @@ stays when it is lost again; that hostile streams and answers, one that never en
 end at the last good frame; that a page left, live or not yet, is not kept on the server and
 takes nothing that was on its way; that what is typed while an answer is held stays as typed and
 goes up once, in its first report's place; that no request is over the size every server takes,
-the rest going with the next, in order; and that a form started again says that what was
-entered is gone, when there was something. The shell's state and the DOM
+the rest going with the next, in order. For a page that is loaded again, of either kind: that every
+control of the form shows what the user had entered before the page is live, and its server or guest
+hears of it; that it is in the storage only between the two pages; that what was typed in the new
+page first stays; that what has no place is said, also by a page that stopped or never started; that
+a page which cannot keep it stays; and that what is in the storage is not used for another address,
+nor when it is not written as the shell writes it. And that a form too large to submit is said in the
+page. The shell's state and the DOM
 model have unit tests; the rules both clients share are tested in
 `crates/rweb-host/tests/server_page.rs`. What the loader does with the stream it asks for (one
 request, read only as far as the name; handed over once; given up when the shell fails, or the page
@@ -502,9 +538,10 @@ a page left before the shell was in or whose shell could not be loaded, and none
 scripts. Of the form driven by its
 server it checks that text typed before the page is live, and while the check holds an answer, stays
 as typed with the caret after it, and goes up once; that Enter submits once, the server's answer
-says what is missing, and the form filled in while another answer is held saves; and that the
-form started again is empty, says that what was entered is gone, sends nothing by itself, and
-works. Then it runs the Zig
+says what is missing, and the form filled in while another answer is held saves; that a text too
+long for its input goes back with a notice; and that the form started again, and the form left and
+gone back to, are empty before the shell is in and as they were filled in after, with nothing left in
+the storage and nothing submitted by itself, and work. Then it runs the Zig
 guest example's server
 (`examples/zig-guest`, `cargo build --release -p rweb-example-zig-guest`; `--zig-server` names
 another binary): its page has no first frame in its HTML, the guest draws it, counts and resets

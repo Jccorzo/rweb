@@ -55,6 +55,10 @@ use crate::mount::Mount;
 use crate::platform::{Method, Platform, StreamAnswer, WebRequest, WebResponse, check_module};
 use crate::shell::Shell;
 
+/// The one item of the tab's session storage where a page that is loaded again leaves what it has
+/// to say ([`crate::again`]).
+const KEPT: &str = "rweb-kept";
+
 /// The page, as `boot.js` holds it.
 #[wasm_bindgen]
 pub struct Page {
@@ -306,15 +310,25 @@ impl Platform for WebPlatform {
         }
     }
 
-    fn take_mark(&self, key: &str) -> bool {
+    fn address(&self) -> String {
+        let location = self.window.location();
+        let part = |p: Result<String, JsValue>| p.unwrap_or_default();
+        part(location.pathname()) + &part(location.search())
+    }
+
+    fn keep(&self, text: &str) -> bool {
         let Ok(Some(storage)) = self.window.session_storage() else {
             return false;
         };
-        let set = matches!(storage.get_item(key), Ok(Some(_)));
-        if set {
-            let _ = storage.remove_item(key);
-        }
-        set
+        storage.set_item(KEPT, text).is_ok()
+    }
+
+    fn take_kept(&self) -> Option<String> {
+        let storage = self.window.session_storage().ok()??;
+        let text = storage.get_item(KEPT).ok()??;
+        // What cannot be taken away is not used: every later page would find it.
+        storage.remove_item(KEPT).ok()?;
+        Some(text)
     }
 
     fn interactive(&self) {

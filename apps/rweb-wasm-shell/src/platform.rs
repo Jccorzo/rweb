@@ -87,8 +87,15 @@ pub trait Platform {
     /// as the browser tab's session).
     fn mark_once(&self, key: &str) -> bool;
 
-    /// Takes the session mark `key` away and says whether it was set.
-    fn take_mark(&self, key: &str) -> bool;
+    /// The page's address: its path and query.
+    fn address(&self) -> String;
+
+    /// Keeps `text` for the page that is loaded after this one in the browser tab, whole, in place
+    /// of what was kept. Returns `false`, keeping nothing, when the browser does not.
+    fn keep(&self, text: &str) -> bool;
+
+    /// Takes away what the page before kept.
+    fn take_kept(&self) -> Option<String>;
 
     /// The page became interactive: what runs it took it over (`performance.mark`).
     fn interactive(&self);

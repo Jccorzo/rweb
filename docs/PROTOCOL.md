@@ -864,7 +864,7 @@ first frame is there the last frame of the old one stays, and takes what the use
 values the user changed move to the fresh page's controls, by form, kind and name
 (`docs/VIEW.md`, section 14, "A page started again"), and the client's next request reports them.
 If the page cannot be loaded, the last frame stays with them, not interactive, and says so. The
-wasm shell loads a new document instead, which starts empty and says that what was entered is gone
+wasm shell loads a new document instead, and carries the same values over by the same rule
 (`docs/WEB.md`). In both, whatever was in the request that got the `410` is not sent again.
 
 A client that leaves a page whose instance is alive says so, best effort, and does not wait for
