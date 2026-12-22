@@ -4,7 +4,8 @@
 //! WebAssembly, the worker, the DOM and the requests a cold load makes (Chrome's network log,
 //! `Network.requestWillBeSent`). Then a second server whose guest loops forever in a click.
 //! Each check prints `ok` or why it failed; any failure fails the run. It writes nothing and
-//! times nothing.
+//! times nothing. Last, the Zig guest example's server (`examples/zig-guest`): a page with no
+//! first frame, whose guest was written in Zig against the guest contract alone.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -41,6 +42,17 @@ const AT_PARSE: &str = r#"document.addEventListener('DOMContentLoaded', () => {
   };
 }, { once: true });"#;
 
+/// The Zig guest example's page.
+const ZIG_PAGE: &str = "/counter";
+
+/// The servers the checks start: the orders example's binary and the Zig guest example's.
+pub struct Servers<'a> {
+    /// The orders example.
+    pub orders: &'a Path,
+    /// The Zig guest example.
+    pub zig: &'a Path,
+}
+
 /// One check's outcome.
 struct Outcome {
     name: &'static str,
@@ -50,14 +62,14 @@ struct Outcome {
 /// Runs the checks; `Ok(false)` when one failed.
 pub fn run(
     chrome: &Path,
-    server: &Path,
+    servers: Servers<'_>,
     shell_dir: &Path,
     guard: Duration,
     tmp: &TempDir,
 ) -> Result<bool> {
     let mut outcomes = Vec::new();
     {
-        let server = Server::start(server, Some(shell_dir))?;
+        let server = Server::start(servers.orders, Some(shell_dir))?;
         let base = format!("http://{}", server.addr());
         let mut page = open(chrome, tmp, guard)?;
         outcomes.extend(example(&mut page, &base, guard));
@@ -66,10 +78,17 @@ pub fn run(
     {
         let module = tmp.child("looping-guest")?.join("guest.wasm");
         std::fs::write(&module, looping_guest())?;
-        let server = Server::start_with(server, Some(shell_dir), Some(&module))?;
+        let server = Server::start_with(servers.orders, Some(shell_dir), Some(&module))?;
         let base = format!("http://{}", server.addr());
         let mut page = open(chrome, tmp, guard)?;
         outcomes.extend(looping(&mut page, &base, guard));
+        page.close();
+    }
+    {
+        let server = Server::start(servers.zig, Some(shell_dir))?;
+        let base = format!("http://{}", server.addr());
+        let mut page = open(chrome, tmp, guard)?;
+        outcomes.extend(zig(&mut page, &base, guard));
         page.close();
     }
     let mut ok = true;
@@ -433,6 +452,106 @@ fn looping(c: &mut Chrome, base: &str, guard: Duration) -> Vec<Outcome> {
                     d,
                 )?,
                 || "the frame or the notice is not as it was".into(),
+            )
+        })(),
+    ));
+    out
+}
+
+/// The text of the element keyed `key`, as a JavaScript expression.
+fn text_of(key: &str) -> String {
+    format!("document.querySelector('[data-rweb-id=\"{key}\"]')?.textContent")
+}
+
+/// The Zig guest example's page: no first frame in its HTML; the guest draws it, and its
+/// clicks, store and keyed rows work in the DOM.
+fn zig(c: &mut Chrome, base: &str, guard: Duration) -> Vec<Outcome> {
+    let mut out = Vec::new();
+    let loaded = load(c, &format!("{base}{ZIG_PAGE}"), guard);
+    let loaded_ok = loaded.is_ok();
+    out.push(outcome("the Zig page loads", loaded));
+    if !loaded_ok {
+        return out;
+    }
+    out.push(outcome(
+        "its HTML loads the shell and has no first frame",
+        (|| {
+            expect(
+                &c.evaluate(
+                    "__rwebCheck.root === null && !__rwebCheck.interactive \
+                     && document.getElementById('rweb-boot') !== null \
+                     && !('frame' in JSON.parse(document.getElementById('rweb-boot').textContent))",
+                    Instant::now() + WAIT,
+                )?,
+                || "a frame at parse time, or no boot data".into(),
+            )
+        })(),
+    ));
+    let drawn = wait_for(
+        c,
+        &format!(
+            "performance.getEntriesByName('rweb-interactive').length > 0 \
+             && {} === 'Count: 0'",
+            text_of("count")
+        ),
+    );
+    let drawn_ok = drawn.is_ok();
+    out.push(outcome("the Zig guest draws the page", drawn));
+    if !drawn_ok {
+        return out;
+    }
+    out.push(outcome(
+        "clicks count up and reset, and the store keeps the count",
+        (|| {
+            click(c, "[data-rweb-id=\"increment\"]")?;
+            wait_for(c, &format!("{} === 'Count: 1'", text_of("count")))?;
+            click(c, "[data-rweb-id=\"increment\"]")?;
+            wait_for(
+                c,
+                &format!(
+                    "{} === 'Count: 2' && {} === \"Kept in this origin's store.\"",
+                    text_of("count"),
+                    text_of("store")
+                ),
+            )?;
+            click(c, "[data-rweb-id=\"reset\"]")?;
+            wait_for(
+                c,
+                &format!(
+                    "{} === 'Count: 0' && {} === \"Kept in this origin's store.\"",
+                    text_of("count"),
+                    text_of("store")
+                ),
+            )
+        })(),
+    ));
+    out.push(outcome(
+        "rows are added, moved up and removed, each row the same DOM node throughout",
+        (|| {
+            for n in 1..=3 {
+                click(c, "[data-rweb-id=\"add\"]")?;
+                wait_for(
+                    c,
+                    &format!("document.querySelector('[data-rweb-id=\"row-{n}\"]') !== null"),
+                )?;
+            }
+            c.evaluate(
+                "window.__rwebRow3 = document.querySelector('[data-rweb-id=\"row-3\"]'); true",
+                Instant::now() + WAIT,
+            )?;
+            click(c, "[data-rweb-id=\"up-3\"]")?;
+            let rows = "Array.from(document.querySelector('[data-rweb-id=\"rows\"]').children)\
+                        .map(e => e.dataset.rwebId).join(' ')";
+            wait_for(c, &format!("{rows} === 'row-1 row-3 row-2'"))?;
+            click(c, "[data-rweb-id=\"remove-1\"]")?;
+            wait_for(c, &format!("{rows} === 'row-3 row-2'"))?;
+            expect(
+                &c.evaluate(
+                    "document.querySelector('[data-rweb-id=\"row-3\"]') === window.__rwebRow3 \
+                     && document.querySelector('.rweb-notice') === null",
+                    Instant::now() + WAIT,
+                )?,
+                || "the moved row is a new node, or a notice shows".into(),
             )
         })(),
     ));
