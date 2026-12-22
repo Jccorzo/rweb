@@ -618,17 +618,20 @@ impl PageStream {
             Frame::GuestModule(g) => StreamItem::GuestModule(g),
             Frame::GuestInput(i) => StreamItem::GuestInput(i),
             Frame::FirstFrame(c) => StreamItem::FirstFrame(decompress(&c, &self.limits)?),
-            Frame::Document(c) => self.data(DataKind::Document, &c)?,
-            Frame::Scene(c) => self.data(DataKind::Scene, &c)?,
+            Frame::Document(c) => self.data(DataKind::Document, &decompress(&c, &self.limits)?)?,
+            Frame::Scene(c) => self.data(DataKind::Scene, &decompress(&c, &self.limits)?)?,
+            // Not asked for (`page_request`), but the same page.
+            Frame::FirstFramePlain(raw) => StreamItem::FirstFrame(raw),
+            Frame::DocumentPlain(raw) => self.data(DataKind::Document, &raw)?,
+            Frame::ScenePlain(raw) => self.data(DataKind::Scene, &raw)?,
             Frame::GuestBytes(c) => StreamItem::GuestBytes(c),
             Frame::ServerPage(p) => StreamItem::ServerPage(p),
             Frame::ServerError(e) => StreamItem::ServerError(e),
         })
     }
 
-    fn data(&self, kind: DataKind, c: &Compressed) -> Result<StreamItem, LoadError> {
-        let bytes = decompress(c, &self.limits)?;
-        let data = PageData::decode(kind, &bytes).map_err(|e| LoadError::Frames(e.to_string()))?;
+    fn data(&self, kind: DataKind, bytes: &[u8]) -> Result<StreamItem, LoadError> {
+        let data = PageData::decode(kind, bytes).map_err(|e| LoadError::Frames(e.to_string()))?;
         Ok(StreamItem::Data {
             data,
             bytes: bytes.len(),
@@ -651,9 +654,9 @@ fn frame_kind(frame: &Frame) -> &'static str {
         Frame::RouteHeader(_) => "route header",
         Frame::GuestModule(_) => "guest module",
         Frame::GuestInput(_) => "guest input",
-        Frame::FirstFrame(_) => "first frame",
-        Frame::Document(_) => "document",
-        Frame::Scene(_) => "scene",
+        Frame::FirstFrame(_) | Frame::FirstFramePlain(_) => "first frame",
+        Frame::Document(_) | Frame::DocumentPlain(_) => "document",
+        Frame::Scene(_) | Frame::ScenePlain(_) => "scene",
         Frame::GuestBytes(_) => "guest bytes",
         Frame::ServerPage(_) => "server page",
         Frame::ServerError(_) => "server error",

@@ -309,6 +309,7 @@ async fn read_stream(
         {
             match frame {
                 Frame::RouteHeader(h) => header = Some(h),
+                Frame::FirstFramePlain(raw) => first = Some(raw),
                 Frame::FirstFrame(c) => {
                     first = Some(
                         crate::stream::decompress(&c, limits)
@@ -338,7 +339,9 @@ async fn read_stream(
                 | Frame::GuestInput(_)
                 | Frame::GuestBytes(_)
                 | Frame::Document(_)
-                | Frame::Scene(_) => return Err(not_driven()),
+                | Frame::Scene(_)
+                | Frame::DocumentPlain(_)
+                | Frame::ScenePlain(_) => return Err(not_driven()),
             }
         }
     }

@@ -19,7 +19,10 @@ browser through one page written for both, and sends both the requests no browse
    too: a snapshot keeps the state of every control whose node id stays, so its ids must be
    stable from one render to the next.
 2. **The page's stream**: the route header, the first frame, then a `SERVER_PAGE` frame with the
-   token (`PROTOCOL.md`, section 4.10).
+   token (`PROTOCOL.md`, section 4.10). The first frame is compressed for the rweb browser, and
+   plain for a client that asks for that in its `Accept` (section 4.11): the wasm shell, which
+   ordinary browsers run the page with, reads no other. What compresses a plain stream is a
+   `Content-Encoding`, if any; what is ready of the stream must not wait in the compressor.
 3. **A table of the pages that are open**, by token.
 4. **The events path**, `POST /_rweb/page`: the checks, then the page, then the answer.
 

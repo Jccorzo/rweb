@@ -11,7 +11,8 @@ import type { Desc } from "./build.js";
 import type { Clock } from "./clock.js";
 import { LoadError, Refusal, SiteError, ViewError } from "./errors.js";
 import { answerEvents, hostKey } from "./exchange.js";
-import { errorStream, failedPageStream, livePageStream, pageStream } from "./frames.js";
+import { codingFor, type Coding } from "./coding.js";
+import { errorStream, failedPageStream, livePageStream, pageStream, type FrameForm } from "./frames.js";
 import { documentHtml, documentMarkdown, pageHtml, type SimpleDocument } from "./html.js";
 import { Instances } from "./instances.js";
 import { DEFAULT_LIMITS, DEFAULT_PAGE_LIMITS, type Limits, type PageLimits } from "./limits.js";
@@ -27,6 +28,7 @@ import {
   negotiate,
   PAGE_PATH,
   PATH_PREFIX,
+  plainFrames,
   PURPOSE_AHEAD,
   requestMode,
   VARY_PAGE,
@@ -69,7 +71,7 @@ export interface SiteOptions {
   readonly origin?: string;
   /** Whether to answer fetches ahead of a navigation (`X-Rweb-Purpose: ahead`) or decline them with `503`. Served by default. */
   readonly fetchAhead?: "serve" | "decline";
-  /** How first frames are compressed: by Node's zstd when it has one (`auto`, the default) or always as raw blocks. */
+  /** How first frames are compressed: by Node's zstd when it has one (`auto`, the default) or always as raw blocks. For a client that asked for plain frames, whether the answer as a whole may be. */
   readonly zstd?: "auto" | ZstdMethod;
   /** Where a page's failure to render goes (once per route). `console.error` by default. */
   readonly log?: (message: string) => void;
@@ -108,6 +110,12 @@ function isLive(page: Page | LivePage<unknown>): page is LivePage<unknown> {
 
 /** A page's state for one request, or the status and message of why there is none. */
 type Started = { readonly ok: true; readonly state: unknown } | { readonly ok: false; readonly status: number; readonly message: string };
+
+/** A frame stream's answer: how its first frame goes, and what every stream sent as it is wrapped in. */
+interface Carried {
+  readonly form: FrameForm;
+  answer(stream: Uint8Array): Answer;
+}
 
 /** A live page as a site takes it: the type of its state is between the page's own functions. */
 export type AnyLivePage = LivePage<any>;
@@ -223,7 +231,7 @@ export class Site {
         return v;
       },
     };
-    return repr === "frame" ? this.framePage(req, path, found.page, ctx, head) : this.documentPage(req, repr, path, found.page, ctx, head);
+    return repr === "frame" ? this.framePage(req, path, found.page, ctx, plainFrames(accept), head) : this.documentPage(req, repr, path, found.page, ctx, head);
   }
 
   /** Runs `render`: its snapshot's bytes and the tree they build; `undefined` (logged once per route) when there is no view. */
@@ -257,7 +265,7 @@ export class Site {
     return { ok: false, status: 500, message: "the page failed on its server" };
   }
 
-  private async framePage(req: SiteRequest, path: string, page: BoundPage, ctx: PageContext, head: boolean): Promise<Answer> {
+  private async framePage(req: SiteRequest, path: string, page: BoundPage, ctx: PageContext, plainForm: boolean, head: boolean): Promise<Answer> {
     const bad = (message: string) => this.failure("frame", path, 400, message, head);
     const modeValue = one(req, HEADER_MODE);
     if (modeValue === null) return bad("X-Rweb-Mode must be one header of text");
@@ -279,24 +287,31 @@ export class Site {
     const frameOnly = mode === "frame";
     const { page: p } = page;
     const live = isLive(p);
-    const headers: [string, string][] = [["content-type", MEDIA_FRAME], ["vary", VARY_PAGE]];
+    const headers: [string, string][] = [["content-type", MEDIA_FRAME], ["vary", plainForm ? `${VARY_PAGE}, Accept-Encoding` : VARY_PAGE]];
     // It names a page that is one browser's.
     if (live && !frameOnly) headers.push(["cache-control", "no-store"]);
+    // Plain frames are compressed, if at all, all together: the answer is.
+    const coding: Coding | undefined = plainForm ? codingFor(req.headers.get("accept-encoding") ?? [], this.options.zstd) : undefined;
+    if (coding !== undefined) headers.push(["content-encoding", coding.name]);
     if (head) return { status: 200, headers, body: new Uint8Array() };
-    if (live && !frameOnly) return this.openPage(req, page, p, ctx, headers);
+    const carried: Carried = {
+      form: plainForm ? "plain" : this.options.zstd,
+      answer: (stream) => ({ status: 200, headers, body: coding === undefined ? stream : coding.code(stream) }),
+    };
+    if (live && !frameOnly) return this.openPage(req, page, p, ctx, carried);
     let render = () => p.render(ctx as never);
     if (live) {
       const started = await this.start(req, p, ctx);
-      if (!started.ok) return { status: 200, headers, body: failedPageStream(ctx.route, page.capabilities, started.status, started.message, true) };
+      if (!started.ok) return carried.answer(failedPageStream(ctx.route, page.capabilities, started.status, started.message, true));
       render = () => p.render(started.state);
     }
     const frame = this.firstFrame(page, render);
-    return { status: 200, headers, body: pageStream(ctx.route, page.capabilities, frame?.bytes, frameOnly, this.options.zstd) };
+    return carried.answer(pageStream(ctx.route, page.capabilities, frame?.bytes, frameOnly, carried.form));
   }
 
   /** The full stream of a live page: a new instance's first frame and its token, or, in their place, why there is none. */
-  private async openPage(req: SiteRequest, bound: BoundPage, page: LivePage<unknown>, ctx: PageContext, headers: [string, string][]): Promise<Answer> {
-    const failed = (status: number, message: string): Answer => ({ status: 200, headers, body: failedPageStream(ctx.route, bound.capabilities, status, message, false) });
+  private async openPage(req: SiteRequest, bound: BoundPage, page: LivePage<unknown>, ctx: PageContext, carried: Carried): Promise<Answer> {
+    const failed = (status: number, message: string) => carried.answer(failedPageStream(ctx.route, bound.capabilities, status, message, false));
     const started = await this.start(req, page, ctx);
     if (!started.ok) return failed(started.status, started.message);
     const { limits, pageLimits, log } = this.options;
@@ -315,8 +330,8 @@ export class Site {
     }
     try {
       run.opened(pageRequest(req));
-      const body = livePageStream(ctx.route, bound.capabilities, frame, token, run.working || run.pending || run.end !== undefined, this.options.zstd);
-      return { status: 200, headers, body, undelivered: () => this.open.forget(token) };
+      const body = livePageStream(ctx.route, bound.capabilities, frame, token, run.working || run.pending || run.end !== undefined, carried.form);
+      return { ...carried.answer(body), undelivered: () => this.open.forget(token) };
     } catch (err) {
       this.open.forget(token);
       throw err;

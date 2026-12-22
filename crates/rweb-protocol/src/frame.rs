@@ -69,6 +69,13 @@
 //! Their payloads are opaque to this crate; they are versioned with the protocol. A stream is
 //! at most one of frame-only and page-data.
 //!
+//! # Plain frames
+//!
+//! A client that asked for plain frames ([`Payloads::Plain`](crate::http::Payloads::Plain))
+//! gets no compressed kind: `FIRST_FRAME` (`0x47`), `DOCUMENT` (`0x48`) and `SCENE` (`0x49`)
+//! carry what their compressed twins do as it is, in the same places ([`FrameKind::plain`]), and
+//! a module's bytes stay at its address.
+//!
 //! # Unknown frame kinds
 //!
 //! Kinds `0x40..=0x7E` are reserved for optional extensions: a decoder that does not know one
@@ -243,6 +250,12 @@ pub enum FrameKind {
     GuestBytes = 0x45,
     /// `0x46`: the page's logic stays on its server: its token ([`ServerPage`]), last.
     ServerPage = 0x46,
+    /// `0x47`: what a [`FrameKind::FirstFrame`] carries, not compressed.
+    FirstFramePlain = 0x47,
+    /// `0x48`: what a [`FrameKind::Document`] carries, not compressed.
+    DocumentPlain = 0x48,
+    /// `0x49`: what a [`FrameKind::Scene`] carries, not compressed.
+    ScenePlain = 0x49,
     /// `0x7F`: the server failed ([`ServerError`]); the stream ends.
     ServerError = 0x7F,
 }
@@ -260,7 +273,7 @@ pub enum KindClass {
 
 impl FrameKind {
     /// Every known kind.
-    pub const ALL: [FrameKind; 9] = [
+    pub const ALL: [FrameKind; 12] = [
         Self::RouteHeader,
         Self::GuestModule,
         Self::GuestInput,
@@ -269,6 +282,9 @@ impl FrameKind {
         Self::Scene,
         Self::GuestBytes,
         Self::ServerPage,
+        Self::FirstFramePlain,
+        Self::DocumentPlain,
+        Self::ScenePlain,
         Self::ServerError,
     ];
 
@@ -295,6 +311,18 @@ impl FrameKind {
             self,
             Self::FirstFrame | Self::Document | Self::Scene | Self::GuestBytes
         )
+    }
+
+    /// The kind that carries what this compressed one does as it is, for a client that asked
+    /// for plain frames ([`Payloads::Plain`](crate::http::Payloads::Plain)). A module's bytes
+    /// have none: such a client fetches them from their address.
+    pub const fn plain(self) -> Option<Self> {
+        match self {
+            Self::FirstFrame => Some(Self::FirstFramePlain),
+            Self::Document => Some(Self::DocumentPlain),
+            Self::Scene => Some(Self::ScenePlain),
+            _ => None,
+        }
     }
 }
 
@@ -327,6 +355,12 @@ pub enum Frame {
     GuestBytes(Compressed),
     /// `SERVER_PAGE`: the page's logic stays on its server.
     ServerPage(ServerPage),
+    /// `FIRST_FRAME`: the page's first frame, a view snapshot batch as it is.
+    FirstFramePlain(Vec<u8>),
+    /// `DOCUMENT`: a document page's data as it is.
+    DocumentPlain(Vec<u8>),
+    /// `SCENE`: a scene page's data as it is.
+    ScenePlain(Vec<u8>),
     /// `SERVER_ERROR`.
     ServerError(ServerError),
 }
@@ -343,6 +377,9 @@ impl Frame {
             Self::Scene(_) => FrameKind::Scene,
             Self::GuestBytes(_) => FrameKind::GuestBytes,
             Self::ServerPage(_) => FrameKind::ServerPage,
+            Self::FirstFramePlain(_) => FrameKind::FirstFramePlain,
+            Self::DocumentPlain(_) => FrameKind::DocumentPlain,
+            Self::ScenePlain(_) => FrameKind::ScenePlain,
             Self::ServerError(_) => FrameKind::ServerError,
         }
     }
@@ -492,16 +529,20 @@ impl StreamPhase {
             (Self::AwaitingRouteHeader, FrameKind::GuestModule) => plain,
             (
                 Self::AwaitingGuestInput(_) | Self::Unannounced | Self::AwaitingFrame,
-                FrameKind::FirstFrame,
+                FrameKind::FirstFrame | FrameKind::FirstFramePlain,
             ) => true,
             (Self::AwaitingGuestInput(_) | Self::GuestFramed(_), FrameKind::GuestInput) => true,
             (Self::AwaitingGuestBytes, FrameKind::GuestBytes) => true,
             // Only after a first frame of a stream without a module (never frame-only or
             // page-data: those never reach `Framed`).
             (Self::Framed, FrameKind::ServerPage) => true,
-            (Self::AwaitingFrame | Self::AwaitingData, FrameKind::Document | FrameKind::Scene) => {
-                true
-            }
+            (
+                Self::AwaitingFrame | Self::AwaitingData,
+                FrameKind::Document
+                | FrameKind::Scene
+                | FrameKind::DocumentPlain
+                | FrameKind::ScenePlain,
+            ) => true,
             _ => false,
         };
         if allowed {
@@ -525,8 +566,10 @@ impl StreamPhase {
                 Self::AwaitingData
             }
             (Frame::RouteHeader(_), _) => Self::Unannounced,
-            (Frame::FirstFrame(_), Self::AwaitingGuestInput(b)) => Self::GuestFramed(b),
-            (Frame::FirstFrame(_), Self::Unannounced) => Self::Framed,
+            (Frame::FirstFrame(_) | Frame::FirstFramePlain(_), Self::AwaitingGuestInput(b)) => {
+                Self::GuestFramed(b)
+            }
+            (Frame::FirstFrame(_) | Frame::FirstFramePlain(_), Self::Unannounced) => Self::Framed,
             // The module's bytes, when they follow, are the stream's last frame.
             (Frame::GuestInput(_), Self::AwaitingGuestInput(b) | Self::GuestFramed(b)) => match b {
                 GuestBytes::Stream => Self::AwaitingGuestBytes,
@@ -534,9 +577,12 @@ impl StreamPhase {
             },
             (
                 Frame::FirstFrame(_)
+                | Frame::FirstFramePlain(_)
                 | Frame::GuestInput(_)
                 | Frame::Document(_)
+                | Frame::DocumentPlain(_)
                 | Frame::Scene(_)
+                | Frame::ScenePlain(_)
                 | Frame::GuestBytes(_)
                 | Frame::ServerPage(_),
                 _,
@@ -978,6 +1024,9 @@ impl FrameDecoder {
             FrameKind::ServerPage => {
                 Frame::ServerPage(ServerPage::decode(&payload).map_err(payload_error)?)
             }
+            FrameKind::FirstFramePlain => Frame::FirstFramePlain(payload),
+            FrameKind::DocumentPlain => Frame::DocumentPlain(payload),
+            FrameKind::ScenePlain => Frame::ScenePlain(payload),
             FrameKind::ServerError => {
                 Frame::ServerError(ServerError::decode(&payload).map_err(payload_error)?)
             }
@@ -1060,6 +1109,9 @@ impl FrameEncoder {
             }
             Frame::FirstFrame(c) | Frame::Document(c) | Frame::Scene(c) | Frame::GuestBytes(c) => {
                 (c.uncompressed_len as usize, &c.bytes)
+            }
+            Frame::FirstFramePlain(raw) | Frame::DocumentPlain(raw) | Frame::ScenePlain(raw) => {
+                (raw.len(), raw)
             }
         };
         let too_large = |len: usize| u32::try_from(len).ok().filter(|l| *l <= MAX_FRAME_BYTES);
@@ -1202,10 +1254,13 @@ mod tests {
             Frame::RouteHeader(_) | Frame::GuestModule(_) | Frame::ServerError(_) => {
                 StreamPhase::AwaitingRouteHeader
             }
-            Frame::FirstFrame(_) | Frame::GuestInput(_) => {
+            Frame::FirstFrame(_) | Frame::FirstFramePlain(_) | Frame::GuestInput(_) => {
                 StreamPhase::AwaitingGuestInput(GuestBytes::Address)
             }
-            Frame::Document(_) | Frame::Scene(_) => StreamPhase::AwaitingData,
+            Frame::Document(_)
+            | Frame::Scene(_)
+            | Frame::DocumentPlain(_)
+            | Frame::ScenePlain(_) => StreamPhase::AwaitingData,
             Frame::GuestBytes(_) => StreamPhase::AwaitingGuestBytes,
             Frame::ServerPage(_) => StreamPhase::Framed,
         }

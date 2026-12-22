@@ -664,6 +664,11 @@ Nothing is on crates.io; every crate has `publish = false`.
     same HTML; `/basket` in `examples/node-pages` has a heading and text with a link;
   - `sdk/zig`: the elements and properties, with the rules and limits checked in the page's tree;
   - `examples/orders`: a page about an order (`/orders/{id}/about`), with controls beside the text.
+- Frame streams of plain frames, for a client that has no decompressor of its own: it asks with
+  `Accept: application/x-rweb-frame;frames=plain`, and gets the first frame, document or scene in
+  the kinds `FIRST_FRAME`, `DOCUMENT` and `SCENE`, never a module's bytes, in a response that HTTP's
+  content coding may compress. Both servers do it; `crates/rweb-protocol/vectors/frames.json` holds
+  the rows they and the readers share. A client that does not ask gets the bytes it always got.
 
 ### Changed
 

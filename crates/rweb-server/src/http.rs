@@ -43,7 +43,6 @@
 //!
 //! `stream_shape` is the one place that decides which stream a request gets.
 
-use std::convert::Infallible;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -68,8 +67,8 @@ use rweb_protocol::hash::SchemaHash;
 use rweb_protocol::http::{
     CACHE_IMMUTABLE, GUEST_PATH_PREFIX, HEADER_GUESTS, HEADER_IDEMPOTENT, HEADER_MODE,
     HEADER_PURPOSE, HEADER_SCHEMA, HeldGuests, MEDIA_FRAME, MEDIA_RPC, MEDIA_WASM, PATH_PREFIX,
-    PURPOSE_AHEAD, RPC_PATH_PREFIX, Representation, RequestMode, RpcName, SHELL_PATH_PREFIX,
-    STATUS_AHEAD_DECLINED, VARY_PAGE, parse_guest_path, parse_schema_header,
+    PURPOSE_AHEAD, Payloads, RPC_PATH_PREFIX, Representation, RequestMode, RpcName,
+    SHELL_PATH_PREFIX, STATUS_AHEAD_DECLINED, VARY_PAGE, parse_guest_path, parse_schema_header,
 };
 use rweb_protocol::payload::{
     GuestBytes, GuestInput, GuestModule as GuestModuleFrame, RouteHeader, ServerError,
@@ -1007,7 +1006,10 @@ async fn page(app: &Arc<App>, req: &Parts, path: &str) -> Response {
     let params: RouteParams = decoded.into_iter().collect();
     let head = req.method == Method::HEAD;
     match repr {
-        Representation::Frame => frame_page(app, req, path, index, (params, raw), head),
+        Representation::Frame => {
+            let carried = Carried::asked(req, accept.as_deref());
+            frame_page(app, req, path, index, (params, raw), carried, head)
+        }
         Representation::Html | Representation::Markdown => {
             document_page(app, repr, path, route, (params, raw), &request_context(req)).await
         }
@@ -1268,6 +1270,67 @@ pub(crate) fn stream_shape(
     }
 }
 
+/// How an answer carries a page's stream, as its request asked (`docs/PROTOCOL.md`, section
+/// 4.11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Carried {
+    /// Its payloads compressed one by one, in an answer HTTP does not code.
+    Zstd,
+    /// Its frames plain, in an answer whose content coding compresses it.
+    PlainCoded,
+    /// Its frames plain and the answer as it is: the client takes no coding this server has.
+    Plain,
+}
+
+/// The most bytes of a stream one zstd frame of its content coding holds: a browser takes a
+/// window of 8 MiB at most, and a frame's window is never over what it holds.
+const CODED_PIECE: usize = 4 << 20;
+
+impl Carried {
+    /// What request `req`, whose `Accept` value is `accept`, asked for.
+    fn asked(req: &Parts, accept: Option<&str>) -> Self {
+        match Payloads::asked(accept) {
+            Payloads::Zstd => Self::Zstd,
+            Payloads::Plain if accepts_zstd(req) => Self::PlainCoded,
+            Payloads::Plain => Self::Plain,
+        }
+    }
+
+    /// The kinds the stream's frames come in.
+    fn payloads(self) -> Payloads {
+        match self {
+            Self::Zstd => Payloads::Zstd,
+            Self::PlainCoded | Self::Plain => Payloads::Plain,
+        }
+    }
+
+    /// Says it in the answer's headers.
+    fn describe(self, res: &mut Response) {
+        if self == Self::Zstd {
+            return;
+        }
+        let vary = format!("{VARY_PAGE}, Accept-Encoding");
+        set(res.headers_mut(), "vary", &vary);
+        if self == Self::PlainCoded {
+            set(res.headers_mut(), "content-encoding", "zstd");
+        }
+    }
+
+    /// A part of the stream as the answer's body has it: coded, in whole zstd frames of its own,
+    /// so the client can decode all of it before the next part comes, and nothing of the stream
+    /// is kept to code it with.
+    fn code(self, part: Bytes, level: i32) -> std::io::Result<Bytes> {
+        if self != Self::PlainCoded {
+            return Ok(part);
+        }
+        let mut coded = Vec::new();
+        for piece in part.chunks(CODED_PIECE) {
+            coded.extend_from_slice(&zstd::bulk::compress(piece, level)?);
+        }
+        Ok(coded.into())
+    }
+}
+
 /// A page's frame stream. `params` are its route values decoded (the loader's) and as the
 /// path has them (the first frame's).
 fn frame_page(
@@ -1276,6 +1339,7 @@ fn frame_page(
     path: &str,
     route_index: usize,
     params: (RouteParams, Vec<(String, String)>),
+    carried: Carried,
     head: bool,
 ) -> Response {
     let (params, raw) = params;
@@ -1322,9 +1386,12 @@ fn frame_page(
         Ok(value) => HeldGuests::from_header(value),
         Err(()) => return bad("X-Rweb-Guests must be one header of text".into()),
     };
+    // A module's bytes come compressed: never in a stream of plain frames.
+    let held = held.filter(|_| carried == Carried::Zstd);
     let mut res = Response::new(Body::new(FrameBody::empty()));
     set(res.headers_mut(), "content-type", MEDIA_FRAME);
-    let res = with_vary(res);
+    let mut res = with_vary(res);
+    carried.describe(&mut res);
     if head {
         return res;
     }
@@ -1390,7 +1457,15 @@ fn frame_page(
         }
     };
     let (parts, _) = res.into_parts();
-    Response::from_parts(parts, Body::new(FrameBody { state }))
+    let level = app.config.zstd_level;
+    Response::from_parts(
+        parts,
+        Body::new(FrameBody {
+            state,
+            carried,
+            level,
+        }),
+    )
 }
 
 /// The start of a stream whose shape is not [`StreamShape::PageData`]: the bytes ready before
@@ -1556,7 +1631,11 @@ struct ServerJob {
 
 /// The rest of a server-driven page's stream: its instance started, then its first frame and
 /// its token; or the failure.
-async fn server_rest(job: ServerJob, outcome: Result<Loaded, ServerError>) -> Vec<u8> {
+async fn server_rest(
+    job: ServerJob,
+    outcome: Result<Loaded, ServerError>,
+    payloads: Payloads,
+) -> Vec<u8> {
     let ServerJob {
         mut encoder,
         app,
@@ -1619,13 +1698,14 @@ async fn server_rest(job: ServerJob, outcome: Result<Loaded, ServerError>) -> Ve
     };
     match pages.create(def, start, site, ctx).await {
         Ok(created) => {
+            let level = app.config.zstd_level;
             let frame = app
                 .frames
-                .first_frame(pattern, &created.frame, app.config.zstd_level);
+                .first_frame(pattern, created.frame, payloads, level);
             let Some(frame) = frame else {
                 return fail(encoder, 500, "the server could not send this page".into());
             };
-            let pushed = encoder.push(&Frame::FirstFrame(frame)).and_then(|()| {
+            let pushed = encoder.push(&frame).and_then(|()| {
                 encoder.push(&Frame::ServerPage(rweb_protocol::payload::ServerPage {
                     token: created.token,
                     busy: created.busy,
@@ -1749,6 +1829,9 @@ enum BodyState {
 /// A frame stream response body: the only place that decides what is sent next.
 struct FrameBody {
     state: BodyState,
+    carried: Carried,
+    /// The zstd level of its content coding.
+    level: i32,
 }
 
 impl FrameBody {
@@ -1757,6 +1840,8 @@ impl FrameBody {
     fn empty() -> Self {
         Self {
             state: BodyState::Done,
+            carried: Carried::Zstd,
+            level: 0,
         }
     }
 }
@@ -1808,8 +1893,14 @@ impl From<Vec<u8>> for Rest {
     }
 }
 
-/// The rest of a stream once its loader has finished with `outcome`.
-fn after_load(route: &str, next: AfterLoad, outcome: Result<Loaded, ServerError>) -> Rest {
+/// The rest of a stream once its loader has finished with `outcome`, its payloads as `payloads`
+/// says.
+fn after_load(
+    route: &str,
+    next: AfterLoad,
+    outcome: Result<Loaded, ServerError>,
+    payloads: Payloads,
+) -> Rest {
     match next {
         AfterLoad::Full {
             mut encoder,
@@ -1831,11 +1922,10 @@ fn after_load(route: &str, next: AfterLoad, outcome: Result<Loaded, ServerError>
                     .frames
                     .render(route, job.render, job.params, loaded.props.clone())
                     .and_then(|raw| {
-                        job.app
-                            .frames
-                            .first_frame(route, &raw, job.app.config.zstd_level)
+                        let level = job.app.config.zstd_level;
+                        job.app.frames.first_frame(route, raw, payloads, level)
                     });
-                if let Some(Err(e)) = sent.map(|f| encoder.push(&Frame::FirstFrame(f))) {
+                if let Some(Err(e)) = sent.map(|f| encoder.push(&f)) {
                     tracing::error!(route, error = %e, "cannot send the first frame");
                 }
             }
@@ -1891,12 +1981,12 @@ fn after_load(route: &str, next: AfterLoad, outcome: Result<Loaded, ServerError>
                     .frames
                     .render(route, job.render, job.params, loaded.props)
                     .and_then(|raw| {
-                        job.app
-                            .frames
-                            .first_frame(route, &raw, job.app.config.zstd_level)
-                    })
-                    .map(Frame::FirstFrame),
-                FrameJob::Data(app) => page_data(&app, route, loaded.rendered).map(|(_, f)| f),
+                        let level = job.app.config.zstd_level;
+                        job.app.frames.first_frame(route, raw, payloads, level)
+                    }),
+                FrameJob::Data(app) => {
+                    page_data(&app, route, loaded.rendered, payloads).map(|(_, f)| f)
+                }
                 FrameJob::Nothing => None,
             };
             // A page whose render fails sends no frame (logged once per route).
@@ -1921,7 +2011,7 @@ fn after_load(route: &str, next: AfterLoad, outcome: Result<Loaded, ServerError>
                 status: 500,
                 message: "the server could not render this page".into(),
             };
-            match page_data(&job.app, route, loaded.rendered) {
+            match page_data(&job.app, route, loaded.rendered, payloads) {
                 Some((kind, frame)) if kind == job.kind => {
                     let mut encoder = FrameEncoder::new(StreamFlags::PAGE_DATA);
                     let pushed = encoder
@@ -1957,6 +2047,7 @@ fn page_data(
     app: &App,
     route: &str,
     rendered: Option<Result<Rendered, RenderError>>,
+    payloads: Payloads,
 ) -> Option<(DataKind, Frame)> {
     let data = match rendered {
         Some(Ok(rendered)) => rendered.into_data(),
@@ -1972,29 +2063,21 @@ fn page_data(
             .no_data(route, "its load rendered no document or scene".into());
         return None;
     };
-    let kind = data.kind();
-    let compressed = app.frames.data(route, &data, app.config.zstd_level)?;
-    let frame = match kind {
-        DataKind::Document => Frame::Document(compressed),
-        DataKind::Scene => Frame::Scene(compressed),
-    };
-    Some((kind, frame))
+    let level = app.config.zstd_level;
+    let frame = app.frames.data(route, &data, payloads, level)?;
+    Some((data.kind(), frame))
 }
 
-impl http_body::Body for FrameBody {
-    type Data = Bytes;
-    type Error = Infallible;
-
-    fn poll_frame(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<http_body::Frame<Bytes>, Infallible>>> {
+impl FrameBody {
+    /// The next part of the stream, as soon as it is there.
+    fn poll_part(&mut self, cx: &mut Context<'_>) -> Poll<Option<Bytes>> {
+        let payloads = self.carried.payloads();
         match std::mem::replace(&mut self.state, BodyState::Done) {
             BodyState::Ready { bytes, then } => {
                 if let Some(loading) = then {
                     self.state = BodyState::Loading(loading);
                 }
-                Poll::Ready(Some(Ok(http_body::Frame::data(bytes))))
+                Poll::Ready(Some(bytes))
             }
             BodyState::Loading(mut loading) => match Pin::new(&mut loading.task).poll(cx) {
                 Poll::Pending => {
@@ -2004,10 +2087,11 @@ impl http_body::Body for FrameBody {
                 Poll::Ready(outcome) => {
                     let outcome = load_outcome(&loading.route, outcome, &loading.ctx);
                     if let AfterLoad::Server(job) = loading.next {
-                        self.state = BodyState::Serving(tokio::spawn(server_rest(job, outcome)));
-                        return self.poll_frame(cx);
+                        let rest = server_rest(job, outcome, payloads);
+                        self.state = BodyState::Serving(tokio::spawn(rest));
+                        return self.poll_part(cx);
                     }
-                    let rest = after_load(&loading.route, loading.next, outcome);
+                    let rest = after_load(&loading.route, loading.next, outcome, payloads);
                     // The module's bytes, if they follow, are a chunk of their own, sent after
                     // this one.
                     if let Some(last) = rest.last {
@@ -2016,7 +2100,7 @@ impl http_body::Body for FrameBody {
                             then: None,
                         };
                     }
-                    Poll::Ready(Some(Ok(http_body::Frame::data(Bytes::from(rest.now)))))
+                    Poll::Ready(Some(Bytes::from(rest.now)))
                 }
             },
             BodyState::Serving(mut task) => match Pin::new(&mut task).poll(cx) {
@@ -2036,11 +2120,29 @@ impl http_body::Body for FrameBody {
                             .take_bytes()
                             .split_off(rweb_protocol::frame::STREAM_HEADER_LEN)
                     });
-                    Poll::Ready(Some(Ok(http_body::Frame::data(Bytes::from(rest)))))
+                    Poll::Ready(Some(Bytes::from(rest)))
                 }
             },
             BodyState::Done => Poll::Ready(None),
         }
+    }
+}
+
+impl http_body::Body for FrameBody {
+    type Data = Bytes;
+    /// A part that could not be coded: the answer breaks off, as the client must see it.
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<std::io::Result<http_body::Frame<Bytes>>>> {
+        let part = std::task::ready!(self.poll_part(cx));
+        Poll::Ready(part.map(|part| {
+            self.carried
+                .code(part, self.level)
+                .map(http_body::Frame::data)
+        }))
     }
 
     fn is_end_stream(&self) -> bool {
@@ -2243,5 +2345,36 @@ mod tests {
         assert_eq!(percent_decode("%-1"), None);
         assert_eq!(percent_decode("%FF"), None, "not UTF-8");
         assert_eq!(percent_decode("plain").as_deref(), Some("plain"));
+    }
+
+    #[test]
+    fn a_large_part_is_coded_in_frames_no_client_needs_a_large_window_for() {
+        let part: Bytes = (0..CODED_PIECE * 2 + 5)
+            .map(|i| (i / 1000) as u8)
+            .collect::<Vec<u8>>()
+            .into();
+        for level in [3, 19, 22] {
+            let coded = Carried::PlainCoded.code(part.clone(), level).unwrap();
+            let mut rest = &coded[..];
+            let mut out = Vec::new();
+            while !rest.is_empty() {
+                let len = zstd::zstd_safe::find_frame_compressed_size(rest).unwrap();
+                let (frame, after) = rest.split_at(len);
+                let held = zstd::bulk::decompress(frame, CODED_PIECE).unwrap();
+                assert!(!held.is_empty());
+                out.extend_from_slice(&held);
+                rest = after;
+            }
+            assert!(out == part, "level {level}");
+        }
+        for carried in [Carried::Plain, Carried::Zstd] {
+            assert_eq!(carried.code(part.clone(), 3).unwrap(), part);
+        }
+        assert!(
+            Carried::PlainCoded
+                .code(Bytes::new(), 3)
+                .unwrap()
+                .is_empty()
+        );
     }
 }

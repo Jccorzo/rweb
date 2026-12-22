@@ -114,7 +114,9 @@ test says so.
   and `documentMarkdown` are a page's whole HTML and Markdown, as the Rust server writes them.
 - **Frame streams.** `FrameWriter`, `pageStream` and `errorStream` write streams at protocol
   major 2. The first frame is a zstd frame, from Node's own zstd where it has one
-  (`zlib.zstdCompressSync`) and raw blocks otherwise; both are standard zstd frames.
+  (`zlib.zstdCompressSync`) and raw blocks otherwise; both are standard zstd frames. For a
+  client that asked for plain frames (`plainFrames`) it goes as it is, and the site gives the
+  answer a content coding the client takes: `zstd` where Node has it, else `gzip`.
   The writer refuses what a reader would refuse: frames over 16 MiB, a target over 4096
   bytes, unknown capabilities, frames out of order.
 - **A site.** `Site` answers a page request as the Rust server does, without the frames about

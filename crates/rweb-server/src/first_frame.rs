@@ -11,6 +11,9 @@
 //! goes into a `DOCUMENT_ZSTD` or `SCENE_ZSTD` frame (`FirstFrames::data`) for a client that
 //! draws such pages from data.
 //!
+//! A client that asked for plain frames ([`Payloads::Plain`]) gets the same bytes in the kinds
+//! that are not compressed.
+//!
 //! A render that fails or panics sends no frame, and the page loads as it would without one.
 //! Its failure is logged once per route, not once per request. Each frame's size, raw and
 //! compressed, is logged at debug level against [`FIRST_FLIGHT_BUDGET`]; nothing is refused
@@ -24,7 +27,8 @@ use std::sync::Mutex;
 
 use rweb::data::PageData;
 use rweb::guest::RenderFn;
-use rweb_protocol::frame::{Compressed, FrameKind, MAX_FRAME_BYTES};
+use rweb_protocol::frame::{Compressed, Frame, FrameKind, MAX_FRAME_BYTES};
+use rweb_protocol::http::{DataKind, Payloads};
 
 /// The bytes a server can send before its first round trip ends (about ten TCP segments): a
 /// frame stream whose first frame fits in them can be drawn before the client could have asked
@@ -34,11 +38,12 @@ pub const FIRST_FLIGHT_BUDGET: usize = 14 * 1024;
 /// A first frame's size, or a page's data's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameSize {
-    /// The frame's kind: `FirstFrame`, `Document` or `Scene`.
+    /// The frame's kind: `FirstFrame`, `Document` or `Scene`, or the plain kind in its place.
     pub kind: FrameKind,
     /// The snapshot batch's bytes, or the data's postcard bytes.
     pub raw: usize,
-    /// On the wire, compressed (the frame's payload).
+    /// The frame's payload: compressed, except in a plain frame (what compresses that one is
+    /// the whole answer's content coding, which is not counted here).
     pub compressed: usize,
 }
 
@@ -95,28 +100,52 @@ impl FirstFrames {
         result.map_err(|reason| self.failed(route, reason)).ok()
     }
 
-    /// The first frame `raw` (from [`FirstFrames::render`]) as a frame payload, compressed at
-    /// `zstd_level`; its size is recorded. `None` when it cannot be sent (recorded, and logged
-    /// once per route).
+    /// The frame of the first frame `raw` (from [`FirstFrames::render`]), as `payloads` says:
+    /// compressed at `zstd_level`, or plain; its size is recorded. `None` when it cannot be sent
+    /// (recorded, and logged once per route).
     pub(crate) fn first_frame(
         &self,
         route: &str,
-        raw: &[u8],
+        raw: Vec<u8>,
+        payloads: Payloads,
         zstd_level: i32,
-    ) -> Option<Compressed> {
-        self.sent(route, FrameKind::FirstFrame, compress(raw, zstd_level))
+    ) -> Option<Frame> {
+        let len = raw.len();
+        let frame = match payloads {
+            Payloads::Zstd => compress(&raw, zstd_level).map(Frame::FirstFrame),
+            Payloads::Plain => bounded(&raw).map(|_| Frame::FirstFramePlain(raw)),
+        };
+        self.sent(route, len, frame)
     }
 
-    /// The payload of the frame carrying `data`, the value a document or scene page rendered,
-    /// compressed at `zstd_level`; its size is recorded. `None` when it cannot be sent
-    /// (recorded, and logged once per route).
-    pub(crate) fn data(&self, route: &str, data: &PageData, zstd_level: i32) -> Option<Compressed> {
-        let kind = data.kind().frame_kind();
-        let frame = data
-            .encode()
-            .map_err(|e| e.to_string())
-            .and_then(|raw| compress(&raw, zstd_level));
-        self.sent(route, kind, frame)
+    /// The frame carrying `data`, the value a document or scene page rendered, as `payloads`
+    /// says: compressed at `zstd_level`, or plain; its size is recorded. `None` when it cannot
+    /// be sent (recorded, and logged once per route).
+    pub(crate) fn data(
+        &self,
+        route: &str,
+        data: &PageData,
+        payloads: Payloads,
+        zstd_level: i32,
+    ) -> Option<Frame> {
+        let raw = data.encode().map_err(|e| e.to_string());
+        let len = raw.as_ref().map_or(0, Vec::len);
+        let frame = raw.and_then(|raw| {
+            Ok(match (payloads, data.kind()) {
+                (Payloads::Zstd, DataKind::Document) => {
+                    Frame::Document(compress(&raw, zstd_level)?)
+                }
+                (Payloads::Zstd, DataKind::Scene) => Frame::Scene(compress(&raw, zstd_level)?),
+                (Payloads::Plain, kind) => {
+                    bounded(&raw)?;
+                    match kind {
+                        DataKind::Document => Frame::DocumentPlain(raw),
+                        DataKind::Scene => Frame::ScenePlain(raw),
+                    }
+                }
+            })
+        });
+        self.sent(route, len, frame)
     }
 
     /// Records that a document or scene page at `route` rendered no data: why (logged once
@@ -125,19 +154,19 @@ impl FirstFrames {
         self.failed(route, reason);
     }
 
-    /// Records the outcome of making a frame of `kind` for `route`.
-    fn sent(
-        &self,
-        route: &str,
-        kind: FrameKind,
-        frame: Result<Compressed, String>,
-    ) -> Option<Compressed> {
+    /// Records the outcome of making a frame for `route` from `raw` bytes.
+    fn sent(&self, route: &str, raw: usize, frame: Result<Frame, String>) -> Option<Frame> {
         match frame {
             Ok(frame) => {
                 let size = FrameSize {
-                    kind,
-                    raw: frame.uncompressed_len as usize,
-                    compressed: frame.bytes.len(),
+                    kind: frame.kind(),
+                    raw,
+                    compressed: match &frame {
+                        Frame::FirstFrame(c) | Frame::Document(c) | Frame::Scene(c) => {
+                            c.bytes.len()
+                        }
+                        _ => raw,
+                    },
                 };
                 tracing::debug!(
                     route,
@@ -202,9 +231,9 @@ impl FirstFrames {
     }
 }
 
-/// `raw` as a frame payload.
-fn compress(raw: &[u8], level: i32) -> Result<Compressed, String> {
-    let uncompressed_len = u32::try_from(raw.len())
+/// The length of `raw`, if a frame may hold so much.
+fn bounded(raw: &[u8]) -> Result<u32, String> {
+    u32::try_from(raw.len())
         .ok()
         .filter(|l| *l <= MAX_FRAME_BYTES)
         .ok_or_else(|| {
@@ -212,7 +241,12 @@ fn compress(raw: &[u8], level: i32) -> Result<Compressed, String> {
                 "its frame would be {} bytes, over the frame limit",
                 raw.len()
             )
-        })?;
+        })
+}
+
+/// `raw` as a frame payload.
+fn compress(raw: &[u8], level: i32) -> Result<Compressed, String> {
+    let uncompressed_len = bounded(raw)?;
     let bytes = zstd::bulk::compress(raw, level).map_err(|e| format!("zstd failed: {e}"))?;
     Ok(Compressed {
         uncompressed_len,
