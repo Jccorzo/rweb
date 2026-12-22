@@ -8,7 +8,7 @@
 //! taller than they were thought to be. While the browser scrolls it does not even that, since
 //! the two would be at the same thing (a key glides to the end of the page, a finger's momentum
 //! runs out): the list leaves as much more or less room above its rows instead
-//! ([`List::slack`]), and once the browser is done the shell takes that back and scrolls by it.
+//! (its slack), and once the browser is done the shell takes that back and scrolls by it.
 //! Without the shell a list is the rows it holds and what it says of the others, and it is that
 //! again when the page stops.
 
