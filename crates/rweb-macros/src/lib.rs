@@ -17,6 +17,7 @@
 
 use proc_macro::TokenStream;
 
+mod build_identity;
 mod guest_pages;
 mod manifest;
 mod page_attr;
@@ -31,7 +32,9 @@ mod server_attr;
 /// `FromStr`) and returning `Result<Props, E>` with `E: Display` and `Props: Serialize`.
 ///
 /// The function itself is kept unchanged in both builds. In the server build a hidden
-/// constant `__rweb_page_<name>` (a `rweb::meta::PageMeta`) describes it.
+/// constant `__rweb_page_<name>` (a `rweb::meta::PageMeta`) describes it. Both builds record
+/// the identity of the crate's build (`rweb::meta::BuildIdentity`, a hash of the crate's
+/// source computed here), which a guest module carries and the server compares.
 #[proc_macro_attribute]
 pub fn page(attr: TokenStream, item: TokenStream) -> TokenStream {
     page_attr::expand(attr.into(), item.into())
@@ -90,7 +93,9 @@ pub fn manifest(input: TokenStream) -> TokenStream {
 /// `__rweb_guest_page_<name>` constant `#[page]` generated next to it in client builds. In a
 /// client build compiled for `wasm32`, it also exports the guest contract's functions
 /// (`rweb_alloc`, `rweb_start`, `rweb_input`) and imports `rweb.output`, over
-/// `rweb::guest::GuestRuntime`. In the server build it expands to nothing.
+/// `rweb::guest::GuestRuntime`, and writes the module's self-description: the routes and the
+/// build identity the pages carry (they must all carry the same one). In the server build it
+/// expands to nothing.
 #[proc_macro]
 pub fn guest_pages(input: TokenStream) -> TokenStream {
     guest_pages::expand(input.into())
