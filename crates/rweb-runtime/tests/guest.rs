@@ -20,7 +20,10 @@ use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{DefaultEmbedder, Runtime, RuntimeLimits};
 use rweb_view::guest::{Command, Input, Output, Request, decode_input, encode_batch};
 use rweb_view::vocab::Outcome;
-use rweb_view::{BatchKind, Event, NodeId, decode_events, encode, parse_ops};
+use rweb_view::{
+    Action, BatchKind, ControlValue, Controls, Event, Limits, NodeId, Tree, decode_events, encode,
+    parse_ops,
+};
 use support::*;
 
 // ---- a scripted engine ----------------------------------------------------------------------
@@ -939,4 +942,200 @@ fn closing_the_page_stops_the_guest_and_ends_its_grants() {
     assert!(s.rt.grants().iter().any(|g| g.tab == tab), "minted");
     page.close();
     assert_eq!(stopped(&page), Some(StopReason::Ended));
+}
+
+// ---- controls -------------------------------------------------------------------------------
+
+/// A form: a text input that reports each edit (3), a checkbox (5) and a submitting button (4).
+const FORM: &str = "create 1 form fallback=box\nroot 1\n\
+    create 3 text_input fallback=text\nset 3 name=\"name\" report=edit\ninsert 1 0 3\n\
+    create 5 checkbox fallback=box\nset 5 name=\"gift\"\ninsert 1 1 5\n\
+    create 4 button fallback=box\nset 4 submits=true\ninsert 1 2 4";
+
+/// A guest of [`FORM`] that answers each input call holding a value by writing that value in
+/// upper case, based on the count it came with.
+fn shouting(form: &'static str) -> Fake {
+    Fake::new(move |export, records| match export {
+        Export::Start => out(Some((BatchKind::Snapshot, ops(form))), vec![]),
+        Export::Input => {
+            let mut last = None;
+            for r in records {
+                if let Input::Events(e) = r {
+                    for e in decode_events(&e, &Limits::DEFAULT).unwrap() {
+                        if let Event::Value { edits, value, .. } = e {
+                            last = Some((edits, value));
+                        }
+                    }
+                }
+            }
+            let batch = last.map(|(edits, value)| {
+                let text = format!("text 3 \"{}\"\nset 3 edits={edits}", value.to_uppercase());
+                (BatchKind::Patch, ops(&text))
+            });
+            out(batch, vec![])
+        }
+    })
+}
+
+fn typed(page: &GuestPage, node: NodeId, text: &str) -> bool {
+    page.driver()
+        .act(Action::Edit {
+            node,
+            text: text.to_owned(),
+        })
+        .unwrap()
+}
+
+fn shown(page: &GuestPage, node: NodeId) -> String {
+    match page.driver().shown(node) {
+        Some(ControlValue::Text(t)) => t,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Every event the guest got, in order.
+fn events_of(fake: &Fake) -> Vec<Event> {
+    fake.log
+        .borrow()
+        .iter()
+        .flat_map(|(_, records)| records.clone())
+        .filter_map(|r| match r {
+            Input::Events(e) => Some(decode_events(&e, &Limits::DEFAULT).unwrap()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+#[test]
+fn typing_goes_on_while_an_answer_is_held_and_the_late_write_is_dropped() {
+    let s = setup();
+    let fake = shouting(FORM);
+    let page = open(&s, &fake, &[]);
+    run(page.settle());
+    let name = NodeId::new(3).unwrap();
+    // One edit goes to the guest, whose call is held; the user types on.
+    fake.gate.held.set(true);
+    assert!(typed(&page, name, "a"));
+    let mut settling = Box::pin(page.settle());
+    assert!(poll_once(&mut settling).is_none());
+    let mut text = "a".to_owned();
+    for c in "bcde".chars() {
+        text.push(c);
+        assert!(typed(&page, name, &text));
+        assert_eq!(shown(&page, name), text);
+    }
+    // The answer to the first edit comes back based on one edit of five: dropped. The answer
+    // to the rest is based on all of them, and the input does not have the focus: applied.
+    let mut seen = Vec::new();
+    fake.gate.release();
+    fake.gate.held.set(false);
+    run(async {
+        settling.await;
+        seen.push(shown(&page, name));
+    });
+    assert_eq!(seen, ["ABCDE"]);
+    // The guest got every edit once, in order.
+    let values: Vec<(u32, String)> = events_of(&fake)
+        .into_iter()
+        .map(|e| match e {
+            Event::Value { edits, value, .. } => (edits, value),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let expected: Vec<(u32, String)> = (1..=5)
+        .map(|n| (n, "abcde"[..n as usize].to_owned()))
+        .collect();
+    assert_eq!(values, expected);
+
+    // With the focus, even a write based on every edit leaves the text alone.
+    page.driver().act(Action::Focus(name)).unwrap();
+    assert!(typed(&page, name, "ABCDEf"));
+    run(page.settle());
+    assert_eq!(shown(&page, name), "ABCDEf");
+    assert!(text_of(&page).contains("ABCDEF"), "the write arrived");
+}
+
+#[test]
+fn a_full_queue_loses_no_typing_and_refuses_what_it_cannot_send() {
+    let mut limits = RuntimeLimits::default();
+    limits.guest.max_queued_events = 2;
+    let s = setup_with(limits);
+    let fake = shouting(FORM);
+    let page = open(&s, &fake, &[]);
+    run(page.settle());
+    let (name, gift, send) = (
+        NodeId::new(3).unwrap(),
+        NodeId::new(5).unwrap(),
+        NodeId::new(4).unwrap(),
+    );
+    for text in ["a", "ab", "abc", "abcd"] {
+        assert!(typed(&page, name, text));
+    }
+    // Two wait: a toggle and a submit do nothing rather than change what the page never hears.
+    assert_eq!(page.driver().act(Action::Toggle(gift)), Ok(false));
+    assert_eq!(
+        page.driver().shown(gift),
+        Some(ControlValue::Checked(false))
+    );
+    assert!(!page.click(send));
+    run(page.settle());
+    let events = events_of(&fake);
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(
+        events[1],
+        Event::Value {
+            node: name,
+            edits: 4,
+            value: "abcd".to_owned()
+        }
+    );
+    assert!(page.click(send));
+    run(page.settle());
+    assert!(
+        matches!(events_of(&fake).last(), Some(Event::Submit { fields, .. }) if fields.len() == 2)
+    );
+}
+
+#[test]
+fn text_typed_into_the_frame_before_the_guest_runs_stays_and_is_reported_once_then_the_submit() {
+    let s = setup();
+    let fake = shouting(FORM);
+    let page = open(&s, &fake, &[]);
+    let (name, send) = (NodeId::new(3).unwrap(), NodeId::new(4).unwrap());
+    let mut tree = Tree::new();
+    let mut controls = Controls::waiting();
+    controls
+        .apply(&mut tree, BatchKind::Snapshot, &ops(FORM), &Limits::DEFAULT)
+        .unwrap();
+    assert!(page.driver().adopt_frame(Rc::new(tree), controls));
+    page.driver().act(Action::Focus(name)).unwrap();
+    assert!(typed(&page, name, "ea"));
+    assert!(typed(&page, name, "early"));
+    // The submit waits for the guest.
+    assert_eq!(page.driver().act(Action::Activate(send)), Ok(true));
+    assert_eq!(fake.calls(), 0);
+    run(page.settle());
+    assert_eq!(shown(&page, name), "early");
+    let events = events_of(&fake);
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(
+        events[0],
+        Event::Value {
+            node: name,
+            edits: 2,
+            value: "early".to_owned()
+        }
+    );
+    let Event::Submit { fields, .. } = &events[1] else {
+        panic!("{events:?}")
+    };
+    assert_eq!(fields[0].value, ControlValue::Text("early".to_owned()));
+    assert_eq!(fields[0].edits, 2);
+    // A frame is taken over once.
+    assert!(
+        !page
+            .driver()
+            .adopt_frame(Rc::new(Tree::new()), Controls::waiting())
+    );
 }

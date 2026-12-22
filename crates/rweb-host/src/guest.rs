@@ -42,8 +42,8 @@ use rweb_view::guest::{
 };
 use rweb_view::vocab::Outcome;
 use rweb_view::{
-    Action, Applied, BatchKind, ControlError, ControlValue, Controls, Event, Focus, NodeId, Phase,
-    Tree, encode_events,
+    Action, Applied, BatchKind, ControlError, ControlKind, ControlValue, Controls, Element, Event,
+    Focus, NodeId, NodeKind, Phase, Tree, decode_events, encode_events,
 };
 
 use crate::diag::Diagnostic;
@@ -735,6 +735,36 @@ struct Inner {
 }
 
 impl Inner {
+    /// How many event records wait for the guest.
+    fn queued_events(&self) -> usize {
+        self.queue
+            .iter()
+            .filter(|i| matches!(i, Input::Events(_)))
+            .count()
+    }
+
+    fn push_events(&mut self, events: Vec<u8>) {
+        self.queue.push_back(Input::Events(events));
+        if let Some(w) = self.waker.take() {
+            w.wake();
+        }
+    }
+
+    /// Takes the last waiting record that is only a value of text input `node` out of the
+    /// queue: a newer value follows.
+    fn forget_queued_value(&mut self, node: NodeId) {
+        let limits = *self.reader.limits();
+        let at = self.queue.iter().rposition(|i| {
+            matches!(i, Input::Events(bytes) if matches!(
+                decode_events(bytes, &limits).as_deref(),
+                Ok([Event::Value { node: n, .. }]) if *n == node
+            ))
+        });
+        if let Some(at) = at {
+            self.queue.remove(at);
+        }
+    }
+
     /// The one place the state moves; a stop also bumps the generation and lets go of the
     /// instance, its queued input and its requests (their answers are dropped).
     fn apply(&mut self, event: GuestEvent) -> Moved {
@@ -919,6 +949,34 @@ impl GuestDriver {
         true
     }
 
+    /// Carries over what the user changed on a frame shown before the guest ran, once the
+    /// guest's first frame is shown in its place: `controls`, the user's side of that frame
+    /// ([`Controls::waiting`]), are applied to the guest's first frame ([`ViewReader::carry_over`])
+    /// and the reports due go to the guest before anything else ([`Controls::takeover`]), as
+    /// [`GuestDriver::adopt_frame`] does when it is called before. Returns `false`, changing
+    /// nothing, unless the guest's first frame is the one shown and nothing changed it since.
+    pub fn carry_over(&self, controls: Controls) -> bool {
+        let mut inner = self.inner.borrow_mut();
+        if inner.view_instance != 1
+            || inner.view_seq != 0
+            || inner.reader.controls().phase() != Phase::Running
+        {
+            return false;
+        }
+        if inner.reader.carry_over(controls).is_err() {
+            return false;
+        }
+        if inner.reader.controls().phase() == Phase::Waiting {
+            self.take_over(&mut inner);
+        }
+        true
+    }
+
+    /// The user's side of the frame shown: what each control shows ([`Controls::shown`]).
+    pub fn controls(&self) -> Controls {
+        self.inner.borrow().reader.controls().clone()
+    }
+
     /// What control `node` shows: the user's state, or the guest's where it wrote last
     /// ([`Controls::shown`]).
     pub fn shown(&self, node: NodeId) -> Option<ControlValue> {
@@ -943,12 +1001,25 @@ impl GuestDriver {
 
     /// Carries out what the user did on the frame shown ([`Controls::act`]) and queues the
     /// events it sends for the guest. A submit or click before the guest took over the frame
-    /// waits, and is carried out once it has. Returns whether every event was queued (see
-    /// [`GuestDriver::queue_events`]); an action the page refuses (a disabled control, a
+    /// waits, and is carried out once it has. An action the page refuses (a disabled control, a
     /// pending button, a value over its bounds) is an error, and changes nothing.
+    ///
+    /// Returns whether what it sends reaches the guest. When too many events are waiting
+    /// ([`GuestLimits::max_queued_events`]), a click, a toggle, a choice or Enter does nothing
+    /// (`false`), so the page never misses a change the user sees; typing goes on, and the
+    /// input's newest value takes the place of its last one still waiting.
     pub fn act(&self, action: Action) -> Result<bool, ControlError> {
+        let typing = matches!(
+            action,
+            Action::Edit { .. } | Action::Focus(_) | Action::Blur | Action::Compose { .. }
+        );
         let events = {
             let mut inner = self.inner.borrow_mut();
+            let full = inner.queued_events() >= self.limits.max_queued_events
+                || inner.waiting_actions.len() >= self.limits.max_queued_events;
+            if full && !typing {
+                return Ok(false);
+            }
             match inner.reader.act(action.clone()) {
                 Ok(events) => events,
                 Err(ControlError::NotRunning(_)) => {
@@ -958,7 +1029,20 @@ impl GuestDriver {
                 Err(e) => return Err(e),
             }
         };
-        Ok(events.is_empty() || self.queue_events(encode_events(&events)))
+        if events.is_empty() {
+            return Ok(true);
+        }
+        let mut inner = self.inner.borrow_mut();
+        if inner.state.stopped().is_some() {
+            return Ok(false);
+        }
+        if inner.queued_events() >= self.limits.max_queued_events {
+            for e in &events {
+                inner.forget_queued_value(e.node());
+            }
+        }
+        inner.push_events(encode_events(&events));
+        Ok(true)
     }
 
     /// Sets the limits the guest's later batches are applied with (by default the view
@@ -1017,12 +1101,23 @@ impl GuestDriver {
     }
 
     /// Queues a click on `node` for the guest. Returns `false` when it was not queued: the
-    /// guest is stopped, or too many events are waiting. A node of the frame shown is
-    /// activated ([`Action::Activate`]): a clickable box sends a click, a submitting button
-    /// its form's submit, a checkbox or switch its change; a disabled or pending button sends
-    /// nothing. A node the frame does not hold (yet) gets the click as it is.
+    /// guest is stopped, or too many events are waiting. A clickable node, a button and a
+    /// control of the frame shown are activated ([`Action::Activate`]): a clickable box sends
+    /// a click, a submitting button its form's submit, a checkbox or switch its change; a
+    /// disabled or pending button sends nothing. Any other node gets the click as it is.
     pub fn click(&self, node: NodeId) -> bool {
-        if self.inner.borrow().reader.tree().get(node).is_some() {
+        let activates = self
+            .inner
+            .borrow()
+            .reader
+            .tree()
+            .get(node)
+            .is_some_and(|n| {
+                n.props().clickable() == Some(true)
+                    || n.kind() == NodeKind::Known(Element::Button)
+                    || ControlKind::of(n.kind()).is_some()
+            });
+        if activates {
             return self.act(Action::Activate(node)).unwrap_or(false);
         }
         self.queue_events(encode_events(&[Event::Click { node }]))
@@ -1034,18 +1129,10 @@ impl GuestDriver {
         if inner.state.stopped().is_some() {
             return false;
         }
-        let queued = inner
-            .queue
-            .iter()
-            .filter(|i| matches!(i, Input::Events(_)))
-            .count();
-        if queued >= self.limits.max_queued_events {
+        if inner.queued_events() >= self.limits.max_queued_events {
             return false;
         }
-        inner.queue.push_back(Input::Events(events));
-        if let Some(w) = inner.waker.take() {
-            w.wake();
-        }
+        inner.push_events(events);
         true
     }
 
