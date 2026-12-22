@@ -343,8 +343,7 @@ struct TabUi {
     images: images::PageImages,
     /// What lays out the texts of interactive pages.
     texts: TextViews,
-    /// The links in view of the interactive page shown, as last drawn: none are kept while
-    /// anything else shows.
+    /// The links in view of the page shown, as last drawn.
     links: page::LinksInView,
     _subscription: Subscription,
 }
@@ -360,7 +359,7 @@ impl TabUi {
     fn no_page(&mut self) {
         self.scene = None;
         self.shown = None;
-        self.links.clear();
+        self.links.none();
         self.page_left();
     }
 }
@@ -1687,8 +1686,10 @@ impl BrowserWindow {
             // Its models and frames go with the view.
             ui.scene = None;
         }
-        if !matches!(output, PageOutput::Element(_)) {
-            ui.links.clear();
+        match output {
+            PageOutput::Document(_) => ui.links.document(),
+            // An element's frame notes its own; a scene has none.
+            PageOutput::Scene(_) | PageOutput::Element(_) => ui.links.none(),
         }
         let body = match output {
             PageOutput::Document(doc) => {

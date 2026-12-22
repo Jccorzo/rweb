@@ -229,7 +229,7 @@ fn serve_example() -> (tokio::runtime::Runtime, String) {
     (rt, origin)
 }
 
-/// The example driving its actions page itself, on a clock the test turns.
+/// The example driving its actions page and the page about an order itself, on a clock the test turns.
 fn serve_driving() -> (
     tokio::runtime::Runtime,
     String,
@@ -238,6 +238,7 @@ fn serve_driving() -> (
     let clock = rweb_server::pages::ManualClock::new();
     let config = rweb_server::http::ServerConfig::default()
         .with_page_runs("/orders/{id}/actions", rweb::meta::Runs::Server)
+        .with_page_runs("/orders/{id}/about", rweb::meta::Runs::Server)
         .with_page_clock(clock.clone());
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -1744,4 +1745,490 @@ async fn a_smoke_run_that_clicks_waits_for_the_answer(cx: &mut TestAppContext) {
         "{lines:?}"
     );
     assert!(h.update(cx, |w, _| status(w)).contains("Ada"));
+}
+
+// --- Text, links and images of an interactive page --------------------------------------------
+
+/// Whether an element of the page's image `id` with id `part` is drawn: `rweb-pixels`, or
+/// `rweb-alt`.
+fn image_draws(w: &mut gpui_kit::Window, id: &'static str, part: &'static str) -> bool {
+    w.within("page").within(id).try_find(part).is_some()
+}
+
+/// Opens the fixture's page of links and pictures on `server`, which answers every request but
+/// the page's as the test told it to.
+async fn open_links(cx: &mut TestAppContext, server: &scripted::Server) -> Harness {
+    use rweb_runtime::ahead::AheadLimits;
+    fixture::serve(server, "/links", "/links", CapabilityMask::EMPTY);
+    // Nothing held here expires by time.
+    let limits = RuntimeLimits::DEFAULT
+        .with_ahead(AheadLimits::DEFAULT.with_lifetime(Duration::from_secs(86_400)));
+    let h = open_limited(cx, Rc::new(server.clone()), limits);
+    go(&h, cx, "/links");
+    h.ready(cx).await;
+    h.frame(cx, |_, _| ());
+    h
+}
+
+/// The paths asked for ahead, in order; every request made was to the page's origin.
+fn asked_ahead(server: &scripted::Server) -> Vec<String> {
+    use rweb_protocol::http;
+    let requests = server.requests.borrow();
+    for r in requests.iter() {
+        assert!(r.url.starts_with(ORIGIN), "{} was asked for", r.url);
+    }
+    requests
+        .iter()
+        .filter(|r| {
+            r.headers
+                .iter()
+                .any(|(k, v)| k == http::HEADER_PURPOSE && v == http::PURPOSE_AHEAD)
+        })
+        .map(|r| r.url[ORIGIN.len()..].to_owned())
+        .collect()
+}
+
+#[gpui_kit::test]
+async fn a_link_of_a_page_is_followed_by_the_window_and_the_page_is_told_nothing(
+    cx: &mut TestAppContext,
+) {
+    let server = scripted::Server::default();
+    let h = open_links(cx, &server).await;
+    let guest = h.update(cx, |w, _| w.active().guest_page().unwrap());
+
+    // A click on the box around the text is the page's: an event waits for it.
+    h.frame(cx, |w, cx| {
+        w.within("page")
+            .click_at("box", gpui_kit::point(px(2.), px(2.)), cx);
+        assert!(guest.has_work(), "the click is sent to the page");
+    });
+    h.until(cx, "the count", |w, _| button(w, "n") == "1").await;
+    assert!(!guest.has_work());
+
+    // A click on a link in it is not: it is followed, and nothing is sent.
+    let (answer, body) = scripted::Answer::fed();
+    server.answer("/b", answer);
+    h.frame(cx, |w, cx| {
+        w.within("page").click("next", cx);
+        assert!(!guest.has_work(), "the page is told nothing");
+    });
+    body.push(&doc_bytes("/b", "B"));
+    body.close();
+    h.ready(cx).await;
+    assert_eq!(h.document_title(cx), "B");
+
+    // It is a navigation as any other: it has its place in the history.
+    fixture::serve_page(&server, "/links", "/links", CapabilityMask::EMPTY);
+    h.update(cx, |w, cx| w.back(cx));
+    h.ready(cx).await;
+    assert_eq!(h.update(cx, |w, _| button(w, "n")), "0");
+    let guest = h.update(cx, |w, _| w.active().guest_page().unwrap());
+
+    // With the keyboard: the links are reached in order, and Enter follows one.
+    let focused = |cx: &mut TestAppContext, id: &'static str| {
+        h.frame(cx, |w, _| w.within("page").find(id).focused())
+    };
+    h.frame(cx, |w, cx| {
+        w.within("page")
+            .click_at("box", gpui_kit::point(px(2.), px(2.)), cx)
+    });
+    h.until(cx, "the count", |w, _| button(w, "n") == "1").await;
+    for id in ["next", "away", "card"] {
+        h.press(cx, "tab", 1);
+        assert!(focused(cx, id), "{id}");
+    }
+    server.answer("/c", scripted::Answer::frames(&doc_bytes("/c", "C")));
+    h.frame(cx, |w, cx| {
+        w.press("enter", cx);
+        assert!(!guest.has_work(), "the page is told nothing");
+    });
+    h.ready(cx).await;
+    assert_eq!(h.document_title(cx), "C");
+}
+
+#[gpui_kit::test]
+async fn the_links_in_view_of_a_page_are_fetched_ahead_and_followed_at_once(
+    cx: &mut TestAppContext,
+) {
+    use rweb_browser::guest::{FramePhase, TakenBy, Takeover};
+    use rweb_protocol::frame::StreamFlags;
+    use rweb_runtime::ahead::AheadPhase;
+
+    let server = scripted::Server::default();
+    for path in ["/b", "/c"] {
+        let ahead = data_stream(StreamFlags::FRAME_ONLY, path, path, None);
+        server.answer(path, scripted::Answer::frames(&ahead));
+    }
+    let (load, body) = scripted::Answer::fed();
+    server.answer("/b", load);
+    let h = open_links(cx, &server).await;
+    assert_eq!(asked_ahead(&server), Vec::<String>::new());
+
+    // Once the page was left alone, its links in view on its own origin are fetched ahead, in
+    // its order; the one to another origin never is.
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(500));
+    h.until(cx, "both answers to be held", |w, _| {
+        let held = |e: &rweb_runtime::ahead::AheadEntry| matches!(e.phase, AheadPhase::Held { .. });
+        w.active().ahead().iter().filter(|e| held(e)).count() == 2
+    })
+    .await;
+    assert_eq!(asked_ahead(&server), ["/b", "/c"]);
+
+    // Following one draws it at once: the one request since is the load's own, unanswered.
+    h.frame(cx, |w, cx| w.within("page").click("next", cx));
+    h.frame(cx, |_, _| ());
+    assert_eq!(h.document_title(cx), "/b");
+    assert_eq!(server.requests_to("/b"), 2);
+    assert_eq!(
+        h.update(cx, |w, _| w.active().frame_phase()),
+        Some(FramePhase::Ahead { waiting: 0 })
+    );
+    body.push(&data_stream(StreamFlags::PAGE_DATA, "/b", "/b", None));
+    body.close();
+    h.until(cx, "the load to take over", |w, _| {
+        matches!(w.active().frame_phase(), Some(FramePhase::TakenOver(_)))
+    })
+    .await;
+    assert_eq!(
+        h.update(cx, |w, _| w.active().frame_phase()),
+        Some(FramePhase::TakenOver(Takeover::Matched {
+            by: TakenBy::Load,
+            delivered: 0
+        }))
+    );
+}
+
+#[gpui_kit::test]
+async fn a_scene_has_no_links_of_the_document_before_it(cx: &mut TestAppContext) {
+    use rweb::data::PageData;
+    use rweb_protocol::frame::StreamFlags;
+    let server = scripted::Server::default();
+    let doc = data_stream(StreamFlags::PAGE_DATA, "/doc", "Doc", Some("/b"));
+    server.answer("/doc", scripted::Answer::frames(&doc));
+    let camera = rweb::scene::Camera3d::perspective(45.0);
+    let scene = PageData::Scene(Box::new(rweb::scene::Scene3dDesc::new(camera)));
+    server.answer(
+        "/scene",
+        scripted::Answer::frames(&scripted::data_page("/scene", &scene)),
+    );
+    let h = open(cx, Rc::new(server.clone()));
+    for path in ["/doc", "/scene"] {
+        go(&h, cx, path);
+        h.ready(cx).await;
+        h.frame(cx, |_, _| ());
+    }
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    assert_eq!(asked_ahead(&server), Vec::<String>::new());
+}
+
+#[gpui_kit::test]
+async fn a_link_the_pointer_rests_on_is_fetched_ahead(cx: &mut TestAppContext) {
+    use rweb_protocol::frame::StreamFlags;
+    use rweb_runtime::ahead::AheadPhase;
+
+    let server = scripted::Server::default();
+    server.answer(
+        "/c",
+        scripted::Answer::frames(&data_stream(StreamFlags::FRAME_ONLY, "/c", "C", None)),
+    );
+    let h = open_links(cx, &server).await;
+
+    // Passing over a link is not resting on it, and one on another origin is never fetched.
+    let hover = |cx: &mut TestAppContext, id: &'static str| {
+        h.frame(cx, |w, cx| w.within("page").hover(id, cx));
+        cx.run_until_parked();
+    };
+    let wait = |cx: &mut TestAppContext, ms| {
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        cx.run_until_parked();
+    };
+    hover(cx, "next");
+    wait(cx, 40);
+    hover(cx, "away");
+    wait(cx, 100);
+    hover(cx, "next");
+    wait(cx, 40);
+    // The wait is for the link the pointer is on, whichever of the two says so first.
+    hover(cx, "card");
+    wait(cx, 60);
+    assert_eq!(asked_ahead(&server), Vec::<String>::new());
+    wait(cx, 40);
+    assert_eq!(asked_ahead(&server), ["/c"]);
+    h.until(cx, "the card's answer to be held", |w, _| {
+        w.active()
+            .ahead()
+            .iter()
+            .any(|e| e.path == "/c" && matches!(e.phase, AheadPhase::Held { .. }))
+    })
+    .await;
+}
+
+#[gpui_kit::test]
+async fn an_image_has_its_box_before_its_bytes_and_its_text_when_it_cannot_be_shown(
+    cx: &mut TestAppContext,
+) {
+    let server = scripted::Server::default();
+    let (dot, body) = scripted::Answer::fed();
+    server.answer("/dot.png", dot);
+    server.answer(
+        "/broken.png",
+        scripted::Answer::full(200, "image/png", b"<svg onload='x()'/>"),
+    );
+    let h = open_links(cx, &server).await;
+    let ledger = h.runtime.gpu_ledger(ORIGIN);
+    let bounds = |cx: &mut TestAppContext| {
+        h.frame(cx, |w, _| {
+            ["dot", "broken", "elsewhere", "card"].map(|id| w.within("page").find(id).bounds())
+        })
+    };
+    // Its box is there, empty, and it is an image to assistive technology.
+    h.until(cx, "the broken image", |_, _| {
+        server.requests_to("/broken.png") == 1 && server.requests_to("/dot.png") == 1
+    })
+    .await;
+    let before = bounds(cx);
+    for b in &before[..3] {
+        assert_eq!(b.size, size(px(60.), px(40.)));
+    }
+    h.frame(cx, |w, _| {
+        let image = w.within("page").find("dot");
+        assert_eq!(image.role(), Some(gpui_kit::Role::Image));
+        assert_eq!(image.label(), Some("A dot"));
+        assert!(!image_draws(w, "dot", "rweb-pixels"));
+        assert!(!image_draws(w, "dot", "rweb-alt"));
+        // One on another origin is never asked for: its text stands in its box.
+        assert!(image_draws(w, "elsewhere", "rweb-alt"));
+    });
+    assert_eq!(ledger.borrow().used(), 0);
+
+    // Its bytes come: its pixels are drawn in the same box, and charged for.
+    body.push(&rweb_3d::glb::png(6, 4, &[200; 6 * 4 * 4]));
+    body.close();
+    h.until(cx, "the pixels", |_, _| ledger.borrow().used() > 0)
+        .await;
+    h.until(cx, "the image", |_, _| true).await;
+    h.frame(cx, |_, _| ());
+    h.frame(cx, |w, _| {
+        assert!(image_draws(w, "dot", "rweb-pixels"));
+        assert!(!image_draws(w, "dot", "rweb-alt"));
+        assert!(image_draws(w, "broken", "rweb-alt"));
+        assert!(!image_draws(w, "broken", "rweb-pixels"));
+    });
+    assert_eq!(bounds(cx), before, "nothing moved");
+    asked_ahead(&server);
+
+    // Devtools say which could not be shown, and why.
+    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    h.frame(cx, |w, _| {
+        let stats = w.find("devtools-stats").label().unwrap_or("").to_owned();
+        assert!(stats.contains("image /broken.png: not shown: "), "{stats}");
+        assert!(
+            stats.contains("image http://elsewhere.test/dot.png: not shown: "),
+            "{stats}"
+        );
+        assert!(!stats.contains("image /dot.png"), "{stats}");
+    });
+    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+
+    // The page no longer shows it: its memory is given back.
+    h.frame(cx, |w, cx| {
+        w.within("page")
+            .click_at("box", gpui_kit::point(px(2.), px(2.)), cx)
+    });
+    h.until(cx, "the count", |w, _| button(w, "n") == "1").await;
+    h.frame(cx, |_, _| ());
+    assert_eq!(ledger.borrow().used(), 0);
+}
+
+#[gpui_kit::test]
+async fn an_image_over_a_bound_is_its_text_and_a_page_left_takes_its_images_with_it(
+    cx: &mut TestAppContext,
+) {
+    // Its bytes are over the limit.
+    let server = scripted::Server::default();
+    let png = rweb_3d::glb::png(6, 4, &[200; 6 * 4 * 4]);
+    server.answer("/dot.png", scripted::Answer::full(200, "image/png", &png));
+    fixture::serve(&server, "/links", "/links", CapabilityMask::EMPTY);
+    let mut limits = RuntimeLimits::DEFAULT;
+    limits.max_image_bytes = png.len() - 1;
+    let h = open_limited(cx, Rc::new(server.clone()), limits);
+    go(&h, cx, "/links");
+    h.ready(cx).await;
+    let alt = |cx: &mut TestAppContext| h.frame(cx, |w, _| image_draws(w, "dot", "rweb-alt"));
+    h.until(cx, "the image to be asked for", |_, _| {
+        server.requests_to("/dot.png") == 1
+    })
+    .await;
+    cx.run_until_parked();
+    assert!(alt(cx));
+
+    // One that is loading when its page is left arrives nowhere.
+    let server = scripted::Server::default();
+    let (dot, body) = scripted::Answer::fed();
+    server.answer("/dot.png", dot);
+    let h = open_links(cx, &server).await;
+    let ledger = h.runtime.gpu_ledger(ORIGIN);
+    h.until(cx, "the image to be asked for", |_, _| {
+        server.requests_to("/dot.png") == 1
+    })
+    .await;
+    server.answer("/b", scripted::Answer::frames(&doc_bytes("/b", "B")));
+    h.frame(cx, |w, cx| w.within("page").click("next", cx));
+    h.ready(cx).await;
+    body.push(&png);
+    body.close();
+    cx.run_until_parked();
+    h.frame(cx, |_, _| ());
+    assert_eq!(ledger.borrow().used(), 0);
+}
+
+#[gpui_kit::test]
+async fn the_images_of_a_document_load_as_a_page_s_do(cx: &mut TestAppContext) {
+    use rweb::data::PageData;
+    use rweb::doc::{DocBlock, Document, ImageBlock};
+    let server = scripted::Server::default();
+    let doc = Document::new()
+        .title("Pictures")
+        .block(DocBlock::heading(1, "Pictures"))
+        .block(DocBlock::Image(ImageBlock::new("/dot.png", "A dot")))
+        .block(DocBlock::Image(ImageBlock::new(
+            "http://elsewhere.test/dot.png",
+            "Elsewhere",
+        )));
+    server.answer(
+        "/doc",
+        scripted::Answer::frames(&scripted::data_page("/doc", &PageData::Document(doc))),
+    );
+    server.answer(
+        "/dot.png",
+        scripted::Answer::full(
+            200,
+            "image/png",
+            &rweb_3d::glb::png(6, 4, &[200; 6 * 4 * 4]),
+        ),
+    );
+    let h = open(cx, Rc::new(server.clone()));
+    let ledger = h.runtime.gpu_ledger(ORIGIN);
+    go(&h, cx, "/doc");
+    h.ready(cx).await;
+    h.until(cx, "the pixels", |_, _| ledger.borrow().used() > 0)
+        .await;
+    h.frame(cx, |_, _| ());
+    let shown = h.update(cx, |w, cx| {
+        let doc = w.document_view().unwrap().read(cx);
+        assert_eq!(
+            doc.image_sources(),
+            ["/dot.png", "http://elsewhere.test/dot.png"]
+        );
+        ["/dot.png", "http://elsewhere.test/dot.png"].map(|src| doc.has_image(src))
+    });
+    assert_eq!(shown, [true, false]);
+    asked_ahead(&server);
+
+    // Left, it gives their memory back.
+    server.answer("/b", scripted::Answer::frames(&doc_bytes("/b", "B")));
+    h.update(cx, |w, cx| w.click_link("/b", cx));
+    h.ready(cx).await;
+    h.frame(cx, |_, _| ());
+    assert_eq!(ledger.borrow().used(), 0);
+}
+
+/// What the page about an order shows and does, whoever runs it.
+async fn use_the_page_about_an_order(h: &Harness, cx: &mut TestAppContext, origin: &str) {
+    use gpui_kit::Role;
+    let ledger = h.runtime.gpu_ledger(origin);
+    h.frame(cx, |w, _| {
+        let mut page = w.within("page");
+        let title = page.find("title");
+        assert_eq!(title.role(), Some(Role::Heading));
+        assert_eq!(title.label(), Some("Order #1"));
+        // One text, with its runs; its links are links with their words' names.
+        let words = page.find("words");
+        assert_eq!(words.role(), Some(Role::Paragraph));
+        let label = words.label().unwrap().to_owned();
+        assert!(
+            label.contains("Keep the box: a return is free of charge while the label, RW-0001,"),
+            "{label}"
+        );
+        let link = page.find("handbook");
+        assert_eq!(link.role(), Some(Role::Link));
+        assert_eq!(link.label(), Some("handbook on packing and returns"));
+        // It is where its words are, inside the text.
+        let (text, at) = (words.bounds(), link.bounds());
+        assert!(
+            text.contains(&at.origin) && at.size.width < text.size.width,
+            "{at:?}"
+        );
+        assert_eq!(page.find("card").role(), Some(Role::Link));
+        let picture = page.find("picture");
+        assert_eq!(picture.bounds().size, size(px(240.), px(150.)));
+    });
+    h.until(cx, "the picture", |_, _| ledger.borrow().used() > 0)
+        .await;
+    h.frame(cx, |_, _| ());
+    h.frame(cx, |w, _| assert!(image_draws(w, "picture", "rweb-pixels")));
+
+    // Its handlers run beside the text: a click on the box, and a checkbox that adds to it.
+    h.frame(cx, |w, cx| {
+        w.within("page")
+            .click_at("note", gpui_kit::point(px(1.), px(1.)), cx)
+    });
+    h.until(cx, "the note", |w, _| {
+        button(w, "opened") == "Opened 1 times."
+    })
+    .await;
+    h.click(cx, "details");
+    h.until(cx, "the details", |w, _| {
+        button(w, "packing") == "How it was packed"
+    })
+    .await;
+
+    // The link in the clickable box leads to the order.
+    h.frame(cx, |w, cx| w.within("page").click("order", cx));
+    h.ready(cx).await;
+    assert_eq!(h.document_title(cx), "Order #1");
+}
+
+#[gpui_kit::test]
+async fn the_page_about_an_order_runs_as_a_guest(cx: &mut TestAppContext) {
+    let (_server, origin) = serve_guest_example();
+    let h = open(cx, network());
+    h.update(cx, |w, cx| {
+        w.submit(&format!("{origin}/orders/1/about"), cx)
+    });
+    h.ready(cx).await;
+    use_the_page_about_an_order(&h, cx, &origin).await;
+}
+
+#[gpui_kit::test]
+async fn the_page_about_an_order_is_driven_by_its_server(cx: &mut TestAppContext) {
+    let (_server, origin, _clock) = serve_driving();
+    let h = open(cx, network());
+    h.update(cx, |w, cx| {
+        w.submit(&format!("{origin}/orders/1/about"), cx)
+    });
+    h.ready(cx).await;
+    use_the_page_about_an_order(&h, cx, &origin).await;
+}
+
+#[gpui_kit::test]
+async fn a_link_of_the_server_s_first_frame_is_followed_before_the_page_runs(
+    cx: &mut TestAppContext,
+) {
+    use rweb_browser::guest::FramePhase;
+    let (_server, origin, _gate) = serve_gated_guest_example();
+    let h = open(cx, network());
+    h.update(cx, |w, cx| {
+        w.submit(&format!("{origin}/orders/1/about"), cx)
+    });
+    h.until(cx, "the server's first frame", |w, _| {
+        w.active().frame_phase() == Some(FramePhase::Shown { waiting: 0 })
+    })
+    .await;
+    h.frame(cx, |w, cx| w.within("page").click("order", cx));
+    h.ready(cx).await;
+    assert_eq!(h.document_title(cx), "Order #1");
 }

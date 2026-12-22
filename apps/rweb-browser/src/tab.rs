@@ -1773,7 +1773,7 @@ impl BrowserTab {
     /// Where the element with id `id` of the page last drawn leads, when it is a link:
     /// following it is [`BrowserTab::follow_link`], and the page is not asked.
     pub fn link(&self, id: &str) -> Option<String> {
-        self.page_element(id, |_, n| n.props().href().map(|u| u.as_str().to_owned()))?
+        self.page_element(id, |_, n| crate::page::link(n).map(str::to_owned))?
     }
 
     fn page_element<R>(&self, id: &str, read: impl Fn(NodeId, &rweb_view::Node) -> R) -> Option<R> {

@@ -422,6 +422,11 @@ impl DocumentFlow {
         &self.sources
     }
 
+    /// Whether the pixels of image `src` are here.
+    pub fn has_image(&self, src: &str) -> bool {
+        self.images.contains_key(src)
+    }
+
     /// The pixels the embedder has now, by source: each new one is supplied as
     /// [`DocumentFlow::set_image`] supplies it, and the pixels of any other are let go (its
     /// image is a placeholder again, of the size it had).

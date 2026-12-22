@@ -212,19 +212,31 @@ fn text_field(n: &Node) -> Option<bool> {
     }
 }
 
-/// The links of an interactive page that the last frame drew in view, in its order, each once:
-/// what may be fetched ahead at idle. A link counts when any of it is inside what clips the
-/// page. Cheap to clone: every clone is the same one.
-#[derive(Clone, Default)]
+/// Which links are in view: what may be fetched ahead at idle. For an interactive page, those
+/// the last frame drew in view, in its order, each once; a link counts when any of it is inside
+/// what clips the page. `None` while a document shows: its view knows its own. Cheap to clone:
+/// every clone is the same one.
+#[derive(Clone)]
 pub(super) struct LinksInView(Rc<RefCell<Option<Vec<String>>>>);
 
+impl Default for LinksInView {
+    fn default() -> Self {
+        Self(Rc::new(RefCell::new(Some(Vec::new()))))
+    }
+}
+
 impl LinksInView {
-    /// No interactive page shows.
-    pub(super) fn clear(&self) {
+    /// None: what shows has no links, or a frame is about to note its own.
+    pub(super) fn none(&self) {
+        *self.0.borrow_mut() = Some(Vec::new());
+    }
+
+    /// The document view's.
+    pub(super) fn document(&self) {
         *self.0.borrow_mut() = None;
     }
 
-    /// The first `max`; `None` while no interactive page shows.
+    /// The first `max`; `None` when the document view is to be asked.
     pub(super) fn first(&self, max: usize) -> Option<Vec<String>> {
         let links = self.0.borrow();
         Some(links.as_ref()?.iter().take(max).cloned().collect())
@@ -288,7 +300,7 @@ pub(super) fn element(
 ) -> AnyElement {
     let tree = frame.tree();
     let mut out = Vec::new();
-    *drawn.links.0.borrow_mut() = Some(Vec::new());
+    drawn.links.none();
     let page = Page {
         frame,
         drawn,
@@ -364,10 +376,21 @@ impl Page<'_> {
                 out.push(match self.drawn.images.look(src) {
                     Look::Coming => d.into_any_element(),
                     Look::Pixels(image) => d
-                        .child(img(image).size_full().object_fit(ObjectFit::Contain))
+                        .child(
+                            img(image)
+                                .object_fit(ObjectFit::Contain)
+                                .size_full()
+                                .id("rweb-pixels")
+                                .test_support(),
+                        )
                         .into_any_element(),
                     Look::Alt => d
-                        .child(SharedString::from(alt.to_owned()))
+                        .child(
+                            div()
+                                .id("rweb-alt")
+                                .test_support()
+                                .child(SharedString::from(alt.to_owned())),
+                        )
                         .into_any_element(),
                 });
             }

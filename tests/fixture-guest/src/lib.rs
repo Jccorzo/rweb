@@ -1,7 +1,7 @@
 //! Interactive pages the browser's tests run as a guest module (`docs/GUEST.md`): a counter,
 //! a page with every style, a page whose labels follow its state, a counter that outgrows a
-//! text bound, a page nested too deep, a page that writes a text input's value, and pages that
-//! use a capability (`Navigator`,
+//! text bound, a page nested too deep, a page that writes a text input's value, a page of
+//! links and images, and pages that use a capability (`Navigator`,
 //! `ClipboardRead`).
 //!
 //! ```text
@@ -214,6 +214,55 @@ pub fn draft(window: &mut Window, cx: &mut App) -> Div {
         )
 }
 
+/// Where the pictures of [`links`] are: one its server has, one it answers with something else,
+/// and one on another origin.
+pub const PICTURES: [&str; 3] = ["/dot.png", "/broken.png", "http://elsewhere.test/dot.png"];
+
+/// Text with links inside a box that counts its clicks, a card that is a link, and pictures
+/// (the first is shown until the box is clicked).
+#[page("/links")]
+pub fn links(window: &mut Window, cx: &mut App) -> Div {
+    let state = window.use_keyed_state("count", cx, |_, _| Big { n: 0 });
+    let n = state.read(cx).n;
+    let inc = state.clone();
+    let [dot, broken, elsewhere] = PICTURES;
+    let mut page = v_flex()
+        .id("root")
+        .child(div().id("n").child(format!("{n}")))
+        .child(
+            div()
+                .id("box")
+                .p_2()
+                .on_click(move |_, _, cx| {
+                    inc.update(cx, |v, cx| {
+                        v.n += 1;
+                        cx.notify();
+                    });
+                })
+                .child(
+                    paragraph()
+                        .id("text")
+                        .child("Go to the ")
+                        .child(link("/b", "next page").id("next"))
+                        .child(", or to ")
+                        .child(link("http://elsewhere.test/", "another site").id("away"))
+                        .child("."),
+                ),
+        )
+        .child(
+            link_box("/c")
+                .id("card")
+                .child(heading(2).child("A card"))
+                .child(paragraph().child("All of it leads there.")),
+        )
+        .child(image(broken, 60, 40, "Broken").id("broken"))
+        .child(image(elsewhere, 60, 40, "Elsewhere").id("elsewhere"));
+    if n == 0 {
+        page = page.child(image(dot, 60, 40, "A dot").id("dot"));
+    }
+    page
+}
+
 /// Where [`navigate`] asks to go: `place` on another origin.
 pub const ELSEWHERE: &str = "http://localhost:4000";
 
@@ -294,5 +343,5 @@ pub async fn server_word() -> Result<String, RpcError> {
 }
 
 rweb::guest_pages!(
-    counter, styled, labels, growing, too_deep, navigate, clipboard, draft
+    counter, styled, labels, growing, too_deep, navigate, clipboard, draft, links
 );

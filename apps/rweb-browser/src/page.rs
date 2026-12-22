@@ -250,10 +250,19 @@ pub fn runs(tree: &Tree, id: NodeId) -> Vec<Run<'_>> {
                     Some(Element::Text) | None => None,
                     kind => kind,
                 },
-                href: n.props().href().map(|u| u.as_str()),
+                href: link(n),
             })
         })
         .collect()
+}
+
+/// Where `node` leads, when it is a link (a run of a text, or a box): the window follows it,
+/// and the page is told nothing of it.
+pub fn link(node: &Node) -> Option<&str> {
+    match node.kind().drawn() {
+        Some(Element::Link | Element::LinkBox) => node.props().href().map(|u| u.as_str()),
+        _ => None,
+    }
 }
 
 /// What a node draws.
