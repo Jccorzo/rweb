@@ -81,8 +81,9 @@ The example server listens on `127.0.0.1:3000` (or `RWEB_ADDR`). It offers the m
 tool wrote into its target directory
 (`wasm32-unknown-unknown/guest/rweb_example_orders_guest.wasm`), or the file `RWEB_GUEST_MODULE`
 names (empty: none), and loads the wasm shell from `RWEB_SHELL_DIR` when it is set
-([`WEB.md`](WEB.md)). Its interactive page runs only as a guest, so without a module it does not
-start: it says so, and names the command that builds one. It serves `Server::router` with the
+([`WEB.md`](WEB.md)). Its interactive page runs as a guest, so without a module it does not
+start: it says so, and names the command that builds one. With `RWEB_SERVER_DRIVEN=1` that page
+runs on the server instead (section 5), and it needs no module. It serves `Server::router` with the
 3D showroom's model files added (`rweb_example_orders::router`).
 
 ## 2. What the server is built from

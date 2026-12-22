@@ -62,8 +62,8 @@ pub fn order_actions(id: u64, window: &mut Window, cx: &mut App) -> Div {
 interactive page that calls both server functions from click handlers, a 25,000-word handbook
 (`/handbook`) for the document view, a 3D showroom (`/showroom`) whose models the server
 generates at start, two server functions (one idempotent), shared types, a
-server-only store and secrets that never reach clients. Its interactive page runs only as its
-guest module, so build that first; then run it with `cargo run -p rweb-example-orders` and ask
+server-only store and secrets that never reach clients. Its interactive page runs as its
+guest module (or on the server, with `RWEB_SERVER_DRIVEN=1`), so build that first; then run it with `cargo run -p rweb-example-orders` and ask
 for one URL three ways:
 
 ```sh
