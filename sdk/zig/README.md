@@ -54,8 +54,9 @@ is an error.
 A long list (`.list`, with `.total_rows` and `.row_height`) holds some of its rows (`.row`, each
 with its `.row_index`), in order, and a `.list_rest` after them while it does not hold them all
 (`docs/VIEW.md`, section 16). `viewport` says which rows the browser needs, from `rows.first` to
-`rows.last`: the page removes the others and inserts the new ones at their places. A `.scroll`
-box needs nothing of the page.
+`rows.last`: the page removes the others and inserts the new ones at their places. The list in the
+page's tree has them all: a range it does not have, because it got shorter meanwhile, is dropped,
+and the browser asks again. A `.scroll` box needs nothing of the page.
 
 Requests (`page.request(.{ .store_get = "count" })`) return their number; their answers come
 to `answer` once each, with the command they answer. A request needing a capability the page

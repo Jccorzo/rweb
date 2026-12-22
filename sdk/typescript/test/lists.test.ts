@@ -127,7 +127,9 @@ test("a page hears which rows a list needs, while the list has them", () => {
   const page = livePage<State>({
     route: "/orders",
     start: () => ({ rows: [0, 1], total: 100, heard: [] }),
-    render: ({ rows, total }) => box({ clickable: true, key: "fewer" }, long(total, rows, { key: "orders" })),
+    render: ({ rows, total }) =>
+      // Said of what is no list, `total_rows` means nothing.
+      box({ clickable: true, key: "fewer", total_rows: 100 }, box({ clickable: true, key: "more" }), long(total, rows, { key: "orders" })),
     on: {
       viewport: {
         orders: (state, { type, key, first, last }) => ({
@@ -135,27 +137,46 @@ test("a page hears which rows a list needs, while the list has them", () => {
           rows: Array.from({ length: last - first + 1 }, (_, i) => first + i),
           heard: [...state.heard, [type, key, first, last]],
         }),
+        fewer: (state, { key }) => ({ ...state, heard: [...state.heard, [key, "is no list"]] }),
       },
-      click: { fewer: (state) => ({ ...state, total: 10, rows: [] }) },
+      click: { fewer: (state) => ({ ...state, total: 10, rows: [] }), more: (state) => ({ ...state, total: 5000 }) },
     },
   });
   const start = page.start({ path: "/orders", params: {}, query: new URLSearchParams(), request: NOBODY } as never) as State;
   let heard: readonly unknown[] = [];
   const run = new PageRun<State>({ ...page, render: (s) => ((heard = s.heard), page.render(s)) }, { path: "/orders" } as never, start);
   run.first();
-  const list = 2;
+  const list = 3;
   const send = (event: ViewEvent) => {
     run.input([{ input: "event", event, bytes: 5 }], NOBODY);
     return run.take();
   };
   assert.ok(send({ event: "viewport", node: list, first: 40, last: 42 }) !== undefined);
   assert.deepEqual(heard, [["viewport", "orders", 40, 42]]);
-  // About a node that is no list, or rows the list does not have.
-  assert.equal(send({ event: "viewport", node: 1, first: 0, last: 1 }), undefined);
-  assert.equal(send({ event: "viewport", node: list, first: 100, last: 101 }), undefined);
-  // It became shorter since the browser drew it: the rows it still has are asked for.
+  assert.ok(send({ event: "viewport", node: list, first: 98, last: 99 }) !== undefined);
+  // About a node that is no list, from a later row to an earlier, or rows the list does not have.
+  const late: readonly (readonly [number, number, number])[] = [
+    [1, 0, 1],
+    [9999, 0, 1],
+    [list, 7, 6],
+    [list, 99, 100],
+    [list, 100, 101],
+  ];
+  const ignored = (cases: typeof late) => {
+    const before = heard.length;
+    for (const [node, first, last] of cases) assert.equal(send({ event: "viewport", node, first, last }), undefined, `${node}: ${first} to ${last}`);
+    assert.equal(heard.length, before);
+  };
+  ignored(late);
+  // As many as a list holds at once, and one more.
+  assert.ok(send({ event: "click", node: 2 }) !== undefined);
+  assert.ok(send({ event: "viewport", node: list, first: 5, last: 1004 }) !== undefined);
+  assert.deepEqual(heard.at(-1), ["viewport", "orders", 5, 1004]);
+  ignored([[list, 5, 1005]]);
+  // It became shorter since the browser drew it: the browser asks again, for what it has.
   assert.ok(send({ event: "click", node: 1 }) !== undefined);
-  assert.ok(send({ event: "viewport", node: list, first: 8, last: 30 }) !== undefined);
+  ignored([[list, 8, 30]]);
+  assert.ok(send({ event: "viewport", node: list, first: 8, last: 9 }) !== undefined);
   assert.deepEqual(heard.at(-1), ["viewport", "orders", 8, 9]);
   assert.equal(run.end, undefined);
 });

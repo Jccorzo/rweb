@@ -132,7 +132,8 @@ page of a user who did nothing wrong. The Rust server has no bound on events but
 ## 6. Easy to get wrong
 
 - **A long list's `viewport`** says which rows the user is about to see (`VIEW.md`, section 16).
-  Bound it by the list as it is now, not as it was when the browser asked. Answer it by holding
+  Drop one for rows the list does not have as it is now, whatever it had when the browser asked:
+  the browser asks again once it knows (`GUEST.md`, section 2). Answer the others by holding
   those rows at the next render, each with a `key`, and never by holding all of them: the reader
   refuses more than `max_list_rows`.
 - **The origin check** compares `Origin` with the request's own `Host`. Behind a proxy that
@@ -173,12 +174,13 @@ any language:
 
 The file's `about` says what each part means. It covers the numbers of requests, an answer that is
 lost, a body cut short, each check of section 4 failed alone and with another, origins and hosts,
-bodies over the limit or that do not decode, events the page does not take, a form, a user who is
-refused, and the leave. It leaves out what one request after the other on one page cannot show: an
-answer that stays open (`busy`, a request that comes meanwhile), what a page asks of the browser,
-time (a page that expires), the table's bound, a load given up before its end, and a page whose
-code fails. Its page has no control but a text input: a `value`, a `change` and the other controls
-are left out too. Check those with pages of your own and a clock the test sets.
+bodies over the limit or that do not decode, events the page does not take, a form, the rows of a
+long list, a user who is refused, and the leave. It leaves out what one request after the other on
+one page cannot show: an answer that stays open (`busy`, a request that comes meanwhile), what a
+page asks of the browser, time (a page that expires), the table's bound, a load given up before
+its end, and a page whose code fails. Its page has no control but a text input: a `value`, a
+`change` and the other controls are left out too. Check those with pages of your own and a clock
+the test sets.
 
 `apps/rweb-browser/tests/node_driven.rs` runs the file against both servers here, and takes a
 browser tab through the same page. Last, open the page in the desktop browser.

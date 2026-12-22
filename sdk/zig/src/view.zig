@@ -780,6 +780,15 @@ pub const Tree = struct {
         return .{ .element = n.element, .parent = n.parent, .text = n.text.items, .props = n.props.items };
     }
 
+    /// Whether node `id` is a list that has the rows from `first` to `last`, no more than a list
+    /// holds at once: what the page takes of a `viewport` event, which may be about the list as
+    /// it was.
+    pub fn hasRows(t: *const Tree, id: NodeId, first: u32, last: u32) bool {
+        const list = t.nodes.getPtr(id) orelse return false;
+        return isOne(list.element, &.{.list}) and first <= last and
+            last < list.number(.total_rows) and last - first < t.limits.max_list_rows;
+    }
+
     pub const NodeView = struct {
         element: u32,
         parent: NodeId,

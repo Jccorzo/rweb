@@ -59,16 +59,7 @@ const READERS: { readonly [E in EventName]: Reads<E> } = {
     }
     return { event: "submit", node, fields };
   },
-  viewport: (r, node, limits) => {
-    const at = r.offset;
-    const first = r.uleb();
-    const last = r.uleb();
-    if (last < first) throw new ViewError("bad_range", `a range of rows from ${first} to ${last}`, { offset: at });
-    if (last - first >= limits.maxListRows) {
-      throw new ViewError("too_many_rows", `a range of ${last - first + 1} rows, over the limit of ${limits.maxListRows}`, { offset: at });
-    }
-    return { event: "viewport", node, first, last };
-  },
+  viewport: (r, node) => ({ event: "viewport", node, first: r.uleb(), last: r.uleb() }),
 };
 
 const NAME_BY_TAG = new Map<number, EventName>((Object.keys(EVENTS) as EventName[]).map((name) => [EVENTS[name].tag, name]));

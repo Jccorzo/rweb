@@ -36,7 +36,8 @@ const CHUNK: u32 = 256;
 pub struct RowRange {
     /// The first row, counted from 0.
     pub first: u32,
-    /// The last row (never before the first).
+    /// The last row, itself one of them. An event may carry any two numbers: whether a list has
+    /// such rows is [`crate::control::taken`]'s to say.
     pub last: u32,
 }
 

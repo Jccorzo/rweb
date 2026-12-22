@@ -74,8 +74,6 @@ test("an event that is not exactly one is refused, with its code and where", () 
     ["more fields than a form has", event(7, [1, 2]), "too_many_controls", 3],
     ["fewer fields than it says", event(7, [1, 1]), "unexpected_end", 4],
     ["a submit over the limit", event(7, new Array(13).fill(1)), "submit_too_large", 0],
-    ["rows from a later to an earlier", event(17, [3, 7, 6]), "bad_range", 3],
-    ["more rows than the limit", event(17, [3, 7, 10]), "too_many_rows", 3],
     ["rows with no last", event(17, [3, 7]), "unexpected_end", 4],
     ["rows with more after them", event(17, [3, 7, 8, 9]), "trailing_bytes", 5],
     ["more events than the limit", Uint8Array.of(1, 1, 2, 1, 1, 2, 1, 1, 2), "too_many_ops", 6],

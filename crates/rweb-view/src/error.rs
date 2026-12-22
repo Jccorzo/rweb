@@ -309,13 +309,6 @@ pub enum ErrorKind {
     },
     /// A list that does not hold all its rows and has no `list_rest` to say so.
     MissingRest(NodeId),
-    /// A viewport event whose first row is after its last.
-    BadRange {
-        /// The first.
-        first: u32,
-        /// The last.
-        last: u32,
-    },
 }
 
 impl ErrorKind {
@@ -372,7 +365,6 @@ impl ErrorKind {
             Self::ListTooHigh { .. } => "list_too_high",
             Self::ListTooDeep { .. } => "list_too_deep",
             Self::MissingRest(_) => "missing_rest",
-            Self::BadRange { .. } => "bad_range",
         }
     }
 }
@@ -538,9 +530,6 @@ impl fmt::Display for ErrorKind {
                 f,
                 "list {node} does not hold all its rows and does not say so"
             ),
-            Self::BadRange { first, last } => {
-                write!(f, "a range of rows from {first} to {last}")
-            }
         }
     }
 }

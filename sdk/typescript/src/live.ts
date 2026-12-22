@@ -455,10 +455,8 @@ export class PageRun<S> {
         });
       case "submit":
         return call<SubmitEvent>("submit", on.submit, (b) => ({ ...b, ...submitted(this.page.route, this.fields(event.node, event.fields)) }));
-      case "viewport": {
-        const last = Math.min(event.last, rowsOf(tree.get(event.node)!) - 1);
-        return call<ViewportEvent>("viewport", on.viewport, (b) => ({ ...b, type: "viewport", first: event.first, last }));
-      }
+      case "viewport":
+        return call<ViewportEvent>("viewport", on.viewport, (b) => ({ ...b, type: "viewport", first: event.first, last: event.last }));
       case "unknown":
         return;
     }
@@ -597,8 +595,10 @@ export class PageRun<S> {
       case "submit":
         return elementOfTag(node.kind.element) === "form" && [...within(tree, event.node)].some(([, n]) => elementOfTag(n.kind.element) === "button" && flag(n, "submits") && !isOff(n));
       case "viewport":
-        // The list may have fewer rows by now.
-        return elementOfTag(node.kind.element) === "list" && event.first < rowsOf(node);
+        // The list may have fewer rows by now: the browser asks again once it knows.
+        return (
+          elementOfTag(node.kind.element) === "list" && event.first <= event.last && event.last < rowsOf(node) && event.last - event.first < this.limits.maxListRows
+        );
       case "unknown":
         return false;
     }

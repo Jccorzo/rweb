@@ -62,8 +62,9 @@ handler's to check.
 (`row_height`), and holds `row`s, each with its `row_index` and a `key`, then a `list_rest` that
 says there are more. Its `viewport` handler gets `first` and `last`, the rows the browser needs
 now ([`docs/VIEW.md`](../../docs/VIEW.md), section 16): keep them in the state and draw those. The
-range is within the list as it was drawn last, and at most 1,000 rows long. A `scroll` box needs
-no handler: the browser scrolls it.
+list as it was drawn last has all of them, at most 1,000: a range it does not have, because it got
+shorter meanwhile, is dropped, and the browser asks again. A `scroll` box needs no handler: the
+browser scrolls it.
 
 **Asking the browser.** `ctx.store.get`, `set` and `remove` use the origin's store in the browser
 (capability `OriginKvStore`), `ctx.navigate` sends it elsewhere (`Navigator`), and `ctx.log`

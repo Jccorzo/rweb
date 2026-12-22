@@ -2,7 +2,7 @@
 // checks, and an action not everybody may take. Its state is plain data; every handler takes it
 // and gives the next one, and `render` draws whatever it is given.
 
-import { box, button, form, heading, link, livePage, paragraph, px, Refusal, strong, text, text_input } from "../../../sdk/typescript/dist/src/index.js";
+import { box, button, form, heading, link, list, list_rest, livePage, paragraph, px, Refusal, row, strong, text, text_input } from "../../../sdk/typescript/dist/src/index.js";
 
 interface Item {
   readonly id: number;
@@ -16,7 +16,12 @@ interface Basket {
   readonly next: number;
   /** What was wrong with the last submit. */
   readonly problem: string | undefined;
+  /** The things bought before that the browser needs now: from which to which, counted from 0. */
+  readonly before: { readonly first: number; readonly last: number };
 }
+
+/** How many things were bought before. */
+const BEFORE = 2000;
 
 const start: Basket = {
   count: 0,
@@ -26,13 +31,14 @@ const start: Basket = {
   ],
   next: 3,
   problem: undefined,
+  before: { first: 0, last: 1 },
 };
 
 /** What makes a node one to click, with the role that says so. */
 const clicked = { clickable: true, role: "button" } as const;
 
-/** One row of the list. Its key names the item, so a row keeps its place in the browser when others go. */
-function row(item: Item) {
+/** One item. Its key names it, so it keeps its place in the browser when others go. */
+function shown(item: Item) {
   return box(
     { key: `item-${item.id}`, flow: "row", align: "center", gap: px(8) },
     box({}, text(item.name)),
@@ -43,12 +49,12 @@ function row(item: Item) {
 export const basket = livePage<Basket>({
   route: "/basket",
   start: () => start,
-  render: ({ count, items, problem }) =>
+  render: ({ count, items, problem, before }) =>
     box(
       { key: "basket", flow: "column", padding_top: px(16), padding_right: px(16), padding_bottom: px(16), padding_left: px(16), gap: px(8) },
       box({ key: "count" }, text(`Clicked ${count} times`)),
       button({ key: "add-one", ...clicked }, text("Click")),
-      box({ key: "items", flow: "column", gap: px(4) }, ...items.map(row)),
+      box({ key: "items", flow: "column", gap: px(4) }, ...items.map(shown)),
       form(
         { key: "new-item", flow: "column", gap: px(8) },
         text_input("", { key: "name", name: "name", label: "Item", placeholder: "What to buy", max_length: 40 }),
@@ -66,6 +72,14 @@ export const basket = livePage<Basket>({
         link("a note", { key: "to-note", href: "/note" }),
         text(" of what else to buy."),
       ),
+      // As long as it is, the page holds only the rows near what the user sees.
+      list(
+        { key: "before", total_rows: BEFORE, row_height: 24 },
+        ...Array.from({ length: before.last - before.first + 1 }, (_, i) => before.first + i).map((i) =>
+          row({ key: `before-${i}`, row_index: i }, text(`Bought before: ${i + 1}`)),
+        ),
+        list_rest({}, text(`${BEFORE} in all`)),
+      ),
     ),
   on: {
     click: {
@@ -77,6 +91,9 @@ export const basket = livePage<Basket>({
         if (ctx.request.cookie("session") === undefined) throw new Refusal("Sign in to empty the basket.");
         return { ...s, items: [] };
       },
+    },
+    viewport: {
+      before: (s, { first, last }) => ({ ...s, before: { first, last } }),
     },
     submit: {
       "new-item": (s, e) => {

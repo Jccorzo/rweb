@@ -3,8 +3,8 @@
 //! older reader draws, and what they are in HTML.
 
 use rweb_view::{
-    Desc, DescContent, Element, Error, ErrorKind, Event, Limits, NodeId, NodeKind, Op, Producer,
-    Prop, PropEntry, Props, RowRange, Tree, decode_events, encode, encode_events, html, parse_ops,
+    Desc, DescContent, Element, ErrorKind, Event, Limits, NodeId, NodeKind, Op, Producer, Prop,
+    PropEntry, Props, RowRange, Tree, decode_events, encode, encode_events, html, parse_ops,
 };
 
 /// A page with a list of 100 rows that holds two of them, and a scroll container of each axis.
@@ -319,50 +319,19 @@ fn a_list_is_inside_a_row_of_another_and_no_deeper() {
 }
 
 #[test]
-fn a_viewport_event_is_a_range_a_list_could_hold() {
-    let event = |first, last| Event::Viewport {
+fn a_viewport_event_is_its_list_and_two_numbers() {
+    // Whether the list has such rows is for the page that drew it to say (`control::taken`).
+    let events = [(0, 0), (7, 60), (8, 7), (0, u32::MAX)].map(|(first, last)| Event::Viewport {
         node: id(2),
         rows: RowRange { first, last },
-    };
-    let decode = |events: &[Event], limits: &Limits| decode_events(&encode_events(events), limits);
-    let max = Limits::DEFAULT.max_list_rows as u32;
-    let good = [
-        event(0, 0),
-        event(7, 60),
-        event(5, 4 + max),
-        event(u32::MAX, u32::MAX),
-    ];
-    assert_eq!(decode(&good, &Limits::DEFAULT), Ok(good.to_vec()));
-    let refused = |e: Event, kind: ErrorKind| {
-        assert_eq!(
-            decode(&[e], &Limits::DEFAULT),
-            Err(Error { offset: 3, kind })
-        );
-    };
-    refused(event(8, 7), ErrorKind::BadRange { first: 8, last: 7 });
-    for last in [5 + max, u32::MAX] {
-        refused(
-            event(5, last),
-            ErrorKind::TooManyRows {
-                node: id(2),
-                limit: Limits::DEFAULT.max_list_rows,
-            },
-        );
-    }
-    refused(
-        event(0, u32::MAX),
-        ErrorKind::TooManyRows {
-            node: id(2),
-            limit: Limits::DEFAULT.max_list_rows,
-        },
-    );
-    // Its payload is exactly the list and two numbers.
+    });
+    let decode = |bytes: &[u8]| decode_events(bytes, &Limits::DEFAULT);
+    assert_eq!(decode(&encode_events(&events)), Ok(events.to_vec()));
     for (bytes, kind) in [
         (&[17, 2, 2, 0][..], ErrorKind::UnexpectedEnd),
         (&[17, 4, 2, 0, 1, 1][..], ErrorKind::TrailingBytes),
     ] {
-        let got = decode_events(bytes, &Limits::DEFAULT);
-        assert_eq!(got.map_err(|e| e.kind), Err(kind));
+        assert_eq!(decode(bytes).map_err(|e| e.kind), Err(kind));
     }
 }
 

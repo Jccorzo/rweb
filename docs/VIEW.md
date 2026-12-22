@@ -154,11 +154,10 @@ UTF-8):
 | 3 | an option chosen (a radio group or select) | the option's `value` |
 | 4 | no option chosen | nothing |
 
-Any other byte is `bad_state`. A `viewport` whose first row is after its last is `bad_range`, and
-one of more than `max_list_rows` rows `too_many_rows`. Sections 14 and 16 say when each event is
-sent and what the counts mean. An unknown event with an odd tag is kept as unknown (its node and
-the rest of its payload) for the receiver to ignore; an unknown even tag is `unknown_record`. The
-batch limits on bytes and records apply.
+Any other byte is `bad_state`. Sections 14 and 16 say when each event is sent and what the counts
+mean, and `docs/GUEST.md`, section 2, which of them a page does not take. An unknown event with an
+odd tag is kept as unknown (its node and the rest of its payload) for the receiver to ignore; an
+unknown even tag is `unknown_record`. The batch limits on bytes and records apply.
 
 ## 3. Applying a batch
 
@@ -266,7 +265,7 @@ Limits are always on. One `Limits` value is passed to every decode, apply and re
 | `max_url_bytes` | 8 KiB | one URL (as long as the browser follows) |
 | `max_image_side` | 8,192 | the pixels of an image's width, and of its height |
 | `max_images` | 256 | images in the tree |
-| `max_list_rows` | 1,000 | rows a list holds at once, and rows one `viewport` event asks for |
+| `max_list_rows` | 1,000 | rows a list holds at once, and the most a `viewport` event can ask for |
 | `max_total_rows` | 1,000,000 | rows a list says it has |
 | `max_row_height` | 8,192 | the pixels a list says a row is high |
 | `max_list_height` | 8,388,608 | the pixels of a list: its rows times the height it says they have |
@@ -298,7 +297,6 @@ Every refusal is an error code and a byte offset into the batch:
 | `url_too_long`, `out_of_range` | the operation's record |
 | `edits_backwards`, `edits_ahead` | the record of the operation that carries the count |
 | `submit_too_large` | the event's record |
-| `bad_range`, `too_many_rows` (in an event) | the first row's first byte |
 | `unattached`, `too_many_nodes`, `tree_too_large`, `too_many_images`, `misplaced`, `too_many_options`, `duplicate_name`, `too_many_controls`, `missing_property`, `too_many_runs`, `list_too_deep`, `list_too_high`, `too_many_rows`, `row_outside`, `row_order`, `missing_rest`, `too_deep` (at the end) | the batch's length (`too_many_controls` in a submit event: its number of fields) |
 
 ## 6. What a reader does with what it does not know
@@ -995,6 +993,12 @@ while it has the same `key`, or, without keys, only its place among the rows hel
 keys. An answer for a place the user has left still applies, puts its rows at their places, and
 moves nothing. A page may hold more or fewer rows than it was asked for, and rows elsewhere too
 (the first ones, say). The event says what is needed, not what must be done.
+
+The page takes the event when the list, as the page drew it last, has every row of the range, and
+they are no more than `max_list_rows`; `rweb_view::control::taken` is the rule. The list may have
+got shorter while the event was on its way. Such an event runs nothing and is no error, and the
+reader asks again when it draws the list with its new number of rows: what it asked of a list of
+another length it no longer waits for.
 
 `rweb_view::list` is all of this but the drawing: where rows are (`RowHeights`), when to ask and
 for what (`ListRows`), and what keeps the user's place (`Landmark`). The desktop browser and the

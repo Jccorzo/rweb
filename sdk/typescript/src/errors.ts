@@ -69,8 +69,6 @@ export type ViewErrorCode =
   | "list_too_deep"
   /** A list that does not hold all its rows and does not say so. */
   | "missing_rest"
-  /** A viewport event whose first row is after its last. */
-  | "bad_range"
   // A producer's own.
   /** A property or element name the vocabulary does not have. */
   | "unknown_name"

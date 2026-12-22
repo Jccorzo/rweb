@@ -503,6 +503,17 @@ mod tests {
     }
 
     #[test]
+    fn a_list_that_got_shorter_while_it_was_asked_is_asked_again() {
+        let mut s = Shown::new();
+        assert_eq!(s.draw(None, 10_050, true), [(2, rows(490, 514))]);
+        assert_eq!(s.draw(None, 10_050, true), []);
+        // The page takes no question for rows it has no more, so nothing comes of that one.
+        s.patch("set 2 total_rows=505");
+        assert_eq!(s.draw(None, 10_050, true), [(2, rows(490, 504))]);
+        assert_eq!(s.draw(None, 10_050, true), []);
+    }
+
+    #[test]
     fn one_list_asks_before_the_browser_draws_and_another_the_next_time() {
         let mut s = Shown::new();
         // The page's end: the container shows, and the end of the list above it.

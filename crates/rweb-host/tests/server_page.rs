@@ -708,6 +708,49 @@ fn the_rows_lists_need_are_asked_for_in_the_next_call_the_newest_range_only() {
 }
 
 #[test]
+fn a_fast_scroll_is_a_few_events_however_long_an_answer_takes() {
+    // What every server takes in one request (docs/PROTOCOL.md, section 11.2).
+    const TAKEN: u32 = 2048;
+    let live = Live::open();
+    let rows = |first| RowRange {
+        first,
+        last: first + 20,
+    };
+    let list = |id: u32| {
+        format!(
+            "create {id} list fallback=box\nset {id} total_rows=100000 row_height=20\n\
+             create {0} list_rest fallback=box\ninsert {id} 0 {0}\ninsert 1 0 {id}\n",
+            id + 1
+        )
+    };
+    let lists = ops(&format!("{}{}", list(10), list(20)));
+    live.answer_with(&[output((BatchKind::Patch, lists), Vec::new()), QUIET]);
+    live.click_and_settle();
+
+    let answer = live.answer();
+    assert!(live.driver.viewport(node(10), rows(0)));
+    let mut work = live.settle();
+    assert!(poll_once(&mut work).is_none());
+    // More places than a request may hold events, passed while one answer is on its way.
+    for place in 1..=2 * TAKEN {
+        assert!(live.driver.viewport(node(10), rows(place * 10)));
+        assert!(live.driver.viewport(node(20), rows(place * 20)));
+        if place == TAKEN {
+            live.click();
+        }
+    }
+    live.answer_with(&[QUIET]);
+    answer.push(&bytes_of(&[QUIET]));
+    assert!(poll_once(&mut work).is_some());
+    let sent = live.sent();
+    assert_eq!(sent.len(), 3, "the rest went in one request");
+    let last = 2 * TAKEN;
+    let asked = [(10, last * 10), (20, last * 20)].map(|(list, row)| (list, row, row + 20));
+    assert_eq!(rows_in(&sent[2]), asked);
+    assert_eq!(events_in(&sent[2]), 3, "and the click");
+}
+
+#[test]
 fn a_frame_that_is_not_the_page_s_own_asks_for_no_rows() {
     let live = Live::unstarted(false, ServerPageLimits::of(&GuestLimits::DEFAULT));
     let mut shown = Tree::new();

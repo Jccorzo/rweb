@@ -827,6 +827,22 @@ mod tests {
     }
 
     #[test]
+    fn a_list_that_got_shorter_while_it_was_asked_is_asked_again() {
+        let mut s = Scrolls::new();
+        s.sync(&tree(&list(2, (1, 0), 1000, 0..40)), true);
+        lay(&mut s, |_, _| 20);
+        s.wheel(&[AreaId::Page], (px(0), px(5_000)));
+        lay(&mut s, |_, _| 20);
+        let (_, asked) = s.wanted(1000).unwrap();
+        s.asked(id(2), asked);
+        assert_eq!(s.wanted(1000), None);
+        // The page takes no question for rows it has no more, so nothing comes of that one.
+        s.sync(&tree(&list(2, (1, 0), 265, 0..40)), true);
+        lay(&mut s, |_, _| 20);
+        assert_eq!(s.wanted(1000), Some((id(2), rows(asked.first, 264))));
+    }
+
+    #[test]
     fn the_page_is_asked_for_the_rows_of_one_list_at_a_time() {
         let page = [AreaId::Page];
         let mut s = Scrolls::new();

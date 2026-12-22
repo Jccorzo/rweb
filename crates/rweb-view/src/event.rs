@@ -230,24 +230,14 @@ pub fn decode_events(bytes: &[u8], limits: &Limits) -> Result<Vec<Event>, Error>
                 Event::Submit { node, fields }
             }
             event::VIEWPORT => {
-                let at = p.offset();
                 let (first, last) = (p.uleb()?, p.uleb()?);
                 if !p.is_empty() {
                     return Err(p.error(ErrorKind::TrailingBytes));
                 }
-                let rows = RowRange { first, last };
-                let kind = if first > last {
-                    ErrorKind::BadRange { first, last }
-                } else if rows.count() as usize > limits.max_list_rows {
-                    ErrorKind::TooManyRows {
-                        node,
-                        limit: limits.max_list_rows,
-                    }
-                } else {
-                    out.push(Event::Viewport { node, rows });
-                    continue;
-                };
-                return Err(Error { offset: at, kind });
+                Event::Viewport {
+                    node,
+                    rows: RowRange { first, last },
+                }
             }
             tag => Event::Unknown {
                 tag,

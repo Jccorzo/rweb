@@ -132,20 +132,40 @@ test "the page hears which rows a list needs" {
     const start = try startRecord(gpa, &.{});
     defer gpa.free(start);
     try testing.expectEqual(guest.CallResult.ok, d.start(start));
-    // List 7 needs its rows 40 to 60.
-    try testing.expectEqual(guest.CallResult.ok, d.input("\x04\x05\x11\x03\x07\x28\x3c"));
-    try testing.expectEqualStrings("7: 40 to 60", d.page.tree.get(Clicks.label).?.text);
-    // From a later row to an earlier, and more than a list may hold.
-    for ([_]struct { []const u8, []const u8 }{
-        .{ "\x04\x05\x11\x03\x07\x28\x27", "BadRange" },
-        .{ "\x04\x06\x11\x04\x07\x00\xe8\x07", "TooManyRows" },
-    }) |case| {
-        var again = D.init(gpa);
-        defer again.deinit();
-        try testing.expectEqual(guest.CallResult.ok, again.start(start));
-        try gaveUp(&again, again.input(case[0]));
-        try testing.expect(std.mem.indexOf(u8, again.output(), case[1]) != null);
+    const t = &d.page.tree;
+    const list = try t.create(.list);
+    try t.set(list, &.{ .{ .total_rows = 5000 }, .{ .row_height = 20 } });
+    try t.append(1, list);
+    try t.append(list, try t.create(.list_rest));
+    try testing.expectEqual(@as(view.NodeId, 4), list);
+    const heard = struct {
+        fn heard(on: *D) []const u8 {
+            return on.page.tree.get(Clicks.label).?.text;
+        }
+    }.heard;
+    // List 4 needs its rows 40 to 60, and as many as a list holds at once.
+    try testing.expectEqual(guest.CallResult.ok, d.input("\x04\x05\x11\x03\x04\x28\x3c"));
+    try testing.expectEqualStrings("4: 40 to 60", heard(&d));
+    try testing.expectEqual(guest.CallResult.ok, d.input("\x04\x06\x11\x04\x04\x00\xe7\x07"));
+    try testing.expectEqualStrings("4: 0 to 999", heard(&d));
+    // One more than that, from a later row to an earlier, a node that is no list (what it says of
+    // rows means nothing) or not there: the page hears of none, and goes on.
+    try t.set(1, &.{.{ .total_rows = 9 }});
+    for ([_][]const u8{
+        "\x04\x06\x11\x04\x04\x00\xe8\x07",
+        "\x04\x05\x11\x03\x04\x28\x27",
+        "\x04\x05\x11\x03\x01\x00\x01",
+        "\x04\x05\x11\x03\x63\x00\x01",
+    }) |none| {
+        try testing.expectEqual(guest.CallResult.ok, d.input(none));
+        try testing.expectEqualStrings("4: 0 to 999", heard(&d));
     }
+    // Nor of rows the list does not have now, only of those it has.
+    try t.set(list, &.{.{ .total_rows = 60 }});
+    try testing.expectEqual(guest.CallResult.ok, d.input("\x04\x05\x11\x03\x04\x28\x3c"));
+    try testing.expectEqualStrings("4: 0 to 999", heard(&d));
+    try testing.expectEqual(guest.CallResult.ok, d.input("\x04\x05\x11\x03\x04\x28\x3b"));
+    try testing.expectEqualStrings("4: 40 to 59", heard(&d));
 }
 
 test "a request goes out only when granted, and its answer comes back once" {

@@ -723,7 +723,10 @@ could hold goes up as a failed one.
 A server takes at least 2,048 events in one request, in however many records they come. A page
 started again (section 11.6) can bring a report of every control of the largest form at once
 (`max_form_controls`, 1,024), and the rest is room for what the user did meanwhile. A server that
-takes no more than it must ends the instance at more, as at a body over its limit.
+takes no more than it must ends the instance at more, as at a body over its limit. Neither typing
+nor scrolling fills that room, however long an answer takes: of the `value`s of one input that
+wait, and of the `viewport`s of one long list, the client sends only the newest (`docs/VIEW.md`,
+section 14).
 
 The server checks, in this order; each failure is a short plain text and changes nothing:
 
@@ -938,3 +941,8 @@ A page started again (section 11.6) needs nothing of its own from the server: it
 brings a `value` or `change` for each control that kept the user's value, with a count above 0,
 and step 2 takes them. Inputs that report with the form are not reported then; their values come
 with the `submit`.
+
+**A long list's `viewport` needs none of this.** It carries no count and nothing of the user's: it
+says which rows the page should hold (`docs/VIEW.md`, section 16). A server takes it by the rule
+of 8, checked against the list in the tree: a range the list does not have now, or cannot have,
+runs nothing and is no error, and the client asks again once it draws the list as it is.
