@@ -6,7 +6,8 @@ import { elementOfTag, propOfTag, type Tree } from "../src/tree.js";
 import { enumName, length, rgba, type Value } from "../src/values.js";
 import { ENUMS, PROPERTIES, type EnumName, type PropName } from "../src/vocab.js";
 
-function given(v: Value): unknown {
+/** What an author gives for value `v`. */
+export function given(v: Value): unknown {
   switch (v.type) {
     case "bool":
     case "string":
