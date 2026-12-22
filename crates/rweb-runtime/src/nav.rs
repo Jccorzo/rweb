@@ -167,6 +167,21 @@ mod tests {
     const O: &str = "https://shop.test";
 
     #[test]
+    fn the_longest_url_a_page_may_name_is_one_that_is_followed() {
+        let limits = rweb_view::Limits::DEFAULT;
+        assert_eq!(limits.max_url_bytes, MAX_TARGET_BYTES);
+        let longest = format!("/{}", "a".repeat(limits.max_url_bytes - 1));
+        assert_eq!(
+            resolve(O, "/", &longest),
+            Ok(NavTarget::Path(longest.clone()))
+        );
+        assert_eq!(
+            crate::transport::asset_url(O, &longest),
+            Ok(format!("{O}{longest}"))
+        );
+    }
+
+    #[test]
     fn paths_resolve_against_the_current_page() {
         let r = |t| resolve(O, "/orders/2?x=1", t).unwrap();
         assert_eq!(r("/orders/3"), NavTarget::Path("/orders/3".into()));
