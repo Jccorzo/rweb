@@ -151,10 +151,29 @@ more. A server that takes less ends the page of a user who did nothing wrong.
 
 ## 7. Checking one
 
-Run the conformance vectors in both directions. Then open the page in the desktop browser. For
-the rest, `apps/rweb-browser/tests/node_driven.rs` starts a server as a process and speaks HTTP
-to it: its table of requests no browser sends, with what the protocol says to each, holds for
-any server whose page has the nodes of the example (`examples/node-pages/src/basket.ts`).
+Run the conformance vectors in both directions. Then the exchanges:
+`crates/rweb-protocol/vectors/server-driven.json` holds requests, byte for byte, and what a server
+answers to each. Some are what a browser sends, most are what none does. It is data, for a test in
+any language:
+
+1. Write the page it describes (`page`: what it shows, what its handlers do, the ids of its
+   nodes), and start the server on a port.
+2. Take one exchange at a time, each as a new client. Send the requests of its `steps` as they are
+   written, over HTTP/1.1, each when the answer before it is over. The first loads the page;
+   `{token}` in the others is the token that its `SERVER_PAGE` frame named.
+3. Hold each answer against its `status`, `headers` and `records`, and the client's tree (the first
+   frame, then every batch, in order) against `shows` and `lacks`.
+
+The file's `about` says what each part means. It covers the numbers of requests, an answer that is
+lost, a body cut short, each check of section 4 failed alone and with another, origins and hosts,
+bodies over the limit or that do not decode, events the page does not take, a form, a user who is
+refused, and the leave. It leaves out what one request after the other on one page cannot show: an
+answer that stays open (`busy`, a request that comes meanwhile), what a page asks of the browser,
+time (a page that expires), the table's bound, and a page whose code fails. Check those with pages
+of your own and a clock the test sets.
+
+`apps/rweb-browser/tests/node_driven.rs` runs the file against both servers here, and takes a
+browser tab through the same page. Last, open the page in the desktop browser.
 
 ## 8. What this is not
 

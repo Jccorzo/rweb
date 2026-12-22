@@ -1,0 +1,287 @@
+{
+  "about": [
+    "What a server of server-driven pages answers, request by request (docs/PROTOCOL.md, section 11), to a client that keeps the protocol and to one that does not. docs/SERVER_DRIVEN.md, section 7, says how to run it. The server runs with the lowest limit on a body that it may have, 1,048,640 bytes.",
+    "Each exchange is a client of its own; its steps are requests, sent one after the other, each when the answer before it is over.",
+    "`request`: `headers` are sent as written, in order, and no others but `Content-Length` (and `Connection`). `{token}` stands for the token of the page the exchange loaded: the one in the SERVER_PAGE frame of the answer marked `page`. `body` is bytes in hexadecimal, or a list of such parts, where `repeat` is a part sent `times` times; without it there is none. `cut`: the connection is closed before the last byte of the body, and there is no answer.",
+    "`answer`: `status`; `headers` it has, among others; `records`, for the answer of an events request (Content-Type `application/x-rweb-output`, Cache-Control `no-store`), all of them in order: `output` holds a batch, `snapshot` is an output whose batch is a snapshot, `quiet` and `busy` are an `end`, `ended` says why the page ended and, where that is the page's own word, its `message`. What else a server says in words is its own.",
+    "`shows` and `lacks`: once the answers so far are applied, the client's tree has, or does not have, a text node or a text input of exactly this text."
+  ],
+  "page": {
+    "path": "/basket",
+    "is": "A page with a count, a list and a form, whose logic runs on the server. It is written twice, in `examples/node-pages/src/basket.ts` and in `apps/rweb-browser/tests/node_driven.rs`: a server that takes this test writes it once more. Requests name its nodes by the ids of its first frame: 1 for the root, then one more for each node, in the tree's order.",
+    "nodes": {
+      "3": "the text `Clicked 0 times`",
+      "4": "a button: each click counts one more",
+      "9": "the text `Apples`, the first item's name",
+      "10": "the button that removes that item",
+      "14": "the text `Bread`, the second item's name",
+      "15": "the button that removes that item",
+      "17": "the form, whose submitting button is node 19",
+      "18": "its one control: a text input named `name`, empty, of at most 40 characters (`max_length`), which reports with the form",
+      "21": "a button that empties the basket"
+    },
+    "does": [
+      "A submit adds an item named by the input's text without the spaces around it, and draws the input empty.",
+      "A submit with no text adds nothing and draws the text `An item needs a name.` in the form.",
+      "A submit of a name an item has adds nothing and draws the text `<name> is in the basket already.` there. Either text goes with the next item that is added.",
+      "Emptying the basket needs a cookie `session` on the request that asks. Without one the user is refused, with the message `Sign in to empty the basket.`",
+      "No handler waits for anything, so what one request does goes down in one output."
+    ]
+  },
+  "exchanges": [
+    {
+      "name": "a click, and what it draws",
+      "steps": [
+        {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"]], "page": true}},
+        {"name": "a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 1 times"], "lacks": ["Clicked 0 times"]},
+        {"name": "a click again", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 2 times"]},
+        {"name": "a request with nothing in it", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "3"]]}, "answer": {"status": 200, "records": ["quiet"]}},
+        {"name": "a click after it", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "4"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 3 times"]}
+      ]
+    },
+    {
+      "name": "a number that is the next, the last again, or older",
+      "about": "The last number again is a retry: its body is not applied again, and the answer is the page as it is now. An older number changes nothing, whatever comes with it.",
+      "steps": [
+        {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"]], "page": true}},
+        {"name": "the first", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 1 times"]},
+        {"name": "the next", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 2 times"]},
+        {"name": "the last again", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["snapshot", "quiet"]}, "shows": ["Clicked 2 times"]},
+        {"name": "the last again, with another body", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "040301010a"}, "answer": {"status": 200, "records": ["snapshot", "quiet"]}, "shows": ["Clicked 2 times", "Apples"]},
+        {"name": "an older one", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 409}},
+        {"name": "an older one, and records that do not decode", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0a00"}, "answer": {"status": 409}},
+        {"name": "the next after them", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "3"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 3 times"]}
+      ]
+    },
+    {
+      "name": "an answer that is lost",
+      "about": "The client never sees the answer to its first request (whoever runs this file reads it, and lets the client know nothing of it), so it sends the same request again, and again when that answer is lost too.",
+      "steps": [
+        {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"]], "page": true}},
+        {"name": "a click whose answer is lost", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}},
+        {"name": "the same request", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["snapshot", "quiet"]}, "shows": ["Clicked 1 times"]},
+        {"name": "the same request once more", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["snapshot", "quiet"]}, "shows": ["Clicked 1 times"]},
+        {"name": "the next", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 2 times"]}
+      ]
+    },
+    {
+      "name": "a body cut short",
+      "about": "The connection ends before the body does: nothing of it is applied, and its number is still the next.",
+      "steps": [
+        {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"]], "page": true}},
+        {"name": "a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 1 times"]},
+        {"name": "a click that does not arrive whole", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104", "cut": true}},
+        {"name": "the same request, whole", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 2 times"]}
+      ]
+    },
+    {
+      "name": "requests that fail a check",
+      "about": "Each fails one check and changes nothing: the click after them all is the page's second request.",
+      "steps": [
+        {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"]], "page": true}},
+        {"name": "a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 1 times"]},
+        {"name": "GET", "request": {"method": "GET", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]]}, "answer": {"status": 405, "headers": [["Allow", "POST"]]}},
+        {"name": "PUT", "request": {"method": "PUT", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 405, "headers": [["Allow", "POST"]]}},
+        {"name": "no token", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 403}},
+        {"name": "a token that is none", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "a b"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 403}},
+        {"name": "a token too long", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 403}},
+        {"name": "the token twice", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 403}},
+        {"name": "no origin", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 403}},
+        {"name": "the origin twice", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 403}},
+        {"name": "another site", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"], ["Sec-Fetch-Site", "cross-site"]], "body": "0403010104"}, "answer": {"status": 403}},
+        {"name": "the same site, another origin of it", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"], ["Sec-Fetch-Site", "same-site"]], "body": "0403010104"}, "answer": {"status": 403}},
+        {"name": "no site: the user's own doing", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"], ["Sec-Fetch-Site", "none"]], "body": "0403010104"}, "answer": {"status": 403}},
+        {"name": "no number", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"]], "body": "0403010104"}, "answer": {"status": 400}},
+        {"name": "the number 0", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "0"]], "body": "0403010104"}, "answer": {"status": 400}},
+        {"name": "a number with a zero before it", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "02"]], "body": "0403010104"}, "answer": {"status": 400}},
+        {"name": "a number with a sign", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "+2"]], "body": "0403010104"}, "answer": {"status": 400}},
+        {"name": "a number too large", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "4294967296"]], "body": "0403010104"}, "answer": {"status": 400}},
+        {"name": "the number twice", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 400}},
+        {"name": "no type", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 415}},
+        {"name": "another type", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "text/plain"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 415}},
+        {"name": "a token of nobody", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 410}},
+        {"name": "a token of nobody, and a body over the limit", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"], ["X-Rweb-Seq", "2"]], "body": [{"repeat": "00", "times": 1048641}]}, "answer": {"status": 410}},
+        {"name": "the page's token at another host", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "other.test"], ["Origin", "http://other.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 403}},
+        {"name": "a type with a parameter, in capitals", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "Application/X-Rweb-Input; v=1"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 2 times"]}
+      ]
+    },
+    {
+      "name": "requests that fail two checks",
+      "about": "The first check that fails, in the protocol's order, is the one that answers.",
+      "steps": [
+        {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"]], "page": true}},
+        {"name": "a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}},
+        {"name": "a click again", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}},
+        {"name": "GET, and no token", "request": {"method": "GET", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Seq", "3"]]}, "answer": {"status": 405}},
+        {"name": "another origin, and no number", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://evil.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"]], "body": "0403010104"}, "answer": {"status": 403}},
+        {"name": "no number, and another type", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "text/plain"], ["X-Rweb-Page", "{token}"]], "body": "0403010104"}, "answer": {"status": 400}},
+        {"name": "another type, and a token of nobody", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "text/plain"], ["X-Rweb-Page", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"], ["X-Rweb-Seq", "3"]], "body": "0403010104"}, "answer": {"status": 415}},
+        {"name": "another host, and an older number", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "other.test"], ["Origin", "http://other.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 403}},
+        {"name": "another host, and a body over the limit", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "other.test"], ["Origin", "http://other.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "3"]], "body": [{"repeat": "00", "times": 1048641}]}, "answer": {"status": 403}},
+        {"name": "another host, and a number ahead", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "other.test"], ["Origin", "http://other.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "9"]], "body": "0403010104"}, "answer": {"status": 403}},
+        {"name": "the page is as it was", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "3"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 3 times"]}
+      ]
+    },
+    {
+      "name": "an origin and its host",
+      "about": "The page is loaded from `shop.test`. Hosts compare without case, and a port that neither writes is the default of the origin's scheme.",
+      "steps": [
+        {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"]], "page": true}},
+        {"name": "another host", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://evil.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 403}},
+        {"name": "a host that begins like it", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test.evil.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 403}},
+        {"name": "an opaque origin", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "null"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 403}},
+        {"name": "another port", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test:8080"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 403}},
+        {"name": "the port of the other scheme", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test:443"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 403}},
+        {"name": "the port of the other scheme, with https", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "https://shop.test:80"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 403}},
+        {"name": "another scheme", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "ftp://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 403}},
+        {"name": "no scheme", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 403}},
+        {"name": "a path", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test/"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 403}},
+        {"name": "a user", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://user@shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 403}},
+        {"name": "an empty port", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test:"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 403}},
+        {"name": "two in one", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test, http://evil.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 403}},
+        {"name": "the same", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"], ["Sec-Fetch-Site", "same-origin"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 1 times"]},
+        {"name": "with https, behind a proxy that ends it", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "https://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 2 times"]}
+      ]
+    },
+    {
+      "name": "a host that is an address, and a port of its own",
+      "steps": [
+        {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "[::1]:8080"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"]], "page": true}},
+        {"name": "the same", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "[::1]:8080"], ["Origin", "http://[::1]:8080"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 1 times"]},
+        {"name": "without the port", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "[::1]:8080"], ["Origin", "http://[::1]"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 403}}
+      ]
+    },
+    {
+      "name": "a number skipped",
+      "steps": [
+        {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"]], "page": true}},
+        {"name": "a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}},
+        {"name": "a number skipped", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "3"]], "body": "0403010104"}, "answer": {"status": 200, "records": [{"ended": "broken"}]}},
+        {"name": "it is gone", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 410}}
+      ]
+    },
+    {
+      "name": "a body over the limit",
+      "steps": [
+        {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"]], "page": true}},
+        {"name": "a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}},
+        {"name": "a body over the limit", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": [{"repeat": "00", "times": 1048641}]}, "answer": {"status": 200, "records": [{"ended": "broken"}]}},
+        {"name": "it is gone", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 410}}
+      ]
+    },
+    {
+      "name": "a body over the limit, under the last number",
+      "steps": [
+        {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"]], "page": true}},
+        {"name": "a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}},
+        {"name": "a body over the limit, under the last number", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": [{"repeat": "00", "times": 1048641}]}, "answer": {"status": 200, "records": [{"ended": "broken"}]}},
+        {"name": "it is gone", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 410}}
+      ]
+    },
+    {
+      "name": "a record cut short",
+      "steps": [
+        {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"]], "page": true}},
+        {"name": "a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}},
+        {"name": "a record cut short", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "040901"}, "answer": {"status": 200, "records": [{"ended": "broken"}]}},
+        {"name": "it is gone", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 410}}
+      ]
+    },
+    {
+      "name": "a record of no kind",
+      "steps": [
+        {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"]], "page": true}},
+        {"name": "a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}},
+        {"name": "a record of no kind", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0a00"}, "answer": {"status": 200, "records": [{"ended": "broken"}]}},
+        {"name": "it is gone", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 410}}
+      ]
+    },
+    {
+      "name": "a start",
+      "steps": [
+        {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"]], "page": true}},
+        {"name": "a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}},
+        {"name": "a start", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0200"}, "answer": {"status": 200, "records": [{"ended": "broken"}]}},
+        {"name": "it is gone", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 410}}
+      ]
+    },
+    {
+      "name": "an event of no kind",
+      "steps": [
+        {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"]], "page": true}},
+        {"name": "a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}},
+        {"name": "an event of no kind", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403020104"}, "answer": {"status": 200, "records": [{"ended": "broken"}]}},
+        {"name": "it is gone", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 410}}
+      ]
+    },
+    {
+      "name": "a click on node 0",
+      "steps": [
+        {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"]], "page": true}},
+        {"name": "a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}},
+        {"name": "a click on node 0", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010100"}, "answer": {"status": 200, "records": [{"ended": "broken"}]}},
+        {"name": "it is gone", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 410}}
+      ]
+    },
+    {
+      "name": "a click, then a record cut short",
+      "steps": [
+        {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"]], "page": true}},
+        {"name": "a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}},
+        {"name": "a click, then a record cut short", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104040901"}, "answer": {"status": 200, "records": [{"ended": "broken"}]}},
+        {"name": "it is gone", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 410}}
+      ]
+    },
+    {
+      "name": "input that means nothing to the page",
+      "about": "None of it is an error, and none of it draws.",
+      "steps": [
+        {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"]], "page": true}},
+        {"name": "a click on a node that is not there", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "04040102e707"}, "answer": {"status": 200, "records": ["quiet"]}},
+        {"name": "a click on text", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010103"}, "answer": {"status": 200, "records": ["quiet"]}},
+        {"name": "an event it may not know", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "3"]], "body": "0405e907020401"}, "answer": {"status": 200, "records": ["quiet"]}},
+        {"name": "a record it may not know", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "4"]], "body": "090107"}, "answer": {"status": 200, "records": ["quiet"]}},
+        {"name": "an answer to nothing it asked", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "5"]], "body": "06020100"}, "answer": {"status": 200, "records": ["quiet"]}},
+        {"name": "a click on nothing, then a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "6"]], "body": "04070102e707010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 1 times"]},
+        {"name": "the same in records of their own", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "7"]], "body": "04040102e7070403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 2 times"]},
+        {"name": "a resync: the client refused a batch", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "8"]], "body": "0800"}, "answer": {"status": 200, "records": ["snapshot", "quiet"]}, "shows": ["Clicked 2 times"]},
+        {"name": "a click, then a resync", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "9"]], "body": "04030101040800"}, "answer": {"status": 200, "records": ["snapshot", "quiet"]}, "shows": ["Clicked 3 times"]}
+      ]
+    },
+    {
+      "name": "a form",
+      "about": "What the form was sent with is what its one input held.",
+      "steps": [
+        {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"]], "page": true}},
+        {"name": "nothing in it", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "040d070b110112046e616d65000200"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["An item needs a name."]},
+        {"name": "a name", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0411070f110112046e616d650402044d696c6b"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Milk"], "lacks": ["An item needs a name."]}
+      ]
+    },
+    {
+      "name": "the user of the request",
+      "about": "Only a user with a session may empty the basket. The request that asks says who they are, not the one that loaded the page. The message is the page's own.",
+      "steps": [
+        {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"]], "page": true}},
+        {"name": "asked with a session", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"], ["Cookie", "session=ada"]], "body": "0403010115"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "lacks": ["Apples", "Bread"]},
+        {"name": "something in the basket again", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0411070f110112046e616d650402044d696c6b"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Milk"]},
+        {"name": "asked without one", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "3"]], "body": "0403010115"}, "answer": {"status": 200, "records": [{"ended": "refused", "message": "Sign in to empty the basket."}]}},
+        {"name": "it is gone", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "4"]], "body": "0403010104"}, "answer": {"status": 410}}
+      ]
+    },
+    {
+      "name": "a leave",
+      "about": "It passes the checks of the method, the token, the origin and the host, and has one value.",
+      "steps": [
+        {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"]], "page": true}},
+        {"name": "a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}},
+        {"name": "from elsewhere", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://evil.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Leave", "1"]]}, "answer": {"status": 403}},
+        {"name": "without the token", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Leave", "1"]]}, "answer": {"status": 403}},
+        {"name": "at another host", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "other.test"], ["Origin", "http://other.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Leave", "1"]]}, "answer": {"status": 403}},
+        {"name": "the page is still there", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 2 times"]},
+        {"name": "a leave", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Leave", "1"]]}, "answer": {"status": 204}},
+        {"name": "a leave again", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Leave", "1"]]}, "answer": {"status": 410}},
+        {"name": "it is gone", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "3"]], "body": "0403010104"}, "answer": {"status": 410}}
+      ]
+    }
+  ]
+}
