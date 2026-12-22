@@ -923,6 +923,23 @@ fn numbered(before: usize, parts: Vec<Desc>) -> Page {
 fn restart(old: Page, mut fresh: Page) -> (Page, Vec<(NodeId, NodeId)>, Vec<Left>) {
     let controls = old.controls.clone().without_page();
     let made = controls.restarted(&old.tree, &fresh.tree);
+    // The same from what the user entered alone, as another document has it: all but the focus,
+    // and the text of an input that has it.
+    if let Some(entered) = controls.entered(&old.tree) {
+        let mut again = Controls::restarted_from(&entered, &fresh.tree, &Limits::DEFAULT).unwrap();
+        assert_eq!(again.left, made.left);
+        let state = |c: &Controls| -> Vec<_> {
+            let state = c.iter().map(|(n, c)| (n, c.value().clone(), c.edits()));
+            state.collect()
+        };
+        assert_eq!(state(&again.controls), state(&made.controls));
+        assert_eq!(again.controls.takeover(&fresh.tree), {
+            let mut controls = made.controls.clone();
+            controls.takeover(&fresh.tree)
+        });
+    } else {
+        assert!(controls.iter().all(|(_, c)| c.edits() == 0));
+    }
     fresh.controls = made.controls;
     (fresh, made.moved, made.left)
 }
@@ -1120,6 +1137,75 @@ fn what_has_no_sure_place_in_a_page_started_again_is_handed_back() {
         assert_eq!(c.edits(), u32::from(kept), "{id}");
     }
     assert_eq!(page.text("kept"), "kept");
+}
+
+#[test]
+fn what_the_user_entered_is_kept_without_the_page() {
+    let mut page = numbered(
+        2,
+        vec![form("from the page", Report::Edit, false, Vec::new())],
+    );
+    assert_eq!(page.controls.entered(&page.tree), None, "nothing entered");
+    edit(&mut page, "note", "ring twice");
+    let size = page.id("size");
+    page.act(Action::Choose {
+        node: size,
+        value: "l".to_owned(),
+    })
+    .unwrap();
+    let entered = page.controls.entered(&page.tree).unwrap();
+    let mut kept = Tree::new();
+    kept.apply_snapshot(&entered, &Limits::DEFAULT).unwrap();
+    // Two controls, in their form: not the page's text, nor what it wrote in a control the user
+    // did not touch.
+    assert_eq!(
+        kept.dump(),
+        "\
+1 box
+  2 form fallback=box key=\"order\"
+    3 text_area fallback=text key=\"note\" name=\"note\" edits=1 \"ring twice\"
+    4 radio_group fallback=box key=\"size\" name=\"size\" value=\"l\" edits=1
+      5 option fallback=text value=\"l\" \"\"
+"
+    );
+    // Read back for a page that has none of it, all of it is left over.
+    let made = Controls::restarted_from(&entered, &Tree::new(), &Limits::DEFAULT).unwrap();
+    let said: Vec<_> = made.left.iter().map(|l| l.label.as_deref()).collect();
+    assert_eq!(said, [Some("note"), Some("size")]);
+    // Whoever keeps it may hand back anything.
+    assert!(Controls::restarted_from(b"not a snapshot", &page.tree, &Limits::DEFAULT).is_err());
+}
+
+#[test]
+fn a_control_that_could_be_either_of_two_is_still_unsure_when_only_one_was_changed() {
+    let twice = |key: &str| texted(Element::TextInput, &[(Prop::Key, s(key))], "");
+    let pair = |key| {
+        el(
+            Element::Box,
+            &[],
+            vec![
+                el(Element::Box, &[], vec![twice(key)]),
+                el(Element::Box, &[], vec![twice(key)]),
+            ],
+        )
+    };
+    let mut old = numbered(0, vec![pair("line")]);
+    let first = old.id("line");
+    let limits = old.limits;
+    old.controls
+        .act(
+            &old.tree,
+            Action::Edit {
+                node: first,
+                text: "which".to_owned(),
+            },
+            &limits,
+        )
+        .unwrap();
+    // The page that comes has one of them.
+    let (page, _, left) = restart(old, numbered(1, vec![twice("line")]));
+    assert_eq!(left.len(), 1);
+    assert_eq!(page.text("line"), "");
 }
 
 #[test]

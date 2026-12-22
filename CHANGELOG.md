@@ -669,6 +669,9 @@ Nothing is on crates.io; every crate has `publish = false`.
   the kinds `FIRST_FRAME`, `DOCUMENT` and `SCENE`, never a module's bytes, in a response that HTTP's
   content coding may compress. Both servers do it; `crates/rweb-protocol/vectors/frames.json` holds
   the rows they and the readers share. A client that does not ask gets the bytes it always got.
+- `rweb-view`: `Controls::entered` writes what the user entered in a page as a small snapshot, and
+  `Controls::restarted_from` puts it in a fresh first frame by the rule of `Controls::restarted`, for
+  a reader that starts a page again in another document.
 
 ### Changed
 
