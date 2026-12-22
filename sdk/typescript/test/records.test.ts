@@ -191,6 +191,17 @@ test("the records of an answer", () => {
   assert.deepEqual([...endedRecord("evicted", "")], [6, 1, 3]);
 });
 
+test("vectors: 09-answers.json, what a server writes", () => {
+  let written = 0;
+  for (const v of vectors("09-answers.json").answers) {
+    if (v.skipped !== undefined) continue;
+    const end = typeof v.end === "string" ? endRecord(v.end) : endedRecord((["failed", "refused", "broken", "evicted"] as const)[v.end.kind as 0 | 1 | 2 | 3], v.end.message);
+    assert.equal(v.outputs.map((o: string) => toHex(outputRecord([hex(o)]))).join("") + toHex(end), v.bytes, v.name);
+    written += 1;
+  }
+  assert.ok(written > 0);
+});
+
 test("a stored value is none, or one", () => {
   assert.equal(readStored(Uint8Array.of(0)), undefined);
   assert.equal(readStored(Uint8Array.of(1)), "");

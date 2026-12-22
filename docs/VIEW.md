@@ -435,7 +435,8 @@ order to one tree that starts empty. A step has:
 `05-events.json` and `08-control-events.json` list events with their bytes, `07-controls.json`
 has a form with every control and the structures a reader refuses. `06-guest.json` lists each command as a
 request record, each response record and each input record of the guest contract with its
-bytes (`docs/GUEST.md`, section 7). An encoder must turn each record's text into
+bytes (`docs/GUEST.md`, section 7), and `09-answers.json` the answers of a server that drives a
+page (`docs/PROTOCOL.md`, section 11.3). An encoder must turn each record's text into
 its bytes, and each canonical step's tree into exactly the step's bytes; a reader must turn
 each step's bytes into its dump or its error.
 

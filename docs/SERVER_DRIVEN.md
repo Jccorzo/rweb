@@ -1,0 +1,154 @@
+# Driving a page from a server in any language
+
+A page can keep its logic on its server: the browser draws the first frame, sends up what the
+user does, and applies what the server draws in answer. It does not know what language the page
+is written in. This document takes someone who writes such a server through what it does and what
+is left to choose. The bytes and the rules are in [`PROTOCOL.md`](PROTOCOL.md) (sections 3, 4 and
+11), [`GUEST.md`](GUEST.md) (sections 2 to 4) and [`VIEW.md`](VIEW.md); where this document and
+those disagree, those are right.
+
+There are two such servers. The Rust one (`crates/rweb-server/src/pages.rs`) is the reference.
+The TypeScript one ([`sdk/typescript`](../sdk/typescript/README.md), for Node) was written from
+the documents and shares no code with it. `apps/rweb-browser/tests/node_driven.rs` takes the
+browser through one page written for both, and sends both the requests no browser sends.
+
+## 1. The parts
+
+1. **A producer**: a tree described anew at each render becomes a snapshot the first time and a
+   patch after that (`VIEW.md`, section 8). A server that only ever writes snapshots is valid
+   too: a snapshot keeps the state of every control whose node id stays, so its ids must be
+   stable from one render to the next.
+2. **The page's stream**: the route header, the first frame, then a `SERVER_PAGE` frame with the
+   token (`PROTOCOL.md`, section 4.10).
+3. **A table of the pages that are open**, by token.
+4. **The events path**, `POST /_rweb/page`: the checks, then the page, then the answer.
+
+It needs no WebAssembly, no server functions over HTTP and no JavaScript in the page. The tags
+of elements, properties, events and commands come from `crates/rweb-view/vocabulary.json`:
+generate them.
+
+## 2. One exchange
+
+The page has a counter, and the button that counts is node 4. The user clicks it:
+
+```text
+POST /_rweb/page HTTP/1.1
+Host: 127.0.0.1:8080
+Origin: http://127.0.0.1:8080
+Content-Type: application/x-rweb-input
+X-Rweb-Page: <the token>
+X-Rweb-Seq: 1
+
+04 03                                  events, 3 bytes:
+   01 01 04                              click, 1 byte: node 4
+```
+
+The page adds one, renders, and what changed goes down:
+
+```text
+HTTP/1.1 200 OK
+Content-Type: application/x-rweb-output
+Cache-Control: no-store
+
+02 14                                  output, 20 bytes:
+   04 12                                 patch, 18 bytes:
+      08 10                                text, 16 bytes:
+         03                                  node 3
+         43 6c 69 63 6b 65 64 20             "Clicked "
+         31 20 74 69 6d 65 73                "1 times"
+04 01                                  end, 1 byte:
+   00                                    quiet: nothing of the page runs
+```
+
+`crates/rweb-view/vectors/` holds more of both directions: `05-events.json` and
+`08-control-events.json` what comes up, `06-guest.json` the records around it and the page's
+requests, `09-answers.json` answers.
+
+## 3. An open page is a state machine
+
+Give it one state and one place that moves it:
+
+| State | What happens | Next |
+|---|---|---|
+| idle | the next request, or the last one again | handling |
+| idle | it was idle for too long, seen by the request that finds it or by a sweep | ended |
+| idle | a new page needs its place, and no other was idle for longer | ended |
+| handling | nothing of the page runs, or the answer was open for as long as it may be, or holds as many outputs as it may | idle |
+| handling | another request comes: the client gave this answer up | handling, with a new answer |
+| handling | the connection is gone | idle |
+| any | the page's code fails or refuses the user, a request breaks the exchange, the page is over a bound, the client leaves | ended |
+
+An ended page is gone from the table, and its token means nothing any more. What the client
+hears of the end depends on when it comes: in the open answer it is an `ended` record, and after
+that every request is `410`.
+
+Take the time from one clock that a test can set, compare it when a request looks the page up
+(a sweep alone leaves a page open past its time), and have the sweep only free memory.
+
+## 4. A request, step by step
+
+```text
+the method, the token's form, the origin, the number's form, the type    405 403 403 400 415
+read the body, no more of it than the limit                              400 when it is cut short
+find the page (one past its time ends here)                              410
+the page's host is the request's                                         403
+the number is older than the last applied                                409
+the number is ahead of the next, or the body was over the limit          200, ended: broken
+the number is the last one again                                         200, a snapshot; the body is not read
+otherwise decode all of the body                                         200, ended: broken when it does not decode
+remember the number, then apply the body in order                        200
+```
+
+The order is what makes a failure harmless: nothing of the page changes before the last line.
+The number is remembered before the page's code runs, so code that fails halfway is not run
+again by a retry. Between finding the page and moving it to handling nothing may wait, or two
+requests can both find it idle.
+
+A page's code sees the headers and cookies of the request it runs for, never those of the load,
+and never the token.
+
+## 5. What is left to choose
+
+| | Rust | TypeScript |
+|---|---|---|
+| Drawing when a request holds several events | once, after the last | after each, so that an event the one before it made impossible is dropped; still one batch |
+| Code that takes its time | tasks run side by side | one handler at a time; events that come meanwhile wait for it, within a bound |
+| A page that ends while no answer is open | forgotten: `410` | the same when its time is up or its place is taken; when its own code failed, the next answer says so |
+| An answer the connection lost | the retry gets a snapshot | the next output is a snapshot, whatever request brings it |
+| Work while the client is away | goes on; its output waits, within a bound | the same |
+
+Bounds are each server's own. The body's has a lower end: the largest event a browser sends is a
+form of `max_submit_bytes` (`VIEW.md`, section 4), and the records around it need up to 64 bytes
+more. A server that takes less ends the page of a user who did nothing wrong.
+
+## 6. Easy to get wrong
+
+- **The origin check** compares `Origin` with the request's own `Host`. Behind a proxy that
+  rewrites `Host` every click is refused: have it pass the browser's on.
+- **An answer comes in parts.** Send each output when the page makes it. A proxy or a middleware
+  that holds a response back until it is whole, or compresses it without flushing, holds the
+  page back for as long as its code runs.
+- **HTTP servers have timeouts of their own**, on a connection where nothing moves. They must be
+  longer than an answer may stay open.
+- **A client that goes away** in the middle of an answer is ordinary. The page stays, idle, for
+  the retry.
+- **Several processes.** A page lives in the memory of one. The requests of a page must reach the
+  process that loaded it; one that reaches another gets `410`, and the browser loads the page
+  again, once.
+- **The token** is a secret of its client. Leave it out of access logs (it is in a header, where
+  many loggers do not look), out of error messages and out of what the page's code is given.
+- **A control's value** is the user's until the page hears of it. Write one with the edit count
+  the page last saw (`VIEW.md`, section 14).
+
+## 7. Checking one
+
+Run the conformance vectors in both directions. Then open the page in the desktop browser. For
+the rest, `apps/rweb-browser/tests/node_driven.rs` starts a server as a process and speaks HTTP
+to it: its table of requests no browser sends, with what the protocol says to each, holds for
+any server whose page has the nodes of the example (`examples/node-pages/src/basket.ts`).
+
+## 8. What this is not
+
+Nothing comes down that no request asked for: what changes on the server without an event shows
+at the page's next request. In an ordinary browser such a page is its HTML first frame, and
+nothing on it responds to input.

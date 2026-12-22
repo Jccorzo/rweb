@@ -1,25 +1,99 @@
 # rweb server SDK for TypeScript
 
-Serve rweb pages from Node. The package is a second implementation of the view format's
-producer side ([`docs/VIEW.md`](../../docs/VIEW.md)) and of a page's answers
-([`docs/PROTOCOL.md`](../../docs/PROTOCOL.md)). The Rust crates are the reference, and the same
-tree gives the same bytes. It is private (not published) and has no runtime dependencies. It
-needs Node 20 or later.
+Serve rweb pages from Node, and run their logic there. The package is a second implementation of
+the view format's producer side ([`docs/VIEW.md`](../../docs/VIEW.md)), of a page's answers and of
+the exchange that drives a page ([`docs/PROTOCOL.md`](../../docs/PROTOCOL.md)). The Rust crates
+are the reference, and the same tree gives the same bytes. It is private (not published) and has
+no runtime dependencies. It needs Node 20 or later.
 
 ```ts
-import { box, px, serve, Site, text, type Page } from "rweb-sdk";
+import { box, button, livePage, serve, Site, text } from "rweb-sdk";
 
-const hello: Page = {
-  route: "/hello/{name}",
-  render: (page) =>
-    box({ key: "hello", flow: "column", gap: px(8) },
-      box({ bold: true }, text(`Hello, ${page.raw("name")}`))),
-};
+const counter = livePage({
+  route: "/counter",
+  start: () => 0,
+  render: (n) =>
+    box({ key: "counter" },
+      text(`Clicked ${n} times`),
+      button({ key: "add", clickable: true }, text("Click"))),
+  on: { click: { add: (n) => n + 1 } },
+});
 
-await serve(new Site([hello]), 8080);
+await serve(new Site([counter]), 8080);
 ```
 
-[`examples/node-pages`](../../examples/node-pages) is that page as a runnable example.
+The rweb browser opens it and the button counts. [`examples/node-pages`](../../examples/node-pages)
+has a page with a list and a form, one that uses the browser's store, and one without logic.
+
+## A page whose logic runs here
+
+A page is data and plain functions:
+
+- `start(ctx)` makes its state for the request that loads it. It may be `async`. A `Refusal` thrown
+  there is a `403`, a `LoadError` its own status, anything else a `500`.
+- `render(state)` draws it. It is called again after each change, and only what changed goes down.
+- `on` has its handlers: `click`, `value` (a text input's text), `change` (a checkbox, switch,
+  radio group or select) and `submit`, each by the `key` of the node it is about. A handler takes
+  the state, the event and a context, and gives the next state. In a list the rows' buttons share
+  one handler: `event.keys` are the keys on the way to the node, the row's among them.
+- `opened` runs once when a browser has the page, for what needs the browser.
+
+**Handlers run one at a time.** An event waits for the handler before it, and is dropped when the
+view that handler left no longer takes it (the row is gone, the button is disabled). An `async`
+handler can draw on the way with `ctx.show(state)`. The answer stays open while it works, up to a
+bound (3 seconds); after that the browser asks again, and what the handler does meanwhile goes
+with the next answer. `ctx.signal` is aborted when the page ends.
+
+**Who is asking.** `ctx.request` has the headers and cookies of the request that carried the
+event, never of the page's load. Check a user there, in each handler that needs it: a page loaded
+by somebody who signed in is no proof that they still are. Throwing `Refusal("...")` ends the
+page with that message. Any other error ends it too; the browser hears only that the page failed,
+and the error goes to the site's `log`.
+
+**Controls.** What the user typed is theirs until a handler hears of it, by a `value`, `change` or
+`submit`. What `render` gives a control after that is written over what the user had, unless they
+changed it meanwhile. `submit` has `text(name)`, `on(name)` and `chosen(name)` for the form's
+controls. A browser may send anything, so what an event brings is checked against the page's own
+view (an option that is there, a length within `max_length`), and what the text means is the
+handler's to check.
+
+**Asking the browser.** `ctx.store.get`, `set` and `remove` use the origin's store in the browser
+(capability `OriginKvStore`), `ctx.navigate` sends it elsewhere (`Navigator`), and `ctx.log`
+writes to the page's console there. A page lists its `capabilities`. What the browser refuses, or
+cannot do, rejects with a `RequestError` that says which.
+
+**An open page** lives in this process's memory, by an unguessable token its browser holds:
+
+| State | Leaves it when | For |
+|---|---|---|
+| idle | its next request, or its last one again, comes | handling |
+| idle | it was idle for `idleExpiry`: seen by the request that finds it, or by a sweep | ended |
+| idle | a new page needs its place and none was idle for longer | ended |
+| handling | nothing of the page runs, `answerBound` passed, `maxAnswerOutputs` went down, or the client is gone | idle |
+| any | its code fails or refuses the user, a request breaks the exchange, more waits than `maxEvents` or `maxQueuedBytes` allow, its client leaves, the site closes | ended |
+
+`Site`'s `pageLimits` sets the bounds:
+
+| Limit | Default | Over it |
+|---|---|---|
+| `maxInstances` | 1,024 | the page idle for the longest ends; with none idle, the new one is refused (`503`) |
+| `idleExpiry` | 10 minutes | the page ends |
+| `sweepEvery` | 30 seconds | |
+| `answerBound` | 3 seconds | the answer ends, saying that the work goes on |
+| `maxAnswerOutputs` | 64 | the same |
+| `maxBodyBytes` | 1 MiB and 64 bytes | the page ends |
+| `maxEvents` | 256 | in one request, or waiting for a handler: the page ends |
+| `maxRequests` | 64 | requests waiting for the browser: the next one rejects |
+| `maxQueuedBytes` | 4 MiB | events and requests that wait: the page ends, or the request rejects |
+
+What a page keeps in its state is not measured. `site.openPages` counts the pages, and
+`site.close()` ends them all. A restart does too, and each browser then loads its page again,
+once. With several processes, a page's requests must reach the one that loaded it.
+[`docs/SERVER_DRIVEN.md`](../../docs/SERVER_DRIVEN.md) has the exchange step by step, for a server
+in any language.
+
+`ManualClock` is a clock a test turns: give it to the site as `clock`, and pages expire when the
+test says so.
 
 ## What it offers
 
@@ -44,16 +118,20 @@ await serve(new Site([hello]), 8080);
   a guest module. It does the same negotiation of HTML, Markdown and frame streams, returns the
   same `Vary`, `Allow` and content types, the same failures (`400`, `404`, `405`, `406`,
   `503` for a declined fetch ahead) and the same messages. Route parameters are
-  percent-decoded strictly, up to 16 KiB, with typed errors. `serve` and `listener` put it on
-  Node's `http` module.
+  percent-decoded strictly, up to 16 KiB, with typed errors.
+- **Pages with logic**, as above: `livePage`, and under it `Instances` (the table), `answerEvents`
+  (the checks of an events request) and `PageRun` (one page, with no HTTP in it).
+- **Node.** `serve` and `listener` put a site on Node's `http` module. `serve` closes a connection
+  that is silent for two minutes; with `listener` in a server of your own, its `timeout` must be
+  longer than `answerBound`.
 
-Not here yet: events, the page token, a server-driven exchange, request bodies. An ordinary
-browser shows such a page as HTML that does not respond to input: a form shows, and what is
-typed in it goes nowhere. A producer here has seen no edit, so what it writes to a control's
-value carries no edit count (section 14 of the view format). The rweb browser shows its
-first frame, marked not interactive, and says that it does not respond to input: nothing runs
-the page, since it comes without a guest module and without the frame of a server that drives it
-(`docs/PROTOCOL.md`, sections 4.10 and 11).
+A page without `start` has no logic (type `Page`): `render` gets the path and its route values,
+and what it draws is all there is. The rweb browser shows it marked not interactive.
+
+**Not here yet:** calls to server functions (a handler is on the server and calls what it needs),
+and the browser's other commands: HTTP requests through it (`origin_get`, `cross_origin_get`), the
+clipboard and the file picker. An ordinary browser shows any page as HTML that does not respond
+to input: a form shows, and what is typed in it goes nowhere.
 
 ## Generated tables
 
@@ -86,12 +164,15 @@ npm run check-generated
 npm test                  # builds the package and the example, then runs Node's test runner
 ```
 
-The tests read the shared conformance vectors (`crates/rweb-view/vectors/`). Two Rust tests
-compare the package with the Rust side. They are ignored by default and run after `npm test`:
+The tests read the shared conformance vectors (`crates/rweb-view/vectors/`). Rust tests compare
+the package with the Rust side. They are ignored by default and run after `npm test`:
 
 ```sh
 cargo test -p rweb-view --test typescript -- --ignored      # producer, patches, HTML
-cargo test -p rweb-browser --test node_pages -- --ignored   # the example in the client runtime
+cargo test -p rweb-browser --test node_pages -- --ignored   # a page without logic, in the client runtime
+cargo test -p rweb-browser --test node_driven -- --ignored  # a page Node drives, next to one Rust drives
+# and in the browser's window, drawn without a screen:
+cargo test -p rweb-browser --all-features --test gpui node_server -- --ignored
 ```
 
 `RWEB_NODE` names the `node` they run.

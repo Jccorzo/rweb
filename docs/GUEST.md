@@ -128,6 +128,13 @@ and answers that queued while the guest was busy), in the order they happened.
 An unknown record with an odd tag is ignored; one with an even tag may be refused by the guest
 (it gives up).
 
+**An event may be late.** It is about the view the user had in front of them, which the page may
+have changed since. One the page's view as it is does not take (its node is gone, is not
+clickable any more, or is disabled now) runs nothing and is no error, and the events after it
+still count. A page may draw between two events of one call or after the last: either way the
+output holds one batch. A `response` to a number the page did not ask, or that was answered
+already, is dropped.
+
 ### The start record
 
 The payload is `contract` (an integer: the contract level the host speaks, 1 for this
