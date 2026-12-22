@@ -133,6 +133,8 @@ export type FrameErrorCode =
   | "out_of_order"
   /** A status that is not an HTTP status. */
   | "bad_status"
+  /** A page token of another form than the protocol's. */
+  | "bad_token"
   /** Text that is not well-formed Unicode. */
   | "invalid_utf8";
 
