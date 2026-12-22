@@ -487,7 +487,7 @@ Nothing is on crates.io; every crate has `publish = false`.
     overrides where a page runs; the missing-module check at startup is for guest-run pages
     only; a new dependency, `getrandom`, for the tokens;
   - `rweb-host`: `GuestInstance::{more, pending}` for an instance that answers in parts,
-    `GuestDriver::{start, revision}`, and the stop reasons and notices of a page whose server
+    `GuestDriver::revision`, and the stop reasons and notices of a page whose server
     ended, refused, lost or stopped answering it;
   - `rweb-runtime`: `server_page`, such a page as a `GuestPage` with a remote instance;
     `Runtime::{open_server_page, set_timer, take_departures}`;
