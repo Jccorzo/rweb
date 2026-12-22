@@ -242,8 +242,9 @@ enum Kind {
 }
 
 /// The tags `rweb_view::html` writes.
-const TAGS: [&str; 8] = [
-    "div", "form", "button", "input", "textarea", "select", "option", "label",
+const TAGS: [&str; 20] = [
+    "div", "form", "button", "input", "textarea", "select", "option", "label", "p", "h1", "h2",
+    "h3", "h4", "h5", "h6", "strong", "em", "code", "a", "img",
 ];
 
 #[derive(Clone, Debug)]
@@ -304,7 +305,7 @@ impl Doc {
                     Kind::Element((*tag).to_owned(), parse_attrs(&after[..end])),
                     *open.last().unwrap(),
                 );
-                if *tag != "input" {
+                if !html::is_void(tag) {
                     open.push(id);
                 }
                 after_textarea = *tag == "textarea";
@@ -362,7 +363,7 @@ impl Doc {
                     tag,
                     attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())),
                 );
-                if tag == "input" {
+                if html::is_void(tag) {
                     return;
                 }
                 if tag == "textarea"
@@ -1613,6 +1614,150 @@ impl Setup {
             "the DOM is what the tree is written as"
         );
     }
+}
+
+// ---- text, links and images -----------------------------------------------------------------
+
+const ABOUT: &str = "/orders/1/about";
+
+#[test]
+fn a_page_of_text_links_and_an_image_is_the_same_elements_in_the_html_the_dom_and_the_tree() {
+    run(async {
+        let s = setup(example_guest(), ABOUT).await;
+        for part in [
+            "<h1 ",
+            "<p ",
+            "<strong ",
+            ">Keep the box</strong>",
+            ">free of charge</em>",
+            ">RW-0001</code>",
+            "href=\"/handbook\"",
+            "href=\"https://carrier.example/\"",
+            "<img ",
+            "width=\"240\" height=\"150\"",
+            "alt=\"A cardboard parcel, taped along its middle\"",
+            "href=\"/orders/1/delivery\"",
+        ] {
+            assert!(s.page.main.contains(part), "{part} in {}", s.page.main);
+        }
+        let attached = s.doc.borrow().attached();
+        s.shell.boot(s.page.boot.as_deref(), ABOUT).unwrap().await;
+        assert!(
+            matches!(
+                s.shell.state(),
+                ShellState::Running(Takeover::Matched { .. })
+            ),
+            "{:?}",
+            s.shell.state()
+        );
+        assert_eq!(s.doc.borrow().changes(), [], "nothing was built or changed");
+        assert_eq!(s.doc.borrow().attached(), attached);
+        assert_eq!(s.doc.borrow().html(), s.page.main);
+        let tree = s.shell.driver().unwrap().tree();
+        assert_eq!(s.page.main.trim(), html::tree(&tree));
+        // Built from nothing, the DOM is the same elements.
+        let empty = Rc::new(RefCell::new(Doc::parse("")));
+        let mut fresh = Tree::new();
+        let applied = fresh
+            .apply_snapshot(&tree.snapshot(), &Limits::DEFAULT)
+            .unwrap();
+        rweb_wasm_shell::dom::replay(&mut Recorded(empty.clone()), &fresh, &applied, true);
+        assert_eq!(empty.borrow().html(), s.page.main.trim());
+        drop(tree);
+
+        // A click on the box around a link changes one text in place.
+        work(s.shell.click(s.id("note"))).await;
+        let changes = s.doc.borrow().changes();
+        assert!(
+            matches!(changes.as_slice(), [Call::SetText(_, t)] if t == "Opened 1 times."),
+            "{changes:?}"
+        );
+        assert_eq!(s.doc.borrow().attached(), attached);
+        // A checkbox shows more text, between nodes that stay.
+        work(s.act(Action::Toggle(s.id("details")))).await;
+        let now = s.doc.borrow().attached();
+        assert!(attached.iter().all(|n| now.contains(n)), "the same nodes");
+        assert!(now.len() > attached.len());
+        s.agrees();
+    });
+}
+
+#[test]
+fn a_change_of_text_links_and_images_is_made_on_the_same_nodes() {
+    let doc = Rc::new(RefCell::new(Doc::parse("")));
+    let mut tree = Tree::new();
+    let mut mount = Recorded(doc.clone());
+    let mut apply = |snapshot: bool, ops: &str| {
+        let bytes = rweb_view::encode(&rweb_view::parse_ops(ops).unwrap());
+        let applied = if snapshot {
+            tree.apply_snapshot(&bytes, &Limits::DEFAULT)
+        } else {
+            tree.apply_patch(&bytes, &Limits::DEFAULT)
+        }
+        .unwrap_or_else(|e| panic!("{ops}: {e}"));
+        let before = doc.borrow().calls.len();
+        rweb_wasm_shell::dom::replay(&mut mount, &tree, &applied, snapshot);
+        let d = doc.borrow();
+        assert_eq!(d.normal(), Doc::parse(&html::tree(&tree)).normal(), "{ops}");
+        d.calls[before..].to_vec()
+    };
+    apply(
+        true,
+        "create 1 box
+root 1
+create 2 heading fallback=box
+set 2 key=\"title\" heading_level=1
+create 3 text
+text 3 \"Orders\"
+insert 2 0 3
+create 4 link fallback=text
+set 4 key=\"all\" href=\"/orders\"
+text 4 \"all\"
+insert 2 1 4
+insert 1 0 2
+create 5 image fallback=text
+set 5 key=\"dot\" src=\"/dot.png\" image_width=4 image_height=3
+text 5 \"a dot\"
+insert 1 1 5",
+    );
+    let (title, words, link, dot) = {
+        let d = doc.borrow();
+        let title = d.element("title");
+        (
+            title,
+            d.nodes[title].children[0],
+            d.element("all"),
+            d.element("dot"),
+        )
+    };
+    // A link's place and words, and an image's text: attributes and a text, nothing built.
+    assert_eq!(
+        apply(
+            false,
+            "set 4 href=\"/orders?page=2\"\ntext 4 \"more\"\ntext 5 \"\""
+        ),
+        [
+            Call::SetAttribute(4, "href"),
+            Call::SetAttribute(5, "alt"),
+            Call::SetText(4, "more".to_owned()),
+        ]
+    );
+    assert_eq!(doc.borrow().attr(dot, "alt"), Some(""));
+    // A heading of another level is another element, around the same children, in its place.
+    let calls = apply(false, "set 2 heading_level=3\ntext 3 \"Your orders\"");
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| matches!(c, Call::Create(_)))
+            .count(),
+        1
+    );
+    let d = doc.borrow();
+    let now = d.element("title");
+    assert_ne!(now, title);
+    assert_eq!(d.tag(now), "h3");
+    assert_eq!(d.nodes[now].children, [words, link]);
+    assert_eq!(d.nodes[d.nodes[now].parent.unwrap()].children, [now, dot]);
 }
 
 /// Runs what the shell handed out, if it did.
