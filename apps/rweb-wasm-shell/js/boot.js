@@ -158,7 +158,20 @@ const look = () => {
     if (page) page.look();
   });
 };
-addEventListener("scroll", look, { capture: true, passive: true });
+// The browser scrolls until it told of no scrolling for a while: a key glides, a finger's
+// momentum runs out. The shell looks once more then, since until then it scrolls nothing itself.
+const DONE_AFTER_MS = 150;
+let scrolls;
+const scrolling = () => scrolls !== undefined;
+const scrolled = () => {
+  clearTimeout(scrolls);
+  scrolls = setTimeout(() => {
+    scrolls = undefined;
+    look();
+  }, DONE_AFTER_MS);
+  look();
+};
+addEventListener("scroll", scrolled, { capture: true, passive: true });
 addEventListener("load", look, true);
 addEventListener("resize", look);
 
@@ -170,7 +183,7 @@ init({ module_or_path: new URL("./rweb_wasm_shell_bg.wasm", import.meta.url) })
   .then(() => {
     start = () => {
       start = null;
-      page = boot(worker, compile, look, early, dropped);
+      page = boot(worker, compile, look, scrolling, early, dropped);
       deliver = (node) => page.click(node);
     };
     if (!composing) start();

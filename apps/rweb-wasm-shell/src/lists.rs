@@ -5,8 +5,12 @@
 //! Where rows are and which to ask for is [`rweb_view::list`]'s, as in the desktop browser.
 //! The browser the shell runs in scrolls, and the shell reads where it is; the shell scrolls
 //! only to keep what the user reads where it is, when rows above it come, go or turn out
-//! taller than they were thought to be. Without the shell a list is the rows it holds and what
-//! it says of the others, and it is that again when the page stops.
+//! taller than they were thought to be. While the browser scrolls it does not even that, since
+//! the two would be at the same thing (a key glides to the end of the page, a finger's momentum
+//! runs out): the list leaves as much more or less room above its rows instead
+//! ([`List::slack`]), and once the browser is done the shell takes that back and scrolls by it.
+//! Without the shell a list is the rows it holds and what it says of the others, and it is that
+//! again when the page stops.
 
 use std::collections::BTreeMap;
 
@@ -23,6 +27,10 @@ pub trait Layout {
 
     /// How far from its top `area` is scrolled.
     fn scrolled(&self, area: Option<NodeId>) -> i64;
+
+    /// Whether the browser scrolls something now, and is not done. [`crate::Shell::look`] is
+    /// called when it is.
+    fn scrolling(&self) -> bool;
 
     /// What `area` shows, from where to where, below the top of what list `list` holds (either
     /// may be outside it).
@@ -50,12 +58,29 @@ struct List {
     rows: ListRows,
     /// What it scrolls in: the innermost, and those around that, the window last.
     areas: Vec<Option<NodeId>>,
+    /// How much more room is left above the first row it holds than there should be (less, when
+    /// negative): what the shell did not scroll by while the browser scrolls.
+    slack: i64,
 }
 
 impl List {
     /// What it scrolls with.
     fn area(&self) -> Option<NodeId> {
         self.areas.first().copied().flatten()
+    }
+
+    /// What `area` shows of it, list `id`, by where its rows should be.
+    fn seen(&self, id: NodeId, area: Option<NodeId>, view: &dyn Layout) -> Option<(i64, i64)> {
+        let (top, bottom) = view.seen(id, area)?;
+        let slack = if top > 0 { self.slack.min(top) } else { 0 };
+        Some((top - slack, bottom - slack))
+    }
+}
+
+/// Scrolls `area` down by `by`. Less than a pixel stays: a browser may keep only whole ones.
+fn scroll(view: &mut dyn Layout, area: Option<NodeId>, by: i64) {
+    if by.abs() >= UNITS {
+        view.scroll_by(area, by);
     }
 }
 
@@ -126,7 +151,7 @@ impl Lists {
         for (id, list) in &self.lists {
             // An area at its very top stays there: what comes above the rest shows.
             if view.scrolled(list.area()) > 0
-                && let Some((top, _)) = view.seen(*id, list.area())
+                && let Some((top, _)) = list.seen(*id, list.area(), view)
             {
                 areas
                     .entry(list.area())
@@ -161,49 +186,79 @@ impl Lists {
         }
         self.place(tree, view);
         let kept = std::mem::take(&mut self.kept);
-        self.keep(view, &kept, |list, mark| list.rows.heights.place(mark));
+        self.keep(tree, view, &kept);
         if !self.lists.is_empty() {
             view.look_soon();
         }
     }
 
-    /// Measures the rows held and leaves the room of the others. An inner list goes first: it
-    /// makes its row as high as it is. Returns whether a height was new.
+    /// Leaves the room of the rows not held, and measures those held. Returns whether a height
+    /// was new.
     fn place(&mut self, tree: &Tree, view: &mut dyn Layout) -> bool {
-        let mut moved = false;
-        for (id, list) in self.lists.iter_mut().rev() {
+        // The room first, which is by the rows not held: to measure, the browser lays the page
+        // out, and it leaves nothing scrolled further than there is content.
+        for (id, list) in &mut self.lists {
             let (nodes, rows) = held(tree, *id);
-            let heights = &mut list.rows.heights;
-            let was = heights.clone();
-            for (node, row) in nodes.iter().zip(&rows) {
-                if let Some(height) = view.height(*node) {
-                    heights.measure(*row, height);
+            let mut rooms = list.rows.heights.rooms(&rows);
+            let after = rooms.pop().unwrap_or(0);
+            // A list does not begin with empty room.
+            list.slack = match rooms.first_mut() {
+                Some(first) if *first > 0 => {
+                    let slack = list.slack.max(-*first);
+                    *first += slack;
+                    slack
+                }
+                _ => 0,
+            };
+            let rows: Vec<(NodeId, i64)> = nodes.into_iter().zip(rooms).collect();
+            view.set_room(*id, &rows, after);
+        }
+        let mut news = false;
+        for (id, list) in &mut self.lists {
+            let (nodes, rows) = held(tree, *id);
+            for (node, row) in nodes.into_iter().zip(rows) {
+                if let Some(height) = view.height(node) {
+                    news |= list.rows.heights.measure(row, height);
                 }
             }
-            moved |= was != *heights;
-            let mut rooms = heights.rooms(&rows);
-            let after = rooms.pop().unwrap_or(0);
-            let nodes: Vec<(NodeId, i64)> = nodes.into_iter().zip(rooms).collect();
-            view.set_room(*id, &nodes, after);
         }
-        moved
+        news
     }
 
-    /// Scrolls each area of `kept` so that what was at its top is there, by where `place` says
-    /// it is now. Less than a pixel stays: a browser may keep only whole ones.
-    fn keep(&self, view: &mut dyn Layout, kept: &[Kept], place: impl Fn(&List, Landmark) -> i64) {
+    /// What was at the top of each area of `kept` is there again: the area is scrolled to where
+    /// it is now, or, while the browser scrolls, its list has as much more or less room above its
+    /// rows. Where there is no room for that, what shows moves: it moves anyway.
+    fn keep(&mut self, tree: &Tree, view: &mut dyn Layout, kept: &[Kept]) {
+        let scrolling = view.scrolling();
         for k in kept {
-            let Some((_, list)) = self.lists.iter().find(|(id, _)| *id == k.list) else {
+            let Some((id, list)) = self.lists.iter_mut().find(|(id, _)| *id == k.list) else {
                 continue;
             };
-            let Some((top, _)) = view.seen(k.list, k.area) else {
+            let Some((top, _)) = list.seen(*id, k.area, view) else {
                 continue;
             };
-            let by = place(list, k.mark) - top;
-            if by.abs() >= UNITS {
-                view.scroll_by(k.area, by);
+            let by = list.rows.heights.place(k.mark) - top;
+            if scrolling {
+                list.slack -= by;
+            } else {
+                scroll(view, k.area, by);
             }
         }
+        if scrolling {
+            self.place(tree, view);
+        }
+    }
+
+    /// Takes the slack of every list back, once the browser is done scrolling. Returns whether
+    /// there was some.
+    fn settle(&mut self, view: &dyn Layout) -> bool {
+        if view.scrolling() {
+            return false;
+        }
+        let lists = self.lists.iter_mut();
+        lists.fold(false, |any, (_, l)| {
+            std::mem::take(&mut l.slack) != 0 || any
+        })
     }
 
     /// The browser is about to draw, and the user may have scrolled: asks the page, with `ask`
@@ -215,14 +270,15 @@ impl Lists {
         view: &mut dyn Layout,
         ask: &mut dyn FnMut(NodeId, RowRange) -> bool,
     ) {
-        // A picture that came, or a narrower window, makes rows higher.
         let kept = self.marks(view);
-        if self.place(tree, view) {
-            self.keep(view, &kept, |list, mark| list.rows.heights.place(mark));
+        let settled = self.settle(view);
+        // A picture that came, or a narrower window, makes rows higher.
+        if self.place(tree, view) || settled {
+            self.keep(tree, view, &kept);
         }
         let mut asked = false;
         for (id, list) in &mut self.lists {
-            let through = list.areas.iter().filter_map(|a| view.seen(*id, *a));
+            let through = list.areas.iter().filter_map(|a| list.seen(*id, *a, view));
             let Some(seen) = Seen::through(through) else {
                 continue;
             };
@@ -252,9 +308,12 @@ impl Lists {
             show_rest(tree, view, *id, true);
         }
         for k in kept {
-            let (_, rows) = held(tree, k.list);
-            let place = |list: &List, mark| list.rows.heights.place_among(&rows, mark);
-            self.keep(view, &[k], place);
+            let list = self.lists.iter().find(|(id, _)| *id == k.list);
+            if let (Some((_, list)), Some((top, _))) = (list, view.seen(k.list, k.area)) {
+                let (_, rows) = held(tree, k.list);
+                let now = list.rows.heights.place_among(&rows, k.mark);
+                scroll(view, k.area, now - top);
+            }
         }
         self.lists.clear();
         self.kept.clear();
@@ -263,6 +322,8 @@ impl Lists {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use rweb_view::{encode, parse_ops};
 
     use super::*;
@@ -331,7 +392,9 @@ mod tests {
         above: BTreeMap<NodeId, i64>,
         after: BTreeMap<NodeId, i64>,
         held: BTreeMap<NodeId, Vec<NodeId>>,
-        scroll: BTreeMap<Option<NodeId>, i64>,
+        /// Where the areas are scrolled to, as the browser says once it laid the page out
+        /// ([`Fake::at`]).
+        scroll: RefCell<BTreeMap<Option<NodeId>, i64>>,
         /// How high what is above list 4 in its container is, and will be with the next batch.
         lead: i64,
         next_lead: i64,
@@ -339,6 +402,8 @@ mod tests {
         kept: Vec<Option<NodeId>>,
         scrolls: usize,
         looks: usize,
+        /// The browser scrolls.
+        scrolling: bool,
     }
 
     impl Fake {
@@ -373,6 +438,26 @@ mod tests {
             rows + self.after.get(&list).unwrap_or(&0)
         }
 
+        /// How far `area` is scrolled. To say so the browser lays the page out, and nothing stays
+        /// scrolled further than there is content: that goes for all it is asked to measure.
+        fn at(&self, area: Option<NodeId>) -> i64 {
+            let ends = [
+                (None, 50 * PX + self.list_height(id(2)) + 100 * PX),
+                (Some(id(3)), self.lead + self.list_height(id(4))),
+            ];
+            let mut scroll = self.scroll.borrow_mut();
+            for (area, height) in ends {
+                let at = scroll.entry(area).or_default();
+                *at = (*at).min((height - 100 * PX).max(0));
+            }
+            scroll[&area]
+        }
+
+        /// The user scrolls `area` to `to` pixels.
+        fn scroll_to(&self, area: Option<u32>, to: i64) {
+            self.scroll.borrow_mut().insert(area.map(id), to * PX);
+        }
+
         /// Where row `row` of list `list` is below the top of what the list scrolls in.
         fn shown(&self, list: u32, row: u32) -> i64 {
             let area = (list == 4).then_some(id(3));
@@ -383,11 +468,16 @@ mod tests {
 
     impl Layout for Fake {
         fn height(&self, node: NodeId) -> Option<i64> {
+            self.at(None);
             Some(self.row(node))
         }
 
         fn scrolled(&self, area: Option<NodeId>) -> i64 {
-            self.scroll.get(&area).copied().unwrap_or(0)
+            self.at(area)
+        }
+
+        fn scrolling(&self) -> bool {
+            self.scrolling
         }
 
         fn seen(&self, list: NodeId, area: Option<NodeId>) -> Option<(i64, i64)> {
@@ -420,7 +510,7 @@ mod tests {
         }
 
         fn scroll_by(&mut self, area: Option<NodeId>, by: i64) {
-            *self.scroll.entry(area).or_default() += by;
+            *self.scroll.borrow_mut().entry(area).or_default() += by;
             self.scrolls += 1;
         }
 
@@ -457,7 +547,7 @@ mod tests {
         /// The user scrolled `area` to `to` pixels, and the browser draws: what the page is
         /// asked for, when it can be (`taken`).
         fn draw(&mut self, area: Option<u32>, to: i64, taken: bool) -> Vec<(u32, RowRange)> {
-            self.fake.scroll.insert(area.map(id), to * PX);
+            self.fake.scroll_to(area, to);
             let mut asked = Vec::new();
             let mut ask = |list: NodeId, rows| {
                 asked.push((list.get(), rows));
@@ -522,7 +612,7 @@ mod tests {
         // The page's end: the container shows, and the end of the list above it.
         let end = 50 + 1000 * 20;
         let looks = s.fake.looks;
-        s.fake.scroll.insert(Some(id(3)), 5000 * PX);
+        s.fake.scroll_to(Some(3), 5000);
         assert_eq!(s.draw(None, end, true), [(2, rows(985, 999))]);
         assert_eq!(s.fake.looks, looks + 1);
         assert_eq!(s.draw(None, end, true), [(4, rows(235, 269))]);
@@ -536,7 +626,7 @@ mod tests {
         s.lists.lists[0].1.rows.asked(rows(0, 999));
         assert_eq!(s.draw(Some(3), 5000, true), []);
         // Half of it does.
-        s.fake.scroll.insert(None, 20_000 * PX);
+        s.fake.scroll_to(None, 20_000);
         assert_eq!(s.draw(Some(3), 5000, true), [(4, rows(235, 267))]);
     }
 
@@ -555,13 +645,13 @@ mod tests {
         assert_eq!(s.fake.shown(2, 500), -8);
         // One of them does with no batch: a picture came.
         s.fake.tall.insert(id(2 * ROW + 495), 90 * PX);
-        let at = s.fake.scroll[&None] / PX;
+        let at = s.fake.at(None) / PX;
         s.draw(None, at, true);
         assert_eq!(s.fake.shown(2, 500), -8);
         // An answer for rows the user is not at any more.
-        let at = s.fake.scroll[&None] / PX;
+        let at = s.fake.at(None) / PX;
         s.patch(&(take(2, 480..485) + &put(2, 0, 3..8)));
-        assert_eq!(s.fake.scroll[&None] / PX, at);
+        assert_eq!(s.fake.at(None) / PX, at);
         assert_eq!(s.fake.shown(2, 500), -8);
         // Nothing moved: the shell does not scroll.
         let scrolls = s.fake.scrolls;
@@ -570,21 +660,121 @@ mod tests {
         assert_eq!(s.fake.scrolls, scrolls);
 
         // A container keeps its own, and at its very top what comes there shows.
-        s.fake.scroll.insert(None, 0);
-        s.fake.scroll.insert(Some(id(3)), 100 * PX);
+        s.fake.scroll_to(None, 0);
+        s.fake.scroll_to(Some(3), 100);
         s.fake.tall.insert(id(4 * ROW + 1), 90 * PX);
         s.patch("set 1 gap=2px\n");
         assert_eq!(s.fake.shown(4, 5), 0);
-        assert_eq!(s.fake.scroll[&None], 0);
+        assert_eq!(s.fake.at(None), 0);
         s.fake.next_lead = 30 * PX;
         s.patch("set 1 gap=3px\n");
         assert_eq!(s.fake.shown(4, 5), 0);
         s.fake.next_lead = 0;
         s.patch("set 1 gap=4px\n");
-        s.fake.scroll.insert(Some(id(3)), 0);
+        s.fake.scroll_to(Some(3), 0);
         s.fake.next_lead = 60 * PX;
         s.patch("set 1 gap=5px\n");
-        assert_eq!(s.fake.scroll[&Some(id(3))], 0);
+        assert_eq!(s.fake.at(Some(id(3))), 0);
+    }
+
+    #[test]
+    fn while_the_browser_scrolls_the_shell_does_not() {
+        let mut s = Shown::new();
+        s.draw(None, 10_050, true);
+        s.patch(&(take(2, 0..10) + &put(2, 0, 490..515)));
+        s.fake.scrolling = true;
+        s.draw(None, 10_058, true);
+        let scrolls = s.fake.scrolls;
+
+        // Rows come above what the user reads, and are not as high as they were said to be: it
+        // stays where it is, and nothing scrolls.
+        for row in 480..490 {
+            s.fake.tall.insert(id(2 * ROW + row), 13 * PX);
+        }
+        s.patch(&put(2, 0, 480..490));
+        assert_eq!(s.fake.shown(2, 500), -8);
+        // A picture in one of them comes.
+        s.fake.tall.insert(id(2 * ROW + 495), 45 * PX);
+        s.draw(None, 10_058, true);
+        assert_eq!(s.fake.shown(2, 500), -8);
+        assert_eq!(s.fake.scrolls, scrolls);
+        // They are drawn 45 pixels below where they should be; what is asked for is by where they
+        // should be.
+        let height = 1000 * 20 - 10 * 7 + 25;
+        assert_eq!(s.fake.list_height(id(2)), (height + 45) * PX);
+        assert_eq!(s.draw(None, 12_050, true), [(2, rows(585, 619))]);
+
+        // The browser is done: the room is what it should be, and nothing seen moves.
+        s.draw(None, 10_058, true);
+        s.fake.scrolling = false;
+        s.draw(None, 10_058, true);
+        assert_eq!(s.fake.list_height(id(2)), height * PX);
+        assert_eq!(s.fake.shown(2, 500), -8);
+        assert_eq!(s.fake.scrolls, scrolls + 1);
+        let at = s.fake.at(None) / PX;
+        assert_eq!(at, 10_058 - 45);
+        s.draw(None, at, true);
+        assert_eq!(s.fake.scrolls, scrolls + 1);
+    }
+
+    #[test]
+    fn rows_of_another_place_come_without_the_browser_scrolling() {
+        let mut s = Shown::new();
+        s.draw(None, 10_050, true);
+        s.patch(&(take(2, 0..10) + &put(2, 0, 490..515)));
+        for scrolling in [false, true] {
+            s.fake.scrolling = scrolling;
+            let scrolls = s.fake.scrolls;
+            // The room above these rows goes with them, and comes with the others: the page is
+            // never laid out without either, so what it is scrolled to stays.
+            let (from, to, y) = if scrolling {
+                (740, 240, 5_050)
+            } else {
+                (490, 740, 15_050)
+            };
+            s.draw(None, y, true);
+            s.patch(&(take(2, from..from + 25) + &put(2, 0, to..to + 25)));
+            assert_eq!(s.fake.at(None), y * PX);
+            assert_eq!(s.fake.shown(2, to + 10), 0);
+            assert_eq!(s.fake.scrolls, scrolls);
+        }
+    }
+
+    #[test]
+    fn a_list_does_not_begin_with_empty_room_while_the_browser_scrolls() {
+        let mut s = Shown::new();
+        s.fake.scrolling = true;
+        s.draw(None, 1_050, true);
+        for row in 30..60 {
+            s.fake.tall.insert(id(2 * ROW + row), 13 * PX);
+        }
+        s.patch(&(take(2, 0..10) + &put(2, 0, 30..60)));
+        // Row 50 begins at 1000 pixels still, 140 more than the rows above it need.
+        assert_eq!(s.fake.top(2, id(2050)), 1000 * PX);
+        // Less than that below the top, the first rows are needed, and those around them. They
+        // come, with no pause.
+        assert_eq!(s.draw(None, 150, true), [(2, rows(0, 19))]);
+        s.patch(&(take(2, 30..60) + &put(2, 0, 0..20)));
+        assert_eq!(s.fake.top(2, id(2000)), 0);
+        s.fake.scrolling = false;
+        let scrolls = s.fake.scrolls;
+        s.draw(None, 150, true);
+        assert_eq!(s.fake.scrolls, scrolls);
+    }
+
+    #[test]
+    fn rows_do_not_begin_above_their_list_while_the_browser_scrolls() {
+        let mut s = Shown::new();
+        s.fake.scrolling = true;
+        s.draw(None, 1_050, true);
+        // Rows 30 to 49 need 800 pixels more than they were said to, and there are 600 above
+        // them to take.
+        for row in 30..50 {
+            s.fake.tall.insert(id(2 * ROW + row), 60 * PX);
+        }
+        s.patch(&(take(2, 0..10) + &put(2, 0, 30..60)));
+        assert_eq!(s.fake.top(2, id(2030)), 0);
+        assert_eq!(s.fake.shown(2, 50), 200);
     }
 
     #[test]

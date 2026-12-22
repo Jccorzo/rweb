@@ -316,6 +316,10 @@ impl Layout for Recorded {
         self.0.borrow().laid.scrolled
     }
 
+    fn scrolling(&self) -> bool {
+        false
+    }
+
     fn seen(&self, list: NodeId, _: Option<NodeId>) -> Option<(i64, i64)> {
         let d = self.0.borrow();
         d.bound.get(&list)?;

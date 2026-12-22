@@ -348,7 +348,9 @@ holds, a `<div role="listitem">`. Once the shell has the page (`src/lists.rs`), 
   needs, by the same rule as the rweb browser;
 - keeps the row at the top of the view where it is when rows above it come, go or turn out higher.
   For that the browser's own scroll anchoring is off (`overflow-anchor:none`) in what a list
-  scrolls in.
+  scrolls in. While the browser scrolls (a key glides to the end of the page, a finger's momentum
+  runs out) the shell scrolls nothing itself: it leaves as much more or less room above the rows
+  instead, and puts both right once no scrolling was told of for a moment.
 
 Before the shell is in, with scripts off, and when the page stopped, a list is the rows it holds
 with no room left for others, and then says how many there are in all and where they are. Going

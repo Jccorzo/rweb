@@ -121,15 +121,17 @@ impl RowHeights {
         self.total
     }
 
-    /// Row `row` was drawn `height` units tall.
-    pub fn measure(&mut self, row: u32, height: i64) {
+    /// Row `row` was drawn `height` units tall. Returns whether it was thought to be another
+    /// height.
+    pub fn measure(&mut self, row: u32, height: i64) -> bool {
         if row >= self.total {
-            return;
+            return false;
         }
         let height = height.max(0);
         let chunk = self.chunks.entry(row / CHUNK).or_default();
-        let before = chunk.rows.insert(row, height).unwrap_or(0);
-        chunk.sum += height - before;
+        let before = chunk.rows.insert(row, height);
+        chunk.sum += height - before.unwrap_or(0);
+        before.unwrap_or(self.estimate) != height
     }
 
     /// The height of `rows` rows of which `chunk` measured some.
@@ -445,12 +447,13 @@ mod tests {
             (512, 3 * PX),
             (999, 77 * PX),
         ] {
-            h.measure(row, height);
+            assert!(h.measure(row, height));
+            assert!(!h.measure(row, height));
             tall[row as usize] = height;
             check(&h, &tall);
         }
         // A row past the last is not one.
-        h.measure(1000, 5);
+        assert!(!h.measure(1000, 5));
         check(&h, &tall);
 
         // Another estimate moves the rows that were not measured, and those alone.

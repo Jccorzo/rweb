@@ -160,13 +160,15 @@ impl Page {
 
 /// Starts the shell on the page: `worker` runs the guest (none for a page without one);
 /// `compile(url)` gives a promise of the module at `url` compiled and of its bytes (`[module,
-/// bytes]`); `look()` has [`Page::look`] called before the browser draws next; `early` holds
-/// the node ids of the clicks made before (`dropped` more were not kept).
+/// bytes]`); `look()` has [`Page::look`] called before the browser draws next, and is called
+/// when the browser is done scrolling, which `scrolling()` says; `early` holds the node ids of
+/// the clicks made before (`dropped` more were not kept).
 #[wasm_bindgen]
 pub fn boot(
     worker: Option<Worker>,
     compile: Function,
     look: Function,
+    scrolling: Function,
     early: Array,
     dropped: u32,
 ) -> Result<Page, JsValue> {
@@ -190,6 +192,7 @@ pub fn boot(
         nodes: HashMap::new(),
         notice: None,
         look,
+        scrolling,
     };
     let platform = Rc::new(WebPlatform {
         window,
@@ -951,6 +954,8 @@ pub struct DomMount {
     notice: Option<Element>,
     /// The loader's `look`.
     look: Function,
+    /// The loader's `scrolling`.
+    scrolling: Function,
 }
 
 impl DomMount {
@@ -1010,6 +1015,11 @@ impl Layout for DomMount {
 
     fn scrolled(&self, area: Option<NodeId>) -> i64 {
         self.scroller(area).map_or(0, |el| units(&el, "scrollTop"))
+    }
+
+    fn scrolling(&self) -> bool {
+        let now = self.scrolling.call0(&JsValue::NULL);
+        now.is_ok_and(|now| now.is_truthy())
     }
 
     fn seen(&self, list: NodeId, area: Option<NodeId>) -> Option<(i64, i64)> {
