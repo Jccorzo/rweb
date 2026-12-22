@@ -2199,7 +2199,7 @@ async fn the_images_of_a_document_load_as_a_page_s_do(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn a_document_with_very_many_images_loads_the_first_ones_and_says_so(
+async fn a_document_with_very_many_images_loads_the_first_ones_a_few_at_a_time_and_says_so(
     cx: &mut TestAppContext,
 ) {
     use rweb::data::PageData;
@@ -2216,13 +2216,27 @@ async fn a_document_with_very_many_images_loads_the_first_ones_and_says_so(
         "/doc",
         scripted::Answer::frames(&scripted::data_page("/doc", &PageData::Document(doc))),
     );
-    // Nothing answers for them: each is asked for once, and fails.
+    // The first six are answered when the test says; the rest have no answer, and fail.
+    let bodies: Vec<_> = (0..6)
+        .map(|i| {
+            let (answer, body) = scripted::Answer::fed();
+            server.answer(&format!("/{i}.png"), answer);
+            body
+        })
+        .collect();
     let h = open(cx, Rc::new(server.clone()));
     go(&h, cx, "/doc");
     h.ready(cx).await;
     h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    cx.run_until_parked();
+    h.frame(cx, |_, _| ());
+    assert_eq!(server.requests.borrow().len(), 1 + 6);
+    // Each that ends leaves its place to the next.
+    for body in &bodies {
+        body.close();
+    }
     h.until(cx, "the images to be asked for", |_, _| {
-        server.requests.borrow().len() == most + 1
+        server.requests.borrow().len() == 1 + most
     })
     .await;
     cx.run_until_parked();
