@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# `WasmtimeEngine::hold_time`: a test holds the clock the time budgets are on.
+test-support = []
+
 [dependencies]
 # The engine traits it implements, and the contract's interface and stop reasons.
 rweb-host.workspace = true
@@ -15,6 +19,8 @@ wasmtime.workspace = true
 rayon.workspace = true
 
 [dev-dependencies]
+# Itself, for its tests: they hold the clock the time budgets are on.
+rweb-guest = { path = ".", features = ["test-support"] }
 rweb-runtime.workspace = true
 rweb-protocol.workspace = true
 rweb-view.workspace = true

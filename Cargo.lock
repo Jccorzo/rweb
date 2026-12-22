@@ -7230,6 +7230,7 @@ version = "0.1.0"
 dependencies = [
  "futures-core",
  "rayon",
+ "rweb-guest",
  "rweb-host",
  "rweb-protocol",
  "rweb-runtime",
