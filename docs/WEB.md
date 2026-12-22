@@ -135,7 +135,9 @@ timer, and the DOM.
    page's instance, and the stream brings the page's grants, the instance's first frame and its
    name. The stream's first frame is compared with the one adopted, as a guest's first snapshot
    is: normally they are the same and nothing is redrawn, and then the page is live and the
-   clicks that waited go up in the first events request, in order.
+   clicks that waited go up in the first events request, in order. The shell asks for the stream's
+   frames plain (`docs/PROTOCOL.md`, section 4.11): what compresses them is the response's
+   content coding, which the browser undoes, so the shell carries no decompressor.
 4. Each events request is a `POST` to `/_rweb/page` on the page's origin with its cookies. Its
    answer is read as it arrives. Requests of this kind are never answered from the browser's
    cache, and a redirect is a failure, not followed.
@@ -143,6 +145,7 @@ timer, and the DOM.
 | What happens | What the page shows |
 |---|---|
 | The stream cannot be fetched, is not one, holds an error or another page, or is not in within the time bound | The server's HTML, with a notice ("This page could not start: …"). |
+| The server knows no plain frames, and sends its first frame compressed | The same; the server is told that the instance its stream names is left. |
 | An answer is lost or late | Nothing yet: it is asked for once more under the same number, and the server does not apply its events twice. Lost again, the page stops at its last frame, with a notice. |
 | An answer is malformed, too large, or asks for what the page was not granted | Its last good frame, with a notice. |
 | A batch in it the view reader refuses | The last good frame; a whole frame is asked for. |
@@ -255,9 +258,10 @@ which is what the server is meant to serve; a `--release` build works too, large
 is not used; running it on `rweb_wasm_shell_bg.wasm` after the tool is optional and safe.
 
 The shell's module holds the host core (`rweb-host`), the view format, the DOM replay and the
-glue; no WebAssembly engine or compiler of its own (the browser's compiles the guest).
+glue; no WebAssembly engine or compiler of its own (the browser's compiles the guest), and no
+decompressor (the browser's HTTP undoes the content codings).
 `cargo tree -p rweb-wasm-shell --target wasm32-unknown-unknown` shows no `wasmtime`,
-`cranelift` or `rweb-guest`; the README's
+`cranelift`, `rweb-guest` or zstd crate; the README's
 checks and CI keep it so. What a first visit fetches is the HTML, the shell's three files and
 the guest module, all named in the head. The server compresses the module and each shell file
 once, when it loads them (zstd, kept only where it makes the file smaller), and sends that form
@@ -434,7 +438,8 @@ links and images: that the example's page about an order is the same elements in
 DOM (taken over, and built from nothing) and in the tree, and that a change to one is made on the
 same nodes, a heading's level included. For a page
 driven by its server, against the example's server in the same process with every answer in the
-test's hand: that nothing is redrawn, compiled or fetched beside the exchange; that clicks made
+test's hand: that nothing is redrawn, compiled or fetched beside the exchange; that a server that
+sends compressed frames all the same is told that its page is left, and its HTML stays; that clicks made
 before it is live, or while an answer is held, go up in order, once each; that a lost answer's
 click is not applied twice; that a page the server lost is loaded again once and says so, and
 stays when it is lost again; that hostile streams and answers, one that never ends among them,

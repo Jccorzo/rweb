@@ -60,6 +60,10 @@ jobs:
       - name: no WebAssembly engine in the runtime or the wasm shell
         run: |
           ! grep -i -E 'wasmtime|cranelift|rweb-guest' runtime-tree.txt shell-tree.txt
+      # The browser undoes HTTP's content codings: the shell carries no decompressor.
+      - name: no decompressor in the wasm shell
+        run: |
+          ! grep -i 'zstd' shell-tree.txt
       # Clients run only WebAssembly: no member depends on the interpreter, with any feature,
       # on any target, as a normal, build or dev dependency, and the lock file holds none.
       - name: no interpreter in the workspace

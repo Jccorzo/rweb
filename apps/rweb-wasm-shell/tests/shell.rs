@@ -29,7 +29,7 @@ use rweb_host::guest::{
 use rweb_host::server_page::{AnswerBody, ServerAnswer, ServerLink, ServerRequest};
 use rweb_protocol::Capability;
 use rweb_protocol::caps::CapabilityMask;
-use rweb_protocol::frame::{Compressed, Frame, FrameEncoder, StreamFlags};
+use rweb_protocol::frame::{Frame, FrameEncoder, StreamFlags};
 use rweb_protocol::http::MEDIA_FRAME;
 use rweb_protocol::payload::{RouteHeader, ServerError, ServerPage};
 use rweb_protocol::server_page::{HEADER_LEAVE, HEADER_SEQ, MEDIA_OUTPUT, PageToken};
@@ -1708,6 +1708,9 @@ struct TestLink {
     timers: RefCell<Vec<tokio::sync::oneshot::Sender<()>>>,
     /// The leaves on their way.
     leaving: RefCell<Vec<tokio::task::JoinHandle<()>>>,
+    /// The server is one from before clients could ask for plain frames: it takes no notice of
+    /// that.
+    knows_no_plain_frames: Cell<bool>,
 }
 
 impl TestLink {
@@ -1718,6 +1721,7 @@ impl TestLink {
             sent: RefCell::default(),
             timers: RefCell::default(),
             leaving: RefCell::default(),
+            knows_no_plain_frames: Cell::default(),
         })
     }
 
@@ -1777,6 +1781,7 @@ impl TestLink {
         self.sent.borrow_mut().push(request.clone());
         let fate = self.fates.borrow_mut().pop_front();
         let router = self.router.borrow().clone();
+        let unheard = self.knows_no_plain_frames.get();
         Box::pin(async move {
             if let Some(Fate::Instead {
                 status,
@@ -1805,7 +1810,8 @@ impl TestLink {
                 req = req.header("origin", "http://app.test");
             }
             for (k, v) in &request.headers {
-                req = req.header(k, v);
+                let known = v.strip_suffix(";frames=plain").filter(|_| unheard);
+                req = req.header(k, known.unwrap_or(v));
             }
             let Ok(res) = router
                 .oneshot(req.body(Body::from(request.body)).unwrap())
@@ -2349,7 +2355,7 @@ fn a_stream_that_opens_no_page_leaves_the_server_s_html_with_a_notice() {
     });
     let whole = stream(&[
         header("/orders/{id}"),
-        Frame::FirstFrame(framed(&snapshot_batch("other"))),
+        Frame::FirstFramePlain(snapshot_batch("other")),
         names("another-page"),
     ]);
     run(async {
@@ -2423,6 +2429,32 @@ fn a_stream_that_opens_no_page_leaves_the_server_s_html_with_a_notice() {
 }
 
 #[test]
+fn a_server_that_sends_compressed_frames_keeps_no_page_and_its_html_stays() {
+    run(async {
+        let tab = Tab::new();
+        tab.link().knows_no_plain_frames.set(true);
+        let s = tab.load().await;
+        let boot = s.boot();
+        s.shell.click(s.id("add"));
+        boot.await;
+        let st = stopped(&s);
+        assert!(!st.took_over);
+        assert_eq!(st.dropped, 1);
+        assert_eq!(s.doc.borrow().html(), s.page.main);
+        let notice = s.notice().unwrap();
+        assert!(notice.contains("could not start"), "{notice}");
+        assert!(notice.contains("compressed"), "{notice}");
+        assert_eq!((tab.link().opens(), tab.link().leaves()), (1, 1));
+        let leaving = tab.link().leaving.take();
+        for leave in leaving {
+            leave.await.unwrap();
+        }
+        assert_eq!(tab.server.live_pages().await, 0, "it was told");
+        assert!(tab.link().exchange().is_empty());
+    });
+}
+
+#[test]
 fn what_such_a_page_asks_the_web_for_and_cannot_have_is_answered_unsupported() {
     run(async {
         let tab = Tab::new();
@@ -2434,7 +2466,7 @@ fn what_such_a_page_asks_the_web_for_and_cannot_have_is_answered_unsupported() {
                 target: ACTIONS.into(),
                 capabilities: CapabilityMask::EMPTY.with(Capability::ClipboardWrite),
             }),
-            Frame::FirstFrame(framed(&snapshot_batch("clipboard"))),
+            Frame::FirstFramePlain(snapshot_batch("clipboard")),
             names("a-page"),
         ] {
             e.push(&f).unwrap();
@@ -2550,15 +2582,6 @@ fn snapshot_batch(text: &str) -> Vec<u8> {
     let bytes = snapshot(text);
     let output = rweb_view::guest::decode_output(&bytes, 1).unwrap();
     output.batch.unwrap().1
-}
-
-/// A first frame's bytes as a stream carries them.
-fn framed(raw: &[u8]) -> Compressed {
-    let level = ruzstd::encoding::CompressionLevel::Fastest;
-    Compressed {
-        uncompressed_len: raw.len() as u32,
-        bytes: ruzstd::encoding::compress_to_vec(raw, level),
-    }
 }
 
 /// The frame that names a page's instance.

@@ -829,7 +829,13 @@ async fn open_page(
 ) -> Result<(Rc<dyn GuestModule>, CapabilityMask), StopReason> {
     let link = inner.platform.server();
     let answer = inner.platform.open_page(&info.path, stream_headers());
-    let opened = open(answer, link.after(ANSWER_TIME), &FrameLimits::DEFAULT).await?;
+    let opened = open(
+        &*link,
+        answer,
+        link.after(ANSWER_TIME),
+        &FrameLimits::DEFAULT,
+    )
+    .await?;
     let limits = ServerPageLimits::of(&GuestLimits::DEFAULT);
     let page = RemotePage::new(link, opened.start, limits);
     // The server has an instance from here on, so it is told of one nobody will drive.

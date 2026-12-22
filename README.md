@@ -209,6 +209,7 @@ cargo tree -p rweb-runtime --all-features | grep -i -E 'rweb-webview|wry|webview
 cargo tree -p rweb-runtime --all-features -e normal,build | grep -i -E 'wasmtime|cranelift|rweb-guest'   # must print nothing
 cargo tree -p rweb-server --all-features -e normal,build | grep -i -E 'wasmtime|cranelift|rweb-guest'    # must print nothing
 cargo tree -p rweb-wasm-shell --target wasm32-unknown-unknown -e normal,build | grep -i -E 'wasmtime|cranelift|rweb-guest'   # must print nothing
+cargo tree -p rweb-wasm-shell --target wasm32-unknown-unknown -e normal,build | grep -i 'zstd'   # must print nothing
 cargo tree --workspace --all-features --target all -e normal,build,dev | grep -i 'hot-ui'   # must print nothing
 grep -i 'hot-ui' Cargo.lock                                                  # must print nothing
 ```

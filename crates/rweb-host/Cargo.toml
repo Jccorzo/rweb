@@ -15,8 +15,6 @@ rweb-protocol.workspace = true
 rweb-view.workspace = true
 # A module's identity is the BLAKE3 hash of its bytes.
 blake3.workspace = true
-# The compressed frames of a page's stream, decompressed in pure Rust.
-ruzstd.workspace = true
 
 [lints]
 workspace = true

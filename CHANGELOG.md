@@ -844,6 +844,10 @@ Nothing is on crates.io; every crate has `publish = false`.
   a list of blocks).
 - `rweb-view`: `guest::section::encoded_len` and `encode_const` take the build identity (or
   `None`) after the routes, and `section::Description` has `build`.
+- The wasm shell asks for a page's stream in plain frames and no longer carries a zstd decoder. A
+  server that sends the page compressed all the same is told that its instance is left, and its
+  HTML stays the page. `rweb_host::stream` is gone: the client runtime, the one reader of
+  compressed frames, has it as `transport::decompress`.
 
 ### Fixed
 

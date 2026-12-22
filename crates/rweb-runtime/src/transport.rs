@@ -12,6 +12,7 @@
 
 use std::cell::Cell;
 use std::fmt;
+use std::io::Read;
 use std::pin::Pin;
 use std::rc::Rc;
 
@@ -447,17 +448,35 @@ pub async fn read_body(
     Ok(out)
 }
 
-/// Decompresses a zstd payload to exactly its declared length
-/// ([`rweb_host::stream::decompress`]).
+/// Decompresses a zstd payload to exactly its declared length (`docs/PROTOCOL.md`, section
+/// 4.2), within bounds a hostile frame cannot widen.
 pub fn decompress(c: &Compressed, limits: &FrameLimits) -> Result<Vec<u8>, LoadError> {
-    use rweb_host::stream::DecompressError;
-    rweb_host::stream::decompress(c, limits).map_err(|e| match e {
-        DecompressError::TooLarge { limit } => LoadError::TooLarge {
+    let broken = |m: String| LoadError::Decompress(m);
+    let declared = c.uncompressed_len as usize;
+    if declared > limits.max_uncompressed_bytes as usize {
+        return Err(LoadError::TooLarge {
             what: "a compressed frame's declared length",
-            limit,
-        },
-        DecompressError::Broken(m) => LoadError::Decompress(m),
-    })
+            limit: limits.max_uncompressed_bytes as usize,
+        });
+    }
+    // The window is bounded too, so a hostile frame header cannot make the decoder reserve
+    // more than the declared payload (plus the format's minimum window).
+    let window = (declared as u64).max(1 << 20);
+    let mut decoder =
+        ruzstd::decoding::StreamingDecoder::new_with_max_window_size(&c.bytes[..], window)
+            .map_err(|e| broken(e.to_string()))?;
+    let mut out = Vec::with_capacity(declared.min(1 << 20));
+    let read = (&mut decoder)
+        .take(declared as u64 + 1)
+        .read_to_end(&mut out)
+        .map_err(|e| broken(e.to_string()))?;
+    if read != declared {
+        return Err(broken(format!(
+            "it decompressed to {}{read} bytes, not the {declared} it declared",
+            if read > declared { "more than " } else { "" }
+        )));
+    }
+    Ok(out)
 }
 
 /// The request for a page: `GET` with the frame media type, the mode and, for a client that
