@@ -31,6 +31,14 @@ impl Server {
         Self::start_with(binary, shell_dir, None)
     }
 
+    /// The same without a shell, its actions page driven by the server
+    /// (`RWEB_SERVER_DRIVEN`).
+    pub fn start_driving(binary: &Path) -> Result<Self> {
+        let mut cmd = Command::new(binary);
+        cmd.env("RWEB_SERVER_DRIVEN", "1");
+        Self::launch(cmd, binary, None, None)
+    }
+
     /// [`Server::start`], with the guest module in the file `guest` instead of the one the
     /// example finds (`RWEB_GUEST_MODULE`).
     pub fn start_with(
@@ -39,6 +47,16 @@ impl Server {
         guest: Option<&Path>,
     ) -> Result<Self> {
         let mut cmd = Command::new(binary);
+        cmd.env_remove("RWEB_SERVER_DRIVEN");
+        Self::launch(cmd, binary, shell_dir, guest)
+    }
+
+    fn launch(
+        mut cmd: Command,
+        binary: &Path,
+        shell_dir: Option<&Path>,
+        guest: Option<&Path>,
+    ) -> Result<Self> {
         cmd.env("RWEB_ADDR", "127.0.0.1:0")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

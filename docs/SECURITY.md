@@ -14,11 +14,14 @@ of each mechanism are in the document named with it.
 | The disk | kept guest module bytes | other origins' pages | verification on load, partitions per origin |
 | Cookies | `Set-Cookie` headers, a page | other hosts' cookies, `HttpOnly` values | the storage and matching rules, the jar outside the page's reach ([`RUNTIME.md`](RUNTIME.md#cookies)) |
 | The HTML fallback (web views on macOS) | HTML pages, their navigations, a web view's cookie store | Rust-only origins, the Rust engine's cookie jar | the fallback policy, the navigation rule, the cookie bridge rules, the browser's tab router ([`WEBVIEW.md`](WEBVIEW.md)) |
+| Server-driven pages, the browser's side | what a server answers to a page's events | the runtime, the embedder | the checks every guest's output meets ([`RUNTIME.md`](RUNTIME.md#server-driven-pages)) |
+| Server-driven pages, the server's side | every events request | other clients' pages, the server's memory | the token, the origin check, the instance table's bounds ([`PROTOCOL.md`](PROTOCOL.md), section 11) |
 | The server's code | every client | an app's server-only code and secrets | the app's two builds and its separate guest crate, checked by scans for listed text ([`SERVER.md`](SERVER.md), section 3) |
 
 ## Guest pages
 
 The only code a client runs is WebAssembly. An interactive page is a core WebAssembly module
+(or keeps its logic on its server: [Server-driven pages](#server-driven-pages))
 following the guest contract ([`GUEST.md`](GUEST.md)); every other page comes as data (a
 document or a 3D scene) that the client draws, so nothing of it runs in the tab. A server
 announces a guest page's module in the page's frame stream and serves it by hash; the desktop
@@ -133,6 +136,47 @@ ordinary browser (below, and [`WEB.md`](WEB.md)).
   and memory one compile takes are bounded only by the 16 MiB module limit; there is no limit
   per origin, so one site can keep the turn busy with its own modules, and a large module delays
   the compiles behind it.
+
+## Server-driven pages
+
+A page may keep its logic on its server ([`PROTOCOL.md`](PROTOCOL.md), section 11). No code of it
+reaches the browser; its events go up, and what it draws and asks for comes down.
+
+**The token** is the only name of a page's instance on the server, and whoever has it, and can
+send as a page of that origin, can act on the page. It is 256 bits of the operating system's
+randomness. It travels in a response body and a request header, never in a URL; neither side logs
+it, its `Debug` form hides it, the page's own code does not get to see it, and devtools leave it
+out. It is not a sign-in: the cookies are, and the server checks them again at every request.
+
+**What the server checks.** An events request without a token, from another origin or without an
+`Origin`, is refused before anything of it is read, so a page of another site cannot act on this
+one through the user's browser. A token is bound to the host its page was loaded from. Loaders and
+server functions run with the request being handled, not the load, so a user who signed out, or
+lost a role, is refused at the next click by the same check that refused them at the load: if the
+app makes that check. Nothing binds a token to the user who loaded the page: a server function
+that trusts what the page keeps in its state, instead of asking who is calling, trusts whoever
+holds the token.
+
+**What an instance holds.** The page's state as the page's code keeps it, the loader's result, its
+last tree and what waits to go down, in the memory of the server's process, until the client
+leaves, it was idle for its expiry, it was evicted, or it failed. Nothing of it is written to
+disk.
+
+**What bounds a hostile client.** The number of instances (the oldest idle one gives way), the
+idle expiry, the size of a body, the output kept for a client that does not come for it, the
+requests waiting for a client's answer, the time and the number of outputs of an answer. A
+request that breaks the exchange ends that instance and no other; a page that panics does too, and
+the client hears only that it did.
+
+**What a server can make the browser do**: exactly what a guest module of the same page could, no
+more. Every output passes the same reader, limits and grant check; a request for a capability
+the route header did not list stops the page, and an elevated one asks the user. A server that
+never ends an answer is cut off by the time bound, and one that always says its work goes on
+gets one small request at a time for as long as the page is open.
+
+**What it learns** that a guest's server would not: every click, when it is made, and the answers
+to the page's requests, such as what a granted clipboard read or a picked file holds. A guest
+could send all of it to its origin too.
 
 ## Capabilities and prompts
 
@@ -347,6 +391,14 @@ check that nothing the page wrote becomes markup.
   hidden.
 - **Denial of service by a server**: a hostile server can send slow or useless pages; limits keep
   the browser responsive and bounded, but the page itself is lost.
+- **Denial of service on a server that drives pages**: every load makes an instance, so one
+  client can fill the table, and the oldest idle pages of others give way. The table does not count
+  by client or address; a server open to anyone puts a rate limit in front of it. Every page
+  shares one thread, so a page or server function that computes for long, or blocks, holds up the
+  others; there is no time limit on a step of the app's own code. What a page keeps in its own
+  state is not measured.
+- **A stolen token together with the user's cookies**: whoever has both is the user, as with any
+  session.
 - **Phishing by content**: a page can show any text, including another site's name, inside its
   own page area. The origin in the URL bar is the only identity rweb vouches for.
 - **The host**: a compromised machine, driver bugs below the shader gate, or a malicious

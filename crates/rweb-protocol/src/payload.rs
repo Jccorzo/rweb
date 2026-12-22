@@ -1,5 +1,5 @@
 //! Payload formats of the structured frames: the route header, the guest module announcement,
-//! the guest input and the server error. All integers are little-endian; every length is checked against the bytes that
+//! the guest input, the server-driven page and the server error. All integers are little-endian; every length is checked against the bytes that
 //! remain and against [`FrameLimits`] before anything is allocated for it.
 
 use core::fmt;
@@ -273,6 +273,75 @@ impl GuestInput {
         let len = r.u32()? as usize;
         let input = r.take(len)?.to_vec();
         Ok(Self { input })
+    }
+}
+
+/// The payload of a `SERVER_PAGE` frame: the page's logic stays on its server, and this is
+/// what the client needs to send the page's events there (`docs/PROTOCOL.md`, "Server-driven
+/// pages").
+///
+/// ```text
+/// u32 LE    token length, 1 to PageToken::MAX_LEN
+/// [u8]      the page token (PageToken's alphabet)
+/// u8        flags: bit 0 `busy` (the page has work running: send an events request at once);
+///           the other bits are reserved and refused
+/// ...       later versions may append fields; a reader ignores bytes after the flags
+/// ```
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct ServerPage {
+    /// The name of the page's instance on its server.
+    pub token: crate::server_page::PageToken,
+    /// Whether the page had work running when its first frame was drawn: the client sends an
+    /// events request at once (with no events), and its answer carries what that work draws.
+    pub busy: bool,
+}
+
+impl fmt::Debug for ServerPage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerPage")
+            .field("token", &self.token)
+            .field("busy", &self.busy)
+            .finish()
+    }
+}
+
+impl ServerPage {
+    /// The `busy` flag bit.
+    const BUSY: u8 = 1;
+
+    /// The payload bytes.
+    pub fn encode(&self) -> Vec<u8> {
+        let token = self.token.as_str().as_bytes();
+        let mut out = Vec::with_capacity(5 + token.len());
+        put_u32(&mut out, token.len());
+        out.extend_from_slice(token);
+        out.push(if self.busy { Self::BUSY } else { 0 });
+        out
+    }
+
+    /// Reads the payload (bounded by the frame it came in); bytes after the flags are
+    /// ignored.
+    pub fn decode(bytes: &[u8]) -> Result<Self, PayloadError> {
+        let mut r = Reader::new(bytes);
+        let len = r.u32()?;
+        check(
+            "page token length",
+            u64::from(len),
+            crate::server_page::PageToken::MAX_LEN as u64,
+        )?;
+        let raw = r.take(len as usize)?;
+        let token = core::str::from_utf8(raw)
+            .ok()
+            .and_then(crate::server_page::PageToken::parse)
+            .ok_or(PayloadError::ReservedBits("page token"))?;
+        let flags = r.take(1)?[0];
+        if flags & !Self::BUSY != 0 {
+            return Err(PayloadError::ReservedBits("server page flags"));
+        }
+        Ok(Self {
+            token,
+            busy: flags & Self::BUSY != 0,
+        })
     }
 }
 

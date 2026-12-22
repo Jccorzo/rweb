@@ -4,9 +4,14 @@
 //!
 //! The guest module (`docs/GUEST.md`): the file in `RWEB_GUEST_MODULE` (empty: none), or else
 //! the one `cargo run -p rweb-guest-build -- rweb-example-orders-guest` wrote into the same
-//! target directory as this binary, when it is there. The app's interactive page runs only as
-//! a guest, so without a module the server does not start: it says so, and names the command
+//! target directory as this binary, when it is there. The app's interactive pages run as
+//! guests, so without a module the server does not start: it says so, and names the command
 //! that builds one. A module the server refuses stops it with the reason too.
+//!
+//! With `RWEB_SERVER_DRIVEN=1` the actions page is driven by the server instead: from the same
+//! source, its logic runs here and clients are sent no module for it. The delivery page still
+//! runs as a guest, so the module is needed either way
+//! (`docs/SERVER.md`, "Server-driven pages").
 
 use std::path::PathBuf;
 
@@ -47,6 +52,11 @@ async fn main() {
                 std::process::exit(1);
             }
         }
+    }
+    if std::env::var_os("RWEB_SERVER_DRIVEN").is_some_and(|v| v == "1") {
+        let route = "/orders/{id}/actions";
+        println!("driving {route} from the server");
+        config = config.with_page_runs(route, rweb::meta::Runs::Server);
     }
     if let Some(path) = guest_module_path() {
         match rweb_server::guest::GuestModule::from_path(&path, &bundle) {

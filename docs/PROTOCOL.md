@@ -7,7 +7,9 @@ them.
 
 The only code a client runs is WebAssembly: an interactive page is a guest module
 (`docs/GUEST.md`) that the server names in the page's stream, and every other page travels as
-data (a document or a 3D scene) that the client draws. No page source ever reaches a client.
+data (a document or a 3D scene) that the client draws. An interactive page may also keep its
+logic on the server (section 11): then no code of it reaches the client at all, only its first
+frame, and the client sends the page's events up. No page source ever reaches a client.
 
 Conventions: integers are unsigned and little-endian unless stated otherwise. `u32 len, UTF-8`
 means a 4-byte length followed by that many bytes of valid UTF-8. A reader treats all input as
@@ -52,11 +54,15 @@ when fetched ahead, and which carry a guest module's bytes only to a client that
 | `X-Rweb-Schema` | RPC `POST` | The schema hash (section 8) the page got in its input for the function it calls: `0x` then exactly 16 hex digits. Written in uppercase; read in either case. |
 | `X-Rweb-Purpose` | page `GET` with `X-Rweb-Mode: frame` (optional) | `ahead`: the client fetches the page before the user follows a link to it, and may never show it (section 4.8). On any other request, or with another value, it is a `400`. |
 | `X-Rweb-Guests` | page `GET` with the frame media type (optional) | The guest modules of the page's origin the client holds (section 4.7): a comma-separated list of tokens, each the first 8 bytes of a module's BLAKE3 hash as 16 lowercase hex digits; an empty value is an empty list (the client runs guest modules and holds none of this origin's). A client sends it only if it runs guest modules, and lists at most 16. A server reads it leniently: a value longer than 1,024 bytes is ignored whole, as if absent; tokens are trimmed; a token that is not exactly 16 lowercase hex digits is ignored; only the first 16 tokens are read. Only a full load reads it. |
+| `X-Rweb-Page` | events request and leave (section 11) | The page's token, as the `SERVER_PAGE` frame gave it. |
+| `X-Rweb-Seq` | events request (section 11) | The request's number: decimal digits, from 1 to 4,294,967,295, no sign and no leading zero. |
+| `X-Rweb-Leave` | leave (section 11) | `1`. |
 
 Each of these headers appears at most once; a repeated one, or one whose value is not visible
-ASCII (spaces and tabs allowed), is a `400`. Header names are case-insensitive; the crate's constants are lowercase
-(`x-rweb-mode`, `x-rweb-schema`, `x-rweb-purpose`, `x-rweb-guests`, and the response header
-`x-rweb-idempotent`).
+ASCII (spaces and tabs allowed), is a `400` (for `X-Rweb-Page`, a `403`: section 11.2). Header
+names are case-insensitive; the crate's constants are lowercase (`x-rweb-mode`,
+`x-rweb-schema`, `x-rweb-purpose`, `x-rweb-guests`, `x-rweb-page`, `x-rweb-seq`,
+`x-rweb-leave`, and the response header `x-rweb-idempotent`).
 
 `X-Rweb-Cache` and `X-Rweb-Data` are retired with major 1 (section 5): a server ignores them,
 and they are never given another meaning.
@@ -72,6 +78,8 @@ Every path the protocol serves starts with `/_rweb/`. Routes of an app may not s
   configured with one (section 3.3).
 - `GET /_rweb/guest/<hash>` (and `HEAD`): the app's guest module, when the server was given
   one (section 3.4).
+- `POST /_rweb/page`: the events of a page whose logic stays on the server, or word that it was
+  left (section 11). The path names no page: the token is in a header, never in a URL.
 - Any other path under `/_rweb/`, and `/_rweb` itself, is `404`; so is `/_rweb/sym/`, major
   1's path of page source items (section 5).
 
@@ -168,7 +176,8 @@ from here. Module scripts run after the document is parsed, so the boot data is 
 shell starts.
 
 Every other page has no script at all: documents, scenes, interactive pages without a guest
-module, error pages, and every page of a server without a shell.
+module or driven by their server (section 11), error pages, and every page of a server without a
+shell.
 With or without the shell, the page's HTML is complete without scripting.
 
 ### 3.3 The wasm shell's files
@@ -197,9 +206,10 @@ WebAssembly, following the guest contract (`docs/GUEST.md`). The server reads th
 self-description (`docs/GUEST.md`, section 10) when it starts, refuses to start with a module
 it cannot offer (no self-description, another contract level, a route the app does not have, a
 document page, more than 16 MiB), and announces the module in the frame stream of each page
-whose route the module lists (section 4.7). The reference server does not start while an
-interactive page of the app has no module serving it: no client could run that page. Nor does
-it start with a module that does not carry the identity of the app build its pages were
+whose route the module lists (section 4.7), unless the server drives that page itself (section
+11). The reference server does not start while an interactive page that runs as a guest has no
+module serving it: no client could run that page. Nor does it start with a module for such pages
+that does not carry the identity of the app build its pages were
 compiled from (the self-description's optional `build` field): its page code is not the
 server's (`docs/SERVER.md`, section 2).
 
@@ -268,6 +278,7 @@ arrive.
 | `0x43` | `DOCUMENT_ZSTD` | zstd | a document page's document, rendered by the server (4.9) |
 | `0x44` | `SCENE_ZSTD` | zstd | a 3D page's scene, rendered by the server (4.9) |
 | `0x45` | `GUEST_BYTES_ZSTD` | zstd | the bytes of the guest module the stream announced (4.7) |
+| `0x46` | `SERVER_PAGE` | no | the page's logic stays on its server: its token (4.10) |
 | `0x7F` | `SERVER_ERROR` | no | server error (4.6) |
 
 Kinds `0x02` to `0x05` are retired (section 5). Unknown kinds in `0x40..=0x7E` are optional
@@ -290,12 +301,18 @@ FIRST_FRAME_ZSTD    at most once: the page's first frame (4.8)
 GUEST_INPUT         exactly once after a GUEST_MODULE, never without one (4.7)
                     end, unless the GUEST_MODULE said the module's bytes follow:
 GUEST_BYTES_ZSTD    exactly once then, and last (4.7)
+SERVER_PAGE         at most once, last: only after a FIRST_FRAME_ZSTD and never with a
+                    GUEST_MODULE (4.10)
 ```
 
 So the client learns which module to fetch and compile before anything else, draws the page's
 first frame before the module runs, and gets the module's bytes, when they come in the stream,
 after everything the page shows first. A stream without a `GUEST_MODULE` is the route header and
-at most a first frame: the server has no module for the page, and a client cannot run it.
+at most a first frame, and then, when the page's logic stays on its server, a `SERVER_PAGE`.
+Without that frame nothing runs the page: it is a page without logic, and its first frame, if
+it came, is all of it. A client shows that frame, says that it does not respond to input, and
+knows so when the stream ends; without a first frame there is nothing to show, and it is an
+error.
 
 A stream moves through these phases; a frame not allowed in the current phase is an error:
 
@@ -307,15 +324,16 @@ A stream moves through these phases; a frame not allowed in the current phase is
 | awaiting guest input | `FIRST_FRAME_ZSTD` | guest framed |
 | awaiting guest input, guest framed | `GUEST_INPUT` | awaiting guest bytes when the `GUEST_MODULE` said its bytes follow, else tail |
 | awaiting guest bytes | `GUEST_BYTES_ZSTD` | tail |
-| unannounced | `FIRST_FRAME_ZSTD` | tail |
+| unannounced | `FIRST_FRAME_ZSTD` | framed |
+| framed | `SERVER_PAGE` | tail |
 | awaiting frame (`FRAME_ONLY`) | `FIRST_FRAME_ZSTD`, `DOCUMENT_ZSTD`, `SCENE_ZSTD` | tail |
 | awaiting data (`PAGE_DATA`) | `DOCUMENT_ZSTD`, `SCENE_ZSTD` | tail |
 | tail | nothing but ignorable kinds | |
 | failed | nothing | |
 
 `SERVER_ERROR` is allowed in every phase except failed, and moves to failed: it may replace any
-frame, and nothing follows it. A stream may end only in tail, failed, unannounced or (`FRAME_ONLY`)
-awaiting frame; ending anywhere else (or inside a frame) is a truncated stream. In particular a
+frame, and nothing follows it. A stream may end only in tail, failed, unannounced, framed or
+(`FRAME_ONLY`) awaiting frame; ending anywhere else (or inside a frame) is a truncated stream. In particular a
 stream that announced a module is truncated without its `GUEST_INPUT`, and one whose
 announcement promised the module's bytes is truncated without them. The reference encoder
 follows the same table, so a stream it writes is one its decoder reads.
@@ -477,6 +495,35 @@ trailing bytes.
 The size of each data frame is recorded as a first frame's is: raw and compressed, against the
 same first-flight budget, and never enforced. A long document is not split.
 
+### 4.10 Server-driven page
+
+`SERVER_PAGE` says that the page's logic stays on its server, and names the page's instance
+there:
+
+```text
+u32 len, [u8]     token: 1 to 128 ASCII letters, digits, `-` and `_`
+u8                flags: bit 0 = busy: the page's work went on after the first frame, or it made
+                  requests: the client sends an events request at once (section 11.2). The other
+                  bits are reserved: a reader refuses a payload that sets one
+```
+
+Bytes after the flags are ignored, so later fields can be added without a new major. The token
+is the only name of the instance: opaque to the client, which sends it back as it came, and
+never to be logged or put in a URL. A server makes it from at least 128 bits of the operating
+system's randomness (the reference server: 256 bits, as 43 characters of unpadded base64url).
+
+The full stream of such a page is the route header, the first frame, then this frame; nothing
+in it names a module. The first frame is the first output of the instance (unlike an ordinary
+first frame, which is a render of its own), so it is not optional: if the page cannot be
+started, a `SERVER_ERROR` comes in its place. The status is the loader's or, when a loader or a
+server function refused the user, `403`; `503` when the server holds as many pages as it may;
+`500` otherwise.
+
+The kind is in the extension range. A client that does not know it skips it, and shows the first
+frame as a page without logic, as it does any page that came without a module. A `FRAME_ONLY`
+stream of such a page is what it is for any interactive page: the route header and a first
+frame, no token, and no instance is made.
+
 ## 5. Retired numbers
 
 Protocol major 1 carried page source to clients, which interpreted it. Major 2 retired everything
@@ -605,3 +652,173 @@ exact: `{name}` matches one non-empty segment, `{*name}` one or more non-empty s
 by `/`, and a path with a trailing slash or an empty segment matches nothing. Captured values
 are the raw path text, still percent-encoded; the server percent-decodes them before a loader
 sees them (section 3.1).
+
+## 11. Server-driven pages
+
+A server-driven page is a guest page whose instance runs on the server. It speaks the
+guest contract's records (`docs/GUEST.md`): the input records go up as the body of a `POST`,
+the output records come down in its answer. What the page is started with, what it may ask for
+and what a batch holds are the guest contract's, and a client checks everything that comes down
+as it checks a guest's output. This section is all a server in another language needs beyond
+sections 1 to 4, `docs/GUEST.md` and `docs/VIEW.md`.
+
+### 11.1 The first frame
+
+The server runs the page's loader, makes an instance of the page and starts it, as a host starts
+a guest: with a start record holding the route pattern, the path, the route values, the origin,
+the capabilities the page asks for and the loader's result. The start's output must hold a
+snapshot. That snapshot is the page's first frame; the stream carries it and the instance's token
+(section 4.10). If the start also made requests, they are kept for the first answer and the token
+is sent with `busy`.
+
+The capabilities in the start record are those the page asks for. The server cannot know what the
+client grants: the client keeps its own grants, and carries out only what it granted.
+
+### 11.2 An events request
+
+```text
+POST /_rweb/page HTTP/1.1
+Host: shop.example
+Origin: https://shop.example
+Cookie: session=...
+Content-Type: application/x-rweb-input
+X-Rweb-Page: 3q2-7wAAAAA...
+X-Rweb-Seq: 1
+
+<input records>
+```
+
+The body is what a host hands a guest in one input call: any number of `events`, `response` and
+`resync` records (`docs/GUEST.md`, section 2), in order, or nothing. A `start` record is an
+error. The request carries the page's cookies as a same-site request does.
+
+The client sends at most one request at a time. What the user does meanwhile waits in the page's
+bounded queue (64 event records by default; more are dropped, newest first) and goes up together
+in the next request, in order. The first request is number 1, and each new one is one more.
+
+The server checks, in this order; each failure is a short plain text and changes nothing:
+
+| Check | Failure |
+|---|---|
+| method is `POST` | `405`, `Allow: POST` |
+| `X-Rweb-Page` is present, once, and is a token | `403` |
+| the request comes from a page of the same origin: `Origin` is present and its host and port are the request's `Host`; `Sec-Fetch-Site`, if present, is `same-origin` | `403` |
+| `X-Rweb-Seq` is present, once, and well formed | `400` |
+| `Content-Type` is `application/x-rweb-input` (parameters ignored) | `415` |
+| the body arrives whole | `400` |
+| the server has an instance of that token | `410` |
+| the instance was made for the same `Host` | `403` |
+| the number is not older than the last applied | `409` |
+
+Otherwise the answer is `200`, `Content-Type: application/x-rweb-output`,
+`Cache-Control: no-store`, and its body is an answer (section 11.3). A request that breaks the
+exchange (a number ahead of the next, a body over the server's limit, records that do not decode,
+a `start` record) also gets a `200`, whose one record says the instance ended: such a client has
+lost track of the page, and going on would show it something else than what it did.
+
+What a number means, when the last applied one is `n`:
+
+| Number | Meaning |
+|---|---|
+| `n + 1` | The next request: the body is applied, once. |
+| `n` (and not 0) | A retry of a request whose answer was lost: the body is not applied again. The answer is a snapshot of the page as it is now, with every request of the page still waiting for the client's answer. |
+| less than `n` | An older request: `409`, nothing changes. |
+| more than `n + 1` | The instance ends. |
+
+If an answer is still open when a request for the same instance comes, the client gave that
+answer up: the server drops it.
+
+**Authority.** The server checks the user on every events request, not only on the load: loaders
+and server functions the page calls while it handles a request see that request's headers and
+cookies. When one refuses the user, the instance ends, and the answer says so.
+
+### 11.3 The answer
+
+The body is a sequence of records in the form of `docs/VIEW.md`: `tag, length, payload`, each
+number an unsigned LEB128 integer in its shortest form.
+
+| Tag | Name | Payload |
+|---|---|---|
+| 2 | `output` | One call's output, as a guest hands it over (`docs/GUEST.md`, section 3): at most one batch, then requests, then log lines. |
+| 4 | `end` | An integer: 0 `quiet` (nothing of the page runs) or 1 `busy` (the page's work goes on). The answer is over; the page lives on. |
+| 6 | `ended` | An integer (below), then a message in UTF-8 to the end. The instance is gone. |
+
+An answer is any number of `output` records, then exactly one `end` or `ended`, and nothing after
+it. An odd tag a reader does not know is skipped; an even one is an error. An answer that stops
+before its last record was cut short.
+
+The server writes each output as the page makes it, and keeps the answer open while the page's
+own tasks work (a server function awaiting a database, say; a task that waits for the client's
+answer to a request does not count). It ends the answer with `quiet` once nothing runs, or with
+`busy` after a time bound (3 seconds in the reference server) or a number of outputs (64). What
+the page draws while no answer is open is kept, within a bound, and goes first in the next.
+
+The client applies each output as it arrives. After `quiet` it sends nothing until it has input.
+After `busy` it sends the next request at once, with whatever is queued or with an empty body. So
+nothing comes down that no request asked for: a page whose state changes on the server without an
+event shows it at its next request.
+
+The kinds of `ended`; one a client does not know is shown as 0:
+
+| Kind | Why |
+|---|---|
+| 0 `failed` | The page's code gave up or panicked, or its output broke the contract. |
+| 1 `refused` | A loader or a server function refuses the user now; the message is its own. |
+| 2 `broken` | The request broke the exchange's rules (section 11.2). |
+| 3 `evicted` | The server ended it to stay within its bounds. |
+
+### 11.4 Requests of the page
+
+Commands in an `output` (`docs/GUEST.md`, section 4) go to the client, which carries them out or
+refuses them by its grants, and sends the answer up as a `response` record in its next request.
+Calls to the app's own server functions never go down: the server runs them in place.
+
+A client keeps the highest request number it has seen and drops any request at or below it, so a
+request that a retry's answer brings again is carried out once.
+
+### 11.5 A lost answer
+
+An answer is lost when the connection fails, when it is cut short, when its status is `5xx`, or
+when it has not ended within the client's bound (30 seconds by default, from sending the
+request). The client then sends the same request again, once: the same number and the same body.
+A server that applied it answers with a snapshot, and one that never got it applies it now;
+either way the page is as if the answer had come. If the second answer is lost too, the page stops:
+its last frame stays, not interactive, with a notice.
+
+### 11.6 The end of an instance
+
+`410` is the one status for a token the server does not know: the instance expired, was evicted,
+ended, was lost in a restart, or never existed; the answer does not say which. The client loads
+the page again, once per navigation, and says that the page was started again. If it gets `410`
+again in the same navigation, the page stays as it is, not interactive, with a notice, and
+nothing reloads by itself. This is the rule of a stale module (section 7), decided by the same
+function.
+
+A client that leaves a page whose instance is alive says so, best effort, and does not wait for
+the answer:
+
+```text
+POST /_rweb/page HTTP/1.1
+Host: shop.example
+Origin: https://shop.example
+X-Rweb-Page: 3q2-7wAAAAA...
+X-Rweb-Leave: 1
+```
+
+It has no number and no body, and passes the same checks of method, token and origin. The
+instance ends: `204`, or `410` when there was none.
+
+### 11.7 What a server implements
+
+- the frame of section 4.10 after a first frame that is the instance's own first output;
+- a table of instances with a bound, an idle expiry, and tokens that cannot be guessed;
+- the checks of section 11.2 in their order, and the four meanings of a number;
+- the answer's three records, an answer that ends in bounded time, and a snapshot with every
+  waiting request for a retry or a `resync` record;
+- `410` for every token it does not know, and the leave;
+- the guest contract's output rules: numbers of requests that only grow, one batch per output,
+  a snapshot first.
+
+It needs neither WebAssembly nor server functions over HTTP. Not in the protocol: anything the
+server sends without a request, and running such a page in an ordinary browser, where it is its
+HTML first frame, not interactive (section 3.2).

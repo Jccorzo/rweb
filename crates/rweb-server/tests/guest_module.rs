@@ -11,6 +11,7 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
+use rweb::meta::Runs;
 use rweb_protocol::frame::{Frame, FrameDecoder, FrameLimits};
 use rweb_protocol::http::{MEDIA_FRAME, RpcName, guest_path};
 use rweb_server::AppBundle;
@@ -293,6 +294,51 @@ fn a_server_given_a_module_built_from_other_source_does_not_start() {
     let text = e.to_string();
     assert!(text.contains("says no build"), "{text}");
     assert!(text.contains(GUEST_BUILD_COMMAND), "{text}");
+}
+
+#[test]
+fn the_start_up_checks_are_for_the_pages_that_run_as_guests() {
+    let driving = || {
+        ServerConfig::default()
+            .with_page_runs(ACTIONS, Runs::Server)
+            .with_page_runs(DELIVERY, Runs::Server)
+    };
+    let other = || Some(vec![1; 32]);
+    let module = |routes: &[&str], app: &AppBundle| {
+        GuestModule::from_bytes(describing_build(routes, other()), app).unwrap()
+    };
+    // A page driven by its server needs no module at all.
+    assert!(Server::new(bundle(), driving()).is_ok());
+    // One source, either place: a module from other source is refused where the page runs as a
+    // guest, and is nothing to the page where the server runs it.
+    let as_guest = ServerConfig::default().with_guest(module(&[ACTIONS, DELIVERY], &bundle()));
+    assert!(matches!(
+        Server::new(bundle(), as_guest).unwrap_err(),
+        StartError::OtherSource { routes, .. } if routes == [ACTIONS, DELIVERY]
+    ));
+    let by_server = driving().with_guest(module(&[ACTIONS, DELIVERY], &bundle()));
+    assert!(Server::new(bundle(), by_server).is_ok());
+    // An app with a page in each place: only the guest's is checked, and named.
+    let detail = *rweb_example_orders::manifest()
+        .pages()
+        .iter()
+        .find(|p| p.route == "/orders/{id}")
+        .unwrap();
+    let two = || {
+        bundle().with_page(rweb::meta::PageMeta {
+            data: None,
+            ..detail
+        })
+    };
+    assert!(matches!(
+        Server::new(two(), driving()).unwrap_err(),
+        StartError::UnservedPages { routes, .. } if routes == ["/orders/{id}"]
+    ));
+    let both = driving().with_guest(module(&[ACTIONS, "/orders/{id}"], &two()));
+    assert!(matches!(
+        Server::new(two(), both).unwrap_err(),
+        StartError::OtherSource { routes, .. } if routes == ["/orders/{id}"]
+    ));
 }
 
 #[test]
@@ -597,6 +643,22 @@ async fn only_the_pages_a_guest_runs_load_the_shell_and_their_boot_data_names_it
     let streamed = zstd::bulk::decompress(&first.bytes, first.uncompressed_len as usize).unwrap();
     assert_eq!(frame, streamed, "the same frame as the stream's");
     assert_eq!(b64(&boot["guest"]["input"]), input.input);
+
+    // The same page driven by the server, which has the same module and shell: its first frame
+    // and nothing else. No guest runs it, and the shell cannot drive it.
+    let driving = Server::new(
+        bundle(),
+        ServerConfig::default()
+            .with_guest(module.clone())
+            .with_shell(shell.clone())
+            .with_page_runs(ACTIONS, Runs::Server),
+    )
+    .unwrap();
+    let html = html_of(&driving, "/orders/1/actions").await;
+    assert!(html.contains(&rweb_view::html::tree(&tree)), "{html}");
+    for shell_s in ["<script", "preload", "/_rweb/", "rweb-boot"] {
+        assert!(!html.contains(shell_s), "{shell_s}: {html}");
+    }
 
     // A document page, a scene, an error page: no script, no boot data.
     for (path, status) in [

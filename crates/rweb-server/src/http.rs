@@ -10,6 +10,7 @@
 //!   ([`ServerConfig::with_guest`]);
 //! - `/_rweb/shell/<hash>/<name>`: a file of the wasm shell, when the server has one;
 //! - `/_rweb/rpc/<name>`: a server function;
+//! - `/_rweb/page`: the events of a server-driven page ([`crate::pages`]);
 //! - anything else under `/_rweb/`: `404`;
 //! - anything else: a page, negotiated from `Accept` (`Vary` always set).
 //!
@@ -34,6 +35,10 @@
 //! from the loader's props: the stream is the route header and the page's data
 //! (`DOCUMENT_ZSTD` or `SCENE_ZSTD`). A loader that fails gives a stream of its `SERVER_ERROR`
 //! alone, and so does a render that fails (`500`).
+//! A page that runs on the server ([`Server::runs`]) gets no module: its stream is the route
+//! header, then, once the loader has finished and the page's instance started, its first frame
+//! and the `SERVER_PAGE` frame naming the instance ([`crate::pages`]).
+//!
 //! `stream_shape` is the one place that decides which stream a request gets.
 
 use std::convert::Infallible;
@@ -52,8 +57,9 @@ use axum::response::Response;
 use bytes::Bytes;
 use rweb::data::DataKind;
 use rweb::doc::{DocBlock, Document};
-use rweb::meta::{BuildIdentity, ServerFnMeta};
+use rweb::meta::{BuildIdentity, Runs, ServerFnMeta};
 use rweb::meta::{HandlerError, LoadError, Loaded, RenderError, Rendered, Wants};
+use rweb::request::RequestContext;
 use rweb::rpc::DecodeLimits;
 use rweb_protocol::frame::{Compressed, Frame, FrameEncoder, StreamFlags};
 use rweb_protocol::hash::SchemaHash;
@@ -72,6 +78,7 @@ use tokio::task::JoinHandle;
 use crate::build::{AppBundle, BoundRoute, schema_hash};
 use crate::first_frame::{FirstFrameOutcome, FirstFrames};
 use crate::guest::GuestModule;
+use crate::pages::{ClockHandle, PageClock, PageLimits, Pages};
 use crate::render::{self, Boot, BootGuest, HtmlPage, ShellPage};
 use crate::shell::ShellAssets;
 
@@ -103,6 +110,13 @@ pub struct ServerConfig {
     /// announced only, and the client fetches it from its address. `0` never sends it this
     /// way. Default: [`DEFAULT_MODULE_IN_STREAM_LIMIT`].
     pub module_in_stream_limit: usize,
+    /// Where the logic of the interactive pages at these route patterns runs, over what their
+    /// `#[page]` says ([`ServerConfig::with_page_runs`]).
+    pub page_runs: Vec<(String, Runs)>,
+    /// The bounds of the instances of pages that run on the server.
+    pub page_limits: PageLimits,
+    /// The clock of those instances (the system's by default).
+    pub page_clock: ClockHandle,
 }
 
 /// The default [`ServerConfig::module_in_stream_limit`]: 256 KiB. On a first visit the module
@@ -153,6 +167,9 @@ impl Default for ServerConfig {
             guest: None,
             fetch_ahead: FetchAhead::Serve,
             module_in_stream_limit: DEFAULT_MODULE_IN_STREAM_LIMIT,
+            page_runs: Vec::new(),
+            page_limits: PageLimits::DEFAULT,
+            page_clock: ClockHandle::default(),
         }
     }
 }
@@ -207,6 +224,31 @@ impl ServerConfig {
         self.module_in_stream_limit = bytes;
         self
     }
+
+    /// With the logic of the interactive page at route pattern `route` (`/orders/{id}`)
+    /// running as `runs` says, whatever its `#[page]` says: one page source, either place.
+    #[must_use]
+    pub fn with_page_runs(mut self, route: impl Into<String>, runs: Runs) -> Self {
+        let route = route.into();
+        self.page_runs.retain(|(r, _)| *r != route);
+        self.page_runs.push((route, runs));
+        self
+    }
+
+    /// With other bounds on the instances of pages that run on the server.
+    #[must_use]
+    pub fn with_page_limits(mut self, limits: PageLimits) -> Self {
+        self.page_limits = limits;
+        self
+    }
+
+    /// With another clock for the instances of pages that run on the server (a test's
+    /// [`crate::pages::ManualClock`]).
+    #[must_use]
+    pub fn with_page_clock(mut self, clock: std::sync::Arc<dyn PageClock>) -> Self {
+        self.page_clock = ClockHandle(clock);
+        self
+    }
 }
 
 /// The application state: the one value every request reads.
@@ -231,9 +273,23 @@ struct App {
     shell_zstd: Vec<(String, Bytes)>,
     /// Streams that carried the guest module's bytes.
     modules_in_stream: AtomicU64,
+    /// The instances of the pages that run on the server (`None` when none does).
+    pages: Option<Pages>,
 }
 
 impl App {
+    /// Where the logic of the page at `route` runs: the configuration's word, else its
+    /// `#[page]`'s. A document or scene page has none; it is [`Runs::Guest`] then.
+    fn runs(&self, route: &BoundRoute) -> Runs {
+        runs_under(&self.config, route)
+    }
+
+    /// Whether a guest runs the page at `route`: an interactive page (one without data, whether
+    /// or not the server can render its first frame) that does not run on the server.
+    fn guest_runs(&self, route: &BoundRoute) -> bool {
+        route.meta.data.is_none() && self.runs(route) == Runs::Guest
+    }
+
     /// The current schema hash of server function `name`, if the app has it.
     fn schema(&self, name: &RpcName) -> Option<SchemaHash> {
         self.bundle
@@ -265,6 +321,8 @@ pub enum StartError {
         /// Whether the server was given a module at all.
         has_module: bool,
     },
+    /// The thread of the instances of pages that run on the server could not start.
+    PageThread(String),
     /// The guest module was built from other source than the app: the interactive pages it
     /// serves carry a build identity (`rweb::meta::BuildIdentity`) and the module carries
     /// none, or another one. Its page code is not the server's, so the server does not offer
@@ -311,6 +369,9 @@ impl fmt::Display for StartError {
                     )
                 }
             }
+            Self::PageThread(e) => {
+                write!(f, "the thread of the pages that run on the server: {e}")
+            }
             Self::OtherSource {
                 routes,
                 app,
@@ -345,12 +406,30 @@ impl fmt::Display for StartError {
 
 impl std::error::Error for StartError {}
 
-/// The interactive pages of `bundle` that `guest` does not serve (every one without a module).
-fn unserved_pages(bundle: &AppBundle, guest: Option<&GuestModule>) -> Vec<String> {
+/// Where the interactive page at `route` runs, under `config`.
+fn runs_under(config: &ServerConfig, route: &BoundRoute) -> Runs {
+    if route.meta.first_frame.is_none() {
+        return Runs::Guest;
+    }
+    config
+        .page_runs
+        .iter()
+        .find(|(r, _)| r == route.pattern.as_str())
+        .map_or(route.meta.runs, |(_, runs)| *runs)
+}
+
+/// The interactive pages of `bundle` that run as guests under `config` and that `guest` does
+/// not serve (every one without a module). A page that runs on the server needs no module.
+fn unserved_pages(
+    bundle: &AppBundle,
+    config: &ServerConfig,
+    guest: Option<&GuestModule>,
+) -> Vec<String> {
     bundle
         .routes
         .iter()
         .filter(|r| r.meta.data.is_none())
+        .filter(|r| runs_under(config, r) == Runs::Guest)
         .map(|r| r.pattern.as_str())
         .filter(|route| !guest.is_some_and(|g| g.serves(route)))
         .map(str::to_owned)
@@ -358,14 +437,20 @@ fn unserved_pages(bundle: &AppBundle, guest: Option<&GuestModule>) -> Vec<String
 }
 
 /// [`StartError::OtherSource`] when `guest` does not carry the build identity of a page it
-/// serves; a page without an identity accepts any module.
-fn other_source(bundle: &AppBundle, guest: &GuestModule) -> Option<StartError> {
+/// serves and that runs as a guest under `config`; a page without an identity accepts any
+/// module.
+fn other_source(
+    bundle: &AppBundle,
+    config: &ServerConfig,
+    guest: &GuestModule,
+) -> Option<StartError> {
     let module = guest.description().build.as_deref();
     let mut app = None;
     let routes: Vec<String> = bundle
         .routes
         .iter()
         .filter(|r| r.meta.data.is_none() && guest.serves(r.pattern.as_str()))
+        .filter(|r| runs_under(config, r) == Runs::Guest)
         .filter_map(|r| Some((r, r.meta.build?)))
         .filter(|(_, build)| module != Some(&build.as_bytes()[..]))
         .map(|(r, build)| {
@@ -381,26 +466,40 @@ fn other_source(bundle: &AppBundle, guest: &GuestModule) -> Option<StartError> {
 }
 
 impl Server {
-    /// A server for `bundle`. Every interactive page of the app runs as a guest, so the
-    /// config's guest module must serve each of them ([`ServerConfig::with_guest`]); an app
-    /// without interactive pages needs none. The module must also belong to the same build of
-    /// the app as the pages it serves: it carries the build identity they carry
+    /// A server for `bundle`. Every interactive page of the app that runs as a guest needs the
+    /// config's guest module to serve it ([`ServerConfig::with_guest`]); an app without such
+    /// pages needs none. The module must also belong to the same build of the app as the pages
+    /// that run as guests: it carries the build identity they carry
     /// (`rweb::meta::BuildIdentity`), unless they carry none. Otherwise the server does not
     /// start: [`StartError::UnservedPages`] or [`StartError::OtherSource`] names the pages and
-    /// the command that builds the module.
+    /// the command that builds the module. Neither check applies to a page that runs on the
+    /// server: its code is the server's own.
     pub fn new(bundle: AppBundle, config: ServerConfig) -> Result<Self, StartError> {
-        let routes = unserved_pages(&bundle, config.guest.as_ref());
+        let routes = unserved_pages(&bundle, &config, config.guest.as_ref());
         if !routes.is_empty() {
             return Err(StartError::UnservedPages {
                 routes,
                 has_module: config.guest.is_some(),
             });
         }
-        if let Some(e) = config.guest.as_ref().and_then(|g| other_source(&bundle, g)) {
+        let guest = config.guest.as_ref();
+        if let Some(e) = guest.and_then(|g| other_source(&bundle, &config, g)) {
             return Err(e);
         }
         let module_bytes = config.guest.as_ref().and_then(compress_module);
         let shell_zstd = config.shell.as_ref().map_or_else(Vec::new, compress_shell);
+        let pages = if bundle
+            .routes
+            .iter()
+            .any(|r| runs_under(&config, r) == Runs::Server)
+        {
+            Some(
+                Pages::start(config.page_limits, config.page_clock.0.clone())
+                    .map_err(|e| StartError::PageThread(e.to_string()))?,
+            )
+        } else {
+            None
+        };
         Ok(Self {
             app: Arc::new(App {
                 bundle,
@@ -412,8 +511,29 @@ impl Server {
                 module_bytes,
                 shell_zstd,
                 modules_in_stream: AtomicU64::new(0),
+                pages,
             }),
         })
+    }
+
+    /// Where the logic of the interactive page at route pattern `route` runs (its `#[page]`'s
+    /// word, or the configuration's); `None` for a route the app does not have.
+    pub fn runs(&self, route: &str) -> Option<Runs> {
+        let r = self
+            .app
+            .bundle
+            .routes
+            .iter()
+            .find(|r| r.pattern.as_str() == route)?;
+        Some(self.app.runs(r))
+    }
+
+    /// How many instances of pages that run on the server are alive.
+    pub async fn live_pages(&self) -> usize {
+        match &self.app.pages {
+            Some(p) => p.count().await,
+            None => 0,
+        }
     }
 
     /// The app it serves.
@@ -476,7 +596,9 @@ impl Server {
 async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
     let path = parts.uri.path().to_owned();
-    if path.starts_with(RPC_PATH_PREFIX) {
+    if path == rweb_protocol::server_page::PAGE_PATH {
+        crate::pages::exchange(app.pages.as_ref(), &parts, body).await
+    } else if path.starts_with(RPC_PATH_PREFIX) {
         rpc(&app, &parts, body, &path).await
     } else if path.starts_with(SHELL_PATH_PREFIX) {
         shell(&app, &parts, &path)
@@ -527,7 +649,7 @@ fn compress_shell(shell: &ShellAssets) -> Vec<(String, Bytes)> {
         .collect()
 }
 
-fn plain(status: StatusCode, message: &str) -> Response {
+pub(crate) fn plain(status: StatusCode, message: &str) -> Response {
     let mut res = Response::new(Body::from(format!("{message}\n")));
     *res.status_mut() = status;
     res.headers_mut().insert(
@@ -537,14 +659,14 @@ fn plain(status: StatusCode, message: &str) -> Response {
     res
 }
 
-fn set(headers: &mut HeaderMap, name: &'static str, value: &str) {
+pub(crate) fn set(headers: &mut HeaderMap, name: &'static str, value: &str) {
     if let Ok(v) = HeaderValue::from_str(value) {
         headers.insert(name, v);
     }
 }
 
 /// One header's text: `None` when absent, an error when repeated or not text.
-fn header_str<'a>(req: &'a Parts, name: &str) -> Result<Option<&'a str>, ()> {
+pub(crate) fn header_str<'a>(req: &'a Parts, name: &str) -> Result<Option<&'a str>, ()> {
     let mut values = req.headers.get_all(name).iter();
     let Some(first) = values.next() else {
         return Ok(None);
@@ -885,7 +1007,7 @@ async fn page(app: &Arc<App>, req: &Parts, path: &str) -> Response {
     match repr {
         Representation::Frame => frame_page(app, req, path, index, (params, raw), head),
         Representation::Html | Representation::Markdown => {
-            document_page(app, repr, path, route, (params, raw)).await
+            document_page(app, repr, path, route, (params, raw), &request_context(req)).await
         }
     }
 }
@@ -894,8 +1016,21 @@ fn spawn_load(
     route: &BoundRoute,
     params: RouteParams,
     wants: Wants,
+    ctx: &Arc<RequestContext>,
 ) -> JoinHandle<Result<Loaded, LoadError>> {
-    tokio::spawn((route.meta.load)(params, wants))
+    tokio::spawn(rweb::request::scope(
+        ctx.clone(),
+        (route.meta.load)(params, wants),
+    ))
+}
+
+/// The context a request's work runs in ([`rweb::request`]): its headers.
+fn request_context(req: &Parts) -> Arc<RequestContext> {
+    Arc::new(RequestContext::new(
+        req.headers
+            .iter()
+            .filter_map(|(n, v)| Some((n.as_str(), v.to_str().ok()?))),
+    ))
 }
 
 async fn document_page(
@@ -904,9 +1039,19 @@ async fn document_page(
     path: &str,
     route: &BoundRoute,
     (params, raw): (RouteParams, Vec<(String, String)>),
+    ctx: &Arc<RequestContext>,
 ) -> Response {
     let pattern = route.pattern.as_str();
-    let loaded = match spawn_load(route, params, Wants::PropsAndRender).await {
+    let loaded = match spawn_load(route, params, Wants::PropsAndRender, ctx).await {
+        // The loader refused the user.
+        Ok(_) if ctx.refused().is_some() => {
+            let message = ctx.refused().unwrap_or_default();
+            return failure(
+                repr,
+                path,
+                &PageFailure::new(StatusCode::FORBIDDEN, message),
+            );
+        }
         Ok(Ok(loaded)) => loaded,
         Ok(Err(e)) => return failure(repr, path, &PageFailure::from_load(pattern, &e)),
         Err(_) => return failure(repr, path, &PageFailure::panicked(pattern)),
@@ -934,13 +1079,8 @@ async fn document_page(
             .meta
             .first_frame
             .and_then(|render| first_frame(app, pattern, render, raw, &loaded.props));
-        // It loads the shell when a guest runs it (an interactive page: one without data,
-        // whether or not the server can render its first frame) and the server has a shell.
-        let shell = app
-            .config
-            .shell
-            .as_ref()
-            .filter(|_| route.meta.data.is_none());
+        // It loads the shell when a guest runs it and the server has a shell.
+        let shell = app.config.shell.as_ref().filter(|_| app.guest_runs(route));
         let offer = shell.and_then(|_| guest_offer(app, route, GuestBytes::Address));
         let input = match &offer {
             Some(offer) => match page_input(offer, &loaded.props) {
@@ -1029,6 +1169,9 @@ pub(crate) enum StreamShape {
     FrameOnly,
     /// Route header and the page's data: a document or scene page.
     PageData(DataKind),
+    /// A page that runs on the server: the route header, then its first frame and the
+    /// `SERVER_PAGE` frame naming its instance.
+    Server,
 }
 
 /// What a full stream carries of the page's guest module.
@@ -1062,11 +1205,13 @@ pub(crate) struct GuestFacts<'a> {
 pub(crate) fn stream_shape(
     mode: RequestMode,
     page: Option<DataKind>,
+    runs: Runs,
     guest: Option<GuestFacts<'_>>,
 ) -> StreamShape {
     match (mode, page) {
         (RequestMode::FrameOnly, _) => StreamShape::FrameOnly,
         (RequestMode::Full, Some(kind)) => StreamShape::PageData(kind),
+        (RequestMode::Full, None) if runs == Runs::Server => StreamShape::Server,
         (RequestMode::Full, None) => StreamShape::Full(match guest {
             None => GuestPart::None,
             // Only for a client that said what it holds and did not list this module.
@@ -1153,13 +1298,15 @@ fn frame_page(
         limit: app.config.module_in_stream_limit,
         held: held.as_ref(),
     });
-    let state = match stream_shape(mode, route.meta.data, facts) {
+    let ctx = request_context(req);
+    let state = match stream_shape(mode, route.meta.data, app.runs(route), facts) {
         StreamShape::PageData(kind) => {
             // Nothing is sent before the loader and the render have finished: whether the
             // stream carries the page's data or the render's failure depends on the render.
-            let task = spawn_load(route, params, Wants::PropsAndRender);
+            let task = spawn_load(route, params, Wants::PropsAndRender, &ctx);
             BodyState::Loading(Loading {
                 task,
+                ctx,
                 route: pattern.to_owned(),
                 next: AfterLoad::Data(DataJob {
                     app: app.clone(),
@@ -1176,13 +1323,14 @@ fn frame_page(
                 _ => Wants::Props,
             };
             // Start the loader first, so it runs while the start of the stream is sent.
-            let loading = Some(spawn_load(route, params, wants));
-            let start = stream_start(app, route, shape, raw);
+            let loading = Some(spawn_load(route, params, wants, &ctx));
+            let start = stream_start(app, route, shape, raw, req, &ctx, path);
             match (start.next, loading) {
                 (Some(next), Some(task)) => BodyState::Ready {
                     bytes: start.bytes,
                     then: Some(Loading {
                         task,
+                        ctx: ctx.clone(),
                         route: pattern.to_owned(),
                         next,
                     }),
@@ -1211,12 +1359,15 @@ struct StreamStart {
     next: Option<AfterLoad>,
 }
 
-/// The start of a `shape` stream of `route`.
+/// The start of a `shape` stream of `route`, for request `req` (of `path`, in context `ctx`).
 fn stream_start(
     app: &Arc<App>,
     route: &BoundRoute,
     shape: StreamShape,
     raw: Vec<(String, String)>,
+    req: &Parts,
+    ctx: &Arc<RequestContext>,
+    path: &str,
 ) -> StreamStart {
     let frame_only = shape == StreamShape::FrameOnly;
     let part = match shape {
@@ -1263,6 +1414,33 @@ fn stream_start(
     }
     let bytes = Bytes::from(encoder.take_bytes());
     let next = match shape {
+        StreamShape::Server => match (first_frame, crate::pages::site_of(req)) {
+            (Some(job), Some(site)) => Some(AfterLoad::Server(ServerJob {
+                encoder,
+                route_index: app
+                    .bundle
+                    .routes
+                    .iter()
+                    .position(|r| r.pattern.as_str() == pattern)
+                    .unwrap_or_default(),
+                params: job.params,
+                path: path.to_owned(),
+                site,
+                ctx: ctx.clone(),
+                app: job.app,
+            })),
+            _ => {
+                let mut encoder = encoder;
+                let _ = encoder.push(&Frame::ServerError(ServerError {
+                    status: 400,
+                    message: "a page that runs on the server needs the request's host".into(),
+                }));
+                return StreamStart {
+                    bytes: [bytes, Bytes::from(encoder.take_bytes())].concat().into(),
+                    next: None,
+                };
+            }
+        },
         StreamShape::FrameOnly => Some(AfterLoad::FrameOnly {
             encoder,
             frame: match (first_frame, route.meta.data) {
@@ -1287,6 +1465,8 @@ fn stream_start(
 /// A stream waiting for its loader.
 struct Loading {
     task: JoinHandle<Result<Loaded, LoadError>>,
+    /// The context the loader runs in: whether it refused the user.
+    ctx: Arc<RequestContext>,
     route: String,
     /// What the stream sends once the loader has finished.
     next: AfterLoad,
@@ -1314,6 +1494,122 @@ enum AfterLoad {
     /// A page-data stream, nothing of it sent yet: the route header and the page's data, or,
     /// when the page rendered none, the failure.
     Data(DataJob),
+    /// A page that runs on the server: its instance starts, then its first frame and its
+    /// `SERVER_PAGE` frame go (or the failure).
+    Server(ServerJob),
+}
+
+/// What starting a server-driven page's instance needs once its loader has finished.
+struct ServerJob {
+    encoder: FrameEncoder,
+    app: Arc<App>,
+    route_index: usize,
+    /// Its route values as the path has them.
+    params: Vec<(String, String)>,
+    path: String,
+    /// The `Host` it was loaded from.
+    site: String,
+    ctx: Arc<RequestContext>,
+}
+
+/// The rest of a server-driven page's stream: its instance started, then its first frame and
+/// its token; or the failure.
+async fn server_rest(job: ServerJob, outcome: Result<Loaded, ServerError>) -> Vec<u8> {
+    let ServerJob {
+        mut encoder,
+        app,
+        route_index,
+        params,
+        path,
+        site,
+        ctx,
+    } = job;
+    let route = &app.bundle.routes[route_index];
+    let pattern = route.pattern.as_str();
+    let fail = |mut encoder: FrameEncoder, status: u16, message: String| {
+        let _ = encoder.push(&Frame::ServerError(ServerError { status, message }));
+        encoder.take_bytes()
+    };
+    let loaded = match outcome {
+        Ok(loaded) => loaded,
+        Err(e) => return fail(encoder, e.status, e.message),
+    };
+    let (Some(pages), Some(render)) = (app.pages.as_ref(), route.meta.first_frame) else {
+        return fail(encoder, 500, "the server could not start this page".into());
+    };
+    let input = match postcard::to_allocvec(&rweb::guest::PageInput {
+        props: loaded.props,
+        schemas: Vec::new(),
+    }) {
+        Ok(i) => i,
+        Err(e) => return fail(encoder, 500, format!("the page's input: {e}")),
+    };
+    let start = rweb_view::guest::encode_input(&[rweb_view::guest::Input::Start(
+        rweb_view::guest::Start {
+            contract: rweb_view::guest::CONTRACT,
+            level: Some(rweb_view::vocab::LEVEL),
+            origin: Some(
+                app.config
+                    .public_origin
+                    .clone()
+                    .unwrap_or_else(|| format!("http://{site}")),
+            ),
+            route: Some(pattern.to_owned()),
+            path: Some(path),
+            params: Some(params),
+            // Every capability the route asks for: the browser grants them, and carries out
+            // only the requests it granted.
+            grants: Some(
+                route
+                    .meta
+                    .capabilities
+                    .iter()
+                    .map(|c| u32::from(c.bit()))
+                    .collect(),
+            ),
+            input: Some(input),
+        },
+    )]);
+    let def = rweb::guest::GuestPageDef {
+        route: route.meta.route,
+        render,
+        build: route.meta.build,
+    };
+    match pages.create(def, start, site, ctx).await {
+        Ok(created) => {
+            let frame = app
+                .frames
+                .first_frame(pattern, &created.frame, app.config.zstd_level);
+            let Some(frame) = frame else {
+                return fail(encoder, 500, "the server could not send this page".into());
+            };
+            let pushed = encoder.push(&Frame::FirstFrame(frame)).and_then(|()| {
+                encoder.push(&Frame::ServerPage(rweb_protocol::payload::ServerPage {
+                    token: created.token,
+                    busy: created.busy,
+                }))
+            });
+            match pushed {
+                Ok(()) => encoder.take_bytes(),
+                Err(e) => {
+                    tracing::error!(route = pattern, error = %e, "cannot send the page");
+                    encoder.take_bytes()
+                }
+            }
+        }
+        Err(crate::pages::NotCreated::Failed(ending)) => {
+            let status = if ending.is_refusal() { 403 } else { 500 };
+            fail(encoder, status, ending.message().to_owned())
+        }
+        Err(crate::pages::NotCreated::Full) => fail(
+            encoder,
+            503,
+            "too many pages are live on this server; try again".into(),
+        ),
+        Err(crate::pages::NotCreated::Gone) => {
+            fail(encoder, 500, "the server could not start this page".into())
+        }
+    }
 }
 
 /// The one frame of a frame-only stream.
@@ -1357,7 +1653,7 @@ struct GuestOffer {
 /// where `bytes` says.
 fn guest_offer(app: &App, route: &BoundRoute, bytes: GuestBytes) -> Option<GuestOffer> {
     let module = app.config.guest.as_ref()?;
-    if !module.serves(route.pattern.as_str()) {
+    if !module.serves(route.pattern.as_str()) || !app.guest_runs(route) {
         return None;
     }
     let d = module.description();
@@ -1402,6 +1698,8 @@ enum BodyState {
     Ready { bytes: Bytes, then: Option<Loading> },
     /// Waiting for the loader.
     Loading(Loading),
+    /// Waiting for a server-driven page's instance to start: the rest of the stream.
+    Serving(JoinHandle<Vec<u8>>),
     /// Everything was sent.
     Done,
 }
@@ -1426,6 +1724,7 @@ impl Drop for FrameBody {
         // The client went away before the loader finished: stop it.
         match &self.state {
             BodyState::Loading(l) | BodyState::Ready { then: Some(l), .. } => l.task.abort(),
+            BodyState::Serving(task) => task.abort(),
             _ => {}
         }
     }
@@ -1435,7 +1734,14 @@ impl Drop for FrameBody {
 fn load_outcome(
     route: &str,
     outcome: Result<Result<Loaded, LoadError>, tokio::task::JoinError>,
+    ctx: &RequestContext,
 ) -> Result<Loaded, ServerError> {
+    if let Some(message) = ctx.refused() {
+        return Err(ServerError {
+            status: 403,
+            message,
+        });
+    }
     let failure = match outcome {
         Ok(Ok(loaded)) => return Ok(loaded),
         Ok(Err(e)) => PageFailure::from_load(route, &e),
@@ -1591,6 +1897,14 @@ fn after_load(route: &str, next: AfterLoad, outcome: Result<Loaded, ServerError>
                 _ => failed(not_rendered()),
             }
         }
+        // Taken before this, in the body: its instance starts asynchronously.
+        AfterLoad::Server(mut job) => {
+            let _ = job.encoder.push(&Frame::ServerError(ServerError {
+                status: 500,
+                message: "the server could not start this page".into(),
+            }));
+            job.encoder.take_bytes().into()
+        }
     }
 }
 
@@ -1646,7 +1960,11 @@ impl http_body::Body for FrameBody {
                     Poll::Pending
                 }
                 Poll::Ready(outcome) => {
-                    let outcome = load_outcome(&loading.route, outcome);
+                    let outcome = load_outcome(&loading.route, outcome, &loading.ctx);
+                    if let AfterLoad::Server(job) = loading.next {
+                        self.state = BodyState::Serving(tokio::spawn(server_rest(job, outcome)));
+                        return self.poll_frame(cx);
+                    }
                     let rest = after_load(&loading.route, loading.next, outcome);
                     // The module's bytes, if they follow, are a chunk of their own, sent after
                     // this one.
@@ -1657,6 +1975,26 @@ impl http_body::Body for FrameBody {
                         };
                     }
                     Poll::Ready(Some(Ok(http_body::Frame::data(Bytes::from(rest.now)))))
+                }
+            },
+            BodyState::Serving(mut task) => match Pin::new(&mut task).poll(cx) {
+                Poll::Pending => {
+                    self.state = BodyState::Serving(task);
+                    Poll::Pending
+                }
+                Poll::Ready(rest) => {
+                    let rest = rest.unwrap_or_else(|_| {
+                        let mut encoder = FrameEncoder::new(StreamFlags::NONE);
+                        let _ = encoder.push(&Frame::ServerError(ServerError {
+                            status: 500,
+                            message: "the server could not start this page".into(),
+                        }));
+                        // Past the stream header the other half already sent.
+                        encoder
+                            .take_bytes()
+                            .split_off(rweb_protocol::frame::STREAM_HEADER_LEN)
+                    });
+                    Poll::Ready(Some(Ok(http_body::Frame::data(Bytes::from(rest)))))
                 }
             },
             BodyState::Done => Poll::Ready(None),
@@ -1680,6 +2018,8 @@ enum RpcOutcome {
     Conflict,
     TooLarge,
     Failed,
+    /// The function refused the user ([`rweb::request::refuse`]).
+    Refused(String),
     Ok(Vec<u8>),
 }
 
@@ -1718,6 +2058,7 @@ async fn rpc(app: &App, req: &Parts, body: Body, path: &str) -> Response {
             StatusCode::CONFLICT,
             "the server function changed; load the page again",
         ),
+        RpcOutcome::Refused(message) => plain(StatusCode::FORBIDDEN, &message),
         RpcOutcome::Ok(bytes) => {
             let mut res = Response::new(Body::from(bytes));
             set(res.headers_mut(), "content-type", MEDIA_RPC);
@@ -1814,7 +2155,16 @@ async fn rpc_outcome<'a>(
         }
     };
     let name = name.to_string();
-    match tokio::spawn((rpc.handler)(body.to_vec(), app.config.decode_limits)).await {
+    let ctx = request_context(req);
+    let call = rweb::request::scope(
+        ctx.clone(),
+        (rpc.handler)(body.to_vec(), app.config.decode_limits),
+    );
+    let ran = tokio::spawn(call).await;
+    if let Some(message) = ctx.refused() {
+        return (RpcOutcome::Refused(message), known);
+    }
+    match ran {
         Ok(Ok(bytes)) => (RpcOutcome::Ok(bytes), known),
         Ok(Err(HandlerError::Decode(detail))) => {
             tracing::debug!(name, detail, "arguments do not decode");

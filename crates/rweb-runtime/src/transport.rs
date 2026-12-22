@@ -21,7 +21,7 @@ use rweb::rpc::RpcError;
 use rweb_protocol::cookie::SiteContext;
 use rweb_protocol::frame::{Compressed, FrameError, StreamFlags, VersionSkew};
 use rweb_protocol::http::{self, DataKind, RequestMode};
-use rweb_protocol::payload::{GuestInput, GuestModule, RouteHeader, ServerError};
+use rweb_protocol::payload::{GuestInput, GuestModule, RouteHeader, ServerError, ServerPage};
 use rweb_protocol::{Frame, FrameDecoder, FrameLimits, RpcName, SchemaHash};
 
 use crate::limits::RuntimeLimits;
@@ -200,6 +200,14 @@ pub enum TransferKind {
         /// The bytes it took on the wire (the stream's header included, for the first).
         bytes: usize,
     },
+    /// An events exchange of a page driven by its server ended: the bytes it sent up and
+    /// the answer's bytes that came down.
+    Exchange {
+        /// The events request's body.
+        up: usize,
+        /// The answer's body.
+        down: usize,
+    },
     /// A page's guest module was had, verified: where its bytes came from.
     Module {
         /// Where.
@@ -270,6 +278,14 @@ impl TransferStats {
             status: response.status,
             reused: response.reused,
         });
+    }
+
+    pub(crate) fn add_exchange(&self, up: usize, down: usize) {
+        self.record(TransferKind::Exchange { up, down });
+    }
+
+    pub(crate) fn add_body_bytes(&self, n: usize) {
+        self.add_bytes(n);
     }
 
     pub(crate) fn add_module(&self, from: crate::guest::ModuleFrom, bytes: usize) {
@@ -456,6 +472,9 @@ pub enum StreamItem {
         /// Its encoded size (the frame's payload decompressed).
         bytes: usize,
     },
+    /// The page's logic stays on its server (`SERVER_PAGE`, after its first frame, last): its
+    /// token, and whether it had work running when the first frame was drawn.
+    ServerPage(ServerPage),
     /// The server failed (the stream ends here).
     ServerError(ServerError),
 }
@@ -563,6 +582,7 @@ impl PageStream {
             Frame::Document(c) => self.data(DataKind::Document, &c)?,
             Frame::Scene(c) => self.data(DataKind::Scene, &c)?,
             Frame::GuestBytes(c) => StreamItem::GuestBytes(c),
+            Frame::ServerPage(p) => StreamItem::ServerPage(p),
             Frame::ServerError(e) => StreamItem::ServerError(e),
         })
     }
@@ -596,6 +616,7 @@ fn frame_kind(frame: &Frame) -> &'static str {
         Frame::Document(_) => "document",
         Frame::Scene(_) => "scene",
         Frame::GuestBytes(_) => "guest bytes",
+        Frame::ServerPage(_) => "server page",
         Frame::ServerError(_) => "server error",
     }
 }

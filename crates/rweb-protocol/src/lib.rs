@@ -14,6 +14,8 @@
 //! - [`http`]: header names and values, media types and negotiation, status codes and the
 //!   `/_rweb/` URL paths;
 //! - [`route`]: route patterns such as `/orders/{id}`;
+//! - [`server_page`]: what a server-driven page's events exchange names: its path, headers,
+//!   media types, statuses and the page token;
 //! - [`url`]: absolute `http(s)` URLs: the one parser for origins, hosts and paths, loopback
 //!   hosts, and "same site" as far as it can be told without a public suffix list;
 //! - [`manifest`], [`page`] and [`server`] (feature `syntax`, on by default): the app
@@ -40,6 +42,7 @@ pub mod payload;
 pub mod route;
 #[cfg(feature = "syntax")]
 pub mod server;
+pub mod server_page;
 pub mod url;
 
 pub use caps::{Capability, CapabilityMask};

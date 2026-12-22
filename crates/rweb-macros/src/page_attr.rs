@@ -43,6 +43,10 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
     let route_str = route.as_str();
     let caps = signature.capabilities.bits();
     let has_loader = args.loader.is_some();
+    let runs = match args.runs {
+        page::Runs::Guest => quote!(::rweb::meta::Runs::Guest),
+        page::Runs::Server => quote!(::rweb::meta::Runs::Server),
+    };
 
     let props = match &args.loader {
         None => quote!(let __rweb_props = ();),
@@ -140,6 +144,12 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
             Some((tokens, adapter)) => (tokens, quote!(::core::option::Option::Some(#adapter))),
             None => (TokenStream::new(), quote!(::core::option::Option::None)),
         };
+    if args.runs == page::Runs::Server && guest.is_empty() {
+        return Err(syn::Error::new(
+            func.sig.ident.span(),
+            "only an interactive page with a body (one that returns `Div`) can run on the server",
+        ));
+    }
     let line = quote_spanned!(func.sig.ident.span()=> ::core::line!());
     Ok(quote! {
         #func
@@ -185,6 +195,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
             data: #data,
             load: #load_ident,
             first_frame: #first_frame,
+            runs: #runs,
             build: #build,
             file: ::core::file!(),
             line: #line,
@@ -298,6 +309,36 @@ mod tests {
         assert!(error("42", "fn p() {}").contains("string literal"));
         assert!(error("\"/\", title = \"x\"", "fn p() {}").contains("unknown page option `title`"));
         assert!(error("\"/\", loader = a, loader = b", "fn p(x: X) {}").contains("twice"));
+        assert!(
+            error("\"/\", runs = moon", "fn p() {}").contains("`guest` (the default) or `server`")
+        );
+        assert!(error("\"/\", runs = server, runs = guest", "fn p() {}").contains("twice"));
+    }
+
+    #[test]
+    fn a_page_says_where_its_logic_runs() {
+        let page = |attr: &str| {
+            expand(
+                attr.parse().unwrap(),
+                "pub fn actions(window: &mut Window, cx: &mut App) -> Div { todo!() }"
+                    .parse()
+                    .unwrap(),
+            )
+            .unwrap()
+            .to_string()
+        };
+        assert!(page("\"/a\"").contains("runs : :: rweb :: meta :: Runs :: Guest"));
+        assert!(page("\"/a\", runs = guest").contains("runs : :: rweb :: meta :: Runs :: Guest"));
+        let server = page("\"/a\", runs = server");
+        assert!(server.contains("runs : :: rweb :: meta :: Runs :: Server"));
+        // A page with no logic of its own cannot say it runs on the server: a document, and a
+        // page without a body, whose guest is written elsewhere.
+        for source in ["fn p() -> Document { todo!() }", "fn p() {}"] {
+            let e = error("\"/a\", runs = server", source);
+            assert!(e.contains("only an interactive page with a body"), "{e}");
+        }
+        // The same adapter either way: one page source, either place.
+        assert!(server.contains("const __rweb_guest_page_actions"));
     }
 
     #[test]

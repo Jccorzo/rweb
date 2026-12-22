@@ -7318,6 +7318,7 @@ dependencies = [
  "axum",
  "blake3",
  "bytes",
+ "getrandom 0.4.4",
  "http-body",
  "http-body-util",
  "hyper",

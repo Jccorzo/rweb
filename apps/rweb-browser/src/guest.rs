@@ -103,8 +103,9 @@
 //!
 //! Every failure before the guest ran ends in [`GuestRun::Failed`], with the step and why:
 //!
-//! - the page came with no module, or with one this browser cannot use (another contract, a
-//!   newer vocabulary level, a module over the size limit): the offer;
+//! - the page came with no module and its server does not drive it, or it came with a module
+//!   this browser cannot use (another contract, a newer vocabulary level, a module over the
+//!   size limit): the offer;
 //! - the module cannot be fetched, its bytes do not verify, it does not compile or
 //!   instantiate, or its start call fails or it stops before that call returned (before its
 //!   first frame);
@@ -1178,6 +1179,28 @@ impl GuestCell {
         self.bound_to(page).and_then(|r| r.module)
     }
 
+    /// Notes that the page of the navigation of epoch `epoch` is driven by its server: its run
+    /// is made ready to start at once, with no module to fetch or compile
+    /// ([`ModuleFrom::Server`]). Dropped (`false`) for an older epoch, or when a module was
+    /// announced already.
+    pub fn serve(&mut self, epoch: u64) -> bool {
+        if epoch != self.epoch || self.run.is_some() {
+            return false;
+        }
+        self.run = Some(Run {
+            module: None,
+            bound: None,
+            run: GuestRun::Compiled(Rc::new(ByServer), ModuleFrom::Server),
+        });
+        self.touch();
+        true
+    }
+
+    /// Whether this epoch's page is driven by its server.
+    pub fn by_server(&self) -> bool {
+        self.module_from() == Some(ModuleFrom::Server)
+    }
+
     /// Notes that the page of the navigation of epoch `epoch` cannot run as a guest, for
     /// `reason` (it came with no module, or the tab cannot run one): the run fails at its offer,
     /// one made for it when no module was announced. Returns whether it applied.
@@ -1199,6 +1222,18 @@ impl GuestCell {
                 reason,
             },
         )
+    }
+
+    /// [`GuestCell::refuse`] for a page the runtime tab holds (`page`, loaded from `path`): the
+    /// failure is that page's, so its first frame shows, not interactive.
+    pub fn refuse_page(
+        &mut self,
+        epoch: u64,
+        page: (TabId, PageId),
+        path: String,
+        reason: String,
+    ) -> bool {
+        self.refuse(epoch, reason) && self.advance(epoch, GuestMove::Bind { page, path })
     }
 
     /// The load of epoch `epoch` ended without the page, for `reason` (what the tab's error
@@ -1486,11 +1521,30 @@ pub(crate) fn arrive(cell: &RefCell<GuestCell>, epoch: u64, runtime: &Runtime, f
     );
 }
 
+/// The module of a run whose page is driven by its server ([`GuestCell::serve`]): there is
+/// none, and nothing instantiates it (the page is made by
+/// `rweb_runtime::Runtime::open_server_page`).
+struct ByServer;
+
+impl GuestModule for ByServer {
+    fn instantiate(
+        &self,
+        _: rweb_runtime::guest::InstanceLimits,
+    ) -> rweb_runtime::transport::LocalFuture<
+        Result<Rc<dyn rweb_runtime::guest::GuestInstance>, rweb_runtime::guest::StopReason>,
+    > {
+        Box::pin(std::future::ready(Err(
+            rweb_runtime::guest::StopReason::Engine("the page is driven by its server".into()),
+        )))
+    }
+}
+
 /// Starts the guest of the page the runtime tab held, once [`prepare`] is over: binds the page
 /// (`key`, loaded from `info.path`) to the run of epoch `epoch`, makes the guest page from the
-/// compiled module and drives it until its start call returned (its first frame is there) or
-/// it stopped, which before it ran is a failure. The requests its start made are answered
-/// later, as the page's tasks.
+/// compiled module (or, for a page driven by its server, from what its stream brought:
+/// `server`) and drives it until its start call returned (its first frame is there) or it
+/// stopped, which before it ran is a failure. The requests its start made are answered later,
+/// as the page's tasks.
 pub(crate) async fn start(
     cell: Rc<RefCell<GuestCell>>,
     epoch: u64,
@@ -1498,6 +1552,7 @@ pub(crate) async fn start(
     origin: &str,
     key: (TabId, PageId),
     info: GuestPageInfo,
+    server: Option<rweb_runtime::server_page::ServerPageStart>,
 ) {
     if runtime.guest_engine().is_none() {
         return;
@@ -1513,7 +1568,11 @@ pub(crate) async fn start(
         // It failed while it was prepared.
         return;
     };
-    let guest = match runtime.open_compiled_guest_page(origin, compiled, info) {
+    let opened = match server {
+        Some(server) => runtime.open_server_page(origin, info, server),
+        None => runtime.open_compiled_guest_page(origin, compiled, info),
+    };
+    let guest = match opened {
         Ok(p) => Rc::new(p),
         Err(e) => {
             cell.borrow_mut().advance(

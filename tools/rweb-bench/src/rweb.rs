@@ -12,7 +12,7 @@ use crate::proxy::Counts;
 /// One line of a smoke run, parsed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SmokeLine {
-    /// `ok <url> <state> <ms> [first-frame <ms>]`.
+    /// `ok <url> <state> <ms> [first-frame <ms> [click <ms>]]`.
     Ok {
         /// The URL.
         url: String,
@@ -24,6 +24,9 @@ pub enum SmokeLine {
         /// the page (the server's first frame, when one was drawn before the page was
         /// interactive). `None` from a browser that does not print it.
         first_frame: Option<u64>,
+        /// The browser's milliseconds from its click on the page (`--smoke-click`) to the
+        /// frame drawn once the page had nothing left to do. `None` when it made none.
+        click: Option<u64>,
     },
     /// `error <url> <reason>`.
     Error {
@@ -42,16 +45,24 @@ pub fn parse_smoke_line(line: &str) -> Option<SmokeLine> {
             let mut fields = rest.split(' ');
             let state = fields.next()?;
             let ms = fields.next()?.parse().ok()?;
-            let first_frame = match (fields.next(), fields.next(), fields.next()) {
-                (None, _, _) => None,
-                (Some("first-frame"), Some(ms), None) => Some(ms.parse().ok()?),
-                _ => return None,
-            };
+            let mut clocks = [("first-frame", None), ("click", None)];
+            for (name, value) in &mut clocks {
+                match fields.next() {
+                    None => break,
+                    Some(field) if field == *name => *value = Some(fields.next()?.parse().ok()?),
+                    Some(_) => return None,
+                }
+            }
+            if fields.next().is_some() {
+                return None;
+            }
+            let [(_, first_frame), (_, click)] = clocks;
             Some(SmokeLine::Ok {
                 url: url.to_owned(),
                 state: state.to_owned(),
                 ms,
                 first_frame,
+                click,
             })
         }
         ("error", url, reason) => Some(SmokeLine::Error {
@@ -173,6 +184,7 @@ mod tests {
                 state: "ready".into(),
                 ms: 37,
                 first_frame: None,
+                click: None,
             })
         );
         assert_eq!(
@@ -182,8 +194,20 @@ mod tests {
                 state: "ready".into(),
                 ms: 90,
                 first_frame: Some(21),
+                click: None,
             })
         );
+        assert_eq!(
+            parse_smoke_line("ok http://h/a ready 90 first-frame 21 click 44"),
+            Some(SmokeLine::Ok {
+                url: "http://h/a".into(),
+                state: "ready".into(),
+                ms: 90,
+                first_frame: Some(21),
+                click: Some(44),
+            })
+        );
+        assert_eq!(parse_smoke_line("ok http://h/a ready 9 click 4"), None);
         assert_eq!(parse_smoke_line("ok http://h/x ready 9 first-frame"), None);
         assert_eq!(
             parse_smoke_line("ok http://h/x ready 9 first-frame x"),

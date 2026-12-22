@@ -39,7 +39,7 @@ use rweb_protocol::cookie::SiteContext;
 use rweb_protocol::frame::VersionSkew;
 use rweb_protocol::frame::{Compressed, StreamFlags};
 use rweb_protocol::http::RequestMode;
-use rweb_protocol::payload::{GuestBytes, GuestModule as GuestOffer, RouteHeader};
+use rweb_protocol::payload::{GuestBytes, GuestModule as GuestOffer, RouteHeader, ServerPage};
 use rweb_protocol::{Capability, RoutePattern};
 
 use crate::context::{PageId, Shared, TabContext, TabId};
@@ -101,7 +101,8 @@ pub enum TabError {
 /// Why an interactive page cannot run as a guest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoGuest {
-    /// The server offered no guest module for the page.
+    /// The server offered no guest module for the page, does not drive it, and sent no first
+    /// frame to show in its place.
     NotOffered,
     /// The server announced the page's guest module, and the runtime has no guest engine to
     /// run it on ([`crate::Runtime::with_guest_engine`]).
@@ -266,8 +267,9 @@ impl TabState {
     }
 }
 
-/// What a held page's stream brought for its guest ([`TabState::Held`]): the guest module with
-/// its input, and the page's first frame.
+/// What a held page's stream brought for what runs it ([`TabState::Held`]): its guest module
+/// with its input, the token of its instance on its server, or neither; and the page's first
+/// frame.
 #[derive(Clone, Debug)]
 pub struct HeldPage {
     /// The path it was loaded from (where the fetcher's redirects ended).
@@ -276,18 +278,54 @@ pub struct HeldPage {
     pub header: RouteHeader,
     /// Its route values.
     pub route: Vec<(String, String)>,
-    /// The guest module the stream announced.
-    pub module: GuestOffer,
-    /// The module's input for the page.
-    pub input: Vec<u8>,
+    /// Where its logic runs, and what that needs.
+    pub runs: HeldRuns,
     /// The page's first frame, if the stream sent one (its id is the page's).
     pub frame: Option<FirstFrame>,
+}
+
+/// Where a held page's logic runs.
+#[derive(Clone, Debug)]
+pub enum HeldRuns {
+    /// In the browser, as the guest module the stream announced.
+    Guest {
+        /// The module.
+        module: GuestOffer,
+        /// The module's input for the page.
+        input: Vec<u8>,
+    },
+    /// On its server (`SERVER_PAGE`): the browser sends the page's events up.
+    Server(ServerPage),
+    /// Nowhere: the stream ended after the first frame, with no module announced and no
+    /// instance named. The frame is all there is of the page, and it takes no input.
+    Nothing,
 }
 
 impl HeldPage {
     /// The bytes the tab's memory account counts for it: its input and its first frame.
     pub fn bytes(&self) -> usize {
-        self.input.len() + self.frame.as_ref().map_or(0, |f| f.bytes.len())
+        let input = match &self.runs {
+            HeldRuns::Guest { input, .. } => input.len(),
+            HeldRuns::Server(s) => s.token.as_str().len(),
+            HeldRuns::Nothing => 0,
+        };
+        input + self.frame.as_ref().map_or(0, |f| f.bytes.len())
+    }
+
+    /// The guest module the stream announced, if the page runs as one.
+    pub fn module(&self) -> Option<&GuestOffer> {
+        match &self.runs {
+            HeldRuns::Guest { module, .. } => Some(module),
+            HeldRuns::Server(_) | HeldRuns::Nothing => None,
+        }
+    }
+
+    /// The module's input, if the page runs as a guest.
+    pub fn input(&self) -> Option<&[u8]> {
+        match &self.runs {
+            HeldRuns::Guest { input, .. } => Some(input),
+            HeldRuns::Server(_) | HeldRuns::Nothing => None,
+        }
     }
 }
 
@@ -302,12 +340,12 @@ pub struct FirstFrame {
 }
 
 /// What a navigation's stream brought ahead of the page's input: the guest module it
-/// announced, then the page's first frame once that arrived, and the module's bytes when the
-/// stream carries them (after the input).
+/// announced (none for a page driven by its server), then the page's first frame once that
+/// arrived, and the module's bytes when the stream carries them (after the input).
 #[derive(Debug)]
 struct Ahead {
     nav: NavId,
-    module: GuestOffer,
+    module: Option<GuestOffer>,
     frame: Option<FirstFrame>,
     bytes: StreamedBytes,
 }
@@ -513,7 +551,7 @@ impl TabInstance {
         self.ahead
             .as_ref()
             .filter(|a| a.nav == nav)
-            .map(|a| &a.module)
+            .and_then(|a| a.module.as_ref())
     }
 
     /// The guest module the newest navigation's stream announced, whether its load is still in
@@ -523,7 +561,7 @@ impl TabInstance {
         self.ahead
             .as_ref()
             .filter(|a| self.is_newest(a.nav))
-            .map(|a| &a.module)
+            .and_then(|a| a.module.as_ref())
     }
 
     /// The first frame of the page the navigation in flight loads (once its stream sent one),
@@ -551,11 +589,33 @@ impl TabInstance {
         };
         self.ahead = Some(Ahead {
             nav,
-            module,
+            module: Some(module),
             frame: None,
             bytes,
         });
         self.wake();
+    }
+
+    /// Whether navigation `nav`'s first frame came.
+    fn framed(&self, nav: NavId) -> bool {
+        self.ahead
+            .as_ref()
+            .is_some_and(|a| a.nav == nav && a.frame.is_some())
+    }
+
+    /// Notes that navigation `nav`'s route header came with no module announced: a page that
+    /// may be driven by its server, whose first frame then comes (dropped for a navigation no
+    /// longer in flight).
+    fn expect_server_page(&mut self, nav: NavId) {
+        if !self.is_current(nav) {
+            return;
+        }
+        self.ahead = Some(Ahead {
+            nav,
+            module: None,
+            frame: None,
+            bytes: StreamedBytes::NotPromised,
+        });
     }
 
     /// Moves the module bytes of navigation `nav`'s stream by `mv`: the one place they move.
@@ -587,7 +647,7 @@ impl TabInstance {
 
     /// Notes that navigation `nav`'s stream sent the page's first frame, `bytes`: the page's
     /// id is reserved now, so the frame and the page it becomes are one. Dropped for a
-    /// navigation no longer in flight, one that announced no module, or a second frame.
+    /// navigation no longer in flight, one whose route header is not in, or a second frame.
     fn frame(&mut self, nav: NavId, bytes: Vec<u8>) {
         if !self.is_current(nav)
             || !self
@@ -1069,7 +1129,7 @@ impl TabHandle {
                 return std::task::Poll::Ready(Some(m.clone()));
             }
             if let TabState::Held { held, .. } = &tab.state {
-                return std::task::Poll::Ready(Some(held.module.clone()));
+                return std::task::Poll::Ready(held.module().cloned());
             }
             match tab.state {
                 // The module comes first: once the header is in, none is coming.
@@ -1129,7 +1189,9 @@ impl TabHandle {
             let Some(nav) = *about.get_or_insert_with(|| {
                 tab.ahead
                     .as_ref()
-                    .filter(|a| a.nav == newest && &a.module.module == module)
+                    .filter(|a| {
+                        a.nav == newest && a.module.as_ref().is_some_and(|m| &m.module == module)
+                    })
                     .map(|a| a.nav)
             }) else {
                 return std::task::Poll::Ready(None);
@@ -1316,15 +1378,20 @@ impl TabHandle {
                         self.borrow_mut().apply(TabEvent::DataHeader { nav });
                         continue;
                     }
-                    // The module is announced first, so it is known by now.
-                    if guest.is_none() {
-                        return Err(TabError::NoGuest(NoGuest::NotOffered));
-                    }
                     if !runs_guests {
-                        return Err(TabError::NoGuest(NoGuest::NoEngine));
+                        return Err(TabError::NoGuest(match guest {
+                            Some(_) => NoGuest::NoEngine,
+                            None => NoGuest::NotOffered,
+                        }));
+                    }
+                    // The module is announced first, so it is known by now; without one, the
+                    // page may be driven by its server, which says so after its first frame.
+                    let mut tab = self.borrow_mut();
+                    if guest.is_none() {
+                        tab.expect_server_page(nav);
                     }
                     header = Some(h);
-                    self.borrow_mut().apply(TabEvent::Header { nav });
+                    tab.apply(TabEvent::Header { nav });
                 }
                 // For the embedder that runs the page's guest, to draw until it takes over.
                 Some(StreamItem::FirstFrame(bytes)) => self.borrow_mut().frame(nav, bytes),
@@ -1333,7 +1400,15 @@ impl TabHandle {
                         return Err(malformed("the page's input before its route header"));
                     };
                     let follows = module.bytes == GuestBytes::Stream;
-                    self.hold(nav, path, h, module, i.input);
+                    self.hold(
+                        nav,
+                        path,
+                        h,
+                        HeldRuns::Guest {
+                            module,
+                            input: i.input,
+                        },
+                    );
                     if follows {
                         self.module_bytes(nav, &mut stream).await;
                     }
@@ -1366,11 +1441,34 @@ impl TabHandle {
                 // Only after the page's input, read there; the decoder refuses them anywhere
                 // else.
                 Some(StreamItem::GuestBytes(_)) => {}
+                // After the first frame of a stream without a module (the decoder refuses it
+                // anywhere else): the page is driven by its server.
+                Some(StreamItem::ServerPage(server)) => {
+                    let Some(h) = header.as_ref() else {
+                        return Err(malformed("a server page before its route header"));
+                    };
+                    if guest.is_some() {
+                        return Err(malformed("a server page in a stream with a module"));
+                    }
+                    self.hold(nav, path, h, HeldRuns::Server(server));
+                    return Ok(());
+                }
                 Some(StreamItem::ServerError(e)) => {
                     return Err(TabError::Server {
                         status: e.status,
                         message: e.message,
                     });
+                }
+                // An interactive page whose stream announced no module and named no instance
+                // on its server: nothing runs it. Its first frame, if it came, is the page.
+                None if guest.is_none()
+                    && let Some(h) = header.as_ref() =>
+                {
+                    if !self.borrow().framed(nav) {
+                        return Err(TabError::NoGuest(NoGuest::NotOffered));
+                    }
+                    self.hold(nav, path, h, HeldRuns::Nothing);
+                    return Ok(());
                 }
                 None => return Err(malformed("the stream ended before the page")),
             }
@@ -1395,16 +1493,9 @@ impl TabHandle {
         }
     }
 
-    /// Holds the page navigation `nav` loaded ([`TabState::Held`]) for its guest: the guest
-    /// module and its input.
-    fn hold(
-        &self,
-        nav: NavId,
-        path: &str,
-        header: &RouteHeader,
-        module: GuestOffer,
-        input: Vec<u8>,
-    ) {
+    /// Holds the page navigation `nav` loaded ([`TabState::Held`]) for what runs it: its
+    /// guest module and its input, or its instance on its server.
+    fn hold(&self, nav: NavId, path: &str, header: &RouteHeader, runs: HeldRuns) {
         let mut tab = self.borrow_mut();
         // The page the first frame showed keeps the frame's id.
         let frame = tab
@@ -1424,8 +1515,7 @@ impl TabHandle {
                 path: path.to_owned(),
                 header: header.clone(),
                 route,
-                module,
-                input,
+                runs,
                 frame,
             }),
         });

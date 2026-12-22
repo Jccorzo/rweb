@@ -226,8 +226,18 @@ impl Snapshot {
         let memory = instance.memory();
         let ledger = tab.runtime().gpu_ledger(&ctx.origin);
         let ledger = ledger.borrow();
+        // The page's transfers: its load's, then what the page that runs made itself (its
+        // requests, or its exchanges with the server that drives it), by time.
+        let own = tab.guest_page().map(|g| g.context().clone());
+        let mut transfers = ctx.stats.log();
+        let mut bytes_received = ctx.stats.bytes_received();
+        if let Some(own) = &own {
+            transfers.extend(own.stats.log());
+            transfers.sort_by_key(|e| e.at);
+            bytes_received += own.stats.bytes_received();
+        }
         // The page's console: a running guest's log lines.
-        let page_ctx = tab.page_context().unwrap_or_else(|| ctx.clone());
+        let page_ctx = own.unwrap_or_else(|| ctx.clone());
         let console = page_ctx.console.borrow();
         let error = match instance.state() {
             rweb_runtime::TabState::Failed { error, .. } => Some(error.to_string()),
@@ -236,8 +246,8 @@ impl Snapshot {
         Self {
             tab: Some(ctx.tab),
             page: path.map(|path| format!("{}{path}", ctx.origin)),
-            transfers: ctx.stats.log(),
-            bytes_received: ctx.stats.bytes_received(),
+            transfers,
+            bytes_received,
             memory: (
                 memory.total(),
                 limits.memory.soft_bytes,
@@ -386,6 +396,11 @@ impl Snapshot {
                     TransferKind::Frame { kind, bytes } => {
                         format!("{at}  {kind}  {}", bytes_text(*bytes as u64))
                     }
+                    TransferKind::Exchange { up, down } => format!(
+                        "{at}  events  {} up, {} down",
+                        bytes_text(*up as u64),
+                        bytes_text(*down as u64)
+                    ),
                     TransferKind::Module { from, bytes } => {
                         format!(
                             "{at}  module  {}  {}",

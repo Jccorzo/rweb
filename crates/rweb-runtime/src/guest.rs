@@ -12,6 +12,7 @@
 //!   fetcher, grant table, store, navigation queue and embedder, then answered as response
 //!   records;
 //! - its log lines shown in the page's console (`log` records, a panic's message among them);
+//! - a page driven by its server, whose instance is remote ([`crate::server_page`]);
 //! - fetching a module from the page's origin by hash and verifying it ([`fetch_module`]);
 //!   the runtime keeps verified bytes on disk in its cache directory
 //!   ([`crate::cache::modules`]), read back through the same check.
@@ -46,6 +47,8 @@ pub enum ModuleFrom {
     Disk,
     /// Fetched from the module's address (`/_rweb/guest/<hash>`).
     Fetched,
+    /// There is none: the page is driven by its server ([`crate::server_page`]).
+    Server,
 }
 
 impl ModuleFrom {
@@ -56,6 +59,7 @@ impl ModuleFrom {
             Self::Memory => "from memory",
             Self::Disk => "from disk",
             Self::Fetched => "fetched",
+            Self::Server => "driven by its server",
         }
     }
 }
@@ -378,6 +382,11 @@ impl GuestPage {
     /// ([`GuestDriver::start`]).
     pub async fn start(&self) {
         self.driver.start().await;
+    }
+
+    /// Moves on when what a window shows of it may have changed ([`GuestDriver::revision`]).
+    pub fn revision(&self) -> u64 {
+        self.driver.revision()
     }
 
     /// Drives the guest until it has nothing to do ([`GuestDriver::settle`]).

@@ -17,6 +17,8 @@
 //! - Log lines ([`output::LOG`], skippable): what the guest printed, and the message of a
 //!   panic before the trap that follows it; [`encode_log`] and [`decode_logs`].
 //! - The module's self-description, a custom section: [`section`].
+//! - The answer to a server-driven page's events request, which carries these outputs from
+//!   the page's server: [`answer`].
 //!
 //! Decoding is bounded: every length is checked against the bytes left before anything is
 //! allocated, and the output decoder stops at a limit on requests. Malformed bytes are a
@@ -25,6 +27,7 @@
 use std::fmt;
 use std::num::NonZeroU32;
 
+pub mod answer;
 pub mod section;
 
 use crate::error::{Error, ErrorKind};
@@ -766,6 +769,16 @@ pub enum GuestErrorKind {
     },
     /// A self-description naming an empty route.
     EmptyRoute,
+    /// An answer's `end` record with a value it does not define ([`answer`]).
+    BadEnd {
+        /// The value.
+        value: u32,
+    },
+    /// More outputs than the limit in one answer ([`answer`]).
+    TooManyOutputs {
+        /// The limit.
+        limit: usize,
+    },
     /// A self-description whose `build` field is empty or longer than the limit.
     BuildLength {
         /// Its length, in bytes.
@@ -808,6 +821,10 @@ impl fmt::Display for GuestErrorKind {
                 write!(f, "the self-description names more than {limit} routes")
             }
             Self::EmptyRoute => f.write_str("the self-description names an empty route"),
+            Self::BadEnd { value } => write!(f, "an answer's end has value {value}"),
+            Self::TooManyOutputs { limit } => {
+                write!(f, "the answer holds more than {limit} outputs")
+            }
             Self::BuildLength { len, limit } => write!(
                 f,
                 "the self-description's build identity is {len} bytes long (1 to {limit} are accepted)"

@@ -274,6 +274,10 @@ pub struct PageMeta {
     /// the server runs once for the page's first frame ([`crate::guest::first_frame`]);
     /// `None` for a page that does not render an element tree.
     pub first_frame: Option<crate::guest::RenderFn>,
+    /// Where an interactive page's logic runs, as `#[page(.., runs = ..)]` says: as a guest
+    /// in the browser (the default), or on the server. The server's configuration may
+    /// override it per route.
+    pub runs: Runs,
     /// The identity of the build of the crate it is declared in ([`BuildIdentity`]), which
     /// `#[page]` computes; `None` for a page described another way, whose guest module the
     /// server then does not check.
@@ -283,6 +287,8 @@ pub struct PageMeta {
     /// Source line of the declaration.
     pub line: u32,
 }
+
+pub use rweb_protocol::server_page::Runs;
 
 impl PageMeta {
     /// The parsed route.

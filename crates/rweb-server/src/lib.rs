@@ -28,6 +28,8 @@ pub mod first_frame;
 pub mod guest;
 #[cfg(feature = "http")]
 pub mod http;
+#[cfg(feature = "http")]
+pub mod pages;
 pub mod render;
 pub mod shell;
 

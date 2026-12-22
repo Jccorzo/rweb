@@ -23,6 +23,8 @@ pub struct Settings {
     pub pages: Vec<String>,
     /// The in-site navigation, from one path to another.
     pub nav: Option<(String, String)>,
+    /// The page clicked, and the key of the node to click (rweb only).
+    pub click: Option<(String, String)>,
     /// The rweb browser binary, unless rweb is left out.
     pub rweb: Option<PathBuf>,
     /// The Chrome binary, unless Chrome is left out.
@@ -39,14 +41,25 @@ pub struct Outcome {
     pub chrome_version: Option<String>,
 }
 
-/// Runs the matrix against the server at `server`, keeping profiles under `tmp`, saying what
+/// The servers under test.
+#[derive(Clone, Copy, Debug)]
+pub struct Servers {
+    /// The example, its interactive page run as its guest module.
+    pub main: SocketAddr,
+    /// The same example driving its interactive page itself, for the click case (`None`: that
+    /// row is left out).
+    pub driving: Option<SocketAddr>,
+}
+
+/// Runs the matrix against `servers`, keeping profiles under `tmp`, saying what
 /// it is doing through `progress`.
 pub fn run(
     settings: &Settings,
-    server: SocketAddr,
+    servers: Servers,
     tmp: &TempDir,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Outcome> {
+    let server = servers.main;
     let mut out = Outcome {
         samples: Vec::new(),
         chrome_version: None,
@@ -55,6 +68,10 @@ pub fn run(
     for &rtt in &settings.rtts {
         let proxy = DelayProxy::start(server, Delay::new(Duration::from_millis(rtt)))?;
         let base = format!("http://{}", proxy.addr());
+        let driving = servers
+            .driving
+            .map(|addr| DelayProxy::start(addr, Delay::new(Duration::from_millis(rtt))))
+            .transpose()?;
         for run in 1..=settings.runs {
             let ctx = Ctx {
                 proxy: &proxy,
@@ -83,6 +100,21 @@ pub fn run(
                 if let Some(bin) = &settings.chrome {
                     progress(&format!("rtt {rtt} ms, run {run}: Chrome {from} -> {to}"));
                     out.samples.push(ctx.chrome_nav(bin, from, to)?);
+                }
+            }
+            if let (Some((page, key)), Some(bin)) = (&settings.click, &settings.rweb) {
+                progress(&format!("rtt {rtt} ms, run {run}: rweb click on {page}"));
+                out.samples.push(ctx.rweb_click(bin, page, key, page)?);
+                if let Some(proxy) = &driving {
+                    let row = format!("{page} (driven by its server)");
+                    progress(&format!("rtt {rtt} ms, run {run}: rweb click on {row}"));
+                    let base = format!("http://{}", proxy.addr());
+                    let ctx = Ctx {
+                        proxy,
+                        base: &base,
+                        ..ctx
+                    };
+                    out.samples.push(ctx.rweb_click(bin, page, key, &row)?);
                 }
             }
         }
@@ -217,6 +249,7 @@ impl Ctx<'_> {
                 state,
                 ms: printed,
                 first_frame,
+                click,
                 ..
             } => {
                 if launch {
@@ -227,6 +260,9 @@ impl Ctx<'_> {
                 sample.metrics.push((Metric::Printed, *printed as f64));
                 if let Some(first) = first_frame {
                     sample.metrics.push((Metric::FirstFrame, *first as f64));
+                }
+                if let Some(click) = click {
+                    sample.metrics.push((Metric::Click, *click as f64));
                 }
                 sample.detail.push(("state", state.clone()));
                 if let Some(at) = at_previous {
@@ -269,6 +305,20 @@ impl Ctx<'_> {
             true,
         );
         Ok(vec![cold, warm, second])
+    }
+
+    /// `page` loaded cold, then its node `key` clicked, reported as `row`.
+    fn rweb_click(&self, bin: &Path, page: &str, key: &str, row: &str) -> Result<Sample> {
+        let home = self.tmp.child("rweb-home")?;
+        let (before, smoked) =
+            self.rweb_smoke_with(bin, &home, &[self.url(page)], &["--smoke-click", key])?;
+        Ok(Self::rweb_line(
+            self.sample(Browser::Rweb, Case::Click, row),
+            &smoked,
+            0,
+            &before,
+            false,
+        ))
     }
 
     /// The navigation three ways: the second URL typed, followed as a link, and followed as a

@@ -44,6 +44,11 @@ pub struct Shared {
     /// The guest modules the runtime holds, per origin: the one home of their bytes, which a
     /// page request lists (see [`crate::cache::kept`]).
     pub(crate) modules: RefCell<crate::cache::kept::ModuleKeep>,
+    /// The embedder's timer, if it gave one ([`crate::Runtime::set_timer`]).
+    pub timer: RefCell<Option<crate::server_page::Timer>>,
+    /// Leaves of pages driven by their server, for the embedder to send
+    /// ([`crate::Runtime::take_departures`]).
+    pub(crate) departures: RefCell<Vec<crate::transport::LocalFuture<()>>>,
 }
 
 impl Shared {

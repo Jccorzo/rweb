@@ -468,3 +468,135 @@ fn a_first_frame_runs_no_task_and_its_capabilities_are_inert() {
     assert!(tree.dump().contains("n = 3"), "{}", tree.dump());
     assert!(!tree.dump().contains("Err"), "{}", tree.dump());
 }
+
+#[test]
+fn runtimes_sharing_a_thread_keep_their_requests_apart() {
+    let (mut a, mut b) = (GuestRuntime::new(PAGES), GuestRuntime::new(PAGES));
+    let (mut ta, mut tb) = (Tree::new(), Tree::new());
+    apply(
+        &mut ta,
+        &a.start(&start_input("/count/{start}", "1", schemas()))
+            .unwrap(),
+    );
+    apply(
+        &mut tb,
+        &b.start(&start_input("/count/{start}", "5", schemas()))
+            .unwrap(),
+    );
+    // A's call is A's request, though B started last.
+    let at = node(&ta, "double");
+    let out_a = apply(&mut ta, &a.input(&click(at)).unwrap());
+    let [ra] = out_a.requests.as_slice() else {
+        panic!("{out_a:?}")
+    };
+    let bt = node(&tb, "double");
+    let out_b = apply(&mut tb, &b.input(&click(bt)).unwrap());
+    let [rb] = out_b.requests.as_slice() else {
+        panic!("{out_b:?}")
+    };
+    // Each numbers its own.
+    assert_eq!((ra.number.get(), rb.number.get()), (1, 1));
+    assert!(!a.busy() && !b.busy(), "both wait for their host");
+    let answer = |n, v: u64| {
+        encode_input(&[Input::Response(Response::new(
+            n,
+            Outcome::Ok,
+            postcard::to_allocvec(&Ok::<u64, RpcError>(v)).unwrap(),
+        ))])
+    };
+    apply(&mut ta, &a.input(&answer(ra.number, 2)).unwrap());
+    assert!(ta.dump().contains("\"2\""), "{}", ta.dump());
+    assert!(tb.dump().contains("\"5\""), "{}", tb.dump());
+    apply(&mut tb, &b.input(&answer(rb.number, 10)).unwrap());
+    assert!(tb.dump().contains("\"10\""), "{}", tb.dump());
+    assert_eq!((a.live_tasks(), b.live_tasks()), (0, 0));
+}
+
+thread_local! {
+    static GATE: std::cell::RefCell<(bool, Option<std::task::Waker>)> =
+        const { std::cell::RefCell::new((false, None)) };
+}
+
+/// A future of the page's own work: ready once the test opens the gate.
+async fn gate() {
+    std::future::poll_fn(|cx| {
+        GATE.with(|g| {
+            let mut g = g.borrow_mut();
+            if g.0 {
+                std::task::Poll::Ready(())
+            } else {
+                g.1 = Some(cx.waker().clone());
+                std::task::Poll::Pending
+            }
+        })
+    })
+    .await
+}
+
+/// A page whose click starts work of its own (not a request of its host).
+#[page("/work")]
+pub fn work(window: &mut Window, cx: &mut App) -> Div {
+    let state = window.use_keyed_state("w", cx, |_, _| Shown {
+        text: "idle".into(),
+    });
+    let text = state.read(cx).text.clone();
+    let s = state.clone();
+    v_flex()
+        .id("root")
+        .child(div().id("t").child(text))
+        .child(div().id("go").child("go").on_click(move |_, _, cx| {
+            let state = s.clone();
+            cx.spawn(async move |cx| {
+                gate().await;
+                state.update(cx, |s, cx| {
+                    s.text = "done".into();
+                    cx.notify();
+                });
+            })
+            .detach();
+        }))
+}
+
+#[test]
+fn work_of_its_own_keeps_a_runtime_busy_and_wakes_its_driver() {
+    struct Count(std::sync::atomic::AtomicUsize);
+    impl std::task::Wake for Count {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    static WORK: &[GuestPageDef] = &[__rweb_guest_page_work];
+    let count = std::sync::Arc::new(Count(Default::default()));
+    let mut rt = GuestRuntime::new(WORK);
+    rt.set_waker(std::task::Waker::from(count.clone()));
+    let mut tree = Tree::new();
+    let mut start = start_input("/work", "0", Vec::new());
+    // The route has no parameters.
+    if let [Input::Start(s)] = rweb_view::guest::decode_input(&start)
+        .unwrap()
+        .as_mut_slice()
+    {
+        s.params = Some(Vec::new());
+        start = encode_input(&[Input::Start(s.clone())]);
+    }
+    apply(&mut tree, &rt.start(&start).unwrap());
+    assert!(!rt.busy(), "nothing runs");
+    let go = node(&tree, "go");
+    apply(&mut tree, &rt.input(&click(go)).unwrap());
+    assert!(rt.busy(), "its task waits for work of its own");
+    assert_eq!(count.0.load(std::sync::atomic::Ordering::Relaxed), 0);
+    // The work is done outside any call: the runtime's waker is woken.
+    GATE.with(|g| {
+        let mut g = g.borrow_mut();
+        g.0 = true;
+        g.1.take().unwrap().wake();
+    });
+    assert_eq!(count.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert!(rt.busy());
+    // An input call with no records runs it.
+    let out = apply(&mut tree, &rt.input(&[]).unwrap());
+    assert!(matches!(out.batch, Some((BatchKind::Patch, _))));
+    assert!(tree.dump().contains("\"done\""), "{}", tree.dump());
+    assert!(!rt.busy());
+    assert_eq!(rt.live_tasks(), 0);
+}
