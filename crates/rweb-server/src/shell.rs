@@ -6,8 +6,8 @@
 //! file's name and bytes, in name order). The URLs name the content, so the files are served
 //! as immutable; and because one hash covers the set, the files load each other by relative
 //! URLs (`./shell.js` from `boot.js`) and a page never mixes files of two builds. The HTML of
-//! every page then loads [`ShellAssets::ENTRY`] as a module script; without a configured shell
-//! it has no script at all, and the semantic HTML is the page either way.
+//! an interactive page then loads [`ShellAssets::ENTRY`] as a module script; without a
+//! configured shell it has no script at all, and the semantic HTML is the page either way.
 //!
 //! The set is read once, at startup, and never changes; a new build of the shell is a new
 //! hash, served by a restarted server.
