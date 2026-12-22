@@ -2,7 +2,7 @@
 
 import { element, type Desc, type Props } from "../src/build.js";
 import {
-  box, button, checkbox, code, emphasis, form, heading, image, link, link_box, option, paragraph, radio_group, select, strong, switch_, text, text_area, text_input,
+  box, button, checkbox, code, disclosure, emphasis, form, heading, image, link, link_box, option, paragraph, radio_group, select, strong, switch_, text, text_area, text_input,
 } from "../src/elements.js";
 import { elementOfTag, propOfTag, type Tree } from "../src/tree.js";
 import { enumName, length, rgba, type Value } from "../src/values.js";
@@ -167,6 +167,10 @@ export function randomDesc(r: () => number, budget = 30, depth = 5): Desc {
   const kids: Desc[] = [];
   const n = 1 + Math.floor(r() * 4);
   for (let i = 0; i < n && left > 0; i++) kids.push(make(2));
+  // At most one disclosure in a tree, for the key it names is of one node: with what it toggles in a form, whose children stay.
+  if (budget === 30 && r() < 0.4) {
+    kids.push(form({}, disclosure({ ...props(r, keys), toggles: "panel" }, text("more")), paragraph({ ...props(r, keys), key: "panel" }, text("hidden"))));
+  }
   return box(props(r, keys), ...kids);
 }
 

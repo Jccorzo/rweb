@@ -50,7 +50,7 @@ export interface ValueEvent extends EventBase {
   readonly value: string;
 }
 
-/** The user flipped a checkbox or switch (`true` or `false`), or chose an option (its `value`). */
+/** The user flipped a checkbox or switch, or opened or closed a disclosure that reports it (`true` or `false`), or chose an option (its `value`). */
 export interface ChangeEvent extends EventBase {
   readonly type: "change";
   readonly state: boolean | string | undefined;
@@ -594,7 +594,8 @@ export class PageRun<S> {
     for (const [id, node] of [...within(tree, form)]) {
       const held = stateOf(node);
       const name = str(node, "name");
-      if (held === undefined || name === undefined) continue;
+      // What is open is no answer to a form.
+      if (held === undefined || name === undefined || elementOfTag(node.kind.element) === "disclosure") continue;
       const f = byNode.get(id);
       if (f === undefined || f.edits < editsOf(node) || !canBe(tree, node, f.state)) {
         out.set(name, held);

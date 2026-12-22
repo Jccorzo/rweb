@@ -181,7 +181,8 @@ export function stylesheet(): string {
       out += `:where([style*="${name}:"]${STATE_SELECTORS[state]}){${STYLE_DECLARATIONS[style]}:var(${name})!important}\n`;
     }
   }
-  return out;
+  // What the shell hides: an element whose own style gives it a `display` would show in spite of `hidden`.
+  return `${out}:where([${NODE_ATTRIBUTE}][hidden]){display:none!important}\n`;
 }
 
 /** An attribute: its name and value, or `true` for a boolean attribute, written as its name alone. */
@@ -289,6 +290,9 @@ export function shape(tree: Tree, id: number): Shape | undefined {
       const busy = pending ? "true" : undefined;
       return { tag: "button", attributes: [...common(node, "rweb-button"), type, ...when("disabled", flag(node, "disabled") || pending), ...given("aria-busy", busy)] };
     }
+    case "disclosure":
+      // Whether what it toggles is shown is the user's: no HTML says it, and without a script everything is shown.
+      return { tag: "button", attributes: [...common(node, "rweb-disclosure"), ["type", "button"], ...when("disabled", flag(node, "disabled"))] };
     case "text_input":
       return {
         tag: INPUT,

@@ -8,7 +8,7 @@
 //! elements ([`shape`]): a form is a `form` (with `method="dialog"`, so without scripts a
 //! submit goes nowhere), a button a `button`, a text input an `input` (its text is its
 //! `value`), a multi-line input a `textarea`, a select a `select` of `option`s, a radio group a
-//! `div` of `label`s each led by an `input type="radio"`, and a checkbox or switch a `label`
+//! `div` of `label`s each led by an `input type="radio"`, a disclosure a `button`, and a checkbox or switch a `label`
 //! led by an `input type="checkbox"` (a switch's with `role="switch"`) before its children.
 //! The lead `input` is part of its node's element: it has no node id of its own.
 //!
@@ -170,6 +170,14 @@ pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
                 p.disabled() == Some(true) || p.pending() == Some(true),
             );
             flag_value(&mut a, "aria-busy", p.pending() == Some(true), "true");
+            plain("button", a)
+        }
+        Some(Element::Disclosure) => {
+            // Whether what it toggles is shown is the user's, and no HTML says it: without a
+            // script everything is shown.
+            let mut a = control_attrs(p, "rweb-disclosure", None);
+            a.push(("type", "button".to_owned()));
+            flag(&mut a, "disabled", p.disabled() == Some(true));
             plain("button", a)
         }
         Some(Element::TextInput) => {
@@ -470,7 +478,7 @@ pub fn affected(prop: Prop) -> &'static [&'static str] {
         Prop::MaxLength => &["maxlength"],
         Prop::Pending => &["disabled", "aria-busy"],
         Prop::Submits => &["type"],
-        Prop::Edits | Prop::Report => &[],
+        Prop::Edits | Prop::Report | Prop::Toggles => &[],
         Prop::Href => &["href"],
         Prop::Src => &["src"],
         Prop::ImageWidth => &["width"],
@@ -589,6 +597,9 @@ fn state_css(out: &mut String, p: &Props) {
 /// ([`css`]), and a rule applies to an element that has its property itself, not to one inside
 /// it. A state the user's pointer or keyboard brings never shows on a disabled element. Every
 /// rule weighs the same, so of two states that hold the later of [`State::ALL`] shows.
+///
+/// The last rule is for what the shell hides ([`crate::Controls::hidden`]): the platform's
+/// `hidden` says nothing to an element whose own style gives it a `display`.
 pub fn stylesheet() -> String {
     const DISABLED: &str = ":disabled,:has(>input:disabled)";
     let mut out = String::new();
@@ -612,6 +623,10 @@ pub fn stylesheet() -> String {
             );
         }
     }
+    let _ = writeln!(
+        out,
+        ":where([{NODE_ATTRIBUTE}][hidden]){{display:none!important}}"
+    );
     out
 }
 

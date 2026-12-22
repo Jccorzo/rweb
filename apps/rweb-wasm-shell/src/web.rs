@@ -1075,6 +1075,8 @@ impl Mount for DomMount {
             ControlKind::Select => {
                 ControlValue::Chosen(get_prop(el, "value").as_string().filter(|v| !v.is_empty()))
             }
+            // Whether it is open is not the element's to hold: nobody could have changed it there.
+            ControlKind::Disclosure => return None,
             ControlKind::RadioGroup => {
                 let list = el.children();
                 let chosen = (0..list.length())

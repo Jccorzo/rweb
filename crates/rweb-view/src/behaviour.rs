@@ -5,8 +5,18 @@
 //! focus, while it is pressed and while it is disabled ([`State`]). A drawing asks
 //! [`StateStyle::laid`] for what to lay over the node's own style, and an HTML writer turns the
 //! same properties into CSS for the real pseudo-classes ([`crate::html::stylesheet`]).
+//!
+//! **Disclosures**: a node that shows or hides another ([`crate::Element::Disclosure`]). Which
+//! node each one toggles is settled when a batch is applied, and kept with the tree
+//! ([`Tree::toggled`]), so a tree never holds one that toggles nothing. Whether the node is shown
+//! is the disclosure's state, which the user moves and the page writes like any control's
+//! ([`crate::Controls`]); what is hidden is [`crate::Controls::hidden`].
 
-use crate::tree::NodeKind;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
+
+use crate::op::NodeId;
+use crate::tree::{NodeKind, Tree};
 use crate::value::{Color, Props};
 use crate::vocab::{Element, State, Value};
 
@@ -83,4 +93,95 @@ pub(crate) fn state_styles(p: &Props) -> usize {
     p.iter()
         .filter(|(prop, _)| State::of(*prop).is_some())
         .count()
+}
+
+/// Why a disclosure cannot toggle what it names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ToggleError {
+    /// No node has the key.
+    Missing,
+    /// Several nodes have it.
+    Ambiguous,
+    /// The node is text, a run of text or an option, which has no box to hide.
+    NoBox,
+    /// The node is the disclosure itself, or around it: hiding it would hide what shows it.
+    Around,
+    /// Another disclosure toggles the node: which of the two says whether it is shown?
+    Shared,
+}
+
+impl fmt::Display for ToggleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Missing => "no node has that key",
+            Self::Ambiguous => "several nodes have that key",
+            Self::NoBox => "the node has no box of its own",
+            Self::Around => "the node is the disclosure itself, or around it",
+            Self::Shared => "another disclosure toggles the node",
+        })
+    }
+}
+
+/// Whether a node of `kind` has a box of its own, which can be shown or hidden.
+fn has_box(kind: NodeKind) -> bool {
+    !matches!(
+        kind.drawn(),
+        Some(
+            Element::Text
+                | Element::Strong
+                | Element::Emphasis
+                | Element::Code
+                | Element::Link
+                | Element::Option
+        )
+    )
+}
+
+/// The node each disclosure of `tree` toggles, or the first one in document order that names
+/// none it may. Each node of the tree is looked at once.
+pub(crate) fn resolve_toggles(
+    tree: &Tree,
+) -> Result<BTreeMap<NodeId, NodeId>, (NodeId, ToggleError)> {
+    let mut named: Vec<(NodeId, &str)> = Vec::new();
+    let mut keyed: HashMap<&str, Vec<NodeId>> = HashMap::new();
+    for (id, node, _) in tree.walk() {
+        if let Some(key) = node.props().key() {
+            keyed.entry(key).or_default().push(id);
+        }
+        if node.kind() == NodeKind::Known(Element::Disclosure) {
+            named.push((id, node.props().toggles().unwrap_or("")));
+        }
+    }
+    let mut out = BTreeMap::new();
+    let mut taken = BTreeSet::new();
+    for (id, key) in named {
+        let target = match keyed.get(key).map(Vec::as_slice) {
+            None => return Err((id, ToggleError::Missing)),
+            Some([one]) => *one,
+            Some(_) => return Err((id, ToggleError::Ambiguous)),
+        };
+        if !tree.get(target).is_some_and(|n| has_box(n.kind())) {
+            return Err((id, ToggleError::NoBox));
+        }
+        if within(tree, id, |n| n == target) {
+            return Err((id, ToggleError::Around));
+        }
+        if !taken.insert(target) {
+            return Err((id, ToggleError::Shared));
+        }
+        out.insert(id, target);
+    }
+    Ok(out)
+}
+
+/// Whether `node` of `tree`, or a node around it, is one `is` says.
+pub(crate) fn within(tree: &Tree, node: NodeId, is: impl Fn(NodeId) -> bool) -> bool {
+    let mut cur = Some(node);
+    while let Some(id) = cur {
+        if is(id) {
+            return true;
+        }
+        cur = tree.get(id).and_then(|n| n.parent());
+    }
+    false
 }

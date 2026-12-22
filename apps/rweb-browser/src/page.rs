@@ -304,6 +304,13 @@ pub enum Draw<'a> {
         /// It is busy: shown so, and it takes no click.
         pending: bool,
     },
+    /// A button around its children that shows and hides another node of the page.
+    Disclosure {
+        /// Its box.
+        style: BoxStyle,
+        /// It takes no click.
+        disabled: bool,
+    },
     /// A text field.
     Input {
         /// Its box.
@@ -377,6 +384,10 @@ pub fn draw(node: &Node) -> Draw<'_> {
             style: style(),
             disabled,
             pending: p.pending() == Some(true),
+        },
+        Some(Element::Disclosure) => Draw::Disclosure {
+            style: style(),
+            disabled,
         },
         Some(kind @ (Element::TextInput | Element::TextArea)) => Draw::Input {
             style: style(),

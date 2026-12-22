@@ -164,6 +164,10 @@ pub const Element = enum(u32) {
     /// A box that leads, as a whole, to its `href`: the browser follows it, and the page is not
     /// asked.
     link_box = 19,
+    /// A button around its label that shows or hides the node its `toggles` names: the browser
+    /// carries it out, and the page hears of it only when its `report` says so. Its state is
+    /// `checked`: on while the node is shown.
+    disclosure = 20,
 
     /// What a node of the element holds.
     pub fn content(e: Element) Content {
@@ -187,6 +191,7 @@ pub const Element = enum(u32) {
             .link => .text,
             .image => .text,
             .link_box => .children,
+            .disclosure => .children,
         };
     }
 
@@ -213,6 +218,7 @@ pub const Element = enum(u32) {
             .link => .text,
             .image => .text,
             .link_box => .box,
+            .disclosure => .box,
         };
     }
 };
@@ -296,9 +302,9 @@ pub const Outcome = enum(u32) {
     status = 5,
 };
 
-/// When a text input reports its value to the page.
+/// When a text input reports its value to the page, and whether a disclosure does.
 pub const Report = enum(u32) {
-    /// Only in its form's submit (the default).
+    /// Only in its form's submit (the default); a disclosure never.
     submit = 0,
     /// When the user is done with it: the focus leaves it, or Enter in a single-line input,
     /// after an edit.
@@ -370,7 +376,8 @@ pub const Property = enum(u32) {
     /// A select's or radio group's chosen option (that option's `value`), as the producer
     /// writes it; an option's value.
     value = 49,
-    /// A checkbox's or switch's state, as the producer writes it (off when absent).
+    /// A checkbox's or switch's state, or whether what a disclosure toggles is shown, as the
+    /// producer writes it (off when absent).
     checked = 51,
     /// The edit count of the control the producer last saw (0 when absent): its writes to the
     /// control's value are based on it.
@@ -440,6 +447,10 @@ pub const Property = enum(u32) {
     /// How opaque the node and all in it are, 0 to 100 percent, while the node is disabled, or
     /// a pending button.
     disabled_opacity = 111,
+    /// The `key` of the node a disclosure shows and hides. Every disclosure must have one, and
+    /// it names one node of the page that is not the disclosure itself, nor around it, nor
+    /// another disclosure's.
+    toggles = 113,
 };
 
 /// A property with its value, typed as the vocabulary says.
@@ -500,6 +511,7 @@ pub const Prop = union(Property) {
     disabled_text_color: Color,
     disabled_border_color: Color,
     disabled_opacity: u32,
+    toggles: []const u8,
 };
 
 /// Events: the record tags of an event sequence.
@@ -509,8 +521,8 @@ pub const Event = enum(u32) {
     /// A text input's value as its report mode says: the input's edit count (an integer), then
     /// the value (the rest).
     value = 3,
-    /// The user changed a checkbox, switch, radio group or select: its edit count (an integer),
-    /// then its new state (docs/VIEW.md, section 14).
+    /// The user changed a checkbox, switch, radio group or select, or a disclosure that
+    /// reports: its edit count (an integer), then its new state (docs/VIEW.md, section 14).
     change = 5,
     /// The user submitted a form: how many named controls it has, then each in tree order: its
     /// node id, its name (a string), its edit count and its state.

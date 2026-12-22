@@ -1,7 +1,7 @@
 //! Who owns a control's value (`docs/VIEW.md`, section 14): the user's state against the
 //! producer's writes, decided in one place ([`Controls`]), and what the user's actions send.
 
-use rweb_view::control::{focus_order, submitter};
+use rweb_view::control::submitter;
 use rweb_view::vocab::Report;
 use rweb_view::{
     Action, BatchKind, ControlError, ControlValue, Controls, Desc, DescContent, Element, ErrorKind,
@@ -476,7 +476,7 @@ fn a_pending_or_disabled_button_does_not_submit_and_enter_does_only_with_one_tha
     );
     assert_eq!(page.act(Action::Enter(name)).unwrap(), []);
     // Disabled controls take no focus and no edits; the focus order skips them.
-    assert!(!focus_order(&page.tree).contains(&send));
+    assert!(!page.controls.focus_order(&page.tree).contains(&send));
     assert_eq!(
         page.act(Action::Focus(send)),
         Err(ControlError::NotFocusable(send))

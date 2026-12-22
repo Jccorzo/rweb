@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use crate::behaviour::ToggleError;
 use crate::op::NodeId;
 use crate::url::UrlError;
 use crate::vocab::Prop;
@@ -190,6 +191,20 @@ pub enum ErrorKind {
         /// The limit.
         limit: usize,
     },
+    /// The tree would hold more disclosures than the limit.
+    TooManyDisclosures {
+        /// How many it would hold.
+        disclosures: usize,
+        /// The limit.
+        limit: usize,
+    },
+    /// A disclosure that names no node it can toggle.
+    BadToggle {
+        /// The disclosure.
+        node: NodeId,
+        /// What is wrong with the node it names.
+        why: ToggleError,
+    },
 
     // ---- the tree
     /// A create names a node that exists.
@@ -312,6 +327,8 @@ impl ErrorKind {
             Self::TooManyRuns { .. } => "too_many_runs",
             Self::TooManyImages { .. } => "too_many_images",
             Self::TooManyStateStyles { .. } => "too_many_state_styles",
+            Self::TooManyDisclosures { .. } => "too_many_disclosures",
+            Self::BadToggle { .. } => "bad_toggle",
             Self::Misplaced(_) => "misplaced",
             Self::MissingProperty { .. } => "missing_property",
             Self::DuplicateName { .. } => "duplicate_name",
@@ -432,6 +449,15 @@ impl fmt::Display for ErrorKind {
                     f,
                     "the tree would have {styles} styles of states, more than {limit}"
                 )
+            }
+            Self::TooManyDisclosures { disclosures, limit } => {
+                write!(
+                    f,
+                    "the tree would have {disclosures} disclosures, more than {limit}"
+                )
+            }
+            Self::BadToggle { node, why } => {
+                write!(f, "node {node} toggles no node it can: {why}")
             }
             Self::Misplaced(id) => write!(f, "node {id} is where its element may not be"),
             Self::MissingProperty { node, prop } => {

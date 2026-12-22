@@ -1,5 +1,5 @@
 {
-  "about": "What a page declares and the browser carries out (docs/VIEW.md, section 16), in the canonical order; then what a reader refuses: an opacity past a hundred percent. Then the same page as a reader sees it that does not know the level: the same bytes with each of the level's properties under a tag no level has, which it skips; the last step shows the tree still takes patches.",
+  "about": "What a page declares and the browser carries out (docs/VIEW.md, section 16), in the canonical order; then what a reader refuses: an opacity past a hundred percent, and a disclosure that toggles no node, text, itself, what is around it, one of two nodes with the key, or what another toggles. Then the same page as a reader sees it that does not know the level: the same bytes with each of the level's elements and properties under a tag no level has; the last step shows the tree still takes patches.",
   "steps": [
     {
       "name": "a page that declares them",
@@ -14,12 +14,28 @@
         ["insert 1 0 2", "0a03010002"],
         ["create 3 text", "0203030200"],
         ["text 3 \"Send\"", "08050353656e64"],
-        ["insert 2 0 3", "0a03020003"]
+        ["insert 2 0 3", "0a03020003"],
+        ["create 4 disclosure fallback=box", "0203041401"],
+        ["set 4 checked=true report=edit toggles=\"more\"", "040d0433010145010271046d6f7265"],
+        ["insert 1 1 4", "0a03010104"],
+        ["create 5 text", "0203050200"],
+        ["text 5 \"More\"", "0805054d6f7265"],
+        ["insert 4 0 5", "0a03040005"],
+        ["create 6 box", "0203060100"],
+        ["set 6 key=\"more\"", "04070601046d6f7265"],
+        ["insert 1 2 6", "0a03010206"],
+        ["create 7 text", "0203070200"],
+        ["text 7 \"By road\"", "080807427920726f6164"],
+        ["insert 6 0 7", "0a03060007"]
       ],
       "dump": [
         "1 box key=\"page\" flow=column gap=8px",
         "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0",
-        "    3 text \"Send\""
+        "    3 text \"Send\"",
+        "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
+        "    5 text \"More\"",
+        "  6 box key=\"more\"",
+        "    7 text \"By road\""
       ]
     },
     {
@@ -32,7 +48,168 @@
       "dump": [
         "1 box key=\"page\" flow=column gap=8px",
         "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0",
-        "    3 text \"Send\""
+        "    3 text \"Send\"",
+        "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
+        "    5 text \"More\"",
+        "  6 box key=\"more\"",
+        "    7 text \"By road\""
+      ]
+    },
+    {
+      "name": "a disclosure of no node",
+      "kind": "patch",
+      "records": [
+        ["set 4 toggles=\"gone\"", "0407047104676f6e65"]
+      ],
+      "error": { "offset": 9, "code": "bad_toggle" },
+      "dump": [
+        "1 box key=\"page\" flow=column gap=8px",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0",
+        "    3 text \"Send\"",
+        "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
+        "    5 text \"More\"",
+        "  6 box key=\"more\"",
+        "    7 text \"By road\""
+      ]
+    },
+    {
+      "name": "a disclosure whose node goes",
+      "kind": "patch",
+      "records": [
+        ["remove 6", "0c0106"]
+      ],
+      "error": { "offset": 3, "code": "bad_toggle" },
+      "dump": [
+        "1 box key=\"page\" flow=column gap=8px",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0",
+        "    3 text \"Send\"",
+        "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
+        "    5 text \"More\"",
+        "  6 box key=\"more\"",
+        "    7 text \"By road\""
+      ]
+    },
+    {
+      "name": "a disclosure of a text",
+      "kind": "patch",
+      "records": [
+        ["clear 6 key", "06020601"],
+        ["set 7 key=\"more\"", "04070701046d6f7265"]
+      ],
+      "error": { "offset": 13, "code": "bad_toggle" },
+      "dump": [
+        "1 box key=\"page\" flow=column gap=8px",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0",
+        "    3 text \"Send\"",
+        "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
+        "    5 text \"More\"",
+        "  6 box key=\"more\"",
+        "    7 text \"By road\""
+      ]
+    },
+    {
+      "name": "a disclosure of itself",
+      "kind": "patch",
+      "records": [
+        ["clear 6 key", "06020601"],
+        ["set 4 key=\"more\"", "04070401046d6f7265"]
+      ],
+      "error": { "offset": 13, "code": "bad_toggle" },
+      "dump": [
+        "1 box key=\"page\" flow=column gap=8px",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0",
+        "    3 text \"Send\"",
+        "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
+        "    5 text \"More\"",
+        "  6 box key=\"more\"",
+        "    7 text \"By road\""
+      ]
+    },
+    {
+      "name": "a disclosure of what is around it",
+      "kind": "patch",
+      "records": [
+        ["insert 6 0 4", "0a03060004"]
+      ],
+      "error": { "offset": 5, "code": "bad_toggle" },
+      "dump": [
+        "1 box key=\"page\" flow=column gap=8px",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0",
+        "    3 text \"Send\"",
+        "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
+        "    5 text \"More\"",
+        "  6 box key=\"more\"",
+        "    7 text \"By road\""
+      ]
+    },
+    {
+      "name": "a disclosure of two nodes",
+      "kind": "patch",
+      "records": [
+        ["set 2 key=\"more\"", "04070201046d6f7265"]
+      ],
+      "error": { "offset": 9, "code": "bad_toggle" },
+      "dump": [
+        "1 box key=\"page\" flow=column gap=8px",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0",
+        "    3 text \"Send\"",
+        "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
+        "    5 text \"More\"",
+        "  6 box key=\"more\"",
+        "    7 text \"By road\""
+      ]
+    },
+    {
+      "name": "two disclosures of one node",
+      "kind": "patch",
+      "records": [
+        ["create 20 disclosure fallback=box", "0203141401"],
+        ["set 20 toggles=\"more\"", "04071471046d6f7265"],
+        ["insert 1 0 20", "0a03010014"]
+      ],
+      "error": { "offset": 19, "code": "bad_toggle" },
+      "dump": [
+        "1 box key=\"page\" flow=column gap=8px",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0",
+        "    3 text \"Send\"",
+        "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
+        "    5 text \"More\"",
+        "  6 box key=\"more\"",
+        "    7 text \"By road\""
+      ]
+    },
+    {
+      "name": "a disclosure in a button",
+      "kind": "patch",
+      "records": [
+        ["insert 2 0 4", "0a03020004"]
+      ],
+      "error": { "offset": 5, "code": "misplaced" },
+      "dump": [
+        "1 box key=\"page\" flow=column gap=8px",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0",
+        "    3 text \"Send\"",
+        "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
+        "    5 text \"More\"",
+        "  6 box key=\"more\"",
+        "    7 text \"By road\""
+      ]
+    },
+    {
+      "name": "a disclosure without a node",
+      "kind": "patch",
+      "records": [
+        ["clear 4 toggles", "06020471"]
+      ],
+      "error": { "offset": 4, "code": "missing_property" },
+      "dump": [
+        "1 box key=\"page\" flow=column gap=8px",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0",
+        "    3 text \"Send\"",
+        "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
+        "    5 text \"More\"",
+        "  6 box key=\"more\"",
+        "    7 text \"By road\""
       ]
     },
     {
@@ -44,7 +221,11 @@
       "dump": [
         "1 box key=\"page\" flow=column gap=8px",
         "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=100 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0",
-        "    3 text \"Send\""
+        "    3 text \"Send\"",
+        "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
+        "    5 text \"More\"",
+        "  6 box key=\"more\"",
+        "    7 text \"By road\""
       ]
     },
     {
@@ -59,12 +240,28 @@
         ["insert 1 0 2", "0a03010002"],
         ["create 3 text", "0203030200"],
         ["text 3 \"Send\"", "08050353656e64"],
-        ["insert 2 0 3", "0a03020003"]
+        ["insert 2 0 3", "0a03020003"],
+        ["create 4 ?1020 fallback=box", "020404fc0701"],
+        ["set 4 checked=true report=edit ?1113=x\"6d6f7265\"", "040e04330101450102d908046d6f7265"],
+        ["insert 1 1 4", "0a03010104"],
+        ["create 5 text", "0203050200"],
+        ["text 5 \"More\"", "0805054d6f7265"],
+        ["insert 4 0 5", "0a03040005"],
+        ["create 6 box", "0203060100"],
+        ["set 6 key=\"more\"", "04070601046d6f7265"],
+        ["insert 1 2 6", "0a03010206"],
+        ["create 7 text", "0203070200"],
+        ["text 7 \"By road\"", "080807427920726f6164"],
+        ["insert 6 0 7", "0a03060007"]
       ],
       "dump": [
         "1 box key=\"page\" flow=column gap=8px",
         "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff",
-        "    3 text \"Send\""
+        "    3 text \"Send\"",
+        "  4 ?1020 fallback=box checked=true report=edit",
+        "    5 text \"More\"",
+        "  6 box key=\"more\"",
+        "    7 text \"By road\""
       ]
     },
     {
@@ -76,7 +273,11 @@
       "dump": [
         "1 box key=\"page\" flow=column gap=8px",
         "  2 button fallback=box key=\"send\" clickable=true text_color=#000000ff",
-        "    3 text \"Send\""
+        "    3 text \"Send\"",
+        "  4 ?1020 fallback=box checked=true report=edit",
+        "    5 text \"More\"",
+        "  6 box key=\"more\"",
+        "    7 text \"By road\""
       ]
     }
   ]

@@ -37,6 +37,8 @@ pub const Limits = struct {
     max_images: u32 = 256,
     /// The styles of states (`hover_background` and the like) in the tree.
     max_state_styles: u32 = 8192,
+    /// The disclosures in the tree.
+    max_disclosures: u32 = 1024,
     max_tree_bytes: usize = 16 << 20,
     max_ops: u32 = 131_072,
     max_batch_bytes: usize = 16 << 20,
@@ -245,15 +247,21 @@ pub const TreeCheck = error{
     TooDeep,
     TreeTooLarge,
     /// An option outside a select or radio group, or something else in one; a form in a form; a
-    /// button, control or link in a button, checkbox or switch; a run of text outside a paragraph
-    /// or heading, or something else in one; something the user acts on in a link.
+    /// button, disclosure, control or link in a button, disclosure, checkbox or switch; a run of
+    /// text outside a paragraph or heading, or something else in one; something the user acts on
+    /// in a link.
     Misplaced,
     /// A link without its `href`, a heading without its level, an image without its `src`, width
-    /// or height.
+    /// or height, a disclosure without its `toggles`.
     MissingProperty,
     TooManyRuns,
     TooManyImages,
     TooManyStateStyles,
+    TooManyDisclosures,
+    /// A disclosure whose `toggles` is the key of no node, of several, of one without a box of its
+    /// own (a text, a run of text, an option), of itself or of a node around it, or of one that
+    /// another disclosure toggles.
+    BadToggle,
     TooManyOptions,
     TooManyControls,
     /// Two controls of one form with one name.
@@ -273,7 +281,7 @@ const controls = [_]vocab.Element{ .text_input, .text_area, .checkbox, .@"switch
 /// The controls that hold options.
 const lists = [_]vocab.Element{ .radio_group, .select };
 /// The elements whose content is their label.
-const labels = [_]vocab.Element{ .button, .checkbox, .@"switch" };
+const labels = [_]vocab.Element{ .button, .disclosure, .checkbox, .@"switch" };
 
 /// The elements that hold runs of text, and nothing else.
 const texts = [_]vocab.Element{ .paragraph, .heading };
@@ -283,7 +291,9 @@ const runs = [_]vocab.Element{ .strong, .emphasis, .code, .link };
 /// The elements that lead somewhere.
 const links = [_]vocab.Element{ .link, .link_box };
 /// The elements the user acts on, besides a clickable box: none may be in a link.
-const acted_on = controls ++ links ++ [_]vocab.Element{ .form, .button };
+const acted_on = controls ++ links ++ [_]vocab.Element{ .form, .button, .disclosure };
+/// The elements without a box of their own, which nothing can show or hide.
+const boxless = runs ++ [_]vocab.Element{ .text, .option };
 
 /// The properties a node of the element `tag` must have.
 fn required(tag: u32) []const vocab.Property {
@@ -292,6 +302,7 @@ fn required(tag: u32) []const vocab.Property {
         .heading => &.{.heading_level},
         .link, .link_box => &.{.href},
         .image => &.{ .src, .image_width, .image_height },
+        .disclosure => &.{.toggles},
         else => &.{},
     };
 }
@@ -355,6 +366,11 @@ const Node = struct {
             if (p.tag == tag) return i;
         }
         return null;
+    }
+
+    /// The bytes of the property `p`, if it has one.
+    fn value(n: *const Node, p: vocab.Property) ?[]const u8 {
+        return if (n.find(@backingInt(p))) |at| n.props.items[at].value else null;
     }
 };
 
@@ -602,6 +618,7 @@ pub const Tree = struct {
         var strings: usize = 0;
         var images: u32 = 0;
         var state_styles: u32 = 0;
+        var disclosures: u32 = 0;
         while (stack.pop()) |item| {
             if (item.level > t.limits.max_depth) return error.TooDeep;
             const node = t.nodes.getPtr(item.id).?;
@@ -618,7 +635,7 @@ pub const Tree = struct {
             const list = isOne(node.element, &lists);
             if (item.in_list != isOne(node.element, &.{.option})) return error.Misplaced;
             if (form and item.in_form) return error.Misplaced;
-            if (item.in_label and (control or isOne(node.element, &.{.button}))) return error.Misplaced;
+            if (item.in_label and (control or isOne(node.element, &.{ .button, .disclosure }))) return error.Misplaced;
             if (list and node.children.items.len > t.limits.max_options) return error.TooManyOptions;
             const text = isOne(node.element, &texts);
             const run = isOne(node.element, &runs);
@@ -638,6 +655,10 @@ pub const Tree = struct {
                 images += 1;
                 if (images > t.limits.max_images) return error.TooManyImages;
             }
+            if (isOne(node.element, &.{.disclosure})) {
+                disclosures += 1;
+                if (disclosures > t.limits.max_disclosures) return error.TooManyDisclosures;
+            }
             if (form) names.clearRetainingCapacity();
             if (control and item.in_form) if (node.find(@backingInt(vocab.Property.name))) |at| {
                 if ((try names.getOrPut(t.gpa, node.props.items[at].value)).found_existing) return error.DuplicateName;
@@ -654,6 +675,32 @@ pub const Tree = struct {
             });
         }
         if (reached != t.nodes.count()) return error.Unattached;
+        if (disclosures > 0) try t.checkToggles();
+    }
+
+    /// Each disclosure names one node it can show and hide. Every node is in the tree.
+    fn checkToggles(t: *const Tree) TreeCheck!void {
+        const Keyed = struct { id: NodeId, several: bool = false, taken: bool = false };
+        var keyed: std.StringHashMapUnmanaged(Keyed) = .empty;
+        defer keyed.deinit(t.gpa);
+        var all = t.nodes.iterator();
+        while (all.next()) |entry| {
+            const key = entry.value_ptr.value(.key) orelse continue;
+            const found = try keyed.getOrPut(t.gpa, key);
+            if (found.found_existing) found.value_ptr.several = true else found.value_ptr.* = .{ .id = entry.key_ptr.* };
+        }
+        all = t.nodes.iterator();
+        while (all.next()) |entry| {
+            if (!isOne(entry.value_ptr.element, &.{.disclosure})) continue;
+            const target = keyed.getPtr(entry.value_ptr.value(.toggles) orelse "") orelse return error.BadToggle;
+            if (target.several or target.taken) return error.BadToggle;
+            target.taken = true;
+            if (isOne(t.nodes.getPtr(target.id).?.element, &boxless)) return error.BadToggle;
+            var up = entry.key_ptr.*;
+            while (up != 0) : (up = t.nodes.getPtr(up).?.parent) {
+                if (up == target.id) return error.BadToggle;
+            }
+        }
     }
 
     /// The pending patch's bytes; `takePatch` forgets them.
@@ -971,6 +1018,61 @@ test "what a page declares of a look in a state is bounded as a reader bounds it
     try testing.expectError(error.TooManyStateStyles, t.check());
     try t.clear(root, &.{.hover_opacity});
     try t.check();
+}
+
+test "a disclosure names one node it can hide, as a reader checks it" {
+    var t = Tree.init(testing.allocator, .{ .max_disclosures = 2 });
+    defer t.deinit();
+    const root = try t.create(.box);
+    try t.setRoot(root);
+    const more = try t.create(.disclosure);
+    try t.append(root, more);
+    try testing.expectError(error.MissingProperty, t.check());
+    try t.set(more, &.{.{ .toggles = "panel" }});
+    try testing.expectError(error.BadToggle, t.check());
+    const panel = try t.create(.box);
+    try t.append(root, panel);
+    try t.set(panel, &.{.{ .key = "panel" }});
+    try t.check();
+    // Two nodes with the key, and two disclosures of one node.
+    try t.set(root, &.{.{ .key = "panel" }});
+    try testing.expectError(error.BadToggle, t.check());
+    try t.clear(root, &.{.key});
+    const less = try t.create(.disclosure);
+    try t.append(root, less);
+    try t.set(less, &.{.{ .toggles = "panel" }});
+    try testing.expectError(error.BadToggle, t.check());
+    // Around it, itself, and what has no box.
+    try t.set(less, &.{ .{ .toggles = "less" }, .{ .key = "less" } });
+    try testing.expectError(error.BadToggle, t.check());
+    try t.remove(less);
+    try t.append(panel, more);
+    try testing.expectError(error.BadToggle, t.check());
+    try t.append(root, more);
+    const words = try t.create(.text);
+    try t.append(panel, words);
+    try t.clear(panel, &.{.key});
+    try t.set(words, &.{.{ .key = "panel" }});
+    try testing.expectError(error.BadToggle, t.check());
+    try t.clear(words, &.{.key});
+    try t.set(panel, &.{.{ .key = "panel" }});
+    try t.check();
+    // It is a button: none is in one.
+    const button = try t.create(.button);
+    try t.append(root, button);
+    try t.append(button, more);
+    try testing.expectError(error.Misplaced, t.check());
+    try t.append(root, more);
+    // One past the bound.
+    for ([_][]const u8{ "a", "b" }) |key| {
+        const box = try t.create(.box);
+        try t.append(root, box);
+        try t.set(box, &.{.{ .key = key }});
+        const one = try t.create(.disclosure);
+        try t.append(root, one);
+        try t.set(one, &.{.{ .toggles = key }});
+    }
+    try testing.expectError(error.TooManyDisclosures, t.check());
 }
 
 test "a page that hears no edit cannot write over one" {

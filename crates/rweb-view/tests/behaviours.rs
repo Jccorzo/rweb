@@ -1,11 +1,12 @@
 //! What a page declares and the browser carries out (`docs/VIEW.md`, section 16): what a tree
 //! accepts of it, and what a reader makes of it. One test per rule: each fails without its code.
 
-use rweb_view::behaviour::{StateStyle, unusable};
+use rweb_view::behaviour::{StateStyle, ToggleError, unusable};
 use rweb_view::vocab::State;
 use rweb_view::{
-    Color, Element, Error, ErrorKind, Limits, NodeId, NodeKind, Op, Prop, PropEntry, Props, Tree,
-    encode, html, parse_ops,
+    Action, BatchKind, Color, ControlError, ControlValue, Controls, Element, Error, ErrorKind,
+    Event, Focus, Limits, NodeId, NodeKind, Op, Phase, Prop, PropEntry, Props, Tree, Write, encode,
+    html, parse_ops,
 };
 
 fn id(n: u32) -> NodeId {
@@ -205,6 +206,425 @@ fn a_state_s_style_is_css_for_the_platform_s_own_state() {
     assert!(!sheet.contains('<'));
 }
 
+// ---- disclosures ----------------------------------------------------------------------------
+
+/// An open disclosure (2) of a panel (4) that holds a text input (6) and another disclosure (7),
+/// closed, of a note (9); and a button (11).
+const DISCLOSED: &str = r#"
+create 1 box
+set 1 flow=column
+root 1
+create 2 disclosure fallback=box
+set 2 checked=true toggles="panel"
+insert 1 0 2
+create 3 text
+text 3 "Details"
+insert 2 0 3
+create 4 box
+set 4 key="panel"
+insert 1 1 4
+create 5 text
+text 5 "Sent on Monday"
+insert 4 0 5
+create 6 text_input fallback=text
+set 6 name="note" report=done
+insert 4 1 6
+create 7 disclosure fallback=box
+set 7 toggles="more"
+insert 4 2 7
+create 8 text
+text 8 "More"
+insert 7 0 8
+create 9 paragraph fallback=box
+set 9 key="more"
+insert 4 3 9
+create 10 text
+text 10 "By road"
+insert 9 0 10
+create 11 button fallback=box
+set 11 clickable=true
+insert 1 2 11
+"#;
+
+/// A page as a reader holds it: its tree and its controls.
+struct Page {
+    tree: Tree,
+    controls: Controls,
+}
+
+impl Page {
+    fn of(text: &str) -> Self {
+        Self::with(text, Controls::new())
+    }
+
+    fn with(text: &str, controls: Controls) -> Self {
+        let mut p = Self {
+            tree: Tree::new(),
+            controls,
+        };
+        p.apply(BatchKind::Snapshot, text).unwrap();
+        p
+    }
+
+    fn apply(&mut self, kind: BatchKind, text: &str) -> Result<Vec<(NodeId, Write)>, Error> {
+        self.controls
+            .apply(&mut self.tree, kind, &bytes(text), &Limits::DEFAULT)
+            .map(|a| a.writes)
+    }
+
+    fn patch(&mut self, text: &str) -> Result<Vec<(NodeId, Write)>, Error> {
+        self.apply(BatchKind::Patch, text)
+    }
+
+    fn act(&mut self, action: Action) -> Result<Vec<Event>, ControlError> {
+        self.controls.act(&self.tree, action, &Limits::DEFAULT)
+    }
+
+    fn hidden(&self) -> Vec<u32> {
+        let hidden = self.controls.hidden(&self.tree);
+        hidden.into_iter().map(NodeId::get).collect()
+    }
+
+    fn focus_order(&self) -> Vec<u32> {
+        let order = self.controls.focus_order(&self.tree);
+        order.into_iter().map(NodeId::get).collect()
+    }
+
+    fn edits(&self, n: u32) -> u32 {
+        self.controls.get(id(n)).unwrap().edits()
+    }
+}
+
+#[test]
+fn a_disclosure_shows_and_hides_what_it_names_and_the_page_hears_nothing() {
+    let mut p = Page::of(DISCLOSED);
+    assert_eq!(p.tree.toggled(id(2)), Some(id(4)));
+    assert_eq!(p.tree.toggled(id(7)), Some(id(9)));
+    // 7 is closed, as its page wrote (or did not write) it.
+    assert_eq!(p.hidden(), [9]);
+    assert_eq!(p.act(Action::Activate(id(2))), Ok(vec![]));
+    assert_eq!(p.hidden(), [4, 9]);
+    assert_eq!(p.edits(2), 1);
+    // What is in a hidden node is hidden with it, whatever its own disclosure says.
+    assert_eq!(p.act(Action::Toggle(id(7))), Ok(vec![]));
+    assert_eq!(p.hidden(), [4]);
+    assert!(!p.controls.is_shown(&p.tree, id(10)));
+    assert_eq!(p.act(Action::Activate(id(2))), Ok(vec![]));
+    assert_eq!(p.hidden(), []);
+    assert_eq!(p.edits(2), 2);
+}
+
+#[test]
+fn a_page_that_asks_hears_each_change_with_its_count() {
+    let mut p = Page::of(DISCLOSED);
+    p.patch("set 2 report=edit").unwrap();
+    for (edits, open) in [(1, false), (2, true)] {
+        assert_eq!(
+            p.act(Action::Activate(id(2))),
+            Ok(vec![Event::Change {
+                node: id(2),
+                edits,
+                value: ControlValue::Checked(open)
+            }])
+        );
+    }
+}
+
+#[test]
+fn a_disabled_disclosure_does_nothing() {
+    let mut p = Page::of(DISCLOSED);
+    p.patch("set 2 disabled=true").unwrap();
+    assert_eq!(
+        p.act(Action::Activate(id(2))),
+        Err(ControlError::Disabled(id(2)))
+    );
+    assert_eq!(p.hidden(), [9]);
+    assert!(!p.controls.can_focus(&p.tree, id(2)));
+}
+
+#[test]
+fn a_page_s_write_to_a_disclosure_is_decided_as_any_control_s() {
+    let mut p = Page::of(DISCLOSED);
+    // Based on what the user has (nothing): applied.
+    assert_eq!(
+        p.patch("set 7 checked=true"),
+        Ok(vec![(id(7), Write::Applied)])
+    );
+    assert_eq!(p.hidden(), []);
+    // The user closed it since: dropped, whatever the page wrote.
+    p.act(Action::Activate(id(7))).unwrap();
+    assert_eq!(
+        p.patch("set 7 checked=true"),
+        Ok(vec![(id(7), Write::Stale)])
+    );
+    assert_eq!(p.hidden(), [9]);
+    // Based on the user's change: applied. The focus on it does not keep the page out.
+    p.act(Action::Focus(id(7))).unwrap();
+    assert_eq!(
+        p.patch("set 7 checked=true edits=1"),
+        Ok(vec![(id(7), Write::Applied)])
+    );
+    assert_eq!(p.hidden(), []);
+    assert_eq!(
+        p.patch("set 7 checked=false edits=2").unwrap_err().kind,
+        ErrorKind::EditsAhead {
+            node: id(7),
+            edits: 2,
+            user: 1
+        }
+    );
+}
+
+#[test]
+fn the_focus_is_never_in_what_is_hidden() {
+    let mut p = Page::of(DISCLOSED);
+    assert_eq!(p.focus_order(), [2, 6, 7, 11]);
+    p.act(Action::Focus(id(6))).unwrap();
+    p.act(Action::Edit {
+        node: id(6),
+        text: "gate".to_owned(),
+    })
+    .unwrap();
+    // The user closes the panel with the pointer: they are done with the input in it.
+    assert_eq!(
+        p.act(Action::Activate(id(2))),
+        Ok(vec![Event::Value {
+            node: id(6),
+            edits: 1,
+            value: "gate".to_owned()
+        }])
+    );
+    assert_eq!(p.controls.focus(), Focus::None);
+    assert_eq!(p.focus_order(), [2, 11]);
+    assert_eq!(
+        p.act(Action::Focus(id(6))),
+        Err(ControlError::NotFocusable(id(6)))
+    );
+    // The same when the page closes it.
+    p.act(Action::Activate(id(2))).unwrap();
+    p.act(Action::Focus(id(6))).unwrap();
+    p.patch("set 2 checked=false edits=2").unwrap();
+    assert_eq!(p.controls.focus(), Focus::None);
+}
+
+#[test]
+fn a_disclosure_works_before_the_page_runs_and_is_reported_once_if_asked() {
+    for (report, told) in [("submit", false), ("edit", true)] {
+        let mut p = Page::with(
+            &DISCLOSED.replace(
+                "set 2 checked=true",
+                &format!("set 2 checked=true report={report}"),
+            ),
+            Controls::waiting(),
+        );
+        assert_eq!(p.act(Action::Activate(id(2))), Ok(vec![]));
+        assert_eq!(p.hidden(), [4, 9]);
+        assert_eq!(p.controls.phase(), Phase::Waiting);
+        let tree = p.tree.clone();
+        let events = p.controls.takeover(&tree);
+        let change = Event::Change {
+            node: id(2),
+            edits: 1,
+            value: ControlValue::Checked(false),
+        };
+        assert_eq!(events, if told { vec![change] } else { vec![] });
+        assert_eq!(p.controls.takeover(&tree), []);
+        assert_eq!(p.hidden(), [4, 9]);
+    }
+}
+
+#[test]
+fn a_page_started_again_keeps_what_is_open_and_loses_nothing_by_it() {
+    let mut p = Page::of(DISCLOSED);
+    p.act(Action::Activate(id(2))).unwrap();
+    p.act(Action::Activate(id(7))).unwrap();
+    // The fresh page numbers its nodes anew, and has no `more`.
+    let fresh = page(
+        "create 21 box
+         root 21
+         create 22 disclosure fallback=box
+         set 22 checked=true toggles=\"panel\"
+         insert 21 0 22
+         create 23 box
+         set 23 key=\"panel\"
+         insert 21 1 23",
+    );
+    let again = p.controls.restarted(&p.tree, &fresh);
+    assert_eq!(again.moved, [(id(2), id(22))]);
+    let hidden: Vec<u32> = again
+        .controls
+        .hidden(&fresh)
+        .into_iter()
+        .map(NodeId::get)
+        .collect();
+    assert_eq!(hidden, [23]);
+    // A disclosure that went is nothing the user entered.
+    assert_eq!(again.left, []);
+}
+
+#[test]
+fn a_disclosure_is_no_control_of_a_form() {
+    let mut p = Page::of(
+        "create 1 form fallback=box
+         root 1
+         create 2 disclosure fallback=box
+         set 2 name=\"note\" toggles=\"panel\"
+         insert 1 0 2
+         create 3 text_input fallback=text
+         set 3 key=\"panel\" name=\"note\"
+         insert 1 1 3",
+    );
+    let tree = p.tree.clone();
+    let submit = p.controls.submit(&tree, id(1), &Limits::DEFAULT).unwrap();
+    let Event::Submit { fields, .. } = submit else {
+        panic!("{submit:?}");
+    };
+    // The input is there though it is hidden, and the disclosure's name is no name of a control.
+    let nodes: Vec<NodeId> = fields.iter().map(|f| f.node).collect();
+    assert_eq!(nodes, [id(3)]);
+    // Hidden itself, it is not in the order of the focus.
+    assert_eq!(p.focus_order(), [2]);
+}
+
+#[test]
+fn a_disclosure_names_one_node_it_can_hide_or_the_batch_is_refused() {
+    let bad = |t: &mut Tree, text: &str| match refused(t, text) {
+        ErrorKind::BadToggle { node, why } => (node.get(), why),
+        e => panic!("{text}: {e:?}"),
+    };
+    let mut t = page(DISCLOSED);
+    use ToggleError::{Ambiguous, Around, Missing, NoBox, Shared};
+    for (text, node, why) in [
+        ("set 7 toggles=\"gone\"", 7, Missing),
+        // What it names goes, or gives up its key, or shares it.
+        ("remove 9", 7, Missing),
+        ("clear 9 key", 7, Missing),
+        ("set 4 key=\"else\"", 2, Missing),
+        ("set 11 key=\"more\"", 7, Ambiguous),
+        (
+            "create 12 box\nset 12 key=\"panel\"\ninsert 1 3 12",
+            2,
+            Ambiguous,
+        ),
+        // A text, a run of text and an option have no box.
+        ("clear 9 key\nset 10 key=\"more\"", 7, NoBox),
+        (
+            "clear 9 key\ncreate 12 strong fallback=text\nset 12 key=\"more\"\ninsert 9 1 12",
+            7,
+            NoBox,
+        ),
+        // Itself, and what is around it, also when it moves there.
+        ("clear 9 key\nset 7 key=\"more\"", 7, Around),
+        ("set 7 toggles=\"panel\"\nset 2 toggles=\"more\"", 7, Around),
+        ("insert 4 0 2", 2, Around),
+        ("set 7 toggles=\"panel\"\ninsert 1 0 7", 2, Shared),
+    ] {
+        assert_eq!(bad(&mut t, text), (node, why), "{text}");
+    }
+    // A disclosure without a name of a node is one that lacks a property.
+    assert_eq!(
+        refused(&mut t, "clear 7 toggles"),
+        ErrorKind::MissingProperty {
+            node: id(7),
+            prop: Prop::Toggles
+        }
+    );
+    // What it toggles may change place, and a patch may give the key to another node.
+    patch(&mut t, "insert 1 0 9", &Limits::DEFAULT).unwrap();
+    patch(&mut t, "clear 9 key\nset 11 key=\"more\"", &Limits::DEFAULT).unwrap();
+    assert_eq!(t.toggled(id(7)), Some(id(11)));
+    patch(&mut t, "remove 7", &Limits::DEFAULT).unwrap();
+    assert_eq!(t.toggles().collect::<Vec<_>>(), [(id(2), id(4))]);
+}
+
+#[test]
+fn disclosures_that_toggle_around_each_other_do_not_go_round() {
+    // 3, in A, hides B; 5, in B, hides A. Both are closed.
+    let mut p = Page::of(
+        "create 1 box
+         root 1
+         create 2 box
+         set 2 key=\"a\"
+         insert 1 0 2
+         create 3 disclosure fallback=box
+         set 3 toggles=\"b\"
+         insert 2 0 3
+         create 4 box
+         set 4 key=\"b\"
+         insert 1 1 4
+         create 5 disclosure fallback=box
+         set 5 toggles=\"a\"
+         insert 4 0 5",
+    );
+    assert_eq!(p.hidden(), [2, 4]);
+    assert_eq!(p.focus_order(), []);
+    // Only the page can show one again.
+    p.patch("set 3 checked=true").unwrap();
+    assert_eq!(p.hidden(), [2]);
+    assert_eq!(p.focus_order(), [5]);
+}
+
+#[test]
+fn a_disclosure_is_where_a_button_may_be() {
+    let mut t = page(DISCLOSED);
+    for text in [
+        // In a label, and around what the user acts on.
+        "insert 11 0 7",
+        "insert 7 0 11",
+        "insert 7 0 6",
+        "insert 2 0 7",
+        // In a link.
+        "create 12 link_box fallback=box\nset 12 href=\"/\"\ninsert 1 0 12\ninsert 12 0 7",
+        // A link in it.
+        "create 12 link_box fallback=box\nset 12 href=\"/\"\ninsert 7 0 12",
+    ] {
+        assert!(
+            matches!(refused(&mut t, text), ErrorKind::Misplaced(_)),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn disclosures_in_a_tree_are_bounded_exactly() {
+    let mut t = page(DISCLOSED);
+    let limits = Limits {
+        max_disclosures: 2,
+        ..Limits::DEFAULT
+    };
+    let more = "create 12 disclosure fallback=box\nset 12 toggles=\"last\"\ninsert 1 0 12\nset 11 key=\"last\"";
+    assert_eq!(
+        patch(&mut t, more, &limits).unwrap_err().kind,
+        ErrorKind::TooManyDisclosures {
+            disclosures: 3,
+            limit: 2
+        }
+    );
+    patch(&mut t, &format!("remove 7\n{more}"), &limits).unwrap();
+}
+
+#[test]
+fn a_disclosure_is_a_button_and_its_html_hides_nothing() {
+    let mut t = page(DISCLOSED);
+    patch(
+        &mut t,
+        "remove 4\nset 11 key=\"panel\" disabled=true\nset 2 checked=false disabled=true",
+        &Limits::DEFAULT,
+    )
+    .unwrap();
+    assert_eq!(
+        html::tree(&t),
+        "<div data-rweb-node=\"1\" class=\"rweb-box\" \
+         style=\"display:flex;flex-direction:column;\">\
+         <button data-rweb-node=\"2\" class=\"rweb-disclosure\" type=\"button\" disabled>\
+         Details</button>\
+         <button data-rweb-node=\"11\" class=\"rweb-button\" data-rweb-id=\"panel\" \
+         type=\"button\" disabled></button></div>"
+    );
+}
+
+// ---- a reader of an earlier level -----------------------------------------------------------
+
 /// The operations that build `tree`, as a reader of a level before the behaviours reads them:
 /// each element and property it does not know with a tag no level knows, which it skips as its
 /// rules say.
@@ -213,6 +633,15 @@ fn as_older(tree: &Tree) -> Tree {
         .snapshot_ops()
         .into_iter()
         .map(|op| match op {
+            Op::Create {
+                id,
+                element,
+                fallback,
+            } if element >= Element::Disclosure.tag() => Op::Create {
+                id,
+                element: element + 1000,
+                fallback,
+            },
             Op::Set { id, props } => Op::Set {
                 id,
                 props: {
@@ -262,4 +691,22 @@ fn a_reader_that_does_not_know_state_styles_shows_the_page_without_them() {
          <label data-rweb-node=\"4\" class=\"rweb-check\"><input type=\"checkbox\" name=\"gift\" \
          disabled></label></div>"
     );
+}
+
+#[test]
+fn a_reader_that_does_not_know_a_disclosure_shows_its_label_and_what_it_toggles() {
+    let older = as_older(&page(DISCLOSED));
+    assert_eq!(
+        html::tree(&older),
+        "<div data-rweb-node=\"1\" class=\"rweb-box\" \
+         style=\"display:flex;flex-direction:column;\">\
+         <div data-rweb-node=\"2\" class=\"rweb-box\">Details</div>\
+         <div data-rweb-node=\"4\" class=\"rweb-box\" data-rweb-id=\"panel\">Sent on Monday\
+         <input data-rweb-node=\"6\" class=\"rweb-input\" type=\"text\" name=\"note\" value=\"\">\
+         <div data-rweb-node=\"7\" class=\"rweb-box\">More</div>\
+         <p data-rweb-node=\"9\" class=\"rweb-text\" style=\"margin:0;\" \
+         data-rweb-id=\"more\">By road</p></div>\
+         <button data-rweb-node=\"11\" class=\"rweb-button\" type=\"button\"></button></div>"
+    );
+    assert_eq!(older.toggles().count(), 0);
 }

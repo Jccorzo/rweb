@@ -107,6 +107,7 @@ element code 16 text,fallback=text
 element link 17 text,fallback=text
 element image 18 text,fallback=text
 element link_box 19 children,fallback=box
+element disclosure 20 children,fallback=box
 property href 71 url
 property heading_level 73 count
 property src 75 url
@@ -128,3 +129,4 @@ property disabled_background 105 color
 property disabled_text_color 107 color
 property disabled_border_color 109 color
 property disabled_opacity 111 count
+property toggles 113 string

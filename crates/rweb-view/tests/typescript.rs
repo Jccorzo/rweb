@@ -408,6 +408,26 @@ fn written() -> impl Strategy<Value = Desc> {
     prop_oneof![2 => block, 1 => image, 1 => card]
 }
 
+/// A disclosure and what it toggles, in a form: at most one in a tree, for its key is its own.
+fn disclosed() -> impl Strategy<Value = Desc> {
+    (props(), props(), words()).prop_map(|(mut label, mut panel, t)| {
+        label.set_toggles("panel");
+        panel.set_key("panel");
+        made(
+            Element::Form,
+            Props::new(),
+            DescContent::Children(vec![
+                made(
+                    Element::Disclosure,
+                    label,
+                    DescContent::Children(vec![Desc::text(t)]),
+                ),
+                Desc::boxed(panel, vec![Desc::text("shown or hidden")]),
+            ]),
+        )
+    })
+}
+
 fn desc() -> impl Strategy<Value = Desc> {
     let text = (
         props(),
@@ -431,6 +451,10 @@ fn desc() -> impl Strategy<Value = Desc> {
     // Most roots are boxes, so a patch keeps them.
     prop_oneof![
         4 => (props(), prop::collection::vec(tree.clone(), 0..4)).prop_map(|(p, c)| Desc::boxed(p, c)),
+        2 => (disclosed(), prop::collection::vec(tree.clone(), 0..3)).prop_map(|(d, mut c)| {
+            c.push(d);
+            Desc::boxed(Props::new(), c)
+        }),
         1 => tree,
     ]
 }

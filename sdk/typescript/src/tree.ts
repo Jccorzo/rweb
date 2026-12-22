@@ -45,7 +45,7 @@ export function kindOf(element: number, fallback: number): NodeKind {
 const TEXT_INPUTS: readonly number[] = [ELEMENTS.text_input.tag, ELEMENTS.text_area.tag];
 const LISTS: readonly number[] = [ELEMENTS.radio_group.tag, ELEMENTS.select.tag];
 /** The elements whose children are a label: no button or control may be in one. */
-const LABELS: readonly number[] = [ELEMENTS.button.tag, ELEMENTS.checkbox.tag, ELEMENTS.switch.tag];
+const LABELS: readonly number[] = [ELEMENTS.button.tag, ELEMENTS.checkbox.tag, ELEMENTS.switch.tag, ELEMENTS.disclosure.tag];
 /** The elements that hold runs of text, and nothing else. */
 const TEXTS: readonly (ElementName | undefined)[] = ["paragraph", "heading"];
 /** The elements that are runs of text and can be nothing else (a `text` is a run where runs go, and a text of its own anywhere else). */
@@ -54,7 +54,7 @@ const RUNS: readonly (ElementName | undefined)[] = ["strong", "emphasis", "code"
 const LINKS: readonly (ElementName | undefined)[] = ["link", "link_box"];
 /** The elements the user acts on, besides a clickable box: none may be in a link, whose whole box leads elsewhere. */
 const ACTED_ON: readonly (ElementName | undefined)[] = [
-  ...LINKS, "form", "button", "text_input", "text_area", "checkbox", "switch", "radio_group", "select",
+  ...LINKS, "form", "button", "text_input", "text_area", "checkbox", "switch", "radio_group", "select", "disclosure",
 ];
 /** The properties a node drawn as each of these must have. */
 const REQUIRED: { readonly [E in ElementName]?: readonly PropName[] } = {
@@ -62,6 +62,7 @@ const REQUIRED: { readonly [E in ElementName]?: readonly PropName[] } = {
   link: ["href"],
   link_box: ["href"],
   image: ["src", "image_width", "image_height"],
+  disclosure: ["toggles"],
 };
 const CLICKABLE = PROPERTIES.clickable.tag;
 
@@ -94,25 +95,37 @@ export function isStateStyle(tag: number): boolean {
 /** What a tree declares for the browser to carry out (`docs/VIEW.md`, section 16), counted for its bounds. */
 interface Declared {
   readonly stateStyles: number;
+  readonly disclosures: number;
 }
 
-const NOTHING_DECLARED: Declared = { stateStyles: 0 };
+const NOTHING_DECLARED: Declared = { stateStyles: 0, disclosures: 0 };
 
 /** What `n` declares. */
 function declaredBy(n: MutNode): Declared {
   let stateStyles = 0;
   for (const tag of n.props.keys()) if (STATE_PROPS.has(tag)) stateStyles += 1;
-  return { stateStyles };
+  return { stateStyles, disclosures: n.kind.element === DISCLOSURE ? 1 : 0 };
+}
+
+/** The elements without a box of their own, which nothing can show or hide. */
+const NO_BOX: readonly (ElementName | undefined)[] = ["text", "strong", "emphasis", "code", "link", "option"];
+const KEY = PROPERTIES.key.tag;
+const TOGGLES = PROPERTIES.toggles.tag;
+
+/** Whether the property of tag `tag` names a node, or says which one a name is of. */
+function namesNode(tag: number): boolean {
+  return tag === KEY || tag === TOGGLES;
 }
 
 /** The elements a form's submit carries when they are named. */
 const CONTROLS: readonly number[] = [...TEXT_INPUTS, ELEMENTS.checkbox.tag, ELEMENTS.switch.tag, ...LISTS];
 const CHECKS: readonly number[] = [ELEMENTS.checkbox.tag, ELEMENTS.switch.tag];
+const DISCLOSURE = ELEMENTS.disclosure.tag;
 const NAME = PROPERTIES.name.tag;
 
-/** What the user changes in a node of element tag `element`: its text, whether it is on, or which of its options is chosen; `undefined` for one that is no control. */
+/** What the user changes in a node of element tag `element`: its text, whether it is on (for a disclosure: open), or which of its options is chosen; `undefined` for one that is no control. */
 export function controlOf(element: number): "text" | "check" | "choice" | undefined {
-  return TEXT_INPUTS.includes(element) ? "text" : CHECKS.includes(element) ? "check" : LISTS.includes(element) ? "choice" : undefined;
+  return TEXT_INPUTS.includes(element) ? "text" : CHECKS.includes(element) || element === DISCLOSURE ? "check" : LISTS.includes(element) ? "choice" : undefined;
 }
 
 /** The element a node of `kind` is drawn as: its own when known, else its fallback when known; `undefined` means its children are drawn. */
@@ -337,7 +350,10 @@ export class Tree {
 
   /** @internal Counts what a node declares now in place of what it declared before. */
   _declares(before: Declared, now: Declared): void {
-    this.declared = { stateStyles: this.declared.stateStyles - before.stateStyles + now.stateStyles };
+    this.declared = {
+      stateStyles: this.declared.stateStyles - before.stateStyles + now.stateStyles,
+      disclosures: this.declared.disclosures - before.disclosures + now.disclosures,
+    };
   }
 }
 
@@ -367,6 +383,8 @@ class Batch {
   private readonly named: number[] = [];
   /** Nodes that lost a property, or whose `clickable` the batch set: they get the check on text and links at the end. */
   private readonly changed: number[] = [];
+  /** Whether the batch set or cleared a `key` or a `toggles`: what disclosures name gets the check at the end. */
+  private keyed = false;
   private readonly nodes: Map<number, MutNode>;
 
   constructor(
@@ -414,7 +432,9 @@ class Batch {
         const kind = kindOf(op.element, op.fallback);
         const text = holdsText(kind);
         if (drawnElement(kind) === "image") this.tree._addImages(1);
-        this.nodes.set(op.id, { kind, props: new Map(), children: text ? undefined : [], text: text ? "" : undefined, parent: 0 });
+        const node: MutNode = { kind, props: new Map(), children: text ? undefined : [], text: text ? "" : undefined, parent: 0 };
+        this.tree._declares(NOTHING_DECLARED, declaredBy(node));
+        this.nodes.set(op.id, node);
         this.detached.add(op.id);
         return undefined;
       }
@@ -432,6 +452,7 @@ class Batch {
         const n = this.node(op.id);
         if (n instanceof Refusal) return n;
         this.changed.push(op.id);
+        if (op.tags.some(namesNode)) this.keyed = true;
         this.touch(op.id);
         const node = this.nodes.get(op.id)!;
         const before = stringBytes(node);
@@ -522,6 +543,7 @@ class Batch {
       }
     }
     if (changes.some(([tag]) => tag === NAME)) this.named.push(id);
+    if (changes.some(([tag]) => namesNode(tag))) this.keyed = true;
     if (changes.some(([tag, v]) => tag === CLICKABLE || v === undefined)) this.changed.push(id);
     this.touch(id);
     const node = this.nodes.get(id)!;
@@ -613,6 +635,10 @@ class Batch {
     if (images > this.limits.maxImages) return new Refusal("too_many_images", `the tree has ${images} images, over the limit of ${this.limits.maxImages}`);
     const refused = this.checkDeclared() ?? this.checkForms() ?? this.checkText();
     if (refused !== undefined) return refused;
+    return this.checkDepth() ?? this.checkToggles();
+  }
+
+  private checkDepth(): Refusal | undefined {
     if (this.placed.length === 0) return undefined;
     // Depth: every node the batch placed, and everything under it, each looked at once.
     const depthOf = (id: number) => {
@@ -640,9 +666,42 @@ class Batch {
 
   /** The bounds on what the page declares for the browser to carry out, over the whole tree. */
   private checkDeclared(): Refusal | undefined {
-    const { stateStyles } = this.tree._declared();
+    const { stateStyles, disclosures } = this.tree._declared();
     if (stateStyles > this.limits.maxStateStyles) {
       return new Refusal("too_many_state_styles", `the tree has ${stateStyles} styles of states, over the limit of ${this.limits.maxStateStyles}`);
+    }
+    if (disclosures > this.limits.maxDisclosures) {
+      return new Refusal("too_many_disclosures", `the tree has ${disclosures} disclosures, over the limit of ${this.limits.maxDisclosures}`);
+    }
+    return undefined;
+  }
+
+  /** Each disclosure names one node it can show and hide: one with a box, not itself nor around it, that no other names. A batch that places, removes and keys nothing cannot change it. */
+  private checkToggles(): Refusal | undefined {
+    if (this.tree._declared().disclosures === 0) return undefined;
+    if (this.placed.length === 0 && this.gone.size === 0 && !this.keyed) return undefined;
+    const disclosures: [number, string][] = [];
+    const keyed = new Map<string, number[]>();
+    for (const [id, node] of this.tree.walk()) {
+      const key = node.props.get(KEY);
+      if (key?.type === "string") {
+        const same = keyed.get(key.value);
+        if (same === undefined) keyed.set(key.value, [id]);
+        else same.push(id);
+      }
+      const toggles = node.props.get(TOGGLES);
+      if (node.kind.element === DISCLOSURE) disclosures.push([id, toggles?.type === "string" ? toggles.value : ""]);
+    }
+    const taken = new Set<number>();
+    for (const [id, key] of disclosures) {
+      const bad = (why: string) => new Refusal("bad_toggle", `node ${id} toggles no node it can: ${why}`, id);
+      const [target, second] = keyed.get(key) ?? [];
+      if (target === undefined) return bad("no node has that key");
+      if (second !== undefined) return bad("several nodes have that key");
+      if (NO_BOX.includes(drawnElement(this.nodes.get(target)!.kind))) return bad("the node has no box of its own");
+      for (let up = id; up !== 0; up = this.nodes.get(up)!.parent) if (up === target) return bad("the node is the disclosure itself, or around it");
+      if (taken.has(target)) return bad("another disclosure toggles the node");
+      taken.add(target);
     }
     return undefined;
   }
@@ -650,8 +709,8 @@ class Batch {
   /**
    * The checks on forms and option lists, for every part of the tree the batch placed or
    * renamed: each option is in a select or radio group and each child of one is an option,
-   * within the limit; no form is in a form and no button or control in a button, checkbox or
-   * switch; and each form's named controls have different names, within the limit.
+   * within the limit; no form is in a form and no button, disclosure or control in a button,
+   * disclosure, checkbox or switch; and each form's named controls have different names, within the limit.
    */
   private checkForms(): Refusal | undefined {
     const forms = new Set<number>();
@@ -683,7 +742,7 @@ class Batch {
         if (LISTS.includes(kind)) lists.add(id);
         parent = n.parent;
         if (kind === ELEMENTS.option.tag && !(parent !== 0 && LISTS.includes(this.nodes.get(parent)!.kind.element))) return misplaced(id);
-        if (inLabel && (kind === ELEMENTS.button.tag || CONTROLS.includes(kind))) return misplaced(id);
+        if (inLabel && (kind === ELEMENTS.button.tag || kind === DISCLOSURE || CONTROLS.includes(kind))) return misplaced(id);
         for (const c of n.children ?? []) stack.push([c, inLabel || LABELS.includes(kind)]);
       }
     }

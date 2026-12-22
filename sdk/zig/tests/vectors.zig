@@ -397,8 +397,9 @@ test "the page's tree refuses each arrangement of controls, text and links the v
         .{ "misplaced", error.Misplaced },
         .{ "duplicate_name", error.DuplicateName },
         .{ "missing_property", error.MissingProperty },
+        .{ "bad_toggle", error.BadToggle },
     };
-    for ([_][]const u8{ "07-controls.json", "10-text-and-links.json" }) |file| {
+    for ([_][]const u8{ "07-controls.json", "10-text-and-links.json", "11-behaviours.json" }) |file| {
         const steps = (try load(arena, file)).object.get("steps").?.array.items;
         var refused: usize = 0;
         for (steps) |step| {

@@ -2,11 +2,11 @@
 //! what each must have, which URLs a page may use, the bounds, what an older reader draws, and
 //! what they are in HTML.
 
-use rweb_view::control::{focus_order, focusable};
+use rweb_view::control::focusable;
 use rweb_view::url::{Url, UrlError};
 use rweb_view::{
-    Element, ErrorKind, Limits, NodeId, NodeKind, Op, Prop, PropEntry, Tree, encode, html,
-    parse_ops,
+    Controls, Element, ErrorKind, Limits, NodeId, NodeKind, Op, Prop, PropEntry, Tree, encode,
+    html, parse_ops,
 };
 
 /// A page with a heading, a paragraph of every run, an image and a card that is a link.
@@ -615,7 +615,11 @@ fn a_change_to_a_property_names_every_attribute_it_changes() {
 #[test]
 fn links_are_reached_with_the_keyboard_in_tree_order() {
     let t = page();
-    let order: Vec<u32> = focus_order(&t).into_iter().map(NodeId::get).collect();
+    let order: Vec<u32> = Controls::new()
+        .focus_order(&t)
+        .into_iter()
+        .map(NodeId::get)
+        .collect();
     assert_eq!(order, [9, 11]);
     assert!(!focusable(&t, id(4)) && !focusable(&t, id(10)));
 }

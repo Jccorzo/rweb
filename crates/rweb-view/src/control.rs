@@ -53,6 +53,8 @@ pub enum ControlKind {
     RadioGroup,
     /// A select.
     Select,
+    /// A disclosure: on while the node it toggles is shown. It is no control of a form.
+    Disclosure,
 }
 
 impl ControlKind {
@@ -65,6 +67,7 @@ impl ControlKind {
             NodeKind::Known(Element::Switch) => Some(Self::Switch),
             NodeKind::Known(Element::RadioGroup) => Some(Self::RadioGroup),
             NodeKind::Known(Element::Select) => Some(Self::Select),
+            NodeKind::Known(Element::Disclosure) => Some(Self::Disclosure),
             _ => None,
         }
     }
@@ -74,9 +77,14 @@ impl ControlKind {
         matches!(self, Self::TextInput | Self::TextArea)
     }
 
-    /// Whether its state is on or off.
+    /// Whether it is a checkbox or switch.
     pub fn is_check(self) -> bool {
         matches!(self, Self::Checkbox | Self::Switch)
+    }
+
+    /// Whether its state is on or off: a checkbox's, a switch's or a disclosure's.
+    pub fn is_on_off(self) -> bool {
+        self.is_check() || self == Self::Disclosure
     }
 
     /// Whether its state is one of its options.
@@ -92,7 +100,7 @@ impl ControlKind {
 /// UTF-8 bytes.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ControlValue {
-    /// A checkbox or switch: on or off.
+    /// A checkbox or switch: on or off. A disclosure: on while what it toggles is shown.
     Checked(bool),
     /// A text input's text.
     Text(String),
@@ -322,7 +330,7 @@ pub enum Action {
     },
     /// Enter in a single-line text input.
     Enter(NodeId),
-    /// The user flipped a checkbox or switch.
+    /// The user flipped a checkbox or switch, or opened or closed a disclosure.
     Toggle(NodeId),
     /// The user chose an option of a radio group or select.
     Choose {
@@ -331,7 +339,7 @@ pub enum Action {
         /// The option's `value`.
         value: String,
     },
-    /// The user clicked or activated a node: a button, or a clickable box.
+    /// The user clicked or activated a node: a button, a clickable box or a disclosure.
     Activate(NodeId),
 }
 
@@ -457,7 +465,7 @@ pub struct Left {
 
 /// What a control is known by in a page that was started again, whose nodes are numbered anew:
 /// its form, its kind and its name. A form goes by its name, else its key; a control without a
-/// name goes by its key.
+/// name goes by its key, and a disclosure by what it toggles.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Known {
     /// `None` outside any form; `Some(None)` in a form that has neither.
@@ -472,7 +480,10 @@ impl Known {
         let props = |n: NodeId| tree.get(n).map(|n| n.props());
         let name = |n: NodeId| props(n).and_then(|p| p.name()).map(str::to_owned);
         let key = |n: NodeId| props(n).and_then(|p| p.key()).map(str::to_owned);
-        let named = name(id);
+        let named = match kind {
+            ControlKind::Disclosure => props(id).and_then(|p| p.toggles()).map(str::to_owned),
+            _ => name(id),
+        };
         Self {
             form: form_of(tree, id).map(|f| name(f).or_else(|| key(f))),
             kind,
@@ -516,7 +527,7 @@ fn written_value(tree: &Tree, id: NodeId, kind: ControlKind) -> ControlValue {
         ControlKind::TextInput | ControlKind::TextArea => {
             ControlValue::Text(node.and_then(|n| n.text()).unwrap_or("").to_owned())
         }
-        ControlKind::Checkbox | ControlKind::Switch => {
+        ControlKind::Checkbox | ControlKind::Switch | ControlKind::Disclosure => {
             ControlValue::Checked(node.and_then(|n| n.props().checked()).unwrap_or(false))
         }
         ControlKind::RadioGroup | ControlKind::Select => {
@@ -660,7 +671,9 @@ impl Controls {
             out.controls.controls.insert(id, control);
         }
         for (id, _, _) in before.walk() {
-            let Some(c) = self.controls.get(&id).filter(|c| c.edits > 0) else {
+            // What is open or closed is nothing the user entered.
+            let entered = |c: &&Control| c.edits > 0 && c.kind != ControlKind::Disclosure;
+            let Some(c) = self.controls.get(&id).filter(entered) else {
                 continue;
             };
             let value = self.shown(before, id).unwrap_or_else(|| c.value.clone());
@@ -909,7 +922,7 @@ impl Controls {
         }
         // The focus leaves a node that went, or that cannot have it any more.
         if let Some(f) = self.focus.node()
-            && !focusable(tree, f)
+            && !self.can_focus(tree, f)
         {
             self.focus = Focus::None;
         }
@@ -932,6 +945,47 @@ impl Controls {
             (None, ControlKind::Select) => options.first().map(|(_, v)| v.clone()),
             (None, _) => None,
         }))
+    }
+
+    /// The nodes of `tree` that are hidden, each with everything in it: what a disclosure that
+    /// is closed toggles. The one definition the drawing, the DOM and the focus use. It is of
+    /// the disclosures' states alone, so two that toggle around each other are both closed, and
+    /// nothing goes round.
+    pub fn hidden(&self, tree: &Tree) -> BTreeSet<NodeId> {
+        tree.toggles()
+            .filter(|(d, _)| self.controls.get(d).and_then(|c| c.value.checked()) == Some(false))
+            .map(|(_, target)| target)
+            .collect()
+    }
+
+    /// Whether the user can see where node `id` of `tree` is: neither it nor a node around it is
+    /// [`hidden`](Self::hidden).
+    pub fn is_shown(&self, tree: &Tree, id: NodeId) -> bool {
+        let hidden = self.hidden(tree);
+        hidden.is_empty() || !crate::behaviour::within(tree, id, |n| hidden.contains(&n))
+    }
+
+    /// Whether node `id` of `tree` can take the focus now: it is [`focusable`], and shown.
+    pub fn can_focus(&self, tree: &Tree, id: NodeId) -> bool {
+        focusable(tree, id) && self.is_shown(tree, id)
+    }
+
+    /// The nodes of `tree` that can take the focus now, in tree order: the order it moves in.
+    pub fn focus_order(&self, tree: &Tree) -> Vec<NodeId> {
+        let hidden = self.hidden(tree);
+        let mut out = Vec::new();
+        // The depth of the hidden node the walk is in.
+        let mut under: Option<usize> = None;
+        for (id, _, depth) in tree.walk() {
+            if under.is_some_and(|d| depth > d) {
+                continue;
+            }
+            under = hidden.contains(&id).then_some(depth);
+            if under.is_none() && focusable(tree, id) {
+                out.push(id);
+            }
+        }
+        out
     }
 
     /// Carries out `action` on `tree`'s controls: the one place a user's action moves them.
@@ -1000,7 +1054,7 @@ impl Controls {
                 if tree.get(node).is_none() {
                     return Err(ControlError::NoSuchNode(node));
                 }
-                if !focusable(tree, node) {
+                if !self.can_focus(tree, node) {
                     return Err(ControlError::NotFocusable(node));
                 }
                 let events = self.leave(tree);
@@ -1151,12 +1205,13 @@ impl Controls {
 
     fn toggle(&mut self, tree: &Tree, node: NodeId) -> Result<Vec<Event>, ControlError> {
         let n = tree.get(node).ok_or(ControlError::NoSuchNode(node))?;
-        if !ControlKind::of(n.kind()).is_some_and(ControlKind::is_check) {
+        if !ControlKind::of(n.kind()).is_some_and(ControlKind::is_on_off) {
             return Err(ControlError::WrongKind(node));
         }
         if n.props().disabled() == Some(true) {
             return Err(ControlError::Disabled(node));
         }
+        let told = reports_change(tree, node);
         let c = self
             .controls
             .get_mut(&node)
@@ -1166,12 +1221,24 @@ impl Controls {
             .checked_add(1)
             .ok_or(ControlError::TooManyEdits(node))?;
         c.value = ControlValue::Checked(!c.value.checked().unwrap_or(false));
-        c.reported = c.edits;
-        Ok(vec![Event::Change {
-            node,
-            edits: c.edits,
-            value: c.value.clone(),
-        }])
+        let mut events = Vec::new();
+        if told {
+            c.reported = c.edits;
+            events.push(Event::Change {
+                node,
+                edits: c.edits,
+                value: c.value.clone(),
+            });
+        }
+        // What was hidden cannot keep the focus: the user is done with an input in it.
+        if let Some(f) = self.focus.node()
+            && !self.is_shown(tree, f)
+        {
+            let left = self.leave(tree);
+            events.splice(0..0, left);
+            self.focus = Focus::None;
+        }
+        Ok(events)
     }
 
     fn choose(
@@ -1241,7 +1308,7 @@ impl Controls {
                     Vec::new()
                 })
             }
-            kind if ControlKind::of(kind).is_some_and(ControlKind::is_check) => {
+            kind if ControlKind::of(kind).is_some_and(ControlKind::is_on_off) => {
                 self.toggle(tree, node)
             }
             _ if p.clickable() == Some(true) => Ok(vec![Event::Click { node }]),
@@ -1303,7 +1370,8 @@ impl Controls {
 
     /// A page's logic takes over the frame the user may have changed ([`Phase::Running`]
     /// from here on). Returns the reports due, once each, in tree order: each text input that
-    /// reports edits (when done or at each edit) and each other control the user changed.
+    /// reports edits (when done or at each edit) and each other control the user changed, except
+    /// a disclosure whose page does not ask.
     pub fn takeover(&mut self, tree: &Tree) -> Vec<Event> {
         self.phase = Phase::Running;
         let mut events = Vec::new();
@@ -1324,7 +1392,7 @@ impl Controls {
                     edits: c.edits,
                     value: c.value.text().unwrap_or("").to_owned(),
                 });
-            } else {
+            } else if reports_change(tree, id) {
                 events.push(Event::Change {
                     node: id,
                     edits: c.edits,
@@ -1344,6 +1412,15 @@ fn report_of(tree: &Tree, id: NodeId) -> Report {
         .unwrap_or(Report::Submit)
 }
 
+/// Whether the page hears of it when the user changes node `node` of `tree`, a control that is no
+/// text input: a disclosure's page only when it asks, in its `report`. What it does not hear of
+/// need not wait for it, nor for room among the events that wait.
+pub fn reports_change(tree: &Tree, node: NodeId) -> bool {
+    tree.get(node)
+        .and_then(|n| ControlKind::of(n.kind()))
+        .is_some_and(|k| k != ControlKind::Disclosure || report_of(tree, node) != Report::Submit)
+}
+
 /// The options of list `node`: each option's node and value (its `value`, else empty), in
 /// order.
 pub fn options(tree: &Tree, node: NodeId) -> Vec<(NodeId, String)> {
@@ -1361,8 +1438,9 @@ pub fn options(tree: &Tree, node: NodeId) -> Vec<(NodeId, String)> {
         .unwrap_or_default()
 }
 
-/// Whether node `id` can take the focus: a control, a button, a link or a clickable box, not
-/// disabled (a link cannot be).
+/// Whether node `id` is one that takes the focus: a control, a button, a disclosure, a link or a
+/// clickable box, not disabled (a link cannot be). Whether it can now is
+/// [`Controls::can_focus`]: what is hidden cannot.
 pub fn focusable(tree: &Tree, id: NodeId) -> bool {
     let Some(n) = tree.get(id) else {
         return false;
@@ -1377,14 +1455,6 @@ pub fn focusable(tree: &Tree, id: NodeId) -> bool {
     ControlKind::of(n.kind()).is_some()
         || n.kind() == NodeKind::Known(Element::Button)
         || (p.clickable() == Some(true) && n.kind() == NodeKind::Known(Element::Box))
-}
-
-/// The nodes that can take the focus, in tree order: the order the focus moves in.
-pub fn focus_order(tree: &Tree) -> Vec<NodeId> {
-    tree.walk()
-        .filter(|(id, _, _)| focusable(tree, *id))
-        .map(|(id, _, _)| id)
-        .collect()
 }
 
 /// The form node `id` is in: its nearest form ancestor.
@@ -1409,7 +1479,7 @@ fn form_controls(tree: &Tree, form: NodeId) -> Vec<NodeId> {
         .unwrap_or_default();
     while let Some(id) = stack.pop() {
         let Some(n) = tree.get(id) else { continue };
-        if ControlKind::of(n.kind()).is_some() {
+        if ControlKind::of(n.kind()).is_some_and(|k| k != ControlKind::Disclosure) {
             out.push(id);
         }
         stack.extend(n.children().iter().rev().copied());

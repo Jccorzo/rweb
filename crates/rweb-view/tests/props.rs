@@ -539,6 +539,7 @@ fn units_and_elements_cover_today_only() {
             Element::Link,
             Element::Image,
             Element::LinkBox,
+            Element::Disclosure,
         ]
     );
 }

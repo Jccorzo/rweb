@@ -318,7 +318,7 @@ insert 1 2 300
         },
         Source {
             file: "11-behaviours.json",
-            about: "What a page declares and the browser carries out (docs/VIEW.md, section 16), in the canonical order; then what a reader refuses: an opacity past a hundred percent. Then the same page as a reader sees it that does not know the level: the same bytes with each of the level's properties under a tag no level has, which it skips; the last step shows the tree still takes patches.",
+            about: "What a page declares and the browser carries out (docs/VIEW.md, section 16), in the canonical order; then what a reader refuses: an opacity past a hundred percent, and a disclosure that toggles no node, text, itself, what is around it, one of two nodes with the key, or what another toggles. Then the same page as a reader sees it that does not know the level: the same bytes with each of the level's elements and properties under a tag no level has; the last step shows the tree still takes patches.",
             steps: vec![
                 Step {
                     name: "a page that declares them",
@@ -330,6 +330,18 @@ insert 1 2 300
                     "an opacity past a hundred percent",
                     "set 2 hover_opacity=101",
                 ),
+                patch("a disclosure of no node", "set 4 toggles=\"gone\""),
+                patch("a disclosure whose node goes", "remove 6"),
+                patch("a disclosure of a text", "clear 6 key\nset 7 key=\"more\""),
+                patch("a disclosure of itself", "clear 6 key\nset 4 key=\"more\""),
+                patch("a disclosure of what is around it", "insert 6 0 4"),
+                patch("a disclosure of two nodes", "set 2 key=\"more\""),
+                patch(
+                    "two disclosures of one node",
+                    "create 20 disclosure fallback=box\nset 20 toggles=\"more\"\ninsert 1 0 20",
+                ),
+                patch("a disclosure in a button", "insert 2 0 4"),
+                patch("a disclosure without a node", "clear 4 toggles"),
                 patch("a hundred percent", "set 2 hover_opacity=100"),
                 Step {
                     name: "the page for a reader that does not know the level",
@@ -353,6 +365,18 @@ insert 1 0 2
 create 3 text
 text 3 "Send"
 insert 2 0 3
+create 4 disclosure fallback=box
+set 4 checked=true report=edit toggles="more"
+insert 1 1 4
+create 5 text
+text 5 "More"
+insert 4 0 5
+create 6 box
+set 6 key="more"
+insert 1 2 6
+create 7 text
+text 7 "By road"
+insert 6 0 7
 "#;
 
 const BEHAVIOURS_UNKNOWN: &str = r#"
@@ -365,6 +389,18 @@ insert 1 0 2
 create 3 text
 text 3 "Send"
 insert 2 0 3
+create 4 ?1020 fallback=box
+set 4 checked=true report=edit ?1113=x"6d6f7265"
+insert 1 1 4
+create 5 text
+text 5 "More"
+insert 4 0 5
+create 6 box
+set 6 key="more"
+insert 1 2 6
+create 7 text
+text 7 "By road"
+insert 6 0 7
 "#;
 
 const TEXT: &str = r#"

@@ -99,6 +99,11 @@ export function link_box(props: Props = {}, ...children: Desc[]): Desc {
   return element("link_box", props, children);
 }
 
+/** A button around its label that shows or hides the node its `toggles` names: the browser carries it out, and the page hears of it only when its `report` says so. Its state is `checked`: on while the node is shown. */
+export function disclosure(props: Props = {}, ...children: Desc[]): Desc {
+  return element("disclosure", props, children);
+}
+
 /** A length of `value` in px: Pixels. */
 export function px(value: number): Length {
   return length(value, "px");

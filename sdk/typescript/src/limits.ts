@@ -27,6 +27,8 @@ export interface Limits {
   readonly maxImages: number;
   /** Styles of states (`hover_background` and the like) in the tree. */
   readonly maxStateStyles: number;
+  /** Disclosures in the tree. */
+  readonly maxDisclosures: number;
   /** Bytes of all text and string values in the tree. */
   readonly maxTreeBytes: number;
   /** Records in one batch. */
@@ -51,6 +53,7 @@ export const DEFAULT_LIMITS: Limits = Object.freeze({
   maxImageSide: 8192,
   maxImages: 256,
   maxStateStyles: 8192,
+  maxDisclosures: 1024,
   maxTreeBytes: 16 << 20,
   maxOps: 131_072,
   maxBatchBytes: 16 << 20,

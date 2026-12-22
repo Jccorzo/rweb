@@ -96,8 +96,9 @@ pub mod event {
     /// `value`: A text input's value as its report mode says: the input's edit count (an
     /// integer), then the value (the rest).
     pub const VALUE: u32 = 3;
-    /// `change`: The user changed a checkbox, switch, radio group or select: its edit count (an
-    /// integer), then its new state (docs/VIEW.md, section 14).
+    /// `change`: The user changed a checkbox, switch, radio group or select, or a disclosure
+    /// that reports: its edit count (an integer), then its new state (docs/VIEW.md, section
+    /// 14).
     pub const CHANGE: u32 = 5;
     /// `submit`: The user submitted a form: how many named controls it has, then each in tree
     /// order: its node id, its name (a string), its edit count and its state.
@@ -156,11 +157,15 @@ pub enum Element {
     /// A box that leads, as a whole, to its `href`: the browser follows it, and the page is not
     /// asked.
     LinkBox,
+    /// A button around its label that shows or hides the node its `toggles` names: the browser
+    /// carries it out, and the page hears of it only when its `report` says so. Its state is
+    /// `checked`: on while the node is shown.
+    Disclosure,
 }
 
 impl Element {
     /// Every one, in tag order.
-    pub const ALL: [Self; 19] = [Self::Box, Self::Text, Self::Form, Self::Button, Self::TextInput, Self::TextArea, Self::Checkbox, Self::Switch, Self::RadioGroup, Self::Select, Self::Option, Self::Paragraph, Self::Heading, Self::Strong, Self::Emphasis, Self::Code, Self::Link, Self::Image, Self::LinkBox];
+    pub const ALL: [Self; 20] = [Self::Box, Self::Text, Self::Form, Self::Button, Self::TextInput, Self::TextArea, Self::Checkbox, Self::Switch, Self::RadioGroup, Self::Select, Self::Option, Self::Paragraph, Self::Heading, Self::Strong, Self::Emphasis, Self::Code, Self::Link, Self::Image, Self::LinkBox, Self::Disclosure];
 
     /// Its tag.
     pub const fn tag(self) -> u32 {
@@ -184,6 +189,7 @@ impl Element {
             Self::Link => 17,
             Self::Image => 18,
             Self::LinkBox => 19,
+            Self::Disclosure => 20,
         }
     }
 
@@ -209,6 +215,7 @@ impl Element {
             17 => Some(Self::Link),
             18 => Some(Self::Image),
             19 => Some(Self::LinkBox),
+            20 => Some(Self::Disclosure),
             _ => None,
         }
     }
@@ -235,6 +242,7 @@ impl Element {
             Self::Link => "link",
             Self::Image => "image",
             Self::LinkBox => "link_box",
+            Self::Disclosure => "disclosure",
         }
     }
 
@@ -260,6 +268,7 @@ impl Element {
             "link" => Some(Self::Link),
             "image" => Some(Self::Image),
             "link_box" => Some(Self::LinkBox),
+            "disclosure" => Some(Self::Disclosure),
             _ => None,
         }
     }
@@ -286,6 +295,7 @@ impl Element {
             Self::Link => 4,
             Self::Image => 4,
             Self::LinkBox => 4,
+            Self::Disclosure => 5,
         }
     }
 
@@ -311,6 +321,7 @@ impl Element {
             Self::Link => Content::Text,
             Self::Image => Content::Text,
             Self::LinkBox => Content::Children,
+            Self::Disclosure => Content::Children,
         }
     }
 
@@ -337,6 +348,7 @@ impl Element {
             Self::Link => Some(Self::Text),
             Self::Image => Some(Self::Text),
             Self::LinkBox => Some(Self::Box),
+            Self::Disclosure => Some(Self::Box),
         }
     }
 }
@@ -806,10 +818,10 @@ impl Outcome {
     }
 }
 
-/// When a text input reports its value to the page.
+/// When a text input reports its value to the page, and whether a disclosure does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Report {
-    /// Only in its form's submit (the default).
+    /// Only in its form's submit (the default); a disclosure never.
     Submit,
     /// When the user is done with it: the focus leaves it, or Enter in a single-line input,
     /// after an edit.
@@ -1174,7 +1186,8 @@ pub enum Prop {
     /// A select's or radio group's chosen option (that option's `value`), as the producer
     /// writes it; an option's value.
     Value,
-    /// A checkbox's or switch's state, as the producer writes it (off when absent).
+    /// A checkbox's or switch's state, or whether what a disclosure toggles is shown, as the
+    /// producer writes it (off when absent).
     Checked,
     /// The edit count of the control the producer last saw (0 when absent): its writes to the
     /// control's value are based on it.
@@ -1244,11 +1257,15 @@ pub enum Prop {
     /// How opaque the node and all in it are, 0 to 100 percent, while the node is disabled, or
     /// a pending button.
     DisabledOpacity,
+    /// The `key` of the node a disclosure shows and hides. Every disclosure must have one, and
+    /// it names one node of the page that is not the disclosure itself, nor around it, nor
+    /// another disclosure's.
+    Toggles,
 }
 
 impl Prop {
     /// Every one, in tag order.
-    pub const ALL: [Self; 56] = [Self::Key, Self::Label, Self::Role, Self::Clickable, Self::Flow, Self::PaddingTop, Self::PaddingRight, Self::PaddingBottom, Self::PaddingLeft, Self::Gap, Self::Grow, Self::FullWidth, Self::FullHeight, Self::Align, Self::Justify, Self::TextSize, Self::Bold, Self::BorderWidth, Self::CornerRadius, Self::Cursor, Self::Background, Self::TextColor, Self::BorderColor, Self::Name, Self::Value, Self::Checked, Self::Edits, Self::Disabled, Self::ReadOnly, Self::Required, Self::Placeholder, Self::MaxLength, Self::Pending, Self::Submits, Self::Report, Self::Href, Self::HeadingLevel, Self::Src, Self::ImageWidth, Self::ImageHeight, Self::HoverBackground, Self::HoverTextColor, Self::HoverBorderColor, Self::HoverOpacity, Self::PressedBackground, Self::PressedTextColor, Self::PressedBorderColor, Self::PressedOpacity, Self::FocusBackground, Self::FocusTextColor, Self::FocusBorderColor, Self::FocusOpacity, Self::DisabledBackground, Self::DisabledTextColor, Self::DisabledBorderColor, Self::DisabledOpacity];
+    pub const ALL: [Self; 57] = [Self::Key, Self::Label, Self::Role, Self::Clickable, Self::Flow, Self::PaddingTop, Self::PaddingRight, Self::PaddingBottom, Self::PaddingLeft, Self::Gap, Self::Grow, Self::FullWidth, Self::FullHeight, Self::Align, Self::Justify, Self::TextSize, Self::Bold, Self::BorderWidth, Self::CornerRadius, Self::Cursor, Self::Background, Self::TextColor, Self::BorderColor, Self::Name, Self::Value, Self::Checked, Self::Edits, Self::Disabled, Self::ReadOnly, Self::Required, Self::Placeholder, Self::MaxLength, Self::Pending, Self::Submits, Self::Report, Self::Href, Self::HeadingLevel, Self::Src, Self::ImageWidth, Self::ImageHeight, Self::HoverBackground, Self::HoverTextColor, Self::HoverBorderColor, Self::HoverOpacity, Self::PressedBackground, Self::PressedTextColor, Self::PressedBorderColor, Self::PressedOpacity, Self::FocusBackground, Self::FocusTextColor, Self::FocusBorderColor, Self::FocusOpacity, Self::DisabledBackground, Self::DisabledTextColor, Self::DisabledBorderColor, Self::DisabledOpacity, Self::Toggles];
 
     /// Its tag.
     pub const fn tag(self) -> u32 {
@@ -1309,6 +1326,7 @@ impl Prop {
             Self::DisabledTextColor => 107,
             Self::DisabledBorderColor => 109,
             Self::DisabledOpacity => 111,
+            Self::Toggles => 113,
         }
     }
 
@@ -1371,6 +1389,7 @@ impl Prop {
             107 => Some(Self::DisabledTextColor),
             109 => Some(Self::DisabledBorderColor),
             111 => Some(Self::DisabledOpacity),
+            113 => Some(Self::Toggles),
             _ => None,
         }
     }
@@ -1434,6 +1453,7 @@ impl Prop {
             Self::DisabledTextColor => "disabled_text_color",
             Self::DisabledBorderColor => "disabled_border_color",
             Self::DisabledOpacity => "disabled_opacity",
+            Self::Toggles => "toggles",
         }
     }
 
@@ -1496,6 +1516,7 @@ impl Prop {
             "disabled_text_color" => Some(Self::DisabledTextColor),
             "disabled_border_color" => Some(Self::DisabledBorderColor),
             "disabled_opacity" => Some(Self::DisabledOpacity),
+            "toggles" => Some(Self::Toggles),
             _ => None,
         }
     }
@@ -1559,6 +1580,7 @@ impl Prop {
             Self::DisabledTextColor => 5,
             Self::DisabledBorderColor => 5,
             Self::DisabledOpacity => 5,
+            Self::Toggles => 5,
         }
     }
 
@@ -1621,6 +1643,7 @@ impl Prop {
             Self::DisabledTextColor => ValueType::Color,
             Self::DisabledBorderColor => ValueType::Color,
             Self::DisabledOpacity => ValueType::Count,
+            Self::Toggles => ValueType::String,
         }
     }
 }
@@ -1954,7 +1977,8 @@ impl Props {
         self.put(Prop::Value, Value::String(value.into()));
     }
 
-    /// `checked`: A checkbox's or switch's state, as the producer writes it (off when absent).
+    /// `checked`: A checkbox's or switch's state, or whether what a disclosure toggles is
+    /// shown, as the producer writes it (off when absent).
     pub fn checked(&self) -> Option<bool> {
         match self.get(Prop::Checked) {
             Some(Value::Bool(v)) => Some(*v),
@@ -2370,5 +2394,20 @@ impl Props {
     /// Sets `disabled_opacity`.
     pub fn set_disabled_opacity(&mut self, value: u32) {
         self.put(Prop::DisabledOpacity, Value::Count(value));
+    }
+
+    /// `toggles`: The `key` of the node a disclosure shows and hides. Every disclosure must
+    /// have one, and it names one node of the page that is not the disclosure itself, nor
+    /// around it, nor another disclosure's.
+    pub fn toggles(&self) -> Option<&str> {
+        match self.get(Prop::Toggles) {
+            Some(Value::String(v)) => Some(v.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Sets `toggles`.
+    pub fn set_toggles(&mut self, value: impl Into<String>) {
+        self.put(Prop::Toggles, Value::String(value.into()));
     }
 }

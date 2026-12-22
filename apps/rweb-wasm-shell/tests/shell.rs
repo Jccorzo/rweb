@@ -669,6 +669,7 @@ impl Mount for Recorded {
             ControlKind::Checkbox | ControlKind::Switch => {
                 ControlValue::Checked(d.live_checked(d.lead(n)?))
             }
+            ControlKind::Disclosure => return None,
             ControlKind::Select => {
                 let v = d.live.get(&n).cloned().or_else(|| {
                     let options = &d.nodes[n].children;

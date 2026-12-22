@@ -205,19 +205,24 @@ After the last operation, in this order (at the offset equal to the batch's leng
 4. it draws at most `max_images` images (`too_many_images`);
 5. controls are where they may be (`misplaced`, naming the node): an `option` is a child of a
    `select` or `radio_group`, and those hold nothing else; no `form` is inside another; no
-   button or control is inside a `button`, `checkbox` or `switch`, whose children are its label;
+   button, disclosure or control is inside a `button`, `disclosure`, `checkbox` or `switch`, whose
+   children are its label;
 6. a `select` or `radio_group` holds at most `max_options` options (`too_many_options`);
 7. the controls of a form that have a `name` have different ones (`duplicate_name`) and are at
    most `max_form_controls` (`too_many_controls`);
 8. text and links are where they may be (`misplaced`, naming the node): a `strong`, `emphasis`,
    `code` or `link` is a child of a `paragraph` or `heading`, and those hold nothing else but
-   `text`; no form, button, control, link or `clickable` box is inside a `link_box`; no link is
-   inside a `button`, `checkbox` or `switch`;
+   `text`; no form, button, disclosure, control, link or `clickable` box is inside a `link_box`;
+   no link is inside a `button`, `disclosure`, `checkbox` or `switch`;
 9. a node has what its element cannot do without (`missing_property`, naming both): a `link` or
    `link_box` its `href`, a `heading` its `heading_level`, an `image` its `src`, `image_width`
-   and `image_height`;
+   and `image_height`, a `disclosure` its `toggles`;
 10. a `paragraph` or `heading` has at most `max_runs` children (`too_many_runs`);
-11. no node is deeper than `max_depth` levels, the root being level 1 (`too_deep`).
+11. no node is deeper than `max_depth` levels, the root being level 1 (`too_deep`);
+12. each `disclosure` toggles a node it can (`bad_toggle`, naming the first in document order that
+    does not): its `toggles` is the `key` of exactly one node, which has a box of its own (it is no
+    `text`, run of text or `option`), is neither the disclosure nor around it, and is no other
+    disclosure's.
 
 An element a reader does not know counts as the element it draws instead (section 6). Checks 8
 to 10 are made node by node.
@@ -257,6 +262,7 @@ Limits are always on. One `Limits` value is passed to every decode, apply and re
 | `max_image_side` | 8,192 | the pixels of an image's width, and of its height |
 | `max_images` | 256 | images in the tree |
 | `max_state_styles` | 8,192 | styles of states (section 16) in the tree |
+| `max_disclosures` | 1,024 | disclosures in the tree |
 
 The depth and node defaults are the bounds on an interactive page in the browser and the wasm
 shell: a text node counts as a level and as a node, and a failure shown in place is two nodes (a
@@ -284,7 +290,7 @@ Every refusal is an error code and a byte offset into the batch:
 | `url_too_long`, `out_of_range` | the operation's record |
 | `edits_backwards`, `edits_ahead` | the record of the operation that carries the count |
 | `submit_too_large` | the event's record |
-| `unattached`, `too_many_nodes`, `tree_too_large`, `too_many_images`, `too_many_state_styles`, `misplaced`, `too_many_options`, `duplicate_name`, `too_many_controls`, `missing_property`, `too_many_runs`, `too_deep` (at the end) | the batch's length (`too_many_controls` in a submit event: its number of fields) |
+| `unattached`, `too_many_nodes`, `tree_too_large`, `too_many_images`, `too_many_state_styles`, `too_many_disclosures`, `misplaced`, `too_many_options`, `duplicate_name`, `too_many_controls`, `missing_property`, `too_many_runs`, `too_deep` (at the end), `bad_toggle` | the batch's length (`too_many_controls` in a submit event: its number of fields) |
 
 ## 6. What a reader does with what it does not know
 
@@ -301,8 +307,9 @@ Every element added after the first level **declares** a fallback in the vocabul
 that holds the same kind of content, and a producer always sends it, so an older reader shows a
 form as boxes and text: each control's label, each text input's value and each option, without
 a way to change them. It shows a paragraph or heading as a box with each run's words, a link as
-its words, an image as its alternative text, and a box that is a link as a box: everything there
-is to read, with nowhere to go.
+its words, an image as its alternative text, a box that is a link as a box, and a disclosure as a
+box around its label, with what it toggles in sight: everything there is to read, with nothing to
+press.
 
 ## 7. One tree, one encoding
 
@@ -546,6 +553,7 @@ Elements:
 | 17 | `link` | text | `text` | 4 | A run of text in a paragraph or heading that leads to its `href`: the browser follows it, and the page is not asked. |
 | 18 | `image` | text | `text` | 4 | The image at its `src`, in a box of its `image_width` and `image_height`; its text is its alternative text (empty for a decoration). |
 | 19 | `link_box` | children | `box` | 4 | A box that leads, as a whole, to its `href`: the browser follows it, and the page is not asked. |
+| 20 | `disclosure` | children | `box` | 5 | A button around its label that shows or hides the node its `toggles` names: the browser carries it out, and the page hears of it only when its `report` says so. Its state is `checked`: on while the node is shown. |
 
 Properties (a reader that does not know a property may skip it when its tag is odd):
 
@@ -576,7 +584,7 @@ Properties (a reader that does not know a property may skip it when its tag is o
 | 45 | `border_color` | `color` | 1 | The border color. |
 | 47 | `name` | `string` | 3 | A control's name, unique among the controls of its form: what its field in a submit is called. |
 | 49 | `value` | `string` | 3 | A select's or radio group's chosen option (that option's `value`), as the producer writes it; an option's value. |
-| 51 | `checked` | `bool` | 3 | A checkbox's or switch's state, as the producer writes it (off when absent). |
+| 51 | `checked` | `bool` | 3 | A checkbox's or switch's state, or whether what a disclosure toggles is shown, as the producer writes it (off when absent). |
 | 53 | `edits` | `count` | 3 | The edit count of the control the producer last saw (0 when absent): its writes to the control's value are based on it. |
 | 55 | `disabled` | `bool` | 3 | A control or button the user cannot use or focus. |
 | 57 | `read_only` | `bool` | 3 | A text input the user can focus and select in but not edit. |
@@ -607,6 +615,7 @@ Properties (a reader that does not know a property may skip it when its tag is o
 | 107 | `disabled_text_color` | `color` | 5 | The color of text while the node is disabled, or a pending button. |
 | 109 | `disabled_border_color` | `color` | 5 | The border color while the node is disabled, or a pending button. |
 | 111 | `disabled_opacity` | `count` | 5 | How opaque the node and all in it are, 0 to 100 percent, while the node is disabled, or a pending button. |
+| 113 | `toggles` | `string` | 5 | The `key` of the node a disclosure shows and hides. Every disclosure must have one, and it names one node of the page that is not the disclosure itself, nor around it, nor another disclosure's. |
 
 Enumerated values:
 
@@ -636,7 +645,7 @@ Enumerated values:
 | `outcome` | 3 | `unsupported` | 2 | The host does not carry out this command: the body is empty. |
 | `outcome` | 4 | `stale` | 2 | The server no longer has the schema a call was built with: the body is the server's current schema hash (8 bytes, little-endian) or empty. |
 | `outcome` | 5 | `status` | 2 | The server answered with an error status: the body is the status (an integer), then a message (UTF-8). |
-| `report` | 0 | `submit` | 3 | Only in its form's submit (the default). |
+| `report` | 0 | `submit` | 3 | Only in its form's submit (the default); a disclosure never. |
 | `report` | 1 | `done` | 3 | When the user is done with it: the focus leaves it, or Enter in a single-line input, after an edit. |
 | `report` | 2 | `edit` | 3 | After every edit. |
 
@@ -646,7 +655,7 @@ Events (record tags of an event sequence):
 |---|---|---|---|---|
 | 1 | `click` | none | 1 | The node was clicked or activated. |
 | 3 | `value` | edits string | 3 | A text input's value as its report mode says: the input's edit count (an integer), then the value (the rest). |
-| 5 | `change` | edits state | 3 | The user changed a checkbox, switch, radio group or select: its edit count (an integer), then its new state (docs/VIEW.md, section 14). |
+| 5 | `change` | edits state | 3 | The user changed a checkbox, switch, radio group or select, or a disclosure that reports: its edit count (an integer), then its new state (docs/VIEW.md, section 14). |
 | 7 | `submit` | fields | 3 | The user submitted a form: how many named controls it has, then each in tree order: its node id, its name (a string), its edit count and its state. |
 
 States a node's look may differ in (section 16), each with a property `<state>_<style>` for each of `background`, `text_color`, `border_color`, `opacity`; where two apply, the later one's shows:
@@ -710,6 +719,7 @@ bytes for the same tree.
   |---|---|---|---|---|
   | `form` | `form` | `rweb-form` | `form` | `method="dialog"` |
   | `button` | `button` | `rweb-button` | | `type` (`submit` when it `submits`, else `button`), *`disabled`* (when it is `disabled` or `pending`), `aria-busy="true"` (when it is `pending`) |
+  | `disclosure` | `button` | `rweb-disclosure` | | `type="button"`, *`disabled`* |
   | `text_input` | `input` | `rweb-input` | | `type="text"`, `name`, `value` (its text, also when empty), `placeholder`, `maxlength`, *`required`*, *`readonly`*, *`disabled`* |
   | `text_area` | `textarea` | `rweb-textarea` | | `name`, `placeholder`, `maxlength`, *`required`*, *`readonly`*, *`disabled`* |
   | `checkbox` | `label` | `rweb-check` | | |
@@ -730,7 +740,9 @@ bytes for the same tree.
     *`checked`* (when its radio group has a `value` and it is this option's).
 
   Everything is what the producer wrote; what the user changed since is never in the HTML, and
-  `submits`, `report` and `edits` write no attribute beyond the `type` above.
+  `submits`, `report` and `edits` write no attribute beyond the `type` above. Nor do a
+  disclosure's `toggles` and `checked`: without the shell nothing could show again what was hidden,
+  so what a disclosure toggles is always in the HTML and in sight (section 16).
 - **Style**, of a box, a control and the elements above that have one: one group of declarations per property, in this order,
   each `name:value;`: `flow` row or column as `display:flex;flex-direction:row;` or `…column;`
   (`block` writes nothing); the four paddings as one `padding:` when all four are set and equal, else
@@ -761,6 +773,10 @@ bytes for the same tree.
   | `pressed` | `:active:not(:disabled,:has(>input:disabled))` |
   | `disabled` | `:is(:disabled,:has(>input:disabled))` |
 
+  One more rule is last: `:where([data-rweb-node][hidden]){display:none!important}`. The shell sets
+  `hidden` on what a disclosure hides, and an element whose `style` says `display:flex` would show in
+  spite of it.
+
   So what a node declares shows on its own element, by the platform's own states, with no script; a
   control inside a `label` is in a state when its `input` is.
 - **Escaping.** Text: `&`, `<` and `>` as `&amp;`, `&lt;` and `&gt;`, and NUL as U+FFFD.
@@ -777,8 +793,8 @@ user has not moved on.**
 | The browser owns | The page owns |
 |---|---|
 | a text input's value while it is edited, its caret, selection and composition (an input method's uncommitted text) | what each control is: its name, label, options, limits, whether it is disabled, read-only, required or pending |
-| whether a checkbox or switch is on and which option is chosen, from the user's last change on | the value each control starts with, and its writes to it (below) |
-| the focus, its order (the tree's order, without what is disabled) and what focus, hover, press, disabled and pending look like, under what a page declares of it (section 16) | nothing: a page cannot move the focus |
+| whether a checkbox or switch is on, which option is chosen and whether a disclosure is open, from the user's last change on | the value each control starts with, and its writes to it (below) |
+| the focus, its order (the tree's order, without what is disabled or hidden) and what focus, hover, press, disabled and pending look like, under what a page declares of it (section 16) | nothing: a page cannot move the focus |
 
 `rweb_view::control` holds the browser's side (`Controls`) for every reader, next to its tree:
 the desktop browser and the wasm shell both use it, and neither decides anything of this section
@@ -791,7 +807,7 @@ user makes (an edit that leaves the same text is none), never lower while the no
 event that carries a control's state carries its count.
 
 A producer writes a control's value with the operations of any property: a text input's `text`, a
-checkbox's or switch's `checked`, a radio group's or select's `value`. The control's `edits`
+checkbox's, switch's or disclosure's `checked`, a radio group's or select's `value`. The control's `edits`
 property says which count the producer had seen; it stays as last set, and no `edits` is 0. A
 write of `edits` alone is not a write of the value. When a batch is applied, each value written
 in it is decided once, from the control's state and the tree the batch leaves:
@@ -836,6 +852,7 @@ carries; a radio group's chooses none.
 | leaves a text input, or presses Enter in a single-line one | a `value` when its `report` is `done` and it changed since the last one | |
 | presses Enter in a single-line input | then its form's `submit` | the form has no submitting button that is neither disabled nor pending |
 | flips a checkbox or switch, or chooses another option | a `change` | it is disabled |
+| opens or closes a disclosure | a `change` when its `report` is `done` or `edit` | it is disabled |
 | activates a button that `submits` | its form's `submit` | it is disabled or pending |
 | activates another button, or a box, that is `clickable` | a `click` | a button is disabled or pending |
 
@@ -887,8 +904,10 @@ same function only whether there was anything to lose, to say so: `docs/WEB.md`.
 | the user changed | none, or several | left over |
 | the user did not change | (any) | the frame's value shows, except in a text input the user is in, which keeps its text |
 
-A form is known by its name, or its key; a control by its name, or its key if it has none. The
-focus and an input method's uncommitted text go along to the same control. What is left over is
+A form is known by its name, or its key; a control by its name, or its key if it has none; a
+disclosure by what it toggles. One that was open stays open, and one that has no place is not left
+over: it is nothing the user entered. The focus and an input method's uncommitted text go along to
+the same control. What is left over is
 given back with the control's name and value (`Restarted::left`), and the reader says it to the
 user: nothing they entered goes without a word. The fresh page hears of what it was given as of
 anything entered before it ran (below). A click or a `submit` the old instance never answered is
@@ -981,3 +1000,35 @@ Which states a node can be in follows from what it is: any box can be under the 
 pressed; only what takes the focus can have it, and only a button or a control can be disabled. A
 style for a state a node is never in does nothing. The focus also keeps the look the browser gives
 it: a page can add to how it shows and cannot take it away.
+
+### Disclosures
+
+A `disclosure` is a button that shows or hides another node of the page: the one whose `key` its
+`toggles` names. A click, Enter or Space on it opens what it closed and closes what it opened, and
+the page takes no part.
+
+- **Its state is a control's** (section 14): `checked` is on while the node is shown, and the page
+  gives the value it starts with (closed, when it gives none). From the user's first change on it is
+  the browser's, with an edit count, and what the page writes to it is decided by the one rule
+  there. It is in no form's `submit`.
+- **The page hears of it only if it asks.** With no `report` nothing is sent, ever. With `done` or
+  `edit` each change is a `change` event. A page that is not told does not know the user's count, so
+  what it writes after the user changed it is dropped: a page that opens and closes by itself asks
+  to be told.
+- **Hidden** is a node whose disclosure is closed, with all that is in it: it takes no room, takes no
+  focus and is not there for assistive technology. It stays in the tree with its state: a text input
+  in it keeps its text and is in its form's `submit`. When what has the focus gets hidden the focus
+  goes nowhere, and an input's `done` report is sent as when the user leaves it.
+- **What it may name** is checked with every batch that could change it (section 3, check 12), so a
+  tree never holds a disclosure that toggles nothing, itself or what it is in. A page that removes a
+  node removes or changes its disclosure in the same batch.
+- **Two disclosures may each be in what the other toggles.** What is hidden follows from which are
+  closed, and from nothing else, so nothing goes round: with both closed both are hidden, and only a
+  write of the page shows one again.
+- **For assistive technology** it is a button that says whether it is expanded and what it controls.
+  Both follow from the above: a page declares neither.
+- It works before the page's code runs, on every kind of page. A page that asks to be told hears of
+  it then once, with the state it is in when the code starts.
+
+A reader that does not know a disclosure draws its label in a box and shows what it toggles. The
+HTML without the shell does the same, with a button that does nothing.

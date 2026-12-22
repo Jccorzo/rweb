@@ -227,7 +227,7 @@ impl Producer {
                     props: vec![count],
                 },
             ],
-            (k, ControlValue::Checked(c)) if k.is_check() => vec![Op::Set {
+            (k, ControlValue::Checked(c)) if k.is_on_off() => vec![Op::Set {
                 id: node,
                 props: vec![PropEntry::Value(Prop::Checked, Value::Bool(*c)), count],
             }],

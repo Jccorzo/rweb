@@ -72,6 +72,8 @@ export const ELEMENTS = {
   image: { tag: 18, level: 4, content: "text", fallback: "text" },
   /** A box that leads, as a whole, to its `href`: the browser follows it, and the page is not asked. */
   link_box: { tag: 19, level: 4, content: "children", fallback: "box" },
+  /** A button around its label that shows or hides the node its `toggles` names: the browser carries it out, and the page hears of it only when its `report` says so. Its state is `checked`: on while the node is shown. */
+  disclosure: { tag: 20, level: 5, content: "children", fallback: "box" },
 } as const;
 
 /** The name of an element. */
@@ -148,9 +150,9 @@ export const ENUMS = {
     /** The server answered with an error status: the body is the status (an integer), then a message (UTF-8). */
     status: { value: 5, level: 2 },
   },
-  /** When a text input reports its value to the page. */
+  /** When a text input reports its value to the page, and whether a disclosure does. */
   report: {
-    /** Only in its form's submit (the default). */
+    /** Only in its form's submit (the default); a disclosure never. */
     submit: { value: 0, level: 3 },
     /** When the user is done with it: the focus leaves it, or Enter in a single-line input, after an edit. */
     done: { value: 1, level: 3 },
@@ -216,7 +218,7 @@ export const PROPERTIES = {
   name: { tag: 47, level: 3, type: "string" },
   /** A select's or radio group's chosen option (that option's `value`), as the producer writes it; an option's value. */
   value: { tag: 49, level: 3, type: "string" },
-  /** A checkbox's or switch's state, as the producer writes it (off when absent). */
+  /** A checkbox's or switch's state, or whether what a disclosure toggles is shown, as the producer writes it (off when absent). */
   checked: { tag: 51, level: 3, type: "bool" },
   /** The edit count of the control the producer last saw (0 when absent): its writes to the control's value are based on it. */
   edits: { tag: 53, level: 3, type: "count" },
@@ -278,6 +280,8 @@ export const PROPERTIES = {
   disabled_border_color: { tag: 109, level: 5, type: "color" },
   /** How opaque the node and all in it are, 0 to 100 percent, while the node is disabled, or a pending button. */
   disabled_opacity: { tag: 111, level: 5, type: "count" },
+  /** The `key` of the node a disclosure shows and hides. Every disclosure must have one, and it names one node of the page that is not the disclosure itself, nor around it, nor another disclosure's. */
+  toggles: { tag: 113, level: 5, type: "string" },
 } as const;
 
 /** The name of a property. */
@@ -335,7 +339,7 @@ export interface PropValues {
   name: string;
   /** A select's or radio group's chosen option (that option's `value`), as the producer writes it; an option's value. */
   value: string;
-  /** A checkbox's or switch's state, as the producer writes it (off when absent). */
+  /** A checkbox's or switch's state, or whether what a disclosure toggles is shown, as the producer writes it (off when absent). */
   checked: boolean;
   /** The edit count of the control the producer last saw (0 when absent): its writes to the control's value are based on it. */
   edits: number;
@@ -397,6 +401,8 @@ export interface PropValues {
   disabled_border_color: Color;
   /** How opaque the node and all in it are, 0 to 100 percent, while the node is disabled, or a pending button. */
   disabled_opacity: number;
+  /** The `key` of the node a disclosure shows and hides. Every disclosure must have one, and it names one node of the page that is not the disclosure itself, nor around it, nor another disclosure's. */
+  toggles: string;
 }
 
 /** The events: record tags of an event sequence, which readers send back. */
@@ -405,7 +411,7 @@ export const EVENTS = {
   click: { tag: 1, level: 1, payload: "none" },
   /** A text input's value as its report mode says: the input's edit count (an integer), then the value (the rest). */
   value: { tag: 3, level: 3, payload: "edits string" },
-  /** The user changed a checkbox, switch, radio group or select: its edit count (an integer), then its new state (docs/VIEW.md, section 14). */
+  /** The user changed a checkbox, switch, radio group or select, or a disclosure that reports: its edit count (an integer), then its new state (docs/VIEW.md, section 14). */
   change: { tag: 5, level: 3, payload: "edits state" },
   /** The user submitted a form: how many named controls it has, then each in tree order: its node id, its name (a string), its edit count and its state. */
   submit: { tag: 7, level: 3, payload: "fields" },

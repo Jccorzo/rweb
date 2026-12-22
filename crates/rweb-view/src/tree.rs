@@ -1,7 +1,7 @@
 //! The retained tree a reader keeps, and how a batch changes it: decoded and validated whole,
 //! then applied, or refused with the tree exactly as it was.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::control::Write;
 use crate::error::{Error, ErrorKind};
@@ -157,6 +157,8 @@ pub struct Tree {
     images: usize,
     /// What the nodes declare for the browser to carry out, counted.
     declared: Declared,
+    /// The node each disclosure toggles: settled by the last batch that could change it.
+    toggles: BTreeMap<NodeId, NodeId>,
 }
 
 /// How much of what a page declares ([`crate::behaviour`]) a tree holds, for its bounds.
@@ -164,22 +166,27 @@ pub struct Tree {
 struct Declared {
     /// Styles of states.
     state_styles: usize,
+    /// Disclosures.
+    disclosures: usize,
 }
 
 impl Declared {
-    /// What a node with properties `props` declares.
-    fn of(props: &Props) -> Self {
+    /// What `node` declares.
+    fn of(node: &Node) -> Self {
         Self {
-            state_styles: crate::behaviour::state_styles(props),
+            state_styles: crate::behaviour::state_styles(&node.props),
+            disclosures: usize::from(node.kind == NodeKind::Known(Element::Disclosure)),
         }
     }
 
     fn add(&mut self, more: Self) {
         self.state_styles += more.state_styles;
+        self.disclosures += more.disclosures;
     }
 
     fn take(&mut self, less: Self) {
         self.state_styles -= less.state_styles;
+        self.disclosures -= less.disclosures;
     }
 }
 
@@ -192,6 +199,7 @@ impl Tree {
             bytes: 0,
             images: 0,
             declared: Declared::default(),
+            toggles: BTreeMap::new(),
         }
     }
 
@@ -203,6 +211,16 @@ impl Tree {
     /// Node `id`.
     pub fn get(&self, id: NodeId) -> Option<&Node> {
         self.nodes.get(&id)
+    }
+
+    /// The node disclosure `id` shows and hides (`None` when `id` is no disclosure).
+    pub fn toggled(&self, id: NodeId) -> Option<NodeId> {
+        self.toggles.get(&id).copied()
+    }
+
+    /// Every disclosure with the node it shows and hides.
+    pub fn toggles(&self) -> impl Iterator<Item = (NodeId, NodeId)> + '_ {
+        self.toggles.iter().map(|(d, t)| (*d, *t))
     }
 
     /// How many nodes it holds.
@@ -369,6 +387,7 @@ impl Tree {
             named: Vec::new(),
             changed: Vec::new(),
             removed: Vec::new(),
+            keyed: false,
         };
         for (i, op) in ops.iter().enumerate() {
             if let Err(kind) = batch.op(op) {
@@ -380,7 +399,7 @@ impl Tree {
                 return Err(Error { offset, kind });
             }
         }
-        if let Err(kind) = batch.finish() {
+        if let Err(kind) = batch.finish().and_then(|()| batch.settle_toggles()) {
             batch.rollback();
             return Err(Error {
                 offset: total,
@@ -550,6 +569,9 @@ struct Batch<'t> {
     changed: Vec<NodeId>,
     /// Every node the batch's `remove` operations took out, in the order taken.
     removed: Vec<NodeId>,
+    /// Whether the batch set or cleared a `key` or a `toggles`: what disclosures name is
+    /// settled again.
+    keyed: bool,
 }
 
 impl Batch<'_> {
@@ -619,7 +641,9 @@ impl Batch<'_> {
                 self.touch(*id);
                 let kind = NodeKind::from_tags(*element, *fallback);
                 self.tree.images += usize::from(is_image(kind));
-                self.tree.nodes.insert(*id, Node::new(kind));
+                let node = Node::new(kind);
+                self.tree.declared.add(Declared::of(&node));
+                self.tree.nodes.insert(*id, node);
                 self.detached.insert(*id);
             }
             Op::Set { id, props } => {
@@ -685,9 +709,10 @@ impl Batch<'_> {
                 }) {
                     self.changed.push(*id);
                 }
+                self.keyed |= props.iter().any(|p| names_node(p.tag()));
                 let node = self.node_mut(*id)?;
                 let before = node.props.string_bytes();
-                let declared = Declared::of(&node.props);
+                let declared = Declared::of(node);
                 for p in props {
                     match p {
                         PropEntry::Value(prop, v) => {
@@ -703,7 +728,7 @@ impl Batch<'_> {
                     }
                 }
                 let after = node.props.string_bytes();
-                let declares = Declared::of(&node.props);
+                let declares = Declared::of(node);
                 self.tree.bytes = self.tree.bytes - before + after;
                 self.tree.declared.take(declared);
                 self.tree.declared.add(declares);
@@ -721,16 +746,17 @@ impl Batch<'_> {
                     }
                 }
                 self.changed.push(*id);
+                self.keyed |= tags.iter().any(|t| names_node(*t));
                 let node = self.node_mut(*id)?;
                 let before = node.props.string_bytes();
-                let declared = Declared::of(&node.props);
+                let declared = Declared::of(node);
                 for &tag in tags {
                     if let Some(prop) = Prop::from_tag(tag) {
                         node.props.remove(prop);
                     }
                 }
                 let after = node.props.string_bytes();
-                let declares = Declared::of(&node.props);
+                let declares = Declared::of(node);
                 self.tree.bytes = self.tree.bytes - before + after;
                 self.tree.declared.take(declared);
                 self.tree.declared.add(declares);
@@ -861,7 +887,7 @@ impl Batch<'_> {
             stack.extend_from_slice(node.children());
             self.tree.bytes -= node.string_bytes();
             self.tree.images -= usize::from(is_image(node.kind));
-            self.tree.declared.take(Declared::of(&node.props));
+            self.tree.declared.take(Declared::of(&node));
             self.gone.insert(n);
             self.removed.push(n);
             if let Some(backup) = &mut self.backup {
@@ -976,12 +1002,18 @@ fn range(prop: Prop, limits: &Limits) -> Option<(u32, u32)> {
     }
 }
 
+/// Whether the property of tag `tag` names a node, or says which one a name is of.
+fn names_node(tag: u32) -> bool {
+    matches!(Prop::from_tag(tag), Some(Prop::Key | Prop::Toggles))
+}
+
 /// The properties a node that draws `element` must have.
 fn required(element: Element) -> &'static [Prop] {
     match element {
         Element::Heading => &[Prop::HeadingLevel],
         Element::Link | Element::LinkBox => &[Prop::Href],
         Element::Image => &[Prop::Src, Prop::ImageWidth, Prop::ImageHeight],
+        Element::Disclosure => &[Prop::Toggles],
         _ => &[],
     }
 }
@@ -1015,7 +1047,8 @@ fn acted_on(element: Option<Element>, props: &Props) -> bool {
             | Element::Checkbox
             | Element::Switch
             | Element::RadioGroup
-            | Element::Select,
+            | Element::Select
+            | Element::Disclosure,
         ) => true,
         _ => false,
     }
@@ -1049,12 +1082,14 @@ fn is_list(kind: NodeKind) -> bool {
     matches!(kind, NodeKind::Known(Element::RadioGroup | Element::Select))
 }
 
-/// Whether a node of `kind` may not hold a button or a control: a button, or a checkbox or
-/// switch, whose children are its label.
+/// Whether a node of `kind` may not hold a button or a control: a button or disclosure, or a
+/// checkbox or switch, whose children are its label.
 fn is_label(kind: NodeKind) -> bool {
     matches!(
         kind,
-        NodeKind::Known(Element::Button | Element::Checkbox | Element::Switch)
+        NodeKind::Known(
+            Element::Button | Element::Checkbox | Element::Switch | Element::Disclosure
+        )
     )
 }
 
@@ -1155,7 +1190,12 @@ impl Batch<'_> {
                 let Some(n) = tree.nodes.get(&id) else {
                     continue;
                 };
-                if n.kind == NodeKind::Known(Element::Button) || is_control(n.kind) {
+                if is_control(n.kind)
+                    || matches!(
+                        n.kind,
+                        NodeKind::Known(Element::Button | Element::Disclosure)
+                    )
+                {
                     let mut up = n.parent;
                     while let Some(p) = up {
                         let Some(pn) = tree.nodes.get(&p) else { break };
@@ -1272,13 +1312,38 @@ impl Batch<'_> {
     /// The checks on what the page declares for the browser to carry out
     /// ([`crate::behaviour`]), over the whole tree.
     fn check_declared(&self) -> Result<(), ErrorKind> {
-        let Declared { state_styles } = self.tree.declared;
+        let Declared {
+            state_styles,
+            disclosures,
+        } = self.tree.declared;
         if state_styles > self.limits.max_state_styles {
             return Err(ErrorKind::TooManyStateStyles {
                 styles: state_styles,
                 limit: self.limits.max_state_styles,
             });
         }
+        if disclosures > self.limits.max_disclosures {
+            return Err(ErrorKind::TooManyDisclosures {
+                disclosures,
+                limit: self.limits.max_disclosures,
+            });
+        }
+        Ok(())
+    }
+
+    /// Settles which node each disclosure toggles, once everything else about the tree is
+    /// checked: the last step of a batch, so a refusal leaves what the batches before settled.
+    /// A batch that places, removes and keys nothing cannot change it.
+    fn settle_toggles(&mut self) -> Result<(), ErrorKind> {
+        if self.placed.is_empty() && self.removed.is_empty() && !self.keyed {
+            return Ok(());
+        }
+        self.tree.toggles = if self.tree.declared.disclosures == 0 {
+            BTreeMap::new()
+        } else {
+            crate::behaviour::resolve_toggles(self.tree)
+                .map_err(|(node, why)| ErrorKind::BadToggle { node, why })?
+        };
         Ok(())
     }
 }

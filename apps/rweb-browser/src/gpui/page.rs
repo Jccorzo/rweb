@@ -439,41 +439,19 @@ impl Page<'_> {
             } => {
                 let mut kids = Vec::with_capacity(n.children().len());
                 children(&mut kids);
-                let inert = disabled || pending;
-                let mut d = styled(div(), &style)
-                    .id(element_id(n, id))
-                    .test_support()
-                    .role(Role::Button)
-                    // Still focusable while busy, so the focus is there when it is done.
-                    .tab_index(0)
-                    .tab_stop(!inert)
-                    .focus_visible(focus_ring)
-                    .px(px(10.))
-                    .py(px(4.))
-                    .border(px(1.))
-                    .rounded(px(4.))
-                    .border_color(rgba(0x8a8a_8aff))
-                    .children(kids);
-                if style.background.is_none() {
-                    d = d.bg(rgba(0xf0f0_f0ff));
-                }
-                if let Some(label) = n.props().label() {
-                    d = d.aria_label(SharedString::from(label.to_owned()));
-                }
-                if inert {
-                    d = d.opacity(0.55);
-                } else {
-                    d = d
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgba(0xe2e2_e2ff)))
-                        .active(|s| s.bg(rgba(0xd0d0_d0ff)))
-                        .on_click(cx.listener(move |this, _, _, cx| this.click_page(tab, id, cx)));
-                }
+                let mut d = self.button(n, id, &style, disabled || pending, kids);
                 if pending {
                     // Busy: shown so, and it takes no click.
                     d = d.child(div().pl(px(6.)).child("…"));
                 }
                 out.push(d.into_any_element());
+            }
+            Draw::Disclosure { style, disabled } => {
+                let mut kids = Vec::with_capacity(n.children().len());
+                children(&mut kids);
+                let open = self.frame.shown(id) == Some(ControlValue::Checked(true));
+                let d = self.button(n, id, &style, disabled, kids);
+                out.push(d.aria_expanded(open).into_any_element());
             }
             Draw::Input {
                 style, required, ..
@@ -739,6 +717,48 @@ impl Link {
 }
 
 impl Page<'_> {
+    /// Node `id` as a button around `kids`; one that is `inert` takes no click.
+    fn button(
+        &self,
+        n: &Node,
+        id: NodeId,
+        style: &BoxStyle,
+        inert: bool,
+        kids: Vec<AnyElement>,
+    ) -> impl StatefulInteractiveElement + ParentElement + Styled + IntoElement + use<> {
+        let tab = self.tab;
+        let mut d = styled(div(), style)
+            .id(element_id(n, id))
+            .test_support()
+            .role(Role::Button)
+            // Still focusable while busy, so the focus is there when it is done.
+            .tab_index(0)
+            .tab_stop(!inert)
+            .focus_visible(focus_ring)
+            .px(px(10.))
+            .py(px(4.))
+            .border(px(1.))
+            .rounded(px(4.))
+            .border_color(rgba(0x8a8a_8aff))
+            .children(kids);
+        if style.background.is_none() {
+            d = d.bg(rgba(0xf0f0_f0ff));
+        }
+        if let Some(label) = n.props().label() {
+            d = d.aria_label(SharedString::from(label.to_owned()));
+        }
+        if inert {
+            return d.opacity(0.55);
+        }
+        d.cursor_pointer()
+            .hover(|s| s.bg(rgba(0xe2e2_e2ff)))
+            .active(|s| s.bg(rgba(0xd0d0_d0ff)))
+            .on_click(
+                self.cx
+                    .listener(move |this, _, _, cx| this.click_page(tab, id, cx)),
+            )
+    }
+
     fn link(&self, href: &str, name: String) -> Link {
         Link {
             window: self.cx.weak_entity(),
