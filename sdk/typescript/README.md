@@ -134,7 +134,7 @@ and what it draws is all there is. The rweb browser shows it marked not interact
 **Not here yet:** calls to server functions (a handler is on the server and calls what it needs),
 and the browser's other commands: HTTP requests through it (`origin_get`, `cross_origin_get`), the
 clipboard and the file picker. An ordinary browser shows any page as HTML that does not respond
-to input: a form shows, and what is typed in it goes nowhere.
+to input: its links work; a form shows, and what is typed in it goes nowhere.
 
 ## Generated tables
 

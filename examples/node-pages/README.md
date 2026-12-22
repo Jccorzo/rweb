@@ -37,8 +37,8 @@ cargo run -p rweb-browser --features gpui -- localhost:8080/basket
   cookies), not how. Without the cookie the page ends, and says why.
 - **It keeps nothing.** A basket belongs to one open page. Loading the page again starts a new
   one, and so does a restart of the server.
-- **It does nothing in an ordinary browser.** There the pages are HTML that does not respond to
-  input.
+- **It does nothing in an ordinary browser** but show its pages and follow their links. There they
+  are HTML that does not respond to input.
 - **It is one process, over plain HTTP**, for this machine.
 
 `apps/rweb-browser/tests/node_driven.rs` drives `/basket` in the browser next to the same page
