@@ -40,7 +40,7 @@ use rweb_browser::tab::{BrowserTab, PageOutput, PageView};
 use rweb_protocol::CapabilityMask;
 use rweb_protocol::cookie::SiteContext;
 use rweb_protocol::frame::{Frame, FrameDecoder, FrameKind, FrameLimits};
-use rweb_protocol::http::{MEDIA_FRAME, RequestMode};
+use rweb_protocol::http::{ACCEPT_PLAIN_FRAMES, MEDIA_FRAME, RequestMode};
 use rweb_protocol::payload::RouteHeader;
 use rweb_runtime::RuntimeLimits;
 use rweb_runtime::cookies::CookieJar;
@@ -275,6 +275,7 @@ fn frames(bytes: &[u8]) -> Body {
             Frame::FirstFrame(c) | Frame::Document(c) | Frame::Scene(c) | Frame::GuestBytes(c) => {
                 decompress(c, &limits).expect("it decompresses")
             }
+            Frame::FirstFramePlain(b) | Frame::DocumentPlain(b) | Frame::ScenePlain(b) => b.clone(),
         };
         out.push((kind, payload));
     }
@@ -301,6 +302,7 @@ fn shown(headers: &[(&str, &[u8])]) -> String {
 const HTML: &[u8] = b"text/html";
 const MARKDOWN: &[u8] = b"text/markdown";
 const FRAME: &[u8] = MEDIA_FRAME.as_bytes();
+const PLAIN: &[u8] = ACCEPT_PLAIN_FRAMES.as_bytes();
 
 /// A request: method, path and headers.
 type Asked = (
@@ -341,6 +343,13 @@ fn requests() -> Vec<Asked> {
             vec![("accept", FRAME), ("x-rweb-mode", b"frame".as_slice())],
         ),
         ("GET", "/hello/Ada", ahead.clone()),
+        (
+            "GET",
+            "/hello/Ada",
+            vec![("accept", PLAIN), ("x-rweb-mode", b"frame".as_slice())],
+        ),
+        ("HEAD", "/hello/Ada", vec![("accept", PLAIN)]),
+        ("GET", "/nowhere", vec![("accept", PLAIN)]),
         ("HEAD", "/hello/Ada", vec![("accept", FRAME)]),
         ("GET", "/nowhere", vec![("accept", HTML)]),
         ("GET", "/nowhere", vec![("accept", MARKDOWN)]),

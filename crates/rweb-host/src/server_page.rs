@@ -17,8 +17,10 @@
 //!
 //! A page's stream starts its instance on the server and brings its token. The client runtime
 //! reads it as it reads every page's; a client that knows its page runs on the server, because
-//! the page's HTML said so (the wasm shell), asks for the same stream ([`stream_headers`]) and
-//! reads it with [`open`], which takes nothing but such a page.
+//! the page's HTML said so (the wasm shell), asks for the same stream with its frames plain
+//! ([`stream_headers`]: what compresses them is HTTP's content coding, which the browser undoes,
+//! so such a client has no decompressor) and reads it with [`open`], which takes nothing but
+//! such a page.
 //!
 //! # The exchange, on this side
 //!
@@ -59,7 +61,7 @@ use std::time::Duration;
 use rweb_protocol::FrameLimits;
 use rweb_protocol::caps::CapabilityMask;
 use rweb_protocol::frame::{Frame, FrameDecoder};
-use rweb_protocol::http::{HEADER_MODE, MEDIA_FRAME, RequestMode};
+use rweb_protocol::http::{ACCEPT_PLAIN_FRAMES, HEADER_MODE, MEDIA_FRAME, RequestMode};
 use rweb_protocol::server_page::{
     HEADER_LEAVE, HEADER_PAGE, HEADER_SEQ, MAX_SEQ, MEDIA_INPUT, MEDIA_OUTPUT, PAGE_PATH,
     PageToken, STATUS_REFUSED, STATUS_UNKNOWN_PAGE,
@@ -235,10 +237,11 @@ impl RemotePage {
 
 /// The headers of the request (`GET`, with the page's cookies) for the stream of a page driven
 /// by its server, from a client that runs no guest module: the whole stream, not its frame
-/// alone. Its answer must come from the server itself: each names an instance of its own.
+/// alone, and no frame of it compressed. Its answer must come from the server itself: each names
+/// an instance of its own.
 pub fn stream_headers() -> Vec<(String, String)> {
     vec![
-        ("accept".into(), MEDIA_FRAME.into()),
+        ("accept".into(), ACCEPT_PLAIN_FRAMES.into()),
         (HEADER_MODE.into(), RequestMode::Full.as_str().into()),
     ]
 }
@@ -259,22 +262,25 @@ pub struct Opened {
 /// [`stream_headers`]), within `limits`, until it named the page's instance; `deadline`, when
 /// there is one, bounds all of it, from the sending of the request on.
 ///
-/// The bytes are as untrusted as a guest's: the frame decoder's bounds and order, the same
-/// decompression ([`crate::stream::decompress`]) and nothing but the frames of such a page. A
-/// server that no longer drives the page (its stream announces a module, holds a page's data
-/// or ends without naming an instance) has no page to open.
+/// The bytes are as untrusted as a guest's: the frame decoder's bounds and order, and nothing
+/// but the frames of such a page. A server that no longer drives the page (its stream announces
+/// a module, holds a page's data or ends without naming an instance) has no page to open. One
+/// that knows no plain frames sends its first frame compressed: that page is not opened either,
+/// and the instance the rest of its stream names is told over `link` that it is left.
 pub async fn open(
+    link: &dyn ServerLink,
     answer: impl Future<Output = Result<ServerAnswer, String>>,
     mut deadline: Option<LocalFuture<()>>,
     limits: &FrameLimits,
 ) -> Result<Opened, StopReason> {
-    bounded(read_stream(answer, limits), &mut deadline)
+    bounded(read_stream(link, answer, limits), &mut deadline)
         .await
         .unwrap_or_else(|PastBound| Err(StopReason::ServerSilent(PAST_BOUND.into())))
 }
 
 /// [`open`], without its time bound.
 async fn read_stream(
+    link: &dyn ServerLink,
     answer: impl Future<Output = Result<ServerAnswer, String>>,
     limits: &FrameLimits,
 ) -> Result<Opened, StopReason> {
@@ -292,14 +298,18 @@ async fn read_stream(
     }
     let mut decoder = FrameDecoder::new(*limits);
     let mut header = None;
-    let mut first = None;
+    // The first frame, or why it cannot be shown.
+    let mut first: Option<Result<Vec<u8>, StopReason>> = None;
     loop {
         let chunk = match std::future::poll_fn(|cx| answer.body.poll_next(cx)).await {
             Some(Ok(bytes)) => bytes,
             Some(Err(e)) => return Err(StopReason::ServerSilent(e)),
             None => {
                 decoder.finish().map_err(|e| malformed(e.to_string()))?;
-                return Err(not_driven());
+                return Err(match first {
+                    Some(Err(unread)) => unread,
+                    _ => not_driven(),
+                });
             }
         };
         let mut input = &chunk[..];
@@ -309,17 +319,14 @@ async fn read_stream(
         {
             match frame {
                 Frame::RouteHeader(h) => header = Some(h),
-                Frame::FirstFrame(c) => {
-                    first = Some(
-                        crate::stream::decompress(&c, limits)
-                            .map_err(|e| malformed(e.to_string()))?,
-                    );
-                }
+                Frame::FirstFramePlain(raw) => first = Some(Ok(raw)),
+                Frame::FirstFrame(_) => first = Some(Err(compressed())),
                 Frame::ServerPage(page) => {
                     // The decoder lets it come only after both.
-                    let (Some(header), Some(frame)) = (header, first) else {
+                    let (Some(header), Some(first)) = (header, first) else {
                         return Err(malformed("it names a page before showing it".into()));
                     };
+                    let frame = first.inspect_err(|_| link.leave(leave(&page.token)))?;
                     return Ok(Opened {
                         route: header.target,
                         capabilities: header.capabilities,
@@ -338,7 +345,9 @@ async fn read_stream(
                 | Frame::GuestInput(_)
                 | Frame::GuestBytes(_)
                 | Frame::Document(_)
-                | Frame::Scene(_) => return Err(not_driven()),
+                | Frame::Scene(_)
+                | Frame::DocumentPlain(_)
+                | Frame::ScenePlain(_) => return Err(not_driven()),
             }
         }
     }
@@ -352,6 +361,23 @@ fn refused() -> StopReason {
 /// Why a stream that names no instance opens no page.
 fn not_driven() -> StopReason {
     StopReason::ServerSilent("it no longer runs this page".into())
+}
+
+/// Why a stream whose first frame came compressed opens no page.
+fn compressed() -> StopReason {
+    StopReason::ServerSilent("it sends its page compressed, which was not asked for".into())
+}
+
+/// The leave of the page `token` names.
+fn leave(token: &PageToken) -> ServerRequest {
+    ServerRequest {
+        path: PAGE_PATH,
+        headers: vec![
+            (HEADER_PAGE.into(), token.as_str().to_owned()),
+            (HEADER_LEAVE.into(), "1".into()),
+        ],
+        body: Vec::new(),
+    }
 }
 
 /// Where a page's exchange with its server is: the one representation, moved by
@@ -684,14 +710,7 @@ impl Remote {
         if !self.live.replace(false) {
             return None;
         }
-        Some(ServerRequest {
-            path: PAGE_PATH,
-            headers: vec![
-                (HEADER_PAGE.into(), self.token.as_str().to_owned()),
-                (HEADER_LEAVE.into(), "1".into()),
-            ],
-            body: Vec::new(),
-        })
+        Some(leave(&self.token))
     }
 }
 

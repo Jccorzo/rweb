@@ -44,8 +44,7 @@ pub enum Case {
     /// rweb: the same, the link's page fetched ahead first (as a pointer resting on the link
     /// has it).
     LinkNavigationAhead,
-    /// rweb: an interactive page loaded cold, then one click on it, answered by a server
-    /// function.
+    /// An interactive page loaded cold, then one click on it, answered by a server function.
     Click,
     /// rweb's fetcher over TLS: a page's request on a new connection.
     NewConnection,
@@ -132,10 +131,12 @@ impl Case {
                  follow; the fetch ahead's bytes and connection count with this line."
             }
             Self::Click => {
-                "rweb only: a new process with an empty cache loads the page, then clicks a \
-                 node of it (`--smoke-click KEY`). The click's clock runs to the frame drawn \
-                 once the page has nothing left to do. The page runs as its guest module, or \
-                 is driven by its server where the row says so."
+                "A new process with an empty cache loads the page, then clicks a node of it \
+                 (rweb: `--smoke-click KEY`; Chrome, on a page the wasm shell runs: the mouse, \
+                 once the page is interactive). The click's clock runs to the frame drawn once \
+                 the page has nothing left to do (rweb), or to the last change of the page's \
+                 DOM (Chrome). The page runs as its guest module, or is driven by its server \
+                 where the row says so."
             }
             Self::NewConnection => {
                 "rweb's fetcher only, no browser: the page requested over TLS 1.3 from a \
@@ -180,6 +181,9 @@ pub enum Metric {
     /// Chrome, a page the wasm shell runs: the `rweb-interactive` mark the shell sets once
     /// the guest drew its first frame and takes clicks, from navigation start.
     Interactive,
+    /// Chrome, a page the wasm shell runs: from a click to the last change it made to the
+    /// page's DOM.
+    Patched,
 }
 
 impl Metric {
@@ -197,6 +201,7 @@ impl Metric {
             Self::Lcp => "lcp_ms",
             Self::Dcl => "dcl_ms",
             Self::Interactive => "interactive_ms",
+            Self::Patched => "click_to_dom_ms",
         }
     }
 
@@ -214,6 +219,7 @@ impl Metric {
             Self::Lcp => "LCP",
             Self::Dcl => "DCL",
             Self::Interactive => "interactive",
+            Self::Patched => "click to patched DOM",
         }
     }
 }

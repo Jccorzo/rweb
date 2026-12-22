@@ -664,6 +664,14 @@ Nothing is on crates.io; every crate has `publish = false`.
     same HTML; `/basket` in `examples/node-pages` has a heading and text with a link;
   - `sdk/zig`: the elements and properties, with the rules and limits checked in the page's tree;
   - `examples/orders`: a page about an order (`/orders/{id}/about`), with controls beside the text.
+- Frame streams of plain frames, for a client that has no decompressor of its own: it asks with
+  `Accept: application/x-rweb-frame;frames=plain`, and gets the first frame, document or scene in
+  the kinds `FIRST_FRAME`, `DOCUMENT` and `SCENE`, never a module's bytes, in a response that HTTP's
+  content coding may compress. Both servers do it; `crates/rweb-protocol/vectors/frames.json` holds
+  the rows they and the readers share. A client that does not ask gets the bytes it always got.
+- `rweb-view`: `Controls::entered` writes what the user entered in a page as a small snapshot, and
+  `Controls::restarted_from` puts it in a fresh first frame by the rule of `Controls::restarted`, for
+  a reader that starts a page again in another document.
 - `rweb-protocol`: `vectors/server-driven.json`, what a server of server-driven pages answers to
   the requests a browser sends it and to those none does, as data for a server in any language
   (`docs/SERVER_DRIVEN.md`, section 7). `apps/rweb-browser/tests/node_driven.rs` holds the Rust
@@ -703,6 +711,8 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `sdk/zig`: the elements and properties with their rules and limits, and `viewport` for a page;
   - `examples/orders`: an archive of 12,000 orders as one long list (`/archive`), each with a page
     of its own, and pages that list them all for a reader without scripts.
+- `rweb-guest`, feature `test-support` (off by default): `WasmtimeEngine::with_time_held`,
+  `hold_time` and `let_time_pass`, so a test holds the clock its guests' time budgets are on.
 
 ### Changed
 
@@ -881,6 +891,27 @@ Nothing is on crates.io; every crate has `publish = false`.
   a list of blocks).
 - `rweb-view`: `guest::section::encoded_len` and `encode_const` take the build identity (or
   `None`) after the routes, and `section::Description` has `build`.
+- The wasm shell asks for a page's stream in plain frames and no longer carries a zstd decoder. A
+  server that sends the page compressed all the same is told that its instance is left, and its
+  HTML stays the page. `rweb_host::stream` is gone: the client runtime, the one reader of
+  compressed frames, has it as `transport::decompress`.
+- The wasm shell's loader asks for the stream of a page its server drives while the shell's module is
+  on its way, and hands it over: the request no longer waits until that module is in, compiled and
+  started. There is still one request, and one instance, for each view: a loader or a shell with no
+  use for the stream tells the server that its instance is left.
+- `apps/rweb-wasm-shell`: a page that is loaded again keeps what the user had entered, by the rule of
+  the rweb browser (`Controls::restarted`), and says what has no place in it; it said that what was
+  entered is gone, or nothing. It is in the tab's session storage between the two documents, bounded
+  and taken away by the second. This holds for a page its server lost, a page left and gone back to,
+  and a guest's page after a `stale` answer; one that cannot keep it stays, with a notice.
+  `rweb_host::guest::STARTED_AGAIN_EMPTY` is gone; `loaded_again` is the notice of the other two.
+- `apps/rweb-wasm-shell`: a form too large to submit, or a text longer than its input takes, is said
+  in the page's notice; it was a line in the console, or nothing. `GuestDriver::try_click` gives the
+  reason.
+- `sdk/typescript`: a site given the wasm shell's files (`ShellAssets`, the option `shell`) serves
+  them at the addresses the Rust server gives them, and the HTML of its pages with logic loads them,
+  so an ordinary browser runs those pages. `crates/rweb-server/vectors/shell.json` has the addresses
+  and the HTML both servers must agree on. `examples/node-pages` takes the folder in `RWEB_SHELL_DIR`.
 
 ### Fixed
 
@@ -924,6 +955,10 @@ Nothing is on crates.io; every crate has `publish = false`.
   feature.
 - `apps/rweb-browser` guest tests: the test of an older navigation's module fetch decided which
   fetch the server saw first by timing; it now waits until the first one reached the server.
+- Tests no longer fail on a slow or busy machine: the window tests of a page's first frame hold
+  its module while they look at it, the tests' guests run with their time budget's clock held,
+  and the tests of stalled servers, of the oldest idle page and of held links no longer race what
+  they check. The README says how a test is made independent of timing.
 - `apps/rweb-browser`: the scroll position of a page left right after it was drawn, before its
   load reported back, was lost, and going back to it showed its top.
 - `rweb-view`: Enter in a field whose form was over the submit limit left the field's value marked

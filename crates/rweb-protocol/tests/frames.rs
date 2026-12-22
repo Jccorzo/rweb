@@ -66,7 +66,7 @@ fn guest_module() -> impl Strategy<Value = GuestModule> {
 /// A valid stream: its flags and its frames, in an order the rules allow.
 fn stream() -> impl Strategy<Value = (StreamFlags, Vec<Frame>)> {
     (
-        0u8..3,
+        (0u8..3, any::<bool>()),
         route_header(),
         prop::option::of(guest_module()),
         prop::option::of(compressed()),
@@ -77,7 +77,7 @@ fn stream() -> impl Strategy<Value = (StreamFlags, Vec<Frame>)> {
         0usize..6,
     )
         .prop_map(
-            |(shape, header, module, frame, input, data, scene, error, error_at)| {
+            |((shape, plain), header, module, frame, input, data, scene, error, error_at)| {
                 let mut frames = Vec::new();
                 let flags = match shape {
                     // An interactive page, with or without a module.
@@ -112,6 +112,17 @@ fn stream() -> impl Strategy<Value = (StreamFlags, Vec<Frame>)> {
                         StreamFlags::PAGE_DATA
                     }
                 };
+                if plain {
+                    // For a client that asked for plain frames, but for a module's bytes.
+                    for frame in &mut frames {
+                        *frame = match frame.clone() {
+                            Frame::FirstFrame(c) => Frame::FirstFramePlain(c.bytes),
+                            Frame::Document(c) => Frame::DocumentPlain(c.bytes),
+                            Frame::Scene(c) => Frame::ScenePlain(c.bytes),
+                            other => other,
+                        };
+                    }
+                }
                 if let Some(error) = error {
                     // An error may replace any frame and ends the stream.
                     frames.truncate(error_at.min(frames.len()));

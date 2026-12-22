@@ -12,7 +12,6 @@
 //! - [`server_page`]: a page driven by its server, whose instance is remote: how its events go
 //!   up and its answers come down, over whatever carries the bytes
 //!   ([`server_page::ServerLink`]);
-//! - [`stream`]: a page stream's compressed frames, decompressed within their bounds;
 //! - [`view`]: the drawing side of a page's view batches ([`view::ViewReader`]);
 //! - [`diag`]: the one diagnostic type a page's failures are reported in.
 //!
@@ -32,7 +31,6 @@ pub mod guest;
 pub mod module;
 mod queue;
 pub mod server_page;
-pub mod stream;
 pub mod view;
 
 pub use diag::Diagnostic;

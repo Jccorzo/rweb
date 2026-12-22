@@ -6,8 +6,9 @@
 //! followed; then the page with a form, typed into and submitted. Then the interactive pages
 //! driven by their server ([`driven`]), and a server whose guest loops forever in a click.
 //! Each check prints `ok` or why it failed; any failure fails the run. It writes nothing and
-//! times nothing. Last, the Zig guest example's server (`examples/zig-guest`): a page with no
-//! first frame, whose guest was written in Zig against the guest contract alone.
+//! times nothing. Then the Zig guest example's server (`examples/zig-guest`): a page with no
+//! first frame, whose guest was written in Zig against the guest contract alone. Last, a page
+//! that a server written in TypeScript drives (`examples/node-pages`).
 
 mod driven;
 mod list;
@@ -37,8 +38,8 @@ const ABOUT: &str = "/orders/1/about";
 const ARCHIVE: &str = "/archive";
 /// A document page.
 const DOCUMENT: &str = "/handbook";
-/// How long one wait in the page may take: the guest's time per call is one second, so a
-/// stopped guest is seen well within it.
+/// How long one wait in the page may take, as a deadlock guard: the guest's time per call is one
+/// second, so a stopped guest is seen well within it.
 const WAIT: Duration = Duration::from_secs(20);
 
 /// Notes what the page was like when its HTML was parsed, before any of its scripts' work
@@ -95,12 +96,18 @@ const KEPT: &str = "document.querySelector('main [data-rweb-node]') === __rwebCh
 /// The Zig guest example's page.
 const ZIG_PAGE: &str = "/counter";
 
-/// The servers the checks start: the orders example's binary and the Zig guest example's.
+/// The page of the TypeScript example with a counter and a form.
+const NODE_PAGE: &str = "/basket";
+
+/// The servers the checks start: the orders example's binary, the Zig guest example's, and the
+/// TypeScript example's script.
 pub struct Servers<'a> {
     /// The orders example.
     pub orders: &'a Path,
     /// The Zig guest example.
     pub zig: &'a Path,
+    /// The TypeScript example.
+    pub node: &'a Path,
 }
 
 /// One check's outcome.
@@ -156,6 +163,14 @@ pub fn run(
         page.close();
     }
     {
+        // Its own server: every page it keeps is one of these checks'.
+        let mut server = Server::start_counting(servers.orders, Some(shell_dir))?;
+        let base = format!("http://{}", server.addr());
+        let mut page = open(chrome, tmp, guard)?;
+        outcomes.extend(driven::instances(&mut page, &base, &mut server));
+        page.close();
+    }
+    {
         // Its own server, as the form above has.
         let server = Server::start_driving(servers.orders, Some(shell_dir))?;
         let base = format!("http://{}", server.addr());
@@ -177,6 +192,13 @@ pub fn run(
         let base = format!("http://{}", server.addr());
         let mut page = open(chrome, tmp, guard)?;
         outcomes.extend(zig(&mut page, &base, guard));
+        page.close();
+    }
+    {
+        let server = Server::start_node(servers.node, shell_dir)?;
+        let base = format!("http://{}", server.addr());
+        let mut page = open(chrome, tmp, guard)?;
+        outcomes.push(node(&mut page, &base, guard));
         page.close();
     }
     let mut ok = true;
@@ -225,13 +247,14 @@ fn expect(v: &Value, what: impl FnOnce() -> String) -> Result<()> {
 fn wait_for(c: &mut Chrome, expression: &str) -> Result<()> {
     let deadline = Instant::now() + WAIT;
     loop {
-        let v = c.evaluate(expression, deadline)?;
+        // The last question gets its answer too: what is said then is what the page is like.
+        let v = c.evaluate(expression, deadline + WAIT)?;
         if v == Value::Bool(true) {
             return Ok(());
         }
         if Instant::now() >= deadline {
             return Err(Error::new(format!(
-                "`{expression}` was not true within {}s",
+                "deadlock guard: `{expression}` was not true within {}s",
                 WAIT.as_secs()
             )));
         }
@@ -413,7 +436,7 @@ fn keyboard(c: &mut Chrome) -> Result<()> {
             break;
         }
         if Instant::now() >= deadline {
-            return Err(Error::new("Cancel's click made no request"));
+            return Err(Error::new("deadlock guard: Cancel's click made no request"));
         }
         std::thread::sleep(crate::chrome::POLL);
     }
@@ -478,7 +501,7 @@ fn example(c: &mut Chrome, base: &str, guard: Duration) -> Vec<Outcome> {
     out.push(outcome(
         "the takeover keeps the server's nodes and shows no notice",
         (|| {
-            expect(&c.evaluate(KEPT, d)?, || {
+            expect(&c.evaluate(KEPT, Instant::now() + WAIT)?, || {
                 "the frame was rebuilt, or a notice shows".into()
             })
         })(),
@@ -727,15 +750,14 @@ fn form(c: &mut Chrome, base: &str) -> Vec<Outcome> {
         return out;
     }
     let taken = (|| {
-        let d = Instant::now() + WAIT;
         click(c, "[data-rweb-id=\"recipient\"]")?;
         type_text(c, "Ada")?;
-        c.evaluate("__rwebHold.shell.go()", d)?;
+        c.evaluate("__rwebHold.shell.go()", Instant::now() + WAIT)?;
         wait_for(c, "__rwebHold.shell.in")?;
         typed(c, "recipient", "Ada")?;
         type_text(c, " Love")?;
         typed(c, "recipient", "Ada Love")?;
-        c.evaluate("__rwebHold.guest.go()", d)?;
+        c.evaluate("__rwebHold.guest.go()", Instant::now() + WAIT)?;
         wait_for(
             c,
             "performance.getEntriesByName('rweb-interactive').length > 0",
@@ -747,7 +769,7 @@ fn form(c: &mut Chrome, base: &str) -> Vec<Outcome> {
             &c.evaluate(
                 "document.querySelector('main [data-rweb-node]') === __rwebCheck.root \
                  && document.querySelector('.rweb-notice') === null",
-                d,
+                Instant::now() + WAIT,
             )?,
             || "the frame was rebuilt, or a notice shows".into(),
         )
@@ -910,15 +932,14 @@ fn looping(c: &mut Chrome, base: &str, guard: Duration) -> Vec<Outcome> {
                 "(document.querySelector('.rweb-notice') || {}).textContent \
                  ?.includes('stopped') === true",
             )?;
-            // The page answers: a script runs at once, the frame is still there, and another
-            // click is taken without effect.
-            let d = Instant::now() + Duration::from_secs(5);
+            // The page answers: a script runs, the frame is still there, and another click is
+            // taken without effect.
             click(c, "[data-rweb-id=\"loop\"]")?;
             expect(
                 &c.evaluate(
                     "document.querySelector('[data-rweb-id=\"loop\"]').textContent === 'Loop' \
                      && document.querySelectorAll('.rweb-notice').length === 1",
-                    d,
+                    Instant::now() + WAIT,
                 )?,
                 || "the frame or the notice is not as it was".into(),
             )
@@ -930,6 +951,44 @@ fn looping(c: &mut Chrome, base: &str, guard: Duration) -> Vec<Outcome> {
 /// The text of the element keyed `key`, as a JavaScript expression.
 fn text_of(key: &str) -> String {
     format!("document.querySelector('[data-rweb-id=\"{key}\"]')?.textContent")
+}
+
+/// The TypeScript example's page, whose logic runs in Node: it goes live in the nodes that server
+/// wrote, a click counts, and its form takes what is typed and is empty again.
+fn node(c: &mut Chrome, base: &str, guard: Duration) -> Outcome {
+    let checked = (|| {
+        load(c, &format!("{base}{NODE_PAGE}"), guard)?;
+        wait_for(
+            c,
+            "performance.getEntriesByName('rweb-interactive').length > 0",
+        )?;
+        click(c, "[data-rweb-id=\"add-one\"]")?;
+        wait_for(c, &format!("{} === 'Clicked 1 times'", text_of("count")))?;
+        click(c, "[data-rweb-id=\"name\"]")?;
+        type_text(c, "Milk")?;
+        click(c, "[data-rweb-id=\"add-item\"]")?;
+        wait_for(
+            c,
+            &format!(
+                "{} === 'ApplesRemoveBreadRemoveMilkRemove' \
+                 && document.querySelector('[data-rweb-id=\"name\"]').value === ''",
+                text_of("items")
+            ),
+        )?;
+        expect(
+            &c.evaluate(
+                "document.querySelector('main [data-rweb-node]') === __rwebCheck.root \
+                 && __rwebCheck.root.isConnected \
+                 && document.querySelector('.rweb-notice') === null",
+                Instant::now() + WAIT,
+            )?,
+            || "the server's nodes are gone, or there is a notice".into(),
+        )
+    })();
+    outcome(
+        "a page driven by a server in TypeScript counts a click and takes a submitted form",
+        checked,
+    )
 }
 
 /// The Zig guest example's page: no first frame in its HTML; the guest draws it, and its

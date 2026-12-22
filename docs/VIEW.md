@@ -876,8 +876,12 @@ the first: a page that must act once checks its own state in the handler, as it 
 A page whose server no longer has it is loaded again (`docs/PROTOCOL.md`, section 11.6). The
 fresh page is another instance, whose node ids mean nothing in the old one, and whose first frame
 knows nothing of the user. `Controls::restarted` carries the user's side over, in one place for
-every reader that has both frames. (The wasm shell has not: it loads a new document, and asks the
-same function only whether there was anything to lose, to say so: `docs/WEB.md`.)
+every reader. One that cannot keep the old page itself (the wasm shell, which loads a new document:
+`docs/WEB.md`) keeps what the user entered: `Controls::entered` writes it as a snapshot that holds
+the controls the user changed, in their forms, with what each shows and its count, and nothing else
+of the page; `Controls::restarted_from` reads that within the limits of any snapshot and gives the
+same result, but for the focus, which went with the document. (A control that takes a secret, if
+the vocabulary gains one, is never written so: `ControlKind::may_be_kept` decides it for each kind.)
 
 | A control of the old page | In the fresh frame | What happens |
 |---|---|---|

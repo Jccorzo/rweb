@@ -34,6 +34,8 @@ rweb-view.workspace = true
 rweb-host.workspace = true
 futures-core.workspace = true
 rweb-3d.workspace = true
+# The compressed frames of a page's stream, decompressed in pure Rust.
+ruzstd.workspace = true
 # Partition names of the module store (a key derivation of the origin).
 blake3.workspace = true
 

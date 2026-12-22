@@ -12,6 +12,7 @@
 
 use std::cell::Cell;
 use std::fmt;
+use std::io::Read;
 use std::pin::Pin;
 use std::rc::Rc;
 
@@ -447,17 +448,35 @@ pub async fn read_body(
     Ok(out)
 }
 
-/// Decompresses a zstd payload to exactly its declared length
-/// ([`rweb_host::stream::decompress`]).
+/// Decompresses a zstd payload to exactly its declared length (`docs/PROTOCOL.md`, section
+/// 4.2), within bounds a hostile frame cannot widen.
 pub fn decompress(c: &Compressed, limits: &FrameLimits) -> Result<Vec<u8>, LoadError> {
-    use rweb_host::stream::DecompressError;
-    rweb_host::stream::decompress(c, limits).map_err(|e| match e {
-        DecompressError::TooLarge { limit } => LoadError::TooLarge {
+    let broken = |m: String| LoadError::Decompress(m);
+    let declared = c.uncompressed_len as usize;
+    if declared > limits.max_uncompressed_bytes as usize {
+        return Err(LoadError::TooLarge {
             what: "a compressed frame's declared length",
-            limit,
-        },
-        DecompressError::Broken(m) => LoadError::Decompress(m),
-    })
+            limit: limits.max_uncompressed_bytes as usize,
+        });
+    }
+    // The window is bounded too, so a hostile frame header cannot make the decoder reserve
+    // more than the declared payload (plus the format's minimum window).
+    let window = (declared as u64).max(1 << 20);
+    let mut decoder =
+        ruzstd::decoding::StreamingDecoder::new_with_max_window_size(&c.bytes[..], window)
+            .map_err(|e| broken(e.to_string()))?;
+    let mut out = Vec::with_capacity(declared.min(1 << 20));
+    let read = (&mut decoder)
+        .take(declared as u64 + 1)
+        .read_to_end(&mut out)
+        .map_err(|e| broken(e.to_string()))?;
+    if read != declared {
+        return Err(broken(format!(
+            "it decompressed to {}{read} bytes, not the {declared} it declared",
+            if read > declared { "more than " } else { "" }
+        )));
+    }
+    Ok(out)
 }
 
 /// The request for a page: `GET` with the frame media type, the mode and, for a client that
@@ -618,17 +637,20 @@ impl PageStream {
             Frame::GuestModule(g) => StreamItem::GuestModule(g),
             Frame::GuestInput(i) => StreamItem::GuestInput(i),
             Frame::FirstFrame(c) => StreamItem::FirstFrame(decompress(&c, &self.limits)?),
-            Frame::Document(c) => self.data(DataKind::Document, &c)?,
-            Frame::Scene(c) => self.data(DataKind::Scene, &c)?,
+            Frame::Document(c) => self.data(DataKind::Document, &decompress(&c, &self.limits)?)?,
+            Frame::Scene(c) => self.data(DataKind::Scene, &decompress(&c, &self.limits)?)?,
+            // Not asked for (`page_request`), but the same page.
+            Frame::FirstFramePlain(raw) => StreamItem::FirstFrame(raw),
+            Frame::DocumentPlain(raw) => self.data(DataKind::Document, &raw)?,
+            Frame::ScenePlain(raw) => self.data(DataKind::Scene, &raw)?,
             Frame::GuestBytes(c) => StreamItem::GuestBytes(c),
             Frame::ServerPage(p) => StreamItem::ServerPage(p),
             Frame::ServerError(e) => StreamItem::ServerError(e),
         })
     }
 
-    fn data(&self, kind: DataKind, c: &Compressed) -> Result<StreamItem, LoadError> {
-        let bytes = decompress(c, &self.limits)?;
-        let data = PageData::decode(kind, &bytes).map_err(|e| LoadError::Frames(e.to_string()))?;
+    fn data(&self, kind: DataKind, bytes: &[u8]) -> Result<StreamItem, LoadError> {
+        let data = PageData::decode(kind, bytes).map_err(|e| LoadError::Frames(e.to_string()))?;
         Ok(StreamItem::Data {
             data,
             bytes: bytes.len(),
@@ -651,9 +673,9 @@ fn frame_kind(frame: &Frame) -> &'static str {
         Frame::RouteHeader(_) => "route header",
         Frame::GuestModule(_) => "guest module",
         Frame::GuestInput(_) => "guest input",
-        Frame::FirstFrame(_) => "first frame",
-        Frame::Document(_) => "document",
-        Frame::Scene(_) => "scene",
+        Frame::FirstFrame(_) | Frame::FirstFramePlain(_) => "first frame",
+        Frame::Document(_) | Frame::DocumentPlain(_) => "document",
+        Frame::Scene(_) | Frame::ScenePlain(_) => "scene",
         Frame::GuestBytes(_) => "guest bytes",
         Frame::ServerPage(_) => "server page",
         Frame::ServerError(_) => "server error",

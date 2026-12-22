@@ -14,6 +14,10 @@ export const MEDIA_MARKDOWN = "text/markdown; charset=utf-8";
 export const MEDIA_HTML = "text/html; charset=utf-8";
 /** `Content-Type` of a short plain-text answer. */
 export const MEDIA_TEXT = "text/plain; charset=utf-8";
+/** `Content-Type` of a script of the wasm shell. */
+export const MEDIA_SCRIPT = "text/javascript; charset=utf-8";
+/** `Content-Type` of the wasm shell's module. */
+export const MEDIA_WASM = "application/wasm";
 
 /** Request header: which frames a frame request wants (`full` or `frame`). */
 export const HEADER_MODE = "x-rweb-mode";
@@ -38,6 +42,9 @@ export const PATH_PREFIX = "/_rweb/";
 
 /** The path events requests go to. */
 export const PAGE_PATH = "/_rweb/page";
+
+/** The paths of the wasm shell's files start with this; the hash of the set and a file's name follow. */
+export const SHELL_PREFIX = "/_rweb/shell/";
 
 /** Whether `s` has the form of a page token (`docs/PROTOCOL.md`, section 4.10). */
 export function isToken(s: string): boolean {
@@ -84,6 +91,8 @@ interface MediaRange {
   ty: string;
   sub: string;
   q: number;
+  /** Its last `frames` parameter is `plain`. */
+  plain: boolean;
 }
 
 function mediaRange(text: string): MediaRange | undefined {
@@ -94,16 +103,19 @@ function mediaRange(text: string): MediaRange | undefined {
   const sub = first.trim().slice(slash + 1).trim();
   if (ty.length === 0 || sub.length === 0 || (ty === "*" && sub !== "*")) return undefined;
   let q = 1000;
+  let plain = false;
   for (const p of params) {
     const eq = p.indexOf("=");
     if (eq < 0) continue;
-    if (asciiLower(p.slice(0, eq).trim()) === "q") {
-      const v = quality(p.slice(eq + 1).trim());
+    const name = asciiLower(p.slice(0, eq).trim());
+    const value = p.slice(eq + 1).trim();
+    if (name === "q") {
+      const v = quality(value);
       if (v === undefined) return undefined;
       q = v;
-    }
+    } else if (name === "frames") plain = asciiLower(value) === "plain";
   }
-  return { ty, sub, q };
+  return { ty, sub, q, plain };
 }
 
 /** How specifically `r` matches `ty/sub`: 2 exactly, 1 `type/*`, 0 `*\/*`. */
@@ -112,6 +124,19 @@ function specificity(r: MediaRange, ty: string, sub: string): number | undefined
   if (asciiLower(r.ty) !== ty) return undefined;
   if (r.sub === "*") return 1;
   return asciiLower(r.sub) === sub ? 2 : undefined;
+}
+
+/** The range of `accept` that decides `rep`'s quality: the most specific one that matches it, and of equally specific ones the last. */
+function deciding(accept: string, rep: Representation): { range: MediaRange; s: number } | undefined {
+  const [ty, sub] = MEDIA[rep];
+  let found: { range: MediaRange; s: number } | undefined;
+  for (const text of accept.split(",")) {
+    const range = mediaRange(text);
+    if (range === undefined) continue;
+    const s = specificity(range, ty, sub);
+    if (s !== undefined && (found === undefined || s >= found.s)) found = { range, s };
+  }
+  return found;
 }
 
 /**
@@ -123,20 +148,37 @@ function specificity(r: MediaRange, ty: string, sub: string): number | undefined
  */
 export function negotiate(accept: string | undefined): Representation | undefined {
   if (accept === undefined) return "html";
-  const ranges = accept.split(",").map(mediaRange).filter((r) => r !== undefined);
   let best: { rep: Representation; q: number; s: number } | undefined;
   for (const rep of ["html", "markdown", "frame"] as const) {
-    const [ty, sub] = MEDIA[rep];
-    let score: { q: number; s: number } | undefined;
-    for (const r of ranges) {
-      const s = specificity(r, ty, sub);
-      // The most specific range decides; between equally specific ones, the last.
-      if (s !== undefined && (score === undefined || s >= score.s)) score = { q: r.q, s };
-    }
-    if (score === undefined || score.q === 0) continue;
-    if (best === undefined || score.q > best.q || (score.q === best.q && score.s > best.s)) best = { rep, ...score };
+    const found = deciding(accept, rep);
+    if (found === undefined || found.range.q === 0) continue;
+    const { s, range: { q } } = found;
+    if (best === undefined || q > best.q || (q === best.q && s > best.s)) best = { rep, q, s };
   }
   return best?.rep;
+}
+
+/**
+ * Whether the frame stream an `Accept` header asks for is one of plain frames (`docs/PROTOCOL.md`,
+ * section 4.11): when the range that decides its quality names its type in full, with the
+ * parameter `frames=plain`.
+ */
+export function plainFrames(accept: string | undefined): boolean {
+  const found = accept === undefined ? undefined : deciding(accept, "frame");
+  return found !== undefined && found.s === 2 && found.range.plain;
+}
+
+/** Whether the `Accept-Encoding` lines `values` take content coding `coding`: listed, or as `*`, with a quality that is not zero. */
+export function takesCoding(values: readonly string[], coding: string): boolean {
+  let named: boolean | undefined;
+  let any: boolean | undefined;
+  for (const item of values.flatMap((v) => v.split(","))) {
+    const [name = "", ...params] = item.split(";").map((s) => asciiLower(s.trim()));
+    const takes = !params.some((p) => /^q\s*=\s*0[0.]*$/.test(p));
+    if (name === coding) named = takes;
+    else if (name === "*") any = takes;
+  }
+  return named ?? any ?? false;
 }
 
 /** What a frame request asks for: the whole page, or its route header and first frame only. */

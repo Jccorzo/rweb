@@ -80,6 +80,20 @@ impl ControlKind {
         matches!(self, Self::Checkbox | Self::Switch)
     }
 
+    /// Whether what the user enters in it may be written down for the page that is started again
+    /// ([`Controls::entered`]). It may in every control there is; one that takes a secret, such as
+    /// a password, would answer no.
+    pub fn may_be_kept(self) -> bool {
+        match self {
+            Self::TextInput
+            | Self::TextArea
+            | Self::Checkbox
+            | Self::Switch
+            | Self::RadioGroup
+            | Self::Select => true,
+        }
+    }
+
     /// Whether its state is one of its options.
     pub fn is_list(self) -> bool {
         matches!(self, Self::RadioGroup | Self::Select)
@@ -501,6 +515,43 @@ impl Known {
     }
 }
 
+/// The operations of the snapshot [`Controls::entered`] writes, its nodes numbered from 1.
+#[derive(Default)]
+struct Kept {
+    ops: Vec<Op>,
+    last: Option<NodeId>,
+    children: BTreeMap<NodeId, u32>,
+}
+
+impl Kept {
+    /// A new node, in nothing yet.
+    fn node(&mut self, element: u32, fallback: u32, mut props: Vec<PropEntry>) -> NodeId {
+        let id = NodeId::after(self.last);
+        self.last = Some(id);
+        self.ops.push(Op::Create {
+            id,
+            element,
+            fallback,
+        });
+        if !props.is_empty() {
+            props.sort_by_key(PropEntry::tag);
+            self.ops.push(Op::Set { id, props });
+        }
+        id
+    }
+
+    /// Puts `child` last in `parent`.
+    fn put(&mut self, parent: NodeId, child: NodeId) {
+        let index = self.children.entry(parent).or_default();
+        self.ops.push(Op::Insert {
+            parent,
+            index: *index,
+            child,
+        });
+        *index += 1;
+    }
+}
+
 /// The user's side of a page's controls, and the focus. See the module documentation.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Controls {
@@ -677,6 +728,97 @@ impl Controls {
             });
         }
         out
+    }
+
+    /// What the user entered in these controls, those of `tree`, as a snapshot: each control
+    /// they changed, with what it shows and its edit count, in its form, and nothing else of the
+    /// page. `None` when they changed none. For a page that is started again where neither the
+    /// tree nor these controls can be kept (another document):
+    /// [`Controls::restarted_from`] reads it there.
+    ///
+    /// A control known by the same as a changed one ([`Restarted::moved`]) is there too, without
+    /// its state: which of the two it was has to stay unsaid.
+    pub fn entered(&self, tree: &Tree) -> Option<Vec<u8>> {
+        let mut same: BTreeMap<Known, Vec<NodeId>> = BTreeMap::new();
+        for (id, n, _) in tree.walk() {
+            if let Some(kind) = ControlKind::of(n.kind()).filter(|k| k.may_be_kept()) {
+                same.entry(Known::of(tree, id, kind)).or_default().push(id);
+            }
+        }
+        let changed = |id: &NodeId| self.controls.get(id).is_some_and(|c| c.edits > 0);
+        same.retain(|_, ids| ids.iter().any(changed));
+        if same.is_empty() {
+            return None;
+        }
+        let kept: BTreeSet<NodeId> = same.into_values().flatten().collect();
+        let mut out = Kept::default();
+        let root = out.node(Element::Box.tag(), 0, Vec::new());
+        let mut forms: BTreeMap<NodeId, NodeId> = BTreeMap::new();
+        for (id, n, _) in tree.walk().filter(|(id, ..)| kept.contains(id)) {
+            let named = |n: NodeId| {
+                let props = tree.get(n).map(|n| n.props());
+                let of = |prop, v: Option<&str>| {
+                    v.map(|v| PropEntry::Value(prop, Value::String(v.to_owned())))
+                };
+                [
+                    of(Prop::Key, props.and_then(|p| p.key())),
+                    of(Prop::Name, props.and_then(|p| p.name())),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+            };
+            let parent = match form_of(tree, id) {
+                None => root,
+                Some(form) => *forms.entry(form).or_insert_with(|| {
+                    let node = out.node(Element::Form.tag(), 0, named(form));
+                    out.put(root, node);
+                    node
+                }),
+            };
+            let mut props = named(id);
+            let (mut text, mut option) = (None, None);
+            if let Some(c) = self.controls.get(&id).filter(|c| c.edits > 0) {
+                match self.shown(tree, id).unwrap_or_else(|| c.value.clone()) {
+                    ControlValue::Text(t) => text = Some(t),
+                    ControlValue::Checked(on) => {
+                        props.push(PropEntry::Value(Prop::Checked, Value::Bool(on)));
+                    }
+                    ControlValue::Chosen(None) => {}
+                    ControlValue::Chosen(Some(v)) => {
+                        let value = PropEntry::Value(Prop::Value, Value::String(v));
+                        props.push(value.clone());
+                        option = Some(value);
+                    }
+                }
+                props.push(PropEntry::Value(Prop::Edits, Value::Count(c.edits)));
+            }
+            let (element, fallback) = n.kind().tags();
+            let control = out.node(element, fallback, props);
+            if let Some(text) = text {
+                out.ops.push(Op::Text { id: control, text });
+            }
+            // What a list shows is one of its options.
+            if let Some(value) = option {
+                let option = out.node(Element::Option.tag(), 0, vec![value]);
+                out.put(control, option);
+            }
+            out.put(parent, control);
+        }
+        out.ops.push(Op::Root { id: root });
+        Some(crate::op::encode(&out.ops))
+    }
+
+    /// [`Controls::restarted`] for `fresh`, when what the user entered in the page before is
+    /// known by the snapshot `entered` alone ([`Controls::entered`]), read within `limits`.
+    pub fn restarted_from(
+        entered: &[u8],
+        fresh: &Tree,
+        limits: &Limits,
+    ) -> Result<Restarted, Error> {
+        let (mut before, mut controls) = (Tree::new(), Self::waiting());
+        controls.apply(&mut before, BatchKind::Snapshot, entered, limits)?;
+        Ok(controls.restarted(&before, fresh))
     }
 
     /// Applies batch `bytes` to `tree` and these controls together: the one place a batch

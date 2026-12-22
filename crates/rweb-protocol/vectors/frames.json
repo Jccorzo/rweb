@@ -1,0 +1,42 @@
+{
+  "about": "The Accept header and the frame streams of docs/PROTOCOL.md, sections 1 and 4.11, which every server and reader must agree on. `accept`: a request's Accept (null: none), the representation it gets (null: a 406), and how the payloads of its frame stream would travel. `streams`: frames and the stream they make, in hex. `refused`: streams a reader refuses.",
+  "accept": [
+    {"accept": null, "gets": "html", "frames": "zstd"},
+    {"accept": "*/*", "gets": "html", "frames": "zstd"},
+    {"accept": "application/x-rweb-frame", "gets": "frame", "frames": "zstd"},
+    {"accept": "application/x-rweb-frame;frames=plain", "gets": "frame", "frames": "plain"},
+    {"accept": "Application/X-Rweb-Frame ; Frames = PLAIN", "gets": "frame", "frames": "plain"},
+    {"accept": "application/x-rweb-frame;q=0.5;frames=plain", "gets": "frame", "frames": "plain"},
+    {"accept": "application/x-rweb-frame;frames=plain;q=0.5", "gets": "frame", "frames": "plain"},
+    {"accept": "application/x-rweb-frame;frames=zstd", "gets": "frame", "frames": "zstd"},
+    {"accept": "application/x-rweb-frame;frames", "gets": "frame", "frames": "zstd"},
+    {"accept": "application/x-rweb-frame;frames=", "gets": "frame", "frames": "zstd"},
+    {"accept": "application/x-rweb-frame;frames=plain;frames=zstd", "gets": "frame", "frames": "zstd"},
+    {"accept": "application/x-rweb-frame;frames=zstd;frames=plain", "gets": "frame", "frames": "plain"},
+    {"accept": "application/x-rweb-frame;frames=plain, application/x-rweb-frame", "gets": "frame", "frames": "zstd"},
+    {"accept": "application/x-rweb-frame, application/x-rweb-frame;frames=plain", "gets": "frame", "frames": "plain"},
+    {"accept": "application/x-rweb-frame;frames=plain, application/*, */*", "gets": "frame", "frames": "plain"},
+    {"accept": "application/*;frames=plain, text/*;q=0", "gets": "frame", "frames": "zstd"},
+    {"accept": "application/x-rweb-frame;frames=plain;q=2, application/*, text/*;q=0", "gets": "frame", "frames": "zstd"},
+    {"accept": "application/x-rweb-frame;frames=plain;q=0.5, text/html", "gets": "html", "frames": "plain"},
+    {"accept": "text/html;frames=plain", "gets": "html", "frames": "zstd"},
+    {"accept": "application/x-rweb-frame;frames=plain;q=0", "gets": null, "frames": "plain"}
+  ],
+  "streams": [
+    {"name": "a page its server drives, for a client that asked for plain frames", "flags": 0, "frames": [{"kind": "ROUTE_HEADER", "target": "/orders/{id}/actions", "capabilities": 0}, {"kind": "FIRST_FRAME", "payload": "02030101000e0101"}, {"kind": "SERVER_PAGE", "token": "tok_en-1", "busy": true}], "bytes": "525745420200011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e730000000047080000000800000002030101000e0101460d0000000d00000008000000746f6b5f656e2d3101"},
+    {"name": "the same page for a client that did not ask", "flags": 0, "frames": [{"kind": "ROUTE_HEADER", "target": "/orders/{id}/actions", "capabilities": 0}, {"kind": "FIRST_FRAME_ZSTD", "payload": "28b52ffd200841000002030101000e0101", "uncompressed": 8}, {"kind": "SERVER_PAGE", "token": "tok_en-1", "busy": true}], "bytes": "525745420200011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e730000000042080000001100000028b52ffd200841000002030101000e0101460d0000000d00000008000000746f6b5f656e2d3101"},
+    {"name": "a page without logic, plain", "flags": 0, "frames": [{"kind": "ROUTE_HEADER", "target": "/orders/{id}/actions", "capabilities": 0}, {"kind": "FIRST_FRAME", "payload": "02030101000e0101"}], "bytes": "525745420200011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e730000000047080000000800000002030101000e0101"},
+    {"name": "its first frame alone, plain", "flags": 16, "frames": [{"kind": "ROUTE_HEADER", "target": "/orders/{id}/actions", "capabilities": 0}, {"kind": "FIRST_FRAME", "payload": "02030101000e0101"}], "bytes": "525745420210011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e730000000047080000000800000002030101000e0101"},
+    {"name": "a page that could not be started", "flags": 0, "frames": [{"kind": "ROUTE_HEADER", "target": "/orders/{id}/actions", "capabilities": 0}, {"kind": "SERVER_ERROR", "status": 503, "message": "full"}], "bytes": "525745420200011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e73000000007f0600000006000000f70166756c6c"},
+    {"name": "a document page, plain", "flags": 32, "frames": [{"kind": "ROUTE_HEADER", "target": "/orders/{id}/actions", "capabilities": 0}, {"kind": "DOCUMENT", "payload": "010203"}], "bytes": "525745420220011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e7300000000480300000003000000010203"},
+    {"name": "a scene page, plain", "flags": 32, "frames": [{"kind": "ROUTE_HEADER", "target": "/orders/{id}/actions", "capabilities": 0}, {"kind": "SCENE", "payload": "0405"}], "bytes": "525745420220011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e73000000004902000000020000000405"}
+  ],
+  "refused": [
+    {"name": "a plain first frame whose two lengths differ", "bytes": "525745420200011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e730000000047090000000800000002030101000e0101"},
+    {"name": "a first frame twice, compressed and plain", "bytes": "525745420200011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e730000000042080000001100000028b52ffd200841000002030101000e010147080000000800000002030101000e0101"},
+    {"name": "a first frame twice, plain and compressed", "bytes": "525745420200011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e730000000047080000000800000002030101000e010142080000001100000028b52ffd200841000002030101000e0101"},
+    {"name": "a plain first frame before the route header", "bytes": "52574542020047080000000800000002030101000e0101"},
+    {"name": "a plain document in an interactive page's stream", "bytes": "525745420200011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e730000000048010000000100000001"},
+    {"name": "a plain first frame in a stream of page data", "bytes": "525745420220011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e730000000047080000000800000002030101000e0101"}
+  ]
+}

@@ -6,14 +6,18 @@
 //! A script put into the page before any of its own ([`DRIVE`]) sees each request of the
 //! exchange as the shell makes it, and does with its answer what a check asks for: holds it at
 //! a gate the check opens, loses it, or puts other bytes in its place. On an address ending in
-//! `?held` the page's stream waits at a gate too. The server is the real
+//! `?held` the page's stream waits at a gate too, and on one ending in `?late` the shell's module
+//! does. The server is the real
 //! one and gets every request, so what the page shows at the end says what became of a click
 //! there. The page's long timers (an answer's time bound) pass when a check says so.
+//!
+//! How many instances a view of such a page makes, the server says itself ([`instances`]).
 
 use std::time::Instant;
 
 use serde_json::{Value, json};
 
+use rweb_runtime::guest::STARTED_AGAIN;
 use rweb_view::guest::answer::{AnswerRecord, OUTPUT};
 use rweb_view::guest::{Input, decode_input, encode_batch};
 use rweb_view::{BatchKind, Event, Limits, NodeId, decode_events};
@@ -24,13 +28,14 @@ use super::{
 };
 use crate::chrome::Chrome;
 use crate::error::{Error, Result};
+use crate::server::Server;
 
 /// See the module: `__rwebDriven` counts and keeps what the shell does and holds what the next
 /// answers become (`fates`).
 const DRIVE: &str = r#"if (/\/(actions|about|delivery|archive)$/.test(location.pathname)) {
   window.__rwebKey = (key) => document.querySelector(`[data-rweb-id="${key}"]`);
   const d = (window.__rwebDriven = {
-    opened: 0, workers: 0, modules: 0, sent: [], fates: [], timers: new Map(), held: null,
+    opened: 0, named: 0, left: 0, workers: 0, modules: 0, sent: [], fates: [], timers: new Map(), held: null,
     hold() {
       const g = (d.held = { back: false });
       const open = new Promise((resolve) => { g.go = resolve; });
@@ -72,7 +77,20 @@ const DRIVE: &str = r#"if (/\/(actions|about|delivery|archive)$/.test(location.p
       d.workers++;
     }
   };
-  const { compileStreaming } = WebAssembly;
+  const { compileStreaming, instantiateStreaming } = WebAssembly;
+  if (location.search === '?late') {
+    const late = new Promise((resolve) => { d.late = resolve; });
+    WebAssembly.instantiateStreaming = async (...a) => {
+      await late;
+      return instantiateStreaming.apply(WebAssembly, a);
+    };
+  }
+  // The loader stops reading the page's stream once that named the page's instance.
+  const { cancel } = ReadableStreamDefaultReader.prototype;
+  ReadableStreamDefaultReader.prototype.cancel = function (...a) {
+    d.named++;
+    return cancel.apply(this, a);
+  };
   WebAssembly.compileStreaming = (...a) => {
     d.modules++;
     return compileStreaming.apply(WebAssembly, a);
@@ -95,6 +113,7 @@ const DRIVE: &str = r#"if (/\/(actions|about|delivery|archive)$/.test(location.p
       const answer = send();
       return location.search === '?held' ? open.then(() => answer) : answer;
     }
+    if (r.headers.has('x-rweb-leave')) d.left++;
     if (!r.headers.has('x-rweb-seq')) return send();
     const sent = { page: r.headers.get('x-rweb-page'), seq: r.headers.get('x-rweb-seq') };
     d.sent.push(sent);
@@ -205,13 +224,13 @@ fn next_document(c: &mut Chrome, before: f64, ready: &str) -> Result<()> {
     let expression = format!("performance.timeOrigin !== {before} && {ready}");
     loop {
         // Between two documents there is nothing to ask: that is "not yet".
-        let seen = c.evaluate(&expression, deadline);
+        let seen = c.evaluate(&expression, deadline + WAIT);
         if matches!(seen, Ok(Value::Bool(true))) {
             return Ok(());
         }
         if Instant::now() >= deadline {
             return Err(Error::new(format!(
-                "no other document with `{ready}` within {}s (saw {seen:?})",
+                "deadlock guard: no other document with `{ready}` within {}s (saw {seen:?})",
                 WAIT.as_secs()
             )));
         }
@@ -395,9 +414,171 @@ pub fn driven(c: &mut Chrome, base: &str) -> Vec<Outcome> {
 
 type Check = fn(&mut Chrome, &str) -> Result<()>;
 
+/// How many instances the server makes for the views of a page it drives, by its own count
+/// (`server` counts: [`Server::live_pages`]): one for a page that is live, and none for a page
+/// that is not, however it was asked for.
+pub fn instances(c: &mut Chrome, base: &str, server: &mut Server) -> Vec<Outcome> {
+    let ready = c
+        .call("Network.enable", json!({}), Instant::now() + WAIT)
+        .and_then(|_| scripted(c));
+    if let Err(e) = ready {
+        return vec![outcome("the pages a server drives are counted", Err(e))];
+    }
+    type Check = fn(&mut Chrome, &str, &mut Server) -> Result<()>;
+    let checks: [(&'static str, Check); 4] = [
+        (
+            "a view of a page its server drives is one instance there, by the server's count: \
+             loaded, loaded again, left (none) and gone back to",
+            one_a_view,
+        ),
+        (
+            "a page left before the shell is in leaves none; gone back to, it is live and is one",
+            left_early,
+        ),
+        (
+            "where the shell cannot start, the HTML stays and no instance does",
+            no_shell,
+        ),
+        (
+            "with scripts off, such a page is asked for once, and is no instance",
+            no_scripts,
+        ),
+    ];
+    let checks = checks.into_iter();
+    checks
+        .map(|(name, check)| outcome(name, check(c, base, server)))
+        .collect()
+}
+
+/// Waits until `server` keeps `expected` pages.
+fn counted(server: &mut Server, expected: usize) -> Result<()> {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let live = server.live_pages()?;
+        if live == expected {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::new(format!(
+                "the server keeps {live} pages, not {expected}"
+            )));
+        }
+        std::thread::sleep(crate::chrome::POLL);
+    }
+}
+
+/// Fails unless the page shown is live, was asked for once, and is all its server keeps.
+fn the_only_one(c: &mut Chrome, server: &mut Server) -> Result<()> {
+    wait_for(c, &format!("{QUIET} && __rwebDriven.opened === 1"))?;
+    counted(server, 1)?;
+    press(c, "refresh")?;
+    status(c, "Ada: ")
+}
+
+/// Loads a page that nothing drives.
+fn away(c: &mut Chrome, base: &str) -> Result<()> {
+    load(
+        c,
+        &format!("{base}{}", super::DOCUMENT),
+        "document.readyState === 'complete'",
+    )
+}
+
+/// Goes back, to a document that is `ready`: a new one, or the one that was left.
+fn back(c: &mut Chrome, ready: &str) -> Result<()> {
+    let here = document(c)?;
+    run(c, "history.back()")?;
+    next_document(c, here, ready)
+}
+
+fn one_a_view(c: &mut Chrome, base: &str, server: &mut Server) -> Result<()> {
+    live(c, base, 1)?;
+    // None went before it: a second one would be there by now.
+    let live = server.live_pages()?;
+    if live != 1 {
+        return Err(Error::new(format!("one load made {live} instances")));
+    }
+    the_only_one(c, server)?;
+    let before = document(c)?;
+    c.call("Page.reload", json!({}), Instant::now() + WAIT)?;
+    next_document(c, before, QUIET)?;
+    the_only_one(c, server)?;
+    away(c, base)?;
+    counted(server, 0)?;
+    let here = document(c)?;
+    back(c, &format!("performance.timeOrigin > {here} && {QUIET}"))?;
+    the_only_one(c, server)?;
+    away(c, base)?;
+    counted(server, 0)
+}
+
+fn left_early(c: &mut Chrome, base: &str, server: &mut Server) -> Result<()> {
+    let url = format!("{base}{}?late", super::PAGE);
+    load(c, &url, "__rwebDriven.named === 1")?;
+    counted(server, 1)?;
+    away(c, base)?;
+    counted(server, 0)?;
+    back(c, "typeof __rwebDriven.late === 'function'")?;
+    run(c, "__rwebDriven.late()")?;
+    wait_for(c, QUIET)?;
+    counted(server, 1)?;
+    press(c, "refresh")?;
+    status(c, "Ada: ")?;
+    away(c, base)?;
+    counted(server, 0)
+}
+
+fn no_shell(c: &mut Chrome, base: &str, server: &mut Server) -> Result<()> {
+    let block = |c: &mut Chrome, urls: &[&str]| {
+        let urls = json!({ "urls": urls });
+        c.call("Network.setBlockedURLs", urls, Instant::now() + WAIT)
+    };
+    block(c, &["*_bg.wasm"])?;
+    let url = format!("{base}{}", super::PAGE);
+    let checked = load(
+        c,
+        &url,
+        "__rwebDriven.opened === 1 && __rwebDriven.left === 1",
+    )
+    .and_then(|()| counted(server, 0))
+    .and_then(|()| status(c, "Order #1"));
+    block(c, &[])?;
+    checked
+}
+
+fn no_scripts(c: &mut Chrome, base: &str, server: &mut Server) -> Result<()> {
+    let scripts = |c: &mut Chrome, off: bool| {
+        let value = json!({ "value": off });
+        let method = "Emulation.setScriptExecutionDisabled";
+        c.call(method, value, Instant::now() + WAIT)
+    };
+    let url = format!("{base}{}", super::PAGE);
+    away(c, base)?;
+    c.keep_events("Network.");
+    c.take_events();
+    scripts(c, true)?;
+    let loaded = load(c, &url, "document.readyState === 'complete'").and_then(|()| {
+        // The check's own script runs all the same.
+        let none = "performance.getEntriesByName('rweb-loader').length === 0";
+        expect(&c.evaluate(none, Instant::now() + WAIT)?, || {
+            "a script of the page ran".into()
+        })
+    });
+    scripts(c, false)?;
+    loaded?;
+    let made = super::requests(&c.take_events().0);
+    let asked = made.iter().filter(|(u, _)| *u == url).count();
+    if asked != 1 {
+        return Err(Error::new(format!(
+            "it was asked for {asked} times: {made:?}"
+        )));
+    }
+    counted(server, 0)
+}
+
 fn no_module(c: &mut Chrome, _: &str) -> Result<()> {
     let cold = cold_requests(c)?;
-    // The page's own address again, for its stream; that one the shell asks for.
+    // The page's own address again, for its stream; that one the loader asks for.
     let mut expected = cold.expected;
     expected.push(expected[0].clone());
     expected.sort();
@@ -679,7 +860,7 @@ pub fn form(c: &mut Chrome, base: &str) -> Vec<Outcome> {
     if !loaded_ok {
         return out;
     }
-    let checks: [(&'static str, Check); 4] = [
+    let checks: [(&'static str, Check); 6] = [
         (
             "text typed before such a form is live stays as typed, and its server hears of it once",
             typed_before_live,
@@ -695,9 +876,19 @@ pub fn form(c: &mut Chrome, base: &str) -> Vec<Outcome> {
             saved,
         ),
         (
-            "started again because its server no longer has it, it says that what was entered is \
-             gone, and does not submit by itself",
+            "a text longer than its input takes goes back, and the page says why until it takes \
+             one",
+            too_long,
+        ),
+        (
+            "started again because its server no longer has it, which Chrome does with an empty \
+             form, it keeps what was entered, says that it was, and does not submit by itself",
             started_again,
+        ),
+        (
+            "left for another page and gone back to, it keeps what was entered, which was in the \
+             tab's storage only on the way",
+            gone_back_to,
         ),
     ];
     for (name, check) in checks {
@@ -788,31 +979,99 @@ fn saved(c: &mut Chrome, _: &str) -> Result<()> {
     as_served(c)
 }
 
-/// A page that is loaded again is a new document, and Chrome does not fill in its form.
-fn started_again(c: &mut Chrome, base: &str) -> Result<()> {
-    let url = format!("{base}/orders/3/delivery");
-    let texts = "__rwebKey('recipient').value + '|' + __rwebKey('note').value";
-    load(c, &url, QUIET)?;
+/// Goes on with the page of [`saved`].
+fn too_long(c: &mut Chrome, _: &str) -> Result<()> {
+    press(c, "note")?;
+    // As a paste does.
+    let long = json!({ "text": "x".repeat(Limits::DEFAULT.max_input_bytes) });
+    c.call("Input.insertText", long, Instant::now() + WAIT)?;
+    notice(c, "That text was not taken: ")?;
+    typed(c, "note", "Ring twice.")?;
+    type_text(c, "!")?;
+    wait_for(c, "document.querySelector('.rweb-notice') === null")
+}
+
+/// What the text inputs of the form show.
+const TEXTS: &str = "__rwebKey('recipient').value + '|' + __rwebKey('note').value";
+
+/// Loads the form of order 3 with the shell's module at a gate, in every document of that address,
+/// and fills it in once it is live.
+fn filled_in(c: &mut Chrome, base: &str) -> Result<()> {
+    load(c, &format!("{base}/orders/3/delivery?late"), LATE)?;
+    run(c, "__rwebDriven.late()")?;
+    wait_for(c, QUIET)?;
     press(c, "recipient")?;
     type_text(c, "Grace")?;
     // The user leaves the recipient, which tells its server and brings the page's name.
+    click(c, "[data-rweb-id=\"window\"] label")?;
     press(c, "note")?;
     wait_for(c, &format!("__rwebDriven.sent.length > 0 && {QUIET}"))?;
     type_text(c, "Ring once.")?;
-    wait_for(c, &format!("{texts} === 'Grace|Ring once.'"))?;
+    wait_for(c, &format!("{TEXTS} === 'Grace|Ring once.'"))
+}
+
+/// The document is whole, and the shell's module waits at its gate.
+const LATE: &str = "document.readyState === 'complete' && typeof __rwebDriven.late === 'function'";
+
+/// The document that came for the one of [`filled_in`], by a load the shell made, waits at its gate
+/// with the form as Chrome shows it: empty. Then the shell comes in, and fills it in.
+fn as_filled_in(c: &mut Chrome, said: &str) -> Result<()> {
+    let read = format!(
+        "JSON.stringify([{TEXTS}, Object.keys(sessionStorage), \
+         performance.getEntriesByType('navigation')[0].type])"
+    );
+    let seen = c.evaluate(&read, Instant::now() + WAIT)?;
+    if seen.as_str() != Some("[\"|\",[\"rweb-kept\"],\"reload\"]") {
+        return Err(Error::new(format!(
+            "before the shell, the texts, the storage and the load are {seen}"
+        )));
+    }
+    run(c, "__rwebDriven.late()")?;
+    wait_for(c, QUIET)?;
+    let shown = format!(
+        "{TEXTS} === 'Grace|Ring once.' \
+         && __rwebKey('window').querySelector('input').checked \
+         && (document.querySelector('.rweb-notice')?.textContent ?? '') === {} \
+         && sessionStorage.length === 0",
+        json!(said)
+    );
+    expect(&c.evaluate(&shown, Instant::now() + WAIT)?, || {
+        "the form is not as it was filled in, a notice is another, or the storage is not empty"
+            .into()
+    })?;
+    // Its server hears of what it asked to hear of; nothing is submitted.
+    let sent = sent(c)?;
+    if sent
+        .iter()
+        .flat_map(|s| &s.what.1)
+        .any(|w| w.ends_with("submitted"))
+    {
+        return Err(Error::new("it was submitted again"));
+    }
+    press(c, "save")?;
+    outcome_text(c, "Saved.")
+}
+
+/// A page that is loaded again is a new document, and Chrome does not fill in its form.
+fn started_again(c: &mut Chrome, base: &str) -> Result<()> {
+    filled_in(c, base)?;
     forget(c)?;
     let before = document(c)?;
     press(c, "save")?;
-    next_document(c, before, QUIET)?;
-    notice(c, "started again")?;
-    notice(c, "What you had entered in it is gone.")?;
-    wait_for(c, &format!("{texts} === '|'"))?;
-    // The submit its server never took is not sent again.
-    exchange(c, &[])?;
-    // The page works: it is filled in and saved.
-    press(c, "recipient")?;
-    type_text(c, "Grace")?;
-    click(c, "[data-rweb-id=\"window\"] label")?;
-    press(c, "save")?;
-    outcome_text(c, "Saved.")
+    next_document(c, before, LATE)?;
+    as_filled_in(c, STARTED_AGAIN)
+}
+
+/// Chrome keeps the page in memory, form and all; nothing runs it any more, so the shell loads it
+/// again.
+fn gone_back_to(c: &mut Chrome, base: &str) -> Result<()> {
+    filled_in(c, base)?;
+    away(c, base)?;
+    expect(
+        &c.evaluate("sessionStorage.length === 0", Instant::now() + WAIT)?,
+        || "a page that was left wrote to the storage".into(),
+    )?;
+    let here = document(c)?;
+    back(c, &format!("performance.timeOrigin > {here} && {LATE}"))?;
+    as_filled_in(c, "")
 }

@@ -3,7 +3,8 @@
 //! last good frame where it had one, and leaves a well-behaved page beside it unaffected.
 //!
 //! Tests that wait for a time budget assert only that and why the guest stopped, never how
-//! long it took.
+//! long it took. The clock the budgets are on is held, and runs only while a test waits for a
+//! call that never ends ([`out_of_time`]): a call that ends is never stopped for being slow.
 
 use std::cell::RefCell;
 use std::future::Future;
@@ -125,7 +126,7 @@ fn setup_with(f: impl FnOnce(&mut RuntimeLimits)) -> Setup {
     let fetcher = Gated::default();
     Setup {
         rt: Runtime::new(Rc::new(fetcher.clone()), Rc::new(DefaultEmbedder), limits),
-        engine: Rc::new(WasmtimeEngine::new().unwrap()),
+        engine: Rc::new(WasmtimeEngine::with_time_held().unwrap()),
         fetcher,
     }
 }
@@ -162,6 +163,19 @@ fn stopped(page: &GuestPage) -> Option<StopReason> {
 fn click(page: &GuestPage) {
     assert!(page.click(NodeId::new(2).unwrap()));
     block_on(page.settle());
+}
+
+/// Settles `page`, whose next call never ends: time passes until its budget stops it.
+fn out_of_time(s: &Setup, page: &GuestPage) {
+    s.engine.let_time_pass();
+    block_on(page.settle());
+    s.engine.hold_time();
+}
+
+/// A click whose call never ends.
+fn endless_click(s: &Setup, page: &GuestPage) {
+    assert!(page.click(NodeId::new(2).unwrap()));
+    out_of_time(s, page);
 }
 
 /// A good page beside the hostile one still starts and answers clicks.
@@ -259,7 +273,7 @@ fn an_endless_loop_is_stopped_by_the_time_budget() {
         &guest("", "(loop $l (br $l)) (i32.const 0)", "(i32.const 0)"),
         &[],
     );
-    block_on(page.settle());
+    out_of_time(&s, &page);
     assert_eq!(stopped(&page), Some(StopReason::Budget));
     neighbour_still_works(&s);
 }
@@ -273,7 +287,7 @@ fn an_endless_loop_in_a_click_keeps_the_last_good_frame() {
         &[],
     );
     block_on(page.settle());
-    click(&page);
+    endless_click(&s, &page);
     assert_eq!(stopped(&page), Some(StopReason::Budget));
     assert!(shown(&page).contains("\"ok\""), "{}", shown(&page));
     assert!(page.banner().is_some());
@@ -292,7 +306,7 @@ fn a_start_function_that_never_ends_is_stopped_too() {
         ),
         &[],
     );
-    block_on(page.settle());
+    out_of_time(&s, &page);
     assert_eq!(stopped(&page), Some(StopReason::Budget));
 }
 
@@ -796,7 +810,7 @@ fn a_budget_still_stops_an_endless_guest_after_the_engine_sat_idle() {
         &[],
     );
     block_on(page.settle());
-    click(&page);
+    endless_click(&s, &page);
     assert_eq!(stopped(&page), Some(StopReason::Budget));
     assert_eq!(s.engine.running_deadlines(), 0);
 }
@@ -817,7 +831,15 @@ fn two_instances_with_overlapping_calls_both_meet_their_budget() {
     // clock for the other, which is still running.
     assert!(a.click(NodeId::new(2).unwrap()));
     assert!(b.click(NodeId::new(2).unwrap()));
-    join_both(a.settle(), b.settle());
+    let (mut on_a, mut on_b) = (Box::pin(a.settle()), Box::pin(b.settle()));
+    let mut cx = Context::from_waker(Waker::noop());
+    while short.engine.running_deadlines() < 2 {
+        assert!(on_a.as_mut().poll(&mut cx).is_pending());
+        assert!(on_b.as_mut().poll(&mut cx).is_pending());
+        std::thread::yield_now();
+    }
+    short.engine.let_time_pass();
+    join_both(on_a, on_b);
     assert_eq!(stopped(&a), Some(StopReason::Budget));
     assert_eq!(stopped(&b), Some(StopReason::Budget));
     assert_eq!(short.engine.running_deadlines(), 0);
@@ -869,7 +891,9 @@ fn the_running_deadlines_return_to_zero_on_every_outcome() {
     for (name, wat) in cases {
         let page = open(&s, wat, &[]);
         block_on(page.settle());
-        if page.state() == GuestState::Idle {
+        if *name == "the budget" {
+            endless_click(&s, &page);
+        } else if page.state() == GuestState::Idle {
             click(&page);
         }
         assert_eq!(
@@ -884,7 +908,7 @@ fn the_running_deadlines_return_to_zero_on_every_outcome() {
 #[test]
 fn a_call_after_its_instance_thread_ended_runs_no_deadline() {
     use rweb_runtime::guest::{Export, GuestEngine, InstanceLimits};
-    let engine = WasmtimeEngine::new().unwrap();
+    let engine = WasmtimeEngine::with_time_held().unwrap();
     let bytes = wat::parse_str(guest("", SNAPSHOT_OK, "(unreachable)")).unwrap();
     let module = VerifiedModule::verify(ModuleHash::of(&bytes), bytes, 1 << 20).unwrap();
     let compiled = block_on(engine.compile(module)).unwrap();

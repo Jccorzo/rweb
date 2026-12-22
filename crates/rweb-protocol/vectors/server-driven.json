@@ -43,6 +43,14 @@
       ]
     },
     {
+      "name": "a page asked for in plain frames",
+      "about": "Its first frame comes as it is, in the kind that says so, and what follows is as for any other page. (A client that takes a content coding may get the whole answer in it; this one takes none.)",
+      "steps": [
+        {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame;frames=plain"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true}, "shows": ["Clicked 0 times"]},
+        {"name": "a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 1 times"], "lacks": ["Clicked 0 times"]}
+      ]
+    },
+    {
       "name": "a number that is the next, the last again, or older",
       "about": "The last number again is a retry: its body is not applied again, and the answer is the page as it is now. An older number changes nothing, whatever comes with it.",
       "steps": [
