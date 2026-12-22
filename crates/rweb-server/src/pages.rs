@@ -1116,20 +1116,67 @@ pub(crate) fn site_of(req: &Parts) -> Option<String> {
     Some(host.to_ascii_lowercase())
 }
 
-/// Whether `req` comes from a page of its own site: an `Origin` whose host is the request's
-/// `Host`, and no `Sec-Fetch-Site` but `same-origin`.
+/// Whether `req` comes from a page of its own site: an `Origin` naming the request's `Host`
+/// ([`names_host`]), and no `Sec-Fetch-Site` but `same-origin`.
 fn same_origin(req: &Parts, site: &str) -> bool {
     let fetch_site = crate::http::header_str(req, "sec-fetch-site");
     if !matches!(fetch_site, Ok(None) | Ok(Some("same-origin"))) {
         return false;
     }
-    let Ok(Some(origin)) = crate::http::header_str(req, "origin") else {
+    matches!(crate::http::header_str(req, "origin"), Ok(Some(o)) if names_host(o, site))
+}
+
+/// Whether `origin` (an `Origin` header) names the host and port of `host` (the `Host` of the
+/// same request). Hosts compare without case; a port that either does not write is the default
+/// of the origin's scheme. An opaque origin, or one of a scheme other than `http` and `https`,
+/// names no host.
+fn names_host(origin: &str, host: &str) -> bool {
+    let Some((scheme, authority)) = origin.split_once("://") else {
         return false;
     };
-    let authority = origin
-        .strip_prefix("https://")
-        .or_else(|| origin.strip_prefix("http://"));
-    authority.is_some_and(|a| a.eq_ignore_ascii_case(site))
+    let default = if scheme.eq_ignore_ascii_case("https") {
+        "443"
+    } else if scheme.eq_ignore_ascii_case("http") {
+        "80"
+    } else {
+        return false;
+    };
+    match (host_and_port(authority), host_and_port(host)) {
+        (Some((a, a_port)), Some((b, b_port))) => {
+            a.eq_ignore_ascii_case(b) && a_port.unwrap_or(default) == b_port.unwrap_or(default)
+        }
+        _ => false,
+    }
+}
+
+/// The host and, if it is written, the port of `authority`: a name or an address (one of IPv6 in
+/// brackets), then `:` and digits. `None` for anything else, such as a user or a path.
+fn host_and_port(authority: &str) -> Option<(&str, Option<&str>)> {
+    let end = if authority.starts_with('[') {
+        authority.find(']')? + 1
+    } else {
+        authority.find(':').unwrap_or(authority.len())
+    };
+    let (host, port) = authority.split_at(end);
+    let is_host = match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        Some(address) => {
+            let ok = |b: u8| b.is_ascii_hexdigit() || b == b':' || b == b'.';
+            !address.is_empty() && address.bytes().all(ok)
+        }
+        None => {
+            let not = |b: u8| b.is_ascii_whitespace() || b"[]@/\\?#".contains(&b);
+            !host.is_empty() && !host.bytes().any(not)
+        }
+    };
+    if !is_host {
+        return None;
+    }
+    if port.is_empty() {
+        return Some((host, None));
+    }
+    let port = port.strip_prefix(':')?;
+    let is_port = !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit());
+    is_port.then_some((host, Some(port)))
 }
 
 fn refused() -> Response {
@@ -1298,6 +1345,47 @@ mod tests {
         assert_eq!(seq_verdict(4, 4), SeqVerdict::Retry);
         assert_eq!(seq_verdict(4, 3), SeqVerdict::Old);
         assert_eq!(seq_verdict(4, 7), SeqVerdict::Ahead);
+    }
+
+    #[test]
+    fn an_origin_names_its_host_with_ports_by_their_defaults() {
+        for (origin, host) in [
+            ("http://shop.test", "shop.test"),
+            ("http://shop.test", "shop.test:80"),
+            ("http://shop.test:80", "shop.test"),
+            ("https://shop.test:443", "shop.test"),
+            ("https://Shop.Test", "shop.TEST:443"),
+            ("HTTP://shop.test", "shop.test"),
+            ("http://127.0.0.1:8080", "127.0.0.1:8080"),
+            ("http://[::1]:8080", "[::1]:8080"),
+            ("http://[::1]", "[::1]:80"),
+        ] {
+            assert!(names_host(origin, host), "{origin} {host}");
+        }
+        for (origin, host) in [
+            ("null", "shop.test"),
+            ("", ""),
+            ("http://", ""),
+            ("shop.test", "shop.test"),
+            ("https://shop.test", "shop.test:80"),
+            ("http://shop.test:443", "shop.test"),
+            ("http://shop.test:8080", "shop.test"),
+            ("http://shop.test", "shop.test:8080"),
+            ("http://shop.test.evil.test", "shop.test"),
+            ("http://evil.test/shop.test", "shop.test"),
+            ("http://shop.test@evil.test", "evil.test"),
+            ("http://shop.test/", "shop.test"),
+            ("ftp://shop.test", "shop.test"),
+            ("http://shop.test, http://evil.test", "shop.test"),
+            ("http://shop.test", "shop.test, evil.test"),
+            ("http://shop.test:", "shop.test"),
+            ("http://shop.test:80:80", "shop.test"),
+            ("http://[::1", "[::1"),
+            ("http://[]", "[]"),
+            ("http://::1", "::1"),
+        ] {
+            assert!(!names_host(origin, host), "{origin} {host}");
+        }
     }
 
     #[test]
