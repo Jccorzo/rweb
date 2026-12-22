@@ -33,7 +33,10 @@ use rweb_protocol::{Capability, FrameLimits};
 use rweb_view::guest::answer::{AnswerRecord, ended};
 use rweb_view::guest::{Command, Input, Logs, Output, Request, Response, decode_input};
 use rweb_view::vocab::Outcome;
-use rweb_view::{Action, BatchKind, Event, Limits, NodeId, decode_events, encode, parse_ops};
+use rweb_view::{
+    Action, BatchKind, Controls, Event, Limits, NodeId, RowRange, Tree, decode_events, encode,
+    parse_ops,
+};
 
 const TOKEN: &str = "a-token-of-the-test";
 const QUIET: AnswerRecord = AnswerRecord::End { busy: false };
@@ -675,6 +678,136 @@ fn one_request_at_a_time_and_what_waits_goes_together_in_the_next() {
     let events: Vec<usize> = live.sent().iter().map(events_in).collect();
     assert_eq!(events, [1, 2]);
     assert_eq!(live.shown(), "3");
+}
+
+/// The viewport events a request carries: which list, and from which row to which.
+fn rows_in(r: &ServerRequest) -> Vec<(u32, u32, u32)> {
+    let events = decode_input(&r.body).unwrap().into_iter().map(|i| match i {
+        Input::Events(e) => decode_events(&e, &Limits::DEFAULT).unwrap(),
+        other => panic!("{other:?}"),
+    });
+    let rows = events.flatten().filter_map(|e| match e {
+        Event::Viewport { node, rows } => Some((node.get(), rows.first, rows.last)),
+        _ => None,
+    });
+    rows.collect()
+}
+
+#[test]
+fn the_rows_lists_need_are_asked_for_in_the_next_call_the_newest_range_only() {
+    let live = Live::open();
+    let rows = |first, last| RowRange { first, last };
+    // The page shows no list yet.
+    assert!(!live.driver.viewport(node(1), rows(0, 9)));
+    assert!(!live.driver.viewport(node(10), rows(0, 9)));
+    let list = |id: u32| {
+        format!(
+            "create {id} list fallback=box\nset {id} total_rows=100 row_height=20\n\
+             create {0} list_rest fallback=box\ninsert {id} 0 {0}\ninsert 1 0 {id}\n",
+            id + 1
+        )
+    };
+    let lists = ops(&format!("{}{}", list(10), list(20)));
+    live.answer_with(&[output((BatchKind::Patch, lists), Vec::new()), QUIET]);
+    live.click_and_settle();
+    assert!(!live.driver.has_work());
+
+    // Asked at once when nothing is on its way.
+    let answer = live.answer();
+    assert!(live.driver.viewport(node(10), rows(0, 40)));
+    let mut work = live.settle();
+    assert!(poll_once(&mut work).is_none());
+    assert_eq!(rows_in(&live.sent()[1]), [(10, 0, 40)]);
+    // The user goes on scrolling while the answer is on its way: what each list needs last is
+    // what the next call asks for, once, and only rows it has.
+    for last in [60, 80, 120] {
+        assert!(live.driver.viewport(node(10), rows(last - 40, last)));
+        assert!(live.driver.viewport(node(20), rows(0, last)));
+    }
+    assert!(live.driver.viewport(node(10), rows(50, 200)));
+    assert!(
+        !live.driver.viewport(node(10), rows(100, 200)),
+        "no such row"
+    );
+    live.answer_with(&[QUIET]);
+    answer.push(&bytes_of(&[QUIET]));
+    assert!(poll_once(&mut work).is_some());
+    assert_eq!(rows_in(&live.sent()[2]), [(10, 50, 99), (20, 0, 99)]);
+
+    // With no room for more events, a list that asked already may still say it needs others.
+    live.script(Script::Never);
+    let full = GuestLimits::DEFAULT.max_queued_events;
+    live.click();
+    let mut work = live.settle();
+    assert!(poll_once(&mut work).is_none());
+    assert!(live.driver.viewport(node(10), rows(0, 9)));
+    for _ in 1..full {
+        live.click();
+    }
+    assert!(!live.driver.click(node(3)), "full");
+    assert!(!live.driver.viewport(node(20), rows(0, 9)));
+    assert!(live.driver.viewport(node(10), rows(5, 14)));
+    live.driver.stop(StopReason::Ended);
+    assert!(!live.driver.viewport(node(10), rows(0, 9)));
+}
+
+#[test]
+fn a_fast_scroll_is_a_few_events_however_long_an_answer_takes() {
+    // What every server takes in one request (docs/PROTOCOL.md, section 11.2).
+    const TAKEN: u32 = 2048;
+    let live = Live::open();
+    let rows = |first| RowRange {
+        first,
+        last: first + 20,
+    };
+    let list = |id: u32| {
+        format!(
+            "create {id} list fallback=box\nset {id} total_rows=100000 row_height=20\n\
+             create {0} list_rest fallback=box\ninsert {id} 0 {0}\ninsert 1 0 {id}\n",
+            id + 1
+        )
+    };
+    let lists = ops(&format!("{}{}", list(10), list(20)));
+    live.answer_with(&[output((BatchKind::Patch, lists), Vec::new()), QUIET]);
+    live.click_and_settle();
+
+    let answer = live.answer();
+    assert!(live.driver.viewport(node(10), rows(0)));
+    let mut work = live.settle();
+    assert!(poll_once(&mut work).is_none());
+    // More places than a request may hold events, passed while one answer is on its way.
+    for place in 1..=2 * TAKEN {
+        assert!(live.driver.viewport(node(10), rows(place * 10)));
+        assert!(live.driver.viewport(node(20), rows(place * 20)));
+        if place == TAKEN {
+            live.click();
+        }
+    }
+    live.answer_with(&[QUIET]);
+    answer.push(&bytes_of(&[QUIET]));
+    assert!(poll_once(&mut work).is_some());
+    let sent = live.sent();
+    assert_eq!(sent.len(), 3, "the rest went in one request");
+    let last = 2 * TAKEN;
+    let asked = [(10, last * 10), (20, last * 20)].map(|(list, row)| (list, row, row + 20));
+    assert_eq!(rows_in(&sent[2]), asked);
+    assert_eq!(events_in(&sent[2]), 3, "and the click");
+}
+
+#[test]
+fn a_frame_that_is_not_the_page_s_own_asks_for_no_rows() {
+    let live = Live::unstarted(false, ServerPageLimits::of(&GuestLimits::DEFAULT));
+    let mut shown = Tree::new();
+    let list = "create 10 list fallback=box\nset 10 total_rows=100 row_height=20\n\
+                create 11 list_rest fallback=box\ninsert 10 0 11\nroot 10";
+    shown.apply_snapshot(&ops(list), &Limits::DEFAULT).unwrap();
+    assert!(live.driver.adopt_frame(Rc::new(shown), Controls::waiting()));
+    let rows = RowRange { first: 0, last: 9 };
+    assert!(!live.driver.viewport(node(10), rows));
+    // Nothing waits for the page once it runs: whoever draws the list asks it then.
+    run(live.driver.start());
+    assert_eq!(live.shown(), "0");
+    assert!(!live.driver.has_work());
 }
 
 #[test]

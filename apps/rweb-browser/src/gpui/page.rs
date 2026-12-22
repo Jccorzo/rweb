@@ -20,6 +20,11 @@
 //! fetches it ahead, and the page is sent nothing. An image has its box from its first frame,
 //! and shows in it its pixels or, when it cannot, the text that stands for it.
 //!
+//! A scroll container is a box around an `Area`, and a long list the rows it holds with empty
+//! room between them for the others, so each is at its place among all the list has
+//! ([`crate::scroll`]). What the list says of the rows it does not hold is drawn only when
+//! nobody answers for them.
+//!
 //! What can be clicked can be reached with Tab, in tree order, and pressed with Enter or
 //! Space; disabled controls are skipped.
 //!
@@ -41,17 +46,20 @@ use gpui_kit::component::radio::Radio;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, BoxShadow, Context, ElementId, Entity, FocusHandle, FontWeight, MouseButton,
-    ObjectFit, Role, SharedString, StyleRefinement, Subscription, TestSupportExt as _, WeakEntity,
-    Window, canvas, div, img, px, rgba,
+    AnyElement, App, BoxShadow, Context, ElementId, Entity, FocusHandle, Focusable as _,
+    FontWeight, ObjectFit, Role, SharedString, StyleRefinement, Subscription, TestSupportExt as _,
+    WeakEntity, Window, canvas, div, img, px, rgba,
 };
 use rweb_flow::flat::style as text_style;
 use rweb_flow::gpui::{TextView, TextViews};
+use rweb_flow::units::Lu;
 use rweb_view::behaviour::{Shortcut, StateStyle};
 use rweb_view::{Action, ControlValue, Element, Node, NodeId, Tree};
 
 use super::images::{Look, PageImages};
+use super::scroll::{Area, Around, PageFocus, PageScrolls, to_px};
 use crate::page::{BoxStyle, Draw, Flow, Justify, PageFrame, StateLooks, draw, runs, text_under};
+use crate::scroll::{AreaId, Axis};
 
 use super::BrowserWindow;
 
@@ -93,10 +101,6 @@ struct Held {
 #[derive(Default)]
 pub(super) struct PageInputs {
     fields: HashMap<NodeId, Held>,
-    /// For each control whose focus is on a part of it (a checkbox's mark, a select's row) and
-    /// whose page says how it looks then: what is around that part, and whether the focus is in
-    /// it and shows.
-    around: HashMap<NodeId, (FocusHandle, bool)>,
 }
 
 /// What the page says of one text input, as [`sync_state`] gives it to its field.
@@ -114,7 +118,7 @@ struct Given {
 impl PageInputs {
     /// Forgets every field: another page shows.
     pub(super) fn clear(&mut self) {
-        *self = Self::default();
+        self.fields.clear();
     }
 
     /// The page was started again, and `moved` says where each of its controls is now (its node
@@ -145,7 +149,6 @@ impl PageInputs {
         self.fields.retain(|id, held| {
             tree.get(*id).and_then(text_field) == Some(matches!(held.field, Field::Lines(_)))
         });
-        self.sync_around(tree, window, cx);
         for (id, n, _) in tree.walk() {
             let Draw::Input {
                 multi_line,
@@ -207,25 +210,6 @@ impl PageInputs {
         }
     }
 
-    fn sync_around(&mut self, tree: &Tree, window: &Window, cx: &mut Context<BrowserWindow>) {
-        let mut before = std::mem::take(&mut self.around);
-        for (id, n, _) in tree.walk() {
-            let has_parts = matches!(
-                draw(n),
-                Draw::Check { .. } | Draw::List { select: true, .. }
-            );
-            if !has_parts || StateLooks::of(n).focus.is_empty() {
-                continue;
-            }
-            let handle = match before.remove(&id) {
-                Some((handle, _)) => handle,
-                None => cx.focus_handle(),
-            };
-            let shows = window.last_input_was_keyboard() && handle.contains_focused(window, cx);
-            self.around.insert(id, (handle, shows));
-        }
-    }
-
     /// Puts what the page holds for node `id` back in its field, with the caret where the
     /// refused edit began: an edit the page refused (a value past its bounds) does not stay
     /// on screen.
@@ -250,6 +234,20 @@ impl PageInputs {
             Some(Field::Lines(s)) => revert!(s),
             None => {}
         }
+    }
+}
+
+impl PageInputs {
+    /// The text input whose field has the focus.
+    pub(super) fn focused(&self, window: &Window, cx: &App) -> Option<NodeId> {
+        let has_it = |field: &Field| match field {
+            Field::Line(s) => s.read(cx).focus_handle(cx).is_focused(window),
+            Field::Lines(s) => s.read(cx).focus_handle(cx).is_focused(window),
+        };
+        let mut fields = self.fields.iter();
+        fields
+            .find(|(_, held)| has_it(&held.field))
+            .map(|(id, _)| *id)
     }
 }
 
@@ -344,6 +342,14 @@ pub(super) struct Drawn<'a> {
     pub(super) texts: &'a TextViews,
     /// Its links in view, which the frame notes.
     pub(super) links: &'a LinksInView,
+    /// Where it is scrolled to, and what the frame notes for it.
+    pub(super) scrolls: &'a PageScrolls,
+    /// The focus of its elements.
+    pub(super) focus: &'a PageFocus,
+    /// The node with the focus.
+    pub(super) focused: Option<NodeId>,
+    /// Whether the browser shows which one it is: the keyboard gave it the focus.
+    pub(super) focus_shows: bool,
 }
 
 /// The GPUI element for `frame` of browser tab `tab`, drawn with `drawn`; what the user does
@@ -399,7 +405,7 @@ impl Page<'_> {
         match draw(n) {
             Draw::Runs(style, heading) => {
                 let d = self.text(tree, n, id, &style, heading);
-                out.push(in_states(d, &looks, Own::default()).into_any_element());
+                out.push(in_states(d, &looks, false).into_any_element());
             }
             Draw::Link { style, href } => {
                 let mut kids = Vec::with_capacity(n.children().len());
@@ -412,13 +418,8 @@ impl Page<'_> {
                     .relative()
                     .id(element_id(n, id))
                     .test_support()
-                    .tab_index(0)
                     .children(kids);
-                let own = Own {
-                    focus: true,
-                    ..Own::default()
-                };
-                let d = in_states(keyed(d, n), &looks, own);
+                let d = in_states(self.focus(n, id).on(keyed(d, n), true), &looks, false);
                 out.push(self.link(href, name).on(d).into_any_element());
             }
             Draw::Image {
@@ -441,7 +442,7 @@ impl Page<'_> {
                         .role(Role::Image)
                         .aria_label(SharedString::from(name.to_owned()));
                 }
-                let d = in_states(d, &looks, Own::default());
+                let d = in_states(d, &looks, false);
                 out.push(match self.drawn.images.look(src) {
                     Look::Coming => d.into_any_element(),
                     Look::Pixels(image) => d
@@ -472,7 +473,7 @@ impl Page<'_> {
             Draw::Box(style) => {
                 let mut kids = Vec::with_capacity(n.children().len());
                 children(&mut kids);
-                out.push(page_box(n, id, &style, &looks, kids, tab, cx));
+                out.push(self.page_box(n, id, &style, kids));
             }
             Draw::Button {
                 style,
@@ -549,10 +550,8 @@ impl Page<'_> {
                 }
                 // The focus is the field's in it, and a text input always shows it.
                 let focused = self.frame.controls().focus().node() == Some(id);
-                out.push(
-                    in_states(lay_if(d, focused, &looks.focus), &looks, Own::default())
-                        .into_any_element(),
-                );
+                let d = lay_if(self.focus(n, id).noted(d), focused, &looks.focus);
+                out.push(in_states(d, &looks, false).into_any_element());
             }
             Draw::Check {
                 style,
@@ -595,15 +594,15 @@ impl Page<'_> {
                     .flex_row()
                     .items_center()
                     .gap(px(6.))
-                    .child(mark)
+                    .child(self.focus(n, id).around(mark))
                     .children(kids);
                 if !disabled {
                     d = d
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| this.click_page(tab, id, cx)));
                 }
-                let d = self.around(d, id, &looks);
-                out.push(in_states(d, &looks, Own::default()).into_any_element());
+                let d = lay_if(d, self.focus_shows_in(tree, id), &looks.focus);
+                out.push(in_states(d, &looks, false).into_any_element());
             }
             Draw::List {
                 style,
@@ -660,7 +659,7 @@ impl Page<'_> {
                         if off {
                             row
                         } else {
-                            row.tab_index(0).focus_visible(focus_ring)
+                            self.focus(o, c).on(row, true)
                         }
                     } else {
                         let mark = ElementId::NamedInteger("rweb-radio".into(), u64::from(c.get()));
@@ -675,7 +674,7 @@ impl Page<'_> {
                                 choose(this, &value, cx);
                             }));
                         }
-                        row.child(mark).child(label)
+                        row.child(self.focus(o, c).around(mark)).child(label)
                     };
                     if off {
                         row = row.opacity(0.55);
@@ -706,8 +705,30 @@ impl Page<'_> {
                 if let Some(label) = n.props().label() {
                     d = d.aria_label(SharedString::from(label.to_owned()));
                 }
-                let d = self.around(d.children(rows), id, &looks);
-                out.push(in_states(d, &looks, Own::default()).into_any_element());
+                let shows = select && self.focus_shows_in(tree, id);
+                let d = lay_if(d.children(rows), shows, &looks.focus);
+                out.push(in_states(d, &looks, false).into_any_element());
+            }
+            Draw::Scroll {
+                style,
+                content,
+                axis,
+                max_height,
+            } => {
+                let mut kids = Vec::with_capacity(n.children().len());
+                children(&mut kids);
+                out.push(self.scroll(tree, n, id, (&style, &content), axis, max_height, kids));
+            }
+            Draw::Rows(style) => out.push(self.rows(tree, n, id, &style)),
+            Draw::Row(style, index) => {
+                let mut kids = Vec::with_capacity(n.children().len());
+                children(&mut kids);
+                out.push(self.row(tree, n, id, &style, index, kids));
+            }
+            Draw::Rest(style) => {
+                let mut kids = Vec::with_capacity(n.children().len());
+                children(&mut kids);
+                out.push(self.page_box(n, id, &style, kids));
             }
             // Drawn by their list; an option elsewhere cannot be in a tree.
             Draw::Option { label, .. } => out.push(
@@ -766,21 +787,16 @@ impl Link {
 }
 
 impl Page<'_> {
-    /// `d`, the element of control `id`, around the part of it that takes the focus: as its page
-    /// says it looks while that part has it.
-    fn around<E>(&self, d: E, id: NodeId, looks: &StateLooks) -> E
-    where
-        E: StatefulInteractiveElement + Styled,
-    {
-        let Some((handle, shows)) = self.drawn.inputs.around.get(&id) else {
-            return d;
-        };
-        // It only knows whether the focus is in it: a press on it moves none to it.
-        let d = d
-            .track_focus(handle)
-            .tab_stop(false)
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
-        lay_if(d, *shows, &looks.focus)
+    /// Whether the focus is in the part of control `id` that takes it (a checkbox's mark, a
+    /// select's row), and shows.
+    fn focus_shows_in(&self, tree: &Tree, id: NodeId) -> bool {
+        self.drawn.focus_shows
+            && self.drawn.focused.is_some_and(|f| {
+                f == id
+                    || tree.get(f).is_some_and(|n| {
+                        matches!(draw(n), Draw::Option { .. }) && n.parent() == Some(id)
+                    })
+            })
     }
 
     /// Node `id` as a button around `kids`; one that is `inert` takes no click.
@@ -797,9 +813,6 @@ impl Page<'_> {
             .id(element_id(n, id))
             .test_support()
             .role(Role::Button)
-            // Still focusable while busy, so the focus is there when it is done.
-            .tab_index(0)
-            .tab_stop(!inert)
             .px(px(10.))
             .py(px(4.))
             .border(px(1.))
@@ -812,17 +825,15 @@ impl Page<'_> {
         if let Some(label) = n.props().label() {
             d = d.aria_label(SharedString::from(label.to_owned()));
         }
-        let d = keyed(d, n);
+        // Still focusable while busy, so the focus is there when it is done.
+        let d = self.focus(n, id).on(keyed(d, n), !inert);
         let looks = StateLooks::of(n);
-        let own = Own {
-            focus: true,
-            // A button whose page gave it a background keeps it.
-            button: !inert && style.background.is_none(),
-        };
+        // A button whose page gave it a background keeps it.
+        let darkens = !inert && style.background.is_none();
         if inert {
-            return in_states(d.opacity(0.55), &looks, own);
+            return in_states(d.opacity(0.55), &looks, darkens);
         }
-        in_states(d, &looks, own).cursor_pointer().on_click(
+        in_states(d, &looks, darkens).cursor_pointer().on_click(
             self.cx
                 .listener(move |this, _, _, cx| this.click_page(tab, id, cx)),
         )
@@ -870,13 +881,12 @@ impl Page<'_> {
             };
             let name = link.props().label().unwrap_or(&r.text).to_owned();
             let (key, node) = (element_id(link, r.node), r.node);
-            let link = self.link(href, name);
+            let (link, focus) = (self.link(href, name), self.focus(link, node));
             view = view.over(i, move |part, size| {
                 let d = div().relative().w(size.width).h(size.height);
                 if part == 0 {
                     let d = d.id(key.clone()).test_support();
-                    link.on(d.tab_index(0).focus_visible(focus_ring))
-                        .into_any_element()
+                    link.on(focus.on(d, true)).into_any_element()
                 } else {
                     // The rest of a link on several lines: the pointer's, not another link.
                     let part = SharedString::from(format!("rweb-link-{node}-{part}"));
@@ -898,6 +908,256 @@ impl Page<'_> {
         }
         .child(view)
     }
+
+    /// Box `id` of style `s` around `children`.
+    fn page_box(
+        &self,
+        n: &Node,
+        id: NodeId,
+        s: &BoxStyle,
+        children: Vec<AnyElement>,
+    ) -> AnyElement {
+        let tab = self.tab;
+        let d = styled(div(), s);
+        let p = n.props();
+        let clickable = p.clickable() == Some(true);
+        let label = p.label();
+        let looks = StateLooks::of(n);
+        // A box with an id is findable by it; a box without one gets its node as its GPUI id
+        // only when it needs one (for a label, a click or a state).
+        let element_id = match p.key() {
+            Some(key) => ElementId::Name(SharedString::from(key.to_owned())),
+            None if clickable || label.is_some() || !looks.is_empty() => {
+                ElementId::Integer(u64::from(id.get()))
+            }
+            None => return d.children(children).into_any_element(),
+        };
+        let mut d = d.id(element_id).test_support().children(children);
+        if let Some(label) = label {
+            d = d.aria_label(SharedString::from(label.to_owned()));
+        }
+        d = in_states(d, &looks, false);
+        if clickable {
+            d = self.focus(n, id).on(keyed(d, n), true).on_click(
+                self.cx
+                    .listener(move |this, _, _, cx| this.click_page(tab, id, cx)),
+            );
+        }
+        d.into_any_element()
+    }
+
+    /// Scroll container `id`: its box, and in it `children`, laid out as `content` says, seen
+    /// through the room there is.
+    #[allow(clippy::too_many_arguments)]
+    fn scroll(
+        &self,
+        tree: &Tree,
+        n: &Node,
+        id: NodeId,
+        (style, content): (&BoxStyle, &BoxStyle),
+        axis: Axis,
+        max_height: Option<f32>,
+        children: Vec<AnyElement>,
+    ) -> AnyElement {
+        let content = styled(div(), content).flex_none();
+        let content = match axis {
+            Axis::Vertical => content.w_full().children(children),
+            // Each as wide as it asks to be, and all as high as the highest.
+            Axis::Horizontal => content.children(
+                children
+                    .into_iter()
+                    .map(|c| div().flex().flex_none().child(c)),
+            ),
+        };
+        let around = Around {
+            scrolls: self.drawn.scrolls.clone(),
+            window: self.cx.weak_entity(),
+            tab: self.tab,
+        };
+        let mut d = styled(div(), style)
+            .id(element_id(n, id))
+            .test_support()
+            .overflow_hidden()
+            .child(Area::new(AreaId::Node(id), axis, around, content));
+        if let Some(most) = max_height {
+            d = d.max_h(px(most));
+        }
+        if let Some(label) = n.props().label() {
+            d = d
+                .role(Role::Group)
+                .aria_label(SharedString::from(label.to_owned()));
+        }
+        // The keys scroll what has the focus: a container with nothing in it to have it takes it
+        // itself, once there is more in it than shows.
+        let stop = self.drawn.scrolls.overflows(id) && !takes_focus_inside(tree, n);
+        self.focus(n, id).on(d, stop).into_any_element()
+    }
+
+    /// Long list `id`: the rows it holds, each at its place, with empty room for the others.
+    fn rows(&self, tree: &Tree, n: &Node, id: NodeId, style: &BoxStyle) -> AnyElement {
+        let scrolls = self.drawn.scrolls;
+        let mut rooms = scrolls.rooms(id).into_iter();
+        // The page is asked for the rows it does not hold, or they are said to be missing.
+        let asks = rooms.len() > 0;
+        let mut kids = Vec::with_capacity(n.children().len() * 2 + 1);
+        let mut room = |kids: &mut Vec<AnyElement>| {
+            if let Some(room) = rooms.next().filter(|r| *r > Lu::ZERO) {
+                kids.push(div().flex_none().h(to_px(room)).into_any_element());
+            }
+        };
+        for &c in n.children() {
+            match tree.get(c).map(draw) {
+                Some(Draw::Row(..)) => room(&mut kids),
+                Some(Draw::Rest(_)) if asks => continue,
+                _ => {}
+            }
+            self.node(tree, c, &mut kids);
+        }
+        room(&mut kids);
+        let mut d = styled(div(), style)
+            .flex_none()
+            .id(element_id(n, id))
+            .test_support()
+            .role(Role::List)
+            .children(kids);
+        if let Some(label) = n.props().label() {
+            d = d.aria_label(SharedString::from(label.to_owned()));
+        }
+        scrolls
+            .list(id, Lu::px(style.border_width), d)
+            .into_any_element()
+    }
+
+    /// Row `index` of a long list, node `id`, around `children`.
+    fn row(
+        &self,
+        tree: &Tree,
+        n: &Node,
+        id: NodeId,
+        style: &BoxStyle,
+        index: u32,
+        children: Vec<AnyElement>,
+    ) -> AnyElement {
+        let mut d = styled(div(), style)
+            .flex_none()
+            .id(element_id(n, id))
+            .test_support()
+            .role(Role::ListItem)
+            .aria_position_in_set(index as usize + 1)
+            .children(children);
+        if let Some(label) = n.props().label() {
+            d = d.aria_label(SharedString::from(label.to_owned()));
+        }
+        let Some(list) = n.parent() else {
+            return d.into_any_element();
+        };
+        if let Some(total) = tree.get(list).and_then(|l| l.props().total_rows()) {
+            d = d.aria_size_of_set(total as usize);
+        }
+        self.drawn.scrolls.row(list, index, d).into_any_element()
+    }
+
+    /// The focus of node `id`, which is `n`.
+    fn focus(&self, n: &Node, id: NodeId) -> NodeFocus {
+        NodeFocus {
+            node: id,
+            looks: StateLooks::of(n).focus,
+            handle: self.drawn.focus.get(id).cloned(),
+            has_it: (self.drawn.focused == Some(id)).then(|| self.drawn.scrolls.clone()),
+        }
+    }
+}
+
+/// How a node of the page may hold the focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Holds {
+    /// Its own element does: another in it may too, and then this one does not.
+    Itself,
+    /// Its element or one in it, which is no other node's.
+    Within,
+}
+
+/// Whether node `n` takes the focus, and how. Text inputs do too: which has it is their
+/// fields' to say ([`PageInputs::focused`]).
+pub(super) fn holds_focus(n: &Node) -> Option<Holds> {
+    match draw(n) {
+        Draw::Box(_) if n.props().clickable() == Some(true) => Some(Holds::Itself),
+        Draw::Link { .. }
+        | Draw::Button { .. }
+        | Draw::Disclosure { .. }
+        | Draw::Check { .. }
+        | Draw::Option { .. } => Some(Holds::Within),
+        Draw::Text(_) if crate::page::link(n).is_some() => Some(Holds::Within),
+        Draw::Scroll { .. } => Some(Holds::Itself),
+        _ => None,
+    }
+}
+
+/// Whether something in `n` can be reached with Tab.
+fn takes_focus_inside(tree: &Tree, n: &Node) -> bool {
+    let mut inside: Vec<NodeId> = n.children().to_vec();
+    while let Some(n) = inside.pop().and_then(|id| tree.get(id)) {
+        let takes_it = match draw(n) {
+            Draw::Input { disabled, .. }
+            | Draw::Disclosure { disabled, .. }
+            | Draw::Check { disabled, .. }
+            | Draw::Option { disabled, .. } => !disabled,
+            Draw::List { disabled: true, .. } => continue,
+            Draw::Button {
+                disabled, pending, ..
+            } => !(disabled || pending),
+            // It may have nothing to scroll.
+            Draw::Scroll { .. } => false,
+            _ => holds_focus(n).is_some(),
+        };
+        if takes_it {
+            return true;
+        }
+        inside.extend(n.children());
+    }
+    false
+}
+
+/// The focus of one node: its handle, and what notes where it is drawn while it has it.
+#[derive(Clone)]
+struct NodeFocus {
+    node: NodeId,
+    /// What the page declares of the node while it has the focus and the browser shows it.
+    looks: StateStyle,
+    handle: Option<FocusHandle>,
+    has_it: Option<PageScrolls>,
+}
+
+impl NodeFocus {
+    /// `d` taking the focus, with Tab too when `stop` is set, and drawn so when the keyboard
+    /// gave it: with the browser's ring, and what the page declares over it.
+    fn on<E>(&self, d: E, stop: bool) -> E
+    where
+        E: InteractiveElement + ParentElement + Styled,
+    {
+        let Some(handle) = &self.handle else { return d };
+        let handle = handle.clone().tab_index(0).tab_stop(stop);
+        let looks = self.looks;
+        let d = d.track_focus(&handle);
+        self.noted(d.focus_visible(move |s| lay(focus_ring(s), &looks)))
+    }
+
+    /// A box around `mark`, which takes the focus by itself.
+    fn around(&self, mark: impl IntoElement) -> gpui_kit::Div {
+        let d = div().child(mark);
+        self.noted(match &self.handle {
+            Some(handle) => d.track_focus(&handle.clone().tab_stop(false)),
+            None => d,
+        })
+    }
+
+    /// `d` noting where it is drawn while it has the focus.
+    fn noted<E: ParentElement + Styled>(&self, d: E) -> E {
+        match &self.has_it {
+            Some(scrolls) => d.relative().child(scrolls.focused(self.node)),
+            None => d,
+        }
+    }
 }
 
 /// How an element the keyboard moved the focus to is drawn. A page can give it another
@@ -907,46 +1167,32 @@ fn focus_ring(s: StyleRefinement) -> StyleRefinement {
     s.bg(rgba(0xdbe9_ffff)).shadow(vec![ring])
 }
 
-/// What the browser itself shows of the states of an element, under what its page declares.
-#[derive(Clone, Copy, Debug, Default)]
-struct Own {
-    /// It takes the focus: the ring.
-    focus: bool,
-    /// It is a button of the browser's look: darker under the pointer, and pressed.
-    button: bool,
-}
-
-/// `d` as it looks in each state: what the browser shows (`own`), and over it what the page
-/// declares (`looks`). The toolkit lays them in the vocabulary's order.
-fn in_states<E>(d: E, looks: &StateLooks, own: Own) -> E
+/// `d` as it looks under the pointer and pressed, and while the user cannot use it: what the page
+/// declares (`looks`), and under it, when it `darkens`, what the browser shows of a button of its
+/// own look. How it looks with the focus is [`NodeFocus::on`]'s. The toolkit lays them in the
+/// vocabulary's order.
+fn in_states<E>(d: E, looks: &StateLooks, darkens: bool) -> E
 where
     E: StatefulInteractiveElement + Styled,
 {
     let StateLooks {
         always,
-        focus,
         hover,
         pressed,
+        ..
     } = *looks;
     let mut d = lay(d, &always);
-    if own.focus {
-        d = d.focus_visible(move |s| lay(focus_ring(s), &focus));
-    }
-    if own.button || !hover.is_empty() {
+    if darkens || !hover.is_empty() {
         d = d.hover(move |s| {
-            let s = if own.button {
-                s.bg(rgba(0xe2e2_e2ff))
-            } else {
-                s
-            };
+            let s = if darkens { s.bg(rgba(0xe2e2_e2ff)) } else { s };
             lay(s, &hover)
         });
     }
     // What is pressed is under the pointer too: the page's background for that stays.
-    let darker = own.button && hover.background.is_none();
-    if darker || !pressed.is_empty() {
+    let darkens = darkens && hover.background.is_none();
+    if darkens || !pressed.is_empty() {
         d = d.active(move |s| {
-            let s = if darker { s.bg(rgba(0xd0d0_d0ff)) } else { s };
+            let s = if darkens { s.bg(rgba(0xd0d0_d0ff)) } else { s };
             lay(s, &pressed)
         });
     }
@@ -1051,43 +1297,4 @@ fn styled(mut d: gpui_kit::Div, s: &BoxStyle) -> gpui_kit::Div {
         d = d.border_color(rgba(c));
     }
     d
-}
-
-fn page_box(
-    n: &Node,
-    id: NodeId,
-    s: &BoxStyle,
-    looks: &StateLooks,
-    children: Vec<AnyElement>,
-    tab: u64,
-    cx: &Context<BrowserWindow>,
-) -> AnyElement {
-    let d = styled(div(), s);
-    let p = n.props();
-    let clickable = p.clickable() == Some(true);
-    let label = p.label();
-    // A box with an id is findable by it; a box without one gets its node as its GPUI id only
-    // when it needs one (for a label, a click or a state).
-    let element_id = match p.key() {
-        Some(key) => ElementId::Name(SharedString::from(key.to_owned())),
-        None if clickable || label.is_some() || !looks.is_empty() => {
-            ElementId::Integer(u64::from(id.get()))
-        }
-        None => return d.children(children).into_any_element(),
-    };
-    let mut d = d.id(element_id).test_support().children(children);
-    if let Some(label) = label {
-        d = d.aria_label(SharedString::from(label.to_owned()));
-    }
-    let own = Own {
-        focus: clickable,
-        ..Own::default()
-    };
-    d = in_states(d, looks, own);
-    if clickable {
-        d = keyed(d, n)
-            .tab_index(0)
-            .on_click(cx.listener(move |this, _, _, cx| this.click_page(tab, id, cx)));
-    }
-    d.into_any_element()
 }

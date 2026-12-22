@@ -118,15 +118,16 @@ module outside the set may run. Section 6 says what each host enforces.)
 
 The input of a call is one or more records. A host may deliver several in one call (the events
 and answers that queued while the guest was busy), in the order they happened; a text input's
-newest value takes the place of the one that waited (`docs/VIEW.md`, section 14, "What waits to be
-sent"). It may put each event in an `events` record of its own, or several in one: they mean the
-same. An `events` record that does not decode, or holds a submit past the format's bound, is not
-what a host sends: the guest gives up rather than let what the user did seem taken.
+newest value, and the rows a long list needs, take the place of those that waited (`docs/VIEW.md`,
+section 14, "What waits to be sent"). It may put each event in an `events` record of its own, or
+several in one: they mean the same. An `events` record that does not decode, or holds a submit
+past the format's bound, is not what a host sends: the guest gives up rather than let what the
+user did seem taken.
 
 | Tag | Record | Payload |
 |---|---|---|
 | 2 | `start` | the page (below); always alone, in the call of `rweb_start` |
-| 4 | `events` | view format event records: clicks, text inputs' values, changes of other controls and submits (`docs/VIEW.md`, section 2, events, and section 14) |
+| 4 | `events` | view format event records: clicks, text inputs' values, changes of other controls, submits and the rows long lists need (`docs/VIEW.md`, section 2, events, and sections 14 and 16) |
 | 6 | `response` | `request` (an integer), `outcome` (an integer), then the body (the rest) |
 | 8 | `resync` | empty: the host refused the last batch; this call's output must hold a snapshot |
 
@@ -139,8 +140,10 @@ no error, and the events after it still count. That is one whose node is gone, i
 more, is disabled now, or is a button drawn `pending`; a `value` or `change` of an input that is
 read-only, or that cannot hold what it says (text over its `max_length`, a line break in a
 single-line input, an option it does not have or that is disabled); a `change` of a disclosure with
-no `report`, which the page did not ask to hear of; and a `submit` of a form with no submitting
-button that is neither disabled nor pending. A page may draw between two events of one call or
+no `report`, which the page did not ask to hear of; a `submit` of a form with no submitting button
+that is neither disabled nor pending; and a `viewport` of a node that is no `list`, or for a range
+the list cannot have: rows past its `total_rows`, more of them than a list holds at once
+(`max_list_rows`), or a first one after the last. A page may draw between two events of one call or
 after the last: either way the output holds one batch. A `response` to a number the page did not
 ask, or that was answered already, is dropped.
 
@@ -340,7 +343,7 @@ by the rweb browser and the wasm shell alike):
 | output of one call | 16 MiB + 64 KiB (a whole batch and its requests) | the engine while the guest calls `output`, and the host again | the same (the worker while the guest calls `output`) |
 | requests in the output of one call | 64 | the host | the same |
 | requests waiting for their answer | 64 | the host | the same |
-| queued event records | 64 (while the guest is busy, more clicks, changes and submits do nothing; an input's newest value takes the place of its last one waiting) | the host | the same; clicks made before the guest starts wait in a queue of the same size |
+| queued event records | 64 (while the guest is busy, more clicks, changes and submits do nothing; an input's newest value, and the rows a list needs, take the place of the last ones waiting) | the host | the same; clicks made before the guest starts wait in a queue of the same size |
 | log lines of one call | 64, each cut at 4096 bytes | the host (`rweb_view::guest::log`) | the same (to the developer console) |
 | modules compiling at once | 1 per engine (one engine per browser process); the others wait their turn, first come first served | the engine | one per page |
 | self-description (section 10) | 64 KiB, at most 256 routes | the server, when it loads the module | the same |

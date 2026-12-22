@@ -20,6 +20,7 @@ const ACTIONS: &str = "/orders/{id}/actions";
 const DELIVERY: &str = "/orders/{id}/delivery";
 const ABOUT: &str = "/orders/{id}/about";
 const ITEMS: &str = "/orders/{id}/items";
+const ARCHIVE: &str = "/archive";
 const PAGE: &str = "/orders/1/actions";
 
 fn bundle() -> AppBundle {
@@ -60,6 +61,7 @@ fn module(padding: usize) -> GuestModule {
             DELIVERY.to_owned(),
             ABOUT.to_owned(),
             ITEMS.to_owned(),
+            ARCHIVE.to_owned(),
         ],
         build: app_build(),
     };

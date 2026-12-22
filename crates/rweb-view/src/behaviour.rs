@@ -1,5 +1,5 @@
 //! What a page declares ahead of time and the browser carries out by itself (`docs/VIEW.md`,
-//! section 16). None of it runs page code, and none of it sends the page anything by itself.
+//! section 17). None of it runs page code, and none of it sends the page anything by itself.
 //!
 //! **State styles**: how a node's look differs while the pointer is over it, while it has the
 //! focus, while it is pressed and while it is disabled ([`State`]). A drawing asks
@@ -286,7 +286,7 @@ pub struct Keystroke<'a> {
     pub other: bool,
 }
 
-/// A key a page binds: the value of a node's `shortcut` (`docs/VIEW.md`, section 16).
+/// A key a page binds: the value of a node's `shortcut` (`docs/VIEW.md`, section 17).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Shortcut {
     secondary: bool,

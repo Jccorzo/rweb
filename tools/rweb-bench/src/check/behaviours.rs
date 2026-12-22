@@ -1,5 +1,5 @@
 //! The checks of what a page declares and the browser carries out by itself
-//! (`docs/VIEW.md`, section 16), on the example's page of an order's items: how a node looks
+//! (`docs/VIEW.md`, section 17), on the example's page of an order's items: how a node looks
 //! under the pointer, pressed, focused and disabled, what a disclosure shows and hides, one
 //! report once the user paused, and the keys of its buttons. [`behaviours`] takes the page as
 //! its guest runs it and as its server drives it; [`plain`] without scripts.

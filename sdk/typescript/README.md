@@ -33,9 +33,10 @@ A page is data and plain functions:
   there is a `403`, a `LoadError` its own status, anything else a `500`.
 - `render(state)` draws it. It is called again after each change, and only what changed goes down.
 - `on` has its handlers: `click`, `value` (a text input's text), `change` (a checkbox, switch,
-  radio group or select) and `submit`, each by the `key` of the node it is about. A handler takes
-  the state, the event and a context, and gives the next state. In a list the rows' buttons share
-  one handler: `event.keys` are the keys on the way to the node, the row's among them.
+  radio group or select), `submit` and `viewport` (the rows a long list needs), each by the `key`
+  of the node it is about. A handler takes the state, the event and a context, and gives the next
+  state. In a list the rows' buttons share one handler: `event.keys` are the keys on the way to
+  the node, the row's among them.
 - `opened` runs once when a browser has the page, for what needs the browser.
 
 **Handlers run one at a time.** An event waits for the handler before it, and is dropped when the
@@ -56,6 +57,14 @@ changed it meanwhile. `submit` has `text(name)`, `on(name)` and `chosen(name)` f
 controls. A browser may send anything, so what an event brings is checked against the page's own
 view (an option that is there, a length within `max_length`), and what the text means is the
 handler's to check.
+
+**Long lists.** A `list` says how many rows it has (`total_rows`) and about how high one is
+(`row_height`), and holds `row`s, each with its `row_index` and a `key`, then a `list_rest` that
+says there are more. Its `viewport` handler gets `first` and `last`, the rows the browser needs
+now ([`docs/VIEW.md`](../../docs/VIEW.md), section 16): keep them in the state and draw those. The
+list as it was drawn last has all of them, at most 1,000: a range it does not have, because it got
+shorter meanwhile, is dropped, and the browser asks again. A `scroll` box needs no handler: the
+browser scrolls it.
 
 **Asking the browser.** `ctx.store.get`, `set` and `remove` use the origin's store in the browser
 (capability `OriginKvStore`), `ctx.navigate` sends it elsewhere (`Navigator`), and `ctx.log`
@@ -102,13 +111,14 @@ test says so.
   `button`, `text_input`, `select`, ...; `switch_`, whose name JavaScript keeps) takes the
   vocabulary's properties by name; `px`, `color` and `rgba` make lengths and colors. A description is checked before anything is
   written, and an error names the node by its path (`/1/0`) and its key. The rules on forms
-  (names unique in a form, options only in lists, and so on) and on text, links and images (runs
-  only in a paragraph or heading, which URLs a page may use, and so on) are among the checks.
+  (names unique in a form, options only in lists, and so on), on text, links and images (runs
+  only in a paragraph or heading, which URLs a page may use, and so on) and on long lists (each
+  row once, in order, within the total) are among the checks.
 - **Encoding.** `snapshot(desc)` is the canonical first frame. A `Producer` keeps the tree a
   reader holds: `render(desc)` gives a snapshot the first time and a patch after that, the
   same patch the Rust producer writes, which a Rust reader applies.
-- **Links that need nothing.** `link` and `link_box` lead to their `href`, which the browser
-  follows: they work on these pages, though nothing here answers an event.
+- **What needs no logic.** `link` and `link_box` lead to their `href`, which the browser
+  follows, and a `scroll` box scrolls: they work on pages without logic too.
 - **What the browser does by itself.** A node's looks under the pointer, pressed, focused and disabled
   (`hover_background` and the like), a `disclosure` that shows and hides the node its `toggles` names,
   a text input's `quiet_time` and a `shortcut` are properties: the browser carries them out and

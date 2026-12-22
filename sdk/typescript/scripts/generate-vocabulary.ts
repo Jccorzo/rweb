@@ -52,7 +52,7 @@ interface Vocabulary {
   commands: (Entry & { tag: number; payload: string; capability: string })[];
 }
 
-/** The lists of what a page declares and the browser carries out by itself (`docs/VIEW.md`, section 16). */
+/** The lists of what a page declares and the browser carries out by itself (`docs/VIEW.md`, section 17). */
 interface Behaviours {
   states: { name: string; doc: string }[];
   styles: string[];

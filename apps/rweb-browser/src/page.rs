@@ -17,7 +17,7 @@
 //! browser owns ([`rweb_view::Controls`]): a frame carries it with the tree
 //! ([`PageFrame::shown`]).
 //!
-//! What a page declares and the browser carries out (section 16) is drawn from the same two: what
+//! What a page declares and the browser carries out (section 17) is drawn from the same two: what
 //! differs in a node's look while the pointer is over it, while it is pressed, has the focus or is
 //! disabled ([`StateLooks`]), and which nodes a closed disclosure hides ([`PageFrame::hides`]).
 //!
@@ -25,6 +25,10 @@
 //! ([`runs`]), with white space collapsed as HTML collapses it. A link says where it leads
 //! ([`Draw::Link`], [`Run::href`]): the browser follows it as it follows a document's, with
 //! nothing sent to the page. An image has its size before its bytes ([`Draw::Image`]).
+//!
+//! A scroll container (section 16) is a box around a scroll area ([`Draw::Scroll`]), and a long
+//! list its rows, each at its place among all the list has ([`Draw::Rows`]). Where they are
+//! scrolled to is the browser's alone ([`crate::scroll`]).
 //!
 //! The tree enforces the bounds (depth, nodes, text and bytes), so a hostile page cannot
 //! exhaust the stack or the layout engine: a render past one never reaches the tree.
@@ -38,6 +42,8 @@ use rweb_view::{
     BatchKind, ControlKind, ControlValue, Controls, Element, Limits, Node, NodeId, NodeKind, Props,
     Tree,
 };
+
+use crate::scroll::{Axis, axis};
 
 /// How children are laid out.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -368,6 +374,24 @@ pub enum Draw<'a> {
         /// It cannot be chosen.
         disabled: bool,
     },
+    /// A scroll container: a box around what scrolls in it.
+    Scroll {
+        /// Its box, without how its content is laid out.
+        style: BoxStyle,
+        /// How its content is laid out, with the padding around it, which scrolls too.
+        content: BoxStyle,
+        /// The one direction it scrolls in.
+        axis: Axis,
+        /// The most it is high, in pixels.
+        max_height: Option<f32>,
+    },
+    /// A long list, its children one below the other, with room for the rows it does not hold.
+    Rows(BoxStyle),
+    /// Row `index` (counted from 0) of a long list: a box.
+    Row(BoxStyle, u32),
+    /// What a long list says of the rows it does not hold: a box, drawn only where nobody is
+    /// asked for them.
+    Rest(BoxStyle),
 }
 
 /// What `node` draws: the one function of a node's kind and properties the window uses.
@@ -427,6 +451,19 @@ pub fn draw(node: &Node) -> Draw<'_> {
             value: p.value().unwrap_or(""),
             disabled,
         },
+        Some(Element::Scroll) => {
+            let axis = axis(p.scroll_axis());
+            let (style, content) = style().around_content(axis);
+            Draw::Scroll {
+                style,
+                content,
+                axis,
+                max_height: p.max_height().map(|l| l.value()),
+            }
+        }
+        Some(Element::List) => Draw::Rows(style().around_rows()),
+        Some(Element::Row) => Draw::Row(style(), p.row_index().unwrap_or(0)),
+        Some(Element::ListRest) => Draw::Rest(style()),
         None => Draw::Children,
     }
 }
@@ -517,9 +554,45 @@ impl BoxStyle {
             border_color: p.border_color().map(|c| c.rgba()),
         }
     }
+
+    /// A scroll container's box, and how what is in it is laid out: from side to side it is one
+    /// row, whatever its flow says.
+    fn around_content(self, axis: Axis) -> (Self, Self) {
+        let horizontal = axis == Axis::Horizontal;
+        let content = Self {
+            flow: if horizontal { Flow::Row } else { self.flow },
+            padding: self.padding,
+            gap: self.gap,
+            center_items: self.center_items,
+            justify: self.justify.filter(|_| !horizontal),
+            ..Self::default()
+        };
+        let style = Self {
+            flow: Flow::Column,
+            padding: [0.0; 4],
+            gap: 0.0,
+            center_items: false,
+            justify: None,
+            ..self
+        };
+        (style, content)
+    }
+
+    /// A long list's box: its rows are one below the other, and the room around and between them
+    /// is theirs.
+    fn around_rows(self) -> Self {
+        Self {
+            flow: Flow::Column,
+            padding: [0.0; 4],
+            gap: 0.0,
+            center_items: false,
+            justify: None,
+            ..self
+        }
+    }
 }
 
-/// How a node's look differs in each state, over its [`BoxStyle`] (`docs/VIEW.md`, section 16):
+/// How a node's look differs in each state, over its [`BoxStyle`] (`docs/VIEW.md`, section 17):
 /// what the window gives its toolkit, which knows when each holds and lays them over each other in
 /// the vocabulary's order ([`State::ALL`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

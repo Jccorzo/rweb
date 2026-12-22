@@ -2,7 +2,7 @@
 // checks, and an action not everybody may take. Its state is plain data; every handler takes it
 // and gives the next one, and `render` draws whatever it is given.
 
-import { box, button, disclosure, form, heading, link, livePage, paragraph, px, Refusal, strong, text, text_input } from "../../../sdk/typescript/dist/src/index.js";
+import { box, button, disclosure, form, heading, link, list, list_rest, livePage, paragraph, px, Refusal, row, strong, text, text_input } from "../../../sdk/typescript/dist/src/index.js";
 
 interface Item {
   readonly id: number;
@@ -18,7 +18,12 @@ interface Basket {
   readonly problem: string | undefined;
   /** Whether the user has opened how it comes: until then it is marked new. */
   readonly read: boolean;
+  /** The things bought before that the browser needs now: from which to which, counted from 0. */
+  readonly before: { readonly first: number; readonly last: number };
 }
+
+/** How many things were bought before. */
+const BEFORE = 2000;
 
 const start: Basket = {
   count: 0,
@@ -29,13 +34,14 @@ const start: Basket = {
   next: 3,
   problem: undefined,
   read: false,
+  before: { first: 0, last: 1 },
 };
 
 /** What makes a node one to click, with the role that says so. */
 const clicked = { clickable: true, role: "button" } as const;
 
-/** One row of the list. Its key names the item, so a row keeps its place in the browser when others go. */
-function row(item: Item) {
+/** One item. Its key names it, so it keeps its place in the browser when others go. */
+function shown(item: Item) {
   return box(
     { key: `item-${item.id}`, flow: "row", align: "center", gap: px(8) },
     box({}, text(item.name)),
@@ -46,12 +52,12 @@ function row(item: Item) {
 export const basket = livePage<Basket>({
   route: "/basket",
   start: () => start,
-  render: ({ count, items, problem, read }) =>
+  render: ({ count, items, problem, read, before }) =>
     box(
       { key: "basket", flow: "column", padding_top: px(16), padding_right: px(16), padding_bottom: px(16), padding_left: px(16), gap: px(8) },
       box({ key: "count" }, text(`Clicked ${count} times`)),
       button({ key: "add-one", ...clicked }, text("Click")),
-      box({ key: "items", flow: "column", gap: px(4) }, ...items.map(row)),
+      box({ key: "items", flow: "column", gap: px(4) }, ...items.map(shown)),
       form(
         { key: "new-item", flow: "column", gap: px(8) },
         text_input("", { key: "name", name: "name", label: "Item", placeholder: "What to buy", max_length: 40 }),
@@ -72,6 +78,14 @@ export const basket = livePage<Basket>({
       // The browser shows and hides it by itself. The page asks to be told of the first time only.
       disclosure({ key: "how", toggles: "delivery", checked: read, ...(read ? {} : { report: "edit" }) }, text(read ? "How it comes" : "New: how it comes")),
       paragraph({ key: "delivery" }, text("By road, to the door.")),
+      // As long as it is, the page holds only the rows near what the user sees.
+      list(
+        { key: "before", total_rows: BEFORE, row_height: 24 },
+        ...Array.from({ length: before.last - before.first + 1 }, (_, i) => before.first + i).map((i) =>
+          row({ key: `before-${i}`, row_index: i }, text(`Bought before: ${i + 1}`)),
+        ),
+        list_rest({}, text(`${BEFORE} in all`)),
+      ),
     ),
   on: {
     click: {
@@ -86,6 +100,9 @@ export const basket = livePage<Basket>({
     },
     change: {
       how: (s) => ({ ...s, read: true }),
+    },
+    viewport: {
+      before: (s, { first, last }) => ({ ...s, before: { first, last } }),
     },
     submit: {
       "new-item": (s, e) => {

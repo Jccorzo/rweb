@@ -113,7 +113,7 @@ use rweb_runtime::tab::{HeldRuns, NoGuest, TabError, TabState, View};
 use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{Diagnostic, PageId, Runtime, TabContext, TabHandle, TabId};
 use rweb_view::behaviour::Keystroke;
-use rweb_view::{Action, ControlKind, ControlValue, NodeId, Tree};
+use rweb_view::{Action, ControlKind, ControlValue, NodeId, RowRange, Tree};
 use rweb_webview::surface::{Frame, NavigationRequest, SurfaceEvent};
 use rweb_webview::{
     BlockReason, Decision, FallbackRequest, Initiator, NavigationVerdict, RequestKind, SurfaceId,
@@ -1668,8 +1668,16 @@ impl BrowserTab {
         self.notice = None;
     }
 
-    /// Where a document page should scroll to after a back or forward, taken once.
-    pub fn take_scroll_restore(&mut self) -> Option<ScrollAnchor> {
+    /// Where page `page` should scroll to after a back or forward, taken once. It is the place
+    /// of the page gone back to: while that one loads, the page shown meanwhile has none.
+    pub fn take_scroll_restore(&mut self, page: PageId) -> Option<ScrollAnchor> {
+        let meanwhile = self.runtime_tab().is_some_and(|t| {
+            let t = t.borrow();
+            !t.state().is_loaded() && t.state().shown() == Some(page)
+        });
+        if meanwhile {
+            return None;
+        }
         self.scroll_restore.take()
     }
 
@@ -2186,6 +2194,19 @@ impl BrowserTab {
                 Err(d)
             }
         }
+    }
+
+    /// Asks the page last drawn for `rows` of its long list `list`, for where the user scrolled
+    /// to (`rweb_host::guest::GuestDriver::viewport`): the tasks the question wakes, as a future
+    /// for the window to drive. `None` when it is not asked: the server's first frame shows, or
+    /// what produces the page takes nothing now. The window asks again then, when it still needs
+    /// them.
+    pub fn viewport(&self, list: NodeId, rows: RowRange) -> Option<Tasks> {
+        if self.guest.borrow().frame_shown().is_some() {
+            return None;
+        }
+        let guest = self.guest_page()?;
+        guest.driver().viewport(list, rows).then(|| self.tasks())
     }
 
     /// The node of the page last drawn that has the keyboard focus, by its controls: the

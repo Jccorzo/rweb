@@ -43,6 +43,16 @@ pub struct Limits {
     pub max_disclosures: usize,
     /// The most keys a whole tree may bind.
     pub max_shortcuts: usize,
+    /// The most rows a list may hold at once, and the most a viewport event may ask for.
+    pub max_list_rows: usize,
+    /// The most rows a list may say it has.
+    pub max_total_rows: u32,
+    /// The highest a row may say it is, in pixels.
+    pub max_row_height: u32,
+    /// The highest a list may be, in pixels: its rows times the height it says they have.
+    pub max_list_height: u32,
+    /// The most lists that may be inside one another.
+    pub max_list_depth: usize,
 }
 
 impl Limits {
@@ -52,7 +62,10 @@ impl Limits {
     /// controls in a form, 1 MiB in a submit; and bounds on text and images: 1,024 runs in a
     /// paragraph, 8 KiB in a URL (as long as the browser follows), 8,192 pixels on an image's
     /// side, 256 images; and bounds on what a page declares for the browser to carry out: 8,192
-    /// styles of states, 1,024 disclosures and 256 keys.
+    /// styles of states, 1,024 disclosures and 256 keys; and bounds on long lists: 1,000 rows
+    /// held at once out of at most 1,000,000, 8,192 pixels in a row and 8,388,608 in a list (up
+    /// to there a position is exact to half a pixel in a 32-bit float), a list in a row of
+    /// another and no deeper.
     pub const DEFAULT: Self = Self {
         max_depth: 128,
         max_nodes: 20_000,
@@ -72,6 +85,11 @@ impl Limits {
         max_state_styles: 8192,
         max_disclosures: 1024,
         max_shortcuts: 256,
+        max_list_rows: 1000,
+        max_total_rows: 1_000_000,
+        max_row_height: 8192,
+        max_list_height: 8 * 1024 * 1024,
+        max_list_depth: 2,
     };
 
     /// The size of a request that carries a page's events to a server (`docs/PROTOCOL.md`,

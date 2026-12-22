@@ -20,6 +20,7 @@ use orders::On;
 // The fixture's pages are served by the scripted server, under the name it uses.
 mod fixture;
 mod node;
+mod scrolling;
 use scripted as support;
 
 use std::cell::{Cell, RefCell};
@@ -578,8 +579,7 @@ fn serve_gated_guest_example() -> (
 }
 
 /// The example, its interactive pages' logic running `on`, whose requests to addresses under
-/// `gated` wait for a permit of the
-/// returned gate each, and give it back when answered.
+/// `gated` wait as [`serve_gated`] says.
 fn serve_gated_example(
     on: On,
     gated: &'static str,
@@ -588,14 +588,25 @@ fn serve_gated_example(
     String,
     std::sync::Arc<tokio::sync::Semaphore>,
 ) {
+    // A module comes only from its own address, where the gate can hold it: in the page's stream
+    // it would pass by the gate.
+    let config = rweb_server::http::ServerConfig::default().with_module_in_stream_limit(0);
+    let router = rweb_example_orders::router(&orders::server_with(on.config(config)));
+    serve_gated(router, gated)
+}
+
+/// What `router` answers, whose requests to addresses under `gated` wait for a permit of the
+/// returned gate each, and give it back when answered.
+fn serve_gated(
+    router: axum::Router,
+    gated: &'static str,
+) -> (
+    tokio::runtime::Runtime,
+    String,
+    std::sync::Arc<tokio::sync::Semaphore>,
+) {
     use hyper_util::rt::TokioIo;
     use tower::ServiceExt;
-    let router = {
-        // A module comes only from its own address, where the gate can hold it: in the page's
-        // stream it would pass by the gate.
-        let config = rweb_server::http::ServerConfig::default().with_module_in_stream_limit(0);
-        rweb_example_orders::router(&orders::server_with(on.config(config)))
-    };
     let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -2980,10 +2991,28 @@ async fn a_key_of_the_page_clicks_its_node_while_the_page_has_the_focus(cx: &mut
 }
 
 #[test]
-fn every_key_reserved_for_the_browser_is_one_of_its_shortcuts() {
+fn every_key_the_browser_binds_is_one_a_page_may_not() {
     use rweb_view::behaviour::KeyOwner;
-    for (keys, owner) in rweb_view::vocab::RESERVED_KEYS {
-        let does = rweb_browser::gpui::shortcut(keys).is_some();
-        assert_eq!(does, owner == KeyOwner::Browser, "{keys}");
+    let scrolls = [
+        "up",
+        "down",
+        "pageup",
+        "pagedown",
+        "space",
+        "shift-space",
+        "home",
+        "end",
+        "secondary-up",
+        "secondary-down",
+    ];
+    // They are bound from this list, so one that is not on it would do nothing.
+    let reserved = rweb_view::vocab::RESERVED_KEYS;
+    for keys in scrolls {
+        assert!(reserved.contains(&(keys, KeyOwner::Page)), "{keys}");
+    }
+    for (keys, owner) in reserved {
+        let bound = rweb_browser::gpui::shortcut(keys).is_some();
+        let its = owner == KeyOwner::Browser || scrolls.contains(&keys);
+        assert_eq!(bound, its, "{keys}");
     }
 }

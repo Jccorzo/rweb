@@ -21,8 +21,9 @@
 //!    requests, by the rules every client shares (`rweb_host::server_page`);
 //! 4. drives the guest with the host core every rweb host shares (`rweb_host::guest`): the same
 //!    lifecycle, limits and output checks as the client runtime; takes the page over by the
-//!    rweb browser's rules ([`shell`]); replays its view batches on the DOM ([`dom`]); and
-//!    carries out its requests on the web ([`commands`]).
+//!    rweb browser's rules ([`shell`]); replays its view batches on the DOM ([`dom`]); keeps
+//!    room for the rows of a long list it does not hold ([`lists`]); and carries out its
+//!    requests on the web ([`commands`]).
 //!
 //! Everything but the browser glue (`web`, on wasm32 only, and the
 //! two scripts in `js/`) is plain Rust tested natively, with the real example guest on the
@@ -36,6 +37,7 @@ pub mod again;
 pub mod boot;
 pub mod commands;
 pub mod dom;
+pub mod lists;
 pub mod mount;
 pub mod platform;
 pub mod shell;
@@ -45,6 +47,7 @@ pub mod web;
 pub use again::{Again, Entered, Handover, HandoverError};
 pub use boot::{BootData, BootError, BootGuest, BootRuns};
 pub use dom::DomNode;
+pub use lists::Layout;
 pub use mount::Mount;
 pub use platform::{Method, Platform, WebRequest, WebResponse};
 pub use shell::{Kept, Running, Shell, ShellEvent, ShellState, Stopped, Takeover, Waiting};

@@ -22,6 +22,7 @@ const ACTIONS: &str = "/orders/{id}/actions";
 const DELIVERY: &str = "/orders/{id}/delivery";
 const ABOUT: &str = "/orders/{id}/about";
 const ITEMS: &str = "/orders/{id}/items";
+const ARCHIVE: &str = "/archive";
 
 fn bundle() -> AppBundle {
     rweb_example_orders::bundle().unwrap()
@@ -42,7 +43,13 @@ fn module() -> GuestModule {
     let payload = Description {
         contract: rweb_view::guest::CONTRACT,
         level: Some(rweb_view::vocab::LEVEL),
-        routes: vec![ACTIONS.into(), DELIVERY.into(), ABOUT.into(), ITEMS.into()],
+        routes: vec![
+            ACTIONS.into(),
+            DELIVERY.into(),
+            ABOUT.into(),
+            ITEMS.into(),
+            ARCHIVE.into(),
+        ],
         build: app_build(),
     }
     .encode();

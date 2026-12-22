@@ -7,7 +7,7 @@ browser that has one open.
 
 | Page | What it shows |
 |---|---|
-| `/basket` | A heading and text with a link, which the browser follows; a counter; a list whose rows a click removes; a form that the page checks, with its error; a button that refuses who is not signed in; a line the browser shows and hides, of which the page hears once (`src/basket.ts`) |
+| `/basket` | A heading and text with a link, which the browser follows; a counter; a list whose rows a click removes; a form that the page checks, with its error; a button that refuses who is not signed in; a line the browser shows and hides, of which the page hears once; a long list that holds the rows in view (`src/basket.ts`) |
 | `/note` | A note kept in the browser's store for this origin, and a link that the page follows itself (`src/note.ts`) |
 | `/hello/{name}` | A page without logic: its first frame is all there is (`src/page.ts`) |
 

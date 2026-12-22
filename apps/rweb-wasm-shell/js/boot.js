@@ -124,7 +124,7 @@ if (main) {
   });
 }
 
-// The page's own keys (docs/VIEW.md, section 16): one listener for them all, first to see a key
+// The page's own keys (docs/VIEW.md, section 17): one listener for them all, first to see a key
 // pressed on the page. The shell says which node a key activates, if any, and the node is
 // clicked; the key does nothing else then, and one held down does it once. The keys that are the
 // browser's no page can bind, so none is taken from it.
@@ -167,6 +167,38 @@ if (preloaded) compile(preloaded.getAttribute("href")).catch(() => {});
 const worker = preloaded
   ? new Worker(URL.createObjectURL(new Blob([WORKER_SOURCE], { type: "text/javascript" })))
   : undefined;
+
+// What shows of a long list may have moved: the shell looks at it once before the browser draws
+// next, however much moved (`look` is also what the shell asks for a look with).
+let looking = false;
+const look = () => {
+  if (looking) return;
+  looking = true;
+  requestAnimationFrame(() => {
+    looking = false;
+    if (page) page.look();
+  });
+};
+// The browser scrolls until it says that it is done (a key glides, a finger's momentum runs out)
+// or, when it does not say so, until it told of no scrolling for a while. The shell looks once more
+// then, since until then it scrolls nothing itself.
+const DONE_AFTER_MS = 150;
+let scrolls;
+const scrolling = () => scrolls !== undefined;
+const scrolled = () => {
+  clearTimeout(scrolls);
+  scrolls = setTimeout(done, DONE_AFTER_MS);
+  look();
+};
+const done = () => {
+  clearTimeout(scrolls);
+  scrolls = undefined;
+  look();
+};
+addEventListener("scroll", scrolled, { capture: true, passive: true });
+addEventListener("scrollend", done, { capture: true, passive: true });
+addEventListener("load", look, true);
+addEventListener("resize", look);
 
 // A page that runs on its server is asked for here, while the shell's module is on its way: the
 // request for its frame stream, which makes the page's instance there and names it
@@ -287,7 +319,7 @@ init({ module_or_path: new URL("./rweb_wasm_shell_bg.wasm", import.meta.url) })
   .then(() => {
     start = () => {
       start = null;
-      page = boot(worker, compile, early, dropped, takeStream());
+      page = boot(worker, compile, early, dropped, takeStream(), look, scrolling);
       deliver = (node) => page.click(node);
     };
     if (!composing) start();

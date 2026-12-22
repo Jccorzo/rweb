@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use rweb_view::{
-    ControlValue, Event, Field, Limits, NodeId, Op, Tree, decode, decode_events, encode,
+    ControlValue, Event, Field, Limits, NodeId, Op, RowRange, Tree, decode, decode_events, encode,
     encode_events, parse_ops,
 };
 use serde_json::Value as Json;
@@ -317,8 +317,51 @@ insert 1 2 300
             ],
         },
         Source {
-            file: "11-behaviours.json",
-            about: "What a page declares and the browser carries out (docs/VIEW.md, section 16), in the canonical order; then what a reader refuses: an opacity past a hundred percent, and a disclosure that toggles no node, text, itself, what is around it, one of two nodes with the key, or what another toggles, and a quiet time over its bound, and a key that is none, that is not written in the one way it has, or that somebody else does something with. Then the same page as a reader sees it that does not know the level: the same bytes with each of the level's elements and properties under a tag no level has; the last step shows the tree still takes patches.",
+            file: "11-scroll-and-lists.json",
+            about: "A scroll container of each axis and a list that holds two of its hundred rows, each element created with the fallback it declares, in the canonical order; then rows that come and go as the user scrolls; then what a reader refuses: a row at the list's total, two rows with one index, rows out of order, a list that does not say it holds only some of its rows, a box in a list, a row outside one, a list without its rows' height, a total past the limit, a list too high, a list three deep and a scroll container's length that is negative. The last step shows the tree still takes patches.",
+            steps: vec![
+                Step {
+                    name: "a page of scroll containers and a list",
+                    snapshot: true,
+                    canonical: true,
+                    input: Input::Ops(LISTS),
+                },
+                patch(
+                    "the user scrolled: one row goes, one stays, one comes",
+                    "remove 6\ncreate 20 row fallback=box\nset 20 row_index=9\ninsert 5 1 20\ncreate 21 text\ntext 21 \"Order 9\"\ninsert 20 0 21",
+                ),
+                patch(
+                    "a row at the list's total",
+                    "create 30 row fallback=box\nset 30 row_index=100\ninsert 5 2 30",
+                ),
+                patch(
+                    "two rows with one index",
+                    "create 30 row fallback=box\nset 30 row_index=9\ninsert 5 2 30",
+                ),
+                patch("rows out of order", "insert 5 0 20"),
+                patch("a list that does not say it is not whole", "remove 10"),
+                patch("a box in a list", "create 30 box\ninsert 5 0 30"),
+                patch(
+                    "a row outside a list",
+                    "create 30 row fallback=box\nset 30 row_index=0\ninsert 1 0 30",
+                ),
+                patch("a list without its rows' height", "clear 5 row_height"),
+                patch("a total past the limit", "set 5 total_rows=1000001"),
+                patch("a list too high", "set 5 total_rows=1000000"),
+                patch(
+                    "a list three deep",
+                    "create 30 list fallback=box\nset 30 total_rows=1 row_height=20\ncreate 31 row fallback=box\nset 31 row_index=0\ninsert 30 0 31\ncreate 32 list fallback=box\nset 32 total_rows=0 row_height=20\ninsert 31 0 32\ninsert 20 0 30",
+                ),
+                raw("a negative length", "0408027b0500000080bf"),
+                patch(
+                    "the list is shorter now",
+                    "remove 8\nremove 10\nset 5 total_rows=1\nset 20 row_index=0",
+                ),
+            ],
+        },
+        Source {
+            file: "13-behaviours.json",
+            about: "What a page declares and the browser carries out (docs/VIEW.md, section 17), in the canonical order; then what a reader refuses: an opacity past a hundred percent, and a disclosure that toggles no node, text, itself, what is around it, one of two nodes with the key, or what another toggles, and a quiet time over its bound, and a key that is none, that is not written in the one way it has, or that somebody else does something with. Then the same page as a reader sees it that does not know the level: the same bytes with each of the level's elements and properties under a tag no level has; the last step shows the tree still takes patches.",
             steps: vec![
                 Step {
                     name: "a page that declares them",
@@ -524,6 +567,41 @@ create 13 option fallback=text
 set 13 value="red"
 text 13 "Red"
 insert 9 0 13
+"#;
+
+const LISTS: &str = r#"
+create 1 box
+set 1 flow=column
+root 1
+create 2 scroll fallback=box
+set 2 flow=column gap=4px max_height=80px
+insert 1 0 2
+create 3 scroll fallback=box
+set 3 gap=4px scroll_axis=horizontal
+insert 1 1 3
+create 4 scroll fallback=box
+set 4 scroll_axis=vertical
+insert 1 2 4
+create 5 list fallback=box
+set 5 key="orders" total_rows=100 row_height=20
+insert 1 3 5
+create 6 row fallback=box
+set 6 row_index=7
+insert 5 0 6
+create 7 text
+text 7 "Order 7"
+insert 6 0 7
+create 8 row fallback=box
+set 8 row_index=8
+insert 5 1 8
+create 9 text
+text 9 "Order 8"
+insert 8 0 9
+create 10 list_rest fallback=box
+insert 5 2 10
+create 11 text
+text 11 "100 orders in all"
+insert 10 0 11
 "#;
 
 // ---- generating -----------------------------------------------------------------------------
@@ -777,6 +855,27 @@ fn control_events_vector() -> String {
     out
 }
 
+fn viewport_events_vector() -> String {
+    let mut out = String::new();
+    out.push_str("{\n  \"about\": \"The event a list sends when it needs other rows than it holds: the first and the last it should hold, counted from 0, both included.\",\n  \"events\": [\n");
+    let ranges = [(2, 0, 0), (5, 7, 60), (300, 999_000, 999_999)];
+    for (i, (node, first, last)) in ranges.into_iter().enumerate() {
+        let event = Event::Viewport {
+            node: NodeId::new(node).unwrap(),
+            rows: RowRange { first, last },
+        };
+        let comma = if i + 1 < ranges.len() { "," } else { "" };
+        writeln!(
+            out,
+            "    {{ \"event\": \"viewport\", \"node\": {node}, \"first\": {first}, \"last\": {last}, \"bytes\": \"{}\" }}{comma}",
+            hex(&encode_events(&[event]))
+        )
+        .unwrap();
+    }
+    out.push_str("  ]\n}\n");
+    out
+}
+
 fn dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vectors")
 }
@@ -793,6 +892,10 @@ fn the_vectors_are_current() {
         .collect();
     files.push(("05-events.json".to_owned(), events_vector()));
     files.push(("08-control-events.json".to_owned(), control_events_vector()));
+    files.push((
+        "12-viewport-events.json".to_owned(),
+        viewport_events_vector(),
+    ));
     for (file, generated) in files {
         let path = dir().join(&file);
         if bless() {
@@ -945,6 +1048,14 @@ fn events_encode_and_decode() {
                         })
                         .collect(),
                 },
+                "viewport" => {
+                    let row = |key: &str| u32::try_from(e[key].as_u64().unwrap()).unwrap();
+                    let (first, last) = (row("first"), row("last"));
+                    Event::Viewport {
+                        node,
+                        rows: RowRange { first, last },
+                    }
+                }
                 other => Event::Unknown {
                     tag: other.strip_prefix('?').unwrap().parse().unwrap(),
                     node,

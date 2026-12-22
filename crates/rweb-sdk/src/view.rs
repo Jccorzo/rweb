@@ -16,15 +16,16 @@ use std::fmt;
 use rweb_view::control::taken;
 use rweb_view::style::{Budget, OverBudget, element_props};
 use rweb_view::url::{Url, UrlError};
-use rweb_view::vocab::Report as ViewReport;
+use rweb_view::vocab::{Report as ViewReport, ScrollAxis};
 use rweb_view::{
-    Content, ControlValue, Desc, DescContent, Element, Event, Limits, NodeId, NodeKind,
-    ProduceError, Produced, Producer, Props, Tree, decode_events,
+    Content, ControlValue, Desc, DescContent, Element, Event, Length, Limits, NodeId, NodeKind,
+    ProduceError, Produced, Producer, Props, RowRange, Tree, decode_events,
 };
 
 use crate::ui::{
     AnyElement, App, ChangeEvent, ChangeHandler, ClickEvent, ClickHandler, Div, FieldValue,
-    InputEvent, InputHandler, Kind, Report, SubmitEvent, SubmitHandler, Window,
+    InputEvent, InputHandler, Kind, Report, SubmitEvent, SubmitHandler, ViewportEvent,
+    ViewportHandler, Window,
 };
 
 /// A node's handlers.
@@ -34,6 +35,7 @@ pub(crate) struct Handlers {
     input: Option<InputHandler>,
     change: Option<ChangeHandler>,
     submit: Option<SubmitHandler>,
+    viewport: Option<ViewportHandler>,
 }
 
 impl Handlers {
@@ -43,9 +45,14 @@ impl Handlers {
             input: div.input_handler().cloned(),
             change: div.change_handler().cloned(),
             submit: div.submit_handler().cloned(),
+            viewport: div.viewport_handler().cloned(),
         };
-        (h.click.is_some() || h.input.is_some() || h.change.is_some() || h.submit.is_some())
-            .then_some(h)
+        (h.click.is_some()
+            || h.input.is_some()
+            || h.change.is_some()
+            || h.submit.is_some()
+            || h.viewport.is_some())
+        .then_some(h)
     }
 }
 
@@ -71,6 +78,10 @@ fn element_of(kind: Kind) -> Element {
         Kind::Image => Element::Image,
         Kind::LinkBox => Element::LinkBox,
         Kind::Disclosure => Element::Disclosure,
+        Kind::Scroll => Element::Scroll,
+        Kind::List => Element::List,
+        Kind::Row => Element::Row,
+        Kind::ListRest => Element::ListRest,
     }
 }
 
@@ -137,6 +148,19 @@ fn own_props(div: &Div, mut p: Props) -> Result<Props, RenderError> {
     if let Some(id) = &c.toggles {
         p.set_toggles(id);
     }
+    if c.horizontal {
+        p.set_scroll_axis(ScrollAxis::Horizontal);
+    }
+    if let Some(px) = c.max_height {
+        p.set_max_height(Length::whole_px(px));
+    }
+    if let Some((total, height)) = c.rows {
+        p.set_total_rows(total);
+        p.set_row_height(height);
+    }
+    if let Some(index) = c.index {
+        p.set_row_index(index);
+    }
     Ok(p)
 }
 
@@ -166,8 +190,8 @@ fn has_text(kind: Kind) -> bool {
     element_of(kind).content() == Content::Text
 }
 
-/// Whether a click handler on `kind` is one: text, an image, a link and a disclosure send no
-/// clicks.
+/// Whether a click handler on `kind` is one: text, an image, a link, a disclosure, a scroll box
+/// and a list and its parts send no clicks.
 fn takes_clicks(kind: Kind) -> bool {
     !(kind.holds_runs()
         || matches!(
@@ -179,6 +203,10 @@ fn takes_clicks(kind: Kind) -> bool {
                 | Kind::Image
                 | Kind::LinkBox
                 | Kind::Disclosure
+                | Kind::Scroll
+                | Kind::List
+                | Kind::Row
+                | Kind::ListRest
         ))
 }
 
@@ -212,6 +240,9 @@ fn describe_div(
         let mut children = Vec::with_capacity(div.child_elements().len());
         for c in div.child_elements() {
             children.push(describe_child(c, depth, budget, handlers)?);
+        }
+        if let Some(rest) = div.rest() {
+            children.push(describe_div(&rest, depth + 1, budget, handlers)?);
         }
         return Ok(Desc {
             kind,
@@ -376,12 +407,12 @@ impl NativeView {
 
     /// Runs the events in `bytes` in order: a click goes to [`NativeView::click`]; a value,
     /// change or submit first gives the producer the state it carries ([`Producer::saw`]),
-    /// then runs the node's input, change or submit handler, if it has one; an event this
-    /// version does not know is ignored. Bytes that do not decode run nothing. An event the view
-    /// does not take as it is now ([`taken`]) runs nothing, changes nothing and takes nothing
-    /// after it along: it raced a render, and what the user did next still counts. The first
-    /// such error is returned once all have run. A value past a bound ([`ClickError::Events`])
-    /// ends it.
+    /// then runs the node's input, change or submit handler, if it has one; a viewport runs its
+    /// list's handler, if it has one; an event this version does not know is ignored. Bytes that
+    /// do not decode run nothing. An event the view does not take as it is now ([`taken`]) runs
+    /// nothing, changes nothing and takes nothing after it along: it raced a render, and what the
+    /// user did next still counts. The first such error is returned once all have run. A value
+    /// past a bound ([`ClickError::Events`]) ends it.
     pub fn dispatch_events(
         &mut self,
         bytes: &[u8],
@@ -455,6 +486,12 @@ impl NativeView {
                         })
                         .collect();
                     h(&SubmitEvent { fields }, window, cx);
+                }
+            }
+            Event::Viewport { node, rows } => {
+                if let Some(h) = self.handler(node, |h| h.viewport.clone()) {
+                    let RowRange { first, last } = rows;
+                    h(&ViewportEvent { first, last }, window, cx);
                 }
             }
         }
@@ -918,5 +955,116 @@ mod tests {
         // What the user could not have done is not in the tree either.
         let dead = id(&v, "dead");
         assert_eq!(v.tree().get(dead).unwrap().props().edits(), None);
+    }
+
+    /// A list of `total` rows holding what `needs` says, which its handler changes.
+    fn long_list(total: u32, needs: Rc<Cell<ViewportEvent>>) -> Div {
+        use crate::ui::{list, row, scroll};
+        let set = needs.clone();
+        v_flex()
+            .child(scroll().max_height(200).child("notes"))
+            .child(scroll().horizontal().gap_1().child("photos"))
+            .child(
+                list(total, 20)
+                    .id("orders")
+                    .more("/orders?page=2", "More orders")
+                    .children(
+                        needs
+                            .get()
+                            .rows(total)
+                            .map(|i| row(i).child(format!("{i}"))),
+                    )
+                    .on_viewport(move |e, _, _| set.set(*e)),
+            )
+    }
+
+    #[test]
+    fn a_list_holds_the_rows_asked_for_and_says_it_has_more() {
+        use crate::ui::{list, list_rest, row};
+        let needs = Rc::new(Cell::new(ViewportEvent::start(2)));
+        let mut v = NativeView::new(Limits::DEFAULT);
+        v.render(&long_list(100, needs.clone())).unwrap();
+        assert_eq!(
+            v.tree().dump(),
+            "1 box flow=column\n\
+             \x20 2 scroll fallback=box max_height=200px\n\
+             \x20   3 text \"notes\"\n\
+             \x20 4 scroll fallback=box gap=4px scroll_axis=horizontal\n\
+             \x20   5 text \"photos\"\n\
+             \x20 6 list fallback=box key=\"orders\" total_rows=100 row_height=20\n\
+             \x20   7 row fallback=box row_index=0\n\
+             \x20     8 text \"0\"\n\
+             \x20   9 row fallback=box row_index=1\n\
+             \x20     10 text \"1\"\n\
+             \x20   11 list_rest fallback=box\n\
+             \x20     12 paragraph fallback=box\n\
+             \x20       13 text \"100 in all. Not all of them are shown here. \"\n\
+             \x20       14 link fallback=text href=\"/orders?page=2\" \"More orders\"\n"
+        );
+        // The browser needs others: the page's next render holds them, and the rows it goes
+        // on holding, and what it says of the rest, are not sent again.
+        let (w, cx) = (&mut Window::new(), &mut App::new());
+        let asks = |node: u32, first, last| {
+            rweb_view::encode_events(&[Event::Viewport {
+                node: NodeId::new(node).unwrap(),
+                rows: RowRange { first, last },
+            }])
+        };
+        v.dispatch_events(&asks(6, 1, 2), w, cx).unwrap();
+        assert_eq!(needs.get(), ViewportEvent { first: 1, last: 2 });
+        let patch = v.render(&long_list(100, needs.clone())).unwrap();
+        let text = patch.ops.iter().map(|op| format!("{op}\n"));
+        assert_eq!(
+            text.collect::<String>(),
+            "remove 7\ncreate 15 row fallback=box\nset 15 row_index=2\ninsert 6 1 15\n\
+             create 16 text\ntext 16 \"2\"\ninsert 15 0 16\n"
+        );
+        // A list that got shorter in between is asked again by who draws it: rows it does not
+        // have run nothing, and neither do those of a node that is no list, or is gone. What
+        // comes after them counts.
+        v.render(&long_list(50, needs.clone())).unwrap();
+        let late = [
+            asks(6, 40, 50),
+            asks(2, 0, 1),
+            asks(99, 5, 6),
+            asks(6, 48, 49),
+        ];
+        assert_eq!(
+            v.dispatch_events(&late.concat(), w, cx),
+            Err(ClickError::NotTaken(NodeId::new(6).unwrap()))
+        );
+        let told = ViewportEvent {
+            first: 48,
+            last: 49,
+        };
+        assert_eq!(needs.get(), told);
+        // What the page kept of a longer list is no more than what it has now.
+        assert_eq!(told.rows(49), 48..49);
+        assert_eq!(told.rows(2), 2..2);
+        assert_eq!(ViewportEvent::start(0).rows(9), 0..1);
+        // One of a list without a handler runs nothing, and is no error.
+        v.render(&list(9, 20).child(row(0))).unwrap();
+        let list_id = v.tree().root().unwrap();
+        v.dispatch_events(&asks(list_id.get(), 5, 6), w, cx)
+            .unwrap();
+
+        // Holding every row, a list says nothing more; the page's own words are the ones said.
+        let of = |d: Div| {
+            let mut v = NativeView::new(Limits::DEFAULT);
+            v.render(&d).map(|_| v.tree().dump())
+        };
+        assert_eq!(of(list(1, 20).child(row(0))).unwrap().lines().count(), 2);
+        let own = list(5, 20).child(row(4)).child(list_rest().child("4 more"));
+        assert!(of(own).unwrap().ends_with("4 text \"4 more\"\n"));
+        // What a reader would refuse is an error of the render.
+        for bad in [
+            list(2, 20).child(row(2)),
+            list(3, 20).child(row(1)).child(row(1)),
+            list(3, 20).child("not a row"),
+            list(3, 0),
+            div().child(row(0)),
+        ] {
+            assert!(matches!(of(bad), Err(RenderError::Produce(_))));
+        }
     }
 }

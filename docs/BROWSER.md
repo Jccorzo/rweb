@@ -155,7 +155,8 @@ once, and only from the page's own origin:
 - **When.** When the pointer has rested on a link for a moment (80 ms), and, half a second after
   the page finished loading, for the first four links in view, one after the other: the links of
   a document, and those of an interactive page (see [Text, links and
-  images](#text-links-and-images)), by the same rules. Only in the tab in front: a tab behind
+  images](#text-links-and-images)), by the same rules; and those of an interactive page again
+  half a second after it was last scrolled. Only in the tab in front: a tab behind
   another fetches nothing ahead. Never for the page shown, a link to another origin, or anything
   but a page (no module, image, server call or form). The keyboard's focus on a link starts no
   fetch.
@@ -370,7 +371,7 @@ place, `rweb_view::Controls`, and everything the window draws of a control is re
   of several lines.
 - **Buttons** show hover, pressed, disabled and busy (while the page says the button is
   pending). A disabled or busy one takes no click. What a page declares for a state (`VIEW.md`,
-  section 16) is laid over what it is drawn with, by the window's own hover, pressed and focus.
+  section 17) is laid over what it is drawn with, by the window's own hover, pressed and focus.
 - **Disclosures** are buttons that say whether they are expanded. What a closed one hides is not
   laid out, takes no focus and is not told to assistive technology. One works before the page's
   guest runs and after it stopped.
@@ -416,8 +417,8 @@ document's are, whether the page runs as a guest or on its server.
   module. A relative link, or image, is read from the page's own path (of a page fetched ahead, from
   where it is, not from where it was followed). Tab reaches links with the page's controls, in its
   order. A `mailto:` link leads nowhere, as in a document.
-- **In view** (for fetching ahead) are the links whose text or box is inside the page area. An
-  interactive page does not scroll, so what is below it is not in view.
+- **In view** (for fetching ahead) are the links whose text or box is inside the page area, and
+  inside every scroll container around them.
 - **Images.** An image comes from the page's own origin, with the cookies of any request to it, and
   one on another origin is not asked for. It is at most 8 MiB (`RuntimeLimits::max_image_bytes`)
   and PNG or JPEG, at most 4096 pixels on a side, read by the decoder a model's textures are read
@@ -497,8 +498,8 @@ From the top of the window:
    that an address opened in the system browser; that an HTML page's navigation or frame was
    not allowed.
 6. **Find bar**, while open.
-7. **Page area.** Documents scroll; interactive pages are laid out in the area's flow; scenes
-   fill it. An interactive page's renders arrive as view batches (a snapshot, then patches),
+7. **Page area.** Documents scroll; interactive pages are laid out in the area's flow, and scroll
+   when they are taller ([Scrolling](#scrolling)); scenes fill it. An interactive page's renders arrive as view batches (a snapshot, then patches),
    which the tab applies to its tree (`rweb_runtime::view::ViewReader`) within the format's
    limits; the window draws that tree, each node as one function of its properties says
    (`page::draw`: a box with its `BoxStyle`, text, or, for an element the browser does not know
@@ -535,6 +536,43 @@ server's redirects records where it ended.
 
 A navigation started while another is in flight drops the older one: its response, however
 late, changes nothing, whichever engine either went to.
+
+### Scrolling
+
+An interactive page taller than the page area scrolls, up and down. Where it is scrolled to is the
+browser's (`rweb_browser::scroll::Scrolls`): the page is not told, and cannot ask or set it.
+
+- **Input.** The keys above, the wheel, and two fingers on a trackpad. A bar at the right side says
+  where the view is while there is more than it shows; it cannot be dragged.
+- **The focus.** What gets the focus with the keyboard is brought into view, by the least it takes;
+  so is a text field typed in after it was scrolled away. What the pointer pressed stays under it.
+- **Scroll containers** (`docs/VIEW.md`, section 16) scroll what is in them, up and down or from
+  side to side. The wheel moves the innermost one under the pointer that scrolls its way and is
+  not at its end, so at its end the next turn moves what is around it. The keys above do the same
+  from what has the focus outwards; they move only what scrolls up and down. A container that
+  holds more than it shows, and nothing that takes the focus, takes it itself, so it can be
+  reached and scrolled with the keyboard. The focus is brought into view in every container around
+  it. Where a container is scrolled to is not kept in the history.
+- **History.** The place is kept when the page is left, and restored when the user goes back or
+  forward to it, in its history entry, as a document's is. Any other visit begins at the top. In a
+  page with long lists the place is a row and not a number of pixels.
+
+**Long lists** (`docs/VIEW.md`, section 16) are drawn as they say: each row at its place, with
+empty room for those that are not there, and the page is asked for rows when one within the height
+of the view above or below it is missing. At most one question goes out per frame drawn. A list
+that holds what is needed asks for nothing, however far it is scrolled within that.
+
+- **The place** is a row, and how far into it the view begins (`scroll::Scrolls`), and the offset
+  is worked out from it in the layout of each frame, with the real heights of the rows drawn. So
+  nothing moves when rows above the view come, go, or turn out higher than they were thought to
+  be. The end of a list whose last rows were never drawn is where they were thought to end: after
+  End, once they are there, it may be a little further.
+- **While rows are on their way** the user goes on scrolling, over empty room if they outrun them.
+  No row is drawn where another belongs.
+- **A page that does not run** (its server's first frame while its module is on its way, one that
+  could not start, one that stopped) has its lists as the rows they hold, and what they say of the
+  others: how many there are, and the link to them.
+- **The focus** leaves with a row that is taken out while it has it.
 
 ### HTML pages
 
@@ -658,11 +696,17 @@ line, within the tab's console bound.
 | `secondary-x`, `secondary-v`, `secondary-a` | Cut, paste, select all, in a web page (macOS) |
 | `secondary-q` | Quit (macOS) |
 | `escape` | Leave the URL bar, close find, or close the engine popover |
+| `up`, `down` | Scroll the page by a line |
+| `pageup`, `pagedown`, `shift-space`, `space` | Scroll the page by the height of the view, less two lines |
+| `home`, `end`, `secondary-up`, `secondary-down` | Scroll to the beginning, to the end |
 
-They are bound from the vocabulary's list of keys no page may bind (`docs/VIEW.md`, section 12), so a
-page that names one of them for itself is refused when it is read. The keys an interactive page may
-bind (section 16 there) count while the focus is in the page or nowhere in the window, not while it is in
-the URL bar, in find or on a button of the browser's.
+The keys that scroll are a page's after what has the focus: a text field keeps every one of them,
+and `space` presses a focused button, checkbox or link.
+
+They are bound from the vocabulary's list of keys no page may bind (`docs/VIEW.md`, section 12), so
+a page that names one of them for itself is refused when it is read. The keys an interactive page
+may bind (section 17 there) count while the focus is in the page or nowhere in the window, not
+while it is in the URL bar, in find or on a button of the browser's.
 
 ## Storage
 

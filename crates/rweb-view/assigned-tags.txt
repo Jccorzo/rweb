@@ -132,3 +132,15 @@ property disabled_opacity 111 count
 property toggles 113 string
 property quiet_time 115 count
 property shortcut 117 string
+element scroll 24 children,fallback=box
+element list 25 children,fallback=box
+element row 26 children,fallback=box
+element list_rest 27 children,fallback=box
+value scroll_axis.vertical 0 -
+value scroll_axis.horizontal 1 -
+property scroll_axis 121 enum:scroll_axis
+property max_height 123 length
+property total_rows 125 count
+property row_height 127 count
+property row_index 129 count
+event viewport 17 first,last

@@ -27,7 +27,7 @@
 //! a submit with every named control's state. [`taken`] is the other side of that: what the page
 //! takes of an event that came up.
 //!
-//! An input that reports at each edit may ask for a **quiet time** (`docs/VIEW.md`, section 16):
+//! An input that reports at each edit may ask for a **quiet time** (`docs/VIEW.md`, section 17):
 //! its report then waits until the user has not typed for that long. The controls have no clock:
 //! the reader says what time it is ([`Controls::tick`], which returns the report once it is due)
 //! and asks when to say it next ([`Controls::next_report`]). When a report is due is worked out
@@ -1835,6 +1835,7 @@ fn submitter_in(tree: &Tree, form: NodeId) -> Option<NodeId> {
 /// | `value` | the node is a text input the user can type in, its text one the input can hold, its count no lower than the tree's |
 /// | `change` | the node is another control the user can use, for a disclosure one that asks for reports, its state one of its own (no disabled option), its count no lower than the tree's |
 /// | `submit` | the node is a form with a submitting button that is neither disabled nor pending |
+/// | `viewport` | the node is a list that has every row asked for, first to last, and they are no more than a list holds at once ([`Limits::max_list_rows`]) |
 ///
 /// A submit comes back with every named control the form has in `tree`, in order, under the name
 /// it has there: in the state the event gives it, or, where it gives none, one with a lower
@@ -1902,6 +1903,15 @@ pub fn taken(tree: &Tree, event: Event) -> Option<Event> {
                 })
                 .collect();
             Some(Event::Submit { node, fields })
+        }
+        Event::Viewport { node, rows } => {
+            let list = tree.get(node)?.kind() == NodeKind::Known(Element::List);
+            let total = props.total_rows()?;
+            let has = list
+                && rows.first <= rows.last
+                && rows.last < total
+                && rows.count() as usize <= Limits::DEFAULT.max_list_rows;
+            has.then_some(Event::Viewport { node, rows })
         }
         Event::Unknown { .. } => None,
     }

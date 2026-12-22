@@ -173,7 +173,7 @@ pub fn generate(gpa: std.mem.Allocator, json: []const u8) GenError![]const u8 {
 }
 
 /// The lists of what a page declares and the browser carries out by itself (`docs/VIEW.md`,
-/// section 16).
+/// section 17).
 fn behaviours(w: *std.Io.Writer, root: std.json.ObjectMap) GenError!void {
     const b = try object(try field(root, "behaviours"));
     const states = try array(try field(b, "states"));

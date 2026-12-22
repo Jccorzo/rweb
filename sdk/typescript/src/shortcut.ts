@@ -1,4 +1,4 @@
-// The keys a page may bind (`docs/VIEW.md`, section 16): how a `shortcut` is written, and what
+// The keys a page may bind (`docs/VIEW.md`, section 17): how a `shortcut` is written, and what
 // `aria-keyshortcuts` says of one. The keys it may name and the ones it may not take are the
 // vocabulary's lists.
 

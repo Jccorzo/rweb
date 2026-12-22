@@ -420,6 +420,14 @@ client says of a control is held against the page's own view before a handler he
 (its button `pending`) goes down at once if the function waits; one that returns without waiting
 gives one frame, its result.
 
+**Long lists.** A list driven from here holds the rows the browser says it needs (`docs/VIEW.md`,
+section 16), and learns that one round trip late. The browser asks before the user sees the end of
+what it holds, for more than is seen, and shows empty room when they were faster; of the places
+passed while an answer is on its way it asks for the last only. Every range asked for is one
+render here, so rows are best made from what the page already loaded, or from a query for just
+that range. The first frame holds the rows the page starts with: enough for a screen, since they
+are what a reader without scripts gets.
+
 **One thread.** Every instance lives in one table on one thread of its own, because a page's
 code is not `Send`. A page or server function that blocks instead of awaiting holds up every page
 the server drives, so work that blocks belongs on a blocking pool. Work spawned with

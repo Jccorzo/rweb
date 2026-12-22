@@ -1,12 +1,14 @@
-//! An example rweb app: a list of orders, a page per order, a long handbook page, and a 3D
-//! showroom.
+//! An example rweb app: a list of orders, a page per order, an archive of very many, a long
+//! handbook page, and a 3D showroom.
 //!
 //! Its document and scene pages reach clients as data, rendered on the server; its interactive
-//! pages (an order's actions, the form with its delivery details, the page about it, and its items
-//! to find and pack) reach them as its guest module (the crate `rweb-example-orders-guest`,
-//! compiled to WebAssembly) and call its server functions by name; its loader, its receipt signing and
+//! pages (an order's actions, the form with its delivery details, the page about it, its items to
+//! find and pack, and the archive) reach them as its guest module (the crate
+//! `rweb-example-orders-guest`, compiled to WebAssembly) and call its server functions by name; its
+//! loader, its receipt signing and
 //! its database stay on the server.
 
+pub mod archive;
 pub mod article;
 pub mod models;
 pub mod orders;
@@ -29,6 +31,9 @@ pub fn manifest() -> rweb::meta::AppManifest {
             orders::delivery_form,
             orders::order_about,
             orders::order_items,
+            archive::archive,
+            archive::archived_order,
+            archive::archive_page,
             article::handbook_page,
             showroom::showroom_page,
         ],
@@ -44,11 +49,12 @@ pub fn router(server: &rweb_server::http::Server) -> axum::Router {
 
 /// The routes of the app's interactive pages.
 #[cfg(feature = "ssr")]
-pub const INTERACTIVE: [&str; 4] = [
+pub const INTERACTIVE: [&str; 5] = [
     "/orders/{id}/actions",
     "/orders/{id}/delivery",
     "/orders/{id}/about",
     "/orders/{id}/items",
+    "/archive",
 ];
 
 /// `config` with the app's interactive pages driven by the server: from the same source, their

@@ -308,7 +308,7 @@ fn dump(arena: std.mem.Allocator, tree: *const view.Tree) ![]const []const u8 {
 
 // ---- the view vectors -----------------------------------------------------------------------
 
-const view_vectors = [_][]const u8{ "01-every-value.json", "02-patches.json", "03-unknowns.json", "04-refused.json", "07-controls.json", "10-text-and-links.json", "11-behaviours.json" };
+const view_vectors = [_][]const u8{ "01-every-value.json", "02-patches.json", "03-unknowns.json", "04-refused.json", "07-controls.json", "10-text-and-links.json", "11-scroll-and-lists.json", "13-behaviours.json" };
 
 test "every operation's text is written as its bytes" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
@@ -398,17 +398,26 @@ test "the page's tree refuses each arrangement of controls, text and links the v
         .{ "duplicate_name", error.DuplicateName },
         .{ "missing_property", error.MissingProperty },
         .{ "bad_toggle", error.BadToggle },
+        .{ "row_outside", error.RowOutside },
+        .{ "row_order", error.RowOrder },
+        .{ "missing_rest", error.MissingRest },
+        .{ "list_too_high", error.ListTooHigh },
+        .{ "list_too_deep", error.ListTooDeep },
     };
-    for ([_][]const u8{ "07-controls.json", "10-text-and-links.json", "11-behaviours.json" }) |file| {
+    for ([_][]const u8{ "07-controls.json", "10-text-and-links.json", "11-scroll-and-lists.json", "13-behaviours.json" }) |file| {
         const steps = (try load(arena, file)).object.get("steps").?.array.items;
         var refused: usize = 0;
-        for (steps) |step| {
+        for (steps, 0..) |step, at| {
             const e = step.object.get("error") orelse continue;
             // Bytes no operation of the page's can make are a reader's test.
             if (step.object.get("records") == null) continue;
             const code = str(e, "code");
             var tree = view.Tree.init(arena, .{});
-            for (steps[0].object.get("records").?.array.items) |pair| try applyOp(arena, &tree, pair.array.items[0].string);
+            // The tree the accepted steps before it left.
+            for (steps[0..at]) |before| {
+                if (before.object.get("error") != null) continue;
+                for (before.object.get("records").?.array.items) |pair| try applyOp(arena, &tree, pair.array.items[0].string);
+            }
             const ops = step.object.get("records").?.array.items;
             // The page hears of these where it sets the value.
             const at_set: ?anyerror = if (std.mem.eql(u8, code, "out_of_range"))
@@ -450,6 +459,21 @@ test "a control's event is one this SDK passes over, with its node" {
     }
 }
 
+test "an event that asks for rows is read with its list and its rows" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const v = try load(arena, "12-viewport-events.json");
+    for (v.object.get("events").?.array.items) |e| {
+        var r = wire.Reader.init(try hex(arena, str(e, "bytes")));
+        const event = try guest.readEvent(try r.record());
+        try testing.expect(r.atEnd());
+        try testing.expectEqual(num(e, "node"), event.viewport.node);
+        try testing.expectEqual(num(e, "first"), event.viewport.rows.first);
+        try testing.expectEqual(num(e, "last"), event.viewport.rows.last);
+    }
+}
+
 test "events are read with their node" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
@@ -470,6 +494,7 @@ test "events are read with their node" {
                 try testing.expectEqual(num(e, "node"), o.node);
                 try testing.expectEqualSlices(u8, try hex(arena, str(e, "rest")), o.rest);
             },
+            .viewport => return error.UnexpectedEvent,
         }
     }
 }

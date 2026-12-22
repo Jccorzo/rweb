@@ -33,6 +33,7 @@ web-sys = { workspace = true, features = [
     "AbortSignal",
     "console",
     "Document",
+    "DomRect",
     "Element",
     "Headers",
     "HtmlCollection",

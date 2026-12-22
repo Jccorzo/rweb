@@ -27,8 +27,8 @@ use rweb::meta::{
     AppManifest, BoxFuture, LoadError, Loaded, PageMeta, Rendered, RouteParams, Runs, Wants,
 };
 use rweb::ui::{
-    App, Div, Report, Window, button, disclosure, div, form, h_flex, heading, link, paragraph,
-    strong, text_input, v_flex,
+    App, Div, Report, ViewportEvent, Window, button, disclosure, div, form, h_flex, heading, link,
+    list, list_rest, paragraph, row, strong, text_input, v_flex,
 };
 use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::guest::GuestPhase;
@@ -53,6 +53,8 @@ use rweb_view::{ControlValue, Event, Field, Limits, NodeId, encode_events};
 
 const BASKET: &str = "/basket";
 const REFUSED: &str = "Sign in to empty the basket.";
+/// How many things were bought before.
+const BEFORE: u32 = 2000;
 /// The largest events request either server takes: the largest submit, and room for its records.
 const BODY_LIMIT: usize = Limits::DEFAULT.max_submit_bytes + 64;
 
@@ -65,6 +67,8 @@ struct Basket {
     problem: Option<String>,
     /// Whether the user has opened how it comes.
     read: bool,
+    /// The things bought before that the browser needs now.
+    before: ViewportEvent,
 }
 
 /// The page, as `basket.ts` writes it.
@@ -75,6 +79,7 @@ fn basket(_: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, PageEr
         next: 3,
         problem: None,
         read: false,
+        before: ViewportEvent::start(2),
     });
     let shown = state.read(cx);
     let rows = shown.items.iter().map(|(id, name)| {
@@ -97,6 +102,12 @@ fn basket(_: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, PageEr
             )
     });
     let (add_one, add_item, empty) = (state.clone(), state.clone(), state.clone());
+    let needs = state.clone();
+    let before = shown.before.rows(BEFORE).map(|i| {
+        row(i)
+            .id(format!("before-{i}"))
+            .child(format!("Bought before: {}", i + 1))
+    });
     let mut entry = form()
         .id("new-item")
         .gap_2()
@@ -189,7 +200,19 @@ fn basket(_: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, PageEr
                 .child(" of what else to buy."),
         )
         .child(how)
-        .child(paragraph().id("delivery").child("By road, to the door.")))
+        .child(paragraph().id("delivery").child("By road, to the door."))
+        .child(
+            list(BEFORE, 24)
+                .id("before")
+                .children(before)
+                .child(list_rest().child(format!("{BEFORE} in all")))
+                .on_viewport(move |rows, _, cx| {
+                    needs.update(cx, |s, cx| {
+                        s.before = *rows;
+                        cx.notify();
+                    });
+                }),
+        ))
 }
 
 fn load(_: RouteParams, wants: Wants) -> BoxFuture<Result<Loaded, LoadError>> {

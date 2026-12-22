@@ -682,15 +682,44 @@ Nothing is on crates.io; every crate has `publish = false`.
   page whose load was given up before it was named ends at once.
 - `rweb-view`: `control::taken`, what a page's view takes of an event that came up.
   `rweb-sdk`: `ClickError::NotTaken`.
+- `apps/rweb-browser`: an interactive page taller than the page area scrolls, with the keys a
+  document scrolls with, the wheel and a trackpad. The browser keeps where it is scrolled to
+  (`scroll::Scrolls`) and tells the page nothing of it; what gets the focus with the keyboard is
+  brought into view, a link scrolled into view is fetched ahead like the first ones, and going
+  back or forward to the page restores its place as a document's.
+- Scroll containers and long lists in interactive pages, in the view format, both browsers, the
+  server's HTML and the SDKs (`docs/VIEW.md`, section 16):
+  - `rweb-view`, vocabulary level 5: the elements `scroll`, `list`, `row` and `list_rest`, each
+    with a box for an older reader; the properties `scroll_axis`, `max_height`, `total_rows`,
+    `row_height` and `row_index`; the event `viewport`; the limits `max_list_rows`,
+    `max_total_rows`, `max_row_height`, `max_list_height` and `max_list_depth`, with typed errors;
+  - `rweb-view::list`: the one definition of where a list's rows are, which of them are needed for
+    what is in view, and what keeps its place when they change; both browsers use it;
+  - `rweb-host`: `GuestDriver::viewport`; a viewport event that waits is replaced by a newer one
+    of the same list;
+  - `rweb-sdk`: `rweb::ui` builders `scroll`, `list`, `row` and `list_rest`, `.more(href, text)`,
+    `.on_viewport` and `ViewportEvent`;
+  - `apps/rweb-browser`: containers scroll with the wheel and the keyboard, the innermost first,
+    then what is around it; a list has room for all its rows, draws those the page holds and asks
+    for those near the view; what the user reads stays where it is when rows come, go or turn out
+    higher, and going back to the page shows the same row;
+  - `apps/rweb-wasm-shell`: containers are `overflow`, and lists follow the same rules in the DOM;
+    without scripts a list shows the rows it holds, says how many there are, and links to the
+    others; `rweb-bench --shell-check` scrolls one in Chrome, run by its guest and by its server;
+  - `sdk/typescript`: a builder for each, the `viewport` handler of a page with logic, the rules
+    and limits, and the same HTML;
+  - `sdk/zig`: the elements and properties with their rules and limits, and `viewport` for a page;
+  - `examples/orders`: an archive of 12,000 orders as one long list (`/archive`), each with a page
+    of its own, and pages that list them all for a reader without scripts.
 - `rweb-guest`, feature `test-support` (off by default): `WasmtimeEngine::with_time_held`,
   `hold_time` and `let_time_pass`, so a test holds the clock its guests' time budgets are on.
 - Behaviours a page declares and the browser carries out with no page code and no request, on a page
-  that runs in the browser and on one its server drives (`docs/VIEW.md`, section 16):
+  that runs in the browser and on one its server drives (`docs/VIEW.md`, section 17):
   - `rweb-view`, vocabulary level 5: styles of states (`hover_background` and fifteen more), the
     element `disclosure` with `toggles`, `quiet_time` and `shortcut`; `behaviour::{StateStyle,
     Shortcut}`, `Controls::{hidden, tick, next_report, shortcut}`; the limits `max_state_styles`,
     `max_disclosures` and `max_shortcuts`, with typed errors; the vocabulary's lists of states, of
-    keys a page may bind and of keys it may not; `html::stylesheet`; `vectors/11-behaviours.json`;
+    keys a page may bind and of keys it may not; `html::stylesheet`; `vectors/13-behaviours.json`;
   - `rweb-host`: `GuestHost::now`, the clock a quiet time is measured by, and `GuestDriver::{tick,
     next_report}`;
   - `rweb-sdk`: `rweb::ui` builders `disclosure`, `Div::{hover, focus, pressed, when_disabled}`,

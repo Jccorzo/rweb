@@ -5,8 +5,8 @@ use rweb_view::control::{submitter, taken};
 use rweb_view::vocab::Report;
 use rweb_view::{
     Action, BatchKind, ControlError, ControlValue, Controls, Desc, DescContent, Element, ErrorKind,
-    Event, Field, Focus, Left, Limits, NodeId, NodeKind, Op, Producer, Prop, Props, Tree, Value,
-    Write, decode_events, encode_events, parse_ops,
+    Event, Field, Focus, Left, Limits, NodeId, NodeKind, Op, Producer, Prop, Props, RowRange, Tree,
+    Value, Write, decode_events, encode_events, parse_ops,
 };
 
 fn props(entries: &[(Prop, Value)]) -> Props {
@@ -1509,4 +1509,77 @@ fn a_page_takes_the_change_of_a_disclosure_it_asked_to_hear_of_and_of_no_other()
             fields: vec![]
         })
     );
+}
+
+#[test]
+fn a_question_for_rows_is_taken_when_the_list_has_them() {
+    let list = |total: u32| {
+        el(
+            Element::List,
+            &[
+                (Prop::Key, s("orders")),
+                (Prop::TotalRows, Value::Count(total)),
+                (Prop::RowHeight, Value::Count(20)),
+            ],
+            vec![el(
+                Element::ListRest,
+                &[],
+                vec![Desc::text("There are more.")],
+            )],
+        )
+    };
+    let page = |total| {
+        el(
+            Element::Box,
+            // Said of what is no list, it means nothing.
+            &[
+                (Prop::Key, s("page")),
+                (Prop::TotalRows, Value::Count(5000)),
+            ],
+            vec![
+                el(
+                    Element::Scroll,
+                    &[(Prop::Key, s("area"))],
+                    vec![Desc::text("Notes")],
+                ),
+                list(total),
+            ],
+        )
+    };
+    let mut drawn = Page::new(&page(5000));
+    let ask = |node, first, last| Event::Viewport {
+        node,
+        rows: RowRange { first, last },
+    };
+    let orders = drawn.id("orders");
+    let most = Limits::DEFAULT.max_list_rows as u32;
+    for event in [
+        ask(orders, 0, 0),
+        ask(orders, 40, 60),
+        ask(orders, 4999, 4999),
+        ask(orders, 7, 6 + most),
+    ] {
+        assert_eq!(taken(&drawn.tree, event.clone()), Some(event));
+    }
+    for event in [
+        ask(NodeId::new(999).unwrap(), 0, 1),
+        ask(drawn.id("page"), 0, 1),
+        ask(drawn.id("area"), 0, 1),
+        // From a later row to an earlier, past the end, and more than a list holds at once.
+        ask(orders, 7, 6),
+        ask(orders, 4999, 5000),
+        ask(orders, 5000, 5001),
+        ask(orders, u32::MAX, u32::MAX),
+        ask(orders, 7, 7 + most),
+        ask(orders, 0, u32::MAX),
+    ] {
+        assert_eq!(taken(&drawn.tree, event.clone()), None, "{event:?}");
+    }
+    // The list got shorter after its reader asked: it is asked again for what it has.
+    drawn.render(&page(50));
+    assert_eq!(taken(&drawn.tree, ask(orders, 40, 60)), None);
+    let now = ask(orders, 40, 49);
+    assert_eq!(taken(&drawn.tree, now.clone()), Some(now));
+    drawn.render(&page(0));
+    assert_eq!(taken(&drawn.tree, ask(orders, 0, 0)), None);
 }

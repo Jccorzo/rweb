@@ -216,6 +216,38 @@ function common(node: TreeNode, cls: string, role?: string, base = ""): Attribut
   return out;
 }
 
+/** `node` without the properties its element does not have, though it is given them. */
+function without(node: TreeNode, names: readonly PropName[]): TreeNode {
+  const props = new Map(node.props);
+  for (const name of names) props.delete(PROPERTIES[name].tag);
+  return { ...node, props };
+}
+
+/** What a list's own room would be made of: its rows' room is theirs. */
+const ROOM: readonly PropName[] = ["padding_top", "padding_right", "padding_bottom", "padding_left", "gap"];
+
+/**
+ * A scroll container: it scrolls in its one direction, with what does not fit in the other cut
+ * off. The children of a horizontal one are in a row, each as wide as it asks to be (columns of
+ * a grid: they need no style of their own for it).
+ */
+function scroll(node: TreeNode): Shape {
+  const across = word(node, "scroll_axis") === "horizontal";
+  const high = len(node, "max_height");
+  const base = across ? "overflow:auto hidden;display:grid;grid-auto-flow:column;grid-auto-columns:max-content;" : "overflow:hidden auto;";
+  const max = high === undefined ? "" : `max-height:${formatF32(high)}px;`;
+  return { tag: TAG, attributes: common(across ? without(node, ["flow", "justify"]) : node, "rweb-scroll", undefined, base + max) };
+}
+
+/** A row of a list: which of all its rows it is. */
+function row(tree: Tree, node: TreeNode): Shape {
+  const list = node.parent === 0 ? undefined : tree.get(node.parent);
+  const total = list !== undefined && drawnElement(list.kind) === "list" ? count(list, "total_rows") : undefined;
+  const index = count(node, "row_index");
+  const place = total === undefined || index === undefined ? [] : [...given("aria-setsize", String(total)), ...given("aria-posinset", String(index + 1))];
+  return { tag: TAG, attributes: [...common(node, "rweb-row", "listitem"), ...place] };
+}
+
 /** The attribute `name` with `value`, when there is one. */
 function given(name: string, value: string | undefined): Attribute[] {
   return value === undefined ? [] : [[name, value]];
@@ -359,6 +391,15 @@ export function shape(tree: Tree, id: number): Shape | undefined {
           ...given("height", count(node, "image_height")?.toString()),
         ],
       };
+    case "scroll":
+      return scroll(node);
+    case "list":
+      // Its rows are where it puts them, one below the other.
+      return { tag: TAG, attributes: common(without(node, [...ROOM, "flow", "align", "justify"]), "rweb-list", "list", "display:flex;flex-direction:column;") };
+    case "row":
+      return row(tree, node);
+    case "list_rest":
+      return { tag: TAG, attributes: common(node, "rweb-rest", "listitem") };
     default: {
       const missing: NoHtml<typeof drawn> = drawn;
       throw new Error(`no HTML for element ${String(missing)}`);

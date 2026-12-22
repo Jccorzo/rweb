@@ -1,4 +1,4 @@
-//! What a page declares and the browser carries out (`docs/VIEW.md`, section 16): what a tree
+//! What a page declares and the browser carries out (`docs/VIEW.md`, section 17): what a tree
 //! accepts of it, and what a reader makes of it. One test per rule: each fails without its code.
 
 use std::time::Duration;

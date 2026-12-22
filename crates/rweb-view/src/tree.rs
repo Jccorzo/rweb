@@ -396,6 +396,7 @@ impl Tree {
             placed: Vec::new(),
             named: Vec::new(),
             changed: Vec::new(),
+            listed: Vec::new(),
             removed: Vec::new(),
             keyed: false,
         };
@@ -577,6 +578,9 @@ struct Batch<'t> {
     /// Nodes that lost a property, or whose `clickable` the batch set: they get the check on
     /// text and links at the end.
     changed: Vec<NodeId>,
+    /// Lists that lost a child, and nodes whose count of rows, row height or row index the
+    /// batch set or cleared: their lists get the check on lists at the end.
+    listed: Vec<NodeId>,
     /// Every node the batch's `remove` operations took out, in the order taken.
     removed: Vec<NodeId>,
     /// Whether the batch set or cleared a `key` or a `toggles`: what disclosures name is
@@ -725,6 +729,9 @@ impl Batch<'_> {
                     self.changed.push(*id);
                 }
                 self.keyed |= props.iter().any(|p| names_node(p.tag()));
+                if props.iter().any(|p| of_lists(p.tag())) {
+                    self.listed.push(*id);
+                }
                 let node = self.node_mut(*id)?;
                 let before = node.props.string_bytes();
                 let declared = Declared::of(node);
@@ -762,6 +769,9 @@ impl Batch<'_> {
                 }
                 self.changed.push(*id);
                 self.keyed |= tags.iter().any(|t| names_node(*t));
+                if tags.iter().any(|t| of_lists(*t)) {
+                    self.listed.push(*id);
+                }
                 let node = self.node_mut(*id)?;
                 let before = node.props.string_bytes();
                 let declared = Declared::of(node);
@@ -858,6 +868,7 @@ impl Batch<'_> {
         }
         match old_parent {
             Some(old) => {
+                self.listed.push(old);
                 let node = self.node_mut(old)?;
                 if let NodeContent::Children(c) = &mut node.content {
                     c.retain(|x| *x != child);
@@ -887,6 +898,7 @@ impl Batch<'_> {
         if self.tree.root == Some(id) {
             self.tree.root = None;
         } else if let Some(p) = parent {
+            self.listed.push(p);
             let node = self.node_mut(p)?;
             if let NodeContent::Children(c) = &mut node.content {
                 c.retain(|x| *x != id);
@@ -939,6 +951,7 @@ impl Batch<'_> {
         self.check_declared()?;
         self.check_forms()?;
         self.check_text()?;
+        self.check_lists()?;
         // Depth, for every subtree the batch put somewhere. When walking up from each of them
         // would cost as much as walking the whole tree (a snapshot), walk the whole tree.
         if self.placed.is_empty() {
@@ -1014,6 +1027,8 @@ fn range(prop: Prop, limits: &Limits) -> Option<(u32, u32)> {
             Some((0, 100))
         }
         Prop::QuietTime => Some((0, crate::vocab::MAX_QUIET_TIME)),
+        Prop::TotalRows => Some((0, limits.max_total_rows)),
+        Prop::RowHeight => Some((1, limits.max_row_height)),
         _ => None,
     }
 }
@@ -1030,6 +1045,8 @@ fn required(element: Element) -> &'static [Prop] {
         Element::Link | Element::LinkBox => &[Prop::Href],
         Element::Image => &[Prop::Src, Prop::ImageWidth, Prop::ImageHeight],
         Element::Disclosure => &[Prop::Toggles],
+        Element::List => &[Prop::TotalRows, Prop::RowHeight],
+        Element::Row => &[Prop::RowIndex],
         _ => &[],
     }
 }
@@ -1401,6 +1418,147 @@ fn check_form(tree: &Tree, form: NodeId, limits: &Limits) -> Result<(), ErrorKin
             }
         }
         stack.extend(n.children().iter().rev().copied());
+    }
+    Ok(())
+}
+
+/// Whether a property of tag `tag` says something about a list's rows.
+fn of_lists(tag: u32) -> bool {
+    [Prop::TotalRows, Prop::RowHeight, Prop::RowIndex]
+        .iter()
+        .any(|p| p.tag() == tag)
+}
+
+impl Batch<'_> {
+    /// The checks on long lists, for every part of the tree the batch placed and every list
+    /// whose rows or numbers it changed: a row or a `list_rest` is in a list, a list is inside
+    /// at most [`Limits::max_list_depth`] lists (itself counted), and what each list holds is
+    /// right ([`check_list`]). An element this reader does not know is taken for what it draws
+    /// instead. When the placed subtrees are most of the tree (a snapshot), the whole tree is
+    /// checked once. Iterative.
+    fn check_lists(&self) -> Result<(), ErrorKind> {
+        let nodes = &self.tree.nodes;
+        let limits = self.limits;
+        let draws = |id: NodeId| nodes.get(&id).and_then(|n| n.kind.drawn());
+        let mut lists: BTreeSet<NodeId> = BTreeSet::new();
+        let mut tops: Vec<NodeId> = Vec::new();
+        if self.placed.len().saturating_mul(limits.max_depth) >= nodes.len()
+            && !self.placed.is_empty()
+        {
+            tops.extend(self.tree.root);
+        } else {
+            tops.extend(&self.placed);
+            for &id in &self.listed {
+                // What lost a row, or whose numbers changed, is where it was.
+                match draws(id) {
+                    Some(Element::List) => lists.insert(id),
+                    Some(Element::Row) => {
+                        lists.extend(nodes.get(&id).and_then(|n| n.parent));
+                        true
+                    }
+                    _ => true,
+                };
+            }
+        }
+        let mut seen: HashSet<NodeId> = HashSet::new();
+        for &top in &tops {
+            if seen.contains(&top) || !nodes.contains_key(&top) {
+                continue;
+            }
+            // Up: how many lists this part is in, and whether it is right in one.
+            let mut depth = 0;
+            let parent = nodes.get(&top).and_then(|n| n.parent);
+            let mut cur = parent;
+            while let Some(id) = cur {
+                depth += usize::from(draws(id) == Some(Element::List));
+                cur = nodes.get(&id).and_then(|n| n.parent);
+            }
+            let list = parent.filter(|p| draws(*p) == Some(Element::List));
+            lists.extend(list);
+            // Down: everything in it.
+            let mut stack = vec![(top, list.is_some(), depth)];
+            while let Some((id, in_list, depth)) = stack.pop() {
+                let Some(n) = nodes.get(&id) else { continue };
+                if !seen.insert(id) {
+                    continue;
+                }
+                let element = n.kind.drawn();
+                if matches!(element, Some(Element::Row | Element::ListRest)) && !in_list {
+                    return Err(ErrorKind::Misplaced(id));
+                }
+                let list = element == Some(Element::List);
+                let depth = depth + usize::from(list);
+                if list {
+                    if depth > limits.max_list_depth {
+                        return Err(ErrorKind::ListTooDeep {
+                            node: id,
+                            limit: limits.max_list_depth,
+                        });
+                    }
+                    lists.insert(id);
+                }
+                stack.extend(n.children().iter().rev().map(|c| (*c, list, depth)));
+            }
+        }
+        for list in lists {
+            check_list(self.tree, list, limits)?;
+        }
+        Ok(())
+    }
+}
+
+/// What list `id` holds: rows, each once and in the order of their indices, all below its
+/// total, within [`Limits::max_list_rows`], then at most one `list_rest`, which a list that does
+/// not hold all its rows must have; and its height, within [`Limits::max_list_height`]. Nothing
+/// here is counted up to a declared number.
+fn check_list(tree: &Tree, id: NodeId, limits: &Limits) -> Result<(), ErrorKind> {
+    let Some(list) = tree.nodes.get(&id) else {
+        return Ok(());
+    };
+    let total = list.props.total_rows().unwrap_or(0);
+    let height = u64::from(total) * u64::from(list.props.row_height().unwrap_or(0));
+    if height > u64::from(limits.max_list_height) {
+        return Err(ErrorKind::ListTooHigh {
+            node: id,
+            height,
+            limit: limits.max_list_height,
+        });
+    }
+    let mut next = 0;
+    let mut held = 0;
+    let mut rest = false;
+    for &child in list.children() {
+        let Some(n) = tree.nodes.get(&child) else {
+            continue;
+        };
+        match n.kind.drawn() {
+            Some(Element::Row) if !rest => {
+                held += 1;
+                if held > limits.max_list_rows {
+                    return Err(ErrorKind::TooManyRows {
+                        node: id,
+                        limit: limits.max_list_rows,
+                    });
+                }
+                let index = n.props.row_index().unwrap_or(0);
+                if index >= total {
+                    return Err(ErrorKind::RowOutside {
+                        node: child,
+                        index,
+                        total,
+                    });
+                }
+                if index < next {
+                    return Err(ErrorKind::RowOrder { node: child, index });
+                }
+                next = index + 1;
+            }
+            Some(Element::ListRest) if !rest => rest = true,
+            _ => return Err(ErrorKind::Misplaced(child)),
+        }
+    }
+    if held < total as usize && !rest {
+        return Err(ErrorKind::MissingRest(id));
     }
     Ok(())
 }

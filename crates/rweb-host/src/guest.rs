@@ -43,7 +43,7 @@ use rweb_view::guest::{
 use rweb_view::vocab::Outcome;
 use rweb_view::{
     Action, Applied, BatchKind, ControlError, ControlKind, ControlValue, Controls, Element, Event,
-    Focus, Left, NodeId, NodeKind, Phase, Tree,
+    Focus, Left, NodeId, NodeKind, Phase, RowRange, Tree,
 };
 
 use crate::diag::Diagnostic;
@@ -793,7 +793,7 @@ pub trait GuestHost {
     }
 
     /// The time now, by the embedder's clock (since a start of its own): what the quiet time of
-    /// a text input is counted by (`docs/VIEW.md`, section 16). `None`, the default, without a
+    /// a text input is counted by (`docs/VIEW.md`, section 17). `None`, the default, without a
     /// clock: such an input then reports each edit. As [`GuestHost::drawn`], it must not call the
     /// driver.
     fn now(&self) -> Option<Duration> {
@@ -1325,6 +1325,35 @@ impl GuestDriver {
     /// Queues view format event records for the guest; see [`GuestDriver::click`].
     pub fn queue_events(&self, events: Vec<u8>) -> bool {
         self.queue_with(|queue, limits| queue.push_bytes(events, limits))
+    }
+
+    /// Asks the page for the rows list `node` needs, for where the user scrolled to: queues
+    /// the list's viewport event (`docs/VIEW.md`, section 16), in the place of an older one
+    /// that waits. Returns whether it is asked. It is not while the frame shown is not the
+    /// page's own yet (a server's, before the page took it over), when `node` is not a list
+    /// that has such rows, when the page is stopped, or when too many events wait: whoever
+    /// draws the list asks again then.
+    pub fn viewport(&self, node: NodeId, rows: RowRange) -> bool {
+        let mut inner = self.inner.borrow_mut();
+        let total = inner
+            .reader
+            .tree()
+            .get(node)
+            .filter(|n| n.kind().drawn() == Some(Element::List))
+            .and_then(|n| n.props().total_rows());
+        let Some(rows) = total.and_then(|total| rows.within(total)) else {
+            return false;
+        };
+        if inner.state.stopped().is_some()
+            || inner.reader.controls().phase() == Phase::Waiting
+            || inner.queue.events() >= self.limits.max_queued_events
+                && !inner.queue.asks_for_rows(node)
+        {
+            return false;
+        }
+        inner.queue.push(vec![Event::Viewport { node, rows }]);
+        inner.wake();
+        true
     }
 
     /// Queues events with `push`, unless the guest is stopped or too many wait.

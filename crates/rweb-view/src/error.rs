@@ -53,8 +53,10 @@ pub enum ErrorKind {
         /// What is wrong with it.
         why: UrlError,
     },
-    /// A number outside the range its property takes: a heading's level, or an image's width
-    /// or height (at most [`crate::Limits::max_image_side`]).
+    /// A number outside the range its property takes: a heading's level, an image's width or
+    /// height (at most [`crate::Limits::max_image_side`]), or a list's total and its rows'
+    /// height (at most [`crate::Limits::max_total_rows`] and
+    /// [`crate::Limits::max_row_height`]).
     OutOfRange {
         /// The property.
         prop: Prop,
@@ -254,10 +256,12 @@ pub enum ErrorKind {
     /// A node where its element may not be: an option outside a select or radio group,
     /// anything but an option in one, a form inside a form, a button, control or link inside
     /// a button, checkbox or switch, an inline run outside a paragraph or heading, anything
-    /// but a run in one, or something the user acts on inside a link.
+    /// but a run in one, something the user acts on inside a link, a row or a `list_rest`
+    /// outside a list, or anything but rows and one `list_rest` after them in one.
     Misplaced(NodeId),
     /// A node without a property its element must have: a link without its `href`, a heading
-    /// without its level, an image without its `src`, width or height.
+    /// without its level, an image without its `src`, width or height, a list without its
+    /// total or its rows' height, a row without its index.
     MissingProperty {
         /// The node.
         node: NodeId,
@@ -293,6 +297,51 @@ pub enum ErrorKind {
         /// The user's count.
         user: u32,
     },
+
+    // ---- long lists (docs/VIEW.md section 16)
+    /// A row whose index is not below its list's total.
+    RowOutside {
+        /// The row.
+        node: NodeId,
+        /// Its index.
+        index: u32,
+        /// How many rows its list says it has.
+        total: u32,
+    },
+    /// A row whose index is not above the row's before it: two rows with one index, or rows
+    /// out of order.
+    RowOrder {
+        /// The later row.
+        node: NodeId,
+        /// Its index.
+        index: u32,
+    },
+    /// A list that holds more rows than [`crate::Limits::max_list_rows`].
+    TooManyRows {
+        /// The list.
+        node: NodeId,
+        /// The limit.
+        limit: usize,
+    },
+    /// A list whose rows, at the height it says they have, are higher than
+    /// [`crate::Limits::max_list_height`].
+    ListTooHigh {
+        /// The list.
+        node: NodeId,
+        /// Its height, in pixels.
+        height: u64,
+        /// The limit.
+        limit: u32,
+    },
+    /// A list inside more lists than [`crate::Limits::max_list_depth`] allows.
+    ListTooDeep {
+        /// The inner list.
+        node: NodeId,
+        /// The limit.
+        limit: usize,
+    },
+    /// A list that does not hold all its rows and has no `list_rest` to say so.
+    MissingRest(NodeId),
 }
 
 impl ErrorKind {
@@ -348,6 +397,12 @@ impl ErrorKind {
             Self::DuplicateName { .. } => "duplicate_name",
             Self::EditsBackwards { .. } => "edits_backwards",
             Self::EditsAhead { .. } => "edits_ahead",
+            Self::RowOutside { .. } => "row_outside",
+            Self::RowOrder { .. } => "row_order",
+            Self::TooManyRows { .. } => "too_many_rows",
+            Self::ListTooHigh { .. } => "list_too_high",
+            Self::ListTooDeep { .. } => "list_too_deep",
+            Self::MissingRest(_) => "missing_rest",
         }
     }
 }
@@ -504,6 +559,35 @@ impl fmt::Display for ErrorKind {
             Self::EditsAhead { node, edits, user } => write!(
                 f,
                 "a write to node {node} is based on {edits} edits, more than the user's {user}"
+            ),
+            Self::RowOutside { node, index, total } => write!(
+                f,
+                "row {node} is row {index} of a list that has {total} rows, counted from 0"
+            ),
+            Self::RowOrder { node, index } => write!(
+                f,
+                "row {node} is row {index} of its list, not after the row before it"
+            ),
+            Self::TooManyRows { node, limit } => {
+                write!(f, "list {node} would hold more than {limit} rows at once")
+            }
+            Self::ListTooHigh {
+                node,
+                height,
+                limit,
+            } => write!(
+                f,
+                "list {node} would be {height} pixels high, more than {limit}"
+            ),
+            Self::ListTooDeep { node, limit } => {
+                write!(
+                    f,
+                    "list {node} is inside more than {limit} lists, itself counted"
+                )
+            }
+            Self::MissingRest(node) => write!(
+                f,
+                "list {node} does not hold all its rows and does not say so"
             ),
         }
     }

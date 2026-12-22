@@ -34,6 +34,7 @@ pub fn start(page: *rweb.Page) !void {
 // Optional:
 pub fn click(page: *rweb.Page, node: rweb.NodeId) !void { ... }
 pub fn answer(page: *rweb.Page, answer: rweb.Answer) !void { ... }
+pub fn viewport(page: *rweb.Page, list: rweb.NodeId, rows: rweb.Rows) !void { ... }
 ```
 
 The page keeps a **retained tree** (`page.tree`) and changes it in place: `create`, `set`,
@@ -49,6 +50,13 @@ after a `resync` the SDK sends the tree whole, as the canonical snapshot. Proper
 makes no operation. A URL (`.{ .href = .{ .text = "/orders/1" } }`) is given exactly as it is
 written, with what a URL cannot hold percent-encoded: anything else, or a scheme no page may use,
 is an error.
+
+A long list (`.list`, with `.total_rows` and `.row_height`) holds some of its rows (`.row`, each
+with its `.row_index`), in order, and a `.list_rest` after them while it does not hold them all
+(`docs/VIEW.md`, section 16). `viewport` says which rows the browser needs, from `rows.first` to
+`rows.last`: the page removes the others and inserts the new ones at their places. The list in the
+page's tree has them all: a range it does not have, because it got shorter meanwhile, is dropped,
+and the browser asks again. A `.scroll` box needs nothing of the page.
 
 Requests (`page.request(.{ .store_get = "count" })`) return their number; their answers come
 to `answer` once each, with the command they answer. A request needing a capability the page
@@ -127,12 +135,12 @@ by hand, in `Tree.check`.
 
 It reads no event of a control. A page can draw forms and controls (`.form`, `.text_input`,
 `.checkbox`, ...), placed and named as a reader requires, but a control's value, its changes and
-a form's submit (`docs/VIEW.md`, section 14) are passed over, and only `click` reaches the page.
-So the page never hears of an edit: a value it writes to a control the user has changed is
-dropped by the reader, and an edit count (`.edits`) other than 0 is an error in the page.
-Links need no event: the browser follows a `.link` or `.link_box` by itself. Nor do the looks of a node
-under the pointer (`.hover_background` and the like), a `.disclosure`, a text input's `.quiet_time` or a
-`.shortcut`: a page declares them as properties, and the browser carries them out.
+a form's submit (`docs/VIEW.md`, section 14) are passed over: `click` and `viewport` reach the
+page. So the page never hears of an edit: a value it writes to a control the user has changed is
+dropped by the reader, and an edit count (`.edits`) other than 0 is an error in the page. Links
+need no event: the browser follows a `.link` or `.link_box` by itself. Nor do the looks of a node
+under the pointer (`.hover_background` and the like), a `.disclosure`, a text input's `.quiet_time`
+or a `.shortcut`: a page declares them as properties, and the browser carries them out.
 
 It calls no server functions: a `call` request is written as the contract says (`Request.call`),
 but the function's schema hash comes in the page's input, which the rweb server writes as

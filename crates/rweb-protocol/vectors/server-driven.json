@@ -20,7 +20,8 @@
       "18": "its one control: a text input named `name`, empty, of at most 40 characters (`max_length`), which reports with the form",
       "21": "a button that empties the basket",
       "31": "a disclosure with `report` `edit`, closed, which shows and hides the text of node 33",
-      "32": "its label, the text `New: how it comes`"
+      "32": "its label, the text `New: how it comes`",
+      "35": "a long list (`docs/VIEW.md`, section 16) of 2,000 rows, each with the text `Bought before: <its number>`, counted from 1; it holds the first two, and then says how many there are"
     },
     "does": [
       "A submit adds an item named by the input's text without the spaces around it, and draws the input empty.",
@@ -29,6 +30,7 @@
       "Emptying the basket needs a cookie `session` on the request that asks. Without one the user is refused, with the message `Sign in to empty the basket.`",
       "The button that empties the basket is `disabled` while the basket is empty.",
       "The first `change` of the disclosure draws its label as `How it comes`, and draws it open and without a `report` from then on.",
+      "The long list holds the rows it was last asked for.",
       "No handler waits for anything, so what one request does goes down in one output."
     ]
   },
@@ -331,6 +333,22 @@
       "steps": [
         {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true}},
         {"name": "2,048 clicks in one request", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": ["048030", {"repeat": "010104", "times": 2048}]}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 2048 times"]}
+      ]
+    },
+    {
+      "name": "the rows a long list needs",
+      "about": "A range the list cannot have asks for nothing and is no error: the list may have changed since the client drew it.",
+      "steps": [
+        {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true}, "shows": ["Bought before: 2"], "lacks": ["Bought before: 3"]},
+        {"name": "rows further down", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "04051103230a0c"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Bought before: 11", "Bought before: 13"], "lacks": ["Bought before: 1", "Bought before: 14"]},
+        {"name": "its last rows", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0407110523ce0fcf0f"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Bought before: 2000"], "lacks": ["Bought before: 13"]},
+        {"name": "one row past the end", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "3"]], "body": "0407110523cf0fd00f"}, "answer": {"status": 200, "records": ["quiet"]}},
+        {"name": "rows past the end", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "4"]], "body": "0407110523d00fd10f"}, "answer": {"status": 200, "records": ["quiet"]}},
+        {"name": "from a later row to an earlier", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "5"]], "body": "04051103230706"}, "answer": {"status": 200, "records": ["quiet"]}},
+        {"name": "more rows than a list may hold at once", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "6"]], "body": "040611042300e807"}, "answer": {"status": 200, "records": ["quiet"]}},
+        {"name": "rows of a node that is no list", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "7"]], "body": "04051103010001"}, "answer": {"status": 200, "records": ["quiet"]}},
+        {"name": "rows of a node that is not there", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "8"]], "body": "04061104e7070001"}, "answer": {"status": 200, "records": ["quiet"]}},
+        {"name": "rows it does not have, then a click, then rows it has", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "9"]], "body": "040f110523cf0fd00f0101041103230000"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 1 times", "Bought before: 1"], "lacks": ["Bought before: 2000"]}
       ]
     },
     {

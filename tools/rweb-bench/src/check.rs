@@ -13,6 +13,7 @@
 
 mod behaviours;
 mod driven;
+mod list;
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -35,6 +36,8 @@ const PAGE: &str = "/orders/1/actions";
 const FORM: &str = "/orders/1/delivery";
 /// The page of text, links and a picture.
 const ABOUT: &str = "/orders/1/about";
+/// The page with a long list.
+const ARCHIVE: &str = "/archive";
 /// A document page.
 const DOCUMENT: &str = "/handbook";
 /// How long one wait in the page may take, as a deadlock guard: the guest's time per call is one
@@ -130,6 +133,7 @@ pub fn run(
         let mut page = open(chrome, tmp, guard)?;
         outcomes.extend(example(&mut page, &base, guard));
         outcomes.extend(about(&mut page, &base, guard));
+        outcomes.extend(list::list(&mut page, &base));
         page.close();
     }
     {
@@ -155,6 +159,7 @@ pub fn run(
         outcomes.push(plain_form(&mut page, &base, guard));
         outcomes.push(plain_about(&mut page, &base, guard));
         outcomes.push(behaviours::plain(&mut page, &base, guard));
+        outcomes.push(list::plain(&mut page, &base));
         page.close();
     }
     {
@@ -162,6 +167,9 @@ pub fn run(
         let base = format!("http://{}", server.addr());
         let mut page = open(chrome, tmp, guard)?;
         outcomes.extend(driven::driven(&mut page, &base));
+        page.close();
+        let mut page = open(chrome, tmp, guard)?;
+        outcomes.extend(list::driven(&mut page, &base));
         page.close();
     }
     {
@@ -1194,6 +1202,7 @@ pub fn looping_guest(build: Option<Vec<u8>>) -> Vec<u8> {
             "/orders/{id}/delivery".to_owned(),
             "/orders/{id}/about".to_owned(),
             "/orders/{id}/items".to_owned(),
+            ARCHIVE.to_owned(),
         ],
         build,
     };
@@ -1248,6 +1257,7 @@ mod tests {
             "/orders/{id}/delivery",
             "/orders/{id}/about",
             "/orders/{id}/items",
+            ARCHIVE,
         ] {
             assert!(
                 m.windows(route.len()).any(|w| w == route.as_bytes()),

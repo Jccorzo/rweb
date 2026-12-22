@@ -92,8 +92,12 @@ ordinary browser (below, and [`WEB.md`](WEB.md)).
   Its neighbours, other guests and the browser keep running (tested with hostile modules in
   `crates/rweb-guest/tests/hostile.rs`).
 - **What it cannot do to the view.** A batch goes through the `ViewReader` checks: the
-  format's limits, a patch only on top of the frame it follows. A refused patch keeps the last
-  good frame and the guest is asked for a snapshot; a refused snapshot stops it.
+  format's limits, a patch only on top of the frame it follows. A list may say it has a million
+  rows: nothing is allocated or counted by what it says, only by the rows it holds and those that
+  were drawn, and the number and its rows' indices are checked where the batch is read. A page
+  does not learn where it is scrolled to and cannot scroll itself; one with a long list learns
+  which rows of it the browser needs, so about where the user is in it. A refused patch keeps the
+  last good frame and the guest is asked for a snapshot; a refused snapshot stops it.
 - **The server's first frame.** A frame the server sends ahead of the guest
   (`FIRST_FRAME_ZSTD`) is applied as a snapshot under the same view format limits before it is
   drawn; one that fails is not drawn. It carries no code and no authority: clicks on it only
@@ -206,9 +210,9 @@ closed. A page with a control for secrets would have to leave it out (`ControlKi
 there is none. What is found there is not trusted: it is checked before it is used, and the most a
 script can do by writing it is to fill in a form of its own page, which it can do anyway.
 
-**What it learns** that a guest's server would not: every click, when it is made, and the answers
-to the page's requests, such as what a granted clipboard read or a picked file holds. A guest
-could send all of it to its origin too.
+**What it learns** that a guest's server would not: every click, when it is made, about where in a
+long list the user is, and the answers to the page's requests, such as what a granted clipboard
+read or a picked file holds. A guest could send all of it to its origin too.
 
 **Two servers follow these rules**: the Rust one, and the TypeScript one for Node
 (`sdk/typescript`), which has its own table, bounds and checks
@@ -257,7 +261,7 @@ and the HTML writer cannot be given one.
 ## What a page declares
 
 A page can declare how it looks while the user points at it or uses it, a node that shows and hides
-another, a wait before an input's report, and keys that click its nodes (`docs/VIEW.md`, section 16).
+another, a wait before an input's report, and keys that click its nodes (`docs/VIEW.md`, section 17).
 The browser carries these out, and a page gains nothing by them it could not have by drawing:
 
 - **A page is not told** that the pointer is over a node, that one has the focus or is pressed, or that a

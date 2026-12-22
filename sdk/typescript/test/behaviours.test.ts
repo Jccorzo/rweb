@@ -1,4 +1,4 @@
-// What a page declares and the browser carries out by itself (`docs/VIEW.md`, section 16): how a
+// What a page declares and the browser carries out by itself (`docs/VIEW.md`, section 17): how a
 // description says each, the rules on it, its HTML, and what a live page hears of it.
 
 import assert from "node:assert/strict";

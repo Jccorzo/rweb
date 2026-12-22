@@ -29,6 +29,8 @@ export type ViewEvent =
   | { readonly event: "value"; readonly node: number; readonly edits: number; readonly value: string }
   | { readonly event: "change"; readonly node: number; readonly edits: number; readonly state: ControlState }
   | { readonly event: "submit"; readonly node: number; readonly fields: readonly SubmitField[] }
+  /** List `node` needs its rows from `first` to `last`, both included. */
+  | { readonly event: "viewport"; readonly node: number; readonly first: number; readonly last: number }
   /** One this vocabulary does not have, which may be ignored. */
   | { readonly event: "unknown"; readonly tag: number; readonly node: number; readonly rest: Uint8Array };
 
@@ -57,6 +59,7 @@ const READERS: { readonly [E in EventName]: Reads<E> } = {
     }
     return { event: "submit", node, fields };
   },
+  viewport: (r, node) => ({ event: "viewport", node, first: r.uleb(), last: r.uleb() }),
 };
 
 const NAME_BY_TAG = new Map<number, EventName>((Object.keys(EVENTS) as EventName[]).map((name) => [EVENTS[name].tag, name]));

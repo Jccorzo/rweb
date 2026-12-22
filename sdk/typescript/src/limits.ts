@@ -31,6 +31,16 @@ export interface Limits {
   readonly maxDisclosures: number;
   /** Keys the tree binds. */
   readonly maxShortcuts: number;
+  /** Rows in one list at once, and in one viewport event. */
+  readonly maxListRows: number;
+  /** Rows a list says it has. */
+  readonly maxTotalRows: number;
+  /** Pixels a list says each of its rows is high. */
+  readonly maxRowHeight: number;
+  /** Pixels a list's rows come to, by what it says. */
+  readonly maxListHeight: number;
+  /** Lists inside one another. */
+  readonly maxListDepth: number;
   /** Bytes of all text and string values in the tree. */
   readonly maxTreeBytes: number;
   /** Records in one batch. */
@@ -57,6 +67,11 @@ export const DEFAULT_LIMITS: Limits = Object.freeze({
   maxStateStyles: 8192,
   maxDisclosures: 1024,
   maxShortcuts: 256,
+  maxListRows: 1000,
+  maxTotalRows: 1_000_000,
+  maxRowHeight: 8192,
+  maxListHeight: 8 << 20,
+  maxListDepth: 2,
   maxTreeBytes: 16 << 20,
   maxOps: 131_072,
   maxBatchBytes: 16 << 20,

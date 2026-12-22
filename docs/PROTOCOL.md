@@ -752,10 +752,10 @@ error. The request carries the page's cookies as a same-site request does.
 
 The client sends at most one request at a time. What the user does meanwhile waits in the page's
 bounded queue and goes up together in the next request, in order. A newer value of a text input
-takes the place of the one that waits, and when 64 records wait (by default) a click, a change or
-a submit does nothing (`docs/VIEW.md`, section 14). A client may put each event in an `events`
-record of its own, or several in one: they mean the same. The first request is number 1, and each
-new one is one more.
+takes the place of the one that waits, as the rows a long list needs do, and when 64 records wait
+(by default) a click, a change or a submit does nothing (`docs/VIEW.md`, section 14). A client may
+put each event in an `events` record of its own, or several in one: they mean the same. The first
+request is number 1, and each new one is one more.
 
 A request's body is at most 1,048,640 bytes: one `submit` of the largest size
 (`max_submit_bytes`, `docs/VIEW.md`, section 4) and 64 bytes for the records around it. A server
@@ -767,7 +767,10 @@ could hold goes up as a failed one.
 A server takes at least 2,048 events in one request, in however many records they come. A page
 started again (section 11.6) can bring a report of every control of the largest form at once
 (`max_form_controls`, 1,024), and the rest is room for what the user did meanwhile. A server that
-takes no more than it must ends the instance at more, as at a body over its limit.
+takes no more than it must ends the instance at more, as at a body over its limit. Neither typing
+nor scrolling fills that room, however long an answer takes: of the `value`s of one input that
+wait, and of the `viewport`s of one long list, the client sends only the newest (`docs/VIEW.md`,
+section 14).
 
 The server checks, in this order; each failure is a short plain text and changes nothing:
 
@@ -978,7 +981,7 @@ server's batches so far have built: what it compares its next render with.
     what a submit may hold, and check the user's authority on the request that carries it (section
     11.2, "Authority"): a function that refuses the user ends the instance.
 
-What a page declares for the browser to carry out (`docs/VIEW.md`, section 16) comes as these events
+What a page declares for the browser to carry out (`docs/VIEW.md`, section 17) comes as these events
 and is taken by the same rules. A key pressed in the page is a `click` of its node (or, where a click
 on that node is a `change` or a `submit`, that). The `value` of an input with a quiet time is a
 `value`, sent later. A disclosure is a control with a count: opened or closed by the user it is a
@@ -990,3 +993,8 @@ A page started again (section 11.6) needs nothing of its own from the server: it
 brings a `value` or `change` for each control that kept the user's value, with a count above 0,
 and step 2 takes them. Inputs that report with the form are not reported then; their values come
 with the `submit`.
+
+**A long list's `viewport` needs none of this.** It carries no count and nothing of the user's: it
+says which rows the page should hold (`docs/VIEW.md`, section 16). A server takes it by the rule
+of 8, checked against the list in the tree: a range the list does not have now, or cannot have,
+runs nothing and is no error, and the client asks again once it draws the list as it is.

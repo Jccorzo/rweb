@@ -9,8 +9,9 @@
 //! listens for clicks on `<main>` and keeps the first ones, instantiates this
 //! module, then calls [`boot`] and hands every later click to [`Page::click`], what the user
 //! does with the page's controls to [`Page::input`], [`Page::focus`], [`Page::blur`],
-//! [`Page::compose`], [`Page::enter`], [`Page::checked`] and [`Page::choose`], and the page's
-//! leaving and coming back to [`Page::hide`] and [`Page::show`]. A form's submit event never
+//! [`Page::compose`], [`Page::enter`], [`Page::checked`] and [`Page::choose`], the page's
+//! leaving and coming back to [`Page::hide`] and [`Page::show`], and, before the browser draws a
+//! page that was scrolled, [`Page::look`]. A form's submit event never
 //! submits anything (the loader prevents it): a submit is a click on its button, or Enter.
 //!
 //! A page that runs on its server has no module, so no worker is made for it: its answers are
@@ -44,6 +45,7 @@ use rweb_host::guest::{
 use rweb_host::module::Interface;
 use rweb_host::server_page::{AnswerBody, ServerAnswer, ServerLink, ServerRequest};
 use rweb_view::behaviour::Keystroke;
+use rweb_view::list::UNITS;
 use rweb_view::{Action, ControlKind, ControlValue, NodeId, Tree, html};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -52,6 +54,7 @@ use web_sys::{Document, Element, MessageEvent, Node, Window, Worker};
 
 use crate::boot::BootGuest;
 use crate::dom::{DomItem, DomRead, adoption, fill};
+use crate::lists::Layout;
 use crate::mount::Mount;
 use crate::platform::{Method, Platform, StreamAnswer, WebRequest, WebResponse, check_module};
 use crate::shell::Shell;
@@ -158,6 +161,13 @@ impl Page {
         }
     }
 
+    /// The browser is about to draw, and what shows of the page may have moved.
+    pub fn look(&self) {
+        if let Some(work) = self.shell.look() {
+            wasm_bindgen_futures::spawn_local(work);
+        }
+    }
+
     /// The browser is leaving the page (`pagehide`).
     pub fn hide(&self) {
         self.shell.hide();
@@ -173,7 +183,8 @@ impl Page {
 /// `compile(url)` gives a promise of the module at `url` compiled and of its bytes (`[module,
 /// bytes]`); `early` holds the node ids of the clicks made before (`dropped` more were not
 /// kept); `stream` is the request for the page's stream the loader made meanwhile, if it made one,
-/// the shell's from here on.
+/// the shell's from here on; `look()` has [`Page::look`] called before the browser draws next, and
+/// is called when the browser is done scrolling, which `scrolling()` says.
 #[wasm_bindgen]
 pub fn boot(
     worker: Option<Worker>,
@@ -181,6 +192,8 @@ pub fn boot(
     early: Array,
     dropped: u32,
     stream: Option<Asked>,
+    look: Function,
+    scrolling: Function,
 ) -> Result<Page, JsValue> {
     let stream = stream.map(|asked| Ahead(Some(asked)));
     std::panic::set_hook(Box::new(|info| {
@@ -202,6 +215,8 @@ pub fn boot(
         root,
         nodes: HashMap::new(),
         notice: None,
+        look,
+        scrolling,
     };
     let platform = Rc::new(WebPlatform {
         window,
@@ -1024,6 +1039,10 @@ pub struct DomMount {
     root: Element,
     nodes: HashMap<NodeId, Node>,
     notice: Option<Element>,
+    /// The loader's `look`.
+    look: Function,
+    /// The loader's `scrolling`.
+    scrolling: Function,
 }
 
 impl DomMount {
@@ -1037,6 +1056,107 @@ impl DomMount {
         (first.tag_name().eq_ignore_ascii_case(html::LEAD_TAG)
             && !first.has_attribute(html::NODE_ATTRIBUTE))
         .then_some(first)
+    }
+
+    /// The element that scrolls `area`: the container's, or the one that scrolls the window.
+    fn scroller(&self, area: Option<NodeId>) -> Option<Element> {
+        match area {
+            Some(node) => self.element(node).cloned(),
+            None => self.document.document_element(),
+        }
+    }
+
+    /// Sets property `name` of `el`'s own style to `value`, unless it is that already.
+    fn set_style(el: &Element, name: &str, value: &str) {
+        let style = get_prop(el, "style");
+        if get_prop(&style, name).as_string().as_deref() != Some(value) {
+            set_prop(&style, name, &value.into());
+        }
+    }
+}
+
+/// `n` CSS pixels, a property of `o`, in a list's units.
+fn units(o: &JsValue, name: &str) -> i64 {
+    let px = get_prop(o, name).as_f64().unwrap_or(0.0);
+    (px * UNITS as f64).round() as i64
+}
+
+/// `n` of a list's units, as a length in CSS; nothing for no length.
+fn length(n: i64) -> String {
+    match n {
+        0 => String::new(),
+        n => format!("{}px", n as f64 / UNITS as f64),
+    }
+}
+
+/// Where `el` is in the window, and how high it is.
+fn bounds(el: &Element) -> (i64, i64) {
+    let rect = el.get_bounding_client_rect();
+    (units(&rect, "top"), units(&rect, "height"))
+}
+
+impl Layout for DomMount {
+    fn height(&self, node: NodeId) -> Option<i64> {
+        self.element(node).map(|el| bounds(el).1)
+    }
+
+    fn scrolled(&self, area: Option<NodeId>) -> i64 {
+        self.scroller(area).map_or(0, |el| units(&el, "scrollTop"))
+    }
+
+    fn scrolling(&self) -> bool {
+        let now = self.scrolling.call0(&JsValue::NULL);
+        now.is_ok_and(|now| now.is_truthy())
+    }
+
+    fn seen(&self, list: NodeId, area: Option<NodeId>) -> Option<(i64, i64)> {
+        let el = self.element(list)?;
+        let list = bounds(el).0 + units(el, "clientTop");
+        let scroller = self.scroller(area)?;
+        let top = match area {
+            Some(_) => bounds(&scroller).0 + units(&scroller, "clientTop"),
+            // What it scrolls through is the window.
+            None => 0,
+        };
+        let height = units(&scroller, "clientHeight");
+        Some((top - list, top + height - list))
+    }
+
+    fn set_room(&mut self, list: NodeId, rows: &[(NodeId, i64)], after: i64) {
+        for (row, above) in rows {
+            if let Some(el) = self.element(*row) {
+                Self::set_style(el, "marginTop", &length(*above));
+            }
+        }
+        if let Some(el) = self.element(list) {
+            Self::set_style(el, "paddingBottom", &length(after));
+        }
+    }
+
+    fn show_rest(&mut self, node: NodeId, shown: bool) {
+        // Its `display` may be the page's: what the page never writes takes it out.
+        let (position, visibility) = if shown { ("", "") } else { ("fixed", "hidden") };
+        if let Some(el) = self.element(node) {
+            Self::set_style(el, "position", position);
+            Self::set_style(el, "visibility", visibility);
+        }
+    }
+
+    fn keep_place(&mut self, area: Option<NodeId>) {
+        if let Some(el) = self.scroller(area) {
+            Self::set_style(&el, "overflowAnchor", "none");
+        }
+    }
+
+    fn scroll_by(&mut self, area: Option<NodeId>, by: i64) {
+        if let Some(el) = self.scroller(area) {
+            let to = self.scrolled(area) + by;
+            set_prop(&el, "scrollTop", &(to as f64 / UNITS as f64).into());
+        }
+    }
+
+    fn look_soon(&mut self) {
+        let _ = self.look.call0(&JsValue::NULL);
     }
 }
 

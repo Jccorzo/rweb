@@ -680,7 +680,7 @@ fn state_enum(out: &mut String, b: &Behaviours) {
     doc_line(
         out,
         "",
-        "A state of a node in which its look may differ (`docs/VIEW.md`, section 16).",
+        "A state of a node in which its look may differ (`docs/VIEW.md`, section 17).",
     );
     writeln!(
         out,
@@ -754,7 +754,7 @@ fn state_enum(out: &mut String, b: &Behaviours) {
 fn behaviour_bounds(out: &mut String, b: &Behaviours) {
     writeln!(
         out,
-        "/// The longest `quiet_time` a text input may ask for, in milliseconds (`docs/VIEW.md`, section\n/// 16).\npub const MAX_QUIET_TIME: u32 = {};\n",
+        "/// The longest `quiet_time` a text input may ask for, in milliseconds (`docs/VIEW.md`, section\n/// 17).\npub const MAX_QUIET_TIME: u32 = {};\n",
         b.max_quiet_time
     )
     .unwrap();
@@ -1260,7 +1260,7 @@ fn docs_behaviours(out: &mut String, b: &Behaviours) {
     let styles: Vec<String> = b.state_styles.iter().map(|s| format!("`{s}`")).collect();
     writeln!(
         out,
-        "\nStates a node's look may differ in (section 16), each with a property `<state>_<style>` for each of {}; where two apply, the later one's shows:\n",
+        "\nStates a node's look may differ in (section 17), each with a property `<state>_<style>` for each of {}; where two apply, the later one's shows:\n",
         styles.join(", ")
     )
     .unwrap();
@@ -1270,7 +1270,7 @@ fn docs_behaviours(out: &mut String, b: &Behaviours) {
     }
     writeln!(
         out,
-        "\nThe longest `quiet_time` (section 16) is {} milliseconds.",
+        "\nThe longest `quiet_time` (section 17) is {} milliseconds.",
         b.max_quiet_time
     )
     .unwrap();
@@ -1280,7 +1280,7 @@ fn docs_behaviours(out: &mut String, b: &Behaviours) {
     };
     writeln!(
         out,
-        "\nKeys a `shortcut` (section 16) may name, with or without `shift-`: {}. Those it names by the character they type, so without it: {}.",
+        "\nKeys a `shortcut` (section 17) may name, with or without `shift-`: {}. Those it names by the character they type, so without it: {}.",
         list(&b.shortcut_keys),
         list(&b.typed_shortcut_keys)
     )

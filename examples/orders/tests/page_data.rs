@@ -13,8 +13,9 @@ use std::sync::{Arc, Mutex};
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
 use rweb::data::{DataKind, PageData};
+use rweb_example_orders::archive::{ArchivePage, Archived, PER_PAGE};
 use rweb_example_orders::models::{OrderList, OrderStatus, OrderSummary};
-use rweb_example_orders::{article, orders, showroom};
+use rweb_example_orders::{archive, article, orders, showroom};
 use rweb_protocol::http;
 use rweb_runtime::native::NativeFetcher;
 use rweb_runtime::tab::{NoGuest, TabError, TabState, View};
@@ -105,6 +106,11 @@ async fn native(path: &str) -> PageData {
         }
         "/handbook" => PageData::Document(article::handbook_page(&article::handbook(25_000))),
         "/showroom" => PageData::Scene(Box::new(showroom::showroom_page())),
+        "/archive/9" => PageData::Document(archive::archived_order(&Archived::new(9))),
+        "/archive/pages/2" => PageData::Document(archive::archive_page(&ArchivePage {
+            page: 2,
+            orders: (PER_PAGE..2 * PER_PAGE).map(Archived::at).collect(),
+        })),
         _ => {
             let id = path.rsplit('/').next().unwrap().parse().unwrap();
             PageData::Document(orders::order_detail(&orders::load_order(id).await.unwrap()))
@@ -113,10 +119,12 @@ async fn native(path: &str) -> PageData {
 }
 
 /// Every document and scene page of the example, by the path compared at.
-const PAGES: [&str; 5] = [
+const PAGES: [&str; 7] = [
     "/orders",
     "/orders/1",
     "/orders/2",
+    "/archive/9",
+    "/archive/pages/2",
     "/handbook",
     "/showroom",
 ];
@@ -135,6 +143,8 @@ async fn every_document_and_scene_page_shows_from_data_what_it_shows_natively() 
         [
             ("/orders", Some(DataKind::Document)),
             ("/orders/{id}", Some(DataKind::Document)),
+            ("/archive/{number}", Some(DataKind::Document)),
+            ("/archive/pages/{page}", Some(DataKind::Document)),
             ("/handbook", Some(DataKind::Document)),
             ("/showroom", Some(DataKind::Scene)),
         ]
