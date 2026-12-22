@@ -193,11 +193,11 @@ test("what the user did with a control goes into the tree, and the page's next w
   assert.ok(p.saw(3, 1, true));
   assert.ok(p.saw(4, 1, { chosen: "l" }));
   // The page keeps what the user did: only the counts and values taken go down.
-  assert.deepEqual(render("ab", true, "l"), ["set 2 edits=2", 'text 2 "ab"', "set 3 checked=true edits=1", 'set 4 value="l" edits=1']);
+  assert.deepEqual(render("ab", true, "l"), ['text 2 "ab"', "set 2 edits=2", "set 3 checked=true edits=1", 'set 4 value="l" edits=1']);
   assert.deepEqual(render("ab", true, "l"), []);
   // It writes something else, based on the count it has heard of.
   assert.ok(p.saw(2, 3, { text: "abc" }));
-  assert.deepEqual(render("ABC", true, "l"), ["set 2 edits=3", 'text 2 "abc"', 'text 2 "ABC"']);
+  assert.deepEqual(render("ABC", true, "l"), ['text 2 "abc"', "set 2 edits=3", 'text 2 "ABC"']);
   // A report that is not newer, of another kind of state, or about no control, changes nothing.
   assert.ok(!p.saw(2, 3, { text: "older" }));
   assert.ok(!p.saw(2, 9, true));
@@ -208,7 +208,7 @@ test("what the user did with a control goes into the tree, and the page's next w
   assert.deepEqual(render("ABC", true, "l"), []);
   // None chosen any more.
   assert.ok(p.saw(4, 2, { chosen: undefined }));
-  assert.deepEqual(render("ABC", true, undefined), ["set 4 edits=2", "clear 4 value"]);
+  assert.deepEqual(render("ABC", true, undefined), ["clear 4 value", "set 4 edits=2"]);
   // A snapshot carries the counts.
   p.saw(3, 2, false);
   p.resync();
