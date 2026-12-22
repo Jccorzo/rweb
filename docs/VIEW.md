@@ -256,6 +256,7 @@ Limits are always on. One `Limits` value is passed to every decode, apply and re
 | `max_url_bytes` | 8 KiB | one URL (as long as the browser follows) |
 | `max_image_side` | 8,192 | the pixels of an image's width, and of its height |
 | `max_images` | 256 | images in the tree |
+| `max_state_styles` | 8,192 | styles of states (section 16) in the tree |
 
 The depth and node defaults are the bounds on an interactive page in the browser and the wasm
 shell: a text node counts as a level and as a node, and a failure shown in place is two nodes (a
@@ -283,7 +284,7 @@ Every refusal is an error code and a byte offset into the batch:
 | `url_too_long`, `out_of_range` | the operation's record |
 | `edits_backwards`, `edits_ahead` | the record of the operation that carries the count |
 | `submit_too_large` | the event's record |
-| `unattached`, `too_many_nodes`, `tree_too_large`, `too_many_images`, `misplaced`, `too_many_options`, `duplicate_name`, `too_many_controls`, `missing_property`, `too_many_runs`, `too_deep` (at the end) | the batch's length (`too_many_controls` in a submit event: its number of fields) |
+| `unattached`, `too_many_nodes`, `tree_too_large`, `too_many_images`, `too_many_state_styles`, `misplaced`, `too_many_options`, `duplicate_name`, `too_many_controls`, `missing_property`, `too_many_runs`, `too_deep` (at the end) | the batch's length (`too_many_controls` in a submit event: its number of fields) |
 
 ## 6. What a reader does with what it does not know
 
@@ -460,8 +461,10 @@ order to one tree that starts empty. A step has:
 - `dump`: the tree's dump after the step, as lines (unchanged by a refused step).
 
 `05-events.json` and `08-control-events.json` list events with their bytes, `07-controls.json`
-has a form with every control and the structures a reader refuses, and `10-text-and-links.json` a
-page of text, links and an image and what is refused of those. `06-guest.json` lists each command as a
+has a form with every control and the structures a reader refuses, `10-text-and-links.json` a
+page of text, links and an image and what is refused of those, and `11-behaviours.json` a page of
+what the browser carries out by itself (section 16), what is refused of it, and the same page as a
+reader sees it that does not know the level. `06-guest.json` lists each command as a
 request record, each response record and each input record of the guest contract with its
 bytes (`docs/GUEST.md`, section 7), and `09-answers.json` the answers of a server that drives a
 page (`docs/PROTOCOL.md`, section 11.3). An encoder must turn each record's text into
@@ -489,7 +492,7 @@ vocabulary level it appeared in, and a description. Tags are only ever added:
 
 <!-- vocabulary: generated from crates/rweb-view/vocabulary.json -->
 
-Vocabulary level 4.
+Vocabulary level 5.
 
 A `url` value holds ASCII letters, ASCII digits and `-._~:/?#[]@!$&'()*+,;=%`, and no other character; one that names a scheme names `http`, `https`, `mailto`.
 
@@ -588,6 +591,22 @@ Properties (a reader that does not know a property may skip it when its tag is o
 | 75 | `src` | `url` | 4 | Where an image's bytes are. Every image must have one. |
 | 77 | `image_width` | `count` | 4 | An image's own width, in pixels: its box has it before the bytes arrive. Every image must have one. |
 | 79 | `image_height` | `count` | 4 | An image's own height, in pixels: its box has it before the bytes arrive. Every image must have one. |
+| 81 | `hover_background` | `color` | 5 | The background color while the pointer is over the node. |
+| 83 | `hover_text_color` | `color` | 5 | The color of text while the pointer is over the node. |
+| 85 | `hover_border_color` | `color` | 5 | The border color while the pointer is over the node. |
+| 87 | `hover_opacity` | `count` | 5 | How opaque the node and all in it are, 0 to 100 percent, while the pointer is over the node. |
+| 89 | `pressed_background` | `color` | 5 | The background color while the pointer is pressed on the node. |
+| 91 | `pressed_text_color` | `color` | 5 | The color of text while the pointer is pressed on the node. |
+| 93 | `pressed_border_color` | `color` | 5 | The border color while the pointer is pressed on the node. |
+| 95 | `pressed_opacity` | `count` | 5 | How opaque the node and all in it are, 0 to 100 percent, while the pointer is pressed on the node. |
+| 97 | `focus_background` | `color` | 5 | The background color while the node has the keyboard focus and the browser shows it. |
+| 99 | `focus_text_color` | `color` | 5 | The color of text while the node has the keyboard focus and the browser shows it. |
+| 101 | `focus_border_color` | `color` | 5 | The border color while the node has the keyboard focus and the browser shows it. |
+| 103 | `focus_opacity` | `count` | 5 | How opaque the node and all in it are, 0 to 100 percent, while the node has the keyboard focus and the browser shows it. |
+| 105 | `disabled_background` | `color` | 5 | The background color while the node is disabled, or a pending button. |
+| 107 | `disabled_text_color` | `color` | 5 | The color of text while the node is disabled, or a pending button. |
+| 109 | `disabled_border_color` | `color` | 5 | The border color while the node is disabled, or a pending button. |
+| 111 | `disabled_opacity` | `count` | 5 | How opaque the node and all in it are, 0 to 100 percent, while the node is disabled, or a pending button. |
 
 Enumerated values:
 
@@ -629,6 +648,15 @@ Events (record tags of an event sequence):
 | 3 | `value` | edits string | 3 | A text input's value as its report mode says: the input's edit count (an integer), then the value (the rest). |
 | 5 | `change` | edits state | 3 | The user changed a checkbox, switch, radio group or select: its edit count (an integer), then its new state (docs/VIEW.md, section 14). |
 | 7 | `submit` | fields | 3 | The user submitted a form: how many named controls it has, then each in tree order: its node id, its name (a string), its edit count and its state. |
+
+States a node's look may differ in (section 16), each with a property `<state>_<style>` for each of `background`, `text_color`, `border_color`, `opacity`; where two apply, the later one's shows:
+
+| State | When |
+|---|---|
+| `hover` | The pointer is over it. |
+| `focus` | It has the keyboard focus, where the browser shows the focus. |
+| `pressed` | The pointer is pressed on it. |
+| `disabled` | The user cannot use it: it is disabled, or a button that is pending. No other state applies then. |
 
 <!-- end of vocabulary -->
 
@@ -714,7 +742,27 @@ bytes for the same tree.
   `border-radius:`; `cursor=pointer` as `cursor:pointer;`; then `background-color:`, `color:`
   (`text_color`) and `border-color:`. A length is its number as in the text forms (section 10,
   the shortest decimal that reads back as the same binary32, never with an exponent) followed by
-  `px`; a color is `#rrggbb` when its alpha is 255, else `#rrggbbaa`, in lowercase.
+  `px`; a color is `#rrggbb` when its alpha is 255, else `#rrggbbaa`, in lowercase. Then come the
+  styles of states (section 16), in tag order: each a custom property named `--rweb-` and the
+  property's name with `-` for `_`, holding the color, or the percentage as `80%`:
+  `--rweb-hover-background:#eeeeee;`.
+- **Style sheet.** A page that holds a view tree, or loads the shell that builds one, has one
+  `style` element in its head, before the shell's own: a line break, then these rules in this
+  order, a line each, the same bytes for every page (`rweb_view::html::stylesheet`). For each
+  state of the vocabulary, in its order, and each style a state may set, in its order:
+  `:where([style*="NAME:"]WHEN){DECLARATION:var(NAME)!important}`, where NAME is the custom
+  property above, DECLARATION is `background-color`, `color`, `border-color` or `opacity`, and
+  WHEN is
+
+  | State | WHEN |
+  |---|---|
+  | `hover` | `:hover:not(:disabled,:has(>input:disabled))` |
+  | `focus` | `:is(:focus-visible,:has(>input:focus-visible))` |
+  | `pressed` | `:active:not(:disabled,:has(>input:disabled))` |
+  | `disabled` | `:is(:disabled,:has(>input:disabled))` |
+
+  So what a node declares shows on its own element, by the platform's own states, with no script; a
+  control inside a `label` is in a state when its `input` is.
 - **Escaping.** Text: `&`, `<` and `>` as `&amp;`, `&lt;` and `&gt;`, and NUL as U+FFFD.
   Attribute values, between double quotes: the same, and `"`, `'` and `` ` `` as `&quot;`,
   `&#39;` and `&#96;`.
@@ -730,7 +778,7 @@ user has not moved on.**
 |---|---|
 | a text input's value while it is edited, its caret, selection and composition (an input method's uncommitted text) | what each control is: its name, label, options, limits, whether it is disabled, read-only, required or pending |
 | whether a checkbox or switch is on and which option is chosen, from the user's last change on | the value each control starts with, and its writes to it (below) |
-| the focus, its order (the tree's order, without what is disabled) and what focus, hover, press, disabled and pending look like | nothing: a page cannot move the focus |
+| the focus, its order (the tree's order, without what is disabled) and what focus, hover, press, disabled and pending look like, under what a page declares of it (section 16) | nothing: a page cannot move the focus |
 
 `rweb_view::control` holds the browser's side (`Controls`) for every reader, next to its tree:
 the desktop browser and the wasm shell both use it, and neither decides anything of this section
@@ -898,3 +946,38 @@ controls.
 **Not in the vocabulary:** lists, tables, quotations and blocks of code (documents have them);
 selecting and copying a page's text where the platform does not give it; styles for a link under the
 pointer or one already followed; several sources for one image; video and sound.
+
+## 16. What the browser carries out by itself
+
+A page's code runs in a guest or on a server, and what it draws comes after it heard. Some of what
+an interface does needs no code: a page **declares** it, as properties, and the browser carries it
+out, at once, with nothing sent. It is the same on a page that runs in the browser, on one its
+server drives and on one whose code has not started. None of it is a script: a page says what,
+from the short lists here, and can say nothing else.
+
+What a page declares it can change like any property, and a reader that does not know it shows the
+page without it (section 6): the page still works.
+
+### State styles
+
+A node may say how its look differs in each **state** of the vocabulary's list (section 12): while
+the pointer is over it, while it has the keyboard focus, while it is pressed, while the user cannot
+use it. A state may set its background, its text color, its border color and its opacity, each a
+property of its own (`hover_background`), and nothing that moves anything: a layout is the same in
+every state.
+
+- The style of a state lies over the node's own. Where two states hold, the later one of the list
+  shows, style by style: a pressed node is under the pointer too, and what `pressed` does not say
+  stays as `hover` says.
+- The disabled state is a node's that is `disabled`, or a button's that is `pending`; then no other
+  state applies. `behaviour::StateStyle::laid` is the one place that decides what is laid over
+  what.
+- Hover and pressed are of the node the pointer is in and of the nodes around it, as everywhere on
+  the platform. The focus is where the browser shows it: after a click it may show none.
+- An opacity is a whole number from 0 to 100, and draws the node with all that is in it.
+- The page is not told that a state holds, and cannot ask.
+
+Which states a node can be in follows from what it is: any box can be under the pointer or
+pressed; only what takes the focus can have it, and only a button or a control can be disabled. A
+style for a state a node is never in does nothing. The focus also keeps the look the browser gives
+it: a page can add to how it shows and cannot take it away.

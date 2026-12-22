@@ -57,6 +57,7 @@ export type ViewErrorCode =
   | "missing_property"
   | "too_many_runs"
   | "too_many_images"
+  | "too_many_state_styles"
   // A producer's own.
   /** A property or element name the vocabulary does not have. */
   | "unknown_name"

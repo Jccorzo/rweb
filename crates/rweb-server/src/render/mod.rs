@@ -171,6 +171,13 @@ pub fn html(doc: &Document, page: &HtmlPage<'_>) -> String {
             html_attr(&path)
         ));
     }
+    if page.frame.is_some() || page.shell.is_some() {
+        // What a view tree's elements declare of their look in a state shows by it, whether a
+        // script runs or not. It is one text, the same for every page, and holds no `<`.
+        out.push_str("<style>\n");
+        out.push_str(&rweb_view::html::stylesheet());
+        out.push_str("</style>\n");
+    }
     if let Some(shell) = &page.shell {
         shell_tags(shell, &mut out);
     }
@@ -691,6 +698,31 @@ mod tests {
             ),
             "{out}"
         );
+    }
+
+    #[test]
+    fn a_page_of_a_view_tree_carries_its_style_sheet_and_a_document_has_none() {
+        let shell = test_shell();
+        let doc = Document::new().title("Order").block(DocBlock::text("Ada"));
+        let sheet = format!("<style>\n{}</style>\n", rweb_view::html::stylesheet());
+        let tree = rweb_view::Tree::new();
+        let page = |frame, shell| HtmlPage {
+            path: "/orders/1",
+            origin: None,
+            shell,
+            frame,
+        };
+        let with_shell = ShellPage {
+            assets: &shell,
+            boot: boot("/orders/{id}", None, b""),
+        };
+        // With a frame, with the shell that will build one, or both.
+        for page in [page(Some(&tree), None), page(None, Some(with_shell))] {
+            let out = html(&doc, &page);
+            assert_eq!(out.matches("<style").count(), 1, "{out}");
+            assert!(out[..out.find("</head>").unwrap()].contains(&sheet));
+        }
+        assert!(!html(&doc, &page(None, None)).contains("<style"));
     }
 
     #[test]

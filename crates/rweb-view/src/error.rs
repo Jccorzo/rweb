@@ -183,6 +183,13 @@ pub enum ErrorKind {
         /// The limit.
         limit: usize,
     },
+    /// The tree would declare more styles of states than the limit.
+    TooManyStateStyles {
+        /// How many it would declare.
+        styles: usize,
+        /// The limit.
+        limit: usize,
+    },
 
     // ---- the tree
     /// A create names a node that exists.
@@ -304,6 +311,7 @@ impl ErrorKind {
             Self::UrlTooLong { .. } => "url_too_long",
             Self::TooManyRuns { .. } => "too_many_runs",
             Self::TooManyImages { .. } => "too_many_images",
+            Self::TooManyStateStyles { .. } => "too_many_state_styles",
             Self::Misplaced(_) => "misplaced",
             Self::MissingProperty { .. } => "missing_property",
             Self::DuplicateName { .. } => "duplicate_name",
@@ -418,6 +426,12 @@ impl fmt::Display for ErrorKind {
             }
             Self::TooManyImages { images, limit } => {
                 write!(f, "the tree would have {images} images, more than {limit}")
+            }
+            Self::TooManyStateStyles { styles, limit } => {
+                write!(
+                    f,
+                    "the tree would have {styles} styles of states, more than {limit}"
+                )
             }
             Self::Misplaced(id) => write!(f, "node {id} is where its element may not be"),
             Self::MissingProperty { node, prop } => {

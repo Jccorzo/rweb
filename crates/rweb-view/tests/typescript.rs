@@ -20,6 +20,7 @@ use std::sync::OnceLock;
 
 use proptest::prelude::*;
 use rweb_view::url::Url;
+use rweb_view::vocab::State;
 use rweb_view::{
     Color, Desc, DescContent, Element, Length, Limits, NodeId, NodeKind, Op, Prop, PropEntry,
     Props, Tree, Value, parse_ops,
@@ -79,6 +80,11 @@ fn typescript(pairs: &[(Desc, Desc)]) -> Vec<TsResult> {
     let out = child.wait_with_output().expect("node runs");
     assert!(out.status.success(), "node failed: {}", out.status);
     let parsed: Json = serde_json::from_slice(&out.stdout).expect("node writes JSON");
+    assert_eq!(
+        parsed["stylesheet"],
+        rweb_view::html::stylesheet(),
+        "the style sheet of a page"
+    );
     parsed["results"]
         .as_array()
         .expect("a list of results")
@@ -188,6 +194,9 @@ fn value(ty: &str, names: &[String], prop: Prop) -> BoxedStrategy<Value> {
             .max_image_side)
             .prop_map(Value::Count)
             .boxed(),
+        "count" if State::ALL.iter().any(|s| s.opacity() == prop) => {
+            (0u32..=100).prop_map(Value::Count).boxed()
+        }
         // Integers of every length the encoding has.
         "count" => prop_oneof![
             any::<u32>(),

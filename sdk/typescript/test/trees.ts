@@ -72,6 +72,7 @@ function value(r: () => number, prop: PropName): unknown {
       return pick(URLS);
     case "count":
       if (prop === "heading_level") return 1 + Math.floor(r() * 6);
+      if (prop.endsWith("_opacity")) return Math.floor(r() * 101);
       if (prop === "image_width" || prop === "image_height") return 1 + Math.floor(r() * 8192);
       return pick([0, 1, 127, 128, 300, 0xffff_ffff, Math.floor(r() * 1000)]);
     case "enum":

@@ -31,13 +31,18 @@
 //! changed since lives in the elements' properties (`value`, `checked`), never in markup.
 //! Every element also has [`NODE_ATTRIBUTE`], its node id, first.
 //!
+//! What a page declares of a node's look in a state (`docs/VIEW.md`, section 16) is in its
+//! `style` too, as custom properties ([`css`]), which one fixed style sheet ([`stylesheet`])
+//! puts on the element while the platform's own pseudo-class holds: the page that holds these
+//! elements has it in its head, and no script takes part.
+//!
 //! [`tree`] writes a whole tree as HTML. Escaping is its job, and every value goes through
 //! [`escape_text`] or [`escape_attribute`] for the position it lands in. It walks the tree
 //! without recursion, so a deep tree cannot exhaust the stack.
 
 use std::fmt::Write as _;
 
-use crate::vocab::{Align, Cursor, Element, Flow, Justify, Prop, Role};
+use crate::vocab::{Align, Cursor, Element, Flow, Justify, Prop, Role, State, Value};
 use crate::{Color, Length, NodeId, NodeKind, Props, Tree};
 
 /// The tag of a box's element.
@@ -551,6 +556,60 @@ pub fn css(p: &Props) -> String {
     ] {
         if let Some(c) = c {
             let _ = write!(out, "{name}:{};", hex(c));
+        }
+    }
+    state_css(&mut out, p);
+    out
+}
+
+/// The styles `p` declares for states, as the custom properties [`stylesheet`] reads, in tag
+/// order: `--rweb-hover-background:#rrggbb;`.
+fn state_css(out: &mut String, p: &Props) {
+    for (prop, v) in p.iter() {
+        if State::of(prop).is_none() {
+            continue;
+        }
+        let name = prop.name().replace('_', "-");
+        match v {
+            Value::Color(c) => {
+                let _ = write!(out, "--rweb-{name}:{};", hex(*c));
+            }
+            Value::Count(n) => {
+                let _ = write!(out, "--rweb-{name}:{n}%;");
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The style sheet of a page that holds these elements: what a node declares for a state
+/// ([`crate::behaviour`]) shows on its element while the platform's pseudo-class for the state
+/// holds, over the element's own style. A control in a `label` is in a state when its lead is.
+/// One text for every page: what differs is in each element's `style`, as custom properties
+/// ([`css`]), and a rule applies to an element that has its property itself, not to one inside
+/// it. A state the user's pointer or keyboard brings never shows on a disabled element. Every
+/// rule weighs the same, so of two states that hold the later of [`State::ALL`] shows.
+pub fn stylesheet() -> String {
+    const DISABLED: &str = ":disabled,:has(>input:disabled)";
+    let mut out = String::new();
+    for state in State::ALL {
+        let when = match state {
+            State::Hover => format!(":hover:not({DISABLED})"),
+            State::Focus => ":is(:focus-visible,:has(>input:focus-visible))".to_owned(),
+            State::Pressed => format!(":active:not({DISABLED})"),
+            State::Disabled => format!(":is({DISABLED})"),
+        };
+        for (declaration, prop) in [
+            ("background-color", state.background()),
+            ("color", state.text_color()),
+            ("border-color", state.border_color()),
+            ("opacity", state.opacity()),
+        ] {
+            let var = format!("--rweb-{}", prop.name().replace('_', "-"));
+            let _ = writeln!(
+                out,
+                ":where([style*=\"{var}:\"]{when}){{{declaration}:var({var})!important}}"
+            );
         }
     }
     out

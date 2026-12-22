@@ -5,10 +5,10 @@
 // elements and attributes the wasm shell builds, and every value is escaped for its position.
 
 import type { Tree, TreeNode } from "./tree.js";
-import { drawnElement, elementOfTag } from "./tree.js";
+import { drawnElement, elementOfTag, isStateStyle, propOfTag, propsInOrder } from "./tree.js";
 import { safeUrl } from "./url.js";
 import { enumName, formatF32, type Value } from "./values.js";
-import { PROPERTIES, type PropName } from "./vocab.js";
+import { PROPERTIES, STATES, STATE_STYLES, type PropName } from "./vocab.js";
 
 /** The tag of a box's element. */
 export const TAG = "div";
@@ -133,6 +133,53 @@ export function css(node: TreeNode): string {
   for (const [name, p] of [["background-color", "background"], ["color", "text_color"], ["border-color", "border_color"]] as const) {
     const c = prop(node, p);
     if (c?.type === "color") out += `${name}:${hexColor(c.rgba)};`;
+  }
+  return out + stateCss(node);
+}
+
+/** The custom property that holds the state style of property `name`. */
+function stateVariable(name: PropName): string {
+  return `--rweb-${name.replaceAll("_", "-")}`;
+}
+
+/** The styles a node declares for states, in tag order, as the custom properties that `stylesheet` reads. */
+function stateCss(node: TreeNode): string {
+  let out = "";
+  for (const [tag, v] of propsInOrder(node.props)) {
+    if (!isStateStyle(tag)) continue;
+    const name = stateVariable(propOfTag(tag)!);
+    if (v.type === "color") out += `${name}:${hexColor(v.rgba)};`;
+    else if (v.type === "count") out += `${name}:${v.value}%;`;
+  }
+  return out;
+}
+
+/** When a state holds, as a selector. A control in a `label` is in a state when its `input` is. */
+const STATE_SELECTORS: { readonly [S in (typeof STATES)[number]]: string } = {
+  hover: ":hover:not(:disabled,:has(>input:disabled))",
+  focus: ":is(:focus-visible,:has(>input:focus-visible))",
+  pressed: ":active:not(:disabled,:has(>input:disabled))",
+  disabled: ":is(:disabled,:has(>input:disabled))",
+};
+const STYLE_DECLARATIONS: { readonly [S in (typeof STATE_STYLES)[number]]: string } = {
+  background: "background-color",
+  text_color: "color",
+  border_color: "border-color",
+  opacity: "opacity",
+};
+
+/**
+ * The style sheet of a page that holds a view tree (`docs/VIEW.md`, section 13): what a node
+ * declares for a state shows on its element while the platform's pseudo-class for the state
+ * holds. One text for every page.
+ */
+export function stylesheet(): string {
+  let out = "";
+  for (const state of STATES) {
+    for (const style of STATE_STYLES) {
+      const name = stateVariable(`${state}_${style}`);
+      out += `:where([style*="${name}:"]${STATE_SELECTORS[state]}){${STYLE_DECLARATIONS[style]}:var(${name})!important}\n`;
+    }
   }
   return out;
 }
@@ -380,7 +427,7 @@ const TAIL = "</body>\n</html>\n";
 export function pageHtml(frame: Tree | undefined, page: HtmlPage): string {
   const top = head(page.path, undefined, page);
   if (frame === undefined) return `${top}</head>\n<body>\n<main>\n<article>\n</article>\n</main>\n${TAIL}`;
-  return `${top}</head>\n<body>\n<main>\n${treeHtml(frame)}\n</main>\n${TAIL}`;
+  return `${top}<style>\n${stylesheet()}</style>\n</head>\n<body>\n<main>\n${treeHtml(frame)}\n</main>\n${TAIL}`;
 }
 
 /** `s` without Unicode white space at either end. */

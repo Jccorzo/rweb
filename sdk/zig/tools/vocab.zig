@@ -70,6 +70,8 @@ pub fn generate(gpa: std.mem.Allocator, json: []const u8) GenError![]const u8 {
     try w.writeAll(" };\n\n/// The characters a URL holds as they are, besides ASCII letters and digits.\n");
     try w.print("pub const url_characters = \"{f}\";\n\n", .{std.zig.fmtString(try string(try field(urls, "characters")))});
 
+    try behaviours(w, root);
+
     // Operations.
     try w.writeAll("/// Operations: the record tags of a batch.\npub const Operation = enum(u32) {\n");
     for (try array(try field(root, "operations"))) |op| {
@@ -168,6 +170,19 @@ pub fn generate(gpa: std.mem.Allocator, json: []const u8) GenError![]const u8 {
     try w.writeAll("};\n");
 
     return out.written();
+}
+
+/// The lists of what a page declares and the browser carries out by itself (`docs/VIEW.md`,
+/// section 16).
+fn behaviours(w: *std.Io.Writer, root: std.json.ObjectMap) GenError!void {
+    const b = try object(try field(root, "behaviours"));
+    const states = try array(try field(b, "states"));
+    const styles = try array(try field(b, "state_styles"));
+    try w.writeAll("/// The properties that set a style of a node in a state, state by state in the order they are\n/// laid over each other.\npub const state_styles = [_]Property{\n");
+    for (states) |s| {
+        for (styles) |style| try w.print("    .{s}_{s},\n", .{ try name(s), try string(style) });
+    }
+    try w.writeAll("};\n\n");
 }
 
 /// The Zig type of a property of vocabulary type `ty`.

@@ -1,9 +1,18 @@
 {
-  "about": "The vocabulary of the rweb view format: every record tag, element, property, enumerated value, event and command. docs/VIEW.md describes the format. The Rust tables (src/vocab.rs) and the vocabulary section of docs/VIEW.md are generated from this file; assigned-tags.txt records every tag ever assigned, and a tag is never reused or retyped. A record tag (operation, property, event, command) is skippable when its lowest bit is 1. Commands are the requests a guest page makes (docs/GUEST.md); a host that does not know a command answers it as unsupported, so every command tag is odd. `urls` is the one list of what a `url` value may be: the schemes an absolute one may have, and the characters besides ASCII letters and digits it may hold.",
-  "level": 4,
+  "about": "The vocabulary of the rweb view format: every record tag, element, property, enumerated value, event and command. docs/VIEW.md describes the format. The Rust tables (src/vocab.rs) and the vocabulary section of docs/VIEW.md are generated from this file; assigned-tags.txt records every tag ever assigned, and a tag is never reused or retyped. A record tag (operation, property, event, command) is skippable when its lowest bit is 1. Commands are the requests a guest page makes (docs/GUEST.md); a host that does not know a command answers it as unsupported, so every command tag is odd. `urls` is the one list of what a `url` value may be: the schemes an absolute one may have, and the characters besides ASCII letters and digits it may hold. `behaviours` holds the lists of what a page declares and the browser carries out by itself (docs/VIEW.md, section 16): `states` are the states a node's look may differ in, in the order they are laid over each other, and `state_styles` the style properties each may set, one property `<state>_<style>` for each pair.",
+  "level": 5,
   "urls": {
     "schemes": ["http", "https", "mailto"],
     "characters": "-._~:/?#[]@!$&'()*+,;=%"
+  },
+  "behaviours": {
+    "states": [
+      { "name": "hover", "doc": "The pointer is over it." },
+      { "name": "focus", "doc": "It has the keyboard focus, where the browser shows the focus." },
+      { "name": "pressed", "doc": "The pointer is pressed on it." },
+      { "name": "disabled", "doc": "The user cannot use it: it is disabled, or a button that is pending. No other state applies then." }
+    ],
+    "state_styles": ["background", "text_color", "border_color", "opacity"]
   },
   "operations": [
     { "name": "create", "tag": 2, "level": 1, "payload": "id element fallback",
@@ -194,7 +203,39 @@
     { "name": "image_width", "tag": 77, "level": 4, "type": "count",
       "doc": "An image's own width, in pixels: its box has it before the bytes arrive. Every image must have one." },
     { "name": "image_height", "tag": 79, "level": 4, "type": "count",
-      "doc": "An image's own height, in pixels: its box has it before the bytes arrive. Every image must have one." }
+      "doc": "An image's own height, in pixels: its box has it before the bytes arrive. Every image must have one." },
+    { "name": "hover_background", "tag": 81, "level": 5, "type": "color",
+      "doc": "The background color while the pointer is over the node." },
+    { "name": "hover_text_color", "tag": 83, "level": 5, "type": "color",
+      "doc": "The color of text while the pointer is over the node." },
+    { "name": "hover_border_color", "tag": 85, "level": 5, "type": "color",
+      "doc": "The border color while the pointer is over the node." },
+    { "name": "hover_opacity", "tag": 87, "level": 5, "type": "count",
+      "doc": "How opaque the node and all in it are, 0 to 100 percent, while the pointer is over the node." },
+    { "name": "pressed_background", "tag": 89, "level": 5, "type": "color",
+      "doc": "The background color while the pointer is pressed on the node." },
+    { "name": "pressed_text_color", "tag": 91, "level": 5, "type": "color",
+      "doc": "The color of text while the pointer is pressed on the node." },
+    { "name": "pressed_border_color", "tag": 93, "level": 5, "type": "color",
+      "doc": "The border color while the pointer is pressed on the node." },
+    { "name": "pressed_opacity", "tag": 95, "level": 5, "type": "count",
+      "doc": "How opaque the node and all in it are, 0 to 100 percent, while the pointer is pressed on the node." },
+    { "name": "focus_background", "tag": 97, "level": 5, "type": "color",
+      "doc": "The background color while the node has the keyboard focus and the browser shows it." },
+    { "name": "focus_text_color", "tag": 99, "level": 5, "type": "color",
+      "doc": "The color of text while the node has the keyboard focus and the browser shows it." },
+    { "name": "focus_border_color", "tag": 101, "level": 5, "type": "color",
+      "doc": "The border color while the node has the keyboard focus and the browser shows it." },
+    { "name": "focus_opacity", "tag": 103, "level": 5, "type": "count",
+      "doc": "How opaque the node and all in it are, 0 to 100 percent, while the node has the keyboard focus and the browser shows it." },
+    { "name": "disabled_background", "tag": 105, "level": 5, "type": "color",
+      "doc": "The background color while the node is disabled, or a pending button." },
+    { "name": "disabled_text_color", "tag": 107, "level": 5, "type": "color",
+      "doc": "The color of text while the node is disabled, or a pending button." },
+    { "name": "disabled_border_color", "tag": 109, "level": 5, "type": "color",
+      "doc": "The border color while the node is disabled, or a pending button." },
+    { "name": "disabled_opacity", "tag": 111, "level": 5, "type": "count",
+      "doc": "How opaque the node and all in it are, 0 to 100 percent, while the node is disabled, or a pending button." }
   ],
   "events": [
     { "name": "click", "tag": 1, "level": 1, "payload": "none",

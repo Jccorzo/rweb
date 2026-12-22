@@ -155,6 +155,32 @@ pub struct Tree {
     bytes: usize,
     /// How many of the nodes draw an image.
     images: usize,
+    /// What the nodes declare for the browser to carry out, counted.
+    declared: Declared,
+}
+
+/// How much of what a page declares ([`crate::behaviour`]) a tree holds, for its bounds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Declared {
+    /// Styles of states.
+    state_styles: usize,
+}
+
+impl Declared {
+    /// What a node with properties `props` declares.
+    fn of(props: &Props) -> Self {
+        Self {
+            state_styles: crate::behaviour::state_styles(props),
+        }
+    }
+
+    fn add(&mut self, more: Self) {
+        self.state_styles += more.state_styles;
+    }
+
+    fn take(&mut self, less: Self) {
+        self.state_styles -= less.state_styles;
+    }
 }
 
 impl Tree {
@@ -165,6 +191,7 @@ impl Tree {
             root: None,
             bytes: 0,
             images: 0,
+            declared: Declared::default(),
         }
     }
 
@@ -333,6 +360,7 @@ impl Tree {
             root_before: self.root,
             bytes_before: self.bytes,
             images_before: self.images,
+            declared_before: self.declared,
             tree: self,
             limits,
             gone: HashSet::new(),
@@ -507,6 +535,7 @@ struct Batch<'t> {
     root_before: Option<NodeId>,
     bytes_before: usize,
     images_before: usize,
+    declared_before: Declared,
     /// Ids removed in this batch: they may not be created again.
     gone: HashSet<NodeId>,
     /// Live nodes without a parent that are not the root. Empty before the batch (every node
@@ -552,6 +581,7 @@ impl Batch<'_> {
             root_before,
             bytes_before,
             images_before,
+            declared_before,
             ..
         } = self;
         for (id, old) in backup.into_iter().flatten() {
@@ -567,6 +597,7 @@ impl Batch<'_> {
         tree.root = root_before;
         tree.bytes = bytes_before;
         tree.images = images_before;
+        tree.declared = declared_before;
     }
 
     fn op(&mut self, op: &Op) -> Result<(), ErrorKind> {
@@ -656,6 +687,7 @@ impl Batch<'_> {
                 }
                 let node = self.node_mut(*id)?;
                 let before = node.props.string_bytes();
+                let declared = Declared::of(&node.props);
                 for p in props {
                     match p {
                         PropEntry::Value(prop, v) => {
@@ -671,7 +703,10 @@ impl Batch<'_> {
                     }
                 }
                 let after = node.props.string_bytes();
+                let declares = Declared::of(&node.props);
                 self.tree.bytes = self.tree.bytes - before + after;
+                self.tree.declared.take(declared);
+                self.tree.declared.add(declares);
             }
             Op::Clear { id, tags } => {
                 self.node(*id)?;
@@ -688,13 +723,17 @@ impl Batch<'_> {
                 self.changed.push(*id);
                 let node = self.node_mut(*id)?;
                 let before = node.props.string_bytes();
+                let declared = Declared::of(&node.props);
                 for &tag in tags {
                     if let Some(prop) = Prop::from_tag(tag) {
                         node.props.remove(prop);
                     }
                 }
                 let after = node.props.string_bytes();
+                let declares = Declared::of(&node.props);
                 self.tree.bytes = self.tree.bytes - before + after;
+                self.tree.declared.take(declared);
+                self.tree.declared.add(declares);
             }
             Op::Text { id, text } => {
                 let node = self.node(*id)?;
@@ -822,6 +861,7 @@ impl Batch<'_> {
             stack.extend_from_slice(node.children());
             self.tree.bytes -= node.string_bytes();
             self.tree.images -= usize::from(is_image(node.kind));
+            self.tree.declared.take(Declared::of(&node.props));
             self.gone.insert(n);
             self.removed.push(n);
             if let Some(backup) = &mut self.backup {
@@ -855,6 +895,7 @@ impl Batch<'_> {
                 limit: limits.max_images,
             });
         }
+        self.check_declared()?;
         self.check_forms()?;
         self.check_text()?;
         // Depth, for every subtree the batch put somewhere. When walking up from each of them
@@ -928,6 +969,9 @@ fn range(prop: Prop, limits: &Limits) -> Option<(u32, u32)> {
     match prop {
         Prop::HeadingLevel => Some((1, 6)),
         Prop::ImageWidth | Prop::ImageHeight => Some((1, limits.max_image_side)),
+        Prop::HoverOpacity | Prop::PressedOpacity | Prop::FocusOpacity | Prop::DisabledOpacity => {
+            Some((0, 100))
+        }
         _ => None,
     }
 }
@@ -1219,6 +1263,21 @@ impl Batch<'_> {
                         .map(|c| (*c, holds, in_link, in_label)),
                 );
             }
+        }
+        Ok(())
+    }
+}
+
+impl Batch<'_> {
+    /// The checks on what the page declares for the browser to carry out
+    /// ([`crate::behaviour`]), over the whole tree.
+    fn check_declared(&self) -> Result<(), ErrorKind> {
+        let Declared { state_styles } = self.tree.declared;
+        if state_styles > self.limits.max_state_styles {
+            return Err(ErrorKind::TooManyStateStyles {
+                styles: state_styles,
+                limit: self.limits.max_state_styles,
+            });
         }
         Ok(())
     }

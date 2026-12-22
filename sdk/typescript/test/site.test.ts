@@ -6,6 +6,7 @@ import { test } from "node:test";
 
 import { box, px, text } from "../src/elements.js";
 import { SiteError } from "../src/errors.js";
+import { stylesheet } from "../src/html.js";
 import { negotiate, requestMode, VARY_PAGE } from "../src/protocol.js";
 import { compareSpecificity, percentDecode, RoutePattern } from "../src/routes.js";
 import type { Answer } from "../src/request.js";
@@ -114,6 +115,7 @@ test("an ordinary browser gets the page as HTML with its first frame in <main>",
   const html = utf8.decode(a.body);
   assert.ok(html.startsWith('<!DOCTYPE html>\n<html lang="en">\n<head>\n'), html);
   assert.match(html, /<title>\/hello\/Ada<\/title>/);
+  assert.ok(html.includes(`<style>\n${stylesheet()}</style>\n</head>\n`), html);
   assert.match(html, /<main>\n<div data-rweb-node="1" class="rweb-box" style="display:flex;flex-direction:column;gap:8px;" data-rweb-id="hello">Hello, Ada<\/div>\n<\/main>\n<\/body>\n<\/html>\n$/);
 });
 

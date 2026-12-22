@@ -43,12 +43,19 @@ interface Entry {
 interface Vocabulary {
   level: number;
   urls: { schemes: string[]; characters: string };
+  behaviours: Behaviours;
   operations: (Entry & { tag: number; payload: string })[];
   elements: (Entry & { tag: number; content: string; fallback?: string })[];
   enums: (Entry & { values: (Entry & { value: number })[] })[];
   properties: (Entry & { tag: number; type: string })[];
   events: (Entry & { tag: number; payload: string })[];
   commands: (Entry & { tag: number; payload: string; capability: string })[];
+}
+
+/** The lists of what a page declares and the browser carries out by itself (`docs/VIEW.md`, section 16). */
+interface Behaviours {
+  states: { name: string; doc: string }[];
+  styles: string[];
 }
 
 class VocabularyError extends Error {}
@@ -96,6 +103,30 @@ function unique(names: string[], what: string): void {
     if (seen.has(n)) fail(`${what} \`${n}\` is given twice`);
     seen.add(n);
   }
+}
+
+function names(v: Record<string, unknown>, key: string, what: string): string[] {
+  const l = v[key];
+  if (!Array.isArray(l)) fail(`\`${key}\` is not a list`);
+  return l.map((s) => ident(s, what));
+}
+
+/** Reads the lists of `behaviours`: every state has a property of its own for every style. */
+function readBehaviours(v: unknown, properties: readonly { name: string }[]): Behaviours {
+  if (!isObject(v)) fail("`behaviours` is not an object");
+  const states = list(v, "states").map((s) => {
+    const name = ident(s["name"], "a name in states");
+    return { name, doc: str(s["doc"], `the doc of state \`${name}\``) };
+  });
+  const styles = names(v, "state_styles", "a style of states");
+  unique(states.map((s) => s.name), "state");
+  unique(styles, "style of states");
+  for (const s of states) {
+    for (const style of styles) {
+      if (!properties.some((p) => p.name === `${s.name}_${style}`)) fail(`state \`${s.name}\` has no property \`${s.name}_${style}\``);
+    }
+  }
+  return { states, styles };
 }
 
 /** Reads and checks the vocabulary file's text. */
@@ -183,7 +214,8 @@ export function readVocabulary(text: string): Vocabulary {
   tags(properties, "property");
   tags(events, "event");
   for (const e of enums) unique(e.values.map((x) => String(x.value)), `value number of enum ${e.name}`);
-  return { level: u32(v["level"], "the level"), urls: { schemes, characters }, operations, elements, enums, properties, events, commands };
+  const behaviours = readBehaviours(v["behaviours"], properties);
+  return { level: u32(v["level"], "the level"), urls: { schemes, characters }, behaviours, operations, elements, enums, properties, events, commands };
 }
 
 /** `s` inside a `/** … *\/` comment. */
@@ -283,7 +315,15 @@ function vocabFile(v: Vocabulary): string {
   for (const c of v.commands) {
     out += doc(c.doc, "  ") + `  ${c.name}: { tag: ${c.tag}, level: ${c.level}, payload: ${q(c.payload)}, capability: ${q(c.capability)} },\n`;
   }
-  out += "} as const;\n";
+  out += "} as const;\n\n";
+  return out + behavioursTables(v.behaviours);
+}
+
+function behavioursTables(b: Behaviours): string {
+  let out = doc("The states a node's look may differ in, in the order they are laid over each other.");
+  out += `export const STATES = ${JSON.stringify(b.states.map((s) => s.name)).replaceAll(",", ", ")} as const;\n`;
+  out += doc("The style properties each state may set, each by a property `<state>_<style>`.");
+  out += `export const STATE_STYLES = ${JSON.stringify(b.styles).replaceAll(",", ", ")} as const;\n`;
   return out;
 }
 

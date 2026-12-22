@@ -1,7 +1,7 @@
 // The TypeScript side of the cross-language tests (`crates/rweb-view/tests/typescript.rs`):
 // reads pairs of descriptions as JSON on stdin and writes, as JSON on stdout, what this
 // package makes of them: the first's snapshot, the patch from it to the second and back, and
-// the first's dump and HTML. The Rust test compares each with the Rust producer's and reader's.
+// the first's dump and HTML; and the style sheet. The Rust test compares each with the Rust producer's and reader's.
 //
 // A description in JSON: `{"element": "box", "set": "set 1 key=\"a\" gap=8px", "content": [...]}`,
 // with a string as the content of a text node. Its properties are the text of a `set`
@@ -12,7 +12,7 @@ import { readFileSync } from "node:fs";
 
 import type { Desc, Props } from "../src/build.js";
 import { element } from "../src/build.js";
-import { treeHtml } from "../src/html.js";
+import { stylesheet, treeHtml } from "../src/html.js";
 import { Producer } from "../src/producer.js";
 import { dump, parseOp } from "../src/text.js";
 import { propOfTag } from "../src/tree.js";
@@ -53,4 +53,4 @@ const results = input.cases.map(({ a, b }) => {
     return { error: err instanceof Error ? err.message : String(err) };
   }
 });
-process.stdout.write(JSON.stringify({ results }));
+process.stdout.write(JSON.stringify({ results, stylesheet: stylesheet() }));

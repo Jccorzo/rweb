@@ -37,6 +37,8 @@ pub struct Limits {
     pub max_image_side: u32,
     /// The most images in a whole tree.
     pub max_images: usize,
+    /// The most styles of states (`hover_background` and the like) in a whole tree.
+    pub max_state_styles: usize,
 }
 
 impl Limits {
@@ -45,7 +47,8 @@ impl Limits {
     /// bounds on forms: 64 KiB in a text input, 1,024 options in a list, 1,024 named
     /// controls in a form, 1 MiB in a submit; and bounds on text and images: 1,024 runs in a
     /// paragraph, 8 KiB in a URL (as long as the browser follows), 8,192 pixels on an image's
-    /// side, 256 images.
+    /// side, 256 images; and bounds on what a page declares for the browser to carry out: 8,192
+    /// styles of states.
     pub const DEFAULT: Self = Self {
         max_depth: 128,
         max_nodes: 20_000,
@@ -62,6 +65,7 @@ impl Limits {
         max_url_bytes: 8 * 1024,
         max_image_side: 8192,
         max_images: 256,
+        max_state_styles: 8192,
     };
 
     /// The size of a request that carries a page's events to a server (`docs/PROTOCOL.md`,

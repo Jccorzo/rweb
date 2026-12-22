@@ -16,6 +16,7 @@
 //! - [`Event`], [`encode_events`], [`decode_events`]: events;
 //! - [`style::box_props`]: today's box kinds and style methods as properties;
 //! - [`html`]: what a node is in HTML, shared by the wasm shell's DOM and a server's HTML;
+//! - [`behaviour`]: what a page declares and the browser carries out by itself;
 //! - [`url`]: which URLs a page or document may lead to or load;
 //! - [`guest`]: the records a guest page (a WebAssembly module, `docs/GUEST.md`) and its host
 //!   exchange: its input (start, events, responses, resync) and its output (one batch and
@@ -29,6 +30,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+pub mod behaviour;
 pub mod control;
 mod error;
 mod event;

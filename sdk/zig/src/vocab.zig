@@ -6,13 +6,34 @@ const values = @import("values.zig");
 const Capability = @import("caps.zig").Capability;
 
 /// The vocabulary level these tables were generated from.
-pub const level: u32 = 4;
+pub const level: u32 = 5;
 
 /// The schemes a URL that is not relative may have, in lower case.
 pub const url_schemes = [_][]const u8{ "http", "https", "mailto" };
 
 /// The characters a URL holds as they are, besides ASCII letters and digits.
 pub const url_characters = "-._~:/?#[]@!$&'()*+,;=%";
+
+/// The properties that set a style of a node in a state, state by state in the order they are
+/// laid over each other.
+pub const state_styles = [_]Property{
+    .hover_background,
+    .hover_text_color,
+    .hover_border_color,
+    .hover_opacity,
+    .focus_background,
+    .focus_text_color,
+    .focus_border_color,
+    .focus_opacity,
+    .pressed_background,
+    .pressed_text_color,
+    .pressed_border_color,
+    .pressed_opacity,
+    .disabled_background,
+    .disabled_text_color,
+    .disabled_border_color,
+    .disabled_opacity,
+};
 
 /// Operations: the record tags of a batch.
 pub const Operation = enum(u32) {
@@ -383,6 +404,42 @@ pub const Property = enum(u32) {
     /// An image's own height, in pixels: its box has it before the bytes arrive. Every image
     /// must have one.
     image_height = 79,
+    /// The background color while the pointer is over the node.
+    hover_background = 81,
+    /// The color of text while the pointer is over the node.
+    hover_text_color = 83,
+    /// The border color while the pointer is over the node.
+    hover_border_color = 85,
+    /// How opaque the node and all in it are, 0 to 100 percent, while the pointer is over the
+    /// node.
+    hover_opacity = 87,
+    /// The background color while the pointer is pressed on the node.
+    pressed_background = 89,
+    /// The color of text while the pointer is pressed on the node.
+    pressed_text_color = 91,
+    /// The border color while the pointer is pressed on the node.
+    pressed_border_color = 93,
+    /// How opaque the node and all in it are, 0 to 100 percent, while the pointer is pressed on
+    /// the node.
+    pressed_opacity = 95,
+    /// The background color while the node has the keyboard focus and the browser shows it.
+    focus_background = 97,
+    /// The color of text while the node has the keyboard focus and the browser shows it.
+    focus_text_color = 99,
+    /// The border color while the node has the keyboard focus and the browser shows it.
+    focus_border_color = 101,
+    /// How opaque the node and all in it are, 0 to 100 percent, while the node has the keyboard
+    /// focus and the browser shows it.
+    focus_opacity = 103,
+    /// The background color while the node is disabled, or a pending button.
+    disabled_background = 105,
+    /// The color of text while the node is disabled, or a pending button.
+    disabled_text_color = 107,
+    /// The border color while the node is disabled, or a pending button.
+    disabled_border_color = 109,
+    /// How opaque the node and all in it are, 0 to 100 percent, while the node is disabled, or
+    /// a pending button.
+    disabled_opacity = 111,
 };
 
 /// A property with its value, typed as the vocabulary says.
@@ -427,6 +484,22 @@ pub const Prop = union(Property) {
     src: Url,
     image_width: u32,
     image_height: u32,
+    hover_background: Color,
+    hover_text_color: Color,
+    hover_border_color: Color,
+    hover_opacity: u32,
+    pressed_background: Color,
+    pressed_text_color: Color,
+    pressed_border_color: Color,
+    pressed_opacity: u32,
+    focus_background: Color,
+    focus_text_color: Color,
+    focus_border_color: Color,
+    focus_opacity: u32,
+    disabled_background: Color,
+    disabled_text_color: Color,
+    disabled_border_color: Color,
+    disabled_opacity: u32,
 };
 
 /// Events: the record tags of an event sequence.

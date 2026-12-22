@@ -35,6 +35,8 @@ pub const Limits = struct {
     max_image_side: u32 = 8192,
     /// The images in the tree.
     max_images: u32 = 256,
+    /// The styles of states (`hover_background` and the like) in the tree.
+    max_state_styles: u32 = 8192,
     max_tree_bytes: usize = 16 << 20,
     max_ops: u32 = 131_072,
     max_batch_bytes: usize = 16 << 20,
@@ -231,8 +233,8 @@ pub const TreeError = error{
     /// An edit count over the user's edits this side has heard of: none, since the SDK reads no
     /// event of a control.
     EditsAhead,
-    /// A heading's level that is not 1 to 6, or an image's width or height that is 0 or over
-    /// `max_image_side`.
+    /// A heading's level that is not 1 to 6, an image's width or height that is 0 or over
+    /// `max_image_side`, or an opacity over 100.
     OutOfRange,
     OutOfMemory,
 } || ValueError;
@@ -251,6 +253,7 @@ pub const TreeCheck = error{
     MissingProperty,
     TooManyRuns,
     TooManyImages,
+    TooManyStateStyles,
     TooManyOptions,
     TooManyControls,
     /// Two controls of one form with one name.
@@ -298,8 +301,17 @@ fn inRange(p: vocab.Prop, limits: Limits) bool {
     return switch (p) {
         .heading_level => |n| n >= 1 and n <= 6,
         .image_width, .image_height => |n| n >= 1 and n <= limits.max_image_side,
+        .hover_opacity, .pressed_opacity, .focus_opacity, .disabled_opacity => |n| n <= 100,
         else => true,
     };
+}
+
+/// Whether the property `tag` sets a style of a node in a state.
+fn isStateStyle(tag: u32) bool {
+    for (vocab.state_styles) |p| {
+        if (@backingInt(p) == tag) return true;
+    }
+    return false;
 }
 
 /// The tag of the fallback the element `tag` declares (0: none).
@@ -589,6 +601,7 @@ pub const Tree = struct {
         var reached: usize = 0;
         var strings: usize = 0;
         var images: u32 = 0;
+        var state_styles: u32 = 0;
         while (stack.pop()) |item| {
             if (item.level > t.limits.max_depth) return error.TooDeep;
             const node = t.nodes.getPtr(item.id).?;
@@ -596,7 +609,9 @@ pub const Tree = struct {
             strings += node.text.items.len;
             for (node.props.items) |p| {
                 if (isString(p.tag)) strings += p.value.len;
+                state_styles += @intFromBool(isStateStyle(p.tag));
             }
+            if (state_styles > t.limits.max_state_styles) return error.TooManyStateStyles;
             if (strings > t.limits.max_tree_bytes) return error.TreeTooLarge;
             const form = isOne(node.element, &.{.form});
             const control = isOne(node.element, &controls);
@@ -942,6 +957,20 @@ test "text, links and images are checked as a reader checks them" {
     try t.append(root, button);
     try t.append(button, words);
     try testing.expectError(error.Misplaced, t.check());
+}
+
+test "what a page declares of a look in a state is bounded as a reader bounds it" {
+    var t = Tree.init(testing.allocator, .{ .max_state_styles = 2 });
+    defer t.deinit();
+    const root = try t.create(.box);
+    try t.setRoot(root);
+    try testing.expectError(error.OutOfRange, t.set(root, &.{.{ .hover_opacity = 101 }}));
+    try t.set(root, &.{ .{ .hover_opacity = 100 }, .{ .pressed_background = vocab.Color.rgb(0xcccccc) } });
+    try t.check();
+    try t.set(root, &.{.{ .disabled_opacity = 0 }});
+    try testing.expectError(error.TooManyStateStyles, t.check());
+    try t.clear(root, &.{.hover_opacity});
+    try t.check();
 }
 
 test "a page that hears no edit cannot write over one" {

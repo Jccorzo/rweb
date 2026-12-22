@@ -4,7 +4,7 @@
 import type { Color, Length } from "./values.js";
 
 /** The vocabulary level of this table: what a page built with it needs at most. */
-export const LEVEL = 4;
+export const LEVEL = 5;
 
 /** The schemes a URL that is not relative may have, in lower case. */
 export const URL_SCHEMES: readonly string[] = ["http", "https", "mailto"];
@@ -246,6 +246,38 @@ export const PROPERTIES = {
   image_width: { tag: 77, level: 4, type: "count" },
   /** An image's own height, in pixels: its box has it before the bytes arrive. Every image must have one. */
   image_height: { tag: 79, level: 4, type: "count" },
+  /** The background color while the pointer is over the node. */
+  hover_background: { tag: 81, level: 5, type: "color" },
+  /** The color of text while the pointer is over the node. */
+  hover_text_color: { tag: 83, level: 5, type: "color" },
+  /** The border color while the pointer is over the node. */
+  hover_border_color: { tag: 85, level: 5, type: "color" },
+  /** How opaque the node and all in it are, 0 to 100 percent, while the pointer is over the node. */
+  hover_opacity: { tag: 87, level: 5, type: "count" },
+  /** The background color while the pointer is pressed on the node. */
+  pressed_background: { tag: 89, level: 5, type: "color" },
+  /** The color of text while the pointer is pressed on the node. */
+  pressed_text_color: { tag: 91, level: 5, type: "color" },
+  /** The border color while the pointer is pressed on the node. */
+  pressed_border_color: { tag: 93, level: 5, type: "color" },
+  /** How opaque the node and all in it are, 0 to 100 percent, while the pointer is pressed on the node. */
+  pressed_opacity: { tag: 95, level: 5, type: "count" },
+  /** The background color while the node has the keyboard focus and the browser shows it. */
+  focus_background: { tag: 97, level: 5, type: "color" },
+  /** The color of text while the node has the keyboard focus and the browser shows it. */
+  focus_text_color: { tag: 99, level: 5, type: "color" },
+  /** The border color while the node has the keyboard focus and the browser shows it. */
+  focus_border_color: { tag: 101, level: 5, type: "color" },
+  /** How opaque the node and all in it are, 0 to 100 percent, while the node has the keyboard focus and the browser shows it. */
+  focus_opacity: { tag: 103, level: 5, type: "count" },
+  /** The background color while the node is disabled, or a pending button. */
+  disabled_background: { tag: 105, level: 5, type: "color" },
+  /** The color of text while the node is disabled, or a pending button. */
+  disabled_text_color: { tag: 107, level: 5, type: "color" },
+  /** The border color while the node is disabled, or a pending button. */
+  disabled_border_color: { tag: 109, level: 5, type: "color" },
+  /** How opaque the node and all in it are, 0 to 100 percent, while the node is disabled, or a pending button. */
+  disabled_opacity: { tag: 111, level: 5, type: "count" },
 } as const;
 
 /** The name of a property. */
@@ -333,6 +365,38 @@ export interface PropValues {
   image_width: number;
   /** An image's own height, in pixels: its box has it before the bytes arrive. Every image must have one. */
   image_height: number;
+  /** The background color while the pointer is over the node. */
+  hover_background: Color;
+  /** The color of text while the pointer is over the node. */
+  hover_text_color: Color;
+  /** The border color while the pointer is over the node. */
+  hover_border_color: Color;
+  /** How opaque the node and all in it are, 0 to 100 percent, while the pointer is over the node. */
+  hover_opacity: number;
+  /** The background color while the pointer is pressed on the node. */
+  pressed_background: Color;
+  /** The color of text while the pointer is pressed on the node. */
+  pressed_text_color: Color;
+  /** The border color while the pointer is pressed on the node. */
+  pressed_border_color: Color;
+  /** How opaque the node and all in it are, 0 to 100 percent, while the pointer is pressed on the node. */
+  pressed_opacity: number;
+  /** The background color while the node has the keyboard focus and the browser shows it. */
+  focus_background: Color;
+  /** The color of text while the node has the keyboard focus and the browser shows it. */
+  focus_text_color: Color;
+  /** The border color while the node has the keyboard focus and the browser shows it. */
+  focus_border_color: Color;
+  /** How opaque the node and all in it are, 0 to 100 percent, while the node has the keyboard focus and the browser shows it. */
+  focus_opacity: number;
+  /** The background color while the node is disabled, or a pending button. */
+  disabled_background: Color;
+  /** The color of text while the node is disabled, or a pending button. */
+  disabled_text_color: Color;
+  /** The border color while the node is disabled, or a pending button. */
+  disabled_border_color: Color;
+  /** How opaque the node and all in it are, 0 to 100 percent, while the node is disabled, or a pending button. */
+  disabled_opacity: number;
 }
 
 /** The events: record tags of an event sequence, which readers send back. */
@@ -373,3 +437,8 @@ export const COMMANDS = {
   /** A GET of an URL on another origin (the rest of the payload), behind the user's permission for that origin; no cookies go or are kept. Answered with the body as UTF-8 text. */
   cross_origin_get: { tag: 33, level: 2, payload: "string", capability: "CrossOriginHttp" },
 } as const;
+
+/** The states a node's look may differ in, in the order they are laid over each other. */
+export const STATES = ["hover", "focus", "pressed", "disabled"] as const;
+/** The style properties each state may set, each by a property `<state>_<style>`. */
+export const STATE_STYLES = ["background", "text_color", "border_color", "opacity"] as const;

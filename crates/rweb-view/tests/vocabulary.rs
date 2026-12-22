@@ -60,12 +60,50 @@ struct Vocabulary {
     url_schemes: Vec<String>,
     /// What a `url` value may hold besides ASCII letters and digits.
     url_characters: String,
+    behaviours: Behaviours,
     operations: Vec<Entry>,
     elements: Vec<Entry>,
     enums: Vec<Enum>,
     properties: Vec<Entry>,
     events: Vec<Entry>,
     commands: Vec<Entry>,
+}
+
+/// The lists of what a page declares and the browser carries out by itself.
+#[derive(Clone, Debug)]
+struct Behaviours {
+    /// The states a node's look may differ in, with what each is, in the order they are laid
+    /// over each other.
+    states: Vec<(String, String)>,
+    /// The style properties each state may set.
+    state_styles: Vec<String>,
+}
+
+fn behaviours(root: &Json) -> Behaviours {
+    let what = "behaviours";
+    let b = field(root, what, "vocabulary");
+    Behaviours {
+        states: field(b, "states", what)
+            .as_array()
+            .expect("`behaviours.states` is a list")
+            .iter()
+            .map(|s| (string(s, "name", what), string(s, "doc", what)))
+            .collect(),
+        state_styles: strings(b, "state_styles", what),
+    }
+}
+
+fn strings(v: &Json, key: &str, what: &str) -> Vec<String> {
+    field(v, key, what)
+        .as_array()
+        .unwrap_or_else(|| panic!("{what}: `{key}` is not a list"))
+        .iter()
+        .map(|s| {
+            s.as_str()
+                .unwrap_or_else(|| panic!("{what}: `{key}` holds a value that is no string"))
+                .to_owned()
+        })
+        .collect()
 }
 
 fn field<'a>(v: &'a Json, key: &str, what: &str) -> &'a Json {
@@ -149,6 +187,7 @@ fn vocabulary() -> Vocabulary {
             .map(|s| s.as_str().expect("a scheme is a string").to_owned())
             .collect(),
         url_characters: string(urls, "characters", "urls"),
+        behaviours: behaviours(&root),
         operations: entries(&root, "operations", "tag", Some("payload")),
         elements: entries(&root, "elements", "tag", Some("content")),
         enums,
@@ -318,6 +357,41 @@ fn check_well_formed(v: &Vocabulary) {
         .chain(v.enums.iter().flat_map(|e| &e.values));
     for e in all {
         assert!(e.level <= v.level, "`{}` is from a later level", e.name);
+    }
+    check_behaviours(v);
+}
+
+/// Every state may set every one of the listed styles, by a property of its own that has the
+/// type of the node's own property of that name, and no property is named as one otherwise.
+fn check_behaviours(v: &Vocabulary) {
+    let b = &v.behaviours;
+    let mut pairs = BTreeSet::new();
+    for (state, doc) in &b.states {
+        assert!(is_ident(state) && !doc.is_empty(), "state `{state}`");
+        for style in &b.state_styles {
+            let name = format!("{state}_{style}");
+            let p = v
+                .properties
+                .iter()
+                .find(|p| p.name == name)
+                .unwrap_or_else(|| panic!("no property `{name}`"));
+            if let Some(own) = v.properties.iter().find(|p| p.name == *style) {
+                assert_eq!(p.ty, own.ty, "`{name}` is not of `{style}`'s type");
+            }
+            assert!(pairs.insert(name));
+        }
+    }
+    for p in &v.properties {
+        let prefixed = b.states.iter().any(|(s, _)| {
+            p.name
+                .strip_prefix(s.as_str())
+                .is_some_and(|r| r.starts_with('_'))
+        });
+        assert!(
+            !prefixed || pairs.contains(&p.name),
+            "`{}` is no listed style of a state",
+            p.name
+        );
     }
 }
 
@@ -547,6 +621,82 @@ fn value_enum(out: &mut String, e: &Enum) {
     writeln!(out, "}}\n").unwrap();
 }
 
+/// The states a node's look may differ in, and the property that sets each style in each.
+fn state_enum(out: &mut String, b: &Behaviours) {
+    doc_line(
+        out,
+        "",
+        "A state of a node in which its look may differ (`docs/VIEW.md`, section 16).",
+    );
+    writeln!(
+        out,
+        "#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]\npub enum State {{"
+    )
+    .unwrap();
+    for (s, doc) in &b.states {
+        doc_line(out, "    ", doc);
+        writeln!(out, "    {},", camel(s)).unwrap();
+    }
+    let all: Vec<String> = b
+        .states
+        .iter()
+        .map(|(s, _)| format!("Self::{}", camel(s)))
+        .collect();
+    writeln!(
+        out,
+        "}}\n\nimpl State {{\n    /// Every one, in the order they are laid over each other: where two apply, the later one's\n    /// style shows.\n    pub const ALL: [Self; {}] = [{}];\n",
+        all.len(),
+        all.join(", ")
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "    /// Its name in the vocabulary.\n    pub const fn name(self) -> &'static str {{\n        match self {{"
+    )
+    .unwrap();
+    for (s, _) in &b.states {
+        writeln!(out, "            Self::{} => \"{s}\",", camel(s)).unwrap();
+    }
+    writeln!(out, "        }}\n    }}\n").unwrap();
+    for style in &b.state_styles {
+        writeln!(
+            out,
+            "    /// The property that sets `{style}` in it.\n    pub const fn {style}(self) -> Prop {{\n        match self {{"
+        )
+        .unwrap();
+        for (s, _) in &b.states {
+            writeln!(
+                out,
+                "            Self::{} => Prop::{},",
+                camel(s),
+                camel(&format!("{s}_{style}"))
+            )
+            .unwrap();
+        }
+        writeln!(out, "        }}\n    }}\n").unwrap();
+    }
+    writeln!(
+        out,
+        "    /// The state property `prop` sets a style of, if it does.\n    pub const fn of(prop: Prop) -> Option<Self> {{\n        match prop {{"
+    )
+    .unwrap();
+    for (s, _) in &b.states {
+        let props: Vec<String> = b
+            .state_styles
+            .iter()
+            .map(|style| format!("Prop::{}", camel(&format!("{s}_{style}"))))
+            .collect();
+        writeln!(
+            out,
+            "            {} => Some(Self::{}),",
+            props.join(" | "),
+            camel(s)
+        )
+        .unwrap();
+    }
+    writeln!(out, "            _ => None,\n        }}\n    }}\n}}\n").unwrap();
+}
+
 fn generate_rust(v: &Vocabulary) -> String {
     let mut out = String::new();
     out.push_str(
@@ -624,6 +774,8 @@ fn generate_rust(v: &Vocabulary) -> String {
     for e in &v.enums {
         value_enum(&mut out, e);
     }
+
+    state_enum(&mut out, &v.behaviours);
 
     // The value types properties use, in first use.
     let mut types: Vec<String> = vec![
@@ -992,8 +1144,23 @@ fn generate_docs(v: &Vocabulary) -> String {
         )
         .unwrap();
     }
+    docs_behaviours(&mut out, &v.behaviours);
     writeln!(out, "\n{DOCS_END}").unwrap();
     out
+}
+
+fn docs_behaviours(out: &mut String, b: &Behaviours) {
+    let styles: Vec<String> = b.state_styles.iter().map(|s| format!("`{s}`")).collect();
+    writeln!(
+        out,
+        "\nStates a node's look may differ in (section 16), each with a property `<state>_<style>` for each of {}; where two apply, the later one's shows:\n",
+        styles.join(", ")
+    )
+    .unwrap();
+    writeln!(out, "| State | When |\n|---|---|").unwrap();
+    for (s, doc) in &b.states {
+        writeln!(out, "| `{s}` | {} |", md(doc)).unwrap();
+    }
 }
 
 // ---- the assigned tags ----------------------------------------------------------------------

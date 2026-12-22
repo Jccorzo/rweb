@@ -7,7 +7,7 @@ import { ViewError, type ViewErrorCode } from "./errors.js";
 import { DEFAULT_LIMITS, type Limits } from "./limits.js";
 import { opLength, opTag, payloadLength, skippable, type Op, type PropEntry } from "./ops.js";
 import { decodeValue, fitsProperty, valueLength, type Value } from "./values.js";
-import { ELEMENTS, PROPERTIES, type ElementName, type PropName } from "./vocab.js";
+import { ELEMENTS, PROPERTIES, STATES, STATE_STYLES, type ElementName, type PropName } from "./vocab.js";
 import { urlProblem } from "./url.js";
 import { ulebLength, utf8Length } from "./wire.js";
 
@@ -73,9 +73,36 @@ function rangeOf(prop: PropName, limits: Limits): readonly [number, number] | un
     case "image_width":
     case "image_height":
       return [1, limits.maxImageSide];
+    case "hover_opacity":
+    case "pressed_opacity":
+    case "focus_opacity":
+    case "disabled_opacity":
+      return [0, 100];
     default:
       return undefined;
   }
+}
+
+/** The tags of the properties that set a style in a state. */
+const STATE_PROPS = new Set<number>(STATES.flatMap((s) => STATE_STYLES.map((style) => PROPERTIES[`${s}_${style}`].tag)));
+
+/** Whether the property of tag `tag` sets a style in a state. */
+export function isStateStyle(tag: number): boolean {
+  return STATE_PROPS.has(tag);
+}
+
+/** What a tree declares for the browser to carry out (`docs/VIEW.md`, section 16), counted for its bounds. */
+interface Declared {
+  readonly stateStyles: number;
+}
+
+const NOTHING_DECLARED: Declared = { stateStyles: 0 };
+
+/** What `n` declares. */
+function declaredBy(n: MutNode): Declared {
+  let stateStyles = 0;
+  for (const tag of n.props.keys()) if (STATE_PROPS.has(tag)) stateStyles += 1;
+  return { stateStyles };
 }
 
 /** The elements a form's submit carries when they are named. */
@@ -168,6 +195,7 @@ export class Tree {
   private rootId = 0;
   private bytes = 0;
   private images = 0;
+  private declared = NOTHING_DECLARED;
 
   /** The root's id; 0 for an empty tree. */
   get root(): number {
@@ -196,6 +224,7 @@ export class Tree {
     t.rootId = this.rootId;
     t.bytes = this.bytes;
     t.images = this.images;
+    t.declared = this.declared;
     return t;
   }
 
@@ -220,6 +249,7 @@ export class Tree {
     this.rootId = fresh.rootId;
     this.bytes = fresh.bytes;
     this.images = fresh.images;
+    this.declared = fresh.declared;
   }
 
   /** Applies the patch `ops`, checked as a reader checks it; on a refusal the tree is unchanged and the error says why. */
@@ -294,6 +324,21 @@ export class Tree {
     this.images += n;
     return this.images;
   }
+
+  /** @internal What it declares for the browser to carry out. */
+  _declared(): Declared {
+    return this.declared;
+  }
+
+  /** @internal */
+  _setDeclared(d: Declared): void {
+    this.declared = d;
+  }
+
+  /** @internal Counts what a node declares now in place of what it declared before. */
+  _declares(before: Declared, now: Declared): void {
+    this.declared = { stateStyles: this.declared.stateStyles - before.stateStyles + now.stateStyles };
+  }
 }
 
 /** Appends the operations that make node `id` (not where it goes), as a snapshot writes them. */
@@ -311,6 +356,7 @@ class Batch {
   private readonly rootBefore: number;
   private readonly bytesBefore: number;
   private readonly imagesBefore: number;
+  private readonly declaredBefore: Declared;
   /** Ids removed in this batch: they may not be created again. */
   private readonly gone = new Set<number>();
   /** Live nodes without a parent that are not the root. */
@@ -332,6 +378,7 @@ class Batch {
     this.rootBefore = tree.root;
     this.bytesBefore = tree.stringBytes;
     this.imagesBefore = tree._addImages(0);
+    this.declaredBefore = tree._declared();
     this.nodes = tree._nodes();
   }
 
@@ -354,6 +401,7 @@ class Batch {
     this.tree._setRoot(this.rootBefore);
     this.tree._addBytes(this.bytesBefore - this.tree.stringBytes);
     this.tree._addImages(this.imagesBefore - this.tree._addImages(0));
+    this.tree._setDeclared(this.declaredBefore);
   }
 
   op(op: Op): Refusal | undefined {
@@ -387,8 +435,10 @@ class Batch {
         this.touch(op.id);
         const node = this.nodes.get(op.id)!;
         const before = stringBytes(node);
+        const declared = declaredBy(node);
         for (const tag of op.tags) node.props.delete(tag);
         this.tree._addBytes(stringBytes(node) - before);
+        this.tree._declares(declared, declaredBy(node));
         return undefined;
       }
       case "text": {
@@ -476,11 +526,13 @@ class Batch {
     this.touch(id);
     const node = this.nodes.get(id)!;
     const before = stringBytes(node);
+    const declared = declaredBy(node);
     for (const [tag, v] of changes) {
       if (v === undefined) node.props.delete(tag);
       else node.props.set(tag, v);
     }
     this.tree._addBytes(stringBytes(node) - before);
+    this.tree._declares(declared, declaredBy(node));
     return undefined;
   }
 
@@ -539,6 +591,7 @@ class Batch {
       if (drawnElement(node.kind) === "image") this.tree._addImages(-1);
       stack.push(...(node.children ?? []));
       this.tree._addBytes(-stringBytes(node));
+      this.tree._declares(declaredBy(node), NOTHING_DECLARED);
       this.gone.add(x);
     }
     return undefined;
@@ -558,7 +611,7 @@ class Batch {
     }
     const images = this.tree._addImages(0);
     if (images > this.limits.maxImages) return new Refusal("too_many_images", `the tree has ${images} images, over the limit of ${this.limits.maxImages}`);
-    const refused = this.checkForms() ?? this.checkText();
+    const refused = this.checkDeclared() ?? this.checkForms() ?? this.checkText();
     if (refused !== undefined) return refused;
     if (this.placed.length === 0) return undefined;
     // Depth: every node the batch placed, and everything under it, each looked at once.
@@ -581,6 +634,15 @@ class Batch {
         seen.add(x);
         for (const c of this.nodes.get(x)?.children ?? []) if (!seen.has(c)) stack.push([c, d + 1]);
       }
+    }
+    return undefined;
+  }
+
+  /** The bounds on what the page declares for the browser to carry out, over the whole tree. */
+  private checkDeclared(): Refusal | undefined {
+    const { stateStyles } = this.tree._declared();
+    if (stateStyles > this.limits.maxStateStyles) {
+      return new Refusal("too_many_state_styles", `the tree has ${stateStyles} styles of states, over the limit of ${this.limits.maxStateStyles}`);
     }
     return undefined;
   }

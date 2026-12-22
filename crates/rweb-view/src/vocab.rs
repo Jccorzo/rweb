@@ -8,7 +8,7 @@ use crate::url::Url;
 use crate::value::{Color, Content, Length, Props};
 
 /// The vocabulary level this crate reads and writes.
-pub const LEVEL: u32 = 4;
+pub const LEVEL: u32 = 5;
 
 /// The schemes an absolute URL in a page or document may have: the one list of them
 /// ([`crate::url`]).
@@ -870,6 +870,87 @@ impl Report {
     }
 }
 
+/// A state of a node in which its look may differ (`docs/VIEW.md`, section 16).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum State {
+    /// The pointer is over it.
+    Hover,
+    /// It has the keyboard focus, where the browser shows the focus.
+    Focus,
+    /// The pointer is pressed on it.
+    Pressed,
+    /// The user cannot use it: it is disabled, or a button that is pending. No other state
+    /// applies then.
+    Disabled,
+}
+
+impl State {
+    /// Every one, in the order they are laid over each other: where two apply, the later one's
+    /// style shows.
+    pub const ALL: [Self; 4] = [Self::Hover, Self::Focus, Self::Pressed, Self::Disabled];
+
+    /// Its name in the vocabulary.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Hover => "hover",
+            Self::Focus => "focus",
+            Self::Pressed => "pressed",
+            Self::Disabled => "disabled",
+        }
+    }
+
+    /// The property that sets `background` in it.
+    pub const fn background(self) -> Prop {
+        match self {
+            Self::Hover => Prop::HoverBackground,
+            Self::Focus => Prop::FocusBackground,
+            Self::Pressed => Prop::PressedBackground,
+            Self::Disabled => Prop::DisabledBackground,
+        }
+    }
+
+    /// The property that sets `text_color` in it.
+    pub const fn text_color(self) -> Prop {
+        match self {
+            Self::Hover => Prop::HoverTextColor,
+            Self::Focus => Prop::FocusTextColor,
+            Self::Pressed => Prop::PressedTextColor,
+            Self::Disabled => Prop::DisabledTextColor,
+        }
+    }
+
+    /// The property that sets `border_color` in it.
+    pub const fn border_color(self) -> Prop {
+        match self {
+            Self::Hover => Prop::HoverBorderColor,
+            Self::Focus => Prop::FocusBorderColor,
+            Self::Pressed => Prop::PressedBorderColor,
+            Self::Disabled => Prop::DisabledBorderColor,
+        }
+    }
+
+    /// The property that sets `opacity` in it.
+    pub const fn opacity(self) -> Prop {
+        match self {
+            Self::Hover => Prop::HoverOpacity,
+            Self::Focus => Prop::FocusOpacity,
+            Self::Pressed => Prop::PressedOpacity,
+            Self::Disabled => Prop::DisabledOpacity,
+        }
+    }
+
+    /// The state property `prop` sets a style of, if it does.
+    pub const fn of(prop: Prop) -> Option<Self> {
+        match prop {
+            Prop::HoverBackground | Prop::HoverTextColor | Prop::HoverBorderColor | Prop::HoverOpacity => Some(Self::Hover),
+            Prop::FocusBackground | Prop::FocusTextColor | Prop::FocusBorderColor | Prop::FocusOpacity => Some(Self::Focus),
+            Prop::PressedBackground | Prop::PressedTextColor | Prop::PressedBorderColor | Prop::PressedOpacity => Some(Self::Pressed),
+            Prop::DisabledBackground | Prop::DisabledTextColor | Prop::DisabledBorderColor | Prop::DisabledOpacity => Some(Self::Disabled),
+            _ => None,
+        }
+    }
+}
+
 /// The type of a property's value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ValueType {
@@ -1127,11 +1208,47 @@ pub enum Prop {
     /// An image's own height, in pixels: its box has it before the bytes arrive. Every image
     /// must have one.
     ImageHeight,
+    /// The background color while the pointer is over the node.
+    HoverBackground,
+    /// The color of text while the pointer is over the node.
+    HoverTextColor,
+    /// The border color while the pointer is over the node.
+    HoverBorderColor,
+    /// How opaque the node and all in it are, 0 to 100 percent, while the pointer is over the
+    /// node.
+    HoverOpacity,
+    /// The background color while the pointer is pressed on the node.
+    PressedBackground,
+    /// The color of text while the pointer is pressed on the node.
+    PressedTextColor,
+    /// The border color while the pointer is pressed on the node.
+    PressedBorderColor,
+    /// How opaque the node and all in it are, 0 to 100 percent, while the pointer is pressed on
+    /// the node.
+    PressedOpacity,
+    /// The background color while the node has the keyboard focus and the browser shows it.
+    FocusBackground,
+    /// The color of text while the node has the keyboard focus and the browser shows it.
+    FocusTextColor,
+    /// The border color while the node has the keyboard focus and the browser shows it.
+    FocusBorderColor,
+    /// How opaque the node and all in it are, 0 to 100 percent, while the node has the keyboard
+    /// focus and the browser shows it.
+    FocusOpacity,
+    /// The background color while the node is disabled, or a pending button.
+    DisabledBackground,
+    /// The color of text while the node is disabled, or a pending button.
+    DisabledTextColor,
+    /// The border color while the node is disabled, or a pending button.
+    DisabledBorderColor,
+    /// How opaque the node and all in it are, 0 to 100 percent, while the node is disabled, or
+    /// a pending button.
+    DisabledOpacity,
 }
 
 impl Prop {
     /// Every one, in tag order.
-    pub const ALL: [Self; 40] = [Self::Key, Self::Label, Self::Role, Self::Clickable, Self::Flow, Self::PaddingTop, Self::PaddingRight, Self::PaddingBottom, Self::PaddingLeft, Self::Gap, Self::Grow, Self::FullWidth, Self::FullHeight, Self::Align, Self::Justify, Self::TextSize, Self::Bold, Self::BorderWidth, Self::CornerRadius, Self::Cursor, Self::Background, Self::TextColor, Self::BorderColor, Self::Name, Self::Value, Self::Checked, Self::Edits, Self::Disabled, Self::ReadOnly, Self::Required, Self::Placeholder, Self::MaxLength, Self::Pending, Self::Submits, Self::Report, Self::Href, Self::HeadingLevel, Self::Src, Self::ImageWidth, Self::ImageHeight];
+    pub const ALL: [Self; 56] = [Self::Key, Self::Label, Self::Role, Self::Clickable, Self::Flow, Self::PaddingTop, Self::PaddingRight, Self::PaddingBottom, Self::PaddingLeft, Self::Gap, Self::Grow, Self::FullWidth, Self::FullHeight, Self::Align, Self::Justify, Self::TextSize, Self::Bold, Self::BorderWidth, Self::CornerRadius, Self::Cursor, Self::Background, Self::TextColor, Self::BorderColor, Self::Name, Self::Value, Self::Checked, Self::Edits, Self::Disabled, Self::ReadOnly, Self::Required, Self::Placeholder, Self::MaxLength, Self::Pending, Self::Submits, Self::Report, Self::Href, Self::HeadingLevel, Self::Src, Self::ImageWidth, Self::ImageHeight, Self::HoverBackground, Self::HoverTextColor, Self::HoverBorderColor, Self::HoverOpacity, Self::PressedBackground, Self::PressedTextColor, Self::PressedBorderColor, Self::PressedOpacity, Self::FocusBackground, Self::FocusTextColor, Self::FocusBorderColor, Self::FocusOpacity, Self::DisabledBackground, Self::DisabledTextColor, Self::DisabledBorderColor, Self::DisabledOpacity];
 
     /// Its tag.
     pub const fn tag(self) -> u32 {
@@ -1176,6 +1293,22 @@ impl Prop {
             Self::Src => 75,
             Self::ImageWidth => 77,
             Self::ImageHeight => 79,
+            Self::HoverBackground => 81,
+            Self::HoverTextColor => 83,
+            Self::HoverBorderColor => 85,
+            Self::HoverOpacity => 87,
+            Self::PressedBackground => 89,
+            Self::PressedTextColor => 91,
+            Self::PressedBorderColor => 93,
+            Self::PressedOpacity => 95,
+            Self::FocusBackground => 97,
+            Self::FocusTextColor => 99,
+            Self::FocusBorderColor => 101,
+            Self::FocusOpacity => 103,
+            Self::DisabledBackground => 105,
+            Self::DisabledTextColor => 107,
+            Self::DisabledBorderColor => 109,
+            Self::DisabledOpacity => 111,
         }
     }
 
@@ -1222,6 +1355,22 @@ impl Prop {
             75 => Some(Self::Src),
             77 => Some(Self::ImageWidth),
             79 => Some(Self::ImageHeight),
+            81 => Some(Self::HoverBackground),
+            83 => Some(Self::HoverTextColor),
+            85 => Some(Self::HoverBorderColor),
+            87 => Some(Self::HoverOpacity),
+            89 => Some(Self::PressedBackground),
+            91 => Some(Self::PressedTextColor),
+            93 => Some(Self::PressedBorderColor),
+            95 => Some(Self::PressedOpacity),
+            97 => Some(Self::FocusBackground),
+            99 => Some(Self::FocusTextColor),
+            101 => Some(Self::FocusBorderColor),
+            103 => Some(Self::FocusOpacity),
+            105 => Some(Self::DisabledBackground),
+            107 => Some(Self::DisabledTextColor),
+            109 => Some(Self::DisabledBorderColor),
+            111 => Some(Self::DisabledOpacity),
             _ => None,
         }
     }
@@ -1269,6 +1418,22 @@ impl Prop {
             Self::Src => "src",
             Self::ImageWidth => "image_width",
             Self::ImageHeight => "image_height",
+            Self::HoverBackground => "hover_background",
+            Self::HoverTextColor => "hover_text_color",
+            Self::HoverBorderColor => "hover_border_color",
+            Self::HoverOpacity => "hover_opacity",
+            Self::PressedBackground => "pressed_background",
+            Self::PressedTextColor => "pressed_text_color",
+            Self::PressedBorderColor => "pressed_border_color",
+            Self::PressedOpacity => "pressed_opacity",
+            Self::FocusBackground => "focus_background",
+            Self::FocusTextColor => "focus_text_color",
+            Self::FocusBorderColor => "focus_border_color",
+            Self::FocusOpacity => "focus_opacity",
+            Self::DisabledBackground => "disabled_background",
+            Self::DisabledTextColor => "disabled_text_color",
+            Self::DisabledBorderColor => "disabled_border_color",
+            Self::DisabledOpacity => "disabled_opacity",
         }
     }
 
@@ -1315,6 +1480,22 @@ impl Prop {
             "src" => Some(Self::Src),
             "image_width" => Some(Self::ImageWidth),
             "image_height" => Some(Self::ImageHeight),
+            "hover_background" => Some(Self::HoverBackground),
+            "hover_text_color" => Some(Self::HoverTextColor),
+            "hover_border_color" => Some(Self::HoverBorderColor),
+            "hover_opacity" => Some(Self::HoverOpacity),
+            "pressed_background" => Some(Self::PressedBackground),
+            "pressed_text_color" => Some(Self::PressedTextColor),
+            "pressed_border_color" => Some(Self::PressedBorderColor),
+            "pressed_opacity" => Some(Self::PressedOpacity),
+            "focus_background" => Some(Self::FocusBackground),
+            "focus_text_color" => Some(Self::FocusTextColor),
+            "focus_border_color" => Some(Self::FocusBorderColor),
+            "focus_opacity" => Some(Self::FocusOpacity),
+            "disabled_background" => Some(Self::DisabledBackground),
+            "disabled_text_color" => Some(Self::DisabledTextColor),
+            "disabled_border_color" => Some(Self::DisabledBorderColor),
+            "disabled_opacity" => Some(Self::DisabledOpacity),
             _ => None,
         }
     }
@@ -1362,6 +1543,22 @@ impl Prop {
             Self::Src => 4,
             Self::ImageWidth => 4,
             Self::ImageHeight => 4,
+            Self::HoverBackground => 5,
+            Self::HoverTextColor => 5,
+            Self::HoverBorderColor => 5,
+            Self::HoverOpacity => 5,
+            Self::PressedBackground => 5,
+            Self::PressedTextColor => 5,
+            Self::PressedBorderColor => 5,
+            Self::PressedOpacity => 5,
+            Self::FocusBackground => 5,
+            Self::FocusTextColor => 5,
+            Self::FocusBorderColor => 5,
+            Self::FocusOpacity => 5,
+            Self::DisabledBackground => 5,
+            Self::DisabledTextColor => 5,
+            Self::DisabledBorderColor => 5,
+            Self::DisabledOpacity => 5,
         }
     }
 
@@ -1408,6 +1605,22 @@ impl Prop {
             Self::Src => ValueType::Url,
             Self::ImageWidth => ValueType::Count,
             Self::ImageHeight => ValueType::Count,
+            Self::HoverBackground => ValueType::Color,
+            Self::HoverTextColor => ValueType::Color,
+            Self::HoverBorderColor => ValueType::Color,
+            Self::HoverOpacity => ValueType::Count,
+            Self::PressedBackground => ValueType::Color,
+            Self::PressedTextColor => ValueType::Color,
+            Self::PressedBorderColor => ValueType::Color,
+            Self::PressedOpacity => ValueType::Count,
+            Self::FocusBackground => ValueType::Color,
+            Self::FocusTextColor => ValueType::Color,
+            Self::FocusBorderColor => ValueType::Color,
+            Self::FocusOpacity => ValueType::Count,
+            Self::DisabledBackground => ValueType::Color,
+            Self::DisabledTextColor => ValueType::Color,
+            Self::DisabledBorderColor => ValueType::Color,
+            Self::DisabledOpacity => ValueType::Count,
         }
     }
 }
@@ -1939,5 +2152,223 @@ impl Props {
     /// Sets `image_height`.
     pub fn set_image_height(&mut self, value: u32) {
         self.put(Prop::ImageHeight, Value::Count(value));
+    }
+
+    /// `hover_background`: The background color while the pointer is over the node.
+    pub fn hover_background(&self) -> Option<Color> {
+        match self.get(Prop::HoverBackground) {
+            Some(Value::Color(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `hover_background`.
+    pub fn set_hover_background(&mut self, value: Color) {
+        self.put(Prop::HoverBackground, Value::Color(value));
+    }
+
+    /// `hover_text_color`: The color of text while the pointer is over the node.
+    pub fn hover_text_color(&self) -> Option<Color> {
+        match self.get(Prop::HoverTextColor) {
+            Some(Value::Color(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `hover_text_color`.
+    pub fn set_hover_text_color(&mut self, value: Color) {
+        self.put(Prop::HoverTextColor, Value::Color(value));
+    }
+
+    /// `hover_border_color`: The border color while the pointer is over the node.
+    pub fn hover_border_color(&self) -> Option<Color> {
+        match self.get(Prop::HoverBorderColor) {
+            Some(Value::Color(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `hover_border_color`.
+    pub fn set_hover_border_color(&mut self, value: Color) {
+        self.put(Prop::HoverBorderColor, Value::Color(value));
+    }
+
+    /// `hover_opacity`: How opaque the node and all in it are, 0 to 100 percent, while the
+    /// pointer is over the node.
+    pub fn hover_opacity(&self) -> Option<u32> {
+        match self.get(Prop::HoverOpacity) {
+            Some(Value::Count(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `hover_opacity`.
+    pub fn set_hover_opacity(&mut self, value: u32) {
+        self.put(Prop::HoverOpacity, Value::Count(value));
+    }
+
+    /// `pressed_background`: The background color while the pointer is pressed on the node.
+    pub fn pressed_background(&self) -> Option<Color> {
+        match self.get(Prop::PressedBackground) {
+            Some(Value::Color(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `pressed_background`.
+    pub fn set_pressed_background(&mut self, value: Color) {
+        self.put(Prop::PressedBackground, Value::Color(value));
+    }
+
+    /// `pressed_text_color`: The color of text while the pointer is pressed on the node.
+    pub fn pressed_text_color(&self) -> Option<Color> {
+        match self.get(Prop::PressedTextColor) {
+            Some(Value::Color(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `pressed_text_color`.
+    pub fn set_pressed_text_color(&mut self, value: Color) {
+        self.put(Prop::PressedTextColor, Value::Color(value));
+    }
+
+    /// `pressed_border_color`: The border color while the pointer is pressed on the node.
+    pub fn pressed_border_color(&self) -> Option<Color> {
+        match self.get(Prop::PressedBorderColor) {
+            Some(Value::Color(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `pressed_border_color`.
+    pub fn set_pressed_border_color(&mut self, value: Color) {
+        self.put(Prop::PressedBorderColor, Value::Color(value));
+    }
+
+    /// `pressed_opacity`: How opaque the node and all in it are, 0 to 100 percent, while the
+    /// pointer is pressed on the node.
+    pub fn pressed_opacity(&self) -> Option<u32> {
+        match self.get(Prop::PressedOpacity) {
+            Some(Value::Count(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `pressed_opacity`.
+    pub fn set_pressed_opacity(&mut self, value: u32) {
+        self.put(Prop::PressedOpacity, Value::Count(value));
+    }
+
+    /// `focus_background`: The background color while the node has the keyboard focus and the
+    /// browser shows it.
+    pub fn focus_background(&self) -> Option<Color> {
+        match self.get(Prop::FocusBackground) {
+            Some(Value::Color(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `focus_background`.
+    pub fn set_focus_background(&mut self, value: Color) {
+        self.put(Prop::FocusBackground, Value::Color(value));
+    }
+
+    /// `focus_text_color`: The color of text while the node has the keyboard focus and the
+    /// browser shows it.
+    pub fn focus_text_color(&self) -> Option<Color> {
+        match self.get(Prop::FocusTextColor) {
+            Some(Value::Color(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `focus_text_color`.
+    pub fn set_focus_text_color(&mut self, value: Color) {
+        self.put(Prop::FocusTextColor, Value::Color(value));
+    }
+
+    /// `focus_border_color`: The border color while the node has the keyboard focus and the
+    /// browser shows it.
+    pub fn focus_border_color(&self) -> Option<Color> {
+        match self.get(Prop::FocusBorderColor) {
+            Some(Value::Color(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `focus_border_color`.
+    pub fn set_focus_border_color(&mut self, value: Color) {
+        self.put(Prop::FocusBorderColor, Value::Color(value));
+    }
+
+    /// `focus_opacity`: How opaque the node and all in it are, 0 to 100 percent, while the node
+    /// has the keyboard focus and the browser shows it.
+    pub fn focus_opacity(&self) -> Option<u32> {
+        match self.get(Prop::FocusOpacity) {
+            Some(Value::Count(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `focus_opacity`.
+    pub fn set_focus_opacity(&mut self, value: u32) {
+        self.put(Prop::FocusOpacity, Value::Count(value));
+    }
+
+    /// `disabled_background`: The background color while the node is disabled, or a pending
+    /// button.
+    pub fn disabled_background(&self) -> Option<Color> {
+        match self.get(Prop::DisabledBackground) {
+            Some(Value::Color(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `disabled_background`.
+    pub fn set_disabled_background(&mut self, value: Color) {
+        self.put(Prop::DisabledBackground, Value::Color(value));
+    }
+
+    /// `disabled_text_color`: The color of text while the node is disabled, or a pending
+    /// button.
+    pub fn disabled_text_color(&self) -> Option<Color> {
+        match self.get(Prop::DisabledTextColor) {
+            Some(Value::Color(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `disabled_text_color`.
+    pub fn set_disabled_text_color(&mut self, value: Color) {
+        self.put(Prop::DisabledTextColor, Value::Color(value));
+    }
+
+    /// `disabled_border_color`: The border color while the node is disabled, or a pending
+    /// button.
+    pub fn disabled_border_color(&self) -> Option<Color> {
+        match self.get(Prop::DisabledBorderColor) {
+            Some(Value::Color(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `disabled_border_color`.
+    pub fn set_disabled_border_color(&mut self, value: Color) {
+        self.put(Prop::DisabledBorderColor, Value::Color(value));
+    }
+
+    /// `disabled_opacity`: How opaque the node and all in it are, 0 to 100 percent, while the
+    /// node is disabled, or a pending button.
+    pub fn disabled_opacity(&self) -> Option<u32> {
+        match self.get(Prop::DisabledOpacity) {
+            Some(Value::Count(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `disabled_opacity`.
+    pub fn set_disabled_opacity(&mut self, value: u32) {
+        self.put(Prop::DisabledOpacity, Value::Count(value));
     }
 }

@@ -316,8 +316,56 @@ insert 1 2 300
                 ),
             ],
         },
+        Source {
+            file: "11-behaviours.json",
+            about: "What a page declares and the browser carries out (docs/VIEW.md, section 16), in the canonical order; then what a reader refuses: an opacity past a hundred percent. Then the same page as a reader sees it that does not know the level: the same bytes with each of the level's properties under a tag no level has, which it skips; the last step shows the tree still takes patches.",
+            steps: vec![
+                Step {
+                    name: "a page that declares them",
+                    snapshot: true,
+                    canonical: true,
+                    input: Input::Ops(BEHAVIOURS),
+                },
+                patch(
+                    "an opacity past a hundred percent",
+                    "set 2 hover_opacity=101",
+                ),
+                patch("a hundred percent", "set 2 hover_opacity=100"),
+                Step {
+                    name: "the page for a reader that does not know the level",
+                    snapshot: true,
+                    canonical: false,
+                    input: Input::Ops(BEHAVIOURS_UNKNOWN),
+                },
+                patch("the tree still takes patches", "set 2 text_color=#000000ff"),
+            ],
+        },
     ]
 }
+
+const BEHAVIOURS: &str = r#"
+create 1 box
+set 1 key="page" flow=column gap=8px
+root 1
+create 2 button fallback=box
+set 2 key="send" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0
+insert 1 0 2
+create 3 text
+text 3 "Send"
+insert 2 0 3
+"#;
+
+const BEHAVIOURS_UNKNOWN: &str = r#"
+create 1 box
+set 1 key="page" flow=column gap=8px
+root 1
+create 2 button fallback=box
+set 2 key="send" clickable=true text_color=#333333ff ?1081=x"ffeeeeee"
+insert 1 0 2
+create 3 text
+text 3 "Send"
+insert 2 0 3
+"#;
 
 const TEXT: &str = r#"
 create 1 box
