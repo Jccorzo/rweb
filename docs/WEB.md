@@ -406,7 +406,8 @@ holds, a `<div role="listitem">`. Once the shell has the page (`src/lists.rs`), 
   For that the browser's own scroll anchoring is off (`overflow-anchor:none`) in what a list
   scrolls in. While the browser scrolls (a key glides to the end of the page, a finger's momentum
   runs out) the shell scrolls nothing itself: it leaves as much more or less room above the rows
-  instead, and puts both right once no scrolling was told of for a moment.
+  instead, and puts both right once the browser is done (its `scrollend` event, or no scrolling for
+  a moment where there is none).
 
 Before the shell is in, with scripts off, and when the page stopped, a list is the rows it holds
 with no room left for others, and then says how many there are in all and where they are. Going
@@ -535,7 +536,8 @@ page. The shell's state and the DOM
 model have unit tests; the rules both clients share are tested in
 `crates/rweb-host/tests/server_page.rs`. What the loader does with the stream it asks for (one
 request, read only as far as the name; handed over once; given up when the shell fails, or the page
-is left before or after the name is in) is tested in Node, with the browser's objects in the test's
+is left before or after the name is in), and when it has the shell look at a page that scrolls, is
+tested in Node, with the browser's objects in the test's
 hand: `node --test apps/rweb-wasm-shell/js/boot.test.mjs`. The server's side is tested in `crates/rweb-server/tests/guest_module.rs`
 and `examples/orders/tests/shell.rs`; the TypeScript server's in `sdk/typescript/test/shell.test.ts`,
 and both write the pages of `crates/rweb-server/vectors/shell.json`.

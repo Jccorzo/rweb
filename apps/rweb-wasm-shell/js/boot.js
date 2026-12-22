@@ -158,20 +158,24 @@ const look = () => {
     if (page) page.look();
   });
 };
-// The browser scrolls until it told of no scrolling for a while: a key glides, a finger's
-// momentum runs out. The shell looks once more then, since until then it scrolls nothing itself.
+// The browser scrolls until it says that it is done (a key glides, a finger's momentum runs out)
+// or, when it does not say so, until it told of no scrolling for a while. The shell looks once more
+// then, since until then it scrolls nothing itself.
 const DONE_AFTER_MS = 150;
 let scrolls;
 const scrolling = () => scrolls !== undefined;
 const scrolled = () => {
   clearTimeout(scrolls);
-  scrolls = setTimeout(() => {
-    scrolls = undefined;
-    look();
-  }, DONE_AFTER_MS);
+  scrolls = setTimeout(done, DONE_AFTER_MS);
+  look();
+};
+const done = () => {
+  clearTimeout(scrolls);
+  scrolls = undefined;
   look();
 };
 addEventListener("scroll", scrolled, { capture: true, passive: true });
+addEventListener("scrollend", done, { capture: true, passive: true });
 addEventListener("load", look, true);
 addEventListener("resize", look);
 

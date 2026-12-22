@@ -11,8 +11,14 @@ use crate::chrome::Chrome;
 use crate::error::{Error, Result};
 
 /// Reads the list: the rows it holds, those in the window, and whether those fill it, one after
-/// another.
-const READ: &str = r#"window.__rwebList = () => {
+/// another. And says whether the browser rests: it scrolls nothing now, nor two frames later, when
+/// the shell scrolled by what it had kept back.
+const READ: &str = r#"let scrolls = false;
+addEventListener('scroll', () => { scrolls = true; }, { capture: true });
+addEventListener('scrollend', () => { scrolls = false; }, { capture: true });
+window.__rwebRests = () => !scrolls && new Promise((done) =>
+  requestAnimationFrame(() => requestAnimationFrame(() => done(!scrolls))));
+window.__rwebList = () => {
   const list = document.querySelector('[data-rweb-id="orders"]');
   const rows = [...list.children].filter((e) => e.hasAttribute('aria-posinset')).map((e) => {
     const r = e.getBoundingClientRect();
@@ -100,7 +106,8 @@ fn scrolled(c: &mut Chrome) -> Result<()> {
     }
 }
 
-/// End shows the last row, and Home the first.
+/// End shows the last row, and Home the first. The next key is pressed once the browser rests: on
+/// any page it may not take one it gets while it stops.
 fn keys(c: &mut Chrome) -> Result<()> {
     for (key, code, row) in [("End", 35, 12_000), ("Home", 36, 1)] {
         for kind in ["rawKeyDown", "keyUp"] {
@@ -114,7 +121,7 @@ fn keys(c: &mut Chrome) -> Result<()> {
             c,
             &format!(
                 "__rwebList().held.includes({row}) && __rwebList().full \
-                 && __rwebList().seen.length > 0"
+                 && __rwebList().seen.length > 0 && __rwebRests()"
             ),
         )?;
     }

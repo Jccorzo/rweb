@@ -1,6 +1,7 @@
 // The loader's side of a page that runs on its server (`boot.js`): it asks for the page's stream
 // once, before the shell's module is in, and every instance that names is either the shell's or
-// left. Run with Node 20 or later, which it needs nothing beside:
+// left; and of a page that scrolls: the shell looks once per frame, and is told whether the browser
+// scrolls still. Run with Node 20 or later, which it needs nothing beside:
 //
 //     node --test apps/rweb-wasm-shell/js/boot.test.mjs
 //
@@ -27,6 +28,9 @@ const PARTS = [
   "Worker",
   "performance",
   "console",
+  "requestAnimationFrame",
+  "setTimeout",
+  "clearTimeout",
 ];
 const load = new Function(
   ...PARTS,
@@ -68,12 +72,28 @@ const page = ({ data = DRIVEN, guest = false } = {}) => {
     module: later(),
     booted: [],
     hidden: 0,
+    looks: 0,
+    // What waits for the browser to draw next, and the timers that run, by name.
+    frames: [],
+    timers: new Map(),
     boot(...args) {
       p.booted.push(args);
-      return { hide: () => p.hidden++, show() {}, click() {} };
+      return { hide: () => p.hidden++, show() {}, click() {}, look: () => p.looks++ };
     },
     // The loader's events: what it does about one is done when this returns.
     fire: (name, event = {}) => listeners[name](event),
+    // The browser draws: how often the shell looked before it did.
+    draws: () => {
+      const before = p.looks;
+      for (const frame of p.frames.splice(0)) frame();
+      return p.looks - before;
+    },
+    // The time of the timers that run is over.
+    passes: () => {
+      const timers = [...p.timers.values()];
+      p.timers.clear();
+      for (const timer of timers) timer();
+    },
     // The requests that say an instance is left, by its name.
     left: () => p.requests.filter((r) => r.headers["x-rweb-leave"]).map((r) => r.headers["x-rweb-page"]),
     // The request for the page's stream.
@@ -118,6 +138,13 @@ const page = ({ data = DRIVEN, guest = false } = {}) => {
     },
     { mark() {} },
     { error() {} },
+    (frame) => p.frames.push(frame),
+    (timer) => {
+      const name = {};
+      p.timers.set(name, timer);
+      return name;
+    },
+    (name) => p.timers.delete(name),
   );
   return p;
 };
@@ -232,4 +259,29 @@ test("a stream that never names its instance is read no further than its bound",
   await settled();
   await assert.rejects(p.booted[0][4].answer, /too long/);
   assert.ok(pulled < 20, `${pulled} chunks`);
+});
+
+test("the shell looks once before the browser draws, and once more when it is done scrolling", async () => {
+  const p = page();
+  p.fire("scroll");
+  assert.equal(p.draws(), 0, "it is not in yet");
+  p.fire("scrollend");
+  p.draws();
+  p.module.resolve();
+  await settled();
+  const [look, scrolling] = p.booted[0].slice(5);
+  look();
+  p.fire("load");
+  p.fire("resize");
+  assert.deepEqual([p.draws(), p.draws(), scrolling()], [1, 0, false]);
+  // The browser says that it is done, or does not know how to: then no scrolling for a while does.
+  for (const ends of [() => p.fire("scrollend"), p.passes]) {
+    for (let i = 0; i < 3; i++) {
+      p.fire("scroll");
+      p.fire("scroll");
+      assert.deepEqual([scrolling(), p.draws(), p.draws(), p.timers.size], [true, 1, 0, 1]);
+    }
+    ends();
+    assert.deepEqual([scrolling(), p.draws(), p.draws(), p.timers.size], [false, 1, 0, 0]);
+  }
 });
