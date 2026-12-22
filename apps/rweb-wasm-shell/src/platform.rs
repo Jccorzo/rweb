@@ -45,6 +45,11 @@ pub struct WebResponse {
     pub body: Vec<u8>,
 }
 
+/// The answer to a request for the stream of a page that runs on its server, on its way or in.
+/// Whoever holds it answers for the page's instance, which the stream names. Dropped before it
+/// is in, it is given up: the request is aborted, or the server is told that the instance is left.
+pub type StreamAnswer = LocalFuture<Result<ServerAnswer, String>>;
+
 /// The platform the shell runs on.
 pub trait Platform {
     /// Compiles the guest module at its address ([`BootGuest::path`]) and checks its
@@ -64,11 +69,7 @@ pub trait Platform {
     /// (`GET`, with the page's cookies): the frame stream of a page that runs on its server. The
     /// answer comes from the server, never from a cache, and from that address: a redirect is an
     /// error. Its body is read as it arrives.
-    fn open_page(
-        &self,
-        path: &str,
-        headers: Vec<(String, String)>,
-    ) -> LocalFuture<Result<ServerAnswer, String>>;
+    fn open_page(&self, path: &str, headers: Vec<(String, String)>) -> StreamAnswer;
 
     /// What carries the exchange of a page that runs on its server.
     fn server(&self) -> Rc<dyn ServerLink>;

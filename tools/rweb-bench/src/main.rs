@@ -154,7 +154,8 @@ the example server it starts with --shell-dir, and prints one line per check:
   answer is asked for again and its click not applied twice; a page the server dropped is
   loaded again once; answers that are malformed, too large or never end stop it at its last
   frame; leaving it tells the server; and a link is followed with no click told to the
-  server. Its form driven so keeps what is typed before it is live and while an answer is
+  server. The server's own count says that a view makes one instance, and that a page left
+  early, one whose shell does not load and one without scripts keep none. Its form driven so keeps what is typed before it is live and while an answer is
   held, sends it up once, submits once on Enter, and saves; started again, it says that what
   was entered is gone. Then, with a guest
   module of its own that loops forever when clicked, the guest is stopped for time, its

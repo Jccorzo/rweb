@@ -67,6 +67,9 @@ section says so.
      of the same response, read once);
    - then instantiates the shell's module and calls its `boot` with the worker, the compile
      function and the clicks it kept; every later click goes to the shell.
+
+   On a page its server drives there is no worker and nothing to compile: it asks for the page's
+   stream instead, and hands that to `boot`.
 3. The shell reads `<script id="rweb-boot">` and checks it as hostile input (`boot::BootData`):
    at most 8 MiB, exactly the expected fields, a route that parses and matches the location's
    path, only known capability bits, canonical unpadded base64url for the frame and the input,
@@ -117,7 +120,7 @@ there for the site's own CSS; the shell adds no stylesheet.
 The page's logic runs on the server (`docs/PROTOCOL.md`, section 11): the shell sends the
 page's events up and draws what comes back. No module and no worker are asked for: the head
 names none, the boot data says `"runs":"server"` in place of a guest, and a load's requests are
-the HTML, the shell's files and the page's frame stream.
+the HTML, the shell's files and the page's frame stream, one of each.
 
 How such a page is driven is defined once for every client, in `rweb_host::server_page`: the
 requests and their numbers, one of them on its way at a time, a lost answer asked for once more,
@@ -131,12 +134,13 @@ timer, and the DOM.
 1. The HTML starts nothing on the server and carries no name of an instance, so a reader who
    only looks at it, and a cache that keeps it, cost the server nothing.
 2. The shell adopts the first frame as above; what the user does then waits.
-3. It asks for the page at the location's own address, as a frame stream. That request makes the
+3. The page is asked for at the location's own address, as a frame stream. That request makes the
    page's instance, and the stream brings the page's grants, the instance's first frame and its
-   name. The stream's first frame is compared with the one adopted, as a guest's first snapshot
+   name. The loader makes it as soon as it runs, while the shell's module is still on its way, and
+   the shell takes its answer over ("One instance for each view", below). The stream's first frame is compared with the one adopted, as a guest's first snapshot
    is: normally they are the same and nothing is redrawn, and then the page is live and the
-   clicks that waited go up in the first events request, in order. The shell asks for the stream's
-   frames plain (`docs/PROTOCOL.md`, section 4.11): what compresses them is the response's
+   clicks that waited go up in the first events request, in order. The stream's frames are asked for
+   plain (`docs/PROTOCOL.md`, section 4.11): what compresses them is the response's
    content coding, which the browser undoes, so the shell carries no decompressor.
 4. Each events request is a `POST` to `/_rweb/page` on the page's origin with its cookies. Its
    answer is read as it arrives. Requests of this kind are never answered from the browser's
@@ -157,6 +161,18 @@ timer, and the DOM.
 storage and takes it away, so a later load by the user starts anew. In a browser that keeps no
 session storage such a page is not loaded again at all, since a second time could not be told
 from the first. The mark also says whether the user had entered anything, and nothing of what.
+
+**One instance for each view.** The request for the stream costs the server an instance, so a page
+view makes it once, and one holder at a time answers for what it makes: the loader, until it hands
+the request to the shell; the shell from then on. A holder with no use for it gives it up, and the
+server is told that the instance is left, at once or as soon as the stream has named it: the shell
+could not be loaded or started, the page stays the server's HTML, or the user went away first. A
+page left before the answer is in drops the request, and a server that cannot send the rest of a
+stream ends the instance itself. One case is left to the server's idle bound: the browser goes away
+when the whole answer is on its way and none of it was read. Nothing is asked for by the page's
+head, although the browser would then ask sooner: a preload is fetched with scripting off too,
+which would cost an instance for each reader who only has the HTML, and it cannot say which
+representation it wants. So the HTML starts nothing, and a visit without scripts makes no instance.
 
 **Forms** go by the rules of every client (`docs/VIEW.md`, section 14; "Controls in the DOM",
 below), with the server one answer behind. What the user types while an answer is on its way
@@ -439,7 +455,8 @@ DOM (taken over, and built from nothing) and in the tree, and that a change to o
 same nodes, a heading's level included. For a page
 driven by its server, against the example's server in the same process with every answer in the
 test's hand: that nothing is redrawn, compiled or fetched beside the exchange; that a server that
-sends compressed frames all the same is told that its page is left, and its HTML stays; that clicks made
+sends compressed frames all the same is told that its page is left, and its HTML stays; that a stream
+asked for before the shell was in is the only one, and is given up by a page with no use for it; that clicks made
 before it is live, or while an answer is held, go up in order, once each; that a lost answer's
 click is not applied twice; that a page the server lost is loaded again once and says so, and
 stays when it is lost again; that hostile streams and answers, one that never ends among them,
@@ -449,7 +466,10 @@ goes up once, in its first report's place; that no request is over the size ever
 the rest going with the next, in order; and that a form started again says that what was
 entered is gone, when there was something. The shell's state and the DOM
 model have unit tests; the rules both clients share are tested in
-`crates/rweb-host/tests/server_page.rs`. The server's side is tested in `crates/rweb-server/tests/guest_module.rs`
+`crates/rweb-host/tests/server_page.rs`. What the loader does with the stream it asks for (one
+request, read only as far as the name; handed over once; given up when the shell fails, or the page
+is left before or after the name is in) is tested in Node, with the browser's objects in the test's
+hand: `node --test apps/rweb-wasm-shell/js/boot.test.mjs`. The server's side is tested in `crates/rweb-server/tests/guest_module.rs`
 and `examples/orders/tests/shell.rs`.
 
 The browser glue is checked in headless Chrome: `cargo run --release -p rweb-bench --
@@ -476,7 +496,10 @@ loaded again once;
 malformed, oversized and endless answers put in place of the server's stop the page at its last
 frame (its time bound passes when the check says so); leaving the page is told to the
 server, and going back to it makes it live; and a link of the page about an order, driven by the
-server too, is followed by the browser with no click told to the server. Of the form driven by its
+server too, is followed by the browser with no click told to the server. It asks the example server
+how many pages it holds, and finds one for a view that went live, none once that was left, none for
+a page left before the shell was in or whose shell could not be loaded, and none for a visit without
+scripts. Of the form driven by its
 server it checks that text typed before the page is live, and while the check holds an answer, stays
 as typed with the caret after it, and goes up once; that Enter submits once, the server's answer
 says what is missing, and the form filled in while another answer is held saves; and that the

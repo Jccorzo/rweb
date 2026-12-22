@@ -182,8 +182,10 @@ boot data:
   of the two.
 
 The HTML of a page the server drives makes no instance and names none: its first frame is
-rendered as any page's, and the shell asks for the page's frame stream (section 4.10), its frames
-plain (section 4.11), which makes the instance and brings its token, then follows section 11.
+rendered as any page's, and the shell's loader asks for the page's frame stream (section 4.10), its
+frames plain (section 4.11), which makes the instance and brings its token; the shell then follows
+section 11. Nothing in the HTML asks for the stream (no preload, no hint): that would make an
+instance for a visitor whose browser runs no script.
 
 Byte strings are unpadded base64url. Strings in the JSON escape `<`, `>`, `&`, U+2028 and U+2029
 as `\uXXXX`, so no value can close the element. The shell reads the page's module and input

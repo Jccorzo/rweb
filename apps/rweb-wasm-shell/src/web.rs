@@ -5,7 +5,8 @@
 //!
 //! `boot.js` starts it: when the page's head preloads a guest module, it creates the worker and
 //! starts compiling the module (`WebAssembly.compileStreaming`, which reads the bytes as they
-//! arrive); it listens for clicks on `<main>` and keeps the first ones, instantiates this
+//! arrive); when the page runs on its server, it asks for the page's stream there ([`Asked`]); it
+//! listens for clicks on `<main>` and keeps the first ones, instantiates this
 //! module, then calls [`boot`] and hands every later click to [`Page::click`], what the user
 //! does with the page's controls to [`Page::input`], [`Page::focus`], [`Page::blur`],
 //! [`Page::compose`], [`Page::enter`], [`Page::checked`] and [`Page::choose`], and the page's
@@ -51,7 +52,7 @@ use web_sys::{Document, Element, MessageEvent, Node, Window, Worker};
 use crate::boot::BootGuest;
 use crate::dom::{DomItem, DomRead, adoption, fill};
 use crate::mount::Mount;
-use crate::platform::{Method, Platform, WebRequest, WebResponse, check_module};
+use crate::platform::{Method, Platform, StreamAnswer, WebRequest, WebResponse, check_module};
 use crate::shell::Shell;
 
 /// The page, as `boot.js` holds it.
@@ -151,14 +152,17 @@ impl Page {
 /// Starts the shell on the page: `worker` runs the guest (none for a page without one);
 /// `compile(url)` gives a promise of the module at `url` compiled and of its bytes (`[module,
 /// bytes]`); `early` holds the node ids of the clicks made before (`dropped` more were not
-/// kept).
+/// kept); `stream` is the request for the page's stream the loader made meanwhile, if it made one,
+/// the shell's from here on.
 #[wasm_bindgen]
 pub fn boot(
     worker: Option<Worker>,
     compile: Function,
     early: Array,
     dropped: u32,
+    stream: Option<Asked>,
 ) -> Result<Page, JsValue> {
+    let stream = stream.map(|asked| Ahead(Some(asked)));
     std::panic::set_hook(Box::new(|info| {
         web_sys::console::error_1(&JsValue::from_str(&format!("rweb shell: {info}")));
     }));
@@ -191,7 +195,8 @@ pub fn boot(
             "{dropped} clicks made before the shell started were not kept"
         ));
     }
-    let work = shell.boot(text.as_deref(), &path);
+    let stream = stream.map(|ahead| -> StreamAnswer { Box::pin(ahead.answer()) });
+    let work = shell.boot_with_stream(text.as_deref(), &path, stream);
     shell.dropped_early(dropped as usize);
     let page = Page { shell };
     for id in early.iter() {
@@ -264,11 +269,7 @@ impl Platform for WebPlatform {
         Box::pin(async move { fetch(&window, request, max_body).await })
     }
 
-    fn open_page(
-        &self,
-        path: &str,
-        headers: Vec<(String, String)>,
-    ) -> LocalFuture<Result<ServerAnswer, String>> {
+    fn open_page(&self, path: &str, headers: Vec<(String, String)>) -> StreamAnswer {
         let search = self.window.location().search().unwrap_or_default();
         let window = self.window.clone();
         let url = format!("{path}{search}");
@@ -495,6 +496,57 @@ async fn answer_of(
             _abort: abort,
         }),
     })
+}
+
+#[wasm_bindgen]
+extern "C" {
+    /// The request for the page's stream that the loader made while the shell was on its way.
+    pub type Asked;
+
+    /// Its answer, once that named the page's instance or ended: `{status, type, bytes}`.
+    #[wasm_bindgen(method, getter)]
+    fn answer(this: &Asked) -> js_sys::Promise;
+
+    /// Nobody uses it: the server is told that its instance is left, once that is named.
+    #[wasm_bindgen(method, js_name = giveUp)]
+    fn give_up(this: &Asked);
+}
+
+/// [`Asked`], as the shell holds it: dropped before its answer is in, it is given up.
+struct Ahead(Option<Asked>);
+
+impl Ahead {
+    async fn answer(mut self) -> Result<ServerAnswer, String> {
+        let promise = self.0.as_ref().map(Asked::answer);
+        let answer = JsFuture::from(promise.ok_or("nothing was asked for")?).await;
+        // What it says is the shell's now, and so is the instance it may name.
+        self.0 = None;
+        let answer = answer.map_err(|e| message(&e))?;
+        let status = get_prop(&answer, "status").as_f64().unwrap_or_default();
+        let bytes = Uint8Array::new(&get_prop(&answer, "bytes")).to_vec();
+        Ok(ServerAnswer {
+            status: status as u16,
+            content_type: get_prop(&answer, "type").as_string(),
+            body: Box::new(Whole(Some(bytes))),
+        })
+    }
+}
+
+impl Drop for Ahead {
+    fn drop(&mut self) {
+        if let Some(asked) = &self.0 {
+            asked.give_up();
+        }
+    }
+}
+
+/// A body that is in.
+struct Whole(Option<Vec<u8>>);
+
+impl AnswerBody for Whole {
+    fn poll_next(&mut self, _: &mut Context<'_>) -> Poll<Option<Result<Vec<u8>, String>>> {
+        Poll::Ready(self.0.take().map(Ok))
+    }
 }
 
 /// Aborts its request when dropped (one that is over is not affected).

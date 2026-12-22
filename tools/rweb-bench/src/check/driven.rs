@@ -6,9 +6,12 @@
 //! A script put into the page before any of its own ([`DRIVE`]) sees each request of the
 //! exchange as the shell makes it, and does with its answer what a check asks for: holds it at
 //! a gate the check opens, loses it, or puts other bytes in its place. On an address ending in
-//! `?held` the page's stream waits at a gate too. The server is the real
+//! `?held` the page's stream waits at a gate too, and on one ending in `?late` the shell's module
+//! does. The server is the real
 //! one and gets every request, so what the page shows at the end says what became of a click
 //! there. The page's long timers (an answer's time bound) pass when a check says so.
+//!
+//! How many instances a view of such a page makes, the server says itself ([`instances`]).
 
 use std::time::Instant;
 
@@ -24,13 +27,14 @@ use super::{
 };
 use crate::chrome::Chrome;
 use crate::error::{Error, Result};
+use crate::server::Server;
 
 /// See the module: `__rwebDriven` counts and keeps what the shell does and holds what the next
 /// answers become (`fates`).
 const DRIVE: &str = r#"if (/\/(actions|about|delivery)$/.test(location.pathname)) {
   window.__rwebKey = (key) => document.querySelector(`[data-rweb-id="${key}"]`);
   const d = (window.__rwebDriven = {
-    opened: 0, workers: 0, modules: 0, sent: [], fates: [], timers: new Map(), held: null,
+    opened: 0, named: 0, left: 0, workers: 0, modules: 0, sent: [], fates: [], timers: new Map(), held: null,
     hold() {
       const g = (d.held = { back: false });
       const open = new Promise((resolve) => { g.go = resolve; });
@@ -72,7 +76,20 @@ const DRIVE: &str = r#"if (/\/(actions|about|delivery)$/.test(location.pathname)
       d.workers++;
     }
   };
-  const { compileStreaming } = WebAssembly;
+  const { compileStreaming, instantiateStreaming } = WebAssembly;
+  if (location.search === '?late') {
+    const late = new Promise((resolve) => { d.late = resolve; });
+    WebAssembly.instantiateStreaming = async (...a) => {
+      await late;
+      return instantiateStreaming.apply(WebAssembly, a);
+    };
+  }
+  // The loader stops reading the page's stream once that named the page's instance.
+  const { cancel } = ReadableStreamDefaultReader.prototype;
+  ReadableStreamDefaultReader.prototype.cancel = function (...a) {
+    d.named++;
+    return cancel.apply(this, a);
+  };
   WebAssembly.compileStreaming = (...a) => {
     d.modules++;
     return compileStreaming.apply(WebAssembly, a);
@@ -95,6 +112,7 @@ const DRIVE: &str = r#"if (/\/(actions|about|delivery)$/.test(location.pathname)
       const answer = send();
       return location.search === '?held' ? open.then(() => answer) : answer;
     }
+    if (r.headers.has('x-rweb-leave')) d.left++;
     if (!r.headers.has('x-rweb-seq')) return send();
     const sent = { page: r.headers.get('x-rweb-page'), seq: r.headers.get('x-rweb-seq') };
     d.sent.push(sent);
@@ -390,9 +408,169 @@ pub fn driven(c: &mut Chrome, base: &str) -> Vec<Outcome> {
 
 type Check = fn(&mut Chrome, &str) -> Result<()>;
 
+/// How many instances the server makes for the views of a page it drives, by its own count
+/// (`server` counts: [`Server::live_pages`]): one for a page that is live, and none for a page
+/// that is not, however it was asked for.
+pub fn instances(c: &mut Chrome, base: &str, server: &mut Server) -> Vec<Outcome> {
+    let ready = c
+        .call("Network.enable", json!({}), Instant::now() + WAIT)
+        .and_then(|_| scripted(c));
+    if let Err(e) = ready {
+        return vec![outcome("the pages a server drives are counted", Err(e))];
+    }
+    type Check = fn(&mut Chrome, &str, &mut Server) -> Result<()>;
+    let checks: [(&'static str, Check); 4] = [
+        (
+            "a view of a page its server drives is one instance there, by the server's count: \
+             loaded, loaded again, left (none) and gone back to",
+            one_a_view,
+        ),
+        (
+            "a page left before the shell is in leaves none; gone back to, it is live and is one",
+            left_early,
+        ),
+        (
+            "where the shell cannot start, the HTML stays and no instance does",
+            no_shell,
+        ),
+        (
+            "with scripts off, such a page is asked for once, and is no instance",
+            no_scripts,
+        ),
+    ];
+    let checks = checks.into_iter();
+    checks
+        .map(|(name, check)| outcome(name, check(c, base, server)))
+        .collect()
+}
+
+/// Waits until `server` keeps `expected` pages.
+fn counted(server: &mut Server, expected: usize) -> Result<()> {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let live = server.live_pages()?;
+        if live == expected {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::new(format!(
+                "the server keeps {live} pages, not {expected}"
+            )));
+        }
+        std::thread::sleep(crate::chrome::POLL);
+    }
+}
+
+/// Fails unless the page shown is live, was asked for once, and is all its server keeps.
+fn the_only_one(c: &mut Chrome, server: &mut Server) -> Result<()> {
+    wait_for(c, &format!("{QUIET} && __rwebDriven.opened === 1"))?;
+    counted(server, 1)?;
+    press(c, "refresh")?;
+    status(c, "Ada: ")
+}
+
+/// Loads a page that nothing drives.
+fn away(c: &mut Chrome, base: &str) -> Result<()> {
+    load(
+        c,
+        &format!("{base}{}", super::DOCUMENT),
+        "document.readyState === 'complete'",
+    )
+}
+
+/// Goes back, to a document that is `ready`: a new one, or the one that was left.
+fn back(c: &mut Chrome, ready: &str) -> Result<()> {
+    let here = document(c)?;
+    run(c, "history.back()")?;
+    next_document(c, here, ready)
+}
+
+fn one_a_view(c: &mut Chrome, base: &str, server: &mut Server) -> Result<()> {
+    live(c, base, 1)?;
+    // None went before it: a second one would be there by now.
+    let live = server.live_pages()?;
+    if live != 1 {
+        return Err(Error::new(format!("one load made {live} instances")));
+    }
+    the_only_one(c, server)?;
+    let before = document(c)?;
+    c.call("Page.reload", json!({}), Instant::now() + WAIT)?;
+    next_document(c, before, QUIET)?;
+    the_only_one(c, server)?;
+    away(c, base)?;
+    counted(server, 0)?;
+    let here = document(c)?;
+    back(c, &format!("performance.timeOrigin > {here} && {QUIET}"))?;
+    the_only_one(c, server)?;
+    away(c, base)?;
+    counted(server, 0)
+}
+
+fn left_early(c: &mut Chrome, base: &str, server: &mut Server) -> Result<()> {
+    let url = format!("{base}{}?late", super::PAGE);
+    load(c, &url, "__rwebDriven.named === 1")?;
+    counted(server, 1)?;
+    away(c, base)?;
+    counted(server, 0)?;
+    back(c, "typeof __rwebDriven.late === 'function'")?;
+    run(c, "__rwebDriven.late()")?;
+    wait_for(c, QUIET)?;
+    counted(server, 1)?;
+    press(c, "refresh")?;
+    status(c, "Ada: ")?;
+    away(c, base)?;
+    counted(server, 0)
+}
+
+fn no_shell(c: &mut Chrome, base: &str, server: &mut Server) -> Result<()> {
+    let block = |c: &mut Chrome, urls: &[&str]| {
+        let urls = json!({ "urls": urls });
+        c.call("Network.setBlockedURLs", urls, Instant::now() + WAIT)
+    };
+    block(c, &["*_bg.wasm"])?;
+    let url = format!("{base}{}", super::PAGE);
+    let checked = load(
+        c,
+        &url,
+        "__rwebDriven.opened === 1 && __rwebDriven.left === 1",
+    )
+    .and_then(|()| counted(server, 0))
+    .and_then(|()| status(c, "Order #1"));
+    block(c, &[])?;
+    checked
+}
+
+fn no_scripts(c: &mut Chrome, base: &str, server: &mut Server) -> Result<()> {
+    let scripts = |c: &mut Chrome, off: bool| {
+        let value = json!({ "value": off });
+        let method = "Emulation.setScriptExecutionDisabled";
+        c.call(method, value, Instant::now() + WAIT)
+    };
+    let url = format!("{base}{}", super::PAGE);
+    away(c, base)?;
+    c.keep_events("Network.");
+    c.take_events();
+    scripts(c, true)?;
+    let loaded = load(
+        c,
+        &url,
+        "document.readyState === 'complete' && typeof __rwebDriven === 'undefined'",
+    );
+    scripts(c, false)?;
+    loaded?;
+    let made = super::requests(&c.take_events().0);
+    let asked = made.iter().filter(|(u, _)| *u == url).count();
+    if asked != 1 {
+        return Err(Error::new(format!(
+            "it was asked for {asked} times: {made:?}"
+        )));
+    }
+    counted(server, 0)
+}
+
 fn no_module(c: &mut Chrome, _: &str) -> Result<()> {
     let cold = cold_requests(c)?;
-    // The page's own address again, for its stream; that one the shell asks for.
+    // The page's own address again, for its stream; that one the loader asks for.
     let mut expected = cold.expected;
     expected.push(expected[0].clone());
     expected.sort();

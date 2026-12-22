@@ -186,8 +186,8 @@ gets one small request at a time for as long as the page is open.
 the exchange and its checks as the rweb browser's: what comes down is checked as any guest's
 output, and what the web cannot carry out is answered `unsupported`. The page's HTML starts no
 instance and holds no token, so neither a cache nor a reader of the HTML has one; the token comes in
-the page's stream, which the shell asks for itself and keeps out of the browser's cache, and stays in
-the shell's memory. The browser sets `Origin` on each events request, so the server's check stands
+the page's stream, which the shell's loader asks for itself and keeps out of the browser's cache, and
+stays in the memory of the two. The browser sets `Origin` on each events request, so the server's check stands
 against other sites' pages there too. **Any other script of the page can act on it**: it can read the
 stream as the shell does, and send events with the user's cookies, as it can already call the
 page's server functions. A page the server no longer has is loaded again once per navigation;

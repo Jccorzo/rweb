@@ -11,7 +11,9 @@
 //! With `RWEB_SERVER_DRIVEN=1` the interactive pages (an order's actions, its delivery form and
 //! the page about it) are driven by the server instead: from the same source, their logic runs
 //! here and clients are sent no module for them, so none is needed (`docs/SERVER.md`,
-//! "Server-driven pages").
+//! "Server-driven pages"). With `RWEB_LIVE_PAGES=1` as well, each line on standard input is
+//! answered on standard output with how many such pages are live now (`live pages: 2`): how the
+//! check in Chrome counts them.
 
 use std::path::PathBuf;
 
@@ -97,6 +99,14 @@ async fn main() {
     match listener.local_addr() {
         Ok(local) => println!("serving the orders example on http://{local}/orders"),
         Err(_) => println!("serving the orders example on http://{addr}/orders"),
+    }
+    if std::env::var_os("RWEB_LIVE_PAGES").is_some_and(|v| v == "1") {
+        let (server, runtime) = (server.clone(), tokio::runtime::Handle::current());
+        std::thread::spawn(move || {
+            for _ in std::io::stdin().lines().map_while(Result::ok) {
+                println!("live pages: {}", runtime.block_on(server.live_pages()));
+            }
+        });
     }
     let shutdown = async {
         let _ = tokio::signal::ctrl_c().await;

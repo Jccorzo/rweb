@@ -4,12 +4,12 @@
 // The server serves it next to the shell's other files under one path named by the hash of
 // them all, so the relative URLs below always name files of the same build.
 //
-// Before the shell's module is in, it keeps the first clicks on the page's buttons and, when the
-// head preloads a guest module, starts compiling it and starts the guest's worker (a page that
-// runs on its server has neither); then it hands all of that to the shell, and every later click
-// and what the user does with the page's controls. Everything it loads the head already asked
-// for: the worker's source is written into this file when the shell is built, so starting the
-// worker costs no request.
+// Before the shell's module is in, it keeps the first clicks on the page's buttons and starts what
+// runs the page: when the head preloads a guest module, it starts compiling it and starts the
+// guest's worker; a page that runs on its server has neither, and is asked for there. Then it
+// hands all of that to the shell, and every later click and what the user does with the page's
+// controls. Everything else it loads the head already asked for: the worker's source is written
+// into this file when the shell is built, so starting the worker costs no request.
 import init, { boot } from "./rweb_wasm_shell.js";
 
 performance.mark("rweb-loader");
@@ -147,20 +147,132 @@ const worker = preloaded
   ? new Worker(URL.createObjectURL(new Blob([WORKER_SOURCE], { type: "text/javascript" })))
   : undefined;
 
+// A page that runs on its server is asked for here, while the shell's module is on its way: the
+// request for its frame stream, which makes the page's instance there and names it
+// (docs/PROTOCOL.md, sections 4.10 and 4.11). There is one per page view, and one holder at a
+// time answers for its instance: this loader, until the shell takes it (`takeStream`). A holder
+// with no use for it gives it up: the server is told that the instance is left, now or as soon
+// as its name is in.
+const SERVER_PAGE = 0x46;
+// More than a stream may hold before it names its instance.
+const MAX_STREAM = 17 << 20;
+
+// What is in of the stream in `response`, up to the frame that names the instance or its end,
+// and the name. The shell reads the same bytes, and is the judge of them.
+const readStream = async (response) => {
+  const type = response.headers.get("content-type");
+  const reader = response.body.getReader();
+  let bytes = new Uint8Array(0);
+  let name = null;
+  // The first frame starts after the stream's header.
+  let at = 6;
+  while (name === null) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const more = new Uint8Array(bytes.length + value.length);
+    more.set(bytes);
+    more.set(value, bytes.length);
+    bytes = more;
+    if (bytes.length > MAX_STREAM) {
+      reader.cancel();
+      throw new Error("the page's stream is too long");
+    }
+    // A frame: its kind, its length in memory and here, and its payload. The one that names the
+    // instance starts with the name's length.
+    const view = new DataView(bytes.buffer);
+    while (at + 9 <= bytes.length) {
+      const end = at + 9 + view.getUint32(at + 5, true);
+      if (bytes[at] === SERVER_PAGE) {
+        if (end > bytes.length) break;
+        const named = bytes.subarray(at + 13, at + 13 + view.getUint32(at + 9, true));
+        name = new TextDecoder().decode(named);
+        reader.cancel();
+        break;
+      }
+      at = end;
+    }
+  }
+  return { answer: { status: response.status, type, bytes }, name };
+};
+
+const askForStream = () => {
+  const aborting = new AbortController();
+  let name = null;
+  let wanted = true;
+  const leave = async () => {
+    if (wanted || name === null) return;
+    const headers = { "x-rweb-page": name, "x-rweb-leave": "1" };
+    name = null;
+    const init = { method: "POST", headers, mode: "same-origin", keepalive: true };
+    try {
+      await fetch(new Request("/_rweb/page", init));
+    } catch {
+      // The server ends an instance nobody asks about, too.
+    }
+  };
+  const request = new Request(location.pathname + location.search, {
+    headers: { accept: "application/x-rweb-frame;frames=plain", "x-rweb-mode": "full" },
+    mode: "same-origin",
+    cache: "no-store",
+    redirect: "error",
+    signal: aborting.signal,
+  });
+  const answer = fetch(request)
+    .then(readStream)
+    .then((read) => {
+      name = read.name;
+      leave();
+      return read.answer;
+    });
+  answer.catch(() => {});
+  return {
+    answer,
+    giveUp: () => {
+      wanted = false;
+      leave();
+    },
+    // Nothing is read once the page is gone: an answer still on its way is not waited for, and
+    // the server ends what it could not send.
+    abort: () => aborting.abort(),
+  };
+};
+
+// Whether the boot data says that the page runs on its server.
+const driven = () => {
+  try {
+    return JSON.parse(document.getElementById("rweb-boot").textContent).runs === "server";
+  } catch {
+    return false;
+  }
+};
+const stream = !preloaded && driven() ? askForStream() : undefined;
+let held = stream;
+const takeStream = () => {
+  const taken = held;
+  held = undefined;
+  return taken;
+};
+const giveUpStream = () => takeStream()?.giveUp();
+
 // The page is left, or shown again as it was when it was left.
-addEventListener("pagehide", () => page && page.hide());
+addEventListener("pagehide", () => {
+  if (page) page.hide();
+  giveUpStream();
+  stream?.abort();
+});
 addEventListener("pageshow", (event) => event.persisted && page && page.show());
 
 init({ module_or_path: new URL("./rweb_wasm_shell_bg.wasm", import.meta.url) })
   .then(() => {
     start = () => {
       start = null;
-      page = boot(worker, compile, early, dropped);
+      page = boot(worker, compile, early, dropped, takeStream());
       deliver = (node) => page.click(node);
     };
     if (!composing) start();
   })
   .catch((error) => {
+    giveUpStream();
     if (worker) worker.terminate();
     console.error("rweb shell:", error);
   });

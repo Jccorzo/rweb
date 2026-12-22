@@ -223,6 +223,7 @@ npm ci --ignore-scripts
 npm run check-generated                                     # the generated tables are current
 npm test                                                    # builds it and the example, runs its tests
 cd ../..
+node --test apps/rweb-wasm-shell/js/boot.test.mjs           # the wasm shell's loader, in Node
 cargo test -p rweb-view --test typescript -- --ignored      # against the Rust producer
 cargo test -p rweb-browser --test node_pages -- --ignored   # a Node page in the client runtime
 cargo test -p rweb-browser --test node_driven -- --ignored  # a page Node drives, next to one Rust drives

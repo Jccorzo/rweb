@@ -12,6 +12,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::num::NonZeroU32;
+use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -26,13 +27,15 @@ use rweb_host::LocalFuture;
 use rweb_host::guest::{
     GuestEngine, GuestLimits, GuestState, ModuleHash, StopReason, VerifiedModule,
 };
-use rweb_host::server_page::{AnswerBody, ServerAnswer, ServerLink, ServerRequest};
+use rweb_host::server_page::{AnswerBody, ServerAnswer, ServerLink, ServerRequest, stream_headers};
 use rweb_protocol::Capability;
 use rweb_protocol::caps::CapabilityMask;
-use rweb_protocol::frame::{Frame, FrameEncoder, StreamFlags};
+use rweb_protocol::frame::{Frame, FrameEncoder, FrameKind, StreamFlags};
 use rweb_protocol::http::MEDIA_FRAME;
 use rweb_protocol::payload::{RouteHeader, ServerError, ServerPage};
-use rweb_protocol::server_page::{HEADER_LEAVE, HEADER_SEQ, MEDIA_OUTPUT, PageToken};
+use rweb_protocol::server_page::{
+    HEADER_LEAVE, HEADER_PAGE, HEADER_SEQ, MEDIA_OUTPUT, PAGE_PATH, PageToken,
+};
 use rweb_server::guest::GuestModule;
 use rweb_server::http::{Server, ServerConfig};
 use rweb_server::shell::ShellAssets;
@@ -44,7 +47,7 @@ use rweb_view::{
     Producer, Prop, Props, Tree, Value, html,
 };
 use rweb_wasm_shell::dom::{DomItem, DomRead, adoption, fill};
-use rweb_wasm_shell::platform::check_module;
+use rweb_wasm_shell::platform::{StreamAnswer, check_module};
 use rweb_wasm_shell::shell::{NOT_LIVE, STARTED_AGAIN, STARTED_AGAIN_EMPTY};
 use rweb_wasm_shell::{
     BootGuest, Kept, Method, Mount, Platform, Shell, ShellState, Stopped, Takeover, Waiting,
@@ -2038,6 +2041,126 @@ fn a_page_its_server_runs_goes_live_with_no_module_and_its_clicks_change_it_in_p
         assert_eq!(s.platform.compiles.get(), 0);
         assert!(s.platform.fetches.borrow().is_empty());
     });
+}
+
+/// A request for a page's stream made before the shell was in: its answer, and whether it was
+/// given up (dropped before that was in).
+struct AskedAhead {
+    answer: Option<StreamAnswer>,
+    given_up: Rc<Cell<bool>>,
+}
+
+impl AskedAhead {
+    fn with(answer: StreamAnswer) -> (StreamAnswer, Rc<Cell<bool>>) {
+        let given_up = Rc::new(Cell::new(false));
+        let asked = Self {
+            answer: Some(answer),
+            given_up: given_up.clone(),
+        };
+        (Box::pin(asked), given_up)
+    }
+}
+
+impl Future for AskedAhead {
+    type Output = Result<ServerAnswer, String>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let answer = self.answer.as_mut().expect("polled once it is in");
+        let answered = answer.as_mut().poll(cx);
+        if answered.is_ready() {
+            self.answer = None;
+        }
+        answered
+    }
+}
+
+impl Drop for AskedAhead {
+    fn drop(&mut self) {
+        self.given_up.set(self.answer.is_some());
+    }
+}
+
+#[test]
+fn a_page_whose_stream_was_asked_for_before_the_shell_was_in_asks_for_no_other() {
+    run(async {
+        let tab = Tab::new();
+        let s = tab.load().await;
+        let ahead = tab.platform.open_page(PATH, stream_headers());
+        let (ahead, given_up) = AskedAhead::with(ahead);
+        let boot = s.page.boot.as_deref();
+        let work = s.shell.boot_with_stream(boot, PATH, Some(ahead));
+        work.expect("its server runs it").await;
+        assert!(matches!(s.shell.state(), ShellState::Running(_)));
+        assert_eq!((tab.link().opens(), tab.link().leaves()), (1, 0));
+        assert_eq!(tab.server.live_pages().await, 1, "one view, one instance");
+        assert!(!given_up.get());
+        s.clicks("add").await;
+        assert_eq!(s.number(), "2");
+        // Loaded again by the shell or shown again, it asks for a stream of its own.
+        let again = tab.live().await;
+        again.clicks("add").await;
+        assert_eq!(tab.link().opens(), 2);
+    });
+}
+
+#[test]
+fn a_stream_asked_for_ahead_is_given_up_by_a_page_with_no_use_for_it() {
+    run(async {
+        let tab = Tab::new();
+        let ahead = || AskedAhead::with(tab.platform.open_page(PATH, stream_headers()));
+        // The page stays as it is.
+        for boot in [None, Some("{}")] {
+            let s = tab.load().await;
+            let (stream, given_up) = ahead();
+            let work = s.shell.boot_with_stream(boot, PATH, Some(stream));
+            assert!(work.is_none(), "{boot:?}");
+            assert!(given_up.get(), "{boot:?}");
+        }
+        // A guest runs it.
+        let s = setup(example_guest(), PATH).await;
+        let (stream, given_up) = ahead();
+        let boot = s.page.boot.as_deref();
+        let work = s.shell.boot_with_stream(boot, PATH, Some(stream)).unwrap();
+        assert!(given_up.get());
+        work.await;
+        assert!(matches!(s.shell.state(), ShellState::Running(_)));
+        // An answer that never comes is given up with the page.
+        let s = tab.load().await;
+        let (stream, given_up) = AskedAhead::with(Box::pin(std::future::pending()));
+        let boot = s.page.boot.as_deref();
+        let work = s.shell.boot_with_stream(boot, PATH, Some(stream)).unwrap();
+        let work = tokio::task::spawn_local(work);
+        until("it waits for the stream", || {
+            !tab.link().timers.borrow().is_empty()
+        })
+        .await;
+        assert!(!given_up.get());
+        tab.link().time_passes();
+        work.await.unwrap();
+        assert!(given_up.get());
+        assert!(matches!(s.shell.state(), ShellState::Stopped(_)));
+    });
+}
+
+#[test]
+fn the_loader_asks_for_a_page_s_stream_and_leaves_it_as_the_shell_does() {
+    let loader = include_str!("../js/boot.js");
+    let headers = stream_headers().into_iter();
+    let mut said: Vec<String> = headers
+        .map(|(name, value)| match name.as_str() {
+            "accept" => format!("accept: \"{value}\""),
+            _ => format!("\"{name}\": \"{value}\""),
+        })
+        .collect();
+    said.extend([
+        format!("new Request(\"{PAGE_PATH}\""),
+        format!("\"{HEADER_PAGE}\": name"),
+        format!("\"{HEADER_LEAVE}\": \"1\""),
+        format!("SERVER_PAGE = {:#x};", FrameKind::ServerPage as u8),
+    ]);
+    for said in said {
+        assert!(loader.contains(&said), "the loader does not say {said}");
+    }
 }
 
 #[test]

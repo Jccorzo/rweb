@@ -848,6 +848,10 @@ Nothing is on crates.io; every crate has `publish = false`.
   server that sends the page compressed all the same is told that its instance is left, and its
   HTML stays the page. `rweb_host::stream` is gone: the client runtime, the one reader of
   compressed frames, has it as `transport::decompress`.
+- The wasm shell's loader asks for the stream of a page its server drives while the shell's module is
+  on its way, and hands it over, so such a page is live one round trip sooner. There is still one
+  request, and one instance, for each view: a loader or a shell with no use for the stream tells the
+  server that its instance is left.
 
 ### Fixed
 

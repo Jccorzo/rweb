@@ -23,8 +23,10 @@
 //! Below, "the guest" is the page's logic wherever it runs. A page that runs on its server
 //! ([`crate::boot::BootRuns::Server`]) has no module and no worker: its guest is remote
 //! ([`rweb_host::server_page`], the rules the rweb browser follows too), and what is compiled
-//! for another page is, for it, its frame stream, asked for once the HTML is taken over: that
-//! request makes the page's instance on the server and brings its name. All else is one path.
+//! for another page is, for it, its frame stream: the request for it makes the page's instance on
+//! the server, and its answer brings the instance's name. The loader makes that request while the
+//! shell is on its way ([`Shell::boot_with_stream`]); a shell that was given none makes it once
+//! the HTML is taken over. All else is one path.
 //!
 //! When its server no longer has such a page ([`StopReason::ServerGone`]), the page is loaded
 //! again once per navigation ([`rweb_host::guest::stale_step`]). The load is a new document, so
@@ -74,7 +76,7 @@ use crate::boot::{BootData, BootError, BootRuns};
 use crate::commands::{self, Effects, MAX_RESPONSE_BYTES, Store};
 use crate::dom::replay;
 use crate::mount::Mount;
-use crate::platform::Platform;
+use crate::platform::{Platform, StreamAnswer};
 
 /// The most clicks that wait for the guest; more are dropped, counted.
 pub const MAX_QUEUED_CLICKS: usize = 64;
@@ -480,6 +482,19 @@ impl Shell {
     /// runs it) and runs it until it has nothing to do, to run on the page's event loop; `None`
     /// when the page stays as it is.
     pub fn boot(&self, text: Option<&str>, path: &str) -> Option<LocalFuture<()>> {
+        self.boot_with_stream(text, path, None)
+    }
+
+    /// [`Shell::boot`] when the page's stream was asked for before the shell was in, as
+    /// [`Platform::open_page`] asks for it: a page that runs on its server is opened with
+    /// `stream` and asks for no other, so that a page view has one instance. A page that turns
+    /// out not to be one, or stays as it is, gives it up.
+    pub fn boot_with_stream(
+        &self,
+        text: Option<&str>,
+        path: &str,
+        stream: Option<StreamAnswer>,
+    ) -> Option<LocalFuture<()>> {
         let inner = &self.inner;
         let boot = match text.map(BootData::parse) {
             None => Err(Kept::NoBootData),
@@ -551,7 +566,7 @@ impl Shell {
             capabilities: Vec::new(),
             input: Vec::new(),
         };
-        let started = start(inner, boot.runs, boot.capabilities, info);
+        let started = start(inner, boot.runs, boot.capabilities, info, stream);
         let guard = Driving(inner.clone());
         inner.driving.set(true);
         let inner = inner.clone();
@@ -754,12 +769,13 @@ impl Shell {
 type Started = (Rc<dyn GuestModule>, GuestSetup);
 
 /// Starts what runs the page: the guest's module is compiled, or the page is opened on the
-/// server that runs it. The one place the two differ.
+/// server that runs it, with `stream` if that was asked for already. The one place the two differ.
 fn start(
     inner: &Rc<Inner>,
     runs: BootRuns,
     capabilities: CapabilityMask,
     info: GuestPageInfo,
+    stream: Option<StreamAnswer>,
 ) -> LocalFuture<Result<Started, StopReason>> {
     let origin = inner.platform.origin();
     // No prompt: the page gets what it asks for, and what the web cannot carry out is answered
@@ -801,7 +817,7 @@ fn start(
             });
             let inner = inner.clone();
             Box::pin(async move {
-                let (module, capabilities) = open_page(&inner, &info).await?;
+                let (module, capabilities) = open_page(&inner, &info, stream).await?;
                 Ok((module, setup(capabilities, info)))
             })
         }
@@ -820,15 +836,18 @@ fn entered(tree: &Tree, controls: &Controls) -> bool {
     !controls.restarted(tree, &Tree::new()).left.is_empty()
 }
 
-/// Opens the page on the server that runs it: asks for its frame stream, which makes its
-/// instance there and names it, and keeps it ([`ServerSide::page`]). The capabilities are the
-/// stream's: it, not the HTML, is the page that runs.
+/// Opens the page on the server that runs it: asks for its frame stream (`stream`, when it was
+/// asked for already), which makes its instance there and names it, and keeps it
+/// ([`ServerSide::page`]). The capabilities are the stream's: it, not the HTML, is the page that
+/// runs.
 async fn open_page(
     inner: &Inner,
     info: &GuestPageInfo,
+    stream: Option<StreamAnswer>,
 ) -> Result<(Rc<dyn GuestModule>, CapabilityMask), StopReason> {
     let link = inner.platform.server();
-    let answer = inner.platform.open_page(&info.path, stream_headers());
+    let ask = || inner.platform.open_page(&info.path, stream_headers());
+    let answer = stream.unwrap_or_else(ask);
     let opened = open(
         &*link,
         answer,
