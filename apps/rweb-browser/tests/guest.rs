@@ -649,6 +649,7 @@ fn hand_module(start: &str, input: &str) -> Vec<u8> {
             "/orders/{id}/actions".into(),
             "/orders/{id}/delivery".into(),
             "/orders/{id}/about".into(),
+            "/archive".into(),
         ],
         build: orders_build(),
     }

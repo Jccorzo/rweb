@@ -32,6 +32,8 @@ const PAGE: &str = "/orders/1/actions";
 const FORM: &str = "/orders/1/delivery";
 /// The page of text, links and a picture.
 const ABOUT: &str = "/orders/1/about";
+/// The page with a long list.
+const ARCHIVE: &str = "/archive";
 /// A document page.
 const DOCUMENT: &str = "/handbook";
 /// How long one wait in the page may take: the guest's time per call is one second, so a
@@ -1117,6 +1119,7 @@ pub fn looping_guest(build: Option<Vec<u8>>) -> Vec<u8> {
             "/orders/{id}/actions".to_owned(),
             "/orders/{id}/delivery".to_owned(),
             "/orders/{id}/about".to_owned(),
+            ARCHIVE.to_owned(),
         ],
         build,
     };

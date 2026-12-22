@@ -60,6 +60,7 @@ async fn every_interactive_page_s_server_frame_is_its_guest_s_first_snapshot() {
             ["/orders/1/delivery", "/orders/2/delivery"],
         ),
         ("/orders/{id}/about", ["/orders/1/about", "/orders/2/about"]),
+        ("/archive", ["/archive", "/archive?from=mail"]),
     ];
     let interactive: Vec<&str> = rweb_example_orders::manifest()
         .pages()
@@ -73,7 +74,7 @@ async fn every_interactive_page_s_server_frame_is_its_guest_s_first_snapshot() {
     );
     for (route, paths) in covered {
         for path in paths {
-            let id: u64 = path.split('/').nth(2).unwrap().parse().unwrap();
+            let id = path.split('/').nth(2).map_or(0, |id| id.parse().unwrap());
             let frame = server_frame(&server, path).await.expect("a first frame");
             let guest = order_guest(&rt, &origin, route, id).await;
             assert_eq!(

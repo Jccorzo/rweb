@@ -315,3 +315,37 @@ async fn a_page_gone_back_to_shows_the_row_it_was_left_at(cx: &mut TestAppContex
     assert_eq!(rows[0].0, left[0].0);
     assert!(near(rows[0].1[0], left[0].1[0]), "{rows:?}, {left:?}");
 }
+
+#[gpui_kit::test]
+async fn an_order_far_down_the_example_s_archive_is_opened_and_come_back_to(
+    cx: &mut TestAppContext,
+) {
+    for on in On::BOTH {
+        open_an_order_of_the_archive(cx, on).await;
+    }
+}
+
+async fn open_an_order_of_the_archive(cx: &mut TestAppContext, on: On) {
+    use rweb_example_orders::archive::ARCHIVED;
+    let (_rt, origin, _gate) = serve_gated_example(on, "/no/such/address");
+    let h = open(cx, network());
+    h.update(cx, |w, cx| w.submit(&format!("{origin}/archive"), cx));
+    h.ready(cx).await;
+    wheel(&h, cx, 300_000.);
+    let left = full(&h, cx, "page").await;
+    assert!(left[0].0 > 5_000 && left[0].0 < 8_000, "{left:?}");
+    assert!(h.update(cx, |w, _| held(w)).len() < 120);
+
+    let number = ARCHIVED - left[3].0;
+    h.frame(cx, |w, cx| {
+        let link = ElementId::from(SharedString::from(format!("order-{number}")));
+        w.within("page").click(link, cx);
+    });
+    h.ready(cx).await;
+    assert_eq!(h.document_title(cx), format!("Archived order #{number}"));
+    h.update(cx, |w, cx| w.back(cx));
+    h.ready(cx).await;
+    let rows = full(&h, cx, "page").await;
+    assert_eq!(rows[0].0, left[0].0);
+    assert!(near(rows[0].1[0], left[0].1[0]), "{rows:?}, {left:?}");
+}

@@ -190,6 +190,11 @@ pub async fn actions_guest(rt: &Runtime, origin: &str, id: u64) -> GuestPage {
 /// example's module on the Wasmtime engine, started and settled.
 pub async fn order_guest(rt: &Runtime, origin: &str, route: &str, id: u64) -> GuestPage {
     let bytes = orders_module();
+    // The archive is of no order.
+    let params = match route.contains("{id}") {
+        true => vec![("id".into(), id.to_string())],
+        false => Vec::new(),
+    };
     let module = VerifiedModule::verify(ModuleHash::of(&bytes), bytes, 16 << 20).unwrap();
     let page = rt
         .open_guest_page(
@@ -199,7 +204,7 @@ pub async fn order_guest(rt: &Runtime, origin: &str, route: &str, id: u64) -> Gu
             GuestPageInfo {
                 route: route.into(),
                 path: route.replace("{id}", &id.to_string()),
-                params: vec![("id".into(), id.to_string())],
+                params,
                 capabilities: Vec::new(),
                 input: page_input(),
             },

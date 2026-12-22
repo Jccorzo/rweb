@@ -43,7 +43,7 @@ fn main_of(html: &str) -> &str {
 async fn guest_tree(path: &str) -> rweb_view::Tree {
     let running = Running::start(server()).await;
     let rt = runtime(Rc::new(NativeFetcher::default()));
-    let id: u64 = path.split('/').nth(2).unwrap().parse().unwrap();
+    let id = path.split('/').nth(2).map_or(0, |id| id.parse().unwrap());
     let route = path.replace(&format!("/{id}/"), "/{id}/");
     let page = order_guest(&rt, &running.origin(), &route, id).await;
     rweb_view::Tree::clone(&page.tree())
@@ -213,6 +213,53 @@ async fn the_page_about_an_order_is_text_links_and_a_picture_with_no_script() {
     assert_eq!(res.headers()["content-type"], "image/png");
     let png = res.into_body().collect().await.unwrap().to_bytes();
     assert!(png.starts_with(b"\x89PNG"));
+}
+
+/// The archive with no script is its first rows, how many there are in all, and a way to the
+/// others: it does not look as if they were all, and every order can be reached.
+#[tokio::test]
+async fn the_archive_with_no_script_says_what_it_leaves_out_and_leads_there() {
+    use rweb_example_orders::archive::{ARCHIVED, FIRST_ROWS, PER_PAGE};
+    let server = server();
+    let page = html(&server, "/archive").await;
+    let main = main_of(&page);
+    assert_eq!(main, rweb_view::html::tree(&guest_tree("/archive").await));
+    assert!(!page.contains("<script"), "{page}");
+    // What it says of the others is an item of the list too, with no place among them.
+    let rows = main.matches("aria-posinset=\"").count();
+    assert_eq!(rows, FIRST_ROWS as usize);
+    assert_eq!(main.matches("role=\"listitem\"").count(), rows + 1);
+    let size = format!("aria-setsize=\"{ARCHIVED}\"");
+    assert_eq!(main.matches(&size).count(), FIRST_ROWS as usize);
+    let said = format!("{ARCHIVED} in all. Not all of them are shown here.");
+    let rest = main.find(&said).expect("it says so");
+    assert!(rest > main.rfind("aria-posinset=\"").unwrap(), "after them");
+    let more = "href=\"/archive/pages/1\"";
+    assert!(main[rest..].contains(more), "{main}");
+    // Nothing leaves room for what nobody will draw.
+    assert!(!main.contains("margin-top"), "{main}");
+
+    // Page by page, every order, each once.
+    let mut path = "/archive/pages/1".to_owned();
+    let mut next = ARCHIVED;
+    loop {
+        let page = html(&server, &path).await;
+        for _ in 0..PER_PAGE {
+            assert!(
+                page.contains(&format!("href=\"/archive/{next}\"")),
+                "{path}"
+            );
+            next -= 1;
+        }
+        let Some(at) = page.find("<a href=\"/archive/pages/") else {
+            break;
+        };
+        let href = &page[at + "<a href=\"".len()..];
+        path = href[..href.find('"').unwrap()].to_owned();
+    }
+    assert_eq!(next, 0);
+    let order = html(&server, "/archive/9").await;
+    assert!(order.contains("Archived order #9") && order.contains("returned"));
 }
 
 fn actions_page() -> PageMeta {
