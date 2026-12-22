@@ -3,7 +3,7 @@
 
 use std::sync::Mutex;
 
-use crate::models::{Order, OrderLine, OrderStatus, OrderSummary};
+use crate::models::{Delivery, Order, OrderLine, OrderStatus, OrderSummary};
 
 /// Where the real store would be. It must never reach a client.
 #[allow(dead_code)]
@@ -12,6 +12,9 @@ pub const DATABASE_URL: &str = "postgres://orders:pw_9f3Kq1z@db.internal:5432/or
 /// The orders. A real app keeps them in the database `DATABASE_URL` names; this example keeps
 /// them in memory, created on first use.
 static ORDERS: Mutex<Vec<Order>> = Mutex::new(Vec::new());
+
+/// Delivery details, by order.
+static DELIVERIES: Mutex<Vec<(u64, Delivery)>> = Mutex::new(Vec::new());
 
 /// Signed receipts, by order.
 static RECEIPTS: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
@@ -106,4 +109,24 @@ pub fn record_receipt(id: u64, signature: String) {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .push((id, signature));
+}
+
+/// Keeps an open order's delivery details, replacing any before. The guard is in the write:
+/// the order is checked under the orders' lock, held while the details are kept.
+pub fn save_delivery(id: u64, delivery: Delivery) -> Result<Delivery, String> {
+    with_orders(|orders| {
+        let order = orders
+            .iter()
+            .find(|o| o.id == id)
+            .ok_or_else(|| format!("there is no order {id}"))?;
+        if order.status != OrderStatus::Open {
+            return Err(format!("order {id} is not open"));
+        }
+        let mut all = DELIVERIES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        all.retain(|(o, _)| *o != id);
+        all.push((id, delivery.clone()));
+        Ok(delivery)
+    })
 }

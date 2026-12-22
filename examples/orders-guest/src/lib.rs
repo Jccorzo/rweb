@@ -14,4 +14,7 @@
 #![deny(missing_docs)]
 
 #[cfg(target_arch = "wasm32")]
-rweb::guest_pages!(rweb_example_orders::orders::order_actions);
+rweb::guest_pages!(
+    rweb_example_orders::orders::order_actions,
+    rweb_example_orders::orders::delivery_form
+);

@@ -97,3 +97,52 @@ pub struct HandbookSection {
     /// An order the section links to.
     pub link: String,
 }
+
+/// Where and how an order is delivered: what the delivery form submits.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Delivery {
+    /// Who receives it.
+    pub recipient: String,
+    /// A note for the courier.
+    pub note: String,
+    /// Whether it is gift-wrapped.
+    pub gift: bool,
+    /// The delivery window: `morning`, `afternoon` or `evening`.
+    pub window: String,
+}
+
+/// The delivery windows, as the form offers them: value and label.
+pub const WINDOWS: [(&str, &str); 3] = [
+    ("morning", "Morning"),
+    ("afternoon", "Afternoon"),
+    ("evening", "Evening"),
+];
+
+/// The most characters a courier's note may have.
+pub const MAX_NOTE_CHARS: usize = 200;
+
+/// What the server says about a delivery: saved, or what is wrong with it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum DeliveryAnswer {
+    /// Saved.
+    Saved(Delivery),
+    /// Not saved: each problem, as shown.
+    Problems(Vec<String>),
+}
+
+impl Delivery {
+    /// What is wrong with it, as the server checks it. Empty when nothing is.
+    pub fn problems(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.recipient.trim().is_empty() {
+            out.push("Say who receives the order.".to_owned());
+        }
+        if self.note.chars().count() > MAX_NOTE_CHARS {
+            out.push(format!("Keep the note to {MAX_NOTE_CHARS} characters."));
+        }
+        if !WINDOWS.iter().any(|(v, _)| *v == self.window) {
+            out.push("Choose a delivery window.".to_owned());
+        }
+        out
+    }
+}

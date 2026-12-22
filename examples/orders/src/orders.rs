@@ -2,7 +2,7 @@
 
 #[cfg(feature = "ssr")]
 use crate::db;
-use crate::models::{Order, OrderList, OrderStatus, money};
+use crate::models::{Delivery, DeliveryAnswer, Order, OrderList, OrderStatus, WINDOWS, money};
 use rweb::prelude::*;
 
 /// The key receipts are signed with. Only the server functions' bodies reach it, so it never
@@ -34,6 +34,22 @@ pub async fn cancel_order(id: u64) -> Result<Order, RpcError> {
     })?;
     db::record_receipt(id, receipt_signature(&order));
     Ok(order)
+}
+
+/// Checks an order's delivery details and keeps them if nothing is wrong. What is wrong is
+/// the answer, for the form to show: the server decides, whatever the client checked.
+#[server]
+pub async fn save_delivery(id: u64, delivery: Delivery) -> Result<DeliveryAnswer, RpcError> {
+    let problems = delivery.problems();
+    if !problems.is_empty() {
+        return Ok(DeliveryAnswer::Problems(problems));
+    }
+    db::save_delivery(id, delivery)
+        .map(DeliveryAnswer::Saved)
+        .map_err(|message| RpcError::Server {
+            status: 409,
+            message,
+        })
 }
 
 /// The list page's loader: it runs on the server only.
@@ -191,4 +207,157 @@ pub fn order_actions(id: u64, window: &mut Window, cx: &mut App) -> Div {
                     .detach();
                 }),
         )
+}
+
+/// What the delivery form keeps between renders: what the user entered as the page last heard
+/// it, and where the last save is.
+pub struct DeliveryState {
+    /// The recipient, as last reported (when the user leaves the field).
+    pub recipient: String,
+    /// The note, as last submitted.
+    pub note: String,
+    /// Whether to gift-wrap.
+    pub gift: bool,
+    /// The delivery window chosen.
+    pub window: Option<String>,
+    /// Where the last save is.
+    pub save: Save,
+}
+
+/// Where a save of the delivery form is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Save {
+    /// Nothing submitted yet.
+    Idle,
+    /// Submitted: the button is busy until the server answers.
+    Pending,
+    /// The server kept it.
+    Saved,
+    /// The server named what is wrong.
+    Problems(Vec<String>),
+    /// The call failed.
+    Failed(String),
+}
+
+/// One order's delivery details: a form whose save runs on the server, which also checks it.
+/// Interactive, so it runs in the client.
+#[page("/orders/{id}/delivery")]
+pub fn delivery_form(id: u64, window: &mut Window, cx: &mut App) -> Div {
+    let state = window.use_keyed_state("delivery", cx, |_, _| DeliveryState {
+        recipient: String::new(),
+        note: String::new(),
+        gift: false,
+        window: None,
+        save: Save::Idle,
+    });
+    let shown = state.read(cx);
+    let (on_recipient, on_gift, on_window, on_submit) =
+        (state.clone(), state.clone(), state.clone(), state.clone());
+    let pending = shown.save == Save::Pending;
+    let outcome = match &shown.save {
+        Save::Idle => String::new(),
+        Save::Pending => "Saving…".to_owned(),
+        Save::Saved => "Saved.".to_owned(),
+        Save::Problems(p) => p.join(" "),
+        Save::Failed(e) => format!("Could not save: {e}"),
+    };
+    let mut windows = radio_group(shown.window.as_deref())
+        .id("window")
+        .name("window")
+        .on_change(move |e, _, cx| {
+            if let ChangeEvent::Chosen(w) = e {
+                let w = w.clone();
+                on_window.update(cx, |s, cx| {
+                    s.window = w;
+                    cx.notify();
+                });
+            }
+        });
+    for (value, label) in WINDOWS {
+        windows = windows.option(value, label);
+    }
+    form()
+        .id("delivery")
+        .gap_2()
+        .on_submit(move |e, _, cx| {
+            let state = on_submit.clone();
+            if state.read(cx).save == Save::Pending {
+                return;
+            }
+            let delivery = Delivery {
+                recipient: e.text("recipient").unwrap_or_default().to_owned(),
+                note: e.text("note").unwrap_or_default().to_owned(),
+                gift: e.checked("gift").unwrap_or(false),
+                window: e.chosen("window").unwrap_or_default().to_owned(),
+            };
+            state.update(cx, |s, cx| {
+                s.recipient = delivery.recipient.clone();
+                s.note = delivery.note.clone();
+                s.gift = delivery.gift;
+                s.window = Some(delivery.window.clone()).filter(|w| !w.is_empty());
+                s.save = Save::Pending;
+                cx.notify();
+            });
+            cx.spawn(async move |cx| {
+                let save = match save_delivery(id, delivery).await {
+                    Ok(DeliveryAnswer::Saved(_)) => Save::Saved,
+                    Ok(DeliveryAnswer::Problems(p)) => Save::Problems(p),
+                    Err(e) => Save::Failed(format!("{e:?}")),
+                };
+                state.update(cx, |s, cx| {
+                    s.save = save;
+                    cx.notify();
+                });
+            })
+            .detach();
+        })
+        .child(div().id("title").child(format!("Delivery of order #{id}")))
+        .child(
+            text_input(shown.recipient.clone())
+                .id("recipient")
+                .name("recipient")
+                .aria_label("Recipient")
+                .placeholder("Who receives it")
+                .required()
+                .max_length(80)
+                .report(Report::Done)
+                .on_input(move |e, _, cx| {
+                    let value = e.value.clone();
+                    on_recipient.update(cx, |s, cx| {
+                        s.recipient = value;
+                        cx.notify();
+                    });
+                }),
+        )
+        .child(
+            text_area(shown.note.clone())
+                .id("note")
+                .name("note")
+                .aria_label("Note for the courier")
+                .placeholder("A note for the courier"),
+        )
+        .child(
+            checkbox(shown.gift)
+                .id("gift")
+                .name("gift")
+                .on_change(move |e, _, cx| {
+                    if let ChangeEvent::Checked(c) = e {
+                        let c = *c;
+                        on_gift.update(cx, |s, cx| {
+                            s.gift = c;
+                            cx.notify();
+                        });
+                    }
+                })
+                .child("Gift wrap"),
+        )
+        .child(windows)
+        .child(
+            button()
+                .id("save")
+                .submit()
+                .pending(pending)
+                .child(if pending { "Saving" } else { "Save" }),
+        )
+        .child(div().id("outcome").child(outcome))
 }

@@ -25,10 +25,11 @@ pub fn manifest() -> rweb::meta::AppManifest {
             orders::order_list,
             orders::order_detail,
             orders::order_actions,
+            orders::delivery_form,
             article::handbook_page,
             showroom::showroom_page,
         ],
-        server_fns: [orders::load_order, orders::cancel_order],
+        server_fns: [orders::load_order, orders::cancel_order, orders::save_delivery],
     }
 }
 
