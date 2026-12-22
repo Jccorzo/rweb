@@ -1,17 +1,21 @@
 // A site: pages on routes, and the answer to each request as the protocol says
-// (`docs/PROTOCOL.md`, sections 1 to 4), without HTTP plumbing. `node.ts` connects it to
+// (`docs/PROTOCOL.md`, sections 1 to 4 and 11), without HTTP plumbing. `node.ts` connects it to
 // Node's `http` module; a test calls `answer` directly.
 //
-// A page here has no logic: no loader, no guest module, no events. Its render function
-// describes the page's view from its route values, and that view is its first frame, its HTML
-// and (empty, as a page without a document has) its Markdown. A client that runs pages gets
-// the route header and the first frame; nothing on the page answers input.
+// A page is one of two. A `Page` has no logic: its render function describes its view from its
+// route values, and nothing on it answers input. A `LivePage` has a state, made for each
+// request, and handlers that run here while someone has it open. Either way the view is the
+// page's first frame, its HTML and (empty, as a page without a document has) its Markdown.
 
 import type { Desc } from "./build.js";
-import { SiteError, ViewError } from "./errors.js";
-import { errorStream, pageStream } from "./frames.js";
+import type { Clock } from "./clock.js";
+import { LoadError, Refusal, SiteError, ViewError } from "./errors.js";
+import { answerEvents, hostKey } from "./exchange.js";
+import { errorStream, failedPageStream, livePageStream, pageStream } from "./frames.js";
 import { documentHtml, documentMarkdown, pageHtml, type SimpleDocument } from "./html.js";
-import { DEFAULT_LIMITS, type Limits } from "./limits.js";
+import { Instances } from "./instances.js";
+import { DEFAULT_LIMITS, DEFAULT_PAGE_LIMITS, type Limits, type PageLimits } from "./limits.js";
+import { PageRun, type LivePage } from "./live.js";
 import { Producer } from "./producer.js";
 import {
   capabilityMask,
@@ -20,8 +24,8 @@ import {
   HEADER_MODE,
   HEADER_PURPOSE,
   MEDIA_FRAME,
-  MEDIA_TEXT,
   negotiate,
+  PAGE_PATH,
   PATH_PREFIX,
   PURPOSE_AHEAD,
   requestMode,
@@ -29,6 +33,7 @@ import {
   type Capability,
   type Representation,
 } from "./protocol.js";
+import { isText, one, pageRequest, plain, type Answer, type SiteRequest } from "./request.js";
 import { compareSpecificity, MAX_PARAM_BYTES, percentDecode, RoutePattern } from "./routes.js";
 import type { ZstdMethod } from "./zstd.js";
 
@@ -48,9 +53,11 @@ export interface PageContext {
   param(name: string): string;
 }
 
-/** A page: its route pattern, the capabilities it asks for, and the view it shows. */
+/** A page without logic: its route pattern, the capabilities it asks for, and the view it shows. */
 export interface Page {
   readonly route: string;
+  /** What makes a page a `LivePage`. */
+  readonly start?: undefined;
   readonly capabilities?: readonly Capability[];
   /** The page's view. Called once per request; a throw (or a view a reader would refuse) means the page has no first frame, and it is logged once per route. */
   render(ctx: PageContext): Desc;
@@ -66,81 +73,62 @@ export interface SiteOptions {
   readonly zstd?: "auto" | ZstdMethod;
   /** Where a page's failure to render goes (once per route). `console.error` by default. */
   readonly log?: (message: string) => void;
-  /** The view format's limits a first frame is kept within. */
+  /** The view format's limits what a page shows is kept within. */
   readonly limits?: Limits;
-}
-
-/** A request, as the site needs it. */
-export interface SiteRequest {
-  readonly method: string;
-  /** The request target's path, without its query. */
-  readonly path: string;
-  /** Header values by lowercase name, each repeat its own entry. */
-  readonly headers: ReadonlyMap<string, readonly string[]>;
-}
-
-/** An answer: status, headers in order, and the body (empty for `HEAD`). */
-export interface Answer {
-  readonly status: number;
-  readonly headers: readonly (readonly [string, string])[];
-  readonly body: Uint8Array;
+  /** The bounds of the live pages people have open; what is left out has its default. */
+  readonly pageLimits?: Partial<PageLimits>;
+  /** What the live pages' expiry and time bounds are read from. The system's clock by default. */
+  readonly clock?: Clock;
 }
 
 const REASONS: Record<number, string> = {
   400: "Bad Request",
+  401: "Unauthorized",
+  403: "Forbidden",
   404: "Not Found",
   405: "Method Not Allowed",
   406: "Not Acceptable",
+  409: "Conflict",
+  410: "Gone",
   500: "Internal Server Error",
   503: "Service Unavailable",
 };
 
 const encoder = new TextEncoder();
 
-/** A header value is text when every byte is visible ASCII, a space or a tab. */
-function isText(v: string): boolean {
-  for (let i = 0; i < v.length; i++) {
-    const c = v.charCodeAt(i);
-    if (c !== 0x09 && (c < 0x20 || c > 0x7e)) return false;
-  }
-  return true;
-}
-
-/** One header's value: `undefined` when absent, `null` when repeated or not text. */
-function one(req: SiteRequest, name: string): string | undefined | null {
-  const values = req.headers.get(name) ?? [];
-  if (values.length === 0) return undefined;
-  if (values.length > 1 || !isText(values[0]!)) return null;
-  return values[0]!;
-}
-
-function plain(status: number, message: string, vary: boolean): Answer {
-  const headers: [string, string][] = [["content-type", MEDIA_TEXT]];
-  if (vary) headers.push(["vary", VARY_PAGE]);
-  return { status, headers, body: encoder.encode(`${message}\n`) };
-}
-
 interface BoundPage {
   readonly pattern: RoutePattern;
   readonly capabilities: number;
-  readonly render: Page["render"];
+  readonly page: Page | LivePage<unknown>;
 }
+
+function isLive(page: Page | LivePage<unknown>): page is LivePage<unknown> {
+  return page.start !== undefined;
+}
+
+/** A page's state for one request, or the status and message of why there is none. */
+type Started = { readonly ok: true; readonly state: unknown } | { readonly ok: false; readonly status: number; readonly message: string };
+
+/** A live page as a site takes it: the type of its state is between the page's own functions. */
+export type AnyLivePage = LivePage<any>;
 
 /** Pages on routes, answering as the protocol says. */
 export class Site {
   private readonly pages: BoundPage[];
-  private readonly failed = new Set<string>();
-  private readonly options: Required<Omit<SiteOptions, "origin">> & { origin: string | undefined };
+  /** What was logged once already. */
+  private readonly said = new Set<string>();
+  private readonly options: Required<Omit<SiteOptions, "origin" | "pageLimits" | "clock">> & { origin: string | undefined; pageLimits: PageLimits };
+  private readonly open: Instances;
 
   /** A site of `pages`. A bad route pattern, or two pages on one pattern, is a `SiteError`. */
-  constructor(pages: readonly Page[], options: SiteOptions = {}) {
+  constructor(pages: readonly (Page | AnyLivePage)[], options: SiteOptions = {}) {
     const seen = new Set<string>();
-    this.pages = pages.map((p) => {
-      const pattern = RoutePattern.parse(p.route);
+    this.pages = pages.map((page) => {
+      const pattern = RoutePattern.parse(page.route);
       if (seen.has(pattern.source)) throw new SiteError(`two pages on route \`${pattern.source}\``);
       seen.add(pattern.source);
-      if (typeof p.render !== "function") throw new SiteError(`the page on \`${pattern.source}\` has no render function`);
-      return { pattern, capabilities: capabilityMask(p.capabilities ?? []), render: p.render };
+      if (typeof page.render !== "function") throw new SiteError(`the page on \`${pattern.source}\` has no render function`);
+      return { pattern, capabilities: capabilityMask(page.capabilities ?? []), page };
     });
     this.pages.sort((a, b) => compareSpecificity(a.pattern, b.pattern));
     this.options = {
@@ -149,14 +137,33 @@ export class Site {
       zstd: options.zstd ?? "auto",
       log: options.log ?? ((m) => console.error(m)),
       limits: options.limits ?? DEFAULT_LIMITS,
+      pageLimits: { ...DEFAULT_PAGE_LIMITS, ...options.pageLimits },
     };
+    this.open = new Instances({ limits: this.options.limits, pageLimits: this.options.pageLimits, clock: options.clock });
+  }
+
+  /** How many live pages are open. */
+  get openPages(): number {
+    return this.open.size;
+  }
+
+  /** Ends every live page that is open: its browser loads it again when it next asks. */
+  close(): void {
+    this.open.close();
   }
 
   /** The answer to `req`. */
-  answer(req: SiteRequest): Answer {
+  async answer(req: SiteRequest): Promise<Answer> {
     const path = req.path;
+    if (path === PAGE_PATH) return answerEvents(req, this.open, this.options.pageLimits);
     if (path.startsWith(PATH_PREFIX) || path === PATH_PREFIX.slice(0, -1)) return plain(404, "not found", false);
     return this.page(req, path);
+  }
+
+  private once(about: string, message: string): void {
+    if (this.said.has(about)) return;
+    this.said.add(about);
+    this.options.log(message);
   }
 
   private failure(repr: Representation, path: string, status: number, message: string, head: boolean): Answer {
@@ -170,7 +177,7 @@ export class Site {
     return { status, headers: [["content-type", contentType(repr)], ["vary", VARY_PAGE]], body: head ? new Uint8Array() : body };
   }
 
-  private page(req: SiteRequest, path: string): Answer {
+  private async page(req: SiteRequest, path: string): Promise<Answer> {
     // Several `Accept` headers are one list; one that is not text leaves the request without one.
     const accepts = req.headers.get("accept") ?? [];
     const accept = accepts.length === 0 ? undefined : accepts.every(isText) ? accepts.join(", ") : undefined;
@@ -216,27 +223,41 @@ export class Site {
         return v;
       },
     };
-    return repr === "frame" ? this.framePage(req, path, found.page, ctx, head) : this.documentPage(repr, path, found.page, ctx, head);
+    return repr === "frame" ? this.framePage(req, path, found.page, ctx, head) : this.documentPage(req, repr, path, found.page, ctx, head);
   }
 
-  /** The page's first frame: its snapshot bytes and the tree they build; `undefined` (logged once per route) when it cannot be rendered. */
-  private firstFrame(page: BoundPage, ctx: PageContext) {
+  /** Runs `render`: its snapshot's bytes and the tree they build; `undefined` (logged once per route) when there is no view. */
+  private firstFrame(page: BoundPage, render: () => Desc) {
     try {
       const producer = new Producer(this.options.limits);
-      const bytes = producer.render(page.render(ctx)).bytes;
+      const bytes = producer.render(render()).bytes;
       return { bytes, tree: producer.tree };
     } catch (err) {
       const route = page.pattern.source;
-      if (!this.failed.has(route)) {
-        this.failed.add(route);
-        const why = err instanceof ViewError || err instanceof Error ? err.message : String(err);
-        this.options.log(`no first frame for the page at ${route} (logged once per route; the page is served without one): ${why}`);
-      }
+      const why = err instanceof ViewError || err instanceof Error ? err.message : String(err);
+      this.once(`render ${route}`, `no first frame for the page at ${route} (logged once per route; the page is served without one): ${why}`);
       return undefined;
     }
   }
 
-  private framePage(req: SiteRequest, path: string, page: BoundPage, ctx: PageContext, head: boolean): Answer {
+  /** The state of a live page for `req`, which is asked for once per request, whatever the representation. */
+  private async start(req: SiteRequest, page: LivePage<unknown>, ctx: PageContext): Promise<Started> {
+    try {
+      return { ok: true, state: await page.start({ ...ctx, request: pageRequest(req) }) };
+    } catch (err) {
+      return this.notStarted(ctx, err, "its start failed");
+    }
+  }
+
+  /** What a page that could not be loaded is answered with. Only what the page's code said for the user is told; the rest is for the log. */
+  private notStarted(ctx: PageContext, err: unknown, what: string): Started & { ok: false } {
+    if (err instanceof Refusal) return { ok: false, status: 403, message: err.message.toWellFormed() };
+    if (err instanceof LoadError) return { ok: false, status: err.status, message: err.message.toWellFormed() };
+    this.options.log(`cannot load ${ctx.path} (${ctx.route}): ${what}: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
+    return { ok: false, status: 500, message: "the page failed on its server" };
+  }
+
+  private async framePage(req: SiteRequest, path: string, page: BoundPage, ctx: PageContext, head: boolean): Promise<Answer> {
     const bad = (message: string) => this.failure("frame", path, 400, message, head);
     const modeValue = one(req, HEADER_MODE);
     if (modeValue === null) return bad("X-Rweb-Mode must be one header of text");
@@ -255,17 +276,63 @@ export class Site {
     }
     // A page here has no guest module, so the modules a client holds change nothing; the header is still checked.
     if (one(req, HEADER_GUESTS) === null) return bad("X-Rweb-Guests must be one header of text");
+    const frameOnly = mode === "frame";
+    const { page: p } = page;
+    const live = isLive(p);
     const headers: [string, string][] = [["content-type", MEDIA_FRAME], ["vary", VARY_PAGE]];
+    // It names a page that is one browser's.
+    if (live && !frameOnly) headers.push(["cache-control", "no-store"]);
     if (head) return { status: 200, headers, body: new Uint8Array() };
-    const frame = this.firstFrame(page, ctx);
-    const body = pageStream(page.pattern.source, page.capabilities, frame?.bytes, mode === "frame", this.options.zstd);
-    return { status: 200, headers, body };
+    if (live && !frameOnly) return this.openPage(req, page, p, ctx, headers);
+    let render = () => p.render(ctx as never);
+    if (live) {
+      const started = await this.start(req, p, ctx);
+      if (!started.ok) return { status: 200, headers, body: failedPageStream(ctx.route, page.capabilities, started.status, started.message, true) };
+      render = () => p.render(started.state);
+    }
+    const frame = this.firstFrame(page, render);
+    return { status: 200, headers, body: pageStream(ctx.route, page.capabilities, frame?.bytes, frameOnly, this.options.zstd) };
   }
 
-  private documentPage(repr: Representation, path: string, page: BoundPage, ctx: PageContext, head: boolean): Answer {
-    // A page without a loader has no document: its Markdown is empty, its HTML holds its first frame.
-    const text = repr === "html" ? pageHtml(this.firstFrame(page, ctx)?.tree, { path, origin: this.options.origin }) : documentMarkdown({ blocks: [] });
-    const body = encoder.encode(text);
-    return { status: 200, headers: [["content-type", contentType(repr)], ["vary", VARY_PAGE]], body: head ? new Uint8Array() : body };
+  /** The full stream of a live page: a new instance's first frame and its token, or, in their place, why there is none. */
+  private async openPage(req: SiteRequest, bound: BoundPage, page: LivePage<unknown>, ctx: PageContext, headers: [string, string][]): Promise<Answer> {
+    const failed = (status: number, message: string): Answer => ({ status: 200, headers, body: failedPageStream(ctx.route, bound.capabilities, status, message, false) });
+    const started = await this.start(req, page, ctx);
+    if (!started.ok) return failed(started.status, started.message);
+    const { limits, pageLimits, log } = this.options;
+    const run = new PageRun(page, ctx, started.state, { limits, pageLimits, log, note: (about, message) => this.once(`${about} ${ctx.route}`, message) });
+    let frame: Uint8Array;
+    try {
+      frame = run.first();
+    } catch (err) {
+      const e = this.notStarted(ctx, err, "its first render failed");
+      return failed(e.status, e.message);
+    }
+    const token = this.open.add(run, hostKey(one(req, "host") ?? ""));
+    if (token === undefined) {
+      this.once("full", `${pageLimits.maxInstances} live pages are open and none of them is idle, which is as many as may be: more are refused (logged once)`);
+      return failed(503, "the server holds as many pages as it may");
+    }
+    try {
+      run.opened(pageRequest(req));
+      const body = livePageStream(ctx.route, bound.capabilities, frame, token, run.working || run.pending || run.end !== undefined, this.options.zstd);
+      return { status: 200, headers, body, undelivered: () => this.open.forget(token) };
+    } catch (err) {
+      this.open.forget(token);
+      throw err;
+    }
+  }
+
+  private async documentPage(req: SiteRequest, repr: Representation, path: string, page: BoundPage, ctx: PageContext, head: boolean): Promise<Answer> {
+    const { page: p } = page;
+    let render = () => p.render(ctx as never);
+    if (isLive(p)) {
+      const started = await this.start(req, p, ctx);
+      if (!started.ok) return this.failure(repr, path, started.status, started.message, head);
+      render = () => p.render(started.state);
+    }
+    // A page here has no document: its Markdown is empty, its HTML holds its first frame.
+    const text = repr === "html" ? pageHtml(this.firstFrame(page, render)?.tree, { path, origin: this.options.origin }) : documentMarkdown({ blocks: [] });
+    return { status: 200, headers: [["content-type", contentType(repr)], ["vary", VARY_PAGE]], body: head ? new Uint8Array() : encoder.encode(text) };
   }
 }

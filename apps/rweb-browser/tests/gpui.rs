@@ -19,6 +19,7 @@ use orders::On;
 
 // The fixture's pages are served by the scripted server, under the name it uses.
 mod fixture;
+mod node;
 use scripted as support;
 
 use std::cell::{Cell, RefCell};
@@ -1883,6 +1884,74 @@ async fn a_page_driven_by_its_server_end_to_end(cx: &mut TestAppContext) {
     h.frame(cx, |w, cx| w.within("page").click("refresh", cx));
     h.until(cx, "the server's answer", |w, _| status(w).contains("Ada"))
         .await;
+}
+
+/// The text the active page shows, in the tree's order.
+fn page_text(w: &BrowserWindow) -> String {
+    let Some(page) = w.active().guest_page() else {
+        return String::new();
+    };
+    let tree = page.tree();
+    let texts = tree.walk().filter_map(|(_, n, _)| n.text());
+    texts.collect::<Vec<_>>().join("|")
+}
+
+/// A page written in TypeScript and driven by a Node server (`examples/node-pages`): the window
+/// draws it, and clicks and keys act on it as on any other. `tests/node_pages.rs` says how to
+/// run it.
+#[gpui_kit::test]
+#[ignore = "needs Node and the built TypeScript package; see tests/node_pages.rs"]
+async fn a_page_driven_by_a_node_server_in_the_window(cx: &mut TestAppContext) {
+    let server = node::NodeServer::start(&[]);
+    let h = open(cx, network());
+    h.update(cx, |w, cx| {
+        w.submit(&format!("http://{}/basket", server.addr), cx)
+    });
+    h.ready(cx).await;
+    assert!(
+        h.update(cx, |w, _| page_text(w))
+            .contains("Clicked 0 times")
+    );
+
+    h.click(cx, "add-one");
+    h.until(cx, "the click's answer", |w, _| {
+        page_text(w).contains("Clicked 1 times")
+    })
+    .await;
+
+    // Typed into the form, sent by Enter.
+    h.click(cx, "name");
+    h.types(cx, "Milk");
+    h.press(cx, "enter", 1);
+    h.until(cx, "the new item", |w, _| page_text(w).contains("Milk"))
+        .await;
+    // The same again: the page says what is wrong with it.
+    h.press(cx, "enter", 1);
+    h.until(cx, "what is wrong", |w, _| {
+        page_text(w).contains("Milk is in the basket already.")
+    })
+    .await;
+
+    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    h.frame(cx, |w, _| {
+        let network = w.find("devtools-network").label().unwrap_or("").to_owned();
+        assert!(!network.contains(" guest module "), "{network}");
+        let stats = w.find("devtools-stats").label().unwrap_or("").to_owned();
+        assert!(stats.contains("page: driven by its server"), "{stats}");
+    });
+    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+
+    // It refuses someone who is not signed in, and says so.
+    h.click(cx, "empty");
+    h.until(cx, "the refusal", |w, _| {
+        matches!(
+            w.active().guest_phase(),
+            Some(rweb_browser::guest::GuestPhase::Stopped(_))
+        )
+    })
+    .await;
+    let phase = h.update(cx, |w, _| format!("{:?}", w.active().guest_phase()));
+    assert!(phase.contains("Sign in to empty the basket."), "{phase}");
 }
 
 #[gpui_kit::test]

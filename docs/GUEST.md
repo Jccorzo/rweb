@@ -119,8 +119,7 @@ The input of a call is one or more records. A host may deliver several in one ca
 and answers that queued while the guest was busy), in the order they happened; a text input's
 newest value takes the place of the one that waited (`docs/VIEW.md`, section 14, "What waits to be
 sent"). It may put each event in an `events` record of its own, or several in one: they mean the
-same. An event whose node is gone raced what the guest drew: it runs nothing, and those after it
-count. An `events` record that does not decode, or holds a submit past the format's bound, is not
+same. An `events` record that does not decode, or holds a submit past the format's bound, is not
 what a host sends: the guest gives up rather than let what the user did seem taken.
 
 | Tag | Record | Payload |
@@ -132,6 +131,13 @@ what a host sends: the guest gives up rather than let what the user did seem tak
 
 An unknown record with an odd tag is ignored; one with an even tag may be refused by the guest
 (it gives up).
+
+**An event may be late.** It is about the view the user had in front of them, which the page may
+have changed since. One the page's view as it is does not take (its node is gone, is not
+clickable any more, or is disabled now) runs nothing and is no error, and the events after it
+still count. A page may draw between two events of one call or after the last: either way the
+output holds one batch. A `response` to a number the page did not ask, or that was answered
+already, is dropped.
 
 ### The start record
 

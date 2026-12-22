@@ -14,11 +14,11 @@ mapping (section 9), so both give the same bytes. A second implementation of the
 side, in TypeScript (`sdk/typescript`), writes the same snapshots, patches a Rust reader applies,
 and the same HTML (section 13), for pages served from Node. There are two readers: the desktop browser
 draws the tree its batches build (`docs/BROWSER.md`), and the wasm shell replays each batch it
-accepts on the DOM (`docs/WEB.md`). Events go back as bytes too. A page that runs as its guest
-module has its producer and its reader in one process, with only bytes between them. A page whose
-logic stays on its server (`docs/PROTOCOL.md`, section 11) has them a network apart: its batches
-come down in the answers to the events that go up, and every rule here holds as it does for a
-guest. The crate has no dependencies and builds for `wasm32-unknown-unknown`.
+accepts on the DOM (`docs/WEB.md`). Events go back as bytes too. A page's producer runs in the
+reader's own process (a guest module) or on the page's server, whose batches come down and whose
+events go up over the network (`docs/PROTOCOL.md`, section 11); either way only bytes cross
+between them, and every rule here is the same. The crate has no dependencies and builds for
+`wasm32-unknown-unknown`.
 
 Conventions: a reader treats all input as hostile. Every length is checked against the bytes
 that remain and against its limit before anything is allocated; every failure is an error with
@@ -322,7 +322,8 @@ batch left (exactly what a reader that applied every batch holds).
   from a `value`, `change` or `submit` event (section 14) into the last tree. The next render is
   matched against that: a description that keeps the user's value changes nothing, and one that
   differs writes the difference, based on the count just taken. The next batch starts with
-  what was taken, so the reader's tree stays the producer's. The `edits` property is the
+  what was taken (the control's state, then its `edits`), so the reader's tree stays the
+  producer's. The `edits` property is the
   producer's own to keep; a description does not set it. A report no newer than the last is
   ignored.
 - A render that would break a limit or a rule fails with nothing changed; the ids it would have
@@ -435,7 +436,8 @@ order to one tree that starts empty. A step has:
 `05-events.json` and `08-control-events.json` list events with their bytes, `07-controls.json`
 has a form with every control and the structures a reader refuses. `06-guest.json` lists each command as a
 request record, each response record and each input record of the guest contract with its
-bytes (`docs/GUEST.md`, section 7). An encoder must turn each record's text into
+bytes (`docs/GUEST.md`, section 7), and `09-answers.json` the answers of a server that drives a
+page (`docs/PROTOCOL.md`, section 11.3). An encoder must turn each record's text into
 its bytes, and each canonical step's tree into exactly the step's bytes; a reader must turn
 each step's bytes into its dump or its error.
 

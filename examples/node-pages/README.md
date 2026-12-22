@@ -1,0 +1,45 @@
+# Pages written in TypeScript
+
+Pages for the rweb browser, written in TypeScript with [`sdk/typescript`](../../sdk/typescript)
+and served by Node's own `http` module. Nothing here is compiled to WebAssembly, and no code of
+a page reaches the browser: the pages with logic run in this server, one instance for each
+browser that has one open.
+
+| Page | What it shows |
+|---|---|
+| `/basket` | A counter; a list whose rows a click removes; a form that the page checks, with its error; a button that refuses who is not signed in (`src/basket.ts`) |
+| `/note` | A note kept in the browser's store for this origin, and a link that the page follows itself (`src/note.ts`) |
+| `/hello/{name}` | A page without logic: its first frame is all there is (`src/page.ts`) |
+
+`src/server.ts` serves them.
+
+## Running it
+
+With Node 20 or later, from the root of the repository:
+
+```sh
+cd sdk/typescript && npm ci --ignore-scripts && npm run build && cd ../..
+PORT=8080 node examples/node-pages/dist/server.js
+cargo run -p rweb-browser --features gpui -- localhost:8080/basket
+```
+
+| Variable | What it sets | Default |
+|---|---|---|
+| `PORT`, `HOST` | where it listens; port 0 is any free one, which it prints | `0`, `127.0.0.1` |
+| `RWEB_MAX_PAGES` | how many pages may be open at once | 1024 |
+| `RWEB_IDLE_MS` | how long a page may be idle before it ends, in milliseconds | 10 minutes |
+| `RWEB_ZSTD=raw` | first frames as raw zstd blocks, also where Node has zstd | Node's zstd |
+
+## What it does not do
+
+- **It signs nobody in.** "Empty the basket" asks for a cookie named `session` and takes any
+  value: it is there to show where a page checks who is asking (each click, by the click's own
+  cookies), not how. Without the cookie the page ends, and says why.
+- **It keeps nothing.** A basket belongs to one open page. Loading the page again starts a new
+  one, and so does a restart of the server.
+- **It does nothing in an ordinary browser.** There the pages are HTML that does not respond to
+  input.
+- **It is one process, over plain HTTP**, for this machine.
+
+`apps/rweb-browser/tests/node_driven.rs` drives `/basket` in the browser next to the same page
+written in Rust, and compares what the two servers answer.

@@ -19,18 +19,14 @@
 //!
 //! Without them it fails and says what is missing. `RWEB_NODE` names another `node` to use.
 
-use std::future::Future;
-use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+mod node;
+
 use std::rc::Rc;
-use std::sync::Arc;
-use std::task::{Context, Poll, Wake, Waker};
-use std::time::{Duration, Instant};
 
 use http_body_util::{BodyExt, Empty};
 use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
+use node::{NodeServer, block_on};
 use rweb::doc::Document;
 use rweb::guest::{PageArgs, PageError};
 use rweb::meta::{
@@ -168,82 +164,6 @@ impl Drop for RustServer {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
-    }
-}
-
-// ---- the Node server ----------------------------------------------------------------------
-
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-fn node() -> String {
-    std::env::var("RWEB_NODE").unwrap_or_else(|_| "node".to_owned())
-}
-
-/// The example's server under Node on a loopback port it picks, killed when dropped.
-struct NodeServer {
-    child: Child,
-    addr: String,
-    /// How it compresses first frames: `native` (Node's zstd) or `raw` (raw blocks).
-    zstd: String,
-}
-
-impl NodeServer {
-    /// Starts it; `raw` makes it write first frames as raw blocks even where Node has zstd.
-    fn start(raw: bool) -> Self {
-        let script = repo_root().join("examples/node-pages/dist/server.js");
-        assert!(
-            script.is_file(),
-            "this test needs the built TypeScript package and example: no {}; run `npm ci --ignore-scripts && npm run build` in sdk/typescript",
-            script.display()
-        );
-        let mut command = Command::new(node());
-        command
-            .arg(&script)
-            .env("PORT", "0")
-            .env("HOST", "127.0.0.1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit());
-        if raw {
-            command.env("RWEB_ZSTD", "raw");
-        } else {
-            command.env_remove("RWEB_ZSTD");
-        }
-        let child = command.spawn().unwrap_or_else(|e| {
-            panic!(
-                "this test needs Node: cannot run `{}` ({e}); install Node 20 or later, or name it in RWEB_NODE",
-                node()
-            )
-        });
-        // From here on, dropping `server` kills the process, whatever happens next.
-        let mut server = Self {
-            child,
-            addr: String::new(),
-            zstd: String::new(),
-        };
-        let stdout = server.child.stdout.take().expect("stdout is piped");
-        let mut line = String::new();
-        BufReader::new(stdout)
-            .read_line(&mut line)
-            .expect("the server writes a line");
-        // `listening on http://127.0.0.1:PORT (zstd: native)`
-        let rest = line
-            .trim()
-            .strip_prefix("listening on http://")
-            .unwrap_or_else(|| panic!("the Node server did not start: {line:?}"));
-        let (addr, zstd) = rest.split_once(" (zstd: ").expect("its zstd");
-        server.addr = addr.to_owned();
-        server.zstd = zstd.trim_end_matches(')').to_owned();
-        server
-    }
-}
-
-impl Drop for NodeServer {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 
@@ -429,6 +349,7 @@ fn requests() -> Vec<Asked> {
         ("GET", "/hello/%C3", vec![("accept", HTML)]),
         ("GET", "/hello/%C3", vec![("accept", FRAME)]),
         ("GET", "/hello/%zz", vec![("accept", MARKDOWN)]),
+        ("GET", "/hello/%+f", vec![("accept", MARKDOWN)]),
         ("POST", "/hello/Ada", vec![("accept", HTML)]),
         ("DELETE", "/hello/Ada", vec![("accept", FRAME)]),
         (
@@ -465,30 +386,6 @@ fn requests() -> Vec<Asked> {
 }
 
 // ---- the client ---------------------------------------------------------------------------
-
-struct Unpark(std::thread::Thread);
-
-impl Wake for Unpark {
-    fn wake(self: Arc<Self>) {
-        self.0.unpark();
-    }
-}
-
-/// Runs `f` on this thread to its end, parking between wakes (the deadline only guards
-/// against a deadlock).
-fn block_on<T>(f: impl Future<Output = T> + 'static) -> T {
-    let mut f: LocalFuture<T> = Box::pin(f);
-    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
-    let mut cx = Context::from_waker(&waker);
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
-            return v;
-        }
-        assert!(Instant::now() < deadline, "deadlock guard: nothing moved");
-        std::thread::park_timeout(Duration::from_secs(1));
-    }
-}
 
 /// What the client runtime reads of the page at `path` on `addr` in `mode`: the route header
 /// and the first frame, and the kinds of anything else.
@@ -596,7 +493,7 @@ fn a_page_served_by_node_is_the_page_served_by_rust() {
     let fetcher =
         ThreadedFetcher::native(NativeConfig::default(), CookieJar::default()).expect("a fetcher");
     for raw in [false, true] {
-        let node = NodeServer::start(raw);
+        let node = NodeServer::start(if raw { &[("RWEB_ZSTD", "raw")] } else { &[] });
         eprintln!("the Node server's first frames: zstd {}", node.zstd);
         assert!(!raw || node.zstd == "raw", "{}", node.zstd);
 

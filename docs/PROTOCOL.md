@@ -511,6 +511,8 @@ Bytes after the flags are ignored, so later fields can be added without a new ma
 is the only name of the instance: opaque to the client, which sends it back as it came, and
 never to be logged or put in a URL. A server makes it from at least 128 bits of the operating
 system's randomness (the reference server: 256 bits, as 43 characters of unpadded base64url).
+The stream that carries it is one client's alone: a server should send it with
+`Cache-Control: no-store`, so that no cache between them keeps it.
 
 The full stream of such a page is the route header, the first frame, then this frame; nothing
 in it names a module. The first frame is the first output of the instance (unlike an ordinary
@@ -720,10 +722,15 @@ The server checks, in this order; each failure is a short plain text and changes
 | the instance was made for the same `Host` | `403` |
 | the number is not older than the last applied | `409` |
 
+In the origin check, hosts compare without case, and a port that `Origin` or `Host` does not
+write is the default of the origin's scheme: `https://shop.example` is of `shop.example` and of
+`shop.example:443`. An `Origin` of `null`, or of a scheme other than `http` and `https`, is of no
+host.
+
 Otherwise the answer is `200`, `Content-Type: application/x-rweb-output`,
 `Cache-Control: no-store`, and its body is an answer (section 11.3). A request that breaks the
-exchange (a number ahead of the next, a body over the server's limit, records that do not decode,
-a `start` record) also gets a `200`, whose one record says the instance ended: such a client has
+exchange (a number ahead of the next, a body over the server's limit, records or events that do
+not decode, a `start` record) also gets a `200`, whose one record says the instance ended: such a client has
 lost track of the page, and going on would show it something else than what it did.
 
 What a number means, when the last applied one is `n`:
@@ -762,6 +769,9 @@ own tasks work (a server function awaiting a database, say; a task that waits fo
 answer to a request does not count). It ends the answer with `quiet` once nothing runs, or with
 `busy` after a time bound (3 seconds in the reference server) or a number of outputs (64). What
 the page draws while no answer is open is kept, within a bound, and goes first in the next.
+A page that ends while no answer is open has nobody to tell: its server may keep why, and say it
+with an `ended` in answer to the next request, or forget the instance, whose next request then
+gets `410`.
 
 The client applies each output as it arrives. After `quiet` it sends nothing until it has input.
 After `busy` it sends the next request at once, with whatever is queued or with an empty body. So
@@ -822,8 +832,9 @@ X-Rweb-Page: 3q2-7wAAAAA...
 X-Rweb-Leave: 1
 ```
 
-It has no number and no body, and passes the same checks of method, token and origin. The
-instance ends: `204`, or `410` when there was none.
+It has no number and no body, and passes the same checks of method, token, origin and host. The
+instance ends: `204`, or `410` when there was none. The header's one value is `1`; a request with
+another is malformed (`400`).
 
 ### 11.7 What a server implements
 
@@ -837,7 +848,8 @@ instance ends: `204`, or `410` when there was none.
 - the guest contract's output rules: numbers of requests that only grow, one batch per output,
   a snapshot first.
 
-It needs neither WebAssembly nor server functions over HTTP. Not in the protocol: anything the
+[`SERVER_DRIVEN.md`](SERVER_DRIVEN.md) takes one through it, with the bytes of an exchange and
+the choices this section leaves. It needs neither WebAssembly nor server functions over HTTP. Not in the protocol: anything the
 server sends without a request, and running such a page in an ordinary browser, where it is its
 HTML first frame, not interactive (section 3.2).
 
@@ -871,13 +883,14 @@ server's batches so far have built: what it compares its next render with.
 7. **A snapshot is writes too.** A snapshot for a retry or a `resync` carries every control's value
    and its `edits` as the tree has them, with the same node ids. It takes nothing back from the
    user, and needs no other care.
-8. **Ignore an event whose node is gone**, or that the node does not take: it raced a patch. The
-   events after it still count.
+8. **Ignore an event that comes too late**: one whose node is gone, or that the page's view as it
+   is does not take, raced a patch (`docs/GUEST.md`, section 2). The events after it still count.
 9. **A `submit` is one event.** It carries every named control's value at that moment, so its
    handler reads the values from it, not from earlier reports. Apply it once for its request number
-   (section 11.2): a retry is answered with a snapshot and runs nothing. Two submits in one request
-   are two; a page that must act once checks its own state, and draws its button `pending` while
-   it works.
+   (section 11.2): a retry is answered with a snapshot and runs nothing. A second click before the
+   button was drawn `pending` is a second submit, in the same request or the next, and a server
+   need not have drawn between them: a page that must act once draws its button `pending` while it
+   works, and checks its own state too.
 10. **Check it.** `max_length`, `required` and the options of a choice are shown by the client and
     promised by no one. Bound what a submit may hold, and check the user's authority on the request
     that carries it (section 11.2, "Authority"): a function that refuses the user ends the instance.

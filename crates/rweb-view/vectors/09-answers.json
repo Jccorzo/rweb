@@ -1,0 +1,23 @@
+{
+  "about": "An answer to a page's events request (docs/PROTOCOL.md, section 11.3): any number of `output` records, each one call's output (docs/GUEST.md, section 3, here opaque), then one `end` or `ended`. `end` is \"quiet\", \"busy\", or the kind and the message of an `ended`. A server writes each of `answers` exactly, but for the one with `skipped`, a record of a later version that a client reads over. A client takes none of `refused` as a whole answer.",
+  "answers": [
+    { "name": "nothing to say", "outputs": [], "end": "quiet", "bytes": "040100" },
+    { "name": "the work goes on", "outputs": [], "end": "busy", "bytes": "040101" },
+    { "name": "a click's patch", "outputs": ["0412081003436c69636b656420312074696d6573"], "end": "quiet", "bytes": "02140412081003436c69636b656420312074696d6573040100" },
+    { "name": "a patch, then a request of a later call", "outputs": ["0412081003436c69636b656420312074696d6573", "060901192f6f7264657273"], "end": "busy", "bytes": "02140412081003436c69636b656420312074696d6573020b060901192f6f7264657273040101" },
+    { "name": "the page failed after an output", "outputs": ["0412081003436c69636b656420312074696d6573"], "end": { "kind": 0, "message": "the page failed" }, "bytes": "02140412081003436c69636b656420312074696d65730610007468652070616765206661696c6564" },
+    { "name": "the user is refused", "outputs": [], "end": { "kind": 1, "message": "Sign in to empty the basket." }, "bytes": "061d015369676e20696e20746f20656d70747920746865206261736b65742e" },
+    { "name": "the exchange was broken, with no words", "outputs": [], "end": { "kind": 2, "message": "" }, "bytes": "060102" },
+    { "name": "ended to stay within bounds, and words that are not ASCII", "outputs": [], "end": { "kind": 3, "message": "trop de pages à la fois" }, "bytes": "06190374726f7020646520706167657320c3a0206c6120666f6973" },
+    { "name": "a record a reader does not know and may skip", "outputs": [], "end": "quiet", "skipped": "0901ab", "bytes": "0901ab040100" }
+  ],
+  "refused": [
+    { "name": "the last record is missing", "bytes": "02140412081003436c69636b656420312074696d6573" },
+    { "name": "cut inside a record", "bytes": "02140412081003436c69636b656420312074696d65" },
+    { "name": "a record after the last", "bytes": "040100040100" },
+    { "name": "a record that may not be skipped", "bytes": "0800040100" },
+    { "name": "an end that is neither", "bytes": "040102" },
+    { "name": "an end that says more", "bytes": "04020000" },
+    { "name": "words that are not UTF-8", "bytes": "060200ff" }
+  ]
+}

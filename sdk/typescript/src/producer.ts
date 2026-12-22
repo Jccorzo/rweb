@@ -4,17 +4,20 @@
 // description; later renders are patches, nodes matched among siblings by element and key.
 // Every batch is applied to the producer's own tree, checked as a reader checks it, before it
 // is handed out: a batch a reader would refuse is never written, and the error names the node.
+// What the user did with a control is told to the producer (`saw`), so that a write to the
+// control's value says which edit it is based on (section 14).
 
 import { ViewError } from "./errors.js";
+import type { ControlState } from "./events.js";
 import { DEFAULT_LIMITS, type Limits } from "./limits.js";
-import { encodeOps, type Op } from "./ops.js";
-import { kindOf, pushNodeOps, Tree, type NodeKind, type TreeNode } from "./tree.js";
+import { encodeOps, opLength, type Op } from "./ops.js";
+import { controlOf, kindOf, pushNodeOps, Tree, type NodeKind, type TreeNode } from "./tree.js";
 import { sameValue, toValue, type Value } from "./values.js";
 import { ELEMENTS, PROPERTIES, type PropName } from "./vocab.js";
 import type { Desc, Props } from "./build.js";
 
 const KEY = PROPERTIES.key.tag;
-/** The count a control's writes are based on: the producer's to keep, never a description's. This one takes no events, so it has seen no edit and writes none. */
+/** The count a control's writes are based on: the producer's to keep, never a description's. */
 const EDITS = PROPERTIES.edits.tag;
 
 /** Whether a batch builds a tree from empty or changes the last one (said by whatever carries it, never by its bytes). */
@@ -103,11 +106,19 @@ function check(desc: Desc, limits: Limits): Spec {
   return root;
 }
 
-/** The producer's state: the tree its last batch left (what a reader that applied every batch holds) and the next id. */
+/** The edit count node `node`'s control was last seen at (0 for one never heard of). */
+export function editsOf(node: TreeNode): number {
+  const v = node.props.get(EDITS);
+  return v?.type === "count" ? v.value : 0;
+}
+
+/** The producer's state: the tree its last batch left (what a reader that applied every batch holds), what readers reported since, and the next id. */
 export class Producer {
   private current = new Tree();
   private nextId = 1;
   private resyncNext = false;
+  /** What `saw` changed in the tree since the last batch, by node: the next batch starts with it, so the reader's tree stays this one. */
+  private readonly seen = new Map<number, readonly Op[]>();
 
   constructor(private readonly limits: Limits = DEFAULT_LIMITS) {}
 
@@ -119,6 +130,42 @@ export class Producer {
   /** Makes the next render a snapshot of the whole tree (for a reader that refused a batch and no longer follows). Nodes are still matched first, so one that stays keeps its id. */
   resync(): void {
     this.resyncNext = true;
+  }
+
+  /**
+   * Takes in the state the user gave control `id`, at edit count `edits`, from an event
+   * (`docs/VIEW.md`, section 8): the next render is matched against it, so a description that
+   * keeps the user's value writes nothing, and one that differs writes the difference, based on
+   * this count. Says whether it was taken: a report no newer than the last changes nothing, nor
+   * does one about a node that is not such a control.
+   */
+  saw(id: number, edits: number, state: ControlState): boolean {
+    const node = this.current.get(id);
+    if (node === undefined || edits <= editsOf(node)) return false;
+    const count = { tag: EDITS, value: { type: "count", value: edits } } as const;
+    const ops: Op[] = [];
+    switch (controlOf(node.kind.element)) {
+      case "text":
+        if (typeof state === "boolean" || !("text" in state)) return false;
+        ops.push({ op: "text", id, text: state.text }, { op: "set", id, props: [count] });
+        break;
+      case "check":
+        if (typeof state !== "boolean") return false;
+        ops.push({ op: "set", id, props: [{ tag: PROPERTIES.checked.tag, value: { type: "bool", value: state } }, count] });
+        break;
+      case "choice": {
+        if (typeof state === "boolean" || !("chosen" in state)) return false;
+        const tag = PROPERTIES.value.tag;
+        if (state.chosen === undefined) ops.push({ op: "clear", id, tags: [tag] }, { op: "set", id, props: [count] });
+        else ops.push({ op: "set", id, props: [{ tag, value: { type: "string", value: state.chosen } }, count] });
+        break;
+      }
+      default:
+        return false;
+    }
+    this.current.applyPatch(ops, this.limits);
+    this.seen.set(id, ops);
+    return true;
   }
 
   /** The batch that turns the last tree into `desc`: a snapshot the first time (and after a failed first render), a patch after; an unchanged tree gives an empty patch. On a refusal nothing changes and the error names the node. */
@@ -138,12 +185,23 @@ export class Producer {
       throw err;
     }
     this.nextId = next.n;
-    if (this.resyncNext) {
-      this.resyncNext = false;
-      const all = this.current.snapshotOps();
-      return { kind: "snapshot", ops: all, bytes: encodeOps(all) };
+    const seen = [...this.seen.values()].flat();
+    this.seen.clear();
+    if (this.resyncNext) return this.snapshot();
+    if (seen.length === 0) return { kind, ops, bytes };
+    const all = [...seen, ...ops];
+    return { kind, ops: all, bytes: encodeOps(all) };
+  }
+
+  /** The tree as it is, as a snapshot: what a reader that no longer follows needs. */
+  snapshot(): Produced {
+    this.resyncNext = false;
+    const ops = this.current.snapshotOps();
+    const total = ops.reduce((n, op) => n + opLength(op), 0);
+    if (total > this.limits.maxBatchBytes) {
+      throw new ViewError("batch_too_large", `the page's snapshot is ${total} bytes, over the limit of ${this.limits.maxBatchBytes}`);
     }
-    return { kind, ops, bytes };
+    return { kind: "snapshot", ops, bytes: encodeOps(ops) };
   }
 }
 
@@ -228,7 +286,7 @@ function diffProps(ops: Op[], id: number, old: ReadonlyMap<number, Value>, now: 
     })
     .sort((a, b) => a[0] - b[0])
     .map(([tag, value]) => ({ tag, value }));
-  const clear = [...old.keys()].filter((tag) => !now.has(tag)).sort((a, b) => a - b);
+  const clear = [...old.keys()].filter((tag) => tag !== EDITS && !now.has(tag)).sort((a, b) => a - b);
   if (set.length > 0) ops.push({ op: "set", id, props: set });
   if (clear.length > 0) ops.push({ op: "clear", id, tags: clear });
 }
