@@ -1,0 +1,338 @@
+//! The TypeScript producer (`sdk/typescript`) against this crate, both ways, on generated
+//! trees: its snapshot of a description is the Rust producer's byte for byte; its patches,
+//! applied by this crate's reader, turn each tree into the next; and its dump and HTML of a
+//! tree are this crate's.
+//!
+//! It runs the package's built test script with Node, so it is ignored by default. With Node
+//! installed and the package built (`npm ci --ignore-scripts && npm run build` in
+//! `sdk/typescript`):
+//!
+//! ```text
+//! cargo test -p rweb-view --test typescript -- --ignored
+//! ```
+//!
+//! Without them it fails and says what is missing. `RWEB_NODE` names another `node` to use.
+
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+
+use proptest::prelude::*;
+use rweb_view::{
+    Color, Desc, DescContent, Length, Limits, NodeId, Op, Prop, PropEntry, Props, Tree, Value,
+    parse_ops,
+};
+use serde_json::{Value as Json, json};
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+// ---- the TypeScript side ------------------------------------------------------------------
+
+/// What the TypeScript package made of one pair of descriptions.
+#[derive(Debug)]
+struct TsResult {
+    snapshot: Vec<u8>,
+    forward: Vec<u8>,
+    back: Vec<u8>,
+    dump: String,
+    html: String,
+}
+
+fn node() -> String {
+    std::env::var("RWEB_NODE").unwrap_or_else(|_| "node".to_owned())
+}
+
+/// Runs the package's cross script on `pairs`.
+fn typescript(pairs: &[(Desc, Desc)]) -> Vec<TsResult> {
+    let script = repo_root().join("sdk/typescript/dist/test/cross.js");
+    assert!(
+        script.is_file(),
+        "this test needs the built TypeScript package: no {}; run `npm ci --ignore-scripts && npm run build` in sdk/typescript",
+        script.display()
+    );
+    let input = json!({
+        "cases": pairs.iter().map(|(a, b)| json!({ "a": desc_json(a), "b": desc_json(b) })).collect::<Vec<_>>()
+    });
+    let mut child = Command::new(node())
+        .arg(&script)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap_or_else(|e| {
+            panic!(
+                "this test needs Node: cannot run `{}` ({e}); install Node 20 or later, or name it in RWEB_NODE",
+                node()
+            )
+        });
+    // Writing all of stdin before reading stdout is safe: the script reads all of it first.
+    child
+        .stdin
+        .take()
+        .expect("stdin is piped")
+        .write_all(input.to_string().as_bytes())
+        .expect("node reads its input");
+    let out = child.wait_with_output().expect("node runs");
+    assert!(out.status.success(), "node failed: {}", out.status);
+    let parsed: Json = serde_json::from_slice(&out.stdout).expect("node writes JSON");
+    parsed["results"]
+        .as_array()
+        .expect("a list of results")
+        .iter()
+        .map(|r| {
+            if let Some(e) = r.get("error") {
+                panic!("the TypeScript producer refused a description: {e}");
+            }
+            let hex = |k: &str| from_hex(r[k].as_str().expect("hex"));
+            TsResult {
+                snapshot: hex("snapshot"),
+                forward: hex("forward"),
+                back: hex("back"),
+                dump: r["dump"].as_str().expect("a dump").to_owned(),
+                html: r["html"].as_str().expect("HTML").to_owned(),
+            }
+        })
+        .collect()
+}
+
+fn from_hex(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex digits"))
+        .collect()
+}
+
+/// A description as the cross script reads it: the element's name, the properties as the
+/// text of a `set` (this crate's text form, which the script reads back), and the content.
+fn desc_json(d: &Desc) -> Json {
+    let element = d.kind.drawn().expect("a known element").name();
+    let props = if d.props.is_empty() {
+        String::new()
+    } else {
+        Op::Set {
+            id: NodeId::new(1).expect("not zero"),
+            props: d
+                .props
+                .iter()
+                .map(|(p, v)| PropEntry::Value(p, v.clone()))
+                .collect(),
+        }
+        .to_string()
+    };
+    let content = match &d.content {
+        DescContent::Text(t) => Json::String(t.clone()),
+        DescContent::Children(c) => Json::Array(c.iter().map(desc_json).collect()),
+    };
+    json!({ "element": element, "set": props, "content": content })
+}
+
+// ---- generated descriptions ---------------------------------------------------------------
+
+/// Every property with the text of each value it is generated with, from the vocabulary file:
+/// a property added there is generated here with no change to this test.
+fn vocabulary() -> &'static Vec<(Prop, String, Vec<String>)> {
+    static VOCAB: OnceLock<Vec<(Prop, String, Vec<String>)>> = OnceLock::new();
+    VOCAB.get_or_init(|| {
+        let text = std::fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vocabulary.json"),
+        )
+        .expect("the vocabulary file");
+        let v: Json = serde_json::from_str(&text).expect("JSON");
+        let enum_values = |name: &str| -> Vec<String> {
+            v["enums"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|e| e["name"] == name)
+                .flat_map(|e| e["values"].as_array().into_iter().flatten())
+                .map(|x| x["name"].as_str().expect("a name").to_owned())
+                .collect()
+        };
+        v["properties"]
+            .as_array()
+            .expect("properties")
+            .iter()
+            .map(|p| {
+                let name = p["name"].as_str().expect("a name");
+                let prop = *Prop::ALL
+                    .iter()
+                    .find(|x| x.name() == name)
+                    .expect("the crate's tables are the vocabulary's");
+                let ty = p["type"].as_str().expect("a type").to_owned();
+                let values = ty
+                    .strip_prefix("enum:")
+                    .map(enum_values)
+                    .unwrap_or_default();
+                (prop, ty, values)
+            })
+            .collect()
+    })
+}
+
+/// A value of type `ty` (enumerated values from `names`).
+fn value(ty: &str, names: &[String], prop: Prop) -> BoxedStrategy<Value> {
+    match ty {
+        "bool" => any::<bool>().prop_map(Value::Bool).boxed(),
+        "string" => prop::sample::select(vec![
+            "", "a", "b", "go", "é", "😀", "x\"y", "<&>'`", "\\", "\n\t", "\u{1b}", "a b",
+        ])
+        .prop_map(|s| Value::String(s.to_owned()))
+        .boxed(),
+        "color" => any::<u32>()
+            .prop_map(|c| Value::Color(Color::from_rgba(c)))
+            .boxed(),
+        "length" => prop_oneof![
+            (0u16..48).prop_map(Length::whole_px),
+            // Any finite, non-negative binary32: the shortest-decimal writers must agree.
+            any::<u32>().prop_filter_map("a finite non-negative length", |bits| Length::px(
+                f32::from_bits(bits & 0x7fff_ffff)
+            )),
+            prop::sample::select(vec![0.1f32, 0.5, 1.0 / 3.0, 1e-45, 3.4e38, 16_777_217.0])
+                .prop_map(|v| Length::px(v).expect("a length")),
+        ]
+        .prop_map(Value::Length)
+        .boxed(),
+        _ => {
+            let names = names.to_vec();
+            assert!(!names.is_empty(), "property {} has no values", prop.name());
+            prop::sample::select(names)
+                .prop_map(move |n| {
+                    // The text form names the value; this crate reads it.
+                    let ops = parse_ops(&format!("set 1 {}={n}", prop.name())).expect("a value");
+                    match ops.into_iter().next() {
+                        Some(Op::Set { props, .. }) => match props.into_iter().next() {
+                            Some(PropEntry::Value(_, v)) => v,
+                            other => panic!("not a value: {other:?}"),
+                        },
+                        other => panic!("not a set: {other:?}"),
+                    }
+                })
+                .boxed()
+        }
+    }
+}
+
+fn props() -> impl Strategy<Value = Props> {
+    let entry =
+        prop::sample::select((0..vocabulary().len()).collect::<Vec<_>>()).prop_flat_map(|i| {
+            let (prop, ty, names) = &vocabulary()[i];
+            let prop = *prop;
+            value(ty, names, prop).prop_map(move |v| (prop, v))
+        });
+    (
+        prop::collection::vec(entry, 0..4),
+        prop::option::of(prop::sample::select(vec!["k1", "k2", "k3"])),
+    )
+        .prop_map(|(entries, key)| {
+            let mut p = Props::new();
+            for (prop, v) in entries {
+                if prop != Prop::Key {
+                    p.set(prop, v).expect("a value of its type");
+                }
+            }
+            if let Some(k) = key {
+                p.set_key(k);
+            }
+            p
+        })
+}
+
+fn desc() -> impl Strategy<Value = Desc> {
+    let text = (
+        props(),
+        prop::sample::select(vec!["", "x", "héllo", "<b>&amp;</b>", "\0", "a\nb"]),
+    )
+        .prop_map(|(p, t)| {
+            let mut d = Desc::text(t);
+            d.props = p;
+            d
+        });
+    let leaf = prop_oneof![text, props().prop_map(|p| Desc::boxed(p, Vec::new()))];
+    let tree = leaf.prop_recursive(4, 40, 5, |inner| {
+        (props(), prop::collection::vec(inner, 0..5)).prop_map(|(p, c)| Desc::boxed(p, c))
+    });
+    // Most roots are boxes, so a patch keeps them.
+    prop_oneof![
+        4 => (props(), prop::collection::vec(tree.clone(), 0..4)).prop_map(|(p, c)| Desc::boxed(p, c)),
+        1 => tree,
+    ]
+}
+
+/// A pair: two unrelated trees, or a tree and a variation of it (children reordered, one
+/// dropped), so matches, moves and removals all happen.
+fn pair() -> impl Strategy<Value = (Desc, Desc)> {
+    prop_oneof![
+        (desc(), desc()),
+        (desc(), any::<u8>()).prop_map(|(a, how)| {
+            let mut b = a.clone();
+            if let DescContent::Children(c) = &mut b.content {
+                match how % 3 {
+                    0 => c.reverse(),
+                    1 if !c.is_empty() => {
+                        c.remove(usize::from(how) % c.len());
+                    }
+                    _ => {
+                        let by = usize::from(!c.is_empty());
+                        c.rotate_left(by);
+                    }
+                }
+            }
+            (a, b)
+        }),
+    ]
+}
+
+// ---- the test -----------------------------------------------------------------------------
+
+fn apply(tree: &mut Tree, snapshot: bool, bytes: &[u8]) {
+    let limits = Limits::DEFAULT;
+    let r = if snapshot {
+        tree.apply_snapshot(bytes, &limits)
+    } else {
+        tree.apply_patch(bytes, &limits)
+    };
+    if let Err(e) = r {
+        panic!("the reader refused a TypeScript batch: {e}");
+    }
+}
+
+fn check(pairs: &[(Desc, Desc)]) {
+    let results = typescript(pairs);
+    assert_eq!(results.len(), pairs.len());
+    for ((a, b), ts) in pairs.iter().zip(results) {
+        let mut rust = rweb_view::Producer::new(Limits::DEFAULT);
+        let first = rweb_view::encode(&rust.render(a).expect("a renders").ops);
+        assert_eq!(ts.snapshot, first, "the snapshot of {a:?}");
+        assert_eq!(ts.dump, rust.tree().dump(), "the dump of {a:?}");
+        assert_eq!(
+            ts.html,
+            rweb_view::html::tree(rust.tree()),
+            "the HTML of {a:?}"
+        );
+
+        // The reader, fed only TypeScript batches, holds what the Rust producer holds.
+        let mut reader = Tree::new();
+        apply(&mut reader, true, &ts.snapshot);
+        let forward = rweb_view::encode(&rust.render(b).expect("b renders").ops);
+        apply(&mut reader, false, &ts.forward);
+        assert_eq!(reader, *rust.tree(), "a then b: {a:?} {b:?}");
+        assert_eq!(ts.forward, forward, "the patch from {a:?} to {b:?}");
+        let back = rweb_view::encode(&rust.render(a).expect("a renders").ops);
+        apply(&mut reader, false, &ts.back);
+        assert_eq!(reader, *rust.tree(), "b then a: {a:?} {b:?}");
+        assert_eq!(ts.back, back, "the patch from {b:?} to {a:?}");
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
+
+    #[test]
+    #[ignore = "needs Node and the built TypeScript package; see the module's documentation"]
+    fn typescript_matches_rust(pairs in prop::collection::vec(pair(), 1..24)) {
+        check(&pairs);
+    }
+}
