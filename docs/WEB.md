@@ -23,12 +23,12 @@ In a server of your own: `ServerConfig::default().with_shell(ShellAssets::from_d
 ## Which pages load it
 
 The server puts the shell on a page only when the shell would run there: an interactive page
-whose first frame the server rendered into `<main>` (`docs/PROTOCOL.md` section 4.8), whose
-route the guest module serves. Everything else loads no script at all:
+whose route the guest module serves, with its first frame in `<main>` when the server rendered
+one (`docs/PROTOCOL.md` section 4.8). Everything else loads no script at all:
 
 | Page | What the browser gets |
 |---|---|
-| Interactive, with a guest module for its route | The first frame in `<main>`; the head preloads the guest module and the shell; the shell takes the page over. |
+| Interactive, with a guest module for its route | The first frame in `<main>`; the head preloads the guest module and the shell; the shell takes the page over. A page with no first frame (its render failed, or it has no Rust body, as `examples/zig-guest`) has the document HTML in `<main>` until the guest's first snapshot replaces it. |
 | Interactive, no guest module | Not served by the reference server, which does not start while an interactive page has no module. Another server's such page is the first frame, with no script; its buttons do nothing. |
 | Document | The document, no script. |
 | 3D scene | The server's HTML, no script (the shell does not draw scenes). |
