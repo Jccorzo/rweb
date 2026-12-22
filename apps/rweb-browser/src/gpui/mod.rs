@@ -1527,7 +1527,7 @@ impl BrowserWindow {
             } => (page, output, banner),
         };
         let runtime_tab = runtime_ctx.as_ref().map(|c| c.tab);
-        let shown = runtime_tab.map(|t| (t, page));
+        let shown = self.tabs.active().loads_in().map(|t| (t, page));
         // The load's page that continues data fetched ahead is the same page to the reader.
         let continued = matches!(
             (ui.shown, shown),

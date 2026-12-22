@@ -1844,6 +1844,14 @@ impl BrowserTab {
             }
         }
         if let Some(guest) = self.guest_page() {
+            // A control or a button says why it takes none (it is disabled or busy).
+            if guest
+                .tree()
+                .get(node)
+                .is_some_and(|n| crate::page::is_control(n.kind()))
+            {
+                return self.act(Action::Activate(node));
+            }
             if !guest.click(node) {
                 let d =
                     Diagnostic::general("guest", "the click was not queued: too many events wait");
@@ -2130,6 +2138,13 @@ impl BrowserTab {
             Some(guest) => Some(guest.context().clone()),
             None => self.runtime_tab().map(|t| t.context()),
         }
+    }
+
+    /// The runtime tab this tab's pages load in: with a page's id, it says which page shows, the
+    /// same before and after a guest takes the page over (which runs in a context of its own,
+    /// [`BrowserTab::page_context`]).
+    pub fn loads_in(&self) -> Option<TabId> {
+        self.runtime_tab().map(|t| t.context().tab)
     }
 
     fn diagnose(&mut self, diags: impl IntoIterator<Item = Diagnostic>) {
