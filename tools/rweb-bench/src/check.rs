@@ -2,8 +2,9 @@
 //! shell (and the example's guest module), loads the interactive page in headless Chrome with
 //! a fresh profile, and checks what the shell's native tests cannot: the browser's parser,
 //! WebAssembly, the worker, the DOM and the requests a cold load makes (Chrome's network log,
-//! `Network.requestWillBeSent`); then the page with a form, typed into and submitted. Then a
-//! second server whose guest loops forever in a click.
+//! `Network.requestWillBeSent`); then the page of text, links and a picture, its links
+//! followed; then the page with a form, typed into and submitted. Then a second server whose
+//! guest loops forever in a click.
 //! Each check prints `ok` or why it failed; any failure fails the run. It writes nothing and
 //! times nothing. Last, the Zig guest example's server (`examples/zig-guest`): a page with no
 //! first frame, whose guest was written in Zig against the guest contract alone.
@@ -27,6 +28,8 @@ use crate::server::Server;
 const PAGE: &str = "/orders/1/actions";
 /// The page with a form.
 const FORM: &str = "/orders/1/delivery";
+/// The page of text, links and a picture.
+const ABOUT: &str = "/orders/1/about";
 /// A document page.
 const DOCUMENT: &str = "/handbook";
 /// How long one wait in the page may take: the guest's time per call is one second, so a
@@ -107,6 +110,7 @@ pub fn run(
         let base = format!("http://{}", server.addr());
         let mut page = open(chrome, tmp, guard)?;
         outcomes.extend(example(&mut page, &base, guard));
+        outcomes.extend(about(&mut page, &base, guard));
         page.close();
     }
     {
@@ -123,6 +127,7 @@ pub fn run(
         let base = format!("http://{}", server.addr());
         let mut page = open(chrome, tmp, guard)?;
         outcomes.push(plain_form(&mut page, &base, guard));
+        outcomes.push(plain_about(&mut page, &base, guard));
         page.close();
     }
     {
@@ -201,12 +206,15 @@ fn wait_for(c: &mut Chrome, expression: &str) -> Result<()> {
     }
 }
 
-/// Clicks the middle of the element `selector` with the mouse, as a person does.
+/// Clicks the middle of the element `selector` (of its first line, for one that wraps) with
+/// the mouse, as a person does, scrolled into view first.
 fn click(c: &mut Chrome, selector: &str) -> Result<()> {
     let deadline = Instant::now() + WAIT;
     let at = c.evaluate(
         &format!(
-            "(() => {{ const r = document.querySelector('{selector}').getBoundingClientRect(); \
+            "(() => {{ const e = document.querySelector('{selector}'); \
+             e.scrollIntoView({{ block: 'nearest', behavior: 'instant' }}); \
+             const r = e.getClientRects()[0]; \
              return [r.x + r.width / 2, r.y + r.height / 2]; }})()"
         ),
         deadline,
@@ -465,6 +473,136 @@ fn example(c: &mut Chrome, base: &str, guard: Duration) -> Vec<Outcome> {
         })(),
     ));
     out
+}
+
+/// Whether the picture of [`ABOUT`] is there in full, in the box the page says.
+const PICTURE_SHOWN: &str = "(() => { \
+    const i = document.querySelector('[data-rweb-id=\"picture\"]'); \
+    const r = i.getBoundingClientRect(); \
+    return i.complete && i.naturalWidth === 240 && r.width === 240 && r.height === 150; })()";
+
+/// Follows the link `key` of the page shown with a click and waits until `path` is the page's
+/// address and it has a heading.
+fn follow(c: &mut Chrome, key: &str, path: &str) -> Result<()> {
+    click(c, &format!("[data-rweb-id=\"{key}\"]"))?;
+    wait_for(
+        c,
+        &format!(
+            "location.pathname === '{path}' && document.readyState === 'complete' \
+             && document.querySelector('main') !== null"
+        ),
+    )
+}
+
+/// The example's page of text, links and a picture, run by its guest: what the browser does
+/// with the elements by itself, and that the page's code hears of none of it.
+fn about(c: &mut Chrome, base: &str, guard: Duration) -> Vec<Outcome> {
+    let mut out = Vec::new();
+    let url = format!("{base}{ABOUT}");
+    let open = |c: &mut Chrome| -> Result<()> {
+        load(c, &url, guard)?;
+        wait_for(
+            c,
+            "performance.getEntriesByName('rweb-interactive').length > 0",
+        )
+    };
+    let opened = open(c).and_then(|()| {
+        expect(
+            &c.evaluate(
+                "document.querySelector('main [data-rweb-node]') === __rwebCheck.root \
+                 && document.querySelector('.rweb-notice') === null \
+                 && ['h1', 'h2', 'p', 'strong', 'em', 'code', 'a', 'img'] \
+                    .every(t => document.querySelector(`main ${t}[data-rweb-node]`) !== null)",
+                Instant::now() + WAIT,
+            )?,
+            || "the frame was rebuilt, or an element is missing".into(),
+        )
+    });
+    let opened_ok = opened.is_ok();
+    out.push(outcome(
+        "a page of text, links and a picture is taken over as the server wrote it",
+        opened,
+    ));
+    if !opened_ok {
+        return out;
+    }
+    out.push(outcome(
+        "its picture shows in the box the page says, and one that fails keeps that box",
+        (|| {
+            wait_for(c, PICTURE_SHOWN)?;
+            c.evaluate(
+                "(() => { const i = document.querySelector('[data-rweb-id=\"picture\"]'); \
+                 i.addEventListener('error', () => { window.__rwebFailed = true; }); \
+                 i.src = '/images/none.png'; })()",
+                Instant::now() + WAIT,
+            )?;
+            wait_for(c, "window.__rwebFailed === true")?;
+            expect(
+                &c.evaluate(
+                    "(() => { const r = document.querySelector('[data-rweb-id=\"picture\"]') \
+                     .getBoundingClientRect(); return r.width === 240 && r.height === 150; })()",
+                    Instant::now() + WAIT,
+                )?,
+                || "its box changed".into(),
+            )
+        })(),
+    ));
+    out.push(outcome(
+        "a click on a link in a clickable box is the browser's, and the page hears nothing",
+        (|| {
+            // The check is asked last, so what the page did with the click is seen; then it
+            // keeps the browser on the page.
+            c.evaluate(
+                "window.addEventListener('click', (e) => { \
+                 window.__rwebLink = !e.defaultPrevented; e.preventDefault(); }, { once: true })",
+                Instant::now() + WAIT,
+            )?;
+            click(c, "[data-rweb-id=\"order\"]")?;
+            wait_for(c, "window.__rwebLink === true")?;
+            // Clicks reach the page in order: had it heard of the first, this is the second.
+            c.evaluate(
+                "document.querySelector('[data-rweb-id=\"note\"]').click()",
+                Instant::now() + WAIT,
+            )?;
+            wait_for(c, &format!("{} !== 'Opened 0 times.'", text_of("opened")))?;
+            expect(
+                &c.evaluate(
+                    &format!("{} === 'Opened 1 times.'", text_of("opened")),
+                    Instant::now() + WAIT,
+                )?,
+                || "the page heard of the link".into(),
+            )
+        })(),
+    ));
+    out.push(outcome(
+        "a link in a paragraph and a card that is a link are followed",
+        (|| {
+            follow(c, "handbook", DOCUMENT)?;
+            open(c)?;
+            follow(c, "card", FORM)
+        })(),
+    ));
+    out
+}
+
+/// The page of text, links and a picture of a server without the shell's files, so without
+/// scripts.
+fn plain_about(c: &mut Chrome, base: &str, guard: Duration) -> Outcome {
+    outcome(
+        "without scripts the text and the picture show, and the links are followed",
+        (|| {
+            let url = format!("{base}{ABOUT}");
+            load(c, &url, guard)?;
+            expect(
+                &c.evaluate("document.scripts.length === 0", Instant::now() + WAIT)?,
+                || "it has a script".into(),
+            )?;
+            wait_for(c, PICTURE_SHOWN)?;
+            follow(c, "handbook", DOCUMENT)?;
+            load(c, &url, guard)?;
+            follow(c, "card", FORM)
+        })(),
+    )
 }
 
 /// Types `text` on the focused element, one key at a time.
@@ -935,6 +1073,7 @@ pub fn looping_guest(build: Option<Vec<u8>>) -> Vec<u8> {
         routes: vec![
             "/orders/{id}/actions".to_owned(),
             "/orders/{id}/delivery".to_owned(),
+            "/orders/{id}/about".to_owned(),
         ],
         build,
     };
@@ -984,7 +1123,11 @@ mod tests {
             .position(|w| w == rweb_view::guest::section::NAME.as_bytes())
             .unwrap();
         assert!(at > 8);
-        for route in ["/orders/{id}/actions", "/orders/{id}/delivery"] {
+        for route in [
+            "/orders/{id}/actions",
+            "/orders/{id}/delivery",
+            "/orders/{id}/about",
+        ] {
             assert!(
                 m.windows(route.len()).any(|w| w == route.as_bytes()),
                 "{route}"
