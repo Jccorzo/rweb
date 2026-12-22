@@ -531,6 +531,22 @@ impl DocIndex {
         self.blocks.is_empty()
     }
 
+    /// The URLs of the images the blocks show, each once, in order.
+    pub fn image_sources(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for b in &self.blocks {
+            for s in &b.segments {
+                if let SegmentKind::ImageAlt { src } = s.kind
+                    && let Some(url) = b.links.get(src as usize)
+                    && !out.contains(url)
+                {
+                    out.push(url.clone());
+                }
+            }
+        }
+        out
+    }
+
     /// Bytes held.
     pub fn heap_bytes(&self) -> usize {
         self.blocks

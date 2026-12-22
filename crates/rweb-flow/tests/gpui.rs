@@ -12,7 +12,7 @@ use gpui_kit::{
 use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb_flow::find::FindOptions;
 use rweb_flow::flow::{BlockHeight, Painter};
-use rweb_flow::gpui::{DocumentFlow, DocumentFlowEvent};
+use rweb_flow::gpui::{DocumentFlow, DocumentFlowEvent, TextView, TextViews};
 use rweb_flow::paragraph::Glyph;
 use rweb_flow::selection::{DocPos, SelectionRange};
 use rweb_flow::testing::article;
@@ -483,4 +483,121 @@ fn keys_scroll_select_and_copy_markdown(cx: &mut TestAppContext) {
     cx.update_window(any(handle), |_, window, cx| window.press("escape", cx))
         .unwrap();
     assert!(view.read_with(cx, |v, _| v.flow().selection().range().is_none()));
+}
+
+// --- A text outside a document ---------------------------------------------------------------
+
+/// A paragraph `width` wide in a column, its link covered by a box that counts its clicks.
+struct Texts {
+    views: TextViews,
+    width: f32,
+    clicks: std::rc::Rc<std::cell::Cell<u32>>,
+}
+
+impl Render for Texts {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::{
+            InteractiveElement as _, StatefulInteractiveElement as _, TestSupportExt as _,
+        };
+        use rweb_flow::flat::style::{LINK, STRONG};
+        let clicks = self.clicks.clone();
+        let boxed = |id: &'static str, t: TextView| div().id(id).test_support().child(t);
+        div()
+            .w(px(self.width))
+            .flex()
+            .flex_col()
+            .text_size(px(10.))
+            .line_height(px(15.))
+            .child(boxed(
+                "plain",
+                TextView::new(&self.views, None, [("one line", 0)]),
+            ))
+            .child(boxed(
+                "mixed",
+                TextView::new(
+                    &self.views,
+                    None,
+                    [
+                        ("Some text that is ", 0),
+                        ("strong", STRONG),
+                        (" and then ", 0),
+                        ("a link of several words", LINK),
+                        (" to the end.", 0),
+                    ],
+                )
+                .over(3, move |i, s| {
+                    let clicks = clicks.clone();
+                    div()
+                        .id(("part", i))
+                        .test_support()
+                        .w(s.width)
+                        .h(s.height)
+                        .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+                        .into_any_element()
+                }),
+            ))
+            .child(boxed(
+                "heading",
+                TextView::new(&self.views, Some(1), [("Title", 0)]),
+            ))
+            .child(boxed(
+                "sized",
+                TextView::new(&self.views, Some(1), [("Title", 0)]).sized(true),
+            ))
+    }
+}
+
+#[gpui_kit::test]
+fn a_text_wraps_in_its_column_and_its_link_is_where_its_words_are(cx: &mut TestAppContext) {
+    let clicks = std::rc::Rc::<std::cell::Cell<u32>>::default();
+    let c = clicks.clone();
+    let handle = cx.open_window(size(px(W), px(H)), move |window, _| Texts {
+        views: TextViews::new(window),
+        width: 700.,
+        clicks: c,
+    });
+    let any: AnyWindowHandle = handle.into();
+    let draw = |cx: &mut TestAppContext, width: f32| {
+        handle
+            .update(cx, |t, _, cx| {
+                t.width = width;
+                cx.notify();
+            })
+            .unwrap();
+        cx.update_window(any, |_, w, cx| {
+            w.render_frame(cx);
+            let of = |id: &'static str| w.find(id).bounds();
+            let parts: Vec<_> = (0..4usize)
+                .filter_map(|i| w.try_find(("part", i)))
+                .map(|p| p.bounds())
+                .collect();
+            (of("plain"), of("mixed"), of("heading"), of("sized"), parts)
+        })
+        .unwrap()
+    };
+    // Wide: every text is one line, a heading at twice the size, and the link in the middle.
+    let (plain, mixed, heading, sized, parts) = draw(cx, 700.);
+    assert_eq!(plain.size.height, px(15.));
+    assert_eq!(mixed.size.height, px(15.));
+    assert_eq!((heading.size.height, sized.size.height), (px(30.), px(15.)));
+    assert_eq!(parts.len(), 1);
+    assert!(parts[0].left() > mixed.left() && parts[0].right() < mixed.right());
+    // Narrow, ending a little past the middle of the link: the runs wrap as one text, so the
+    // link begins on the line the words before it end, and goes on at the start of the next.
+    let narrow = parts[0].left() - mixed.left() + parts[0].size.width * 0.6;
+    let (_, mixed, _, _, parts) = draw(cx, f32::from(narrow));
+    let lines = (f32::from(mixed.size.height) / 15.).round() as usize;
+    assert!(lines >= 2, "{mixed:?}");
+    assert_eq!(parts.len(), 2, "{parts:?}");
+    assert!(parts[0].left() > mixed.left(), "after the words before it");
+    assert_eq!(parts[1].left(), mixed.left(), "at the start of a line");
+    assert_eq!(parts[1].top() - parts[0].top(), px(15.));
+    // Both parts are the link; the words before it are not.
+    cx.update_window(any, |_, w, cx| {
+        w.click(("part", 0usize), cx);
+        w.click(("part", 1usize), cx);
+        w.click_at("mixed", point(px(5.), px(5.)), cx);
+    })
+    .unwrap();
+    assert_eq!(clicks.get(), 2);
 }

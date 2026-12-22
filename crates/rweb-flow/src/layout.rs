@@ -311,19 +311,20 @@ impl<S: Shaper + ?Sized> LayoutEnv<'_, S> {
         }
     }
 
+    /// Segment `index` of a block whose text is `text`, at `(x, y)` in a box `width` wide.
     #[allow(clippy::too_many_arguments)]
-    fn para(
+    pub(crate) fn para(
         &mut self,
-        flat: &FlatBlock,
+        seg: &Segment,
         index: usize,
+        text: &str,
         x: Lu,
         y: Lu,
         width: Lu,
         align: Align,
         wrap: bool,
     ) -> ParaBox {
-        let seg = &flat.segments[index];
-        let text = &flat.text[seg.range.start as usize..seg.range.end as usize];
+        let text = &text[seg.range.start as usize..seg.range.end as usize];
         let st = seg_style(seg, self.theme, self.fonts);
         let (key, shaped) = self.shaped(text, &st.runs, st.base);
         let lines = self.lines(key, &shaped, self.params(width, wrap));
@@ -434,8 +435,9 @@ pub fn layout_block<S: Shaper + ?Sized>(
                 let pad = theme.code_padding;
                 let wrap = theme.code_wrap == CodeWrap::Soft;
                 let mut p = env.para(
-                    flat,
+                    seg,
                     i,
+                    &flat.text,
                     indent + pad,
                     y + pad,
                     (avail - pad * 2).max(Lu::whole_px(1)),
@@ -460,7 +462,7 @@ pub fn layout_block<S: Shaper + ?Sized>(
                 };
                 let rect = Rect::new(indent, y, w, h);
                 out.quads.push((rect, theme.colors.image_placeholder));
-                let mut p = env.para(flat, i, indent, y, w, Align::Center, true);
+                let mut p = env.para(seg, i, &flat.text, indent, y, w, Align::Center, true);
                 p.y = y + ((h - p.height()) / 2).max(Lu::ZERO);
                 p.clip = Some(rect);
                 out.paras.push(p);
@@ -473,7 +475,7 @@ pub fn layout_block<S: Shaper + ?Sized>(
                 } else {
                     Align::Start
                 };
-                let p = env.para(flat, i, indent, y, avail, align, true);
+                let p = env.para(seg, i, &flat.text, indent, y, avail, align, true);
                 y += p.height();
                 if let Some(m) = &seg.marker {
                     let mw = (theme.list_indent - Lu::whole_px(6)).max(Lu::ZERO);

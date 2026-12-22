@@ -11,6 +11,7 @@ use rweb_flow::paragraph::{Glyph, StyleRun, break_paragraph, shape_paragraph};
 use rweb_flow::selection::{DocPos, Granularity, SelectionRange, copy_markdown, copy_text};
 use rweb_flow::shaper::{BreakParams, Shaper, TextStyle};
 use rweb_flow::testing::{article, harfrust_shaper, word_count};
+use rweb_flow::text::{StyledText, TextFlow};
 use rweb_flow::theme::{Color, Theme};
 use rweb_flow::units::{Lu, Rect};
 
@@ -823,4 +824,100 @@ fn the_visible_links_are_listed_once_in_order_without_images_or_far_blocks() {
     assert_eq!(f.visible_links(8), ["/b", "/a", "/c"]);
     assert_eq!(f.visible_links(2), ["/b", "/a"]);
     assert!(f.visible_links(0).is_empty());
+}
+
+// ---- a text outside a document ---------------------------------------------------------------
+
+/// What each line of `runs`, laid out `width_chars` characters wide in the bundled font at one
+/// size, shows.
+fn text_lines(heading: Option<u8>, runs: &[(&str, u8)], width_chars: i64) -> Vec<String> {
+    let mut theme = Theme::default();
+    theme.code_size = theme.body_size;
+    theme.heading_sizes = [theme.body_size; 6];
+    let mut s = harfrust_shaper();
+    let st = style(&mut s, theme.body_size);
+    // Lines break at whole pixels: a width of so many characters, rounded up.
+    let width = Lu(advance(&mut s, st) * width_chars).ceil_px();
+    let text = StyledText::new(heading, runs.iter().copied());
+    let layout = TextFlow::new(s).layout(&text, &theme, Some(width));
+    layout
+        .lines()
+        .map(|l| text.text()[l.start as usize..l.end as usize].to_owned())
+        .collect()
+}
+
+#[test]
+fn the_runs_of_a_text_wrap_as_one_flow() {
+    use rweb_flow::flat::style::{CODE, EMPHASIS, LINK, STRONG};
+    let runs = [
+        ("Order seven is ", 0),
+        ("paid", STRONG),
+        (", its pre", 0),
+        ("fix", EMPHASIS),
+        (" is ", 0),
+        ("A-7", CODE),
+        (" and ", 0),
+        ("every order is here", LINK),
+        (".", 0),
+    ];
+    let whole: String = runs.iter().map(|(t, _)| *t).collect();
+    for width in [9, 12, 16, 23, 200] {
+        let lines = text_lines(None, &runs, width);
+        // The same lines as the text in one run: where a run begins or ends breaks nothing.
+        assert_eq!(lines, text_lines(None, &[(&whole, 0)], width), "{width}");
+        assert_eq!(lines, text_lines(Some(2), &runs, width), "{width}");
+        assert_eq!(lines.concat(), whole);
+    }
+    assert_eq!(
+        text_lines(None, &runs, 16),
+        [
+            "Order seven is ",
+            "paid, its prefix ",
+            "is A-7 and every ",
+            "order is here."
+        ]
+    );
+}
+
+#[test]
+fn a_text_says_where_its_runs_are_and_how_wide_it_is() {
+    use rweb_flow::flat::style::{LINK, STRONG};
+    let theme = Theme::default();
+    let mut s = harfrust_shaper();
+    let st = style(&mut s, theme.body_size);
+    let adv = advance(&mut s, st);
+    let line = theme.line_height(theme.body_size);
+    let text = StyledText::new(None, [("ab ", 0), ("cd ef", LINK), (" g", STRONG)]);
+    assert_eq!(text.text(), "ab cd ef g");
+    assert_eq!((text.run(1), text.run(2)), (3..8, 8..10));
+    assert_eq!(text.run(9), 10..10);
+    let mut f = TextFlow::new(s);
+    // Six characters fit: the link is on two lines, one rectangle on each.
+    let l = f.layout(&text, &theme, Some(Lu(adv * 6).ceil_px()));
+    let rects = l.rects(text.run(1));
+    assert_eq!(
+        rects,
+        [
+            Rect::new(Lu(adv * 3), Lu::ZERO, Lu(adv * 3), line),
+            Rect::new(Lu::ZERO, line, Lu(adv * 2), line),
+        ]
+    );
+    assert_eq!((l.height(), l.width()), (line * 2, Lu(adv * 5)));
+    // Unwrapped it is one line, as wide as its text; at its narrowest no word is cut.
+    let one = f.layout(&text, &theme, None);
+    assert_eq!((one.height(), one.width()), (line, Lu(adv * 10)));
+    assert_eq!(one.min_width(), Lu(adv * 2));
+    assert_eq!(one.rects(text.run(1)).len(), 1);
+    // It paints its glyphs, and the link's line under them; again from the caches.
+    let mut r = Recorder::default();
+    assert_eq!(l.paint(&mut r).lines, 2);
+    assert_eq!(r.glyphs, 10);
+    assert!(r.quads.iter().all(|(_, c)| *c == theme.colors.link));
+    assert_eq!(r.quads.len(), 2);
+    let shaped = f.cache().stats().shaped_misses;
+    f.layout(&text, &theme, Some(Lu(adv * 4)));
+    assert_eq!(f.cache().stats().shaped_misses, shaped);
+    // No text is still one line high, and nothing.
+    let empty = f.layout(&StyledText::new(None, []), &theme, Some(Lu::whole_px(50)));
+    assert_eq!((empty.height(), empty.width()), (line, Lu::ZERO));
 }
