@@ -29,10 +29,14 @@ const within = (event, selector) => {
   return found && main.contains(found) ? found : null;
 };
 // The node id of the button an event happened in, if it is one of the page's: a box with a
-// click handler, or a `<button>`.
+// click handler, or a `<button>`. A link inside such a box is not part of it: the browser
+// follows it, with nothing sent to the page.
 const button = (event) => {
-  const found = within(event, "[data-rweb-node][role=button], button[data-rweb-node]");
-  return found ? found.getAttribute("data-rweb-node") : null;
+  const found = within(
+    event,
+    "[data-rweb-node][role=button], button[data-rweb-node], a[data-rweb-node]",
+  );
+  return found && found.localName !== "a" ? found.getAttribute("data-rweb-node") : null;
 };
 // The node id of the element of the page an event happened in.
 const node = (event) => {
