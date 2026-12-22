@@ -10,7 +10,9 @@ them.
 **Where rweb uses it.** Interactive pages reach their readers in this format. There is one
 producer: the client runtime turns each render of an interactive page into a batch
 (`docs/RUNTIME.md`), and `rweb::view` does the same for a page compiled natively, with the same
-mapping (section 9), so both give the same bytes. There are two readers: the desktop browser
+mapping (section 9), so both give the same bytes. A second implementation of the producer
+side, in TypeScript (`sdk/typescript`), writes the same snapshots, patches a Rust reader applies,
+and the same HTML (section 13), for pages served from Node. There are two readers: the desktop browser
 draws the tree its batches build (`docs/BROWSER.md`), and the wasm shell replays each batch it
 accepts on the DOM (`docs/WEB.md`). Events go back as bytes too. Batches do not cross the
 network yet: producer and reader run in one process, and only bytes cross between them. The
@@ -332,7 +334,8 @@ The crate reads and writes operations as lines of text (`Op`'s `Display`, `Op::p
 written in them.
 
 Values: `true` and `false`; a length as its number (the shortest decimal that reads back as the
-same binary32) followed by its unit name, `8px`, `0.5px`; a color as `#rrggbbaa` in lowercase; a
+same binary32, written out in full, never with an exponent: `0.000001px`, not `1e-6px`)
+followed by its unit name, `8px`, `0.5px`; a color as `#rrggbbaa` in lowercase; a
 string in double quotes with `\"`, `\\`, `\n`, `\r`, `\t` and `\u{hex}` for other control
 characters; an enumerated value by name; raw bytes as `x"0aff"`. An element or property this
 crate does not know is written `?tag`.
@@ -493,3 +496,37 @@ Events (record tags of an event sequence):
 | 1 | `click` | none | 1 | The node was clicked or activated. |
 
 <!-- end of vocabulary -->
+
+## 13. HTML
+
+A view tree has one HTML form: the wasm shell builds it in the DOM one batch at a time, and a
+server writes a page's first frame in it inside `<main>` (`docs/PROTOCOL.md`, section 3.2).
+The reference is `rweb_view::html`; an implementation in another language writes the same
+bytes for the same tree.
+
+- **Elements.** A node drawn as a box (a `box`, or an unknown element whose fallback is `box`)
+  is a `div`; a node drawn as text is its text, escaped, with no element of its own; a node of
+  an unknown element with no known fallback is a `div` with `class="rweb-unknown"` and
+  `style="display:contents;"`, so its children stand in its place. Children follow in order.
+  The tree is written without line breaks; the empty tree is the empty string.
+- **Attributes**, each `name="value"` after one space, in this order: `data-rweb-node` (the
+  node's id in decimal, on every `div`), then for a box: `class` (`rweb-error` when its role is
+  `alert`, else `rweb-box`), `style` (when its style below is not empty), `data-rweb-id` (its
+  `key`), `role` (its `role`, or `button` when it has none and is `clickable`), `tabindex="0"`
+  (when `clickable` is true) and `aria-label` (its `label`). A property that is absent, or a
+  bool that is false, writes nothing.
+- **Style**: one group of declarations per property, in this order, each `name:value;`:
+  `flow` row or column as `display:flex;flex-direction:row;` or `…column;` (`block` writes
+  nothing); the four paddings as one `padding:` when all four are set and equal, else
+  `padding-top:`, `padding-right:`, `padding-bottom:`, `padding-left:` for those set; `gap:`;
+  `grow` as `flex:1 1 0%;`; `full_width` as `width:100%;`; `full_height` as `height:100%;`;
+  `align=center` as `align-items:center;`; `justify` as `justify-content:space-between;` or
+  `justify-content:center;`; `text_size` as `font-size:`; `bold` as `font-weight:700;`;
+  `border_width` as `border-width:` then `border-style:solid;`; `corner_radius` as
+  `border-radius:`; `cursor=pointer` as `cursor:pointer;`; then `background-color:`, `color:`
+  (`text_color`) and `border-color:`. A length is its number as in the text forms (section 10,
+  the shortest decimal that reads back as the same binary32, never with an exponent) followed by
+  `px`; a color is `#rrggbb` when its alpha is 255, else `#rrggbbaa`, in lowercase.
+- **Escaping.** Text: `&`, `<` and `>` as `&amp;`, `&lt;` and `&gt;`, and NUL as U+FFFD.
+  Attribute values, between double quotes: the same, and `"`, `'` and `` ` `` as `&quot;`,
+  `&#39;` and `&#96;`.
