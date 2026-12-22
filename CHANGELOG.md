@@ -664,9 +664,22 @@ Nothing is on crates.io; every crate has `publish = false`.
     same HTML; `/basket` in `examples/node-pages` has a heading and text with a link;
   - `sdk/zig`: the elements and properties, with the rules and limits checked in the page's tree;
   - `examples/orders`: a page about an order (`/orders/{id}/about`), with controls beside the text.
+- `rweb-protocol`: `vectors/server-driven.json`, what a server of server-driven pages answers to
+  the requests a browser sends it and to those none does, as data for a server in any language
+  (`docs/SERVER_DRIVEN.md`, section 7). `apps/rweb-browser/tests/node_driven.rs` holds the Rust
+  server and the TypeScript one to it, in place of the table it had.
+- `docs/PROTOCOL.md`, section 11, says what it left open: a server takes at least 2,048 events in
+  one request (`sdk/typescript` took 256); what a page hears of a report with the edit count it
+  knows and another value, and of one with a lower count; what a submit's handler reads; and that a
+  page whose stream did not go out whole ends at once.
+- `rweb-view`: `control::taken`, what a page's view takes of an event that came up.
+  `rweb-sdk`: `ClickError::NotTaken`.
 
 ### Changed
 
+- `rweb-server`: what fails in a page it drives is told to the client as `the page failed on its
+  server`, while the page starts and after, and what failed goes to the log. The message held the
+  error's text.
 - `apps/rweb-browser`: a document's images are fetched and drawn; they were boxes with their
   description. `rweb-runtime`: `transport::asset_url` takes paths as long as a navigation's.
 - `rweb-view`: `html::attrs` takes the tree and a node id; a producer sends the fallback a
@@ -899,3 +912,16 @@ Nothing is on crates.io; every crate has `publish = false`.
   kept its place in the pool, which then held one connection fewer until the fetcher ended.
 - `rweb-runtime`, feature `native`: a request without credentials resumed the TLS session of one
   with credentials, which told the server they came from the same client.
+- `rweb-server`, for the pages it drives, where it did not do what `docs/PROTOCOL.md` says: an older
+  request whose body is over the limit is answered `409` and changes nothing (it ended the page);
+  `Origin` and `Host` name the same host when only one of them writes the scheme's own port, in any
+  case; the stream that carries a page's token is sent with `Cache-Control: no-store`, also to a
+  `HEAD`; an `X-Rweb-Leave` other than `1` is `400` (it was read as events); a `Host` or
+  `Content-Type` sent twice counts as none; a server that drives no page answers `410` (it answered
+  `403`).
+- `rweb-server`: a page whose stream did not reach its client, or whose client left while it started,
+  ends at once and no longer holds its place until it expires.
+- `rweb-sdk`: an event the page's view does not take as it is now runs nothing: a click on a button
+  that is disabled or pending ran its handler, and so did a submit of a form whose button was, and
+  a value the input cannot hold. A submit's handler gets each named control the form has, under its
+  own name, and nothing else.
