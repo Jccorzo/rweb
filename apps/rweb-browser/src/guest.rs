@@ -1393,11 +1393,10 @@ pub(crate) async fn start(
     // Drive it until its start call returned or it stopped; the requests its start made are
     // answered by the page's tasks. The page area redraws as the guest's state moves.
     {
-        let settle = guest.settle();
-        let mut settle = std::pin::pin!(settle);
+        let mut start = std::pin::pin!(guest.start());
         let mut seen = guest.state().name();
         std::future::poll_fn(|cx| {
-            let done = settle.as_mut().poll(cx).is_ready();
+            let done = start.as_mut().poll(cx).is_ready();
             let state = guest.state();
             if state.name() != seen {
                 seen = state.name();
@@ -1405,7 +1404,7 @@ pub(crate) async fn start(
             }
             match state {
                 _ if done => Poll::Ready(()),
-                GuestState::Idle | GuestState::Handling | GuestState::Stopped(_) => Poll::Ready(()),
+                GuestState::Stopped(_) => Poll::Ready(()),
                 _ => Poll::Pending,
             }
         })

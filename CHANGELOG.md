@@ -650,6 +650,11 @@ Nothing is on crates.io; every crate has `publish = false`.
 
 ### Fixed
 
+- `rweb-browser`: a guest page whose start call makes a request the browser answers at once
+  (reading its store, say) stopped with "the page was left in the middle of a call": the load
+  let go of the guest while it was handling the answer. `rweb-host`'s `GuestDriver::start` (and
+  `rweb-runtime`'s `GuestPage::start`) starts a guest and leaves its requests' answers to
+  `settle`; the load now uses it.
 - `rweb-browser`: a load that ends without the page after its stream announced a guest
   module (the stream fails or is cut short, the server answers an error, the connection dies)
   ends the page's guest run in the same move (`GuestStep::Load`): nothing stays fetching or
