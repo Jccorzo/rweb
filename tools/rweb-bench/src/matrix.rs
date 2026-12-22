@@ -23,8 +23,8 @@ pub struct Settings {
     pub pages: Vec<String>,
     /// The in-site navigation, from one path to another.
     pub nav: Option<(String, String)>,
-    /// The page clicked, and the key of the node to click (rweb only).
-    pub click: Option<(String, String)>,
+    /// The pages clicked, each with the key of the node to click (rweb only).
+    pub clicks: Vec<(String, String)>,
     /// The rweb browser binary, unless rweb is left out.
     pub rweb: Option<PathBuf>,
     /// The Chrome binary, unless Chrome is left out.
@@ -44,10 +44,10 @@ pub struct Outcome {
 /// The servers under test.
 #[derive(Clone, Copy, Debug)]
 pub struct Servers {
-    /// The example, its interactive page run as its guest module.
+    /// The example, its interactive pages run as its guest module.
     pub main: SocketAddr,
-    /// The same example driving its interactive page itself, for the click case (`None`: that
-    /// row is left out).
+    /// The same example driving its interactive pages itself, for the click case (`None`: those
+    /// rows are left out).
     pub driving: Option<SocketAddr>,
 }
 
@@ -102,7 +102,8 @@ pub fn run(
                     out.samples.push(ctx.chrome_nav(bin, from, to)?);
                 }
             }
-            if let (Some((page, key)), Some(bin)) = (&settings.click, &settings.rweb) {
+            for (page, key) in &settings.clicks {
+                let Some(bin) = &settings.rweb else { break };
                 progress(&format!("rtt {rtt} ms, run {run}: rweb click on {page}"));
                 out.samples.push(ctx.rweb_click(bin, page, key, page)?);
                 if let Some(proxy) = &driving {

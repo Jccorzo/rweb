@@ -31,7 +31,7 @@ impl Server {
         Self::start_with(binary, shell_dir, None)
     }
 
-    /// The same without a shell, its actions page driven by the server
+    /// The same without a shell, its interactive pages driven by the server
     /// (`RWEB_SERVER_DRIVEN`).
     pub fn start_driving(binary: &Path) -> Result<Self> {
         let mut cmd = Command::new(binary);

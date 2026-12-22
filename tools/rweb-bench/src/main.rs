@@ -37,7 +37,7 @@ It prints Markdown tables on stdout and writes every run as JSON to the --json f
 asserts nothing, and writes nothing into the repository.
 
 Build first (release), and the example's guest module (its server does not start without
-it: its interactive page runs only as its guest):
+it: its interactive pages run as its guest):
   cargo build --release -p rweb-example-orders
   cargo build --release -p rweb-browser --features gpui
   cargo run -p rweb-guest-build -- rweb-example-orders-guest
@@ -52,9 +52,10 @@ Options:
                         /orders/1/actions, /handbook)
   --nav FROM TO         the in-site navigation (default /orders /orders/1)
   --no-nav              leave the navigation out
-  --click PATH KEY      the page clicked, and its node's key (default
-                        /orders/1/actions refresh)
-  --no-click            leave the click out
+  --click PATH KEY      a page clicked, and its node's key; repeatable (default
+                        /orders/1/actions refresh, and /orders/1/delivery save,
+                        which submits the page's form)
+  --no-click            leave the clicks out
   --server FILE         the example server binary
                         (default target/release/rweb-example-orders)
   --server-addr ADDR    use a server already listening at ADDR instead (the click case
@@ -90,9 +91,10 @@ Cases, each for every page at every round-trip time:
                      pointer resting on it has it (--smoke-links); the clock starts at
                      the follow
   click              rweb only: the page loaded cold, then one click on it that calls a
-                     server function (--smoke-click): against the example as it is (the
-                     page runs as its guest module) and against a second one this tool
-                     starts, whose server drives the page
+                     server function (--smoke-click), from a handler of the click or of
+                     the submit it makes: against the example as it is (the page runs as
+                     its guest module) and against a second one this tool starts, whose
+                     server drives the page
 
 What each clock covers:
   rweb launch to line  this tool's clock, from starting the browser process to reading
@@ -165,7 +167,8 @@ fn parse(args: impl IntoIterator<Item = String>) -> std::result::Result<Option<A
     let mut rtts = Vec::new();
     let mut pages = Vec::new();
     let mut nav = Some(("/orders".to_owned(), "/orders/1".to_owned()));
-    let mut click = Some(("/orders/1/actions".to_owned(), "refresh".to_owned()));
+    let mut clicks = Vec::new();
+    let mut no_click = false;
     let mut server_bin = PathBuf::from("target/release/rweb-example-orders");
     let mut server_addr = None;
     let mut shell_dir = None;
@@ -215,9 +218,9 @@ fn parse(args: impl IntoIterator<Item = String>) -> std::result::Result<Option<A
                 if !page.starts_with('/') {
                     return Err("--click takes a path starting with / and a key".into());
                 }
-                click = Some((page, key));
+                clicks.push((page, key));
             }
-            "--no-click" => click = None,
+            "--no-click" => no_click = true,
             "--server" => server_bin = PathBuf::from(value("--server")?),
             "--server-addr" => {
                 let a = value("--server-addr")?;
@@ -260,6 +263,16 @@ fn parse(args: impl IntoIterator<Item = String>) -> std::result::Result<Option<A
             .map(str::to_owned)
             .to_vec();
     }
+    if no_click {
+        clicks.clear();
+    } else if clicks.is_empty() {
+        clicks = [
+            ("/orders/1/actions", "refresh"),
+            ("/orders/1/delivery", "save"),
+        ]
+        .map(|(page, key)| (page.to_owned(), key.to_owned()))
+        .to_vec();
+    }
     let server = match (server_addr, shell_dir) {
         (Some(_), Some(_)) => {
             return Err("--shell-dir applies to a server this tool starts".into());
@@ -277,7 +290,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> std::result::Result<Option<A
             rtts,
             pages,
             nav,
-            click,
+            clicks,
             rweb,
             chrome,
             guard: Duration::from_secs(guard),
@@ -367,10 +380,10 @@ fn bench(mut args: Args) -> Result<()> {
             Server::start(binary, shell_dir.as_deref())?
         }
     };
-    // The same example, driving its interactive page itself.
+    // The same example, driving its interactive pages itself.
     let driving = match &args.server {
         ServerChoice::Start { binary, .. }
-            if args.settings.click.is_some() && args.settings.rweb.is_some() =>
+            if !args.settings.clicks.is_empty() && args.settings.rweb.is_some() =>
         {
             Some(Server::start_driving(binary)?)
         }
@@ -401,7 +414,7 @@ fn bench(mut args: Args) -> Result<()> {
             "rtts_ms": s.rtts,
             "pages": s.pages,
             "navigation": s.nav.as_ref().map(|(a, b)| json!([a, b])),
-            "click": s.click.as_ref().map(|(page, key)| json!([page, key])),
+            "clicks": s.clicks,
             "rweb_browser": path(&s.rweb),
             "chrome": path(&s.chrome),
             "shell": matches!(&args.server, ServerChoice::Start { shell_dir: Some(_), .. }),
@@ -442,8 +455,11 @@ mod tests {
             Some(("/orders".to_owned(), "/orders/1".to_owned()))
         );
         assert_eq!(
-            a.settings.click,
-            Some(("/orders/1/actions".to_owned(), "refresh".to_owned()))
+            a.settings.clicks,
+            [
+                ("/orders/1/actions".to_owned(), "refresh".to_owned()),
+                ("/orders/1/delivery".to_owned(), "save".to_owned())
+            ]
         );
         assert!(a.settings.rweb.is_some() && a.settings.chrome.is_some());
         assert!(matches!(
@@ -480,8 +496,13 @@ mod tests {
         assert_eq!(a.settings.rtts, [20, 0]);
         assert_eq!(a.settings.pages, ["/handbook"]);
         assert_eq!(a.settings.nav, None);
-        assert_eq!(a.settings.click, None);
+        assert_eq!(a.settings.clicks, []);
         assert!(a.settings.chrome.is_none());
+        let c = args(&["--json", "o", "--click", "/a", "k", "--click", "/b", "l"]);
+        assert_eq!(
+            c.unwrap().unwrap().settings.clicks,
+            [("/a", "k"), ("/b", "l")].map(|(p, k)| (p.to_owned(), k.to_owned()))
+        );
         // There is no switch to run pages interpreted.
         assert!(args(&["--json", "o", "--interpreted"]).is_err());
         assert!(matches!(a.server, ServerChoice::Running(addr) if addr.port() == 3000));
