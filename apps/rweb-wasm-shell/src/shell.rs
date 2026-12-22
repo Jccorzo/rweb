@@ -1022,14 +1022,26 @@ pub const OUTDATED: &str = rweb_host::guest::OUTDATED;
 /// and that of one its server did not have then either (the host core's words, too).
 pub use rweb_host::guest::{NOT_LIVE, STARTED_AGAIN};
 
-/// The notice of a guest that stopped.
+/// `reason` as the end of a sentence. What a server refuses is told in the page's own words, which
+/// may end one already.
+fn sentence(reason: &StopReason) -> String {
+    let mut text = reason.to_string();
+    if !text.ends_with(['.', '!', '?', '…']) {
+        text.push('.');
+    }
+    text
+}
+
+/// The notice of a page that stopped.
 fn show_stopped(inner: &Inner) {
     let text = match &*inner.state.borrow() {
         ShellState::Stopped(s) if s.reason == StopReason::ServerGone => NOT_LIVE.to_owned(),
-        ShellState::Stopped(s) if s.took_over => format!("This page stopped: {}.", s.reason),
+        ShellState::Stopped(s) if s.took_over => {
+            format!("This page stopped: {}", sentence(&s.reason))
+        }
         ShellState::Stopped(s) => format!(
-            "This page could not start: {}. It is shown as the server sent it.",
-            s.reason
+            "This page could not start: {} It is shown as the server sent it.",
+            sentence(&s.reason)
         ),
         _ => return,
     };

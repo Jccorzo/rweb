@@ -36,7 +36,7 @@ use rweb_protocol::server_page::{HEADER_LEAVE, HEADER_SEQ, MEDIA_OUTPUT, PageTok
 use rweb_server::guest::GuestModule;
 use rweb_server::http::{Server, ServerConfig};
 use rweb_server::shell::ShellAssets;
-use rweb_view::guest::answer::AnswerRecord;
+use rweb_view::guest::answer::{AnswerRecord, ended};
 use rweb_view::guest::{Command, Request, encode_batch, encode_request};
 use rweb_view::vocab::Report;
 use rweb_view::{
@@ -2112,6 +2112,40 @@ fn a_lost_answer_is_asked_for_again_and_its_click_is_not_applied_twice() {
         let notice = s.notice().unwrap();
         assert!(notice.starts_with("This page stopped: "), "{notice}");
         assert!(s.shell.click(s.id("add")).is_none());
+    });
+}
+
+#[test]
+fn what_a_server_refuses_is_said_in_its_own_words() {
+    run(async {
+        for (message, said) in [
+            ("sign in first", "sign in first."),
+            ("Sign in to add one.", "Sign in to add one."),
+            ("Who are you?", "Who are you?"),
+        ] {
+            let tab = Tab::new();
+            let s = tab.live().await;
+            let mut bytes = Vec::new();
+            AnswerRecord::Ended {
+                kind: ended::REFUSED,
+                message: message.to_owned(),
+            }
+            .encode(&mut bytes);
+            tab.link().next_is(Fate::Instead {
+                status: 200,
+                media: MEDIA_OUTPUT,
+                bytes,
+                ends: true,
+            });
+            s.clicks("add").await;
+            assert_eq!(
+                stopped(&s).reason,
+                StopReason::ServerRefused(message.into())
+            );
+            let notice = format!("This page stopped: the page's server refused: {said}");
+            assert_eq!(s.notice(), Some(notice));
+            assert_eq!(s.number(), "1");
+        }
     });
 }
 
