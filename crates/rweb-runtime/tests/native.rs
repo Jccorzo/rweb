@@ -2335,22 +2335,26 @@ async fn without_a_jar_headers_pass_as_they_are() {
 
 // --- Timeouts -------------------------------------------------------------------------------
 
-fn short_timeouts() -> NativeLimits {
+/// Three timeouts told apart by their length. Each runs in real time until its server got where
+/// it stalls and in virtual time from there ([`in_virtual_time`]), so each is longer than the
+/// guard on the real part.
+fn told_apart() -> NativeLimits {
     NativeLimits::DEFAULT
-        .with_tls_timeout(Duration::from_secs(7))
-        .with_head_timeout(Duration::from_secs(8))
-        .with_body_idle_timeout(Duration::from_secs(9))
+        .with_tls_timeout(Duration::from_secs(700))
+        .with_head_timeout(Duration::from_secs(800))
+        .with_body_idle_timeout(Duration::from_secs(900))
 }
 
 #[tokio::test]
 async fn a_stalled_tls_handshake_times_out() {
     let pki = pki();
     let (addr, reached) = stalled_server(Stall::ClientHello).await;
-    let fetcher = trusting(&pki, short_timeouts());
+    let fetcher = trusting(&pki, told_apart());
     let url = format!("https://127.0.0.1:{}/page", addr.port());
     let err = in_virtual_time(fetcher.fetch(get(&url)), reached).await;
     assert!(
-        err.0.contains("timed out in the TLS handshake (after 7s)"),
+        err.0
+            .contains("timed out in the TLS handshake (after 700s)"),
         "{err}"
     );
     assert!(err.0.contains(&url), "{err}");
@@ -2359,12 +2363,12 @@ async fn a_stalled_tls_handshake_times_out() {
 #[tokio::test]
 async fn a_stalled_response_head_times_out() {
     let (addr, reached) = stalled_server(Stall::RequestHead).await;
-    let fetcher = NativeFetcher::new(NativeConfig::default().with_limits(short_timeouts()));
+    let fetcher = NativeFetcher::new(NativeConfig::default().with_limits(told_apart()));
     let url = format!("http://127.0.0.1:{}/page", addr.port());
     let err = in_virtual_time(fetcher.fetch(get(&url)), reached).await;
     assert!(
         err.0
-            .contains("timed out waiting for the response head (after 8s)"),
+            .contains("timed out waiting for the response head (after 800s)"),
         "{err}"
     );
     assert!(err.0.contains(&url), "{err}");
@@ -2373,7 +2377,7 @@ async fn a_stalled_response_head_times_out() {
 #[tokio::test]
 async fn a_stalled_body_times_out_between_chunks() {
     let (addr, reached) = stalled_server(Stall::PartialBody).await;
-    let fetcher = NativeFetcher::new(NativeConfig::default().with_limits(short_timeouts()));
+    let fetcher = NativeFetcher::new(NativeConfig::default().with_limits(told_apart()));
     let url = format!("http://127.0.0.1:{}/page", addr.port());
     let mut r = tokio::time::timeout(Duration::from_secs(60), fetcher.fetch(get(&url)))
         .await
@@ -2392,7 +2396,7 @@ async fn a_stalled_body_times_out_between_chunks() {
         .unwrap_err();
     assert!(
         err.0
-            .contains("timed out waiting for the next body chunk (after 9s)"),
+            .contains("timed out waiting for the next body chunk (after 900s)"),
         "{err}"
     );
     assert!(err.0.contains(&url), "{err}");
