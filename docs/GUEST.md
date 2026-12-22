@@ -116,7 +116,12 @@ module outside the set may run. Section 6 says what each host enforces.)
 ## 2. Input records
 
 The input of a call is one or more records. A host may deliver several in one call (the events
-and answers that queued while the guest was busy), in the order they happened.
+and answers that queued while the guest was busy), in the order they happened; a text input's
+newest value takes the place of the one that waited (`docs/VIEW.md`, section 14, "What waits to be
+sent"). It may put each event in an `events` record of its own, or several in one: they mean the
+same. An event whose node is gone raced what the guest drew: it runs nothing, and those after it
+count. An `events` record that does not decode, or holds a submit past the format's bound, is not
+what a host sends: the guest gives up rather than let what the user did seem taken.
 
 | Tag | Record | Payload |
 |---|---|---|
@@ -403,7 +408,7 @@ never gives two batches. Capability values gained asynchronous methods for this
 A `value`, `change` or `submit` event reaches the view's producer before the page's handler
 (`Producer::saw`), so the render that follows writes only where the page differs from what the
 user sees, and every write carries the count the page had heard of (`docs/VIEW.md`, sections 8
-and 13). Page code never sees a count.
+and 14). Page code never sees a count.
 
 What follows is the SDK's convention, not part of the contract: the start record's `input` is
 a postcard `PageInput { props: Vec<u8>, schemas: Vec<(String, u64)> }`, the page's props and,

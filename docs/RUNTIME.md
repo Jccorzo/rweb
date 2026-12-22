@@ -252,6 +252,12 @@ stream brought, and each later call is one events request, whose answer reaches 
 by output (`GuestInstance::more`), so a batch is drawn as it arrives. `GuestPage::revision` moves
 on with each, for an embedder to repaint on. No engine takes part, and no module is fetched.
 
+What the user does meanwhile waits in the driver's queue, whose rules are a busy guest's
+(`docs/VIEW.md`, section 14, "What waits to be sent"): an input's newest value takes the place of
+the one that waits, and a click, a change or a submit is never merged. A call takes at most
+`GuestInstance::max_input_bytes`, for these pages the largest events request a server takes
+(`Limits::max_events_bytes`); what does not fit goes, in order, with the next.
+
 The exchange is one state, moved in one place (`Remote::set`):
 
 | State | On | Goes to |
@@ -280,7 +286,10 @@ What an embedder does for these pages:
   it only the fetcher's own timeouts apply.
 - **`ServerGone`.** The rule of a stale module: `rweb_host::guest::stale_step` says whether to
   load the page again (once per navigation, with the notice `STARTED_AGAIN`) or to leave it as
-  it is (`NOT_LIVE`).
+  it is (`NOT_LIVE`). Before it loads the page again it keeps the last frame and its controls;
+  `rweb_view::Controls::restarted` then moves what the user entered to the fresh first frame, and
+  the page takes the result over as it does what was entered before it ran. `started_again` words
+  the notice with what had no place, `not_started_again` the one for a load that failed.
 - **Leaving.** A page that goes while its server still has it queues a leave;
   `Runtime::take_departures` gives those futures to run (at most 16 wait), best effort.
 

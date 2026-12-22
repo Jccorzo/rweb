@@ -168,6 +168,14 @@ requests waiting for a client's answer, the time and the number of outputs of an
 request that breaks the exchange ends that instance and no other; a page that panics does too, and
 the client hears only that it did.
 
+**What the user entered outlives an instance.** When a page is started again, what the user typed
+moves to the page that the same address of the same origin answers with, matched by the names of
+its form and controls. That page could have asked for it all along, so nothing reaches anyone
+new, but a site that puts two forms at one address in turn, with the same names, gets what was
+typed in one in the other. A value goes up only as the fresh page's inputs report. What has no
+place is shown to the user only, on the notice line and in devtools; a control's name in it is
+the page's, cut to 40 characters.
+
 **What a server can make the browser do**: exactly what a guest module of the same page could, no
 more. Every output passes the same reader, limits and grant check; a request for a capability
 the route header did not list stops the page, and an elevated one asks the user. A server that

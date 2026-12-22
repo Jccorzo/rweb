@@ -82,9 +82,9 @@ tool wrote into its target directory
 (`wasm32-unknown-unknown/guest/rweb_example_orders_guest.wasm`), or the file `RWEB_GUEST_MODULE`
 names (empty: none), and loads the wasm shell from `RWEB_SHELL_DIR` when it is set
 ([`WEB.md`](WEB.md)). Its interactive pages run as guests, so without a module it does not
-start: it says so, and names the command that builds one. With `RWEB_SERVER_DRIVEN=1` the actions
-page runs on the server instead (section 5) and is sent no module; the delivery form still runs
-as a guest, so the server needs the module either way. It serves `Server::router` with the
+start: it says so, and names the command that builds one. With `RWEB_SERVER_DRIVEN=1` its
+interactive pages, an order's actions and its delivery form, run on the server instead
+(section 5): clients are sent no module, and the server needs none. It serves `Server::router` with the
 3D showroom's model files added (`rweb_example_orders::router`).
 
 ## 2. What the server is built from
@@ -392,6 +392,18 @@ call in the same process: no HTTP, no schema hash. The page's other requests (th
 navigation, the clipboard, a file, HTTP) go down to the client, which carries them out by its own
 grants.
 
+**Forms.** The user's side of a form is the browser's (`docs/VIEW.md`, section 14), so a page
+driven from here is written as one that runs there: its writes carry the edit count it last
+heard of, and one the user typed past is dropped in the browser. What differs is when the page
+hears of things. The values typed while an answer is on its way come with the next request, the
+newest of each input once; `Report::Edit` asks for a round trip per answer while the user types,
+`Report::Done` for one when they leave the input, and the default for none before the submit. A
+submit carries every value at that moment, is applied once, and a retry of its request runs no
+server function again. Two quick clicks on a button that is not `pending` yet are two submits: the
+handler checks the page's own state, as the example's delivery form does. While a server function
+runs, what the page drew before it (its button `pending`) goes down at once if the function
+waits; one that returns without waiting gives one frame, its result.
+
 **One thread.** Every instance lives in one table on one thread of its own, because a page's
 code is not `Send`. A page or server function that blocks instead of awaiting holds up every page
 the server drives, so work that blocks belongs on a blocking pool. Work spawned with
@@ -419,7 +431,7 @@ the table is one clock (`PageClock`): the system's, or in tests one the test tur
 | `idle_expiry` | 10 minutes | the page ends |
 | `sweep_every` | 30 seconds | |
 | `answer_bound` | 3 seconds | the answer ends saying the work goes on |
-| `max_body_bytes` | 1 MiB | the page ends |
+| `max_body_bytes` | 1 MiB and 64 bytes: the largest submit and the records around it (`Limits::max_events_bytes`), which is the most a client sends | the page ends |
 | `max_queued_bytes` | 4 MiB | output kept while no answer is open: the page ends |
 | `max_answer_outputs` | 64 | the answer ends; the rest goes with the next |
 | `max_requests_per_output` | 64 | also the most requests waiting for the client at once: the page ends |

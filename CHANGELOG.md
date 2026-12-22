@@ -529,6 +529,22 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `apps/rweb-browser`: `--smoke-click KEY` clicks an element of each page of a smoke run and times
   the click to the drawn answer; `tools/rweb-bench` times it for the actions page as a guest and
   driven by its server.
+- Forms on server-driven pages, with the rule for who owns an input's value kept over a network:
+  - `rweb-host`: one queue for what the user does while a page is busy (its guest in a call, or
+    its server's answer on its way): a text input's newest value takes the place of the one that
+    waits, and clicks, changes and submits are never merged or dropped (`docs/VIEW.md`,
+    section 14); `GuestInstance::max_input_bytes`, the most one call takes, with the rest sent
+    next; `guest::{started_again, not_started_again, entered}`, the notices' words;
+  - `rweb-view`: `Controls::restarted` moves what the user entered to a fresh first frame, by
+    form, kind and name, and says what has no place there (`Restarted`, `Left`);
+    `Controls::without_page`; `Limits::max_events_bytes`, the largest events request, which
+    `PageLimits::max_body_bytes` now follows;
+  - `apps/rweb-browser`: a page whose server no longer had it keeps what the user typed when it is
+    started again, with the focus and the caret; a page that cannot be started again keeps its
+    last frame with it;
+  - `examples/orders`: `RWEB_SERVER_DRIVEN=1` runs the delivery form on the server too, and the
+    server then needs no module; `tools/rweb-bench` times a submit of it (`--click` repeats);
+  - `docs/PROTOCOL.md`, section 11.8: what a server in any language does with edit counts.
 - A guest module carries the identity of the app build it belongs to, and the server refuses a
   module built from other source:
   - `rweb-macros`: `#[page]` computes the crate's build identity when the crate is compiled (a
@@ -778,3 +794,12 @@ Nothing is on crates.io; every crate has `publish = false`.
   fetch the server saw first by timing; it now waits until the first one reached the server.
 - `apps/rweb-browser`: the scroll position of a page left right after it was drawn, before its
   load reported back, was lost, and going back to it showed its top.
+- `rweb-view`: Enter in a field whose form was over the submit limit left the field's value marked
+  as reported, so the page never heard of it.
+- `rweb-host`: a page whose batch was refused, and whose next one was a patch already on its way,
+  stopped instead of waiting for the snapshot it had asked for.
+- `rweb-sdk`: events that do not decode, or hold a submit past its bound, stop the page; they were
+  left out in silence. An event whose node is gone no longer takes the later events of its record
+  along.
+- `apps/rweb-browser`: every interactive page of a tab had the same identity to the window, so a
+  field typed in before a tab's second page ran lost the keyboard when it did.

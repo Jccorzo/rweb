@@ -693,8 +693,18 @@ The body is what a host hands a guest in one input call: any number of `events`,
 error. The request carries the page's cookies as a same-site request does.
 
 The client sends at most one request at a time. What the user does meanwhile waits in the page's
-bounded queue (64 event records by default; more are dropped, newest first) and goes up together
-in the next request, in order. The first request is number 1, and each new one is one more.
+bounded queue and goes up together in the next request, in order. A newer value of a text input
+takes the place of the one that waits, and when 64 records wait (by default) a click, a change or
+a submit does nothing (`docs/VIEW.md`, section 14). A client may put each event in an `events`
+record of its own, or several in one: they mean the same. The first request is number 1, and each
+new one is one more.
+
+A request's body is at most 1,048,640 bytes: one `submit` of the largest size
+(`max_submit_bytes`, `docs/VIEW.md`, section 4) and 64 bytes for the records around it. A server
+takes a body that large; the client sends no larger one, and what does not fit goes, in order,
+with the next request. A form over the submit's own limit is refused in the browser, with the
+form's error, and nothing of it is sent. An answer to one of the page's requests that no body
+could hold goes up as a failed one.
 
 The server checks, in this order; each failure is a short plain text and changes nothing:
 
@@ -794,6 +804,13 @@ again in the same navigation, the page stays as it is, not interactive, with a n
 nothing reloads by itself. This is the rule of a stale module (section 7), decided by the same
 function.
 
+What the user entered is not lost with the instance. Until the fresh page's first frame is there
+the last frame of the old one stays, and takes what the user does. Then the values the user
+changed move to the fresh page's controls, by form, kind and name (`docs/VIEW.md`, section 14, "A
+page started again"), and the client's next request reports them. If the page cannot be loaded,
+the last frame stays with them, not interactive, and says so. Whatever was in the request that got
+the `410` is not sent again.
+
 A client that leaves a page whose instance is alive says so, best effort, and does not wait for
 the answer:
 
@@ -816,9 +833,56 @@ instance ends: `204`, or `410` when there was none.
 - the answer's three records, an answer that ends in bounded time, and a snapshot with every
   waiting request for a retry or a `resync` record;
 - `410` for every token it does not know, and the leave;
+- what section 11.8 says of controls, if any page has one;
 - the guest contract's output rules: numbers of requests that only grow, one batch per output,
   a snapshot first.
 
 It needs neither WebAssembly nor server functions over HTTP. Not in the protocol: anything the
 server sends without a request, and running such a page in an ordinary browser, where it is its
 HTML first frame, not interactive (section 3.2).
+
+### 11.8 Forms: what a server does with edit counts
+
+The user owns what they type (`docs/VIEW.md`, section 14), and a server hears of it one answer
+late. The client decides whether a write of the server applies, from one number the server hands
+back. For that to work, a server does the following, in any language. "The tree" is what the
+server's batches so far have built: what it compares its next render with.
+
+1. **Keep a count for every control**, 0 when its node is created. A node that is created again
+   (another id) starts at 0.
+2. **Take every report into the tree, in order, before the page's code sees it.** A `value`, a
+   `change`, and each field of a `submit` carry a control's node, its count and its value. If the
+   count is higher than the one kept, the tree's value becomes the reported one (`text`, `checked`
+   or `value`) and the count kept becomes the reported one. If it is not higher, the report
+   changes nothing in the tree. A count may rise by more than one from one report to the next.
+3. **Say in the next batch what was taken.** The client's copy of the tree is only what the batches
+   make it: it does not take the user's text by itself. So the next batch, whatever it is sent
+   for, starts by writing each value taken since the last one, with `edits` set to its count.
+4. **Then write a value only where the page's differs from the tree's**, with the control's `edits`
+   at the count kept. A page that keeps what the user typed therefore writes nothing more; one
+   that changes it writes the new value, based on that count. The count never goes down and is
+   never above what the client reported: either refuses the whole batch.
+5. **Do not look for the outcome.** The client drops a write the user typed past, or into an input
+   they are in, and does not say so. The tree still holds what was written. The next report says
+   what the control shows.
+6. **Never hold a value back or send it twice** to make it stick. A page that wants to rewrite what
+   the user typed does so in answer to a report of an input that reports `done`: the user has left
+   it.
+7. **A snapshot is writes too.** A snapshot for a retry or a `resync` carries every control's value
+   and its `edits` as the tree has them, with the same node ids. It takes nothing back from the
+   user, and needs no other care.
+8. **Ignore an event whose node is gone**, or that the node does not take: it raced a patch. The
+   events after it still count.
+9. **A `submit` is one event.** It carries every named control's value at that moment, so its
+   handler reads the values from it, not from earlier reports. Apply it once for its request number
+   (section 11.2): a retry is answered with a snapshot and runs nothing. Two submits in one request
+   are two; a page that must act once checks its own state, and draws its button `pending` while
+   it works.
+10. **Check it.** `max_length`, `required` and the options of a choice are shown by the client and
+    promised by no one. Bound what a submit may hold, and check the user's authority on the request
+    that carries it (section 11.2, "Authority"): a function that refuses the user ends the instance.
+
+A page started again (section 11.6) needs nothing of its own from the server: its first request
+brings a `value` or `change` for each control that kept the user's value, with a count above 0,
+and step 2 takes them. Inputs that report with the form are not reported then; their values come
+with the `submit`.

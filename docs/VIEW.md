@@ -14,9 +14,11 @@ mapping (section 9), so both give the same bytes. A second implementation of the
 side, in TypeScript (`sdk/typescript`), writes the same snapshots, patches a Rust reader applies,
 and the same HTML (section 13), for pages served from Node. There are two readers: the desktop browser
 draws the tree its batches build (`docs/BROWSER.md`), and the wasm shell replays each batch it
-accepts on the DOM (`docs/WEB.md`). Events go back as bytes too. Batches do not cross the
-network yet: producer and reader run in one process, and only bytes cross between them. The
-crate has no dependencies and builds for `wasm32-unknown-unknown`.
+accepts on the DOM (`docs/WEB.md`). Events go back as bytes too. A page that runs as its guest
+module has its producer and its reader in one process, with only bytes between them. A page whose
+logic stays on its server (`docs/PROTOCOL.md`, section 11) has them a network apart: its batches
+come down in the answers to the events that go up, and every rule here holds as it does for a
+guest. The crate has no dependencies and builds for `wasm32-unknown-unknown`.
 
 Conventions: a reader treats all input as hostile. Every length is checked against the bytes
 that remain and against its limit before anything is allocated; every failure is an error with
@@ -696,12 +698,21 @@ A dropped write is not an error and changes nothing of the control; the rest of 
 applies. The value a producer wrote stays in the tree, which is always what the producer's
 operations made it: what a control **shows** is asked of `Controls::shown`. A dropped write is
 not kept for later: a page that still wants its value writes it again, based on what it hears
-next.
+next. So a write that finds the user in the input is dropped for good, and is not tried again when
+they leave it. An author who writes to an input the user may be in (to format it, say) reports it
+with `done`: that `value` comes when the user leaves it, and a write in answer to it applies.
 
 A snapshot replaces the tree, and keeps the state of every control whose node id and element it
 keeps; its values are writes like any others. A control a snapshot brings that the reader had no
 state of (a reader that joins a page the user already changed elsewhere) starts at the count the
-snapshot carries.
+snapshot carries. The answer to a lost answer, a snapshot asked for after a refused batch, and
+the first frame of a page that a reader already shows are all such snapshots: none of them takes
+back what the user typed.
+
+Nothing of this needs the producer near. A server's write carries the count the server had seen
+when it made it, however long the answer takes, and the one decision above drops it if the user
+typed on meanwhile. What a server must do for it, in any language, is `docs/PROTOCOL.md`, section
+11.8.
 
 A select whose value names none of its options shows its first one, and that is what a submit
 carries; a radio group's chooses none.
@@ -727,6 +738,49 @@ overwritten. What it commits is one edit.
 
 `required` is shown and not enforced: what a submit without the value means is the page's to
 say. So is every other check: a submit is a user's input, and the server that gets it checks it.
+
+### What waits to be sent
+
+While a page's call runs, or an answer of its server is on its way, what the user does waits in
+one queue, the same for a guest and for a server:
+
+| What the user did | What waits already | What becomes of it |
+|---|---|---|
+| typed: a `value` | an older `value` of the same input, and no `submit` carrying the input after it | it takes that one's place in the queue: one report, the newest text, its count |
+| typed: a `value` | anything else | it goes last |
+| a click, a `change`, a `submit` | anything | it goes last; it is never merged with another or left out |
+
+A value is state, so only the newest matters; the others happened, each of them. A page may
+therefore see an input's count rise by more than one between two `value` events. A `value` typed
+after a `submit` that waits stays after it: a page that heard the newer text first would take the
+submit's older text for the newest.
+
+A click, a `change` or a `submit` that finds the queue full does nothing: the control does not
+change, and a `value` still finds room, so no typing is lost. A `submit` holds what the form
+shows when it is made. A button the page does not draw as `pending` takes a second click, and a
+second submit goes after the first: a page that must act once checks its own state in the
+handler, as it does for a guest.
+
+### A page started again
+
+A page whose server no longer has it is loaded again (`docs/PROTOCOL.md`, section 11.6). The
+fresh page is another instance, whose node ids mean nothing in the old one, and whose first frame
+knows nothing of the user. `Controls::restarted` carries the user's side over, in one place for
+every reader:
+
+| A control of the old page | In the fresh frame | What happens |
+|---|---|---|
+| the user changed | exactly one control has its form, kind and name, and the old page had one such control | the user's value stays in it. Its count goes on: the higher of the old count and one more than the frame's, so nothing the fresh page wrote so far is based on it |
+| the user changed, a choice | that control has no such option | the frame's value shows; the choice is left over |
+| the user changed | none, or several | left over |
+| the user did not change | (any) | the frame's value shows, except in a text input the user is in, which keeps its text |
+
+A form is known by its name, or its key; a control by its name, or its key if it has none. The
+focus and an input method's uncommitted text go along to the same control. What is left over is
+given back with the control's name and value (`Restarted::left`), and the reader says it to the
+user: nothing they entered goes without a word. The fresh page hears of what it was given as of
+anything entered before it ran (below). A click or a `submit` the old instance never answered is
+not sent again: only the server that is gone knew whether it had run.
 
 ### Before the page runs
 

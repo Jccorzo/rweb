@@ -371,8 +371,13 @@ compiled, and the page starts when the runtime holds it; from then on clicks go 
 and what it draws comes down. Prompts, pills, the console, links and the checks on what the page
 draws and asks for are a guest page's.
 
-- **While an answer is on its way** the tab shows as loading and the URL bar says so. Clicks made
-  meanwhile wait (at most 64) and go up together in the next request, in order.
+- **While an answer is on its way** the tab shows as loading and the URL bar says so, and nothing
+  else is added: a button is busy when the page draws it `pending`. Clicks and submits made
+  meanwhile wait (at most 64) and go up together in the next request, in order, and so does what
+  was typed: the newest text of each input, once. Typing never waits. What the page writes to an
+  input the user is in, or has typed in since, is dropped ([`VIEW.md`](VIEW.md), section 14).
+- **A form too large to send** (over 1 MiB) is refused here with a diagnostic, before anything is
+  sent; the page stays as it is.
 - **The connection failed**, or the answer did not end in time (30 seconds): the request is sent
   once more, and the server sees to it that it counts once. If that fails too, the page stops: its
   last frame stays with a banner saying why, and clicks do nothing.
@@ -380,16 +385,22 @@ draws and asks for are a guest page's.
   server's message.
 - **The server no longer has the page** (it was left alone for too long, or the server
   restarted): the tab loads it again, once per navigation, and the notice line says `This page was
-  started again: its server no longer had it.` What was typed or chosen in the page is lost. If
-  that page is gone too, it stays as it is, not interactive, and the notice line says so (`This
-  page's server does not keep it live; it does not respond to input. Load it again later.`);
-  nothing reloads by itself.
+  started again: its server no longer had it.` Its last frame shows meanwhile and takes input.
+  What the user typed or chose stays: it moves to the fresh page's controls of the same form, kind
+  and name, with the keyboard focus, the caret and an input method's text. What has no place there
+  is said on the notice line, each with its control's name (the first 200 characters; devtools
+  have the whole). A click or a submit that the lost page may have run is not sent again. If the
+  page cannot be loaded, or the user stops the load, the last frame stays with what they entered,
+  not interactive, with why; if its address brings another kind of page, what they entered is on
+  the notice line. If the page started again is gone too, it stays as it is, not interactive, and
+  the notice line says so (`This page's server does not keep it live; it does not respond to
+  input. Load it again later.`); nothing reloads by itself.
 - **Leaving** (another page, a closed tab) tells the server, without waiting for it. Closing the
   window does not: the server drops the page when it was idle for long enough. Back and forward
   load the page again, as for a guest.
 
-To see one, run the orders example with `RWEB_SERVER_DRIVEN=1`: its actions page then runs on the
-server, from the same source.
+To see one, run the orders example with `RWEB_SERVER_DRIVEN=1`: its actions page and its delivery
+form then run on the server, from the same source.
 
 ## Chrome
 
