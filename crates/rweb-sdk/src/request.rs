@@ -37,11 +37,22 @@ pub const MAX_HEADERS: usize = 64;
 pub const MAX_HEADER_BYTES: usize = 8 * 1024;
 
 /// One request's context: see the module documentation. Shared by the work run for it.
-#[derive(Debug, Default)]
+///
+/// Its `Debug` form shows header names only: their values hold cookies.
+#[derive(Default)]
 pub struct RequestContext {
     /// Header names in lowercase, with their values, in the order they came.
     headers: Vec<(String, String)>,
     refused: Mutex<Option<String>>,
+}
+
+impl std::fmt::Debug for RequestContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = self.headers.iter().map(|(n, _)| n.as_str()).collect();
+        f.debug_struct("RequestContext")
+            .field("headers", &names)
+            .finish_non_exhaustive()
+    }
 }
 
 impl RequestContext {
@@ -193,6 +204,13 @@ mod tests {
         }
         assert!(current().is_none());
         assert_eq!(ctx.refused().as_deref(), Some("first"));
+    }
+
+    #[test]
+    fn a_context_s_debug_form_shows_no_header_s_value() {
+        let ctx = RequestContext::new([("Cookie", "session=s1")]);
+        let shown = format!("{ctx:?}");
+        assert!(shown.contains("cookie") && !shown.contains("s1"), "{shown}");
     }
 
     #[test]

@@ -40,6 +40,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
@@ -50,11 +51,11 @@ use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::response::Response;
 use bytes::Bytes;
-use rweb::guest::{GuestPageDef, GuestRuntime};
+use rweb::guest::{GuestFault, GuestPageDef, GuestRuntime};
 use rweb::request::{RequestContext, enter};
 use rweb_protocol::server_page::{
-    HEADER_PAGE, HEADER_SEQ, MEDIA_INPUT, MEDIA_OUTPUT, PageToken, STATUS_OLD_SEQ, STATUS_REFUSED,
-    STATUS_UNKNOWN_PAGE, parse_seq,
+    HEADER_LEAVE, HEADER_PAGE, HEADER_SEQ, MEDIA_INPUT, MEDIA_OUTPUT, PageToken, STATUS_OLD_SEQ,
+    STATUS_REFUSED, STATUS_UNKNOWN_PAGE, parse_seq,
 };
 use rweb_view::BatchKind;
 use rweb_view::guest::answer::{AnswerRecord, ended};
@@ -360,7 +361,8 @@ struct Instance {
     token: PageToken,
     /// The `Host` its page was loaded from: its events must come from there.
     site: String,
-    rt: GuestRuntime,
+    /// The page, running.
+    rt: Running,
     phase: Phase,
     /// The last events request applied (0: none yet).
     last_seq: u64,
@@ -393,24 +395,17 @@ impl Instance {
 
     /// Runs one call of the page with `input`, in the context of the request it handles.
     fn call(&mut self, input: &[u8], limits: &PageLimits, now: Duration) -> Result<(), Ending> {
-        let out = {
-            let _entered = enter(self.ctx.clone());
-            self.rt.input(input)
-        };
-        self.after_call(out, limits, now)
+        let out = self.run(input)?;
+        self.emit(out, limits, now)
     }
 
-    fn after_call(
-        &mut self,
-        out: Result<Vec<u8>, rweb::guest::GuestFault>,
-        limits: &PageLimits,
-        now: Duration,
-    ) -> Result<(), Ending> {
-        if let Some(message) = self.ctx.refused() {
-            return Err(Ending::refused(message));
-        }
-        let out = out.map_err(|f| Ending::failed(format!("the page failed: {f}")))?;
-        self.emit(out, limits, now)
+    /// The output of one call of the page.
+    fn run(&mut self, input: &[u8]) -> Result<Vec<u8>, Ending> {
+        self.rt.run(&self.ctx, |rt| rt.input(input))
+    }
+
+    fn busy(&self) -> bool {
+        self.rt.0.as_ref().is_some_and(GuestRuntime::busy)
     }
 
     /// Sends `out` in the open answer, or keeps it for the next one; notes its requests.
@@ -422,6 +417,11 @@ impl Instance {
             .map_err(|e| Ending::failed(format!("the page's output breaks the contract: {e}")))?;
         for r in decoded.requests {
             self.outstanding.insert(r.number.get(), r);
+        }
+        if self.outstanding.len() > limits.max_requests_per_output {
+            return Err(Ending::failed(
+                "the page has more requests waiting for the browser than it may",
+            ));
         }
         if let Phase::Handling { answer, sent, .. } = &mut self.phase {
             if *sent < limits.max_answer_outputs {
@@ -458,7 +458,7 @@ impl Instance {
         else {
             return;
         };
-        let busy = self.rt.busy();
+        let busy = self.busy();
         if busy && !(deadline_passed && now >= *deadline) {
             return;
         }
@@ -473,15 +473,52 @@ impl Instance {
         self.queued.clear();
         self.queued_bytes = 0;
         let waiting: Vec<Request> = self.outstanding.values().cloned().collect();
+        let out = self.run(&encode_input(&[Input::Resync]))?;
+        self.emit(with_requests(&out, waiting, limits)?, limits, now)
+    }
+}
+
+/// A page's runtime. Dropping it runs the page's code too (what its tasks and state hold): a
+/// panic there stays there.
+struct Running(Option<GuestRuntime>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let rt = self.0.take();
+        if catch_unwind(AssertUnwindSafe(|| drop(rt))).is_err() {
+            tracing::error!("a page driven by the server panicked while it ended");
+        }
+    }
+}
+
+/// What a client is told of a panic (the details are the log's).
+const PANICKED: &str = "the page panicked";
+
+impl Running {
+    /// Runs the page's code `f` in context `ctx`: a panic, a fault, or a function refusing the
+    /// user is why the page ends.
+    fn run(
+        &mut self,
+        ctx: &Arc<RequestContext>,
+        f: impl FnOnce(&mut GuestRuntime) -> Result<Vec<u8>, GuestFault>,
+    ) -> Result<Vec<u8>, Ending> {
+        let Some(rt) = self.0.as_mut() else {
+            return Err(Ending::failed(PANICKED));
+        };
         let out = {
-            let _entered = enter(self.ctx.clone());
-            self.rt.input(&encode_input(&[Input::Resync]))
+            let _entered = enter(ctx.clone());
+            catch_unwind(AssertUnwindSafe(|| f(rt)))
         };
-        let out = match out {
-            Ok(bytes) => Ok(with_requests(&bytes, waiting, limits)?),
-            Err(f) => Err(f),
-        };
-        self.after_call(out, limits, now)
+        if let Some(message) = ctx.refused() {
+            return Err(Ending::refused(message));
+        }
+        match out {
+            Ok(out) => out.map_err(|fault| Ending::failed(format!("the page failed: {fault}"))),
+            Err(_) => {
+                tracing::error!("a page driven by the server panicked");
+                Err(Ending::failed(PANICKED))
+            }
+        }
     }
 }
 
@@ -858,6 +895,8 @@ impl Table {
         let now = self.now();
         // Expired ones go first; then, when full, the oldest idle.
         self.sweep(now);
+        // Ended only once the new page started: a page that fails ends no other.
+        let mut evicted = None;
         if self.instances.len() >= self.limits.max_instances {
             let oldest = self
                 .instances
@@ -868,7 +907,7 @@ impl Table {
                 })
                 .min();
             match oldest {
-                Some((_, id)) => self.end(id, Ending::evicted("too many pages were live")),
+                Some((_, id)) => evicted = Some(id),
                 None => return Err(NotCreated::Full),
             }
         }
@@ -880,14 +919,10 @@ impl Table {
             id,
             tx: self.wake_tx.clone(),
         })));
-        let out = {
-            let _entered = enter(ctx.clone());
-            rt.start(start)
-        };
-        if let Some(message) = ctx.refused() {
-            return Err(NotCreated::Failed(Ending::refused(message)));
-        }
-        let out = out.map_err(|f| NotCreated::Failed(Ending::failed(f.to_string())))?;
+        let mut rt = Running(Some(rt));
+        let out = rt
+            .run(&ctx, |rt| rt.start(start))
+            .map_err(NotCreated::Failed)?;
         let decoded = decode_output(&out, self.limits.max_requests_per_output)
             .map_err(|e| NotCreated::Failed(Ending::failed(format!("its first output: {e}"))))?;
         let Some((BatchKind::Snapshot, frame)) = decoded.batch else {
@@ -918,7 +953,10 @@ impl Table {
                 .emit(rest, &self.limits, now)
                 .map_err(NotCreated::Failed)?;
         }
-        let busy = requests || instance.rt.busy();
+        let busy = requests || instance.busy();
+        if let Some(id) = evicted {
+            self.end(id, Ending::evicted("too many pages were live"));
+        }
         self.by_token.insert(token.clone(), id);
         self.instances.insert(id, instance);
         Ok(Created { token, frame, busy })
@@ -1047,14 +1085,7 @@ fn apply_body(
             .collect();
         i.queued.clear();
         i.queued_bytes = 0;
-        let out = {
-            let _entered = enter(i.ctx.clone());
-            i.rt.input(&encode_input(&rest))
-        };
-        if let Some(message) = i.ctx.refused() {
-            return Err(Ending::refused(message));
-        }
-        let out = out.map_err(|f| Ending::failed(format!("the page failed: {f}")))?;
+        let out = i.run(&encode_input(&rest))?;
         // Its batch is covered by the snapshot; its requests go with it.
         let decoded = decode_output(&out, limits.max_requests_per_output)
             .map_err(|e| Ending::failed(format!("the page's output breaks the contract: {e}")))?;
@@ -1063,8 +1094,8 @@ fn apply_body(
         }
         return i.resync(limits, now);
     }
+    i.queued_bytes = 0;
     for out in std::mem::take(&mut i.queued) {
-        i.queued_bytes = 0;
         i.emit(out, limits, now)?;
     }
     i.call(body, limits, now)
@@ -1120,12 +1151,12 @@ fn unknown() -> Response {
     )
 }
 
-/// `POST` (events) and `DELETE` (leave) of [`PAGE_PATH`].
+/// A `POST` of [`rweb_protocol::server_page::PAGE_PATH`]: events, or a leave
+/// ([`HEADER_LEAVE`]).
 pub(crate) async fn exchange(pages: Option<&Pages>, req: &Parts, body: Body) -> Response {
-    let method = &req.method;
-    if method != axum::http::Method::POST && method != axum::http::Method::DELETE {
+    if req.method != axum::http::Method::POST {
         let mut res = crate::http::plain(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
-        crate::http::set(res.headers_mut(), "allow", "POST, DELETE");
+        crate::http::set(res.headers_mut(), "allow", "POST");
         return res;
     }
     // No token, another site, another origin: nothing.
@@ -1142,7 +1173,7 @@ pub(crate) async fn exchange(pages: Option<&Pages>, req: &Parts, body: Body) -> 
     if !same_origin(req, &site) {
         return refused();
     }
-    if method == axum::http::Method::DELETE {
+    if matches!(crate::http::header_str(req, HEADER_LEAVE), Ok(Some("1"))) {
         let (reply, rx) = oneshot::channel();
         return match pages.ask(Command::Leave { token, site, reply }, rx).await {
             EventsReply::Answer(_) => {
@@ -1181,15 +1212,25 @@ pub(crate) async fn exchange(pages: Option<&Pages>, req: &Parts, body: Body) -> 
     let limit = pages.limits.max_body_bytes;
     let body = match axum::body::to_bytes(body, limit).await {
         Ok(b) => b,
+        // Cut short: nothing of it is applied, and its retry carries the same number.
+        Err(e)
+            if !std::error::Error::source(&e)
+                .is_some_and(|s| s.is::<http_body_util::LengthLimitError>()) =>
+        {
+            return crate::http::plain(StatusCode::BAD_REQUEST, "the body could not be read");
+        }
         Err(_) => {
-            // Over its limit (or cut short): the instance ends, and its answer says so.
+            // Over its limit: the instance ends, and its answer says so.
             let (reply, rx) = oneshot::channel();
             return answer_response(pages.ask(Command::Broken { token, site, reply }, rx).await);
         }
     };
+    // The page's code sees the request, but not the token: it names the instance to its client
+    // only.
     let headers: Vec<(String, String)> = req
         .headers
         .iter()
+        .filter(|(n, _)| n.as_str() != HEADER_PAGE)
         .filter_map(|(n, v)| Some((n.as_str().to_owned(), v.to_str().ok()?.to_owned())))
         .collect();
     let ctx = Arc::new(RequestContext::new(

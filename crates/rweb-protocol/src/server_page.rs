@@ -6,15 +6,15 @@
 //! [`PageToken`]. The client sends the page's input records (`docs/GUEST.md`) up in a `POST` to
 //! [`PAGE_PATH`], one request at a time, numbered from 1 ([`HEADER_SEQ`]); the answer is a
 //! stream of the page's output records ([`MEDIA_OUTPUT`]). A token the server does not know is
-//! answered [`STATUS_UNKNOWN_PAGE`]. A `DELETE` of the same path tells the server the page was
-//! left.
+//! answered [`STATUS_UNKNOWN_PAGE`]. A `POST` with [`HEADER_LEAVE`] and no body tells the
+//! server the page was left.
 //!
 //! The answer's records are written and read by `rweb_view::guest::answer`.
 
 use core::fmt;
 
-/// The path of every events request (`POST`) and of a leave (`DELETE`). It names no page: the
-/// page is the token in [`HEADER_PAGE`], so the token never appears in a URL.
+/// The path of every events request and of a leave (both `POST`). It names no page: the page is
+/// the token in [`HEADER_PAGE`], so the token never appears in a URL.
 pub const PAGE_PATH: &str = "/_rweb/page";
 
 /// The request header carrying the page's token.
@@ -23,6 +23,10 @@ pub const HEADER_PAGE: &str = "x-rweb-page";
 /// The request header carrying the events request's sequence number: decimal, from 1, one more
 /// for each new request; a retry carries the number of the request it repeats.
 pub const HEADER_SEQ: &str = "x-rweb-seq";
+
+/// The request header of a leave: `1`. A leave carries the token and no sequence number or
+/// body; it is answered `204` (or [`STATUS_UNKNOWN_PAGE`]).
+pub const HEADER_LEAVE: &str = "x-rweb-leave";
 
 /// The media type of an events request's body: input records (`docs/GUEST.md`).
 pub const MEDIA_INPUT: &str = "application/x-rweb-input";

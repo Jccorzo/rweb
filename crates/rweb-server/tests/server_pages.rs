@@ -17,8 +17,8 @@ use rweb_protocol::frame::{Frame, FrameDecoder, FrameKind, FrameLimits};
 use rweb_protocol::http::MEDIA_FRAME;
 use rweb_protocol::payload::ServerPage;
 use rweb_protocol::server_page::{
-    HEADER_PAGE, HEADER_SEQ, MEDIA_INPUT, MEDIA_OUTPUT, PAGE_PATH, STATUS_OLD_SEQ, STATUS_REFUSED,
-    STATUS_UNKNOWN_PAGE,
+    HEADER_LEAVE, HEADER_PAGE, HEADER_SEQ, MEDIA_INPUT, MEDIA_OUTPUT, PAGE_PATH, STATUS_OLD_SEQ,
+    STATUS_REFUSED, STATUS_UNKNOWN_PAGE,
 };
 use rweb_server::AppBundle;
 use rweb_server::http::{Server, ServerConfig};
@@ -458,10 +458,11 @@ async fn leaving_ends_the_page() {
     let server = server_with(bundle(), config());
     let page = load(&server, "/orders/1/actions").await;
     let leave = |token: &str| {
-        Request::delete(PAGE_PATH)
+        Request::post(PAGE_PATH)
             .header(header::HOST, HOST)
             .header(header::ORIGIN, ORIGIN)
             .header(HEADER_PAGE, token)
+            .header(HEADER_LEAVE, "1")
             .body(Body::empty())
             .unwrap()
     };
@@ -503,13 +504,14 @@ async fn guarded() -> Result<&'static str, String> {
 }
 
 /// The actions page's route, drawn differently: `act` calls [`guarded`]; `work` starts work
-/// that never ends.
+/// that never ends; `headers` shows what the page sees of the request; `panic` panics.
 fn guarded_page(_: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, PageError> {
     let state = window.use_keyed_state("shown", cx, |_, _| Shown {
         text: "ready".into(),
     });
     let shown = state.read(cx).text.clone();
     let act = state.clone();
+    let headers = state.clone();
     Ok(v_flex()
         .id("root")
         .child(div().id("status").child(shown))
@@ -527,6 +529,25 @@ fn guarded_page(_: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, 
             })
             .detach();
         }))
+        .child(
+            div()
+                .id("panic")
+                .child("Panic")
+                .on_click(|_, _, _| panic!("the page panicked at db.internal")),
+        )
+        .child(
+            div()
+                .id("headers")
+                .child("Headers")
+                .on_click(move |_, _, cx| {
+                    let token = rweb::request::header(HEADER_PAGE);
+                    let host = rweb::request::header("host");
+                    headers.update(cx, |s, cx| {
+                        s.text = format!("{token:?} {host:?}");
+                        cx.notify();
+                    });
+                }),
+        )
         .child(div().id("work").child("Work").on_click(|_, _, cx| {
             cx.spawn(async move |_| std::future::pending::<()>().await)
                 .detach();
@@ -592,4 +613,112 @@ async fn an_answer_ends_at_its_time_bound_while_work_goes_on() {
     let records = records(&reading.await.unwrap());
     assert_eq!(records.last(), Some(&AnswerRecord::End { busy: true }));
     assert_eq!(server.live_pages().await, 1);
+}
+
+#[tokio::test]
+async fn a_page_that_panics_ends_alone_and_says_nothing_of_why() {
+    let server = server_with(guarded_bundle(), config());
+    let bad = load(&server, "/orders/1/actions").await;
+    let good = load(&server, "/orders/1/actions").await;
+    let answer = events(&server, &bad.token, 1, click(&bad.tree, "panic")).await;
+    let AnswerRecord::Ended { kind, message } = answer.last() else {
+        panic!("{:?}", answer.records)
+    };
+    assert_eq!(*kind, ended::FAILED);
+    assert!(!message.contains("db.internal"), "{message}");
+    // The other page, on the same thread, goes on.
+    let answer = events(&server, &good.token, 1, encode_input(&[Input::Resync])).await;
+    assert_eq!(answer.last(), &AnswerRecord::End { busy: false });
+    assert_eq!(server.live_pages().await, 1);
+}
+
+/// A body whose connection breaks after its first bytes.
+struct CutShort(Option<Vec<u8>>);
+
+impl axum::body::HttpBody for CutShort {
+    type Data = bytes::Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<bytes::Bytes>, Self::Error>>> {
+        std::task::Poll::Ready(Some(match self.0.take() {
+            Some(b) => Ok(http_body::Frame::data(b.into())),
+            None => Err(std::io::ErrorKind::ConnectionReset.into()),
+        }))
+    }
+}
+
+#[tokio::test]
+async fn a_body_cut_short_is_not_applied_and_its_retry_is() {
+    let server = server_with(bundle(), config());
+    let mut page = load(&server, "/orders/2/actions").await;
+    let body = click(&page.tree, "refresh");
+    let cut = Body::new(CutShort(Some(body[..2].to_vec())));
+    let answer = send(
+        &server,
+        events_request(Some(&page.token), 1).body(cut).unwrap(),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    let answer = events(&server, &page.token, 1, body).await;
+    assert_eq!(answer.apply(&mut page.tree), [BatchKind::Patch]);
+}
+
+#[tokio::test]
+async fn a_page_s_code_sees_the_request_but_not_the_token() {
+    let server = server_with(guarded_bundle(), config());
+    let mut page = load(&server, "/orders/1/actions").await;
+    let answer = events(&server, &page.token, 1, click(&page.tree, "headers")).await;
+    answer.apply(&mut page.tree);
+    assert_eq!(text(&page.tree, "status"), format!("None Some({HOST:?})"));
+}
+
+/// A loader that needs a signed-in user.
+fn guarded_load(
+    params: rweb_protocol::route::RouteParams,
+    wants: rweb::meta::Wants,
+) -> rweb::meta::BoxFuture<Result<rweb::meta::Loaded, rweb::meta::LoadError>> {
+    Box::pin(async move {
+        let _ = guarded().await;
+        let list = rweb_example_orders::manifest()
+            .pages()
+            .iter()
+            .find(|p| p.function == "order_actions")
+            .copied()
+            .unwrap();
+        (list.load)(params, wants).await
+    })
+}
+
+#[tokio::test]
+async fn a_loader_refusing_the_user_makes_no_page() {
+    let actions = *rweb_example_orders::manifest()
+        .pages()
+        .iter()
+        .find(|p| p.function == "order_actions")
+        .unwrap();
+    let bundle = bundle().with_page(PageMeta {
+        load: guarded_load,
+        ..actions
+    });
+    let server = server_with(bundle, config());
+    let req = Request::get("/orders/1/actions")
+        .header(header::ACCEPT, MEDIA_FRAME)
+        .header(header::HOST, HOST)
+        .body(Body::empty())
+        .unwrap();
+    let frames = frames_of(&server, req).await;
+    assert!(
+        matches!(
+            &frames[..],
+            [Frame::RouteHeader(_), Frame::ServerError(e)]
+                if e.status == 403 && e.message == "you are signed out"
+        ),
+        "{frames:?}"
+    );
+    assert_eq!(server.live_pages().await, 0);
+    let page = load_from(&server, "/orders/1/actions", HOST, Some("session=ok")).await;
+    assert_eq!(text(&page.tree, "status"), "Order #1");
 }
