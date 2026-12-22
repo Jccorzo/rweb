@@ -3,7 +3,9 @@
 //! page shown and clicked with no module asked for or compiled, the tab saying it waits while
 //! an answer is on its way, an answer that comes after the user left landing nowhere, the
 //! server told when the page goes, and a page its server no longer has loaded again once per
-//! navigation, then left as it is, not interactive.
+//! navigation, then left as it is, not interactive. Where a test needs an answer to be on its
+//! way, it holds that answer at a gate on the network thread: nothing depends on how fast the
+//! server is.
 
 #[allow(dead_code)]
 #[path = "../../../examples/orders/tests/support/mod.rs"]
@@ -27,11 +29,12 @@ use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::guest::{
     GuestEngine, GuestModule, NOT_LIVE, STARTED_AGAIN, StopReason, VerifiedModule,
 };
-use rweb_runtime::native::NativeConfig;
-use rweb_runtime::transport::LocalFuture;
+use rweb_runtime::native::{NativeConfig, NativeFetcher};
+use rweb_runtime::transport::{FetchError, Fetcher, LocalFuture, Method, Request, Response};
 use rweb_runtime::{Runtime, RuntimeLimits};
 use rweb_server::http::{Server, ServerConfig};
 use rweb_server::pages::{ManualClock, PageLimits};
+use tokio::sync::watch;
 
 const ACTIONS: &str = "/orders/1/actions";
 
@@ -67,12 +70,38 @@ impl GuestEngine for Untouched {
     }
 }
 
-/// The example, driving its actions page, with a clock the test turns; and a tab.
+/// The browser's fetcher, with a gate: while it is shut, the answer to an events request has
+/// left the server and reaches nothing.
+struct Gated {
+    inner: Rc<dyn Fetcher>,
+    open: watch::Receiver<bool>,
+}
+
+impl Fetcher for Gated {
+    fn fetch(&self, request: Request) -> LocalFuture<Result<Response, FetchError>> {
+        let events = request.method == Method::Post
+            && request.url.ends_with(rweb_protocol::server_page::PAGE_PATH);
+        let answer = self.inner.fetch(request);
+        let mut open = self.open.clone();
+        Box::pin(async move {
+            let answer = answer.await;
+            if events {
+                // A world that is gone holds nothing: its sender's end opens the gate.
+                let _ = open.wait_for(|open| *open).await;
+            }
+            answer
+        })
+    }
+}
+
+/// The example, driving its actions page, with a clock the test turns and a gate it shuts;
+/// and a tab.
 struct World {
     rt: tokio::runtime::Runtime,
     server: Server,
     origin: String,
     clock: Arc<ManualClock>,
+    gate: watch::Sender<bool>,
     runtime: Rc<Runtime>,
     tab: BrowserTab,
 }
@@ -92,8 +121,16 @@ impl World {
         let origin = rt
             .block_on(support::Running::start(server.clone()))
             .origin();
-        let fetcher =
-            ThreadedFetcher::native(NativeConfig::default(), CookieJar::default()).unwrap();
+        let (gate, open) = watch::channel(true);
+        let fetcher = ThreadedFetcher::spawn(move || {
+            let inner =
+                NativeFetcher::new(NativeConfig::default()).with_cookies(CookieJar::default());
+            Rc::new(Gated {
+                inner: Rc::new(inner),
+                open,
+            })
+        })
+        .unwrap();
         let runtime = Rc::new(
             rweb_browser::runtime(
                 Rc::new(fetcher),
@@ -109,6 +146,7 @@ impl World {
             server,
             origin,
             clock,
+            gate,
             runtime,
             tab,
         }
@@ -164,6 +202,21 @@ impl World {
         self.rt.block_on(self.server.live_pages())
     }
 
+    /// Clicks `key` and polls its tasks once: the events are at the server, and their answer
+    /// waits at the gate until [`World::release`].
+    fn click_held(&mut self, key: &str) -> Tasks {
+        self.gate.send_replace(false);
+        let Tasks { tab, mut future } = self.tab.click(key).unwrap_or_else(|d| panic!("{d}"));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(future.as_mut().poll(&mut cx).is_pending());
+        Tasks { tab, future }
+    }
+
+    /// Lets the held answer through.
+    fn release(&self) {
+        self.gate.send_replace(true);
+    }
+
     /// The server's pages all sit idle past their expiry.
     fn expire(&self) {
         self.clock
@@ -211,10 +264,7 @@ fn the_actions_page_driven_by_its_server_needs_no_module() {
 fn the_tab_loads_while_an_answer_is_on_its_way() {
     let mut w = World::new();
     w.open(ACTIONS);
-    let Tasks { tab, mut future } = w.tab.click("refresh").unwrap();
-    // One poll sends the request; its answer is read by a later one.
-    let mut cx = Context::from_waker(Waker::noop());
-    assert!(future.as_mut().poll(&mut cx).is_pending());
+    let Tasks { tab, future } = w.click_held("refresh");
     assert!(
         matches!(
             w.tab.load_state(),
@@ -226,6 +276,7 @@ fn the_tab_loads_while_an_answer_is_on_its_way() {
         "{:?}",
         w.tab.load_state()
     );
+    w.release();
     let result = block_on(future);
     assert!(w.tab.tasks_done(tab, result).is_none());
     assert!(matches!(w.tab.load_state(), LoadState::Ready { .. }));
@@ -235,10 +286,9 @@ fn the_tab_loads_while_an_answer_is_on_its_way() {
 fn an_answer_after_the_user_left_lands_nowhere_and_the_server_is_told() {
     let mut w = World::new();
     w.open(ACTIONS);
-    let Tasks { tab, mut future } = w.tab.click("refresh").unwrap();
-    let mut cx = Context::from_waker(Waker::noop());
-    assert!(future.as_mut().poll(&mut cx).is_pending());
+    let Tasks { tab, future } = w.click_held("refresh");
     w.open("/orders/2");
+    w.release();
     let result = block_on(future);
     assert!(w.tab.tasks_done(tab, result).is_none());
     assert_eq!(w.tab.producer(), Some(Producer::Data));
