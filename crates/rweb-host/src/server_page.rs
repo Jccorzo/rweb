@@ -13,6 +13,13 @@
 //! The rules are here, once; what carries the bytes is its embedder's ([`ServerLink`]): the
 //! client runtime's is its fetcher, the wasm shell's the browser's `fetch`.
 //!
+//! # Opening
+//!
+//! A page's stream starts its instance on the server and brings its token. The client runtime
+//! reads it as it reads every page's; a client that knows its page runs on the server, because
+//! the page's HTML said so (the wasm shell), asks for the same stream ([`stream_headers`]) and
+//! reads it with [`open`], which takes nothing but such a page.
+//!
 //! # The exchange, on this side
 //!
 //! One request at a time (the driver makes one call at a time; clicks made meanwhile wait in
@@ -39,14 +46,20 @@
 //! # Leaving
 //!
 //! When the page goes while its server still has it, a leave (a request with
-//! [`HEADER_LEAVE`]) is handed to its embedder ([`ServerLink::leave`]): best effort, never
-//! waited for.
+//! [`HEADER_LEAVE`]) is handed to its embedder ([`ServerLink::leave`]), once: best effort,
+//! never waited for. A page goes when it is dropped, or when its embedder says so
+//! ([`RemotePage::leave`]): then the exchange is over at once, an answer still on its way lands
+//! nowhere, and nothing is sent again.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use rweb_protocol::FrameLimits;
+use rweb_protocol::caps::CapabilityMask;
+use rweb_protocol::frame::{Frame, FrameDecoder};
+use rweb_protocol::http::{HEADER_MODE, MEDIA_FRAME, RequestMode};
 use rweb_protocol::server_page::{
     HEADER_LEAVE, HEADER_PAGE, HEADER_SEQ, MAX_SEQ, MEDIA_INPUT, MEDIA_OUTPUT, PAGE_PATH,
     PageToken, STATUS_REFUSED, STATUS_UNKNOWN_PAGE,
@@ -129,6 +142,19 @@ pub struct ServerAnswer {
     pub body: Box<dyn AnswerBody>,
 }
 
+impl ServerAnswer {
+    /// Its media type, lowercase, without parameters.
+    fn media(&self) -> Option<String> {
+        self.content_type.as_deref().map(|v| {
+            v.split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase()
+        })
+    }
+}
+
 /// The body of an answer, chunk by chunk.
 pub trait AnswerBody {
     /// The next chunk; `None` at its end; an error when the connection failed before it.
@@ -160,25 +186,172 @@ pub trait ServerLink {
 /// The page `start` brought, as a module whose one instance is the page's instance on its
 /// server, reached over `link` within `limits` (see the module documentation): what
 /// [`crate::guest::GuestDriver::compiled`] drives. Nothing is sent until it is settled and has
-/// input.
+/// input. For an embedder that lets a page go by dropping it; one that must say so at a moment
+/// of its own keeps the [`RemotePage`].
 pub fn remote_module(
     link: Rc<dyn ServerLink>,
     start: ServerPageStart,
     limits: ServerPageLimits,
 ) -> Rc<dyn GuestModule> {
-    Rc::new(ServerModule(Rc::new(Remote {
-        link,
-        limits,
-        token: start.token,
-        frame: RefCell::new(Some(start.frame)),
-        busy_at_start: start.busy,
-        exchange: RefCell::new(Exchange::Idle),
-        seq: Cell::new(0),
-        highest: Cell::new(0),
-        pending: Cell::new(false),
-        instantiated: Cell::new(false),
-        live: Cell::new(true),
-    })))
+    RemotePage::new(link, start, limits).module()
+}
+
+/// A page driven by its server, as its embedder holds it beside the driver.
+#[derive(Clone)]
+pub struct RemotePage(Rc<Remote>);
+
+impl RemotePage {
+    /// The page `start` brought, reached over `link` within `limits`.
+    pub fn new(link: Rc<dyn ServerLink>, start: ServerPageStart, limits: ServerPageLimits) -> Self {
+        Self(Rc::new(Remote {
+            link,
+            limits,
+            token: start.token,
+            frame: RefCell::new(Some(start.frame)),
+            busy_at_start: start.busy,
+            exchange: RefCell::new(Exchange::Idle),
+            seq: Cell::new(0),
+            highest: Cell::new(0),
+            pending: Cell::new(false),
+            instantiated: Cell::new(false),
+            live: Cell::new(true),
+        }))
+    }
+
+    /// The module whose one instance is this page's (see [`remote_module`]).
+    pub fn module(&self) -> Rc<dyn GuestModule> {
+        Rc::new(ServerModule(self.0.clone()))
+    }
+
+    /// The page goes now: its server is told, once, if it still has it, and the exchange is
+    /// over ([`StopReason::Ended`]), whatever of it was on its way.
+    pub fn leave(&self) {
+        if let Some(leave) = self.0.departure() {
+            self.0.link.leave(leave);
+        }
+        self.0.set(Exchange::Over(StopReason::Ended));
+    }
+}
+
+/// The headers of the request (`GET`, with the page's cookies) for the stream of a page driven
+/// by its server, from a client that runs no guest module: the whole stream, not its frame
+/// alone. Its answer must come from the server itself: each names an instance of its own.
+pub fn stream_headers() -> Vec<(String, String)> {
+    vec![
+        ("accept".into(), MEDIA_FRAME.into()),
+        (HEADER_MODE.into(), RequestMode::Full.as_str().into()),
+    ]
+}
+
+/// A page driven by its server, as its stream opened it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Opened {
+    /// The route pattern the server answered with (`/orders/{id}/actions`). An embedder that
+    /// shows a page of another route already must not show this one in its place.
+    pub route: String,
+    /// The capabilities the page asks for.
+    pub capabilities: CapabilityMask,
+    /// What the page starts from.
+    pub start: ServerPageStart,
+}
+
+/// Reads the stream of a page driven by its server from `answer` (that of a request with
+/// [`stream_headers`]), within `limits`, until it named the page's instance; `deadline`, when
+/// there is one, bounds all of it, from the sending of the request on.
+///
+/// The bytes are as untrusted as a guest's: the frame decoder's bounds and order, the same
+/// decompression ([`crate::stream::decompress`]) and nothing but the frames of such a page. A
+/// server that no longer drives the page (its stream announces a module, holds a page's data
+/// or ends without naming an instance) has no page to open.
+pub async fn open(
+    answer: impl Future<Output = Result<ServerAnswer, String>>,
+    mut deadline: Option<LocalFuture<()>>,
+    limits: &FrameLimits,
+) -> Result<Opened, StopReason> {
+    bounded(read_stream(answer, limits), &mut deadline)
+        .await
+        .unwrap_or_else(|PastBound| Err(StopReason::ServerSilent(PAST_BOUND.into())))
+}
+
+/// [`open`], without its time bound.
+async fn read_stream(
+    answer: impl Future<Output = Result<ServerAnswer, String>>,
+    limits: &FrameLimits,
+) -> Result<Opened, StopReason> {
+    let malformed = |why: String| StopReason::MalformedOutput(format!("the page's stream: {why}"));
+    let mut answer = answer.await.map_err(StopReason::ServerSilent)?;
+    match answer.status {
+        200 => {}
+        STATUS_REFUSED => return Err(refused()),
+        s => return Err(StopReason::ServerSilent(format!("it answered {s}"))),
+    }
+    if answer.media().as_deref() != Some(MEDIA_FRAME) {
+        return Err(StopReason::ServerSilent(
+            "its answer is not a page's stream".into(),
+        ));
+    }
+    let mut decoder = FrameDecoder::new(*limits);
+    let mut header = None;
+    let mut first = None;
+    loop {
+        let chunk = match std::future::poll_fn(|cx| answer.body.poll_next(cx)).await {
+            Some(Ok(bytes)) => bytes,
+            Some(Err(e)) => return Err(StopReason::ServerSilent(e)),
+            None => {
+                decoder.finish().map_err(|e| malformed(e.to_string()))?;
+                return Err(not_driven());
+            }
+        };
+        let mut input = &chunk[..];
+        while let Some(frame) = decoder
+            .feed(&mut input)
+            .map_err(|e| malformed(e.to_string()))?
+        {
+            match frame {
+                Frame::RouteHeader(h) => header = Some(h),
+                Frame::FirstFrame(c) => {
+                    first = Some(
+                        crate::stream::decompress(&c, limits)
+                            .map_err(|e| malformed(e.to_string()))?,
+                    );
+                }
+                Frame::ServerPage(page) => {
+                    // The decoder lets it come only after both.
+                    let (Some(header), Some(frame)) = (header, first) else {
+                        return Err(malformed("it names a page before showing it".into()));
+                    };
+                    return Ok(Opened {
+                        route: header.target,
+                        capabilities: header.capabilities,
+                        start: ServerPageStart {
+                            token: page.token,
+                            frame,
+                            busy: page.busy,
+                        },
+                    });
+                }
+                Frame::ServerError(e) if e.status == STATUS_REFUSED => {
+                    return Err(StopReason::ServerRefused(e.message));
+                }
+                Frame::ServerError(e) => return Err(StopReason::ServerEnded(e.message)),
+                Frame::GuestModule(_)
+                | Frame::GuestInput(_)
+                | Frame::GuestBytes(_)
+                | Frame::Document(_)
+                | Frame::Scene(_) => return Err(not_driven()),
+            }
+        }
+    }
+}
+
+/// Why a request of the page answered [`STATUS_REFUSED`] ends it.
+fn refused() -> StopReason {
+    StopReason::ServerRefused("it refused this page's request".into())
+}
+
+/// Why a stream that names no instance opens no page.
+fn not_driven() -> StopReason {
+    StopReason::ServerSilent("it no longer runs this page".into())
 }
 
 /// Where a page's exchange with its server is: the one representation, moved by
@@ -299,8 +472,12 @@ impl Remote {
         }
     }
 
-    /// Sends events request `seq` with `input`; on success, its answer is being read.
+    /// Sends events request `seq` with `input`; on success, its answer is being read. A page
+    /// that is over (it was left while an answer was awaited) sends nothing more.
     async fn send(self: &Rc<Self>, seq: u64, input: Vec<u8>, retried: bool) -> Result<(), Broken> {
+        if let Some(r) = self.over_reason() {
+            return Err(Broken::Over(r));
+        }
         let up = input.len();
         let request = ServerRequest {
             path: PAGE_PATH,
@@ -322,9 +499,7 @@ impl Remote {
             200 => {}
             STATUS_UNKNOWN_PAGE => return Err(Broken::Over(StopReason::ServerGone)),
             STATUS_REFUSED => {
-                return Err(Broken::Over(StopReason::ServerRefused(
-                    "it refused this page's request".into(),
-                )));
+                return Err(Broken::Over(refused()));
             }
             s if s >= 500 => return Err(Broken::Lost(format!("it answered {s}"))),
             s => {
@@ -333,14 +508,7 @@ impl Remote {
                 ))));
             }
         }
-        let media = answer.content_type.as_deref().map(|v| {
-            v.split(';')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .to_ascii_lowercase()
-        });
-        if media.as_deref() != Some(MEDIA_OUTPUT) {
+        if answer.media().as_deref() != Some(MEDIA_OUTPUT) {
             return Err(Broken::Over(StopReason::ServerSilent(
                 "its answer is not an events answer".into(),
             )));
@@ -513,10 +681,9 @@ impl Remote {
 
     /// The leave of this page, if its server still has it.
     fn departure(&self) -> Option<ServerRequest> {
-        if !self.live.get() || !self.instantiated.get() {
+        if !self.live.replace(false) {
             return None;
         }
-        self.live.set(false);
         Some(ServerRequest {
             path: PAGE_PATH,
             headers: vec![
@@ -530,7 +697,11 @@ impl Remote {
 
 impl Drop for Remote {
     fn drop(&mut self) {
-        if let Some(leave) = self.departure() {
+        // One that was never driven is not told to leave: only an embedder that opened it
+        // knows it had it ([`RemotePage::leave`]).
+        if self.instantiated.get()
+            && let Some(leave) = self.departure()
+        {
             self.link.leave(leave);
         }
     }

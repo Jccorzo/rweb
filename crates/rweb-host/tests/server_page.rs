@@ -11,18 +11,25 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use rweb_host::guest::{
-    Begun, GuestDriver, GuestHost, GuestLimits, GuestPageInfo, GuestSetup, GuestState, StopReason,
+    Begun, GuestDriver, GuestHost, GuestLimits, GuestModule, GuestPageInfo, GuestSetup, GuestState,
+    StopReason,
 };
 use rweb_host::server_page::{
-    AnswerBody, ServerAnswer, ServerLink, ServerPageLimits, ServerPageStart, ServerRequest,
-    remote_module,
+    ANSWER_TIME, AnswerBody, Opened, RemotePage, ServerAnswer, ServerLink, ServerPageLimits,
+    ServerPageStart, ServerRequest, open, remote_module, stream_headers,
 };
 use rweb_host::{LocalFuture, PageId};
-use rweb_protocol::Capability;
+use rweb_protocol::caps::CapabilityMask;
+use rweb_protocol::frame::{Compressed, Frame, FrameEncoder, StreamFlags};
+use rweb_protocol::http::{HEADER_GUESTS, HEADER_MODE, MEDIA_FRAME};
+use rweb_protocol::payload::{
+    GuestBytes, GuestModule as Announced, RouteHeader, ServerError, ServerPage,
+};
 use rweb_protocol::server_page::{
     HEADER_LEAVE, HEADER_PAGE, HEADER_SEQ, MEDIA_INPUT, MEDIA_OUTPUT, PAGE_PATH, PageToken,
     STATUS_OLD_SEQ, STATUS_REFUSED, STATUS_UNKNOWN_PAGE,
 };
+use rweb_protocol::{Capability, FrameLimits};
 use rweb_view::guest::answer::{AnswerRecord, ended};
 use rweb_view::guest::{Command, Input, Logs, Output, Request, Response, decode_input};
 use rweb_view::vocab::Outcome;
@@ -222,6 +229,15 @@ fn bytes_of(records: &[AnswerRecord]) -> Vec<u8> {
     out
 }
 
+/// What the page's stream brought.
+fn page_start(busy: bool) -> ServerPageStart {
+    ServerPageStart {
+        token: PageToken::parse(TOKEN).unwrap(),
+        frame: snapshot(0),
+        busy,
+    }
+}
+
 /// An open page and its link.
 struct Live {
     link: Rc<Link>,
@@ -245,12 +261,23 @@ impl Live {
 
     fn unstarted(busy: bool, limits: ServerPageLimits) -> Self {
         let link = Rc::new(Link::default());
+        let module = remote_module(link.clone(), page_start(busy), limits);
+        Self::driving(link, module)
+    }
+
+    /// Started, and held beside the driver as an embedder that says when it leaves holds it.
+    fn held() -> (Self, RemotePage) {
+        let link = Rc::new(Link::default());
+        let limits = ServerPageLimits::of(&GuestLimits::DEFAULT);
+        let page = RemotePage::new(link.clone(), page_start(false), limits);
+        let live = Self::driving(link, page.module());
+        run(live.driver.start());
+        assert_eq!(live.shown(), "0");
+        (live, page)
+    }
+
+    fn driving(link: Rc<Link>, module: Rc<dyn GuestModule>) -> Self {
         let host = Rc::new(Host::default());
-        let start = ServerPageStart {
-            token: PageToken::parse(TOKEN).unwrap(),
-            frame: snapshot(0),
-            busy,
-        };
         let setup = GuestSetup {
             page: PageId(1),
             origin: "http://site.test".into(),
@@ -259,7 +286,6 @@ impl Live {
             limits: GuestLimits::DEFAULT,
             max_input_bytes: 1 << 20,
         };
-        let module = remote_module(link.clone(), start, limits);
         let driver = Rc::new(GuestDriver::compiled(module, setup, host.clone()));
         Self { link, host, driver }
     }
@@ -334,6 +360,226 @@ fn events_in(r: &ServerRequest) -> usize {
     let input = decode_input(&r.body).unwrap();
     let events = input.iter().filter(|i| matches!(i, Input::Events(_)));
     events.count()
+}
+
+// ---- opening --------------------------------------------------------------------------------
+
+const ROUTE: &str = "/counters/{id}";
+
+fn route() -> Frame {
+    Frame::RouteHeader(RouteHeader {
+        target: ROUTE.into(),
+        capabilities: CapabilityMask::from_iter([Capability::OriginKvStore]),
+    })
+}
+
+fn compressed(raw: &[u8]) -> Compressed {
+    let level = ruzstd::encoding::CompressionLevel::Fastest;
+    Compressed {
+        uncompressed_len: raw.len() as u32,
+        bytes: ruzstd::encoding::compress_to_vec(raw, level),
+    }
+}
+
+fn first_frame() -> Frame {
+    Frame::FirstFrame(compressed(&snapshot(0)))
+}
+
+fn names_the_page(busy: bool) -> Frame {
+    let token = PageToken::parse(TOKEN).unwrap();
+    Frame::ServerPage(ServerPage { token, busy })
+}
+
+fn fails(status: u16) -> Frame {
+    let message = "why".into();
+    Frame::ServerError(ServerError { status, message })
+}
+
+fn stream(frames: &[Frame]) -> Vec<u8> {
+    let mut encoder = FrameEncoder::new(StreamFlags::NONE);
+    for f in frames {
+        encoder.push(f).unwrap();
+    }
+    encoder.take_bytes()
+}
+
+/// Opens a page from an answer with `status`, `media` and what `pipe` is fed, all of it in.
+fn opened(status: u16, media: Option<&str>, pipe: &Pipe) -> Result<Opened, StopReason> {
+    let answer = ServerAnswer {
+        status,
+        content_type: media.map(str::to_owned),
+        body: Box::new(Piped(pipe.clone())),
+    };
+    opened_from(Ok(answer))
+}
+
+fn opened_from(answer: Result<ServerAnswer, String>) -> Result<Opened, StopReason> {
+    let answer = std::future::ready(answer);
+    let mut found = None;
+    run(async { found = Some(open(answer, None, &FrameLimits::DEFAULT).await) });
+    found.unwrap()
+}
+
+#[test]
+fn a_page_opens_from_its_stream_as_the_bytes_come() {
+    let headers = stream_headers();
+    let named = |n: &str| headers.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone());
+    assert_eq!(named("accept").as_deref(), Some(MEDIA_FRAME));
+    assert_eq!(named(HEADER_MODE).as_deref(), Some("full"));
+    assert_eq!(named(HEADER_GUESTS), None, "it runs no module");
+    for busy in [false, true] {
+        let bytes = stream(&[route(), first_frame(), names_the_page(busy)]);
+        // Byte by byte, and nothing after the frame that names the page is waited for.
+        let pipe = Pipe::default();
+        for b in &bytes {
+            pipe.push(&[*b]);
+        }
+        let page = opened(200, Some(MEDIA_FRAME), &pipe).unwrap();
+        assert_eq!(page.route, ROUTE);
+        assert!(page.capabilities.contains(Capability::OriginKvStore));
+        assert_eq!(page.start, page_start(busy));
+        assert!(pipe.dropped(), "the rest of the stream is not wanted");
+    }
+}
+
+#[test]
+fn a_stream_that_is_not_such_a_page_s_opens_nothing() {
+    let announced = Frame::GuestModule(Announced {
+        module: [7; 32],
+        size: 10,
+        contract: 1,
+        level: 1,
+        bytes: GuestBytes::Address,
+    });
+    let bomb = Frame::FirstFrame(Compressed {
+        uncompressed_len: 10,
+        ..compressed(&vec![0; 1 << 20])
+    });
+    let whole = stream(&[route(), first_frame(), names_the_page(false)]);
+    let mut other_major = whole.clone();
+    other_major[4] += 1;
+    let mut huge = stream(&[route()]);
+    huge.extend([0x44, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
+    #[derive(Debug, PartialEq)]
+    enum Why {
+        Refused,
+        Ended,
+        Silent,
+        Malformed,
+    }
+    let of = |r: StopReason| match r {
+        StopReason::ServerRefused(_) => Why::Refused,
+        StopReason::ServerEnded(_) => Why::Ended,
+        StopReason::ServerSilent(_) => Why::Silent,
+        StopReason::MalformedOutput(_) => Why::Malformed,
+        other => panic!("{other:?}"),
+    };
+    let ok = Some(MEDIA_FRAME);
+    for (what, status, media, bytes, why) in [
+        ("no such page", 404, ok, stream(&[fails(404)]), Why::Silent),
+        ("a server that failed", 503, ok, whole.clone(), Why::Silent),
+        ("a refusal", STATUS_REFUSED, None, vec![], Why::Refused),
+        ("HTML", 200, Some("text/html"), whole.clone(), Why::Silent),
+        ("no media type", 200, None, whole.clone(), Why::Silent),
+        (
+            "a loader that failed",
+            200,
+            ok,
+            stream(&[route(), fails(500)]),
+            Why::Ended,
+        ),
+        (
+            "a loader that refused",
+            200,
+            ok,
+            stream(&[route(), fails(403)]),
+            Why::Refused,
+        ),
+        (
+            "a page a guest runs",
+            200,
+            ok,
+            stream(&[announced, route()]),
+            Why::Silent,
+        ),
+        (
+            "a page nothing runs",
+            200,
+            ok,
+            stream(&[route(), first_frame()]),
+            Why::Silent,
+        ),
+        ("nothing", 200, ok, vec![], Why::Malformed),
+        ("not frames", 200, ok, vec![b'<'; 64], Why::Malformed),
+        ("another major", 200, ok, other_major, Why::Malformed),
+        (
+            "a stream cut short",
+            200,
+            ok,
+            whole[..whole.len() - 1].to_vec(),
+            Why::Malformed,
+        ),
+        ("a frame over the limit", 200, ok, huge, Why::Malformed),
+        (
+            "a frame larger than it says",
+            200,
+            ok,
+            stream(&[route(), bomb]),
+            Why::Malformed,
+        ),
+    ] {
+        let pipe = Pipe::default();
+        pipe.push(&bytes);
+        pipe.close();
+        match opened(status, media, &pipe) {
+            Ok(page) => panic!("{what} opened {page:?}"),
+            Err(reason) => assert_eq!(of(reason), why, "{what}"),
+        }
+        assert!(pipe.dropped(), "{what}");
+    }
+    // The connection fails, before the answer or in it.
+    let failed = opened_from(Err("the connection failed".into()));
+    assert_eq!(of(failed.unwrap_err()), Why::Silent);
+    let pipe = Pipe::default();
+    pipe.push(&whole[..20]);
+    pipe.fail();
+    let failed = opened(200, ok, &pipe);
+    assert_eq!(of(failed.unwrap_err()), Why::Silent);
+}
+
+#[test]
+fn a_stream_that_never_names_its_page_is_given_up_on_at_its_time_bound() {
+    let link = Link::default();
+    let never = Pipe::default();
+    never.push(&stream(&[route(), first_frame()]));
+    let begun = ServerAnswer {
+        status: 200,
+        content_type: Some(MEDIA_FRAME.into()),
+        body: Box::new(Piped(never.clone())),
+    };
+    type Answered = LocalFuture<Result<ServerAnswer, String>>;
+    let no_end: Answered = Box::pin(std::future::ready(Ok(begun)));
+    let no_head: Answered = Box::pin(std::future::pending());
+    for answer in [no_end, no_head] {
+        let deadline = link.after(ANSWER_TIME);
+        let found = Rc::new(RefCell::new(None));
+        let mut work: Work = {
+            let found = found.clone();
+            Box::pin(async move {
+                let page = open(answer, deadline, &FrameLimits::DEFAULT).await;
+                *found.borrow_mut() = Some(page);
+            })
+        };
+        assert!(poll_once(&mut work).is_none());
+        link.timers.borrow().last().unwrap().1.set(true);
+        assert!(poll_once(&mut work).is_some());
+        let found = found.borrow_mut().take().unwrap();
+        assert!(
+            matches!(found, Err(StopReason::ServerSilent(_))),
+            "{found:?}"
+        );
+    }
+    assert!(never.dropped());
 }
 
 // ---- the exchange ---------------------------------------------------------------------------
@@ -710,4 +956,72 @@ fn a_page_its_server_does_not_have_sends_no_leave() {
         l.script(Script::Fails);
     };
     assert_eq!(leaves(&silent), 1);
+}
+
+#[test]
+fn a_page_left_while_its_answer_is_on_its_way_is_over_at_once() {
+    // Its answer lost after that is not asked for again; one that comes lands nowhere.
+    for comes in [true, false] {
+        let (live, page) = Live::held();
+        let late = live.answer();
+        live.click();
+        let mut work = live.settle();
+        assert!(poll_once(&mut work).is_none());
+        page.leave();
+        assert_eq!(live.link.left.borrow().len(), 1);
+        if comes {
+            late.push(&bytes_of(&[patch(1), BUSY]));
+        } else {
+            late.fail();
+        }
+        assert!(poll_once(&mut work).is_some());
+        assert_eq!(live.shown(), "0");
+        assert_eq!(live.numbers(), ["1"]);
+        assert!(!live.driver.has_work());
+        // Nor is anything sent after it, a leave included.
+        live.driver.click(node(3));
+        run(live.driver.settle());
+        page.leave();
+        assert_eq!(live.numbers(), ["1"]);
+        assert_eq!(live.stopped(), StopReason::Ended);
+        assert_eq!(
+            live.driver.banner(),
+            None,
+            "a page that was left says nothing"
+        );
+        let link = live.link.clone();
+        drop((live, page));
+        assert_eq!(link.left.borrow().len(), 1);
+    }
+}
+
+#[test]
+fn a_page_left_before_its_request_is_answered_sends_no_second_try() {
+    let (live, page) = Live::held();
+    live.script(Script::Never);
+    live.click();
+    let mut work = live.settle();
+    assert!(poll_once(&mut work).is_none());
+    page.leave();
+    // The time bound of the first try passes: the page is over, so there is no other.
+    live.time_passes();
+    assert!(poll_once(&mut work).is_some());
+    assert_eq!(live.numbers(), ["1"]);
+    assert_eq!(live.stopped(), StopReason::Ended);
+}
+
+#[test]
+fn a_page_opened_and_never_driven_can_still_be_left() {
+    let link = Rc::new(Link::default());
+    let limits = ServerPageLimits::of(&GuestLimits::DEFAULT);
+    let page = RemotePage::new(link.clone(), page_start(false), limits);
+    page.leave();
+    assert_eq!(link.left.borrow().len(), 1);
+    // One its server no longer has is not left.
+    let (live, page) = Live::held();
+    live.script(Script::Answer(STATUS_UNKNOWN_PAGE, None, Pipe::default()));
+    live.click_and_settle();
+    page.leave();
+    assert!(live.link.left.borrow().is_empty());
+    assert_eq!(live.stopped(), StopReason::ServerGone);
 }
