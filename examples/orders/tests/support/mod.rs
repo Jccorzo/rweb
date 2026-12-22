@@ -123,19 +123,23 @@ pub fn runtime(fetcher: Rc<dyn Fetcher>) -> Runtime {
     Runtime::new(fetcher, Rc::new(DefaultEmbedder), RuntimeLimits::DEFAULT)
 }
 
-/// The actions page's input as the first version's server gives it: no props, and the
+/// An interactive page's input as the first version's server gives it: no props, and the
 /// schema of each server function.
-pub fn actions_input() -> Vec<u8> {
+pub fn page_input() -> Vec<u8> {
     let server = server();
-    let schemas = ["orders::load_order", "orders::cancel_order"]
-        .into_iter()
-        .map(|n| {
-            let schema = server
-                .schema(&rweb_protocol::RpcName::parse(n).unwrap())
-                .unwrap();
-            (n.to_owned(), schema.as_u64())
-        })
-        .collect();
+    let schemas = [
+        "orders::load_order",
+        "orders::cancel_order",
+        "orders::save_delivery",
+    ]
+    .into_iter()
+    .map(|n| {
+        let schema = server
+            .schema(&rweb_protocol::RpcName::parse(n).unwrap())
+            .unwrap();
+        (n.to_owned(), schema.as_u64())
+    })
+    .collect();
     postcard::to_allocvec(&rweb::guest::PageInput {
         props: Vec::new(),
         schemas,
@@ -143,9 +147,14 @@ pub fn actions_input() -> Vec<u8> {
     .unwrap()
 }
 
-/// The actions page of order `id` as a guest page of `rt` for `origin`: the example's module
-/// on the Wasmtime engine, started and settled.
+/// The actions page of order `id` as a guest page; see [`order_guest`].
 pub async fn actions_guest(rt: &Runtime, origin: &str, id: u64) -> GuestPage {
+    order_guest(rt, origin, "/orders/{id}/actions", id).await
+}
+
+/// The interactive page `route` of order `id` as a guest page of `rt` for `origin`: the
+/// example's module on the Wasmtime engine, started and settled.
+pub async fn order_guest(rt: &Runtime, origin: &str, route: &str, id: u64) -> GuestPage {
     let bytes = orders_module();
     let module = VerifiedModule::verify(ModuleHash::of(&bytes), bytes, 16 << 20).unwrap();
     let page = rt
@@ -154,11 +163,11 @@ pub async fn actions_guest(rt: &Runtime, origin: &str, id: u64) -> GuestPage {
             Rc::new(rweb_guest::WasmtimeEngine::new().unwrap()),
             module,
             GuestPageInfo {
-                route: "/orders/{id}/actions".into(),
-                path: format!("/orders/{id}/actions"),
+                route: route.into(),
+                path: route.replace("{id}", &id.to_string()),
                 params: vec![("id".into(), id.to_string())],
                 capabilities: Vec::new(),
-                input: actions_input(),
+                input: page_input(),
             },
         )
         .unwrap();

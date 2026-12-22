@@ -799,6 +799,7 @@ async fn canary_over_real_responses() {
         "/orders/2",
         "/orders/99",
         "/orders/1/actions",
+        "/orders/1/delivery",
         "/handbook",
         "/nowhere",
     ] {

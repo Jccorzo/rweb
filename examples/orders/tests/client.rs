@@ -1,7 +1,7 @@
 //! The client runtime, as the browser makes it, against the example's server over loopback:
 //! pages with data render from their data alone; a late response of an
-//! older navigation is dropped; the interactive page, as its guest module, calls both server
-//! functions from click handlers; a server built from changed types answers the guest's calls
+//! older navigation is dropped; the actions page, as its guest module, calls its server
+//! functions from click handlers, and the delivery form is typed in and submitted; a server built from changed types answers the guest's calls
 //! `stale` and never runs them twice; the 3D showroom's scene is the one the page builds
 //! natively, and its models load; the actions page compiled natively and run as its guest
 //! produce the same trees.
@@ -23,10 +23,10 @@ use rweb_runtime::guest::GuestPage;
 use rweb_runtime::native::NativeFetcher;
 use rweb_runtime::{TabHandle, View};
 use rweb_server::http::{Server, ServerConfig};
-use rweb_view::{BatchKind, Limits};
+use rweb_view::{Action, BatchKind, ControlValue, Limits};
 use support::{
-    Running, actions_guest, guest_click, guest_text, keyed, load_order_v2, runtime, server,
-    v2_server, with_module,
+    Running, actions_guest, guest_click, guest_text, keyed, load_order_v2, order_guest, runtime,
+    server, v2_server, with_module,
 };
 
 /// The example's order store is one per process, and these tests run at once: a test that
@@ -152,7 +152,7 @@ async fn a_late_response_of_an_older_navigation_is_dropped() {
 }
 
 #[tokio::test]
-async fn the_guest_calls_both_server_functions_from_click_handlers() {
+async fn the_guest_calls_its_server_functions_from_click_handlers() {
     let _store = STORE.lock().await;
     let running = Running::start(server()).await;
     let rt = runtime(Rc::new(NativeFetcher::default()));
@@ -184,6 +184,72 @@ async fn the_guest_calls_both_server_functions_from_click_handlers() {
     guest_click(&page, cancel).await;
     let text = guest_text(&page, "status");
     assert!(text.contains("not open"), "{text}");
+    assert_eq!(page.stale_answers(), 0);
+}
+
+#[tokio::test]
+async fn the_delivery_form_is_typed_in_checked_by_the_server_and_saved() {
+    let running = Running::start(server()).await;
+    let rt = runtime(Rc::new(NativeFetcher::default()));
+    let page = order_guest(&rt, &running.origin(), "/orders/{id}/delivery", 1).await;
+    let tree = page.tree();
+    let at = |key: &str| keyed(&tree, key);
+    let driver = page.driver();
+    let edit = |key: &str, text: &str| {
+        let node = at(key);
+        driver
+            .act(Action::Edit {
+                node,
+                text: text.to_owned(),
+            })
+            .unwrap()
+    };
+
+    // Submitted with nothing in it: the server names what is missing, and the page shows it.
+    guest_click(&page, at("save")).await;
+    assert_eq!(
+        guest_text(&page, "outcome"),
+        "Say who receives the order. Choose a delivery window."
+    );
+
+    // The recipient is reported when the field is left, the note only with the submit.
+    let before = page.calls();
+    driver.act(Action::Focus(at("recipient"))).unwrap();
+    assert!(edit("recipient", "Ada"));
+    assert!(edit("recipient", "Ada Lovelace"));
+    page.settle().await;
+    assert_eq!(page.calls(), before, "typing alone reached the page");
+    driver.act(Action::Blur).unwrap();
+    page.settle().await;
+    assert_eq!(page.calls(), before + 1);
+    assert!(edit("note", "Ring twice\nthen wait"));
+    assert!(page.click(at("gift")));
+    assert!(
+        driver
+            .act(Action::Choose {
+                node: at("window"),
+                value: "evening".to_owned(),
+            })
+            .unwrap()
+    );
+
+    // Enter in the recipient's field submits; the page's writes that follow keep what the
+    // user entered.
+    driver.act(Action::Focus(at("recipient"))).unwrap();
+    assert!(driver.act(Action::Enter(at("recipient"))).unwrap());
+    page.settle().await;
+    assert_eq!(guest_text(&page, "outcome"), "Saved.");
+    for (key, value) in [
+        ("recipient", ControlValue::Text("Ada Lovelace".to_owned())),
+        (
+            "note",
+            ControlValue::Text("Ring twice\nthen wait".to_owned()),
+        ),
+        ("gift", ControlValue::Checked(true)),
+        ("window", ControlValue::Chosen(Some("evening".to_owned()))),
+    ] {
+        assert_eq!(driver.shown(at(key)), Some(value), "{key}");
+    }
     assert_eq!(page.stale_answers(), 0);
 }
 

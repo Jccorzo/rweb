@@ -16,7 +16,7 @@ use rweb::meta::PageMeta;
 use rweb::ui::{App, Div, Window};
 use rweb_runtime::native::NativeFetcher;
 use rweb_server::http::{Server, ServerConfig};
-use support::{Running, actions_guest, runtime, server, with_module};
+use support::{Running, order_guest, runtime, server, with_module};
 use tower::ServiceExt;
 
 const BROWSER: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
@@ -44,7 +44,8 @@ async fn guest_tree(path: &str) -> rweb_view::Tree {
     let running = Running::start(server()).await;
     let rt = runtime(Rc::new(NativeFetcher::default()));
     let id: u64 = path.split('/').nth(2).unwrap().parse().unwrap();
-    let page = actions_guest(&rt, &running.origin(), id).await;
+    let route = path.replace(&format!("/{id}/"), "/{id}/");
+    let page = order_guest(&rt, &running.origin(), &route, id).await;
     rweb_view::Tree::clone(&page.tree())
 }
 
@@ -92,6 +93,48 @@ async fn the_interactive_page_s_html_is_its_first_frame() {
             "{path}"
         );
     }
+}
+
+/// The form page's HTML is the form, made of the browser's own controls, exactly what the shell
+/// builds from the page's first render; with no script it shows, and sends nothing.
+#[tokio::test]
+async fn the_form_page_s_html_is_the_real_form() {
+    let server = server();
+    let path = "/orders/1/delivery";
+    let page = html(&server, path).await;
+    assert_eq!(
+        main_of(&page),
+        rweb_view::html::tree(&guest_tree(path).await)
+    );
+    // Each control is the element a browser has for it, found by its name.
+    let start_of = |name: &str| {
+        let at = page
+            .find(&format!(" name=\"{name}\""))
+            .unwrap_or_else(|| panic!("no {name} in {page}"));
+        let from = page[..at].rfind('<').unwrap();
+        &page[from..from + page[from..].find('>').unwrap()]
+    };
+    let recipient = start_of("recipient");
+    assert!(recipient.starts_with("<input "), "{recipient}");
+    for attr in [
+        "type=\"text\"",
+        "maxlength=\"80\"",
+        "placeholder=\"Who receives it\"",
+        "aria-label=\"Recipient\"",
+        " required",
+    ] {
+        assert!(recipient.contains(attr), "{attr}: {recipient}");
+    }
+    assert!(start_of("note").starts_with("<textarea "), "{page}");
+    assert!(start_of("gift").contains("type=\"checkbox\""), "{page}");
+    assert_eq!(page.matches("type=\"radio\"").count(), 3, "{page}");
+    assert!(page.contains("<form "), "{page}");
+    assert!(page.contains("<button "), "{page}");
+    // No address to submit to: nothing is sent without the page's code.
+    assert!(
+        !page.contains("action=") && !page.contains("<script"),
+        "{page}"
+    );
 }
 
 fn actions_page() -> PageMeta {

@@ -1,6 +1,6 @@
 [package]
 name = "rweb-example-orders"
-description = "An example rweb app: a list of orders and a page per order, two server functions, a server-only helper, secrets that never reach clients, and a 3D showroom."
+description = "An example rweb app: a list of orders and a page per order, three server functions, a delivery form, a server-only helper, secrets that never reach clients, and a 3D showroom."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

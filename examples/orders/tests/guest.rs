@@ -1,6 +1,6 @@
-//! The actions page (`/orders/{id}/actions`) as a guest page (the example's client build
-//! compiled to WebAssembly, on the Wasmtime engine) against the example's server over
-//! loopback: every interactive page's first frame as the server renders it (a frame-only
+//! The interactive pages (`/orders/{id}/actions`, `/orders/{id}/delivery`) as guest pages (the
+//! example's client build compiled to WebAssembly, on the Wasmtime engine) against the
+//! example's server over loopback: every interactive page's first frame as the server renders it (a frame-only
 //! request) is, byte for byte, the guest's first snapshot.
 
 // Only the server and the runtime are used here; the rest serves the other client tests.
@@ -10,7 +10,7 @@ mod support;
 use std::rc::Rc;
 
 use rweb_runtime::native::NativeFetcher;
-use support::{Running, actions_guest, runtime, server};
+use support::{Running, order_guest, runtime, server};
 
 /// The server's first frame of `path`, asked for alone (`X-Rweb-Mode: frame`), decompressed.
 async fn server_frame(server: &rweb_server::http::Server, path: &str) -> Option<Vec<u8>> {
@@ -50,10 +50,16 @@ async fn every_interactive_page_s_server_frame_is_its_guest_s_first_snapshot() {
     let server = server();
     // The interactive pages, and a path of each to compare at. A new interactive page fails
     // here until it is added.
-    let covered = [(
-        "/orders/{id}/actions",
-        ["/orders/1/actions", "/orders/2/actions"],
-    )];
+    let covered = [
+        (
+            "/orders/{id}/actions",
+            ["/orders/1/actions", "/orders/2/actions"],
+        ),
+        (
+            "/orders/{id}/delivery",
+            ["/orders/1/delivery", "/orders/2/delivery"],
+        ),
+    ];
     let interactive: Vec<&str> = rweb_example_orders::manifest()
         .pages()
         .iter()
@@ -64,11 +70,11 @@ async fn every_interactive_page_s_server_frame_is_its_guest_s_first_snapshot() {
         interactive,
         covered.iter().map(|(r, _)| *r).collect::<Vec<_>>()
     );
-    for (_, paths) in covered {
+    for (route, paths) in covered {
         for path in paths {
             let id: u64 = path.split('/').nth(2).unwrap().parse().unwrap();
             let frame = server_frame(&server, path).await.expect("a first frame");
-            let guest = actions_guest(&rt, &origin, id).await;
+            let guest = order_guest(&rt, &origin, route, id).await;
             assert_eq!(
                 frame,
                 guest.tree().snapshot(),

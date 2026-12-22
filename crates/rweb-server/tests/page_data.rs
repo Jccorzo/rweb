@@ -272,6 +272,7 @@ async fn a_frame_only_request_gets_each_kind_s_frame() {
         ("/orders/2", FrameKind::Document),
         ("/showroom", FrameKind::Scene),
         ("/orders/2/actions", FrameKind::FirstFrame),
+        ("/orders/2/delivery", FrameKind::FirstFrame),
     ] {
         let (_, bytes) = answer(&server, path, &[("x-rweb-mode", "frame")]).await;
         let (flags, frames) = frames(&bytes);

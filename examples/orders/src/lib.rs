@@ -2,8 +2,9 @@
 //! showroom.
 //!
 //! Its document and scene pages reach clients as data, rendered on the server; its interactive
-//! page reaches them as its guest module (the crate `rweb-example-orders-guest`, compiled to
-//! WebAssembly) and calls its server functions by name; its loader, its receipt signing and
+//! pages (an order's actions, and the form with its delivery details) reach them as its guest
+//! module (the crate `rweb-example-orders-guest`, compiled to WebAssembly) and call its server
+//! functions by name; its loader, its receipt signing and
 //! its database stay on the server.
 
 pub mod article;
