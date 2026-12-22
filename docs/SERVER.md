@@ -402,9 +402,12 @@ newest of each input once; `Report::Edit` asks for a round trip per answer while
 `Report::Done` for one when they leave the input, and the default for none before the submit. A
 submit carries every value at that moment, is applied once, and a retry of its request runs no
 server function again. Two quick clicks on a button that is not `pending` yet are two submits: the
-handler checks the page's own state, as the example's delivery form does. While a server function
-runs, what the page drew before it (its button `pending`) goes down at once if the function
-waits; one that returns without waiting gives one frame, its result.
+handler checks the page's own state, as the example's delivery form does. Once the page has drawn
+its button `pending` or disabled, a click or submit that still comes runs nothing, and what a
+client says of a control is held against the page's own view before a handler hears it
+(`docs/PROTOCOL.md`, section 11.8). While a server function runs, what the page drew before it
+(its button `pending`) goes down at once if the function waits; one that returns without waiting
+gives one frame, its result.
 
 **One thread.** Every instance lives in one table on one thread of its own, because a page's
 code is not `Send`. A page or server function that blocks instead of awaiting holds up every page

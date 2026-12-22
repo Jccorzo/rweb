@@ -699,7 +699,8 @@ fn guarded_page(_: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, 
             form()
                 .id("form")
                 .on_submit(move |_, _, cx| call_guarded(submit.clone(), cx))
-                .child(text_input("").id("name").name("name")),
+                .child(text_input("").id("name").name("name"))
+                .child(button().submit().child("Send")),
         )
         .child(
             div()

@@ -148,6 +148,7 @@ fn basket(_: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, PageEr
         .child(
             button()
                 .id("empty")
+                .disabled(shown.items.is_empty())
                 .child("Empty the basket")
                 .on_click(move |_, _, cx| {
                     if rweb::request::cookie("session").is_none() {
@@ -473,6 +474,8 @@ fn steps(addr: &str) -> Vec<Seen> {
     assert_eq!(t.text(&["items"]), "");
     note(&t, "emptied, signed in");
     t.cookies.clear();
+    t.types(&["name"], "Tea");
+    t.click(&["add-item"]);
     t.click(&["empty"]);
     note(&t, "emptied, signed out");
     seen
