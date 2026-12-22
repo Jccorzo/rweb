@@ -282,8 +282,7 @@ pub enum ErrorKind {
         /// Its index.
         index: u32,
     },
-    /// A list that holds more rows than [`crate::Limits::max_list_rows`], or a viewport event
-    /// that asks for more.
+    /// A list that holds more rows than [`crate::Limits::max_list_rows`].
     TooManyRows {
         /// The list.
         node: NodeId,

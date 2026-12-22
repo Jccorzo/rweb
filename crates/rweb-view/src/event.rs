@@ -142,7 +142,8 @@ pub fn encode_events(events: &[Event]) -> Vec<u8> {
 /// The events in `bytes`, with the batch limits (bytes, and records as operations) and the
 /// bounds on forms: a value within [`Limits::max_input_bytes`], names and chosen values within
 /// [`Limits::max_value_bytes`], a submit within [`Limits::max_submit_bytes`] and
-/// [`Limits::max_form_controls`] fields, a viewport's range within [`Limits::max_list_rows`].
+/// [`Limits::max_form_controls`] fields. A viewport's rows are any two numbers: whether its list
+/// has them is [`crate::control::taken`]'s to say.
 pub fn decode_events(bytes: &[u8], limits: &Limits) -> Result<Vec<Event>, Error> {
     if bytes.len() > limits.max_batch_bytes {
         return Err(Error {
