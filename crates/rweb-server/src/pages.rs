@@ -1215,17 +1215,22 @@ pub(crate) async fn exchange(pages: Option<&Pages>, req: &Parts, body: Body) -> 
     if !same_origin(req, &site) {
         return refused();
     }
-    if matches!(crate::http::header_str(req, HEADER_LEAVE), Ok(Some("1"))) {
-        let (reply, rx) = oneshot::channel();
-        return match pages.ask(Command::Leave { token, site, reply }, rx).await {
-            EventsReply::Answer(_) => {
-                let mut res = Response::new(Body::empty());
-                *res.status_mut() = StatusCode::NO_CONTENT;
-                res
-            }
-            EventsReply::Refused => refused(),
-            _ => unknown(),
-        };
+    match crate::http::header_str(req, HEADER_LEAVE) {
+        Ok(None) => {}
+        Ok(Some("1")) => {
+            let (reply, rx) = oneshot::channel();
+            return match pages.ask(Command::Leave { token, site, reply }, rx).await {
+                EventsReply::Answer(_) => {
+                    let mut res = Response::new(Body::empty());
+                    *res.status_mut() = StatusCode::NO_CONTENT;
+                    res
+                }
+                EventsReply::Refused => refused(),
+                _ => unknown(),
+            };
+        }
+        // Neither a leave nor events: taken for either, it would do what nobody asked.
+        _ => return crate::http::plain(StatusCode::BAD_REQUEST, "X-Rweb-Leave is 1"),
     }
     let seq = match crate::http::header_str(req, HEADER_SEQ) {
         Ok(Some(v)) => match parse_seq(v.trim()) {
