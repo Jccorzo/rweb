@@ -525,6 +525,30 @@ fn what_the_user_types_is_bounded_with_an_error_never_cut() {
 }
 
 #[test]
+fn enter_with_a_submit_the_page_cannot_take_changes_nothing() {
+    let mut page = Page::new(&form("", Report::Done, false, Vec::new()));
+    let name = page.id("name");
+    page.act(Action::Focus(name)).unwrap();
+    assert_eq!(edit(&mut page, "name", "Ada"), []);
+    page.limits.max_submit_bytes = 8;
+    let before = page.controls.clone();
+    assert!(matches!(
+        page.act(Action::Enter(name)),
+        Err(ControlError::SubmitTooLarge { limit: 8, .. })
+    ));
+    assert_eq!(page.controls, before, "an action refused changed something");
+    // So the value is still due when the user is done with the input.
+    assert_eq!(
+        page.act(Action::Blur).unwrap(),
+        [Event::Value {
+            node: name,
+            edits: 1,
+            value: "Ada".to_owned()
+        }]
+    );
+}
+
+#[test]
 fn text_typed_before_takeover_is_kept_and_reported_once() {
     // The reader shows the server's frame and the user types into it before the page's own
     // logic runs; then the page's first output arrives, built without knowing.

@@ -977,11 +977,15 @@ impl Controls {
         if kind != ControlKind::TextInput {
             return Ok(Vec::new());
         }
+        // Made before the report is counted: a submit refused leaves the report due.
+        let submit = match submitter(tree, node).and_then(|b| form_of(tree, b)) {
+            Some(form) => Some(self.submit_of(tree, form, limits)?),
+            None => None,
+        };
         let mut events: Vec<Event> = self.report_done(tree, node).into_iter().collect();
-        if let Some(button) = submitter(tree, node)
-            && let Some(form) = form_of(tree, button)
-        {
-            events.push(self.submit(tree, form, limits)?);
+        if let Some(submit) = submit {
+            self.sent(&submit);
+            events.push(submit);
         }
         Ok(events)
     }
@@ -1094,6 +1098,13 @@ impl Controls {
         form: NodeId,
         limits: &Limits,
     ) -> Result<Event, ControlError> {
+        let event = self.submit_of(tree, form, limits)?;
+        self.sent(&event);
+        Ok(event)
+    }
+
+    /// The submit of `form` as it stands, if it is within the limit.
+    fn submit_of(&self, tree: &Tree, form: NodeId, limits: &Limits) -> Result<Event, ControlError> {
         let mut fields = Vec::new();
         for id in form_controls(tree, form) {
             let (Some(c), Some(name)) = (
@@ -1117,14 +1128,18 @@ impl Controls {
                 limit: limits.max_submit_bytes,
             });
         }
-        if let Event::Submit { fields, .. } = &event {
+        Ok(event)
+    }
+
+    /// Counts what `submit` carries as reported.
+    fn sent(&mut self, submit: &Event) {
+        if let Event::Submit { fields, .. } = submit {
             for f in fields {
                 if let Some(c) = self.controls.get_mut(&f.node) {
                     c.reported = c.edits;
                 }
             }
         }
-        Ok(event)
     }
 
     /// A page's logic takes over the frame the user may have changed ([`Phase::Running`]
