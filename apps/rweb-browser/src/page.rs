@@ -10,13 +10,23 @@
 //! for an element this browser does not know and has no fallback for, its children in its
 //! place. A property it does not know is ignored.
 //!
+//! The controls (`docs/VIEW.md`, section 13) are drawn as the browser's own: a form as a box,
+//! a button as a box that is pressed (or busy, while the page says it is pending), a text input
+//! as the browser's text field, a checkbox, switch or radio group as the browser's, and a
+//! select as a list of its options. What a control shows is the user's state, which the
+//! browser owns ([`rweb_view::Controls`]): a frame carries it with the tree
+//! ([`PageFrame::shown`]).
+//!
 //! The tree enforces the bounds (depth, nodes, text and bytes), so a hostile page cannot
 //! exhaust the stack or the layout engine: a render past one never reaches the tree.
 
 use std::rc::Rc;
 
 use rweb_view::vocab::{self, Align, Cursor, Role};
-use rweb_view::{Element, Node, NodeId, Props, Tree};
+use rweb_view::{
+    BatchKind, ControlKind, ControlValue, Controls, Element, Limits, Node, NodeId, NodeKind, Props,
+    Tree,
+};
 
 /// How children are laid out.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -43,17 +53,62 @@ pub enum Justify {
 #[derive(Clone, Debug)]
 pub struct PageFrame {
     tree: Rc<Tree>,
+    /// The user's side of its controls.
+    controls: Controls,
+    /// Whether what produces the page takes what the user does.
+    interactive: bool,
 }
 
 impl PageFrame {
-    /// The frame of `tree`.
+    /// The frame of `tree`, whose controls show what the page wrote (built from the tree's
+    /// snapshot, as any reader of it builds them).
     pub fn new(tree: Rc<Tree>) -> Self {
-        Self { tree }
+        let mut controls = Controls::new();
+        // On error the controls are as they were: none, and the controls draw empty.
+        let _ = controls.apply(
+            &mut Tree::new(),
+            BatchKind::Snapshot,
+            &tree.snapshot(),
+            &Limits::DEFAULT,
+        );
+        Self::with_controls(tree, controls)
+    }
+
+    /// The frame of `tree`, whose controls show `controls`: the user's state.
+    pub fn with_controls(tree: Rc<Tree>, controls: Controls) -> Self {
+        Self {
+            tree,
+            controls,
+            interactive: true,
+        }
+    }
+
+    /// Says whether the page takes what the user does. One that does not (its guest could not
+    /// run, or stopped) keeps showing its controls as the user left them, and none changes.
+    pub fn interactive(mut self, interactive: bool) -> Self {
+        self.interactive = interactive;
+        self
+    }
+
+    /// Whether the page takes what the user does.
+    pub fn is_interactive(&self) -> bool {
+        self.interactive
     }
 
     /// The tree.
     pub fn tree(&self) -> &Tree {
         &self.tree
+    }
+
+    /// The user's side of its controls.
+    pub fn controls(&self) -> &Controls {
+        &self.controls
+    }
+
+    /// What control `node` shows ([`Controls::shown`], the one definition every reader
+    /// uses): the user's state, or the page's where it wrote last.
+    pub fn shown(&self, node: NodeId) -> Option<ControlValue> {
+        self.controls.shown(&self.tree, node)
     }
 
     /// The box with id `key` (`.id(..)`), the first in document order.
@@ -84,6 +139,11 @@ pub struct PageBox<'a> {
 }
 
 impl<'a> PageBox<'a> {
+    /// Its node.
+    pub fn node(&self) -> NodeId {
+        self.id
+    }
+
     fn props(&self) -> &'a Props {
         self.tree
             .get(self.id)
@@ -115,15 +175,26 @@ impl<'a> PageBox<'a> {
         BoxStyle::of(self.props())
     }
 
-    /// Its text: every text under it, in document order, joined with spaces.
+    /// Its text: every text under it, in document order, joined with spaces. A text input's
+    /// is what the page wrote; [`PageFrame::shown`] is what the user sees.
     pub fn text(&self) -> String {
         text_under(self.tree, self.id)
+    }
+
+    /// Whether it is disabled.
+    pub fn disabled(&self) -> bool {
+        self.props().disabled() == Some(true)
+    }
+
+    /// Whether it is a pending button.
+    pub fn pending(&self) -> bool {
+        self.props().pending() == Some(true)
     }
 }
 
 static EMPTY_PROPS: Props = Props::new();
 
-fn text_under(tree: &Tree, top: NodeId) -> String {
+pub(crate) fn text_under(tree: &Tree, top: NodeId) -> String {
     let mut out = Vec::new();
     let mut stack = vec![top];
     while let Some(id) = stack.pop() {
@@ -139,22 +210,110 @@ fn text_under(tree: &Tree, top: NodeId) -> String {
 /// What a node draws.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Draw<'a> {
-    /// A box of this style around its children.
+    /// A box of this style around its children (a form is one too).
     Box(BoxStyle),
     /// Text.
     Text(&'a str),
     /// Nothing of its own: its children, in its place (an unknown element with no fallback
     /// this browser knows).
     Children,
+    /// A button around its children (its label).
+    Button {
+        /// Its box.
+        style: BoxStyle,
+        /// It takes no click.
+        disabled: bool,
+        /// It is busy: shown so, and it takes no click.
+        pending: bool,
+    },
+    /// A text field.
+    Input {
+        /// Its box.
+        style: BoxStyle,
+        /// It holds several lines.
+        multi_line: bool,
+        /// What it shows while empty.
+        placeholder: Option<&'a str>,
+        /// It takes no focus or input.
+        disabled: bool,
+        /// Its text cannot be changed.
+        read_only: bool,
+        /// The page needs a value: shown so, never enforced.
+        required: bool,
+    },
+    /// A checkbox or switch before its children (its label).
+    Check {
+        /// Its box.
+        style: BoxStyle,
+        /// A switch, not a checkbox.
+        switch: bool,
+        /// It cannot be changed.
+        disabled: bool,
+    },
+    /// A radio group or select: its options, each drawn by [`option`].
+    List {
+        /// Its box.
+        style: BoxStyle,
+        /// A select, not a radio group.
+        select: bool,
+        /// It cannot be changed.
+        disabled: bool,
+    },
+    /// An option of a radio group or select.
+    Option {
+        /// Its label.
+        label: &'a str,
+        /// Its value: what choosing it chooses.
+        value: &'a str,
+        /// It cannot be chosen.
+        disabled: bool,
+    },
 }
 
 /// What `node` draws: the one function of a node's kind and properties the window uses.
 pub fn draw(node: &Node) -> Draw<'_> {
+    let p = node.props();
+    let style = || BoxStyle::of(p);
+    let disabled = p.disabled() == Some(true);
     match node.kind().drawn() {
-        Some(Element::Box) => Draw::Box(BoxStyle::of(node.props())),
+        Some(Element::Box | Element::Form) => Draw::Box(style()),
         Some(Element::Text) => Draw::Text(node.text().unwrap_or("")),
+        Some(Element::Button) => Draw::Button {
+            style: style(),
+            disabled,
+            pending: p.pending() == Some(true),
+        },
+        Some(kind @ (Element::TextInput | Element::TextArea)) => Draw::Input {
+            style: style(),
+            multi_line: kind == Element::TextArea,
+            placeholder: p.placeholder(),
+            disabled,
+            read_only: p.read_only() == Some(true),
+            required: p.required() == Some(true),
+        },
+        Some(kind @ (Element::Checkbox | Element::Switch)) => Draw::Check {
+            style: style(),
+            switch: kind == Element::Switch,
+            disabled,
+        },
+        Some(kind @ (Element::RadioGroup | Element::Select)) => Draw::List {
+            style: style(),
+            select: kind == Element::Select,
+            disabled,
+        },
+        Some(Element::Option) => Draw::Option {
+            label: node.text().unwrap_or(""),
+            value: p.value().unwrap_or(""),
+            disabled,
+        },
         None => Draw::Children,
     }
+}
+
+/// Whether node `kind` takes what the user does as a control or button (rather than as a
+/// click on a box).
+pub fn is_control(kind: NodeKind) -> bool {
+    ControlKind::of(kind).is_some() || kind == NodeKind::Known(Element::Button)
 }
 
 /// The color a failure shown in place (a box with the `alert` role) is drawn in, unless it sets
@@ -343,12 +502,12 @@ mod tests {
     {
         let t = tree(
             "create 1 box\nroot 1\n\
-             create 2 ?40 fallback=box\nset 2 gap=8px ?47=x\"00\"\ninsert 1 0 2\n\
+             create 2 ?40 fallback=box\nset 2 gap=8px ?1001=x\"00\"\ninsert 1 0 2\n\
              create 3 text\ntext 3 \"in a box\"\ninsert 2 0 3\n\
              create 4 ?42\ninsert 1 1 4\n\
              create 5 text\ntext 5 \"in place\"\ninsert 4 0 5\n\
              create 6 ?44 fallback=text\ntext 6 \"as text\"\ninsert 1 2 6\n\
-             set 1 flow=row ?49=x\"\"",
+             set 1 flow=row ?1003=x\"\"",
         );
         let node = |id: u32| t.get(NodeId::new(id).unwrap()).unwrap();
         let mut expected = BoxStyle {
@@ -365,5 +524,107 @@ mod tests {
         assert_eq!(draw(node(1)), Draw::Box(expected));
         let f = PageFrame::new(Rc::new(t.clone()));
         assert_eq!(f.text(), "in a box in place as text");
+    }
+
+    const FORM: &str = "create 1 form fallback=box\nset 1 key=\"f\" gap=8px\nroot 1\n\
+        create 2 button fallback=box\nset 2 key=\"send\" pending=true submits=true\ninsert 1 0 2\n\
+        create 3 text_input fallback=text\n\
+        set 3 key=\"name\" read_only=true required=true placeholder=\"Your name\"\ntext 3 \"Ada\"\ninsert 1 1 3\n\
+        create 4 text_area fallback=text\nset 4 disabled=true\ninsert 1 2 4\n\
+        create 5 checkbox fallback=box\nset 5 key=\"gift\" checked=true\ninsert 1 3 5\n\
+        create 6 switch fallback=box\nset 6 checked=false disabled=true\ninsert 1 4 6\n\
+        create 7 radio_group fallback=box\nset 7 key=\"size\" value=\"none\"\ninsert 1 5 7\n\
+        create 8 option fallback=text\nset 8 value=\"s\" disabled=true\ntext 8 \"Small\"\ninsert 7 0 8\n\
+        create 9 select fallback=box\nset 9 key=\"colour\"\ninsert 1 6 9\n\
+        create 10 option fallback=text\nset 10 value=\"red\"\ntext 10 \"Red\"\ninsert 9 0 10";
+
+    #[test]
+    fn each_control_is_drawn_as_its_own_with_its_state() {
+        let t = tree(FORM);
+        let node = |id: u32| t.get(NodeId::new(id).unwrap()).unwrap();
+        let style = BoxStyle::default();
+        assert_eq!(
+            draw(node(1)),
+            Draw::Box(BoxStyle {
+                gap: 8.0,
+                ..BoxStyle::default()
+            })
+        );
+        assert_eq!(
+            draw(node(2)),
+            Draw::Button {
+                style: style.clone(),
+                disabled: false,
+                pending: true
+            }
+        );
+        let input = |multi_line, placeholder, disabled, read_only, required| Draw::Input {
+            style: BoxStyle::default(),
+            multi_line,
+            placeholder,
+            disabled,
+            read_only,
+            required,
+        };
+        assert_eq!(
+            draw(node(3)),
+            input(false, Some("Your name"), false, true, true)
+        );
+        assert_eq!(draw(node(4)), input(true, None, true, false, false));
+        for (id, switch) in [(5, false), (6, true)] {
+            let expected = Draw::Check {
+                style: style.clone(),
+                switch,
+                disabled: switch,
+            };
+            assert_eq!(draw(node(id)), expected);
+        }
+        for (id, select) in [(7, false), (9, true)] {
+            let expected = Draw::List {
+                style: style.clone(),
+                select,
+                disabled: false,
+            };
+            assert_eq!(draw(node(id)), expected);
+        }
+        assert_eq!(
+            draw(node(8)),
+            Draw::Option {
+                label: "Small",
+                value: "s",
+                disabled: true
+            }
+        );
+        // What is acted on as a control: not the form, not an option.
+        let controls = [2, 3, 4, 5, 6, 7, 9];
+        for id in 1..=10 {
+            assert_eq!(is_control(node(id).kind()), controls.contains(&id), "{id}");
+        }
+    }
+
+    #[test]
+    fn a_frame_shows_the_page_s_values_until_the_user_changes_them() {
+        let t = Rc::new(tree(FORM));
+        let f = PageFrame::new(t.clone());
+        let shown = |f: &PageFrame, key: &str| f.shown(f.find(key).unwrap().id);
+        let text = |s: &str| Some(ControlValue::Text(s.into()));
+        let chosen = |s: Option<&str>| Some(ControlValue::Chosen(s.map(str::to_owned)));
+        assert_eq!(shown(&f, "name"), text("Ada"));
+        assert_eq!(shown(&f, "gift"), Some(ControlValue::Checked(true)));
+        // A radio group whose value names no option chooses none; a select its first.
+        assert_eq!(shown(&f, "size"), chosen(None));
+        assert_eq!(shown(&f, "colour"), chosen(Some("red")));
+        assert_eq!(shown(&f, "f"), None);
+        assert!(f.is_interactive());
+        assert!(f.find("send").unwrap().pending() && !f.find("send").unwrap().disabled());
+
+        let mut controls = f.controls().clone();
+        let gift = f.find("gift").unwrap().id;
+        controls
+            .act(&t, rweb_view::Action::Toggle(gift), &Limits::DEFAULT)
+            .unwrap();
+        let f = PageFrame::with_controls(t, controls).interactive(false);
+        assert_eq!(shown(&f, "gift"), Some(ControlValue::Checked(false)));
+        assert!(!f.is_interactive());
     }
 }

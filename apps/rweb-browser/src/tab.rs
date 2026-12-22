@@ -111,7 +111,7 @@ use rweb_runtime::nav::{NavTarget, parse_url};
 use rweb_runtime::tab::{TabError, TabState, View};
 use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{Diagnostic, PageId, Runtime, TabContext, TabHandle, TabId};
-use rweb_view::{NodeId, Tree};
+use rweb_view::{Action, ControlValue, NodeId, Tree};
 use rweb_webview::surface::{Frame, NavigationRequest, SurfaceEvent};
 use rweb_webview::{
     BlockReason, Decision, FallbackRequest, Initiator, NavigationVerdict, RequestKind, SurfaceId,
@@ -1551,9 +1551,10 @@ impl BrowserTab {
                     || self.runtime_loading()
                     || self.no_guest_offered()
                 {
+                    let controls = self.guest.borrow().frame_controls().unwrap_or_default();
                     return PageView::Page {
                         page,
-                        output: PageOutput::Element(PageFrame::new(tree)),
+                        output: PageOutput::Element(PageFrame::with_controls(tree, controls)),
                         banner: None,
                     };
                 }
@@ -1561,11 +1562,13 @@ impl BrowserTab {
                 self.take_over_by_load(&view);
                 return view;
             }
-            if let Some((page, tree)) = self.guest.borrow().frame_inert() {
+            if let Some((page, tree, controls)) = self.guest.borrow().frame_inert() {
                 // The guest could not run: its frame stays, not interactive.
                 return PageView::Page {
                     page,
-                    output: PageOutput::Element(PageFrame::new(tree)),
+                    output: PageOutput::Element(
+                        PageFrame::with_controls(tree, controls).interactive(false),
+                    ),
                     banner: Some(not_interactive()),
                 };
             }
@@ -1724,7 +1727,10 @@ impl BrowserTab {
         }
         PageView::Page {
             page: guest.page(),
-            output: PageOutput::Element(PageFrame::new(tree)),
+            output: PageOutput::Element(
+                PageFrame::with_controls(tree, guest.driver().controls())
+                    .interactive(guest.state().stopped().is_none()),
+            ),
             banner,
         }
     }
@@ -1747,7 +1753,10 @@ impl BrowserTab {
                 .map(|(node, _, _)| node)
         };
         let cell = self.guest.borrow();
-        if let Some((_, tree)) = cell.frame_shown().or_else(|| cell.frame_inert()) {
+        if let Some((_, tree)) = cell
+            .frame_shown()
+            .or_else(|| cell.frame_inert().map(|(page, tree, _)| (page, tree)))
+        {
             return find(&tree);
         }
         drop(cell);
@@ -1790,8 +1799,16 @@ impl BrowserTab {
             self.diagnose([d.clone()]);
             return Err(d);
         }
-        // On the server's first frame, a click waits for the guest.
+        // On the server's first frame, a click waits for the guest; one on a control or a
+        // button is what the user does with it.
         let framed = self.guest.borrow().frame_shown();
+        if let Some((_, tree)) = &framed
+            && tree
+                .get(node)
+                .is_some_and(|n| crate::page::is_control(n.kind()))
+        {
+            return self.act(Action::Activate(node));
+        }
         if let Some((_, tree)) = framed {
             let refused = if tree.get(node).is_none() {
                 Some("the node is not in the page")
@@ -1839,6 +1856,92 @@ impl BrowserTab {
         let d = Diagnostic::general("view", "the page has no element that takes a click");
         self.diagnose([d.clone()]);
         Err(d)
+    }
+
+    /// Carries out what the user did with a control of the page last drawn
+    /// (`docs/VIEW.md`, section 13): the one path every input of the page area takes. On the
+    /// server's first frame it changes the frame's controls (a submit or a click on a button
+    /// waits for the guest); on the guest's frame the guest driver carries it out and queues
+    /// the events it sends. What the page refuses (a disabled control, a pending button, text
+    /// past its bounds) is a diagnostic and changes nothing; the tasks the events wake, as a
+    /// future for the window to drive.
+    pub fn act(&mut self, action: Action) -> Result<Tasks, Diagnostic> {
+        if self.guest_failure().is_some() {
+            let d =
+                Diagnostic::general("guest", "the page does not respond: its module did not run");
+            self.diagnose([d.clone()]);
+            return Err(d);
+        }
+        let framed = self.guest.borrow().frame_shown().is_some();
+        if framed {
+            let mut cell = self.guest.borrow_mut();
+            let epoch = cell.epoch();
+            if cell.advance(epoch, GuestMove::Frame(FrameMove::Act(action))) {
+                return Ok(Tasks {
+                    tab: None,
+                    future: Box::pin(async { Ok(Vec::new()) }),
+                });
+            }
+            drop(cell);
+            let d = Diagnostic::general("guest", "the page did not take that");
+            self.diagnose([d.clone()]);
+            return Err(d);
+        }
+        if let Some(phase) = self.guest_phase() {
+            let refused = match &phase {
+                p if p.pending() => Some("the page's module is still starting".to_owned()),
+                GuestPhase::Stopped(reason) => Some(format!("the page stopped: {reason}")),
+                _ => None,
+            };
+            if let Some(why) = refused {
+                let d = Diagnostic::general("guest", why);
+                self.diagnose([d.clone()]);
+                return Err(d);
+            }
+        }
+        let Some(guest) = self.guest_page() else {
+            let d = Diagnostic::general("view", "the page has no controls");
+            self.diagnose([d.clone()]);
+            return Err(d);
+        };
+        match guest.driver().act(action) {
+            Ok(true) => Ok(self.tasks()),
+            Ok(false) => {
+                let d = Diagnostic::general("guest", "the events were not queued: too many wait");
+                self.diagnose([d.clone()]);
+                Err(d)
+            }
+            Err(e) => {
+                let d = Diagnostic::general("view", e.to_string());
+                self.diagnose([d.clone()]);
+                Err(d)
+            }
+        }
+    }
+
+    /// The node of the page last drawn that has the keyboard focus, by its controls: the
+    /// server's first frame's, or the guest's.
+    pub fn control_focus(&self) -> Option<NodeId> {
+        if let Some(controls) = self.guest.borrow().frame_controls() {
+            return controls.focus().node();
+        }
+        self.guest_page().and_then(|g| g.driver().focus().node())
+    }
+
+    /// The text text input `node` of the page last drawn shows (`rweb_view::Controls::shown`).
+    pub fn control_text(&self, node: NodeId) -> Option<String> {
+        let shown = match self.guest.borrow().frame_shown() {
+            Some((_, tree)) => self
+                .guest
+                .borrow()
+                .frame_controls()
+                .and_then(|c| c.shown(&tree, node)),
+            None => self.guest_page().and_then(|g| g.driver().shown(node)),
+        };
+        match shown {
+            Some(ControlValue::Text(t)) => Some(t),
+            _ => None,
+        }
     }
 
     /// The tasks the page queued and nobody drives yet, as a future for the window.

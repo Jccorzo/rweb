@@ -59,8 +59,10 @@
 //!   None ──Hold(data)──▶ Data                    (a document or scene page's, likewise)
 //!   Shown (ahead) ──Arrive(frame)──▶ Shown       (the load's own frame: the same, nothing
 //!                                                 redrawn; not the same, it replaces the held
-//!                                                 one, the clicks are dropped, counted)
+//!                                                 one, the clicks are dropped, counted; what
+//!                                                 the user entered stays)
 //!   Shown ──Click(node)──▶ Shown                 (queued, in order, at most the guest's bound)
+//!   Shown ──Act(action)──▶ Shown                 (on its controls; a submit or click is queued)
 //!   Shown ──TakeOver(guest)──▶ TakenOver(Matched | Replaced)
 //!   Shown (ahead) | Data ──TakeOver(load)──▶ TakenOver(Matched | Replaced)
 //!                                                (the load brought another kind of page)
@@ -74,11 +76,18 @@
 //! load gives its page; a held document or scene shows until the load has the page, which
 //! replaces it only if it differs (and is counted then).
 //!
+//! The frame's controls are the user's while it shows (`rweb_view::Controls`, waiting for a
+//! page to run): typing, toggling and choosing change them at once and send nothing; a submit,
+//! or a click on a button, waits in the queue like any click.
+//!
 //! The guest takes over when its start call returned. Its first frame is compared byte for
 //! byte with the server's (both as their tree's snapshot, `rweb_view::Tree::snapshot`): the
 //! same, and nothing on screen changes and the queued clicks are delivered to it in order,
 //! once; not the same, and its frame replaces the server's, the clicks are dropped, and the
-//! replacement is counted ([`GuestCell::replaced`], shown in devtools). Until then the frame
+//! replacement is counted ([`GuestCell::replaced`], shown in devtools). Either way what the
+//! user changed on the frame's controls is carried over to the guest first (and reported to it
+//! once, before anything else: `rweb_host::guest::GuestDriver::carry_over`), in every control
+//! that kept its node and its element. Until then the frame
 //! stays: the page area is never blank between the frame and the guest. Links, the URL bar,
 //! back and forward are navigations and never wait in the queue.
 //!
@@ -134,8 +143,9 @@ use rweb_runtime::guest::{
 };
 use rweb_runtime::tab::FirstFrame;
 use rweb_runtime::{PageId, Runtime, TabContext, TabId};
+use rweb_view::control::submitter;
 use rweb_view::guest::CONTRACT;
-use rweb_view::{Limits, NodeId, Tree};
+use rweb_view::{Action, BatchKind, ControlError, Controls, Limits, NodeId, Tree};
 
 /// The step a guest failed at before it ran.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -335,6 +345,8 @@ enum Framing {
         clicks: VecDeque<NodeId>,
         /// The most clicks that may wait (the guest's own bound on queued events).
         max_clicks: usize,
+        /// What the user changed on its controls, waiting for a page to run.
+        controls: Controls,
     },
     /// A document or scene page's data, fetched ahead, shows until the load has the page.
     Data {
@@ -349,6 +361,8 @@ enum Framing {
         page: PageId,
         /// The tree it builds.
         tree: Rc<Tree>,
+        /// Its controls, as the user left them.
+        controls: Controls,
     },
     /// What produces the page took over from it.
     TakenOver {
@@ -490,6 +504,9 @@ pub enum FrameMove {
     },
     /// A click on node `node` of the frame shown.
     Click(NodeId),
+    /// What the user did on the frame shown's controls: it changes them, or (a submit, a
+    /// click on a button) waits as a click.
+    Act(Action),
     /// What produces the page takes over: `first` is what it first shows.
     TakeOver {
         /// What took over.
@@ -507,8 +524,14 @@ pub enum Advanced {
     Refused,
     /// It applied.
     Done,
-    /// What took over matched the server's first frame: deliver these clicks to it, in order.
-    Deliver(Vec<NodeId>),
+    /// The page's guest took over from the first frame shown: carry these controls over to
+    /// it, then deliver these clicks to it, in order (none when its first frame differs).
+    Deliver {
+        /// The clicks, oldest first.
+        clicks: Vec<NodeId>,
+        /// What the user changed on the frame's controls.
+        controls: Controls,
+    },
 }
 
 impl Advanced {
@@ -736,7 +759,16 @@ impl GuestCell {
             GuestMove::Fail { step, reason } => {
                 // The frame that shows stays, and no longer takes clicks.
                 self.framing = match std::mem::replace(&mut self.framing, Framing::None) {
-                    Framing::Shown { page, tree, .. } => Framing::Inert { page, tree },
+                    Framing::Shown {
+                        page,
+                        tree,
+                        controls,
+                        ..
+                    } => Framing::Inert {
+                        page,
+                        tree,
+                        controls,
+                    },
                     other => other,
                 };
                 GuestRun::Failed { step, reason }
@@ -791,24 +823,32 @@ impl GuestCell {
             (Framing::None, FrameMove::Arrive { frame, tree, .. }) if failed => {
                 self.framing = Framing::Inert {
                     page: frame.page,
+                    controls: controls_of(&frame.bytes),
                     tree,
                 };
                 Advanced::Done
             }
             (
                 Framing::Shown {
-                    ahead: true, bytes, ..
+                    ahead: true,
+                    bytes,
+                    controls,
+                    ..
                 },
                 FrameMove::Arrive {
                     frame, tree: new, ..
                 },
             ) if failed => {
-                if frame.bytes != *bytes {
+                let controls = if frame.bytes == *bytes {
+                    std::mem::take(controls)
+                } else {
                     self.replaced += 1;
-                }
+                    carried(std::mem::take(controls), &frame.bytes)
+                };
                 self.framing = Framing::Inert {
                     page: frame.page,
                     tree: new,
+                    controls,
                 };
                 Advanced::Done
             }
@@ -821,6 +861,7 @@ impl GuestCell {
                     } => Framing::Shown {
                         page,
                         ahead: true,
+                        controls: controls_of(&bytes),
                         bytes,
                         tree,
                         clicks: VecDeque::new(),
@@ -842,6 +883,7 @@ impl GuestCell {
                 self.framing = Framing::Shown {
                     page: frame.page,
                     ahead: false,
+                    controls: controls_of(&frame.bytes),
                     bytes: frame.bytes,
                     tree,
                     clicks: VecDeque::new(),
@@ -858,6 +900,7 @@ impl GuestCell {
                     bytes,
                     tree,
                     clicks,
+                    controls,
                     ..
                 },
                 FrameMove::Arrive {
@@ -867,6 +910,7 @@ impl GuestCell {
                 *page = frame.page;
                 *ahead = false;
                 if frame.bytes != *bytes {
+                    *controls = carried(std::mem::take(controls), &frame.bytes);
                     *bytes = frame.bytes;
                     *tree = new;
                     clicks.clear();
@@ -886,8 +930,52 @@ impl GuestCell {
                 clicks.push_back(node);
                 Advanced::Done
             }
-            (Framing::Shown { bytes, clicks, .. }, FrameMove::TakeOver { by, first }) => {
+            (
+                Framing::Shown {
+                    tree,
+                    clicks,
+                    max_clicks,
+                    controls,
+                    ..
+                },
+                FrameMove::Act(action),
+            ) => {
+                // A submit or a click waits as a click on the node that makes it: Enter in a
+                // text input as one on the button it submits with.
+                // A disabled or busy button takes none, before the guest runs as after.
+                let waits = match &action {
+                    Action::Enter(input) => submitter(tree, *input),
+                    Action::Activate(node) => Some(*node),
+                    _ => None,
+                }
+                .filter(|node| {
+                    tree.get(*node).is_some_and(|n| {
+                        n.props().disabled() != Some(true) && n.props().pending() != Some(true)
+                    })
+                });
+                match controls.act(tree, action, &Limits::DEFAULT) {
+                    Ok(_) => Advanced::Done,
+                    Err(ControlError::NotRunning(_)) => match waits {
+                        Some(node) if clicks.len() < *max_clicks => {
+                            clicks.push_back(node);
+                            Advanced::Done
+                        }
+                        _ => return Advanced::Refused,
+                    },
+                    Err(_) => return Advanced::Refused,
+                }
+            }
+            (
+                Framing::Shown {
+                    bytes,
+                    clicks,
+                    controls,
+                    ..
+                },
+                FrameMove::TakeOver { by, first },
+            ) => {
                 let clicks = std::mem::take(clicks);
+                let controls = std::mem::take(controls);
                 if matches!(&first, First::Frame(f) if **f == **bytes) {
                     self.framing = Framing::TakenOver {
                         takeover: Takeover::Matched {
@@ -896,7 +984,10 @@ impl GuestCell {
                         },
                         continued: None,
                     };
-                    Advanced::Deliver(clicks.into())
+                    Advanced::Deliver {
+                        clicks: clicks.into(),
+                        controls,
+                    }
                 } else {
                     self.framing = Framing::TakenOver {
                         takeover: Takeover::Replaced {
@@ -906,7 +997,15 @@ impl GuestCell {
                         continued: None,
                     };
                     self.replaced += 1;
-                    Advanced::Done
+                    match first {
+                        // Another first frame of the page: what the user entered stays where
+                        // it kept the control.
+                        First::Frame(_) => Advanced::Deliver {
+                            clicks: Vec::new(),
+                            controls,
+                        },
+                        _ => Advanced::Done,
+                    }
                 }
             }
             (Framing::Data { page, data }, FrameMove::TakeOver { by, first }) => {
@@ -934,6 +1033,15 @@ impl GuestCell {
         moved
     }
 
+    /// What the user changed on the controls of the page's first frame while it shows and
+    /// waits for the guest.
+    pub fn frame_controls(&self) -> Option<Controls> {
+        match &self.framing {
+            Framing::Shown { controls, .. } => Some(controls.clone()),
+            _ => None,
+        }
+    }
+
     /// The page's first frame while it shows and waits for the guest (nothing took over):
     /// its page and its tree.
     pub fn frame_shown(&self) -> Option<(PageId, Rc<Tree>)> {
@@ -943,10 +1051,15 @@ impl GuestCell {
         }
     }
 
-    /// The page's first frame when its guest could not run: it shows, not interactive.
-    pub fn frame_inert(&self) -> Option<(PageId, Rc<Tree>)> {
+    /// The page's first frame when its guest could not run: it shows, not interactive, its
+    /// controls as the user left them.
+    pub fn frame_inert(&self) -> Option<(PageId, Rc<Tree>, Controls)> {
         match &self.framing {
-            Framing::Inert { page, tree } => Some((*page, tree.clone())),
+            Framing::Inert {
+                page,
+                tree,
+                controls,
+            } => Some((*page, tree.clone(), controls.clone())),
             _ => None,
         }
     }
@@ -1321,6 +1434,35 @@ pub(crate) async fn prepare(
     cell.borrow_mut().advance(epoch, mv);
 }
 
+/// The controls of the frame snapshot `bytes` build, as the user finds them: what the page
+/// wrote, waiting for a page to run. Bytes that build no tree give none.
+fn controls_of(bytes: &[u8]) -> Controls {
+    let mut controls = Controls::waiting();
+    // On error the controls are as they were: none.
+    let _ = controls.apply(
+        &mut Tree::new(),
+        BatchKind::Snapshot,
+        bytes,
+        &Limits::DEFAULT,
+    );
+    controls
+}
+
+/// `controls`, the user's side of a frame, over the frame snapshot `bytes` build in its place:
+/// what the user entered stays in every control that kept its node and its element, as after
+/// any snapshot; the others are as the page wrote them.
+fn carried(mut controls: Controls, bytes: &[u8]) -> Controls {
+    match controls.apply(
+        &mut Tree::new(),
+        BatchKind::Snapshot,
+        bytes,
+        &Limits::DEFAULT,
+    ) {
+        Ok(_) => controls,
+        Err(_) => controls_of(bytes),
+    }
+}
+
 /// Shows `frame`, the server's first frame of the page the navigation of epoch `epoch` loads,
 /// once its bytes build a tree within the view format's limits (a frame that does not is not
 /// shown: what takes over draws the page). The clicks it may queue are the guest's bound.
@@ -1412,7 +1554,7 @@ pub(crate) async fn start(
         .await;
     }
     // Its first frame takes over from the server's: the same, and the clicks that waited on it
-    // are its first events; not the same, and they are dropped.
+    // are its first events; not the same, and they are dropped. What the user entered stays.
     if guest.started() {
         let first = First::Frame(guest.tree().snapshot());
         let moved = cell.borrow_mut().apply(
@@ -1422,7 +1564,9 @@ pub(crate) async fn start(
                 first,
             }),
         );
-        if let Advanced::Deliver(clicks) = moved {
+        if let Advanced::Deliver { clicks, controls } = moved {
+            // What the user changed goes first, then the clicks that waited.
+            guest.driver().carry_over(controls);
             for node in clicks {
                 guest.click(node);
             }
@@ -1641,7 +1785,7 @@ mod tests {
         // Nothing to click or take over before the frame.
         assert_eq!(cell.apply(epoch, click(1)), Advanced::Refused);
         assert_eq!(cell.apply(epoch, arrive(b"frame", 2)), Advanced::Done);
-        assert_eq!(cell.frame_shown().map(|(p, _)| p), Some(PageId(7)));
+        assert_eq!(cell.frame_shown().map(|(p, ..)| p), Some(PageId(7)));
         // A second frame changes nothing.
         assert_eq!(cell.apply(epoch, arrive(b"other", 2)), Advanced::Refused);
         assert_eq!(cell.apply(epoch, click(3)), Advanced::Done);
@@ -1651,7 +1795,10 @@ mod tests {
         assert_eq!(cell.frame_phase(), Some(FramePhase::Shown { waiting: 2 }));
         assert_eq!(
             cell.apply(epoch, take_over(TakenBy::Guest, Some(b"frame"))),
-            Advanced::Deliver(vec![node(3), node(2)])
+            Advanced::Deliver {
+                clicks: vec![node(3), node(2)],
+                controls: Controls::waiting()
+            }
         );
         assert_eq!(
             cell.frame_phase(),
@@ -1672,14 +1819,16 @@ mod tests {
 
     #[test]
     fn a_different_first_frame_replaces_the_server_s_drops_the_clicks_and_is_counted() {
-        for first in [Some(&b"theirs"[..]), None] {
+        // No click is delivered; what the user entered goes to a frame, and nowhere without one.
+        let carried = Advanced::Deliver {
+            clicks: Vec::new(),
+            controls: Controls::waiting(),
+        };
+        for (first, moved) in [(Some(&b"theirs"[..]), carried), (None, Advanced::Done)] {
             let (mut cell, epoch) = announced();
             cell.advance(epoch, arrive(b"frame", 64));
             cell.advance(epoch, click(5));
-            assert_eq!(
-                cell.apply(epoch, take_over(TakenBy::Guest, first)),
-                Advanced::Done
-            );
+            assert_eq!(cell.apply(epoch, take_over(TakenBy::Guest, first)), moved);
             assert_eq!(
                 cell.frame_phase(),
                 Some(FramePhase::TakenOver(Takeover::Replaced {
@@ -1759,19 +1908,22 @@ mod tests {
         assert_eq!(cell.apply(epoch, hold_frame(b"frame")), Advanced::Done);
         assert_eq!(cell.frame_phase(), Some(FramePhase::Ahead { waiting: 0 }));
         assert!(cell.frame_ahead());
-        assert_eq!(cell.frame_shown().map(|(p, _)| p), Some(PageId(3)));
+        assert_eq!(cell.frame_shown().map(|(p, ..)| p), Some(PageId(3)));
         // Held once: a second hold changes nothing.
         assert_eq!(cell.apply(epoch, hold_frame(b"other")), Advanced::Refused);
         cell.advance(epoch, click(1));
         assert!(cell.announce(epoch, ModuleHash::of(b"m")));
         assert_eq!(cell.apply(epoch, arrive(b"frame", 64)), Advanced::Done);
         assert_eq!(cell.frame_phase(), Some(FramePhase::Shown { waiting: 1 }));
-        assert_eq!(cell.frame_shown().map(|(p, _)| p), Some(PageId(7)));
+        assert_eq!(cell.frame_shown().map(|(p, ..)| p), Some(PageId(7)));
         assert!(!cell.frame_ahead());
         assert_eq!(cell.replaced(), 0);
         assert_eq!(
             cell.apply(epoch, take_over(TakenBy::Guest, Some(b"frame"))),
-            Advanced::Deliver(vec![node(1)])
+            Advanced::Deliver {
+                clicks: vec![node(1)],
+                controls: Controls::waiting()
+            }
         );
 
         // A different frame arrives: it replaces the held one, the clicks go, it is counted.
@@ -1786,7 +1938,10 @@ mod tests {
         // What takes over is compared with the fresh frame.
         assert_eq!(
             cell.apply(epoch, take_over(TakenBy::Guest, Some(b"fresh"))),
-            Advanced::Deliver(vec![])
+            Advanced::Deliver {
+                clicks: vec![],
+                controls: Controls::waiting()
+            }
         );
         assert_eq!(cell.replaced(), 1);
 
@@ -1835,8 +1990,8 @@ mod tests {
             cell.advance(epoch, arrive(b"frame", 64));
             assert_eq!(cell.apply(epoch, click(1)), Advanced::Done);
             assert!(cell.advance(epoch, fail(step)), "{step:?}");
-            assert_eq!(cell.frame_shown().map(|(p, _)| p), None, "{step:?}");
-            assert_eq!(cell.frame_inert().map(|(p, _)| p), Some(PageId(7)));
+            assert_eq!(cell.frame_shown().map(|(p, ..)| p), None, "{step:?}");
+            assert_eq!(cell.frame_inert().map(|(p, ..)| p), Some(PageId(7)));
             assert_eq!(cell.frame_phase(), Some(FramePhase::Inert));
             assert_eq!(cell.failure().map(|(s, _)| s), Some(step));
             assert_eq!(cell.apply(epoch, click(2)), Advanced::Refused, "not queued");
@@ -1863,7 +2018,7 @@ mod tests {
         cell.advance(epoch, hold_frame(b"frame"));
         cell.advance(epoch, click(1));
         assert!(cell.refuse(epoch, "no module".into()));
-        assert_eq!(cell.frame_inert().map(|(p, _)| p), Some(PageId(3)));
+        assert_eq!(cell.frame_inert().map(|(p, ..)| p), Some(PageId(3)));
         assert_eq!(
             cell.failure(),
             Some((GuestStep::Offer, "no module".to_owned()))
@@ -1880,7 +2035,7 @@ mod tests {
         let epoch = cell.begin();
         assert_eq!(cell.apply(epoch, hold_data("Orders")), Advanced::Done);
         assert_eq!(cell.frame_phase(), Some(FramePhase::Ahead { waiting: 0 }));
-        assert_eq!(cell.data_shown().map(|(p, _)| p), Some(PageId(3)));
+        assert_eq!(cell.data_shown().map(|(p, ..)| p), Some(PageId(3)));
         // Data takes no frame and no click.
         assert_eq!(cell.apply(epoch, click(1)), Advanced::Refused);
         assert_eq!(
@@ -1930,5 +2085,169 @@ mod tests {
         assert_eq!(cell.apply(old, hold_data("Orders")), Advanced::Refused);
         assert_eq!(cell.frame_phase(), None);
         let _ = new;
+    }
+
+    const FORM: &str = "create 1 form fallback=box\nset 1 key=\"f\"\nroot 1\n\
+        create 2 text_input fallback=text\nset 2 name=\"name\" report=done\ninsert 1 0 2\n\
+        create 3 checkbox fallback=box\nset 3 name=\"gift\" checked=false\ninsert 1 1 3\n\
+        create 4 button fallback=box\nset 4 submits=true\ninsert 1 2 4\n\
+        create 5 button fallback=box\nset 5 disabled=true submits=true\ninsert 1 3 5";
+
+    /// The first frame of a page that is a form (`text` in its input), and its arrival.
+    fn form(text: &str, max_clicks: usize) -> (Vec<u8>, GuestMove) {
+        let ops = format!("{FORM}\ntext 2 {text:?}");
+        let ops = rweb_view::encode(&rweb_view::parse_ops(&ops).unwrap());
+        let mut tree = Tree::new();
+        tree.apply_snapshot(&ops, &Limits::DEFAULT).unwrap();
+        let bytes = tree.snapshot().to_vec();
+        let frame = FirstFrame {
+            page: PageId(7),
+            bytes: bytes.clone().into(),
+        };
+        let arrive = GuestMove::Frame(FrameMove::Arrive {
+            frame,
+            tree: Rc::new(tree),
+            max_clicks,
+        });
+        (bytes, arrive)
+    }
+
+    fn act(a: Action) -> GuestMove {
+        GuestMove::Frame(FrameMove::Act(a))
+    }
+
+    fn typed(text: &str) -> GuestMove {
+        act(Action::Edit {
+            node: node(2),
+            text: text.into(),
+        })
+    }
+
+    #[test]
+    fn what_the_user_enters_on_the_first_frame_waits_for_the_guest() {
+        let (mut cell, epoch) = announced();
+        assert_eq!(cell.apply(epoch, typed("A")), Advanced::Refused, "no frame");
+        let (bytes, arrives) = form("", 2);
+        assert_eq!(cell.apply(epoch, arrives), Advanced::Done);
+        for a in [
+            act(Action::Focus(node(2))),
+            typed("Ada"),
+            act(Action::Activate(node(3))),
+        ] {
+            assert_eq!(cell.apply(epoch, a), Advanced::Done);
+        }
+        // It shows at once, and no click waits for it.
+        assert_eq!(cell.frame_phase(), Some(FramePhase::Shown { waiting: 0 }));
+        let controls = cell.frame_controls().unwrap();
+        let text = |c: &Controls| c.get(node(2)).unwrap().value().text().map(str::to_owned);
+        assert_eq!(text(&controls).as_deref(), Some("Ada"));
+        assert_eq!(controls.get(node(3)).unwrap().value().checked(), Some(true));
+        assert_eq!(controls.focus().node(), Some(node(2)));
+
+        // Enter submits with the form's first enabled button: that click waits, as one on
+        // the button does, within the bound. What the page refuses waits for nothing.
+        assert_eq!(
+            cell.apply(epoch, act(Action::Enter(node(2)))),
+            Advanced::Done
+        );
+        assert_eq!(
+            cell.apply(epoch, act(Action::Activate(node(5)))),
+            Advanced::Refused
+        );
+        assert_eq!(
+            cell.apply(epoch, act(Action::Activate(node(4)))),
+            Advanced::Done
+        );
+        assert_eq!(
+            cell.apply(epoch, act(Action::Activate(node(4)))),
+            Advanced::Refused
+        );
+        match cell.apply(epoch, take_over(TakenBy::Guest, Some(&bytes))) {
+            Advanced::Deliver { clicks, controls } => {
+                assert_eq!(clicks, [node(4), node(4)]);
+                assert_eq!(text(&controls).as_deref(), Some("Ada"));
+                assert_eq!(controls.focus().node(), Some(node(2)));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(cell.frame_controls().is_none());
+        assert_eq!(cell.apply(epoch, typed("late")), Advanced::Refused);
+    }
+
+    #[test]
+    fn what_the_user_entered_stays_when_another_first_frame_replaces_the_one_shown() {
+        let text = |c: &Controls| c.get(node(2)).unwrap().value().text().map(str::to_owned);
+        // The guest's differs: the click is dropped, what was typed is not.
+        let (mut cell, epoch) = announced();
+        cell.apply(epoch, form("", 2).1);
+        assert_eq!(cell.apply(epoch, typed("Ada")), Advanced::Done);
+        assert_eq!(cell.apply(epoch, click(4)), Advanced::Done);
+        let (other, _) = form("written", 2);
+        match cell.apply(epoch, take_over(TakenBy::Guest, Some(&other))) {
+            Advanced::Deliver { clicks, controls } => {
+                assert!(clicks.is_empty());
+                assert_eq!(text(&controls).as_deref(), Some("Ada"));
+            }
+            moved => panic!("{moved:?}"),
+        }
+        assert_eq!(
+            cell.frame_phase(),
+            Some(FramePhase::TakenOver(Takeover::Replaced {
+                by: TakenBy::Guest,
+                dropped: 1
+            }))
+        );
+        assert_eq!(cell.replaced(), 1);
+
+        // The load's own first frame differs from the one fetched ahead: the same, and the
+        // control the user did not touch is as the new one writes it.
+        let hold = |(bytes, _): (Vec<u8>, GuestMove)| {
+            let mut tree = Tree::new();
+            tree.apply_snapshot(&bytes, &Limits::DEFAULT).unwrap();
+            GuestMove::Frame(FrameMove::Hold {
+                page: PageId(3),
+                held: HeldShow::Frame {
+                    bytes: bytes.into(),
+                    tree: Rc::new(tree),
+                    max_clicks: 2,
+                },
+            })
+        };
+        for touched in [true, false] {
+            let mut cell = GuestCell::default();
+            let epoch = cell.begin();
+            assert_eq!(cell.apply(epoch, hold(form("", 2))), Advanced::Done);
+            if touched {
+                assert_eq!(cell.apply(epoch, typed("Ada")), Advanced::Done);
+            }
+            assert!(cell.announce(epoch, ModuleHash::of(b"m")));
+            assert_eq!(cell.apply(epoch, form("written", 2).1), Advanced::Done);
+            assert_eq!(cell.replaced(), 1);
+            let expected = if touched { "Ada" } else { "written" };
+            let controls = cell.frame_controls().unwrap();
+            assert_eq!(text(&controls).as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn what_the_user_entered_stays_on_a_frame_whose_guest_cannot_run() {
+        let text = |c: Controls| c.get(node(2)).unwrap().value().text().map(str::to_owned);
+        // The guest could not run: the page keeps showing it, and it no longer changes.
+        let (mut cell, epoch) = announced();
+        cell.advance(epoch, GuestMove::Fetch(Awaiting::Address));
+        cell.apply(epoch, form("", 2).1);
+        assert_eq!(cell.apply(epoch, typed("Ada")), Advanced::Done);
+        assert!(cell.advance(epoch, fail(GuestStep::Fetch)));
+        let (.., controls) = cell.frame_inert().unwrap();
+        assert_eq!(text(controls).as_deref(), Some("Ada"));
+        assert_eq!(cell.apply(epoch, typed("Bob")), Advanced::Refused);
+
+        // One that arrives after the failure shows what the page wrote.
+        let (mut cell, epoch) = announced();
+        cell.advance(epoch, GuestMove::Fetch(Awaiting::Address));
+        assert!(cell.advance(epoch, fail(GuestStep::Fetch)));
+        cell.apply(epoch, form("written", 2).1);
+        let (.., controls) = cell.frame_inert().unwrap();
+        assert_eq!(text(controls).as_deref(), Some("written"));
     }
 }

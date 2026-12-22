@@ -335,6 +335,8 @@ struct TabUi {
     /// The wait before fetching ahead the links in view, once a document loaded: cancelled by
     /// the next navigation.
     idle: Option<Task<()>>,
+    /// The text fields of the interactive page shown.
+    inputs: page::PageInputs,
     _subscription: Subscription,
 }
 
@@ -368,6 +370,11 @@ pub struct BrowserWindow {
     find: FindBar,
     devtools: Devtools,
     focus: FocusHandle,
+    /// The page area: whether the focus is in it.
+    page_focus: FocusHandle,
+    /// Whether the focus was in the page area when last checked
+    /// ([`BrowserWindow::keep_page_focus`]).
+    page_had_focus: bool,
     scene_options: Scene3dOptions,
     cookies: Option<CookieJar>,
     native: Option<Rc<dyn NativeWebViews>>,
@@ -422,6 +429,8 @@ impl BrowserWindow {
             find: FindBar::Closed,
             devtools: Devtools::Closed,
             focus: cx.focus_handle(),
+            page_focus: cx.focus_handle().tab_stop(false),
+            page_had_focus: false,
             scene_options: Scene3dOptions::default(),
             cookies: None,
             native: None,
@@ -592,6 +601,22 @@ impl BrowserWindow {
         if url_gone || find_gone {
             window.focus(&self.focus, cx);
         }
+        self.keep_page_focus(window, cx);
+    }
+
+    /// Brings the focus back to the window when the page's element that had it is no longer
+    /// drawn (the page changed, or another shows): key events go nowhere from an element that
+    /// is not there. The frame that drops the element is the one being made, so the check
+    /// runs again after it.
+    fn keep_page_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on_page = self.page_focus.contains_focused(window, cx);
+        let elsewhere = self.focus.contains_focused(window, cx)
+            || gpui_kit::Focusable::focus_handle(self.url.read(cx), cx).is_focused(window)
+            || gpui_kit::Focusable::focus_handle(self.find_input.read(cx), cx).is_focused(window);
+        if self.page_had_focus && !on_page && !elsewhere {
+            window.focus(&self.focus, cx);
+        }
+        self.page_had_focus = on_page;
     }
 
     /// The tabs.
@@ -678,6 +703,7 @@ impl BrowserWindow {
                     nav: None,
                     hover: None,
                     idle: None,
+                    inputs: page::PageInputs::default(),
                     _subscription: subscription,
                 },
             );
@@ -923,6 +949,77 @@ impl BrowserWindow {
         };
         let clicked = tab.click_node(node);
         self.after_page_click(id, index, clicked, cx);
+    }
+
+    /// What the user did with a control of the page of tab `id` (an edit, the focus, a
+    /// choice): carried out by the tab, the one path every input of the page area takes
+    /// ([`BrowserTab::act`]).
+    pub fn act_page(&mut self, id: u64, action: rweb_view::Action, cx: &mut Context<Self>) {
+        let Some(index) = self.tabs.index_of(id) else {
+            return;
+        };
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        let acted = tab.act(action);
+        self.after_page_click(id, index, acted, cx);
+    }
+
+    /// An event of the text field of node `node` of tab `id`'s page, which holds `text`. A
+    /// change is an edit; Enter in a single-line field submits; the focus moves with the
+    /// field's. An edit the page refuses is taken back out of the field.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn page_input(
+        &mut self,
+        id: u64,
+        node: rweb_view::NodeId,
+        single_line: bool,
+        ev: &InputEvent,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use rweb_view::Action;
+        let Some(index) = self.tabs.index_of(id) else {
+            return;
+        };
+        let action = match ev {
+            InputEvent::Change => Action::Edit { node, text },
+            InputEvent::PressEnter { .. } if single_line => Action::Enter(node),
+            InputEvent::PressEnter { .. } => return,
+            InputEvent::Focus => Action::Focus(node),
+            // A blur reported after another field took the focus is not this one's.
+            InputEvent::Blur => match self
+                .tabs
+                .all()
+                .get(index)
+                .and_then(BrowserTab::control_focus)
+            {
+                Some(n) if n == node => Action::Blur,
+                _ => return,
+            },
+        };
+        let edit = matches!(action, Action::Edit { .. });
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        // Typing is the focus's: a field that kept the keyboard while the page's controls lost
+        // the focus (the input was disabled for a while) takes it again first.
+        if edit && tab.control_focus() != Some(node) {
+            let focused = tab.act(Action::Focus(node));
+            self.after_page_click(id, index, focused, cx);
+        }
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        let acted = tab.act(action);
+        if edit && acted.is_err() {
+            let shown = tab.control_text(node).unwrap_or_default();
+            if let Some(ui) = self.ui.get(&id) {
+                ui.inputs.revert(node, &shown, window, cx);
+            }
+        }
+        self.after_page_click(id, index, acted, cx);
     }
 
     fn after_page_click(
@@ -1367,7 +1464,7 @@ impl BrowserWindow {
 
     // --- Rendering ------------------------------------------------------------------------
 
-    fn render_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let id = self.active_id();
         let index = self.tabs.active_index();
         let view = self.tabs.active_mut().render();
@@ -1389,22 +1486,26 @@ impl BrowserWindow {
             PageView::Blank => {
                 ui.scene = None;
                 ui.shown = None;
+                ui.inputs.clear();
                 return blank_page().into_any_element();
             }
             PageView::Error(e) => {
                 ui.scene = None;
                 ui.shown = None;
+                ui.inputs.clear();
                 let (title, retry) = crate::tab::error_heading(&e);
                 return error_page(title, &e.to_string(), retry, cx).into_any_element();
             }
             PageView::Crashed(reason) => {
                 ui.scene = None;
                 ui.shown = None;
+                ui.inputs.clear();
                 return error_page("The page crashed", &reason, true, cx).into_any_element();
             }
             PageView::Blocked { url, reason } => {
                 ui.scene = None;
                 ui.shown = None;
+                ui.inputs.clear();
                 let title = format!("{url} was not shown");
                 return error_page(&title, &reason.to_string(), false, cx).into_any_element();
             }
@@ -1416,6 +1517,7 @@ impl BrowserWindow {
             } => {
                 ui.scene = None;
                 ui.shown = None;
+                ui.inputs.clear();
                 return web_placeholder(&url, title.as_deref(), loading).into_any_element();
             }
             PageView::Page {
@@ -1479,10 +1581,16 @@ impl BrowserWindow {
                 scene.update(cx, |s, cx| s.set_scene(&desc, cx));
                 scene.into_any_element()
             }
-            PageOutput::Element(frame) => div()
-                .p(px(8.))
-                .child(page::element(&frame, id, cx))
-                .into_any_element(),
+            PageOutput::Element(frame) => {
+                if new_page {
+                    ui.inputs.clear();
+                }
+                ui.inputs.sync(&frame, id, window, cx);
+                div()
+                    .p(px(8.))
+                    .child(page::element(&frame, &ui.inputs, id, cx))
+                    .into_any_element()
+            }
         };
         div()
             .size_full()
@@ -2106,7 +2214,10 @@ impl Render for BrowserWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_ui(window, cx);
         self.keep_focus_drawn(window, cx);
-        let page = self.render_page(cx);
+        if self.page_had_focus {
+            cx.on_next_frame(window, |this, window, cx| this.keep_page_focus(window, cx));
+        }
+        let page = self.render_page(window, cx);
         let engine_info = self.render_engine_info(cx);
         let notice = self.tabs.active().notice().map(|n| {
             div()
@@ -2186,6 +2297,7 @@ impl Render for BrowserWindow {
                 div()
                     .id("page")
                     .test_support()
+                    .track_focus(&self.page_focus)
                     .relative()
                     .flex_1()
                     .min_h_0()
