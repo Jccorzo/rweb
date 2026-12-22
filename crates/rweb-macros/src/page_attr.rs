@@ -296,6 +296,30 @@ mod tests {
         assert!(error("42", "fn p() {}").contains("string literal"));
         assert!(error("\"/\", title = \"x\"", "fn p() {}").contains("unknown page option `title`"));
         assert!(error("\"/\", loader = a, loader = b", "fn p(x: X) {}").contains("twice"));
+        assert!(
+            error("\"/\", runs = moon", "fn p() {}").contains("`guest` (the default) or `server`")
+        );
+        assert!(error("\"/\", runs = server, runs = guest", "fn p() {}").contains("twice"));
+    }
+
+    #[test]
+    fn a_page_says_where_its_logic_runs() {
+        let page = |attr: &str| {
+            expand(
+                attr.parse().unwrap(),
+                "pub fn actions(window: &mut Window, cx: &mut App) -> Div { todo!() }"
+                    .parse()
+                    .unwrap(),
+            )
+            .unwrap()
+            .to_string()
+        };
+        assert!(page("\"/a\"").contains("runs : :: rweb :: meta :: Runs :: Guest"));
+        assert!(page("\"/a\", runs = guest").contains("runs : :: rweb :: meta :: Runs :: Guest"));
+        let server = page("\"/a\", runs = server");
+        assert!(server.contains("runs : :: rweb :: meta :: Runs :: Server"));
+        // The same adapter either way: one page source, either place.
+        assert!(server.contains("const __rweb_guest_page_actions"));
     }
 
     #[test]
