@@ -6,10 +6,10 @@
 //! can reach the browser's chrome above it (the URL bar, the permission prompt, the pills).
 //!
 //! The controls are the browser's own components. A text input is a GPUI text field
-//! ([`PageInputs`]: one field state per node, kept across frames): what the user types,
+//! (`PageInputs`: one field state per node, kept across frames): what the user types,
 //! the caret, the selection and an input method's uncommitted text are the field's, and each
 //! committed change goes to the page as [`Action::Edit`]; the field takes what the page wrote
-//! only while the frame's controls say it does not have the focus ([`PageInputs::sync`]). A
+//! only while the frame's controls say it does not have the focus (`PageInputs::sync`). A
 //! checkbox, switch or radio group shows its state from the frame's controls
 //! ([`PageFrame::shown`]) and sends [`Action::Activate`] or [`Action::Choose`]; a select is the
 //! list of its options.

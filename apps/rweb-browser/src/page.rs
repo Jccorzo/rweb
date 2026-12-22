@@ -250,7 +250,7 @@ pub enum Draw<'a> {
         /// It cannot be changed.
         disabled: bool,
     },
-    /// A radio group or select: its options, each drawn by [`option`].
+    /// A radio group or select: its children are its options.
     List {
         /// Its box.
         style: BoxStyle,
