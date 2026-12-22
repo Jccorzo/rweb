@@ -37,6 +37,8 @@ pub struct Shared {
     pub runs_guests: Cell<bool>,
     /// Whether tabs fetch pages ahead of a navigation (see [`crate::ahead`]; on by default).
     pub fetch_ahead: Cell<bool>,
+    /// Whether connections are opened ahead of a navigation.
+    pub connect_ahead: Cell<bool>,
     /// What every tab fetched ahead: the one home of those entries.
     pub(crate) ahead: RefCell<crate::ahead::AheadStore>,
     /// The runtime's clock, if it has one ([`crate::Runtime::with_clock`]).

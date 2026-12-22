@@ -1671,6 +1671,79 @@ async fn following_a_link_fetched_ahead_draws_it_before_its_load_answers(cx: &mu
     assert_eq!(server.requests_to("/b"), 2);
 }
 
+/// The scripted server's fetcher, writing down the origins the window connects to ahead.
+#[derive(Clone, Default)]
+struct Connects {
+    server: scripted::Server,
+    ahead: Rc<RefCell<Vec<String>>>,
+}
+
+impl Fetcher for Connects {
+    fn fetch(
+        &self,
+        request: rweb_runtime::transport::Request,
+    ) -> LocalFuture<Result<rweb_runtime::transport::Response, rweb_runtime::transport::FetchError>>
+    {
+        self.server.fetch(request)
+    }
+
+    fn connect_ahead(
+        &self,
+        url: &str,
+    ) -> LocalFuture<Result<(), rweb_runtime::transport::NotConnected>> {
+        self.ahead.borrow_mut().push(url.to_owned());
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[gpui_kit::test]
+async fn resting_on_a_link_elsewhere_and_typing_a_known_address_connect_ahead(
+    cx: &mut TestAppContext,
+) {
+    let net = Connects::default();
+    net.server.answer_url(
+        "http://localhost:4000/a",
+        scripted::Answer::frames(&doc_bytes("/a", "A")),
+    );
+    let h = open(cx, Rc::new(net.clone()));
+    h.update(cx, |w, cx| w.submit("localhost:4000/a", cx));
+    h.ready(cx).await;
+    let hover = |cx: &mut TestAppContext, href: Option<&str>| {
+        let href = href.map(str::to_owned);
+        let document = h.update(cx, |w, _| w.document_view().cloned().unwrap());
+        document.update(cx, |_, cx| cx.emit(DocumentFlowEvent::LinkHovered { href }));
+        // The window's wait starts (its timer is set when its task first runs).
+        cx.run_until_parked();
+    };
+    let rest = |cx: &mut TestAppContext| {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+    };
+
+    // The pointer passes over a link, then rests on it.
+    hover(cx, Some("https://other.example/x"));
+    hover(cx, None);
+    rest(cx);
+    assert!(net.ahead.borrow().is_empty(), "it only passed over");
+    hover(cx, Some("https://other.example/x"));
+    assert!(net.ahead.borrow().is_empty(), "nothing before the rest");
+    rest(cx);
+    assert_eq!(net.ahead.take(), ["https://other.example"]);
+
+    // Focusing the URL bar says nothing of where the user goes; typing an address does, once
+    // it is one the user was at.
+    h.frame(cx, |w, cx| w.press("secondary-l", cx));
+    h.frame(cx, |w, cx| w.press("secondary-a", cx));
+    assert!(net.ahead.borrow().is_empty(), "nothing is typed yet");
+    h.types(cx, "localhost:400");
+    assert!(net.ahead.borrow().is_empty(), "no page of it was shown");
+    h.types(cx, "0");
+    assert_eq!(net.ahead.take(), ["http://localhost:4000"]);
+    let typed = h.update(cx, |w, _| w.active().typing().clone());
+    let text = "localhost:4000".to_owned();
+    assert_eq!(typed, rweb_browser::urlbar::Typing::Text { text });
+}
+
 #[gpui_kit::test]
 async fn a_page_driven_by_its_server_end_to_end(cx: &mut TestAppContext) {
     let (_server, origin, clock) = serve_driving();
@@ -1834,12 +1907,21 @@ fn image_draws(w: &mut gpui_kit::Window, id: &'static str, part: &'static str) -
 /// Opens the fixture's page of links and pictures on `server`, which answers every request but
 /// the page's as the test told it to.
 async fn open_links(cx: &mut TestAppContext, server: &scripted::Server) -> Harness {
+    open_links_over(cx, server, Rc::new(server.clone())).await
+}
+
+/// [`open_links`], through `fetcher`, which asks `server`.
+async fn open_links_over(
+    cx: &mut TestAppContext,
+    server: &scripted::Server,
+    fetcher: Rc<dyn Fetcher>,
+) -> Harness {
     use rweb_runtime::ahead::AheadLimits;
     fixture::serve(server, "/links", "/links", CapabilityMask::EMPTY);
     // Nothing held here expires by time.
     let limits = RuntimeLimits::DEFAULT
         .with_ahead(AheadLimits::DEFAULT.with_lifetime(Duration::from_secs(86_400)));
-    let h = open_limited(cx, Rc::new(server.clone()), limits);
+    let h = open_limited(cx, fetcher, limits);
     go(&h, cx, "/links");
     h.ready(cx).await;
     // The frame that shows it asks for its images: what this server answers at once is there.
@@ -1997,7 +2079,7 @@ async fn a_scene_has_no_links_of_the_document_before_it(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-async fn a_link_the_pointer_rests_on_is_fetched_ahead(cx: &mut TestAppContext) {
+async fn a_link_the_pointer_rests_on_is_fetched_ahead_or_connected_to(cx: &mut TestAppContext) {
     use rweb_protocol::frame::StreamFlags;
     use rweb_runtime::ahead::AheadPhase;
 
@@ -2006,9 +2088,13 @@ async fn a_link_the_pointer_rests_on_is_fetched_ahead(cx: &mut TestAppContext) {
         "/c",
         scripted::Answer::frames(&data_stream(StreamFlags::FRAME_ONLY, "/c", "C", None)),
     );
-    let h = open_links(cx, &server).await;
+    let net = Connects {
+        server: server.clone(),
+        ahead: Rc::default(),
+    };
+    let h = open_links_over(cx, &server, Rc::new(net.clone())).await;
 
-    // Passing over a link is not resting on it, and one on another origin is never fetched.
+    // Passing over a link is not resting on it.
     let hover = |cx: &mut TestAppContext, id: &'static str| {
         h.frame(cx, |w, cx| w.within("page").hover(id, cx));
         cx.run_until_parked();
@@ -2020,7 +2106,11 @@ async fn a_link_the_pointer_rests_on_is_fetched_ahead(cx: &mut TestAppContext) {
     hover(cx, "next");
     wait(cx, 40);
     hover(cx, "away");
-    wait(cx, 100);
+    wait(cx, 40);
+    assert!(net.ahead.borrow().is_empty(), "nothing before the rest");
+    // Resting on one to another origin opens a connection to it: nothing is asked of it.
+    wait(cx, 60);
+    assert_eq!(net.ahead.take(), ["https://elsewhere.test"]);
     hover(cx, "next");
     wait(cx, 40);
     // The wait is for the link the pointer is on, whichever of the two says so first.
@@ -2036,6 +2126,10 @@ async fn a_link_the_pointer_rests_on_is_fetched_ahead(cx: &mut TestAppContext) {
             .any(|e| e.path == "/c" && matches!(e.phase, AheadPhase::Held { .. }))
     })
     .await;
+    assert!(
+        net.ahead.borrow().is_empty(),
+        "the page's own origin is asked"
+    );
 }
 
 #[gpui_kit::test]
@@ -2094,7 +2188,7 @@ async fn an_image_has_its_box_before_its_bytes_and_its_text_when_it_cannot_be_sh
         let stats = w.find("devtools-stats").label().unwrap_or("").to_owned();
         assert!(stats.contains("image /broken.png: not shown: "), "{stats}");
         assert!(
-            stats.contains("image http://elsewhere.test/dot.png: not shown: "),
+            stats.contains("image https://elsewhere.test/dot.png: not shown: "),
             "{stats}"
         );
         assert!(!stats.contains("image /dot.png"), "{stats}");
@@ -2157,7 +2251,7 @@ async fn the_images_of_a_document_load_as_a_page_s_do(cx: &mut TestAppContext) {
         .block(DocBlock::heading(1, "Pictures"))
         .block(DocBlock::Image(ImageBlock::new("/dot.png", "A dot")))
         .block(DocBlock::Image(ImageBlock::new(
-            "http://elsewhere.test/dot.png",
+            "https://elsewhere.test/dot.png",
             "Elsewhere",
         )));
     server.answer(
@@ -2183,9 +2277,9 @@ async fn the_images_of_a_document_load_as_a_page_s_do(cx: &mut TestAppContext) {
         let doc = w.document_view().unwrap().read(cx);
         assert_eq!(
             doc.image_sources(),
-            ["/dot.png", "http://elsewhere.test/dot.png"]
+            ["/dot.png", "https://elsewhere.test/dot.png"]
         );
-        ["/dot.png", "http://elsewhere.test/dot.png"].map(|src| doc.has_image(src))
+        ["/dot.png", "https://elsewhere.test/dot.png"].map(|src| doc.has_image(src))
     });
     assert_eq!(shown, [true, false]);
     asked_ahead(&server);

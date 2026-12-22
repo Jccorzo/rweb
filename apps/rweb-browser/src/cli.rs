@@ -15,8 +15,9 @@
 //! several URLs, each is loaded once the previous one's frame is drawn, and a failure ends the
 //! run ([`SmokeRun`]). The exit status is 0 when every line is `ok` and 1 otherwise. With
 //! `--smoke-links`, each URL after the first is followed as a link of the page shown instead of
-//! typed, after its answer was fetched ahead as a pointer resting on the link would have it
-//! (unless `--no-fetch-ahead`); its clock starts at the follow. With `--smoke-click KEY`, once a
+//! typed, after what a pointer resting on the link starts ahead of it ended (its answer
+//! fetched, or a connection opened, unless a switch below turns that off); its clock starts at
+//! the follow. With `--smoke-click KEY`, once a
 //! page's frame is drawn its node keyed `KEY` is clicked, and the line ends with ` click <ms>`:
 //! from the click to the frame drawn once the page has nothing left to do.
 //!
@@ -37,10 +38,11 @@
 //! --web-ephemeral             web surfaces keep nothing once a sign-in is handed back
 //! ```
 //!
-//! And switches for fetching ahead (see `docs/BROWSER.md`):
+//! And switches for what is done ahead of a navigation (see `docs/BROWSER.md`):
 //!
 //! ```text
 //! --no-fetch-ahead            never fetch a link's page before it is followed
+//! --no-connect-ahead          never open a connection before a navigation needs it
 //! --smoke-links               the smoke run follows its later URLs as links (see above)
 //! --smoke-click KEY           the smoke run clicks the node keyed KEY of each page (see above)
 //! ```
@@ -67,6 +69,8 @@ pub enum Command {
         web: WebOptions,
         /// Whether links' pages are fetched ahead (`--no-fetch-ahead` turns it off).
         fetch_ahead: bool,
+        /// Whether connections are opened ahead (`--no-connect-ahead` turns it off).
+        connect_ahead: bool,
     },
     /// The smoke run.
     Smoke {
@@ -76,6 +80,8 @@ pub enum Command {
         web: WebOptions,
         /// Whether links' pages are fetched ahead (`--no-fetch-ahead` turns it off).
         fetch_ahead: bool,
+        /// Whether connections are opened ahead (`--no-connect-ahead` turns it off).
+        connect_ahead: bool,
         /// How the URLs after the first are loaded.
         loads: SmokeLoads,
         /// The key of the node clicked on each page once it is drawn (`--smoke-click`).
@@ -91,8 +97,8 @@ pub enum SmokeLoads {
     /// Typed into the URL bar.
     #[default]
     Typed,
-    /// Followed as links of the page shown (`--smoke-links`), each fetched ahead first when
-    /// fetching ahead is on.
+    /// Followed as links of the page shown (`--smoke-links`), each after what a pointer
+    /// resting on it starts ahead.
     Links,
 }
 
@@ -103,6 +109,7 @@ options:
   --web-policy unrestricted|app-shell|zero-trust
   --primary-origin ORIGIN   --allow-html HOST   --rust-only HOST   --rust-origin ORIGIN
   --unlisted-html block|external   --web-ephemeral   --no-fetch-ahead
+  --no-connect-ahead
   --smoke-links   --smoke-click KEY";
 
 /// The HTML fallback policy the command line set: valid (checked when parsed).
@@ -228,6 +235,7 @@ impl Command {
         let mut url = None;
         let mut smoke = Vec::new();
         let mut fetch_ahead = true;
+        let mut connect_ahead = true;
         let mut loads = SmokeLoads::Typed;
         let mut click = None;
         while let Some(arg) = args.next() {
@@ -251,6 +259,7 @@ impl Command {
                 "--unlisted-html" => flags.unlisted = Some(value("--unlisted-html")?),
                 "--web-ephemeral" => flags.ephemeral = true,
                 "--no-fetch-ahead" => fetch_ahead = false,
+                "--no-connect-ahead" => connect_ahead = false,
                 "--smoke-links" => loads = SmokeLoads::Links,
                 "--smoke-click" => click = Some(value("--smoke-click")?),
                 a if !a.starts_with('-') && url.is_none() && smoke.is_empty() => {
@@ -271,12 +280,14 @@ impl Command {
                 url,
                 web,
                 fetch_ahead,
+                connect_ahead,
             }
         } else {
             Self::Smoke {
                 urls: smoke,
                 web,
                 fetch_ahead,
+                connect_ahead,
                 loads,
                 click,
             }
@@ -705,6 +716,7 @@ mod tests {
             url: url.map(str::to_owned),
             web: WebOptions::default(),
             fetch_ahead: true,
+            connect_ahead: true,
         };
         assert_eq!(Command::parse(args(&[])), Ok(window(None)));
         assert_eq!(
@@ -717,6 +729,7 @@ mod tests {
                 urls: vec!["http://127.0.0.1:3000/orders".into()],
                 web: WebOptions::default(),
                 fetch_ahead: true,
+                connect_ahead: true,
                 loads: SmokeLoads::Typed,
                 click: None,
             })
@@ -730,6 +743,7 @@ mod tests {
                 urls: vec!["h/a".into(), "h/b".into(), "h/a".into()],
                 web: WebOptions::default(),
                 fetch_ahead: true,
+                connect_ahead: true,
                 loads: SmokeLoads::Typed,
                 click: None,
             })
@@ -748,6 +762,7 @@ mod tests {
                 urls: vec!["h/a".into()],
                 web: WebOptions::default(),
                 fetch_ahead: false,
+                connect_ahead: true,
                 loads: SmokeLoads::Links,
                 click: None,
             })
@@ -756,6 +771,14 @@ mod tests {
             Command::parse(args(&["h/a", "--no-fetch-ahead"])),
             Ok(Command::Window {
                 fetch_ahead: false,
+                ..
+            })
+        ));
+        assert!(matches!(
+            Command::parse(args(&["--no-connect-ahead", "h/a"])),
+            Ok(Command::Window {
+                fetch_ahead: true,
+                connect_ahead: false,
                 ..
             })
         ));

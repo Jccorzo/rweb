@@ -8,6 +8,8 @@ use std::rc::Rc;
 
 use rweb_runtime::Runtime;
 
+use crate::address::Address;
+use crate::ahead::{Ahead, MayGo, NotAhead};
 use crate::embedder::BrowserEmbedder;
 use crate::tab::{BrowserTab, Nav, Slot};
 use crate::web::{WebProfile, WebSurfaces};
@@ -158,6 +160,28 @@ impl Tabs {
     /// Tab `index`, to change.
     pub fn get_mut(&mut self, index: usize) -> Option<&mut BrowserTab> {
         self.tabs.get_mut(index)
+    }
+
+    /// The user may go to `to` next: what is worth doing ahead of it is started. The one place
+    /// that decides (see [`crate::ahead`]): whoever sees where the user may go calls this, and
+    /// polls what it returns.
+    pub fn may_go(&self, to: MayGo<'_>) -> Result<Ahead, NotAhead> {
+        match to {
+            MayGo::Typed(text) => {
+                let address = Address::parse(text).map_err(|e| NotAhead::NoAddress(e.0))?;
+                let shown = |tab: &BrowserTab| tab.history().has_shown(&address.origin);
+                if !self.tabs.iter().any(shown) {
+                    return Err(NotAhead::NeverShown);
+                }
+                let opening = self.runtime.connect_ahead(&address.origin);
+                Ok(Ahead::Connection(opening))
+            }
+            MayGo::Link { tab, href } => self
+                .index_of(tab)
+                .and_then(|i| self.tabs.get(i))
+                .ok_or(NotAhead::NotShowing)?
+                .may_follow(href),
+        }
     }
 
     /// A stable id per tab (not reused): what the window keys its per-tab views by.

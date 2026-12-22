@@ -18,6 +18,7 @@
 #![deny(missing_docs)]
 
 pub mod address;
+pub mod ahead;
 pub mod cli;
 pub mod devtools;
 pub mod embedder;

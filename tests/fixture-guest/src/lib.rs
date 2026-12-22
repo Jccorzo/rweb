@@ -216,7 +216,7 @@ pub fn draft(window: &mut Window, cx: &mut App) -> Div {
 
 /// Where the pictures of [`links`] are: one its server has, one it answers with something else,
 /// and one on another origin.
-pub const PICTURES: [&str; 3] = ["/dot.png", "/broken.png", "http://elsewhere.test/dot.png"];
+pub const PICTURES: [&str; 3] = ["/dot.png", "/broken.png", "https://elsewhere.test/dot.png"];
 
 /// Text with links inside a box that counts its clicks, a card that is a link, and pictures
 /// (the first is shown until the box is clicked).
@@ -245,7 +245,7 @@ pub fn links(window: &mut Window, cx: &mut App) -> Div {
                         .child("Go to the ")
                         .child(link("/b", "next page").id("next"))
                         .child(", or to ")
-                        .child(link("http://elsewhere.test/", "another site").id("away"))
+                        .child(link("https://elsewhere.test/", "another site").id("away"))
                         .child("."),
                 ),
         )

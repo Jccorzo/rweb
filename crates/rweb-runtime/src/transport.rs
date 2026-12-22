@@ -107,9 +107,9 @@ pub struct Response {
     pub headers: Vec<(String, String)>,
     /// The body.
     pub body: Body,
-    /// Whether it came on a connection kept from an earlier request (`Some(true)`) or on a
-    /// new one (`Some(false)`); `None` from a fetcher that cannot tell (the browser's
-    /// `fetch`). When redirects were followed, it is the last hop's.
+    /// Whether it came on a connection that was open already, kept from an earlier request or
+    /// opened ahead (`Some(true)`), or on a new one (`Some(false)`); `None` from a fetcher that
+    /// cannot tell (the browser's `fetch`). When redirects were followed, it is the last hop's.
     pub reused: Option<bool>,
 }
 
@@ -156,7 +156,63 @@ impl std::error::Error for FetchError {}
 pub trait Fetcher {
     /// Sends `request`; resolves when the status and headers are in.
     fn fetch(&self, request: Request) -> LocalFuture<Result<Response, FetchError>>;
+
+    /// Opens a connection to the origin of `url` ahead of a request the user may cause, so
+    /// that the request finds it open: the name is resolved, TCP connects and TLS makes its
+    /// handshake, and nothing else is sent; no request, no cookie, no session of an earlier
+    /// visit. The first request to the origin with its credentials takes it (or waits for it,
+    /// while it is being opened); one that nothing takes closes by itself. Resolves when the
+    /// connection is open, or with why there is none; a failure is not tried again.
+    ///
+    /// Embedders go through [`Runtime::connect_ahead`](crate::Runtime::connect_ahead), which
+    /// has the switch. A fetcher without connections of its own (the web's `fetch`) opens
+    /// none.
+    fn connect_ahead(&self, url: &str) -> LocalFuture<Result<(), NotConnected>> {
+        let _ = url;
+        Box::pin(std::future::ready(Err(NotConnected::Unsupported)))
+    }
 }
+
+/// Why no connection was opened ahead of a request ([`Fetcher::connect_ahead`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NotConnected {
+    /// Connecting ahead is off
+    /// ([`Runtime::set_connect_ahead`](crate::Runtime::set_connect_ahead)).
+    Off,
+    /// The fetcher opens no connections of its own.
+    Unsupported,
+    /// The origin has a connection a request could take, or one is being opened ahead.
+    Connected,
+    /// The origin had one opened ahead within the last minute, which failed or closed: it is
+    /// not tried again so soon.
+    TooSoon,
+    /// As many as allowed were opened ahead and wait for a request.
+    Busy,
+    /// As many as allowed were opened ahead within the last minute.
+    TooMany,
+    /// The fetcher keeps as many connections as it may.
+    PoolFull,
+    /// It could not be opened, or closed at once; or `url` is not one the fetcher requests.
+    Failed(FetchError),
+}
+
+impl fmt::Display for NotConnected {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Off => "connecting ahead is off",
+            Self::Unsupported => "the fetcher opens no connections of its own",
+            Self::Connected => "the origin has a connection already",
+            Self::TooSoon => "the origin was connected to ahead within a minute",
+            Self::Busy => "too many connections opened ahead wait for a request",
+            Self::TooMany => "too many connections were opened ahead within a minute",
+            Self::PoolFull => "too many connections are open",
+            Self::Failed(e) => return e.fmt(f),
+        })
+    }
+}
+
+impl std::error::Error for NotConnected {}
 
 /// A clock the embedder gives the runtime ([`crate::Runtime::with_clock`]): the time since a
 /// fixed point. The core has none of its own; without one, logged events carry no time.
