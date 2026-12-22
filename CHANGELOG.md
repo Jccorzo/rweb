@@ -664,6 +664,11 @@ Nothing is on crates.io; every crate has `publish = false`.
     same HTML; `/basket` in `examples/node-pages` has a heading and text with a link;
   - `sdk/zig`: the elements and properties, with the rules and limits checked in the page's tree;
   - `examples/orders`: a page about an order (`/orders/{id}/about`), with controls beside the text.
+- `apps/rweb-browser`: an interactive page taller than the page area scrolls, with the keys a
+  document scrolls with, the wheel and a trackpad. The browser keeps where it is scrolled to
+  (`scroll::Scrolls`) and tells the page nothing of it; what gets the focus with the keyboard is
+  brought into view, a link scrolled into view is fetched ahead like the first ones, and going
+  back or forward to the page restores its place as a document's.
 
 ### Changed
 

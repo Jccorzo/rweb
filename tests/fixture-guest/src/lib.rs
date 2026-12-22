@@ -1,8 +1,8 @@
 //! Interactive pages the browser's tests run as a guest module (`docs/GUEST.md`): a counter,
 //! a page with every style, a page whose labels follow its state, a counter that outgrows a
 //! text bound, a page nested too deep, a page that writes a text input's value, a page of
-//! links and images, and pages that use a capability (`Navigator`,
-//! `ClipboardRead`).
+//! links and images, a page taller than a window, and pages that use a capability
+//! (`Navigator`, `ClipboardRead`).
 //!
 //! ```text
 //! cargo run -p rweb-guest-build -- rweb-fixture-guest
@@ -268,6 +268,38 @@ pub fn links(window: &mut Window, cx: &mut App) -> Div {
         .child(link_box("/far").id("far").child("Far below"))
 }
 
+/// A page of several views' height: a button that counts its presses and a text input at the
+/// top, a link in a text in the middle, and a button at the bottom.
+#[page("/tall")]
+pub fn tall(window: &mut Window, cx: &mut App) -> Div {
+    let state = window.use_keyed_state("count", cx, |_, _| Big { n: 0 });
+    let n = state.read(cx).n;
+    let press = move |state: &Entity<Big>| {
+        let state = state.clone();
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            state.update(cx, |v, cx| {
+                v.n += 1;
+                cx.notify();
+            });
+        }
+    };
+    let space = |id: &str| image("/none.png", 60, 2000, "").id(id.to_owned());
+    v_flex()
+        .id("root")
+        .child(div().id("n").child(format!("{n}")))
+        .child(button().id("first").child("First").on_click(press(&state)))
+        .child(text_input("").id("field").aria_label("Field"))
+        .child(space("above"))
+        .child(
+            paragraph()
+                .id("text")
+                .child("In the middle, ")
+                .child(link("/b", "a link").id("middle")),
+        )
+        .child(space("below"))
+        .child(button().id("last").child("Last").on_click(press(&state)))
+}
+
 /// Where [`navigate`] asks to go: `place` on another origin.
 pub const ELSEWHERE: &str = "http://localhost:4000";
 
@@ -348,5 +380,5 @@ pub async fn server_word() -> Result<String, RpcError> {
 }
 
 rweb::guest_pages!(
-    counter, styled, labels, growing, too_deep, navigate, clipboard, draft, links
+    counter, styled, labels, growing, too_deep, navigate, clipboard, draft, links, tall
 );

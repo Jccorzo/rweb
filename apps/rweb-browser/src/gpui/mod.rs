@@ -57,6 +57,7 @@
 
 mod images;
 pub mod page;
+mod scroll;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -73,9 +74,12 @@ use gpui_kit::{
     SharedString, Subscription, Task, TestSupportExt as _, Window, actions, canvas, div, px, rgba,
 };
 use rweb_3d::gpui::{FetchFuture, ModelSource, Scene3dOptions, Scene3dView};
-use rweb_flow::fenwick::ScrollAlign;
+use rweb_flow::fenwick::{ScrollAlign, ScrollAnchor};
 use rweb_flow::flow::FindSummary;
-use rweb_flow::gpui::{DocumentFlow, DocumentFlowEvent, TextViews};
+use rweb_flow::gpui::{
+    DocumentFlow, DocumentFlowEvent, ScrollLineDown, ScrollLineUp, ScrollPageDown, ScrollPageUp,
+    ScrollToBottom, ScrollToTop, TextViews,
+};
 use rweb_flow::units::Lu;
 use rweb_runtime::caps::Answer;
 use rweb_runtime::cookies::CookieJar;
@@ -88,6 +92,7 @@ use crate::cli::{SmokeLine, SmokeLoads, SmokeNext, SmokeRun};
 use crate::devtools::{Devtools, DevtoolsEvent, Snapshot, bytes_text};
 use crate::embedder::{BrowserEmbedder, ServiceRequest};
 use crate::find::{FindBar, FindEvent};
+use crate::scroll::{AreaId, Key};
 use crate::tab::{BrowserTab, Finished, LoadState, Nav, PageView, Slot, Tasks};
 use crate::tabs::Tabs;
 use crate::urlbar::{EngineBadge, Typing, TypingEvent, UrlBar};
@@ -128,6 +133,10 @@ actions!(
         ToggleEngineInfo,
         /// Quits the browser.
         Quit,
+        /// Scrolls an interactive page down by what is in view.
+        ScrollOn,
+        /// Scrolls an interactive page up by what is in view.
+        ScrollBack,
     ]
 );
 
@@ -223,7 +232,7 @@ pub const KEY_CONTEXT: &str = "Browser";
 pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
     rweb_flow::gpui::init(cx);
-    let bindings: [(&str, Box<dyn gpui_kit::Action>); 16] = [
+    let bindings: [(&str, Box<dyn gpui_kit::Action>); 26] = [
         ("secondary-t", Box::new(NewTab)),
         ("secondary-w", Box::new(CloseTab)),
         ("secondary-r", Box::new(Reload)),
@@ -240,6 +249,17 @@ pub fn init(cx: &mut App) {
         ("secondary-v", Box::new(Paste)),
         ("secondary-a", Box::new(SelectAll)),
         ("escape", Box::new(Dismiss)),
+        // An interactive page's: a document has its own, bound to the same keys.
+        ("up", Box::new(ScrollLineUp)),
+        ("down", Box::new(ScrollLineDown)),
+        ("pageup", Box::new(ScrollPageUp)),
+        ("pagedown", Box::new(ScrollPageDown)),
+        ("space", Box::new(ScrollOn)),
+        ("shift-space", Box::new(ScrollBack)),
+        ("home", Box::new(ScrollToTop)),
+        ("end", Box::new(ScrollToBottom)),
+        ("secondary-up", Box::new(ScrollToTop)),
+        ("secondary-down", Box::new(ScrollToBottom)),
     ];
     let context = KeyBindingContextPredicate::parse(KEY_CONTEXT)
         .ok()
@@ -346,6 +366,10 @@ struct TabUi {
     texts: TextViews,
     /// The links in view of the page shown, as last drawn.
     links: page::LinksInView,
+    /// Where the interactive page shown is scrolled to; `None` while none is shown.
+    scrolls: Option<scroll::PageScrolls>,
+    /// The focus of its elements.
+    focus: scroll::PageFocus,
     _subscription: Subscription,
 }
 
@@ -354,6 +378,16 @@ impl TabUi {
     fn page_left(&mut self) {
         self.inputs.clear();
         self.images.clear();
+        self.focus.clear();
+        self.scrolls = None;
+    }
+
+    /// Where the page shown is scrolled to, as its history entry keeps it.
+    fn anchor(&self, cx: &App) -> ScrollAnchor {
+        match &self.scrolls {
+            Some(page) => page.anchor(),
+            None => self.document.read(cx).flow().anchor(),
+        }
     }
 
     /// The tab shows no page of its own (a failure, a web view, nothing).
@@ -697,6 +731,13 @@ impl BrowserWindow {
         self.ui.get(&id)?.scene.as_ref().map(|(_, s)| s)
     }
 
+    /// Where the active tab's interactive page is scrolled to, while it shows one: what its
+    /// history entry will keep.
+    pub fn page_scroll(&self) -> Option<ScrollAnchor> {
+        let page = self.ui.get(&self.active_id())?.scrolls.as_ref()?;
+        Some(page.anchor())
+    }
+
     fn active_id(&self) -> u64 {
         self.tabs.id(self.tabs.active_index()).unwrap_or(0)
     }
@@ -735,6 +776,8 @@ impl BrowserWindow {
                     images: images::PageImages::default(),
                     texts: TextViews::new(window),
                     links: page::LinksInView::default(),
+                    scrolls: None,
+                    focus: scroll::PageFocus::default(),
                     _subscription: subscription,
                 },
             );
@@ -938,11 +981,11 @@ impl BrowserWindow {
         cx.notify();
     }
 
-    /// Records where the tab's document is scrolled to before it navigates away.
+    /// Records where the tab's page is scrolled to before it navigates away.
     fn before_leaving(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(ui) = self.ui.get(&id) else { return };
         let Some((_, page)) = ui.shown else { return };
-        let anchor = ui.document.read(cx).flow().anchor();
+        let anchor = ui.anchor(cx);
         let Some(index) = self.tabs.index_of(id) else {
             return;
         };
@@ -1016,6 +1059,37 @@ impl BrowserWindow {
             }
         }
         self.check_smoke(cx);
+        cx.notify();
+    }
+
+    // --- Scrolling an interactive page -------------------------------------------------------
+
+    /// The user pressed a key that scrolls: the interactive page in front takes it, when the
+    /// focus is on the window or in the page. One that scrolls nothing goes on, to whatever else
+    /// it means where the focus is: a text field keeps every one of its keys, and Space presses
+    /// what has the focus.
+    fn scroll_key(&mut self, key: Key, space: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.active_id();
+        let moved = self.ui.get(&id).is_some_and(|ui| {
+            let Some(page) = &ui.scrolls else {
+                return false;
+            };
+            let here =
+                self.focus.is_focused(window) || self.page_focus.contains_focused(window, cx);
+            let pressed = space && ui.focus.node(window, cx).is_some();
+            here && !pressed && ui.inputs.focused(window, cx).is_none() && page.key(key)
+        });
+        if moved {
+            self.page_scrolled(id, cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
+    /// The interactive page of tab `id` was scrolled: it is drawn again, and once it rests, the
+    /// links in view are fetched ahead.
+    fn page_scrolled(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.schedule_idle(id, cx);
         cx.notify();
     }
 
@@ -1095,10 +1169,13 @@ impl BrowserWindow {
             return;
         };
         let acted = tab.act(action);
-        if edit && acted.is_err() {
-            let shown = tab.control_text(node).unwrap_or_default();
-            if let Some(ui) = self.ui.get(&id) {
+        if edit && let Some(ui) = self.ui.get(&id) {
+            if acted.is_err() {
+                let shown = tab.control_text(node).unwrap_or_default();
                 ui.inputs.revert(node, &shown, window, cx);
+            }
+            if let Some(page) = &ui.scrolls {
+                page.typed();
             }
         }
         self.after_page_click(id, index, acted, cx);
@@ -1646,10 +1723,6 @@ impl BrowserWindow {
             let tasks = self.tabs.active().tasks();
             self.run_tasks(id, tasks, cx);
         }
-        let restore = self
-            .tabs
-            .get_mut(index)
-            .and_then(BrowserTab::take_scroll_restore);
         let Some(ui) = self.ui.get_mut(&id) else {
             return div().into_any_element();
         };
@@ -1657,7 +1730,7 @@ impl BrowserWindow {
             PageView::Blank => {
                 ui.scene = None;
                 ui.shown = None;
-                ui.inputs.clear();
+                ui.page_left();
                 return blank_page().into_any_element();
             }
             PageView::Error(e) => {
@@ -1704,12 +1777,20 @@ impl BrowserWindow {
             ui.inputs.follow(moved);
         }
         ui.shown = shown;
+        // Where the history entry gone back to was left. The page before it may show while it
+        // loads: that one keeps its own place.
+        let mut restore = None;
         if new_page {
             ui.page_left();
+            let tab = self.tabs.get_mut(index);
+            restore = tab.and_then(|t| t.take_scroll_restore(page));
         }
         if !matches!(output, PageOutput::Scene(_)) {
             // Its models and frames go with the view.
             ui.scene = None;
+        }
+        if !matches!(output, PageOutput::Element(_)) {
+            ui.scrolls = None;
         }
         match output {
             PageOutput::Document(_) => ui.links.document(),
@@ -1766,20 +1847,35 @@ impl BrowserWindow {
             }
             PageOutput::Element(frame) => {
                 ui.inputs.sync(&frame, id, window, cx);
+                ui.focus.sync(frame.tree(), cx);
                 let sources = page::image_sources(frame.tree());
                 // Its tree holds no more than may load.
                 ui.images
                     .sync(&sources, 0, id, self.tabs.active(), window, cx);
+                let scrolls = ui
+                    .scrolls
+                    .get_or_insert_with(|| scroll::PageScrolls::new(restore));
+                let focused = ui.inputs.focused(window, cx);
                 let drawn = page::Drawn {
                     inputs: &ui.inputs,
                     images: &ui.images,
                     texts: &ui.texts,
                     links: &ui.links,
+                    scrolls,
+                    focus: &ui.focus,
+                    focused: focused.or_else(|| ui.focus.node(window, cx)),
                 };
-                div()
+                let around = scroll::Around {
+                    scrolls: scrolls.clone(),
+                    window: cx.weak_entity(),
+                    tab: id,
+                };
+                let content = div()
+                    .flex_none()
+                    .w_full()
                     .p(px(8.))
-                    .child(page::element(&frame, drawn, id, cx))
-                    .into_any_element()
+                    .child(page::element(&frame, drawn, id, cx));
+                scroll::Area::new(AreaId::Page, around, content).into_any_element()
             }
         };
         div()
@@ -2465,6 +2561,30 @@ impl Render for BrowserWindow {
             .on_action(cx.listener(|this, _: &Paste, _, cx| this.edit_key(cx)))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.edit_key(cx)))
             .on_action(cx.listener(|this, _: &ToggleEngineInfo, _, cx| this.toggle_engine_info(cx)))
+            .on_action(cx.listener(|this, _: &ScrollLineUp, window, cx| {
+                this.scroll_key(Key::LineUp, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ScrollLineDown, window, cx| {
+                this.scroll_key(Key::LineDown, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ScrollPageUp, window, cx| {
+                this.scroll_key(Key::PageUp, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ScrollPageDown, window, cx| {
+                this.scroll_key(Key::PageDown, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ScrollBack, window, cx| {
+                this.scroll_key(Key::PageUp, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ScrollOn, window, cx| {
+                this.scroll_key(Key::PageDown, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ScrollToTop, window, cx| {
+                this.scroll_key(Key::Start, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ScrollToBottom, window, cx| {
+                this.scroll_key(Key::End, false, window, cx)
+            }))
             // A click anywhere the window draws is a click outside every web view (AppKit
             // gives clicks on a web view to the web view): the keyboard focus comes back.
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.release_native_focus()))

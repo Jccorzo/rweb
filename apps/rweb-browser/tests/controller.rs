@@ -288,8 +288,11 @@ fn back_and_forward_restore_the_page_and_its_scroll_position() {
     // The window records the scroll before it leaves the page.
     s.tab.note_scroll(a_page, anchor);
     step(&mut s.tab, |t| t.follow_link("/b").unwrap());
+    let PageView::Page { page: b_page, .. } = s.tab.render() else {
+        panic!()
+    };
     assert_eq!(
-        s.tab.take_scroll_restore(),
+        s.tab.take_scroll_restore(b_page),
         None,
         "a new page starts at the top"
     );
@@ -300,8 +303,8 @@ fn back_and_forward_restore_the_page_and_its_scroll_position() {
     step(&mut s.tab, |t| t.back().unwrap());
     assert_eq!(requests(&s.server), before);
     assert_eq!(title(&mut s.tab), "A");
-    assert_eq!(s.tab.take_scroll_restore(), Some(anchor));
-    assert_eq!(s.tab.take_scroll_restore(), None, "taken once");
+    assert_eq!(s.tab.take_scroll_restore(a_page), Some(anchor));
+    assert_eq!(s.tab.take_scroll_restore(a_page), None, "taken once");
     let PageView::Page { page, .. } = s.tab.render() else {
         panic!()
     };
@@ -338,7 +341,7 @@ fn a_page_left_before_its_load_was_wound_up_keeps_its_scroll_position() {
     step(&mut s.tab, |t| t.follow_link("/b").unwrap());
     step(&mut s.tab, |t| t.back().unwrap());
     assert_eq!(title(&mut s.tab), "A");
-    assert_eq!(s.tab.take_scroll_restore(), Some(anchor));
+    assert_eq!(s.tab.take_scroll_restore(page), Some(anchor));
 }
 
 #[test]

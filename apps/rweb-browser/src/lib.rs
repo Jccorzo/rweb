@@ -27,6 +27,7 @@ pub mod guest;
 pub mod history;
 pub mod net;
 pub mod page;
+pub mod scroll;
 pub mod tab;
 pub mod tabs;
 pub mod urlbar;

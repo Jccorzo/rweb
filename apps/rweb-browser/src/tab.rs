@@ -1666,8 +1666,16 @@ impl BrowserTab {
         self.notice = None;
     }
 
-    /// Where a document page should scroll to after a back or forward, taken once.
-    pub fn take_scroll_restore(&mut self) -> Option<ScrollAnchor> {
+    /// Where page `page` should scroll to after a back or forward, taken once. It is the place
+    /// of the page gone back to: while that one loads, the page shown meanwhile has none.
+    pub fn take_scroll_restore(&mut self, page: PageId) -> Option<ScrollAnchor> {
+        let meanwhile = self.runtime_tab().is_some_and(|t| {
+            let t = t.borrow();
+            !t.state().is_loaded() && t.state().shown() == Some(page)
+        });
+        if meanwhile {
+            return None;
+        }
         self.scroll_restore.take()
     }
 

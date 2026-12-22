@@ -20,6 +20,7 @@ use orders::On;
 // The fixture's pages are served by the scripted server, under the name it uses.
 mod fixture;
 mod node;
+mod scrolling;
 use scripted as support;
 
 use std::cell::{Cell, RefCell};

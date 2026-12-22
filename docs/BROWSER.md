@@ -155,7 +155,8 @@ once, and only from the page's own origin:
 - **When.** When the pointer has rested on a link for a moment (80 ms), and, half a second after
   the page finished loading, for the first four links in view, one after the other: the links of
   a document, and those of an interactive page (see [Text, links and
-  images](#text-links-and-images)), by the same rules. Only in the tab in front: a tab behind
+  images](#text-links-and-images)), by the same rules; and those of an interactive page again
+  half a second after it was last scrolled. Only in the tab in front: a tab behind
   another fetches nothing ahead. Never for the page shown, a link to another origin, or anything
   but a page (no module, image, server call or form). The keyboard's focus on a link starts no
   fetch.
@@ -408,8 +409,7 @@ document's are, whether the page runs as a guest or on its server.
   module. A relative link, or image, is read from the page's own path (of a page fetched ahead, from
   where it is, not from where it was followed). Tab reaches links with the page's controls, in its
   order. A `mailto:` link leads nowhere, as in a document.
-- **In view** (for fetching ahead) are the links whose text or box is inside the page area. An
-  interactive page does not scroll, so what is below it is not in view.
+- **In view** (for fetching ahead) are the links whose text or box is inside the page area.
 - **Images.** An image comes from the page's own origin, with the cookies of any request to it, and
   one on another origin is not asked for. It is at most 8 MiB (`RuntimeLimits::max_image_bytes`)
   and PNG or JPEG, at most 4096 pixels on a side, read by the decoder a model's textures are read
@@ -489,8 +489,8 @@ From the top of the window:
    that an address opened in the system browser; that an HTML page's navigation or frame was
    not allowed.
 6. **Find bar**, while open.
-7. **Page area.** Documents scroll; interactive pages are laid out in the area's flow; scenes
-   fill it. An interactive page's renders arrive as view batches (a snapshot, then patches),
+7. **Page area.** Documents scroll; interactive pages are laid out in the area's flow, and scroll
+   when they are taller ([Scrolling](#scrolling)); scenes fill it. An interactive page's renders arrive as view batches (a snapshot, then patches),
    which the tab applies to its tree (`rweb_runtime::view::ViewReader`) within the format's
    limits; the window draws that tree, each node as one function of its properties says
    (`page::draw`: a box with its `BoxStyle`, text, or, for an element the browser does not know
@@ -527,6 +527,18 @@ server's redirects records where it ended.
 
 A navigation started while another is in flight drops the older one: its response, however
 late, changes nothing, whichever engine either went to.
+
+### Scrolling
+
+An interactive page taller than the page area scrolls, up and down. Where it is scrolled to is the
+browser's (`rweb_browser::scroll::Scrolls`): the page is not told, and cannot ask or set it.
+
+- **Input.** The keys above, the wheel, and two fingers on a trackpad. A bar at the right side says
+  where the view is while there is more than it shows; it cannot be dragged.
+- **The focus.** What gets the focus with the keyboard is brought into view, by the least it takes;
+  so is a text field typed in after it was scrolled away. What the pointer pressed stays under it.
+- **History.** The place is kept when the page is left, and restored when the user goes back or
+  forward to it, in its history entry, as a document's is. Any other visit begins at the top.
 
 ### HTML pages
 
@@ -650,6 +662,12 @@ line, within the tab's console bound.
 | `secondary-x`, `secondary-v`, `secondary-a` | Cut, paste, select all, in a web page (macOS) |
 | `secondary-q` | Quit (macOS) |
 | `escape` | Leave the URL bar, close find, or close the engine popover |
+| `up`, `down` | Scroll the page by a line |
+| `pageup`, `pagedown`, `shift-space`, `space` | Scroll the page by the height of the view, less two lines |
+| `home`, `end`, `secondary-up`, `secondary-down` | Scroll to the beginning, to the end |
+
+The keys that scroll are a page's after what has the focus: a text field keeps every one of them,
+and `space` presses a focused button, checkbox or link.
 
 ## Storage
 
