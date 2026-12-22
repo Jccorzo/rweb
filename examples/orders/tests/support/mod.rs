@@ -194,7 +194,7 @@ pub async fn order_guest(rt: &Runtime, origin: &str, route: &str, id: u64) -> Gu
     let page = rt
         .open_guest_page(
             origin,
-            Rc::new(rweb_guest::WasmtimeEngine::new().unwrap()),
+            Rc::new(rweb_guest::WasmtimeEngine::with_time_held().unwrap()),
             module,
             GuestPageInfo {
                 route: route.into(),

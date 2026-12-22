@@ -682,6 +682,8 @@ Nothing is on crates.io; every crate has `publish = false`.
   page whose load was given up before it was named ends at once.
 - `rweb-view`: `control::taken`, what a page's view takes of an event that came up.
   `rweb-sdk`: `ClickError::NotTaken`.
+- `rweb-guest`, feature `test-support` (off by default): `WasmtimeEngine::with_time_held`,
+  `hold_time` and `let_time_pass`, so a test holds the clock its guests' time budgets are on.
 
 ### Changed
 
@@ -924,6 +926,10 @@ Nothing is on crates.io; every crate has `publish = false`.
   feature.
 - `apps/rweb-browser` guest tests: the test of an older navigation's module fetch decided which
   fetch the server saw first by timing; it now waits until the first one reached the server.
+- Tests no longer fail on a slow or busy machine: the window tests of a page's first frame hold
+  its module while they look at it, the tests' guests run with their time budget's clock held,
+  and the tests of stalled servers, of the oldest idle page and of held links no longer race what
+  they check. The README says how a test is made independent of timing.
 - `apps/rweb-browser`: the scroll position of a page left right after it was drawn, before its
   load reported back, was lost, and going back to it showed its top.
 - `rweb-view`: Enter in a field whose form was over the submit limit left the field's value marked

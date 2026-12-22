@@ -225,7 +225,7 @@ fn next_document(c: &mut Chrome, before: f64, ready: &str) -> Result<()> {
         }
         if Instant::now() >= deadline {
             return Err(Error::new(format!(
-                "no other document with `{ready}` within {}s (saw {seen:?})",
+                "deadlock guard: no other document with `{ready}` within {}s (saw {seen:?})",
                 WAIT.as_secs()
             )));
         }

@@ -468,9 +468,15 @@ async fn a_header_sent_twice_is_not_one() {
 #[tokio::test]
 async fn the_table_is_bounded_and_the_oldest_idle_page_goes_first() {
     let limits = PageLimits::DEFAULT.with_max_instances(2);
-    let server = server_with(bundle(), config().with_page_limits(limits));
+    // Who has been idle longest is told by the clock, which moves on between the steps.
+    let clock = ManualClock::new();
+    let tick = || clock.advance(Duration::from_secs(1));
+    let config = config().with_page_clock(clock.clone());
+    let server = server_with(bundle(), config.with_page_limits(limits));
     let first = load(&server, "/orders/1/actions").await;
+    tick();
     let second = load(&server, "/orders/2/actions").await;
+    tick();
     // The first is used: the second is now the oldest idle.
     let refresh = click(&first.tree, "refresh");
     assert_eq!(

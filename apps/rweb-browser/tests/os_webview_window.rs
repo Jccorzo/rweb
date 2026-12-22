@@ -406,6 +406,10 @@ mod mac {
                 native.frame, area
             ),
         )?;
+        run.until(cx, "the sign-in page's script asking its gate", |_, _| {
+            !s.app.seen_at("/signin/continue").is_empty()
+        })
+        .await?;
         run.check(
             !s.app_gate.load(Ordering::SeqCst)
                 && s.app

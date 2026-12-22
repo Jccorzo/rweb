@@ -245,7 +245,9 @@ async fn first_tree(rt: &rweb_runtime::Runtime, origin: &str) -> (Document, Dura
 
 /// The runtime for these tests: as the browser makes it, running guests on Wasmtime.
 fn guest_runtime(fetcher: Rc<dyn Fetcher>) -> rweb_runtime::Runtime {
-    runtime(fetcher).with_guest_engine(Rc::new(rweb_guest::WasmtimeEngine::new().unwrap()))
+    runtime(fetcher).with_guest_engine(Rc::new(
+        rweb_guest::WasmtimeEngine::with_time_held().unwrap(),
+    ))
 }
 
 /// Loads the interactive page in a new tab of `rt` as an embedder does: the tab holds the

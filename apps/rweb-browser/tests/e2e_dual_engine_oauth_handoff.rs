@@ -121,7 +121,8 @@ impl HttpSurface {
         request.push_str("\r\n");
         tcp.write_all(request.as_bytes()).unwrap();
         let mut raw = Vec::new();
-        tcp.read_to_end(&mut raw).unwrap();
+        let read = tcp.read_to_end(&mut raw);
+        read.unwrap_or_else(|e| panic!("{url}: {e} (deadlock guard: no read waits over 30 s)"));
         let raw = String::from_utf8(raw).unwrap();
         let (head, body) = raw.split_once("\r\n\r\n").unwrap();
         let mut lines = head.lines();

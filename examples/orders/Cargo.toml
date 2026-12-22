@@ -37,7 +37,7 @@ rweb-view.workspace = true
 postcard.workspace = true
 zstd.workspace = true
 # The actions page as a guest page: built by the build tool, run on the Wasmtime engine.
-rweb-guest.workspace = true
+rweb-guest = { workspace = true, features = ["test-support"] }
 rweb-guest-build.workspace = true
 
 [[bin]]
