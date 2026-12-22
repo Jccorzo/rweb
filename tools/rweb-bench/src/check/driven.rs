@@ -1,6 +1,6 @@
 //! The checks of a page whose logic stays on its server: the orders example with
-//! `RWEB_SERVER_DRIVEN=1`, whose interactive page then has no guest module, driven in Chrome
-//! by the shell.
+//! `RWEB_SERVER_DRIVEN=1`, whose interactive pages then have no guest module, driven in Chrome
+//! by the shell: the actions page ([`driven`]) and the delivery form ([`form`]).
 //!
 //! A script put into the page before any of its own ([`DRIVE`]) sees each request of the
 //! exchange as the shell makes it, and does with its answer what a check asks for: holds it at
@@ -15,15 +15,19 @@ use serde_json::{Value, json};
 
 use rweb_view::guest::answer::{AnswerRecord, OUTPUT};
 use rweb_view::guest::{Input, decode_input, encode_batch};
-use rweb_view::{BatchKind, Event, Limits, decode_events};
+use rweb_view::{BatchKind, Event, Limits, NodeId, decode_events};
 
-use super::{KEPT, Outcome, WAIT, click, cold_requests, expect, leb, outcome, text_of, wait_for};
+use super::{
+    FORM, KEPT, Outcome, WAIT, click, cold_requests, expect, leb, outcome, outcome_text, text_of,
+    type_text, typed, wait_for,
+};
 use crate::chrome::Chrome;
 use crate::error::{Error, Result};
 
 /// See the module: `__rwebDriven` counts and keeps what the shell does and holds what the next
 /// answers become (`fates`).
-const DRIVE: &str = r#"if (location.pathname.endsWith('/actions')) {
+const DRIVE: &str = r#"if (/\/(actions|delivery)$/.test(location.pathname)) {
+  window.__rwebKey = (key) => document.querySelector(`[data-rweb-id="${key}"]`);
   const d = (window.__rwebDriven = {
     opened: 0, workers: 0, modules: 0, sent: [], fates: [], timers: new Map(), held: null,
     hold() {
@@ -100,7 +104,7 @@ const DRIVE: &str = r#"if (location.pathname.endsWith('/actions')) {
 }"#;
 
 /// One events request the shell made: the page's name in it, its number, and what it asked
-/// for (the key of each node clicked, or [`WHOLE`]).
+/// for (the key of each node clicked, what became of a control or a form, or [`WHOLE`]).
 struct Sent {
     page: String,
     what: (String, Vec<String>),
@@ -134,10 +138,14 @@ fn sent(c: &mut Chrome) -> Result<Vec<Sent>> {
                 Input::Events(events) => {
                     let events = decode_events(&events, &Limits::DEFAULT)
                         .map_err(|e| unread(e.to_string()))?;
+                    let key = |node: &NodeId| {
+                        key(node.to_string()).unwrap_or_else(|| format!("(node {node})"))
+                    };
                     asked.extend(events.iter().map(|e| match e {
-                        Event::Click { node } => {
-                            key(node.to_string()).unwrap_or_else(|| format!("(node {node})"))
-                        }
+                        Event::Click { node } => key(node),
+                        Event::Value { node, value, .. } => format!("{}: {value}", key(node)),
+                        Event::Change { node, .. } => format!("{} changed", key(node)),
+                        Event::Submit { node, .. } => format!("{} submitted", key(node)),
                         other => format!("({other:?})"),
                     }));
                 }
@@ -286,22 +294,27 @@ fn name(c: &mut Chrome) -> Result<String> {
         .ok_or(Error::new("the page made no events request"))
 }
 
+/// Puts [`DRIVE`] into every document from now on.
+fn scripted(c: &mut Chrome) -> Result<()> {
+    let script = json!({ "source": DRIVE });
+    c.call(
+        "Page.addScriptToEvaluateOnNewDocument",
+        script,
+        Instant::now() + WAIT,
+    )
+    .map(drop)
+}
+
 /// The page a server drives, from its load to being left.
 pub fn driven(c: &mut Chrome, base: &str) -> Vec<Outcome> {
     let mut out = Vec::new();
-    let loaded = [
-        ("Network.enable", json!({})),
-        (
-            "Page.addScriptToEvaluateOnNewDocument",
-            json!({ "source": DRIVE }),
-        ),
-    ]
-    .into_iter()
-    .try_for_each(|(method, params)| c.call(method, params, Instant::now() + WAIT).map(drop))
-    .and_then(|()| {
-        c.keep_events("Network.");
-        live(c, base, 1)
-    });
+    let loaded = c
+        .call("Network.enable", json!({}), Instant::now() + WAIT)
+        .and_then(|_| scripted(c))
+        .and_then(|()| {
+            c.keep_events("Network.");
+            live(c, base, 1)
+        });
     let loaded_ok = loaded.is_ok();
     out.push(outcome("a page its server drives goes live", loaded));
     if !loaded_ok {
@@ -629,4 +642,159 @@ fn left(c: &mut Chrome, base: &str) -> Result<()> {
         return Err(Error::new("it goes on under the name it left"));
     }
     Ok(())
+}
+
+/// The form page a server drives, typed into before it is live and while an answer is on its
+/// way, and submitted with Enter and with its button.
+pub fn form(c: &mut Chrome, base: &str) -> Vec<Outcome> {
+    let mut out = Vec::new();
+    // The page's stream waits at its gate.
+    let loaded = scripted(c).and_then(|()| {
+        load(
+            c,
+            &format!("{base}{FORM}?held"),
+            "__rwebDriven.opened === 1",
+        )
+    });
+    let loaded_ok = loaded.is_ok();
+    out.push(outcome("a form page its server drives loads", loaded));
+    if !loaded_ok {
+        return out;
+    }
+    let checks: [(&'static str, Check); 4] = [
+        (
+            "text typed before such a form is live stays as typed, and its server hears of it once",
+            typed_before_live,
+        ),
+        (
+            "Enter submits it once; what is typed while the answer is on its way stays as typed, \
+             and the answer says what is missing",
+            typed_while_held,
+        ),
+        (
+            "filled in while an answer is on its way, it saves; its controls stay as the user \
+             left them",
+            saved,
+        ),
+        (
+            "started again because its server no longer has it, it says that what was entered is \
+             gone, and does not submit by itself",
+            started_again,
+        ),
+    ];
+    for (name, check) in checks {
+        out.push(outcome(name, check(c, base)));
+    }
+    out
+}
+
+fn typed_before_live(c: &mut Chrome, _: &str) -> Result<()> {
+    press(c, "recipient")?;
+    type_text(c, "Ada")?;
+    typed(c, "recipient", "Ada")?;
+    run(c, "__rwebDriven.open()")?;
+    wait_for(c, &format!("__rwebDriven.sent.length > 0 && {QUIET}"))?;
+    typed(c, "recipient", "Ada")?;
+    exchange(c, &[("1", &["recipient: Ada"])])?;
+    as_served(c)
+}
+
+/// Fails unless the page shows the form the server wrote, and no notice.
+fn as_served(c: &mut Chrome) -> Result<()> {
+    expect(
+        &c.evaluate(
+            "document.querySelector('main [data-rweb-node]') === __rwebCheck.root \
+             && __rwebCheck.root.isConnected \
+             && document.querySelector('.rweb-notice') === null",
+            Instant::now() + WAIT,
+        )?,
+        || "the form was drawn again, or a notice shows".into(),
+    )
+}
+
+/// Goes on with the page of [`typed_before_live`].
+fn typed_while_held(c: &mut Chrome, _: &str) -> Result<()> {
+    run(c, "__rwebDriven.hold()")?;
+    super::press(c, "Enter", 1)?;
+    wait_for(c, "__rwebDriven.held.back")?;
+    // The server has answered; the page does not have it.
+    type_text(c, " Lovelace")?;
+    typed(c, "recipient", "Ada Lovelace")?;
+    outcome_text(c, "")?;
+    run(c, "__rwebDriven.held.go()")?;
+    outcome_text(c, "Choose a delivery window.")?;
+    wait_for(c, QUIET)?;
+    typed(c, "recipient", "Ada Lovelace")?;
+    exchange(
+        c,
+        &[("1", &["recipient: Ada"]), ("2", &["delivery submitted"])],
+    )?;
+    as_served(c)
+}
+
+/// Goes on with the page of [`typed_while_held`].
+fn saved(c: &mut Chrome, _: &str) -> Result<()> {
+    run(c, "__rwebDriven.hold()")?;
+    // The user leaves the recipient, which is what its server hears first.
+    click(c, "[data-rweb-id=\"window\"] label")?;
+    wait_for(c, "__rwebDriven.held.back")?;
+    press(c, "gift")?;
+    press(c, "note")?;
+    type_text(c, "Ring twice.")?;
+    press(c, "save")?;
+    run(c, "__rwebDriven.held.go()")?;
+    outcome_text(c, "Saved.")?;
+    wait_for(c, QUIET)?;
+    exchange(
+        c,
+        &[
+            ("1", &["recipient: Ada"]),
+            ("2", &["delivery submitted"]),
+            ("3", &["recipient: Ada Lovelace"]),
+            (
+                "4",
+                &["window changed", "gift changed", "delivery submitted"],
+            ),
+        ],
+    )?;
+    expect(
+        &c.evaluate(
+            "__rwebKey('recipient').value === 'Ada Lovelace' \
+             && __rwebKey('window').querySelector('input').checked \
+             && __rwebKey('gift').querySelector('input').checked \
+             && __rwebKey('note').value === 'Ring twice.'",
+            Instant::now() + WAIT,
+        )?,
+        || "the controls are not as the user left them".into(),
+    )?;
+    as_served(c)
+}
+
+/// A page that is loaded again is a new document, and Chrome does not fill in its form.
+fn started_again(c: &mut Chrome, base: &str) -> Result<()> {
+    let url = format!("{base}/orders/3/delivery");
+    let texts = "__rwebKey('recipient').value + '|' + __rwebKey('note').value";
+    load(c, &url, QUIET)?;
+    press(c, "recipient")?;
+    type_text(c, "Grace")?;
+    // The user leaves the recipient, which tells its server and brings the page's name.
+    press(c, "note")?;
+    wait_for(c, &format!("__rwebDriven.sent.length > 0 && {QUIET}"))?;
+    type_text(c, "Ring once.")?;
+    wait_for(c, &format!("{texts} === 'Grace|Ring once.'"))?;
+    forget(c)?;
+    let before = document(c)?;
+    press(c, "save")?;
+    next_document(c, before, QUIET)?;
+    notice(c, "started again")?;
+    notice(c, "What you had entered in it is gone.")?;
+    wait_for(c, &format!("{texts} === '|'"))?;
+    // The submit its server never took is not sent again.
+    exchange(c, &[])?;
+    // The page works: it is filled in and saved.
+    press(c, "recipient")?;
+    type_text(c, "Grace")?;
+    click(c, "[data-rweb-id=\"window\"] label")?;
+    press(c, "save")?;
+    outcome_text(c, "Saved.")
 }

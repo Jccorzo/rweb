@@ -144,6 +144,14 @@ pub fn run(
         page.close();
     }
     {
+        // Its own server, as the form above has.
+        let server = Server::start_driving(servers.orders, Some(shell_dir))?;
+        let base = format!("http://{}", server.addr());
+        let mut page = open(chrome, tmp, guard)?;
+        outcomes.extend(driven::form(&mut page, &base));
+        page.close();
+    }
+    {
         let module = tmp.child("looping-guest")?.join("guest.wasm");
         std::fs::write(&module, looping_guest(example_build(servers.orders)?))?;
         let server = Server::start_with(servers.orders, Some(shell_dir), Some(&module))?;
