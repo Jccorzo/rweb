@@ -109,7 +109,10 @@ loads the wasm shell, Chrome's runs also have the shell's own clock:
 the example server it starts with --shell-dir, and prints one line per check:
   the first frame is in the HTML before the guest runs; the guest takes the page over
   keeping the server's DOM nodes; a mouse click calls the server function and its answer
-  changes the text node in place; a document page loads no script; and, with a guest
+  changes the text node in place; a document page loads no script; what is typed into the
+  example's form before the shell, before the guest and while the server answers stays as
+  typed, Enter and the button submit it, and without scripts it shows and submits
+  nothing; and, with a guest
   module of its own that loops forever when clicked, the guest is stopped for time, its
   frame stays with a notice, and the page still answers.
 It exits 1 when a check fails, and 0 saying it skipped when Chrome is not installed.";

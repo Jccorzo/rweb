@@ -2,7 +2,8 @@
 //! shell (and the example's guest module), loads the interactive page in headless Chrome with
 //! a fresh profile, and checks what the shell's native tests cannot: the browser's parser,
 //! WebAssembly, the worker, the DOM and the requests a cold load makes (Chrome's network log,
-//! `Network.requestWillBeSent`). Then a second server whose guest loops forever in a click.
+//! `Network.requestWillBeSent`); then the page with a form, typed into and submitted. Then a
+//! second server whose guest loops forever in a click.
 //! Each check prints `ok` or why it failed; any failure fails the run. It writes nothing and
 //! times nothing.
 
@@ -23,6 +24,8 @@ use crate::server::Server;
 
 /// The interactive page.
 const PAGE: &str = "/orders/1/actions";
+/// The page with a form.
+const FORM: &str = "/orders/1/delivery";
 /// A document page.
 const DOCUMENT: &str = "/handbook";
 /// How long one wait in the page may take: the guest's time per call is one second, so a
@@ -40,6 +43,37 @@ const AT_PARSE: &str = r#"document.addEventListener('DOMContentLoaded', () => {
     interactive: performance.getEntriesByName('rweb-interactive').length > 0,
   };
 }, { once: true });"#;
+
+/// On the form page, holds the shell's module, the guest's and the server's answer to the form
+/// until the check lets each go (`__rwebHold.shell.go()`), so what is typed in between is typed
+/// before the shell, before the guest and before the answer. `in` is set once what was held is
+/// in and the page's work on it is done.
+const HOLD: &str = r#"if (location.pathname.endsWith('/delivery')) {
+  const gate = () => {
+    const g = { in: false, asked: 0 };
+    g.open = new Promise((resolve) => { g.go = resolve; });
+    g.hold = (work) => {
+      g.asked++;
+      const held = g.open.then(work);
+      held.then(() => setTimeout(() => { g.in = true; }));
+      return held;
+    };
+    return g;
+  };
+  const hold = (window.__rwebHold = { shell: gate(), guest: gate(), answer: gate() });
+  const { instantiateStreaming, compileStreaming } = WebAssembly;
+  WebAssembly.instantiateStreaming = (...a) =>
+    hold.shell.hold(() => instantiateStreaming.apply(WebAssembly, a));
+  WebAssembly.compileStreaming = (...a) =>
+    hold.guest.hold(() => compileStreaming.apply(WebAssembly, a));
+  const fetch = window.fetch;
+  window.fetch = (...a) => {
+    const url = a[0] instanceof Request ? a[0].url : String(a[0]);
+    const work = () => fetch.apply(window, a);
+    return url.includes('/orders/save_delivery') ? hold.answer.hold(work) : work();
+  };
+  window.__rwebKey = (key) => document.querySelector(`[data-rweb-id="${key}"]`);
+}"#;
 
 /// One check's outcome.
 struct Outcome {
@@ -61,6 +95,22 @@ pub fn run(
         let base = format!("http://{}", server.addr());
         let mut page = open(chrome, tmp, guard)?;
         outcomes.extend(example(&mut page, &base, guard));
+        page.close();
+    }
+    {
+        // Its own server: the checks above cancelled the order, and a cancelled order takes no
+        // delivery.
+        let server = Server::start(server, Some(shell_dir))?;
+        let base = format!("http://{}", server.addr());
+        let mut page = open(chrome, tmp, guard)?;
+        outcomes.extend(form(&mut page, &base));
+        page.close();
+    }
+    {
+        let server = Server::start(server, None)?;
+        let base = format!("http://{}", server.addr());
+        let mut page = open(chrome, tmp, guard)?;
+        outcomes.push(plain_form(&mut page, &base, guard));
         page.close();
     }
     {
@@ -398,6 +448,236 @@ fn example(c: &mut Chrome, base: &str, guard: Duration) -> Vec<Outcome> {
     out
 }
 
+/// Types `text` on the focused element, one key at a time.
+fn type_text(c: &mut Chrome, text: &str) -> Result<()> {
+    let deadline = Instant::now() + WAIT;
+    for ch in text.chars() {
+        let ch = ch.to_string();
+        for (kind, text) in [("keyDown", ch.as_str()), ("keyUp", "")] {
+            c.call(
+                "Input.dispatchKeyEvent",
+                json!({ "type": kind, "key": ch, "text": text }),
+                deadline,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Fails unless the text input `key` holds exactly `text`, with the focus and the caret at its
+/// end.
+fn typed(c: &mut Chrome, key: &str, text: &str) -> Result<()> {
+    let seen = c.evaluate(
+        &format!(
+            "(() => {{ const e = __rwebKey('{key}'); return JSON.stringify([e.value, \
+             document.activeElement === e, e.selectionStart === e.value.length]); }})()"
+        ),
+        Instant::now() + WAIT,
+    )?;
+    let expected = json!([text, true, true]);
+    if serde_json::from_str::<Value>(seen.as_str().unwrap_or("null"))? == expected {
+        Ok(())
+    } else {
+        Err(Error::new(format!(
+            "`{key}` (its text, the focus, the caret at its end) is {seen}, not {expected}"
+        )))
+    }
+}
+
+/// Waits until the form's outcome text is `text`; a failure says what it is.
+fn outcome_text(c: &mut Chrome, text: &str) -> Result<()> {
+    let read = "__rwebKey('outcome').textContent";
+    wait_for(c, &format!("{read} === '{text}'")).map_err(|e| {
+        let seen = c.evaluate(read, Instant::now() + WAIT);
+        Error::new(format!("{e}; it says {seen:?}"))
+    })
+}
+
+/// The example's form page: typed into with the keyboard before the shell is in, before the
+/// guest runs and while the server's answer is held; submitted with Enter and with the button.
+fn form(c: &mut Chrome, base: &str) -> Vec<Outcome> {
+    let mut out = Vec::new();
+    let url = format!("{base}{FORM}");
+    // The page is ready to type into while its shell is held, so before it is interactive.
+    let loaded = c
+        .call(
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({ "source": HOLD }),
+            Instant::now() + WAIT,
+        )
+        .and_then(|_| c.navigate(&url))
+        .and_then(|()| {
+            wait_for(
+                c,
+                "typeof __rwebHold !== 'undefined' && __rwebHold.shell.asked === 1 \
+                 && document.readyState === 'complete'",
+            )
+        });
+    let loaded_ok = loaded.is_ok();
+    out.push(outcome("the form page loads", loaded));
+    if !loaded_ok {
+        return out;
+    }
+    let taken = (|| {
+        let d = Instant::now() + WAIT;
+        click(c, "[data-rweb-id=\"recipient\"]")?;
+        type_text(c, "Ada")?;
+        c.evaluate("__rwebHold.shell.go()", d)?;
+        wait_for(c, "__rwebHold.shell.in")?;
+        typed(c, "recipient", "Ada")?;
+        type_text(c, " Love")?;
+        typed(c, "recipient", "Ada Love")?;
+        c.evaluate("__rwebHold.guest.go()", d)?;
+        wait_for(
+            c,
+            "performance.getEntriesByName('rweb-interactive').length > 0",
+        )?;
+        typed(c, "recipient", "Ada Love")?;
+        type_text(c, "lace")?;
+        typed(c, "recipient", "Ada Lovelace")?;
+        expect(
+            &c.evaluate(
+                "document.querySelector('main [data-rweb-node]') === __rwebCheck.root \
+                 && document.querySelector('.rweb-notice') === null",
+                d,
+            )?,
+            || "the frame was rebuilt, or a notice shows".into(),
+        )
+    })();
+    let taken_ok = taken.is_ok();
+    out.push(outcome(
+        "text typed before the shell, before the guest and after it stays as typed",
+        taken,
+    ));
+    if !taken_ok {
+        return out;
+    }
+    out.push(outcome(
+        "what is written into an untouched input's element does not show by itself",
+        (|| {
+            expect(
+                &c.evaluate(
+                    "(() => { const e = __rwebKey('note'); e.defaultValue = 'x'; \
+                     const shown = e.value; e.defaultValue = ''; return shown === ''; })()",
+                    Instant::now() + WAIT,
+                )?,
+                || "it shows".into(),
+            )
+        })(),
+    ));
+    out.push(outcome(
+        "Enter submits once; the button is busy and typing goes on until the server's answer, \
+         which says what is missing",
+        (|| {
+            press(c, "Enter", 1)?;
+            wait_for(
+                c,
+                "__rwebHold.answer.asked === 1 && __rwebKey('save').disabled \
+                 && __rwebKey('save').getAttribute('aria-busy') === 'true'",
+            )?;
+            type_text(c, ", Countess")?;
+            press(c, "Enter", 0)?;
+            click(c, "[data-rweb-id=\"save\"]")?;
+            click(c, "[data-rweb-id=\"recipient\"]")?;
+            caret_to_end(c)?;
+            typed(c, "recipient", "Ada Lovelace, Countess")?;
+            c.evaluate("__rwebHold.answer.go()", Instant::now() + WAIT)?;
+            outcome_text(c, "Choose a delivery window.")?;
+            typed(c, "recipient", "Ada Lovelace, Countess")?;
+            expect(
+                &c.evaluate(
+                    "__rwebHold.answer.asked === 1 && !__rwebKey('save').disabled",
+                    Instant::now() + WAIT,
+                )?,
+                || "a pending button submitted, or it is still busy".into(),
+            )
+        })(),
+    ));
+    out.push(outcome(
+        "text composed with an input method is in the input once",
+        (|| {
+            let d = Instant::now() + WAIT;
+            for text in ["n", "ni"] {
+                c.call(
+                    "Input.imeSetComposition",
+                    json!({ "text": text, "selectionStart": text.len(), "selectionEnd": text.len() }),
+                    d,
+                )?;
+            }
+            c.call("Input.insertText", json!({ "text": "に" }), d)?;
+            typed(c, "recipient", "Ada Lovelace, Countessに")
+        })(),
+    ));
+    out.push(outcome(
+        "the form saves with a choice, a check and a note; the page is not left",
+        (|| {
+            click(c, "[data-rweb-id=\"window\"] label")?;
+            click(c, "[data-rweb-id=\"gift\"]")?;
+            click(c, "[data-rweb-id=\"note\"]")?;
+            type_text(c, "Ring twice.")?;
+            press(c, "Enter", 0)?;
+            type_text(c, "Thanks.")?;
+            click(c, "[data-rweb-id=\"save\"]")?;
+            outcome_text(c, "Saved.")?;
+            expect(
+                &c.evaluate(
+                    "__rwebHold.answer.asked === 2 \
+                     && __rwebKey('window').querySelector('input').checked \
+                     && __rwebKey('gift').querySelector('input').checked \
+                     && __rwebKey('note').value === 'Ring twice.\\nThanks.' \
+                     && __rwebKey('recipient').value === 'Ada Lovelace, Countessに' \
+                     && __rwebCheck.root.isConnected",
+                    Instant::now() + WAIT,
+                )?,
+                || "the controls are not as the user left them, or the page was left".into(),
+            )
+        })(),
+    ));
+    out
+}
+
+/// The form page of a server without the shell's files, so without scripts.
+fn plain_form(c: &mut Chrome, base: &str, guard: Duration) -> Outcome {
+    outcome(
+        "without scripts the form shows, takes text, and submitting it does nothing",
+        (|| {
+            load(c, &format!("{base}{FORM}"), guard)?;
+            c.call("Network.enable", json!({}), Instant::now() + WAIT)?;
+            c.keep_events("Network.");
+            click(c, "[data-rweb-id=\"recipient\"]")?;
+            type_text(c, "Ada")?;
+            press(c, "Enter", 0)?;
+            click(c, "[data-rweb-id=\"save\"]")?;
+            // A page that is loaded again, or left, loses the text and what was noted of it.
+            expect(
+                &c.evaluate(
+                    "document.querySelector('script[src]') === null \
+                     && document.querySelector('[data-rweb-id=\"recipient\"]').value === 'Ada' \
+                     && __rwebCheck.root.isConnected",
+                    Instant::now() + WAIT,
+                )?,
+                || "a script is there, the page was left, or the text is gone".into(),
+            )?;
+            let made = requests(&c.take_events().0);
+            if made.is_empty() {
+                Ok(())
+            } else {
+                Err(Error::new(format!("it made requests: {made:?}")))
+            }
+        })(),
+    )
+}
+
+/// Puts the caret at the end of the focused input.
+fn caret_to_end(c: &mut Chrome) -> Result<()> {
+    c.evaluate(
+        "(() => { const e = document.activeElement; \
+         e.setSelectionRange(e.value.length, e.value.length); })()",
+        Instant::now() + WAIT,
+    )
+    .map(drop)
+}
+
 /// A guest that draws one button and loops forever when it is clicked.
 fn looping(c: &mut Chrome, base: &str, guard: Duration) -> Vec<Outcome> {
     let mut out = Vec::new();
@@ -439,7 +719,7 @@ fn looping(c: &mut Chrome, base: &str, guard: Duration) -> Vec<Outcome> {
     out
 }
 
-/// The module of a guest serving the interactive page that draws a button saying "Loop" and,
+/// The module of a guest serving the example's interactive pages that draws a button saying "Loop" and,
 /// on any input after its start, loops forever. Written out here as WebAssembly's binary
 /// format, so the check needs no compiler for it.
 pub fn looping_guest() -> Vec<u8> {
@@ -511,7 +791,10 @@ pub fn looping_guest() -> Vec<u8> {
     let description = Description {
         contract: CONTRACT,
         level: Some(rweb_view::vocab::LEVEL),
-        routes: vec!["/orders/{id}/actions".to_owned()],
+        routes: vec![
+            "/orders/{id}/actions".to_owned(),
+            "/orders/{id}/delivery".to_owned(),
+        ],
     };
     section(&mut m, 0, &{
         let mut s = Vec::new();
@@ -559,9 +842,11 @@ mod tests {
             .position(|w| w == rweb_view::guest::section::NAME.as_bytes())
             .unwrap();
         assert!(at > 8);
-        assert!(
-            m.windows(b"/orders/{id}/actions".len())
-                .any(|w| w == b"/orders/{id}/actions")
-        );
+        for route in ["/orders/{id}/actions", "/orders/{id}/delivery"] {
+            assert!(
+                m.windows(route.len()).any(|w| w == route.as_bytes()),
+                "{route}"
+            );
+        }
     }
 }
