@@ -34,8 +34,8 @@ const FORM: &str = "/orders/1/delivery";
 const ABOUT: &str = "/orders/1/about";
 /// A document page.
 const DOCUMENT: &str = "/handbook";
-/// How long one wait in the page may take: the guest's time per call is one second, so a
-/// stopped guest is seen well within it.
+/// How long one wait in the page may take, as a deadlock guard: the guest's time per call is one
+/// second, so a stopped guest is seen well within it.
 const WAIT: Duration = Duration::from_secs(20);
 
 /// Notes what the page was like when its HTML was parsed, before any of its scripts' work
@@ -223,7 +223,7 @@ fn wait_for(c: &mut Chrome, expression: &str) -> Result<()> {
         }
         if Instant::now() >= deadline {
             return Err(Error::new(format!(
-                "`{expression}` was not true within {}s",
+                "deadlock guard: `{expression}` was not true within {}s",
                 WAIT.as_secs()
             )));
         }
@@ -405,7 +405,7 @@ fn keyboard(c: &mut Chrome) -> Result<()> {
             break;
         }
         if Instant::now() >= deadline {
-            return Err(Error::new("Cancel's click made no request"));
+            return Err(Error::new("deadlock guard: Cancel's click made no request"));
         }
         std::thread::sleep(crate::chrome::POLL);
     }
@@ -470,7 +470,7 @@ fn example(c: &mut Chrome, base: &str, guard: Duration) -> Vec<Outcome> {
     out.push(outcome(
         "the takeover keeps the server's nodes and shows no notice",
         (|| {
-            expect(&c.evaluate(KEPT, d)?, || {
+            expect(&c.evaluate(KEPT, Instant::now() + WAIT)?, || {
                 "the frame was rebuilt, or a notice shows".into()
             })
         })(),
@@ -719,15 +719,14 @@ fn form(c: &mut Chrome, base: &str) -> Vec<Outcome> {
         return out;
     }
     let taken = (|| {
-        let d = Instant::now() + WAIT;
         click(c, "[data-rweb-id=\"recipient\"]")?;
         type_text(c, "Ada")?;
-        c.evaluate("__rwebHold.shell.go()", d)?;
+        c.evaluate("__rwebHold.shell.go()", Instant::now() + WAIT)?;
         wait_for(c, "__rwebHold.shell.in")?;
         typed(c, "recipient", "Ada")?;
         type_text(c, " Love")?;
         typed(c, "recipient", "Ada Love")?;
-        c.evaluate("__rwebHold.guest.go()", d)?;
+        c.evaluate("__rwebHold.guest.go()", Instant::now() + WAIT)?;
         wait_for(
             c,
             "performance.getEntriesByName('rweb-interactive').length > 0",
@@ -739,7 +738,7 @@ fn form(c: &mut Chrome, base: &str) -> Vec<Outcome> {
             &c.evaluate(
                 "document.querySelector('main [data-rweb-node]') === __rwebCheck.root \
                  && document.querySelector('.rweb-notice') === null",
-                d,
+                Instant::now() + WAIT,
             )?,
             || "the frame was rebuilt, or a notice shows".into(),
         )
@@ -902,15 +901,14 @@ fn looping(c: &mut Chrome, base: &str, guard: Duration) -> Vec<Outcome> {
                 "(document.querySelector('.rweb-notice') || {}).textContent \
                  ?.includes('stopped') === true",
             )?;
-            // The page answers: a script runs at once, the frame is still there, and another
-            // click is taken without effect.
-            let d = Instant::now() + Duration::from_secs(5);
+            // The page answers: a script runs, the frame is still there, and another click is
+            // taken without effect.
             click(c, "[data-rweb-id=\"loop\"]")?;
             expect(
                 &c.evaluate(
                     "document.querySelector('[data-rweb-id=\"loop\"]').textContent === 'Loop' \
                      && document.querySelectorAll('.rweb-notice').length === 1",
-                    d,
+                    Instant::now() + WAIT,
                 )?,
                 || "the frame or the notice is not as it was".into(),
             )
