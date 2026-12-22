@@ -54,7 +54,7 @@ pub fn order_actions(id: u64, window: &mut Window, cx: &mut App) -> Div {
 | `crates/rweb-host` | The guest host's core, without an engine: the guest lifecycle and its one mover, the limits, the interface checks (also read from a module's bytes), the driver that runs a guest page and the view reader. The client runtime and the wasm shell both use it. Builds for `wasm32-unknown-unknown`. See [`docs/GUEST.md`](docs/GUEST.md). | built |
 | `apps/rweb-wasm-shell` | The WebAssembly shell that makes interactive pages interactive in ordinary browsers: a small host that takes over the first frame in the server's HTML, runs the page's guest module with the browser's WebAssembly in a dedicated worker, applies its view batches to the DOM in place and carries out its requests with `fetch`. See [`docs/WEB.md`](docs/WEB.md). | built |
 | `tools/rweb-shell-build` | Builds the shell's served files (wasm-bindgen as a library) and its loader, with the worker's source written into it. | built |
-| `tools/rweb-guest-build` | Builds an app's guest module (its client build for `wasm32-unknown-unknown`) and prints its hash and size. | built |
+| `tools/rweb-guest-build` | Builds an app's guest module (its client build for `wasm32-unknown-unknown`) and prints its hash, the identity of the app build it belongs to, and its size. | built |
 | `tools/rweb-bench` | Times page loads of the orders example behind a loopback proxy that adds a round-trip time: the desktop browser's `--smoke` run and, for reference, the server's HTML in headless Chrome over the DevTools protocol, with the wasm shell's own "interactive" clock; `--shell-check` checks the shell in Chrome. Reports only. | built |
 
 `examples/orders` is a complete app: a list page and a page per order with loaders, an
@@ -98,11 +98,11 @@ natively, and the showroom's scene and models load.
 
 `examples/orders-guest` declares the actions page as a guest page; `tests/guest.rs` checks that
 the server's first frame of it is the guest's first snapshot. The example's server needs the
-module the build tool wrote (it does not start without it, and names the command), and the
-desktop browser runs the actions page as a guest:
+module the build tool wrote (it does not start without it, nor with one built from other
+source, and names the command), and the desktop browser runs the actions page as a guest:
 
 ```sh
-cargo run -p rweb-guest-build -- rweb-example-orders-guest   # prints the hash, size and path
+cargo run -p rweb-guest-build -- rweb-example-orders-guest   # prints the hash, build, size and path
 RWEB_ADDR=127.0.0.1:3000 cargo run -p rweb-example-orders    # says which module it offers
 cargo run -p rweb-browser --features gpui -- localhost:3000/orders/1/actions
 ```
@@ -122,7 +122,9 @@ as a server build and as a client build, and test the macros' output in both.
 - **Two artifacts, no source on the wire.** The server binary is the app built with `ssr`. The
   guest module is a separate guest crate (`examples/orders-guest`) that depends on the app
   without `ssr` and lists its interactive pages; `rweb-guest-build` compiles it for
-  `wasm32-unknown-unknown`. Tests check that no server-only text of the example reaches any
+  `wasm32-unknown-unknown`. Both builds record the same identity of the app crate's source,
+  which the module carries, so the server does not start with a module built from other source.
+  Tests check that no server-only text of the example reaches any
   module or response (`docs/SERVER.md`). In the browser the module runs in a sandbox: its only
   import is the guest contract's output call, every request it makes is checked against the
   page's grants, and each call has a time budget and bounded memory and output.

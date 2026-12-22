@@ -181,7 +181,10 @@ self-description (`docs/GUEST.md`, section 10) when it starts, refuses to start 
 it cannot offer (no self-description, another contract level, a route the app does not have, a
 document page, more than 16 MiB), and announces the module in the frame stream of each page
 whose route the module lists (section 4.7). The reference server does not start while an
-interactive page of the app has no module serving it: no client could run that page.
+interactive page of the app has no module serving it: no client could run that page. Nor does
+it start with a module that does not carry the identity of the app build its pages were
+compiled from (the self-description's optional `build` field): its page code is not the
+server's (`docs/SERVER.md`, section 2).
 
 `GET /_rweb/guest/<hash>` serves the module's bytes, `<hash>` being their BLAKE3 hash as 64
 lowercase hex digits. The response is `200` with `Content-Type: application/wasm`,
@@ -550,6 +553,9 @@ u64      the length of the function's name (section 7), little-endian
 
 So every new guest module changes every hash: a page loaded before a deployment gets a `409` on
 its next call and is loaded again, and a server restarted with the same module keeps its hashes.
+The module's hash stands for the server's own build because the reference server refuses to
+start with a module from another build of the app (section 3.4): a server whose app source
+changed is given a module built from the changed source, and so a new hash for every function.
 Another server may compute it otherwise; the protocol only requires that a hash changes whenever
 a page loaded before might misread the function's arguments or result.
 

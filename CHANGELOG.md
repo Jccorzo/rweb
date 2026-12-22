@@ -473,6 +473,20 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `tools/rweb-bench`: Chrome's "interactive" clock (the shell's mark) and `--shell-check`,
     the shell in headless Chrome against the example server and a guest that loops forever,
     with a cold load's requests from Chrome's network log and the keyboard path.
+- A guest module carries the identity of the app build it belongs to, and the server refuses a
+  module built from other source:
+  - `rweb-macros`: `#[page]` computes the crate's build identity when the crate is compiled (a
+    BLAKE3 hash of its `Cargo.toml` and the files under its `src/`, by relative path, in path
+    order, line endings normalized; the same in the server and the guest build) and makes the
+    compiler track every file it covers; `guest_pages!` writes it into the self-description and
+    refuses pages that carry different identities;
+  - `rweb-sdk`: `meta::BuildIdentity`, `PageMeta::build`, `guest::GuestPageDef::build`;
+  - `rweb-view`: the self-description's optional `build` field (tag 5, 1 to 64 opaque bytes,
+    once, after the routes; `section::MAX_BUILD_BYTES`, `GuestErrorKind::BuildLength`), and a
+    vector of it;
+  - `rweb-server`: `StartError::OtherSource`, when the module carries no identity, or another
+    than the interactive pages it serves;
+  - `tools/rweb-guest-build`: prints the module's build identity (`Built::build`).
 
 ### Changed
 
@@ -632,6 +646,8 @@ Nothing is on crates.io; every crate has `publish = false`.
 - The Markdown renderer and its escapes moved from `rweb-server` into `rweb::doc::markdown`,
   so the server and the document view's copy share one definition (`blocks_markdown` renders
   a list of blocks).
+- `rweb-view`: `guest::section::encoded_len` and `encode_const` take the build identity (or
+  `None`) after the routes, and `section::Description` has `build`.
 
 ### Fixed
 
