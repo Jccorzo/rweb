@@ -778,3 +778,5 @@ Nothing is on crates.io; every crate has `publish = false`.
   fetch the server saw first by timing; it now waits until the first one reached the server.
 - `apps/rweb-browser`: the scroll position of a page left right after it was drawn, before its
   load reported back, was lost, and going back to it showed its top.
+- `rweb-server`: a route value with a percent escape of a sign and one digit (`%+f`) was taken
+  for a byte; it is a bad escape, answered `400`.

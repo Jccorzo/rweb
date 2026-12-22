@@ -429,6 +429,7 @@ fn requests() -> Vec<Asked> {
         ("GET", "/hello/%C3", vec![("accept", HTML)]),
         ("GET", "/hello/%C3", vec![("accept", FRAME)]),
         ("GET", "/hello/%zz", vec![("accept", MARKDOWN)]),
+        ("GET", "/hello/%+f", vec![("accept", MARKDOWN)]),
         ("POST", "/hello/Ada", vec![("accept", HTML)]),
         ("DELETE", "/hello/Ada", vec![("accept", FRAME)]),
         (
