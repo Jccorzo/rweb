@@ -218,8 +218,9 @@ pub fn draft(window: &mut Window, cx: &mut App) -> Div {
 /// and one on another origin.
 pub const PICTURES: [&str; 3] = ["/dot.png", "/broken.png", "https://elsewhere.test/dot.png"];
 
-/// Text with links inside a box that counts its clicks, a card that is a link, and pictures
-/// (the first is shown until the box is clicked).
+/// Text with links inside a box that counts its clicks (one of them leads nowhere a browser
+/// goes), a card that is a link, pictures (the first is shown until the box is clicked), and a
+/// link far below them.
 #[page("/links")]
 pub fn links(window: &mut Window, cx: &mut App) -> Div {
     let state = window.use_keyed_state("count", cx, |_, _| Big { n: 0 });
@@ -246,6 +247,8 @@ pub fn links(window: &mut Window, cx: &mut App) -> Div {
                         .child(link("/b", "next page").id("next"))
                         .child(", or to ")
                         .child(link("https://elsewhere.test/", "another site").id("away"))
+                        .child(", or ")
+                        .child(link("mailto:help@elsewhere.test", "write").id("write"))
                         .child("."),
                 ),
         )
@@ -260,7 +263,8 @@ pub fn links(window: &mut Window, cx: &mut App) -> Div {
     if n == 0 {
         page = page.child(image(dot, 60, 40, "A dot").id("dot"));
     }
-    page
+    page.child(image(elsewhere, 60, 4000, "").id("space"))
+        .child(link_box("/far").id("far").child("Far below"))
 }
 
 /// Where [`navigate`] asks to go: `place` on another origin.

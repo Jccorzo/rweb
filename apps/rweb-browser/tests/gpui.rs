@@ -1965,7 +1965,15 @@ async fn a_link_of_a_page_is_followed_by_the_window_and_the_page_is_told_nothing
     h.until(cx, "the count", |w, _| button(w, "n") == "1").await;
     assert!(!guest.has_work());
 
-    // A click on a link in it is not: it is followed, and nothing is sent.
+    // A click on a link in it is not, also on one that leads nowhere: the page stays, and is
+    // told nothing.
+    h.frame(cx, |w, cx| {
+        w.within("page").click("write", cx);
+        assert!(!guest.has_work(), "the page is told nothing");
+    });
+    assert_eq!(h.update(cx, |w, _| button(w, "n")), "1");
+
+    // One that leads somewhere is followed, and nothing is sent.
     let (answer, body) = scripted::Answer::fed();
     server.answer("/b", answer);
     h.frame(cx, |w, cx| {
@@ -1990,8 +1998,8 @@ async fn a_link_of_a_page_is_followed_by_the_window_and_the_page_is_told_nothing
             .click_at("box", gpui_kit::point(px(2.), px(2.)), cx)
     });
     h.until(cx, "the count", |w, _| button(w, "n") == "1").await;
-    // The link in the text, the one to another site, and the card.
-    h.press(cx, "tab", 3);
+    // The three links in the text, and the card.
+    h.press(cx, "tab", 4);
     server.answer("/c", scripted::Answer::frames(&doc_bytes("/c", "C")));
     h.frame(cx, |w, cx| {
         w.press("enter", cx);
@@ -1999,6 +2007,15 @@ async fn a_link_of_a_page_is_followed_by_the_window_and_the_page_is_told_nothing
     });
     h.ready(cx).await;
     assert_eq!(h.document_title(cx), "C");
+
+    // Clicked by its name, as a smoke run clicks, it is followed too.
+    fixture::serve_page(&server, "/links", "/links", CapabilityMask::EMPTY);
+    h.update(cx, |w, cx| w.back(cx));
+    h.ready(cx).await;
+    server.answer("/b", scripted::Answer::frames(&doc_bytes("/b", "B again")));
+    h.update(cx, |w, cx| w.click_active_page("next", cx));
+    h.ready(cx).await;
+    assert_eq!(h.document_title(cx), "B again");
 }
 
 #[gpui_kit::test]
@@ -2020,7 +2037,7 @@ async fn the_links_in_view_of_a_page_are_fetched_ahead_and_followed_at_once(
     assert_eq!(asked_ahead(&server), Vec::<String>::new());
 
     // Once the page was left alone, its links in view on its own origin are fetched ahead, in
-    // its order; the one to another origin never is.
+    // its order; the one to another origin never is, nor the one below what is in view.
     cx.executor().advance_clock(Duration::from_millis(500));
     h.until(cx, "both answers to be held", |w, _| {
         let held = |e: &rweb_runtime::ahead::AheadEntry| matches!(e.phase, AheadPhase::Held { .. });
