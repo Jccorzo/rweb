@@ -1058,7 +1058,8 @@ fn typing_goes_on_while_an_answer_is_held_and_the_late_write_is_dropped() {
         seen.push(shown(&page, name));
     });
     assert_eq!(seen, ["ABCDE"]);
-    // The guest got every edit once, in order.
+    // The guest got the first edit, then the newest: a value is state, so what waited while the
+    // call ran was one report.
     let values: Vec<(u32, String)> = events_of(&fake)
         .into_iter()
         .map(|e| match e {
@@ -1066,10 +1067,7 @@ fn typing_goes_on_while_an_answer_is_held_and_the_late_write_is_dropped() {
             other => panic!("{other:?}"),
         })
         .collect();
-    let expected: Vec<(u32, String)> = (1..=5)
-        .map(|n| (n, "abcde"[..n as usize].to_owned()))
-        .collect();
-    assert_eq!(values, expected);
+    assert_eq!(values, [(1, "a".to_owned()), (5, "abcde".to_owned())]);
 
     // With the focus, even a write based on every edit leaves the text alone.
     page.driver().act(Action::Focus(name)).unwrap();
@@ -1092,9 +1090,8 @@ fn a_full_queue_loses_no_typing_and_refuses_what_it_cannot_send() {
         NodeId::new(5).unwrap(),
         NodeId::new(4).unwrap(),
     );
-    for text in ["a", "ab", "abc", "abcd"] {
-        assert!(typed(&page, name, text));
-    }
+    assert_eq!(page.driver().act(Action::Toggle(gift)), Ok(true));
+    assert_eq!(page.driver().act(Action::Toggle(gift)), Ok(true));
     // Two wait: a toggle and a submit do nothing rather than change what the page never hears.
     assert_eq!(page.driver().act(Action::Toggle(gift)), Ok(false));
     assert_eq!(
@@ -1102,17 +1099,23 @@ fn a_full_queue_loses_no_typing_and_refuses_what_it_cannot_send() {
         Some(ControlValue::Checked(false))
     );
     assert!(!page.click(send));
+    // Typing goes on: at most one record more for each input.
+    for text in ["a", "ab", "abc", "abcd"] {
+        assert!(typed(&page, name, text));
+    }
     run(page.settle());
     let events = events_of(&fake);
-    assert_eq!(events.len(), 2, "{events:?}");
-    assert_eq!(
-        events[1],
-        Event::Value {
-            node: name,
-            edits: 4,
-            value: "abcd".to_owned()
-        }
-    );
+    let toggled = |edits, on| Event::Change {
+        node: gift,
+        edits,
+        value: ControlValue::Checked(on),
+    };
+    let typed = Event::Value {
+        node: name,
+        edits: 4,
+        value: "abcd".to_owned(),
+    };
+    assert_eq!(events, [toggled(1, true), toggled(2, false), typed]);
     assert!(page.click(send));
     run(page.settle());
     assert!(

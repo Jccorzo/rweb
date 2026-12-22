@@ -27,7 +27,6 @@
 //! the guest's memory. The core reads no clock and starts no thread.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::fmt;
 use std::num::NonZeroU32;
 use std::rc::Rc;
@@ -43,10 +42,11 @@ use rweb_view::guest::{
 use rweb_view::vocab::Outcome;
 use rweb_view::{
     Action, Applied, BatchKind, ControlError, ControlKind, ControlValue, Controls, Element, Event,
-    Focus, NodeId, NodeKind, Phase, Tree, decode_events, encode_events,
+    Focus, NodeId, NodeKind, Phase, Tree,
 };
 
 use crate::diag::Diagnostic;
+use crate::queue::InputQueue;
 use crate::view::{Shown, ViewBatch, ViewReader};
 use crate::{LocalFuture, PageId};
 
@@ -749,6 +749,18 @@ struct InFlight {
     answer: LocalFuture<Response>,
 }
 
+/// Whether what the page draws builds on the tree its reader holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Follows {
+    /// It does.
+    Yes,
+    /// The reader refused a patch: the next call asks for a whole snapshot, and the patches that
+    /// still come before it (a further part of the same answer) are not shown.
+    Lost,
+    /// The running call asked for a whole snapshot: its next output must hold it.
+    Asked,
+}
+
 struct Inner {
     state: GuestState,
     /// Bumped when the guest stops: work begun before (a call, a request) carries the old
@@ -758,9 +770,8 @@ struct Inner {
     instance: Option<Rc<dyn GuestInstance>>,
     start: Option<Start>,
     granted: Vec<Capability>,
-    queue: VecDeque<Input>,
-    /// A resync was queued: the output of the call that delivers it must hold a snapshot.
-    snapshot_due: bool,
+    queue: InputQueue,
+    follows: Follows,
     last_request: u32,
     in_flight: Vec<InFlight>,
     reader: ViewReader,
@@ -783,33 +794,18 @@ struct Inner {
 }
 
 impl Inner {
-    /// How many event records wait for the guest.
-    fn queued_events(&self) -> usize {
-        self.queue
-            .iter()
-            .filter(|i| matches!(i, Input::Events(_)))
-            .count()
+    /// Whether a call has something to deliver: input that waits, a snapshot to ask for, or
+    /// output of the instance's own.
+    fn has_input(&self) -> bool {
+        !self.queue.is_empty()
+            || self.follows == Follows::Lost
+            || self.instance.as_ref().is_some_and(|i| i.pending())
     }
 
-    fn push_events(&mut self, events: Vec<u8>) {
-        self.queue.push_back(Input::Events(events));
+    /// Wakes what drives the page: something was queued for it.
+    fn wake(&mut self) {
         if let Some(w) = self.waker.take() {
             w.wake();
-        }
-    }
-
-    /// Takes the last waiting record that is only a value of text input `node` out of the
-    /// queue: a newer value follows.
-    fn forget_queued_value(&mut self, node: NodeId) {
-        let limits = *self.reader.limits();
-        let at = self.queue.iter().rposition(|i| {
-            matches!(i, Input::Events(bytes) if matches!(
-                decode_events(bytes, &limits).as_deref(),
-                Ok([Event::Value { node: n, .. }]) if *n == node
-            ))
-        });
-        if let Some(at) = at {
-            self.queue.remove(at);
         }
     }
 
@@ -833,10 +829,8 @@ impl Inner {
             self.module = None;
             self.queue.clear();
             self.in_flight.clear();
-            self.snapshot_due = false;
-            if let Some(w) = self.waker.take() {
-                w.wake();
-            }
+            self.follows = Follows::Yes;
+            self.wake();
         }
         moved
     }
@@ -948,8 +942,8 @@ impl GuestDriver {
                 instance: None,
                 start: Some(start),
                 granted,
-                queue: VecDeque::new(),
-                snapshot_due: false,
+                queue: InputQueue::default(),
+                follows: Follows::Yes,
                 last_request: 0,
                 in_flight: Vec::new(),
                 reader: ViewReader::default(),
@@ -1056,10 +1050,13 @@ impl GuestDriver {
     /// waits, and is carried out once it has. An action the page refuses (a disabled control, a
     /// pending button, a value over its bounds) is an error, and changes nothing.
     ///
+    /// What it sends waits while the guest is busy (or its server answers). A text input's
+    /// newer value takes the place of its older one that waits, there; a click, a change and a
+    /// submit are each kept (`docs/VIEW.md`, section 14, what waits).
+    ///
     /// Returns whether what it sends reaches the guest. When too many events are waiting
     /// ([`GuestLimits::max_queued_events`]), a click, a toggle, a choice or Enter does nothing
-    /// (`false`), so the page never misses a change the user sees; typing goes on, and the
-    /// input's newest value takes the place of its last one still waiting.
+    /// (`false`), so the page never misses a change the user sees; typing goes on.
     pub fn act(&self, action: Action) -> Result<bool, ControlError> {
         let typing = matches!(
             action,
@@ -1067,7 +1064,7 @@ impl GuestDriver {
         );
         let events = {
             let mut inner = self.inner.borrow_mut();
-            let full = inner.queued_events() >= self.limits.max_queued_events
+            let full = inner.queue.events() >= self.limits.max_queued_events
                 || inner.waiting_actions.len() >= self.limits.max_queued_events;
             if full && !typing {
                 return Ok(false);
@@ -1088,12 +1085,8 @@ impl GuestDriver {
         if inner.state.stopped().is_some() {
             return Ok(false);
         }
-        if inner.queued_events() >= self.limits.max_queued_events {
-            for e in &events {
-                inner.forget_queued_value(e.node());
-            }
-        }
-        inner.push_events(encode_events(&events));
+        inner.queue.push(events);
+        inner.wake();
         Ok(true)
     }
 
@@ -1150,9 +1143,7 @@ impl GuestDriver {
         let inner = self.inner.borrow();
         !inner.driving
             && inner.state.stopped().is_none()
-            && (!inner.queue.is_empty()
-                || !inner.in_flight.is_empty()
-                || inner.instance.as_ref().is_some_and(|i| i.pending()))
+            && (inner.has_input() || !inner.in_flight.is_empty())
     }
 
     /// How many of its server function calls were answered `stale`: the server's schema of the
@@ -1182,19 +1173,24 @@ impl GuestDriver {
         if activates {
             return self.act(Action::Activate(node)).unwrap_or(false);
         }
-        self.queue_events(encode_events(&[Event::Click { node }]))
+        self.queue_with(|queue, _| queue.push(vec![Event::Click { node }]))
     }
 
     /// Queues view format event records for the guest; see [`GuestDriver::click`].
     pub fn queue_events(&self, events: Vec<u8>) -> bool {
+        self.queue_with(|queue, limits| queue.push_bytes(events, limits))
+    }
+
+    /// Queues events with `push`, unless the guest is stopped or too many wait.
+    fn queue_with(&self, push: impl FnOnce(&mut InputQueue, &rweb_view::Limits)) -> bool {
         let mut inner = self.inner.borrow_mut();
-        if inner.state.stopped().is_some() {
+        if inner.state.stopped().is_some() || inner.queue.events() >= self.limits.max_queued_events
+        {
             return false;
         }
-        if inner.queued_events() >= self.limits.max_queued_events {
-            return false;
-        }
-        inner.push_events(events);
+        let limits = *inner.reader.limits();
+        push(&mut inner.queue, &limits);
+        inner.wake();
         true
     }
 
@@ -1240,10 +1236,9 @@ impl GuestDriver {
         loop {
             let (state, has_input, has_flights) = {
                 let inner = self.inner.borrow();
-                let pending = inner.instance.as_ref().is_some_and(|i| i.pending());
                 (
                     inner.state.clone(),
-                    !inner.queue.is_empty() || pending,
+                    inner.has_input(),
                     !inner.in_flight.is_empty(),
                 )
             };
@@ -1300,7 +1295,7 @@ impl GuestDriver {
             inner.instance = Some(instance.clone());
             inner.apply(GuestEvent::Instantiated);
             let start = inner.start.take().unwrap_or_default();
-            inner.snapshot_due = true;
+            inner.follows = Follows::Asked;
             inner.calls += 1;
             encode_input(&[Input::Start(start)])
         };
@@ -1353,7 +1348,8 @@ impl GuestDriver {
         result.map_err(|f| f.reason)
     }
 
-    /// Calls the guest with every queued input record.
+    /// Calls the guest with the input that waits: all of it, or as much as one call carries
+    /// ([`GuestSetup::max_input_bytes`]), the rest in the calls after.
     async fn deliver(&self) {
         let (generation, instance, input) = {
             let mut inner = self.inner.borrow_mut();
@@ -1363,9 +1359,13 @@ impl GuestDriver {
             if inner.apply(GuestEvent::Call) != Moved::Yes {
                 return;
             }
-            let records: Vec<Input> = inner.queue.drain(..).collect();
+            let resync = inner.follows == Follows::Lost;
+            if resync {
+                inner.follows = Follows::Asked;
+            }
             inner.calls += 1;
-            (inner.generation, instance, encode_input(&records))
+            let input = inner.queue.take(self.max_input_bytes, resync);
+            (inner.generation, instance, input)
         };
         let out = self.logged(instance.call(Export::Input, input).await);
         self.take_call(generation, &instance, out).await;
@@ -1396,14 +1396,8 @@ impl GuestDriver {
                 events.extend(more);
             }
         }
-        if !events.is_empty() {
-            inner
-                .queue
-                .push_front(Input::Events(encode_events(&events)));
-            if let Some(w) = inner.waker.take() {
-                w.wake();
-            }
-        }
+        inner.queue.push_front(events);
+        inner.wake();
     }
 
     /// Checks a call's output (or one part of it) against the contract and the limits, then
@@ -1419,8 +1413,11 @@ impl GuestDriver {
                 return false;
             }
         };
-        // The batch.
-        if let Some((kind, bytes)) = output.batch {
+        // The batch, unless it is a patch of a tree the reader does not hold.
+        let batch = output
+            .batch
+            .filter(|(kind, _)| inner.follows != Follows::Lost || *kind == BatchKind::Snapshot);
+        if let Some((kind, bytes)) = batch {
             match kind {
                 BatchKind::Snapshot => {
                     inner.view_instance += 1;
@@ -1434,7 +1431,7 @@ impl GuestDriver {
                 kind,
                 bytes,
             };
-            inner.snapshot_due = false;
+            inner.follows = Follows::Yes;
             match inner.reader.show(self.page, Ok(&batch)) {
                 Shown::Drawn(applied) => {
                     inner.revision += 1;
@@ -1453,8 +1450,7 @@ impl GuestDriver {
                 Shown::Kept { error, .. } | Shown::Failed { error, .. } => {
                     // The tree no longer follows the guest: it must send a whole snapshot.
                     inner.view_error = Some(error);
-                    inner.snapshot_due = true;
-                    inner.queue.push_back(Input::Resync);
+                    inner.follows = Follows::Lost;
                 }
             }
         }
@@ -1470,7 +1466,7 @@ impl GuestDriver {
             };
             match begun {
                 Begun::Later(answer) => inner.in_flight.push(InFlight { number, answer }),
-                Begun::Now(answer) => inner.queue.push_back(Input::Response(answer)),
+                Begun::Now(answer) => inner.queue.answer(answer),
             }
         }
         true
@@ -1495,7 +1491,9 @@ impl GuestDriver {
                 }
             })?;
         let inner = self.inner.borrow();
-        if inner.snapshot_due && !matches!(output.batch, Some((BatchKind::Snapshot, _))) {
+        if inner.follows == Follows::Asked
+            && !matches!(output.batch, Some((BatchKind::Snapshot, _)))
+        {
             return Err(StopReason::MalformedOutput(
                 "a snapshot was due and the output holds none".into(),
             ));
@@ -1558,9 +1556,9 @@ impl GuestDriver {
                 .filter(|r| r.known_outcome() == Some(Outcome::Stale))
                 .count();
             inner.stale = inner.stale.saturating_add(stale as u32);
-            inner
-                .queue
-                .extend(answered.into_iter().map(Input::Response));
+            for answer in answered {
+                inner.queue.answer(answer);
+            }
             if progressed || inner.in_flight.is_empty() {
                 inner.waker = None;
                 Poll::Ready(())

@@ -26,6 +26,7 @@ use std::pin::Pin;
 pub mod diag;
 pub mod guest;
 pub mod module;
+mod queue;
 pub mod view;
 
 pub use diag::Diagnostic;
