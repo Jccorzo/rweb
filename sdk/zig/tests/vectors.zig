@@ -469,7 +469,7 @@ test "each request, the whole output, each log line and the self-description are
 
     for (v.object.get("logs").?.array.items) |l| {
         var w = wire.Writer.init(arena);
-        try guest.writeLog(&w, @enumFromInt(num(l, "kind")), str(l, "text"));
+        try guest.writeLog(&w, @fromBackingInt(@intCast(num(l, "kind"))), str(l, "text"));
         try testing.expectEqualSlices(u8, try hex(arena, str(l, "bytes")), w.bytes.items);
     }
 
