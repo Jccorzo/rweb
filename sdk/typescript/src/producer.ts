@@ -147,7 +147,7 @@ export class Producer {
     switch (controlOf(node.kind.element)) {
       case "text":
         if (typeof state === "boolean" || !("text" in state)) return false;
-        ops.push({ op: "set", id, props: [count] }, { op: "text", id, text: state.text });
+        ops.push({ op: "text", id, text: state.text }, { op: "set", id, props: [count] });
         break;
       case "check":
         if (typeof state !== "boolean") return false;
@@ -156,7 +156,7 @@ export class Producer {
       case "choice": {
         if (typeof state === "boolean" || !("chosen" in state)) return false;
         const tag = PROPERTIES.value.tag;
-        if (state.chosen === undefined) ops.push({ op: "set", id, props: [count] }, { op: "clear", id, tags: [tag] });
+        if (state.chosen === undefined) ops.push({ op: "clear", id, tags: [tag] }, { op: "set", id, props: [count] });
         else ops.push({ op: "set", id, props: [{ tag, value: { type: "string", value: state.chosen } }, count] });
         break;
       }

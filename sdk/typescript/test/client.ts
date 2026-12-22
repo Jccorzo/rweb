@@ -236,6 +236,8 @@ export class Client {
   async load(path: string): Promise<this> {
     const a = await this.send({ method: "GET", path, headers: { host: HOST, accept: "application/x-rweb-frame", ...this.headers } });
     assert.equal(a.status, 200);
+    // It names a page that is this client's alone.
+    assert.equal(a.headers["cache-control"], "no-store");
     const { frames } = decodeStream(a.body);
     assert.deepEqual(frames.map((f) => f.kind), [0x01, 0x42, 0x46], "a live page's stream");
     this.tree.applySnapshot(decodeOps(frames[1]!.payload));
