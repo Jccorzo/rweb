@@ -59,7 +59,7 @@ web-sys = { workspace = true, features = [
 [dev-dependencies]
 # The shell's tests run the real example guest on the native engine, against the example's
 # server, and hostile guests written by hand.
-rweb-guest.workspace = true
+rweb-guest = { workspace = true, features = ["test-support"] }
 rweb-guest-build.workspace = true
 rweb-example-orders = { path = "../../examples/orders" }
 # A page of the tests' own, run by the server.

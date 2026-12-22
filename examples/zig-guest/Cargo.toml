@@ -28,7 +28,7 @@ rweb-protocol.workspace = true
 rweb-view.workspace = true
 rweb-host.workspace = true
 rweb-runtime = { workspace = true, features = ["native"] }
-rweb-guest.workspace = true
+rweb-guest = { workspace = true, features = ["test-support"] }
 axum.workspace = true
 tokio = { workspace = true, features = ["rt", "macros"] }
 http-body-util.workspace = true

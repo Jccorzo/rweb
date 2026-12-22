@@ -48,6 +48,8 @@ gpui-kit = { workspace = true, optional = true }
 [dev-dependencies]
 # The scripted web surface stands for a web view in the tests.
 rweb-webview = { workspace = true, features = ["test-support"] }
+# The tests' guests run with the clock of their time budgets held.
+rweb-guest = { workspace = true, features = ["test-support"] }
 rweb-server = { workspace = true, features = ["http"] }
 rweb-example-orders = { path = "../../examples/orders" }
 # The fixture's pages, built natively: a server drives them where a test asks for it.

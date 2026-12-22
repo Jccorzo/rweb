@@ -697,7 +697,7 @@ fn runtime() -> rweb_runtime::Runtime {
 /// and module bytes under `dir`.
 fn process_tab(dir: &Path) -> (BrowserTab, Rc<WasmtimeEngine>) {
     let fetcher = ThreadedFetcher::native(NativeConfig::default(), CookieJar::default()).unwrap();
-    let engine = Rc::new(WasmtimeEngine::new().unwrap());
+    let engine = Rc::new(WasmtimeEngine::with_time_held().unwrap());
     let runtime = rweb_browser::runtime(
         Rc::new(fetcher),
         Rc::new(BrowserEmbedder::new()),
@@ -710,7 +710,7 @@ fn process_tab(dir: &Path) -> (BrowserTab, Rc<WasmtimeEngine>) {
 
 /// A tab running guests on a fresh engine, and the engine (to see what it compiled).
 fn tab_and_engine() -> (BrowserTab, Rc<WasmtimeEngine>) {
-    let engine = Rc::new(WasmtimeEngine::new().unwrap());
+    let engine = Rc::new(WasmtimeEngine::with_time_held().unwrap());
     let runtime = runtime().with_guest_engine(engine.clone());
     (BrowserTab::new(Rc::new(runtime)), engine)
 }

@@ -63,7 +63,7 @@ struct Harness {
     runtime: Rc<Runtime>,
 }
 
-/// A window over `fetcher`, whose runtime runs guest pages (on the browser's engine).
+/// A window over `fetcher`, whose runtime runs guest pages (their time budgets' clock held).
 fn open(cx: &mut TestAppContext, fetcher: Rc<dyn Fetcher>) -> Harness {
     open_limited(cx, fetcher, RuntimeLimits::DEFAULT)
 }
@@ -77,8 +77,9 @@ fn open_limited(
     cx.executor().allow_parking();
     let embedder = Rc::new(BrowserEmbedder::new());
     let runtime = Rc::new(
-        rweb_browser::runtime(fetcher, embedder.clone(), limits, None)
-            .with_guest_engine(rweb_browser::guest_engine().unwrap()),
+        rweb_browser::runtime(fetcher, embedder.clone(), limits, None).with_guest_engine(Rc::new(
+            rweb_guest::WasmtimeEngine::with_time_held().unwrap(),
+        )),
     );
     let rt = runtime.clone();
     let window = cx.update(move |cx| {
