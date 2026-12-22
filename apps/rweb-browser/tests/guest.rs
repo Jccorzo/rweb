@@ -32,6 +32,7 @@ use rweb_browser::tab::PageOutput;
 use rweb_browser::tab::{BrowserTab, LoadState, Nav, PageView, Producer, Tasks};
 use rweb_guest::WasmtimeEngine;
 use rweb_runtime::RuntimeLimits;
+use rweb_runtime::ahead::AheadLimits;
 use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::native::NativeConfig;
 use rweb_runtime::tab::TabState;
@@ -685,10 +686,12 @@ fn tab() -> BrowserTab {
 
 fn runtime() -> rweb_runtime::Runtime {
     let fetcher = ThreadedFetcher::native(NativeConfig::default(), CookieJar::default()).unwrap();
+    // No page fetched ahead here expires by time.
+    let ahead = AheadLimits::DEFAULT.with_lifetime(Duration::from_secs(86_400));
     rweb_browser::runtime(
         Rc::new(fetcher),
         Rc::new(BrowserEmbedder::new()),
-        RuntimeLimits::DEFAULT,
+        RuntimeLimits::DEFAULT.with_ahead(ahead),
         None,
     )
 }
