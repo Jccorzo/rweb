@@ -19,8 +19,10 @@ use rweb_view::guest::{Input, Response, encode_input};
 use rweb_view::vocab::Outcome;
 use rweb_view::{Event, Limits, NodeId, decode_events, encode_events};
 
-/// The longest a record's length is on the wire.
-const MAX_LENGTH: usize = 5;
+/// The input record holding `event` alone.
+fn event_record(event: &Event) -> Vec<u8> {
+    encode_input(&[Input::Events(encode_events(std::slice::from_ref(event)))])
+}
 
 /// One record that waits.
 enum Waiting {
@@ -33,33 +35,36 @@ enum Waiting {
 }
 
 impl Waiting {
+    /// Its bytes. Each event is a record of its own, so one that finds its node gone (it raced
+    /// what the page drew) takes nothing after it along.
     fn encode(&self) -> Vec<u8> {
-        encode_input(&[match self {
-            Self::Events(events) => Input::Events(encode_events(events)),
-            Self::Bytes(bytes) => Input::Events(bytes.clone()),
-            Self::Answer(r) => Input::Response(r.clone()),
-        }])
+        match self {
+            Self::Events(events) => events.iter().flat_map(event_record).collect(),
+            Self::Bytes(bytes) => encode_input(&[Input::Events(bytes.clone())]),
+            Self::Answer(r) => encode_input(&[Input::Response(r.clone())]),
+        }
     }
 
-    /// Takes the part that goes first when the whole record is over `room` bytes: the leading
-    /// events that fit, and at least one if it goes `alone`. `None`: nothing goes yet.
+    /// Takes the part that goes first when the whole is over `room` bytes: the leading events
+    /// that fit, and at least one if it goes `alone`. `None`: nothing goes yet.
     fn split(&mut self, room: usize, alone: bool) -> Option<Self> {
         let Self::Events(events) = self else {
             return alone.then(|| std::mem::replace(self, Self::Events(Vec::new())));
         };
-        let mut bytes = encode_input(&[Input::Events(Vec::new())]).len() + MAX_LENGTH;
+        let mut bytes = 0;
         let fit = events
             .iter()
             .take_while(|e| {
-                bytes += encode_events(std::slice::from_ref(*e)).len();
+                bytes += event_record(e).len();
                 bytes <= room
             })
             .count()
-            .max(usize::from(alone));
+            .max(usize::from(alone))
+            .min(events.len());
         if fit == 0 {
             return None;
         }
-        let rest = events.split_off(fit.min(events.len()));
+        let rest = events.split_off(fit);
         Some(Self::Events(std::mem::replace(events, rest)))
     }
 
@@ -349,9 +354,8 @@ mod tests {
         // What one action sent goes in parts when it must, each event whole.
         let events = vec![value(2, 1, &long), value(3, 1, &long), value(4, 1, &long)];
         q.push(events.clone());
-        let two = 2 * one + MAX_LENGTH;
-        assert_eq!(events_in(&q.take(two, false)), events[..2]);
-        assert_eq!(events_in(&q.take(two, false)), events[2..]);
+        assert_eq!(events_in(&q.take(2 * one, false)), events[..2]);
+        assert_eq!(events_in(&q.take(2 * one, false)), events[2..]);
         assert!(q.is_empty());
         // A record too large to go with the ask goes after it, and one alone always goes.
         q.push(vec![value(2, 1, &long)]);

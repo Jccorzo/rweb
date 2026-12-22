@@ -56,7 +56,7 @@ use serde::de::DeserializeOwned;
 use crate::caps::{__runtime_only, CapabilityValue};
 use crate::rpc::{RpcError, RpcFuture, RpcRequest, RpcTransport};
 use crate::ui::{App, Div, LocalTask, Window};
-use crate::view::NativeView;
+use crate::view::{ClickError, NativeView};
 
 /// What an rweb app's guest expects in the start record's input bytes (postcard): the page's
 /// props, and the schema hash of each server function it may call (by name,
@@ -635,11 +635,16 @@ impl GuestRuntime {
         let mut resync = false;
         for record in records {
             match record {
-                // A click that raced a render (its node is gone) runs nothing.
+                // A click that raced a render (its node is gone) runs nothing. Events that do
+                // not decode, or are past a bound, are not what a host sends: going on without
+                // them would tell the user that what they did was taken.
                 Input::Events(bytes) => {
-                    let _ = page
+                    let ran = page
                         .view
                         .dispatch_events(&bytes, &mut page.window, &mut page.app);
+                    if let Err(ClickError::Events(e)) = ran {
+                        return Err(GuestFault::BadInput(format!("the events: {e}")));
+                    }
                 }
                 Input::Response(r) => page.requests.answer(r),
                 Input::Resync => resync = true,

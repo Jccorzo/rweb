@@ -517,7 +517,11 @@ impl Running {
             return Err(Ending::refused(message));
         }
         match out {
-            Ok(out) => out.map_err(|fault| Ending::failed(format!("the page failed: {fault}"))),
+            Ok(out) => out.map_err(|fault| match fault {
+                // What came up is not what a client sends (events past a bound, say).
+                GuestFault::BadInput(_) => Ending::broken(fault.to_string()),
+                _ => Ending::failed(format!("the page failed: {fault}")),
+            }),
             Err(_) => {
                 tracing::error!("a page driven by the server panicked");
                 Err(Ending::failed(PANICKED))
