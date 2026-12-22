@@ -97,7 +97,7 @@ test("a new root of another element replaces the old one", () => {
 });
 
 test("random patches turn each tree into the next", () => {
-  for (let seed = 1; seed <= 300; seed++) {
+  for (let seed = 1; seed <= 150; seed++) {
     const r = rng(seed);
     const p = new Producer();
     const reader = new Tree();

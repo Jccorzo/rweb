@@ -15,7 +15,7 @@
     "generate": "tsc -p tsconfig.generate.json && node dist/scripts/generate-vocabulary.js",
     "build": "tsc -p . && tsc -p ../../examples/node-pages",
     "check-generated": "tsc -p tsconfig.generate.json && node dist/scripts/generate-vocabulary.js --check",
-    "test": "npm run build && node --test dist/test/"
+    "test": "npm run build && node --test dist/test/*.test.js"
   },
   "devDependencies": {
     "@types/node": "20.8.2",
