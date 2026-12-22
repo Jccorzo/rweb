@@ -1902,7 +1902,7 @@ async fn a_link_of_a_page_is_followed_by_the_window_and_the_page_is_told_nothing
 
     // With the keyboard: the links are reached in order, and Enter follows one.
     let focused = |cx: &mut TestAppContext, id: &'static str| {
-        h.frame(cx, |w, _| w.within("page").find(id).focused())
+        h.frame(cx, |w, _| w.within("page").find(id).focused() == Some(true))
     };
     h.frame(cx, |w, cx| {
         w.within("page")

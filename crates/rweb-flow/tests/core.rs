@@ -908,7 +908,12 @@ fn a_text_says_where_its_runs_are_and_how_wide_it_is() {
     assert_eq!((one.height(), one.width()), (line, Lu(adv * 10)));
     assert_eq!(one.min_width(), Lu(adv * 2));
     assert_eq!(one.rects(text.run(1)).len(), 1);
+    // One that reads from the right begins at the right end of its own line.
+    let hebrew = StyledText::new(None, [("\u{5e9}\u{5dc}", 0)]);
+    let l = f.layout(&hebrew, &theme, None);
+    assert_eq!(l.rects(0..4)[0].x, Lu::ZERO);
     // It paints its glyphs, and the link's line under them; again from the caches.
+    let l = f.layout(&text, &theme, Some(Lu(adv * 6).ceil_px()));
     let mut r = Recorder::default();
     assert_eq!(l.paint(&mut r).lines, 2);
     assert_eq!(r.glyphs, 10);
