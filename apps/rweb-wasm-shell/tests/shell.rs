@@ -199,6 +199,7 @@ fn server(module: Vec<u8>) -> Server {
 
 /// A page's HTML, split: its boot element's text and what `<main>` holds.
 struct Page {
+    path: String,
     boot: Option<String>,
     main: String,
 }
@@ -220,6 +221,7 @@ async fn page(router: &axum::Router, path: &str) -> Page {
     let start = html.find("<main>").unwrap() + "<main>".len();
     let end = html.find("</main>").unwrap();
     Page {
+        path: path.to_owned(),
         boot,
         main: html[start..end].to_owned(),
     }
@@ -1638,16 +1640,19 @@ fn counting_page(_: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div,
         ))
 }
 
+/// What draws a page.
+type Draw = fn(&PageArgs, &mut Window, &mut App) -> Result<Div, PageError>;
+
 /// The example's server with the shell, no guest module, its interactive pages run by it and
-/// the actions page drawn as [`counting_page`].
-fn driving_server() -> Server {
+/// the actions page drawn by `draw`.
+fn driving_server(draw: Draw) -> Server {
     let actions = *rweb_example_orders::manifest()
         .pages()
         .iter()
         .find(|p| p.route == ACTIONS)
         .unwrap();
     let bundle = rweb_example_orders::bundle().unwrap().with_page(PageMeta {
-        first_frame: Some(counting_page),
+        first_frame: Some(draw),
         ..actions
     });
     let config = ServerConfig::default()
@@ -1896,13 +1901,26 @@ impl ServerLink for TestLink {
 struct Tab {
     server: Server,
     platform: Rc<TestPlatform>,
+    path: &'static str,
+    draw: Draw,
 }
 
 impl Tab {
+    /// At the counting page.
     fn new() -> Self {
-        let server = driving_server();
+        Self::at(PATH, counting_page)
+    }
+
+    /// At `path`, with the actions page drawn by `draw`.
+    fn at(path: &'static str, draw: Draw) -> Self {
+        let server = driving_server(draw);
         let platform = TestPlatform::new(server.router());
-        Self { server, platform }
+        Self {
+            server,
+            platform,
+            path,
+            draw,
+        }
     }
 
     fn link(&self) -> &TestLink {
@@ -1911,13 +1929,13 @@ impl Tab {
 
     /// The server restarts: it has none of its pages any more.
     fn restart(&mut self) {
-        self.server = driving_server();
+        self.server = driving_server(self.draw);
         *self.link().router.borrow_mut() = self.server.router();
     }
 
     /// Loads the page: its HTML, and a shell on it that did not start yet.
     async fn load(&self) -> Setup {
-        let page = page(&self.server.router(), PATH).await;
+        let page = page(&self.server.router(), self.path).await;
         let doc = Rc::new(RefCell::new(Doc::parse(&page.main)));
         let shell = Shell::new(Box::new(Recorded(doc.clone())), self.platform.clone());
         Setup {
@@ -1942,7 +1960,9 @@ impl Setup {
     /// The work of starting the page, to its end.
     fn boot(&self) -> LocalFuture<()> {
         let boot = self.page.boot.as_deref();
-        self.shell.boot(boot, PATH).expect("something runs it")
+        self.shell
+            .boot(boot, &self.page.path)
+            .expect("something runs it")
     }
 
     /// The user clicks button `key`; what the shell does about it, until it has nothing to do.
@@ -2788,6 +2808,174 @@ fn typing_while_the_server_s_answer_is_held_loses_nothing_and_the_button_is_busy
         work(s.act(Action::Blur)).await;
         assert_eq!(s.written("recipient"), "Ada Lovelace");
         assert_eq!(s.value("recipient"), "Ada Lovelace");
+        s.agrees();
+    });
+}
+
+/// What a page that lists what it hears of its form keeps.
+#[derive(Default)]
+struct Heard {
+    log: Vec<String>,
+    name: String,
+}
+
+/// A form of an input that reports each edit, a text that goes with a submit and a button that
+/// submits, and beside them a button that does not. It says what it heard, in order: of a text,
+/// its first two characters and how long it is.
+fn listening_page(_: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, PageError> {
+    let state = window.use_keyed_state("heard", cx, |_, _| Heard::default());
+    let s = state.read(cx);
+    let (on_name, on_submit, on_click) = (state.clone(), state.clone(), state.clone());
+    Ok(form()
+        .id("form")
+        .on_submit(move |e, _, cx| {
+            let note = e.text("note").unwrap_or_default();
+            let heard = format!("submit {} of {}", &note[..2], note.len());
+            on_submit.update(cx, |s, cx| {
+                s.log.push(heard);
+                cx.notify();
+            });
+        })
+        .child(
+            text_input(s.name.clone())
+                .id("name")
+                .name("name")
+                .report(rweb::prelude::Report::Edit)
+                .on_input(move |e, _, cx| {
+                    let name = e.value.clone();
+                    on_name.update(cx, |s, cx| {
+                        s.log.push(format!("name {name}"));
+                        s.name = name;
+                        cx.notify();
+                    });
+                }),
+        )
+        .child(text_area(String::new()).id("note").name("note"))
+        .child(button().id("send").submit().child("Send"))
+        .child(div().id("add").child("Add").on_click(move |_, _, cx| {
+            on_click.update(cx, |s, cx| {
+                s.log.push("click".to_owned());
+                cx.notify();
+            });
+        }))
+        .child(div().id("log").child(s.log.join("; "))))
+}
+
+impl Setup {
+    fn heard(&self) -> String {
+        let d = self.doc.borrow();
+        d.text(d.element("log"))
+    }
+}
+
+#[test]
+fn typing_while_such_a_page_s_answer_is_held_goes_up_once_in_its_first_report_s_place() {
+    run(async {
+        let tab = Tab::at(PATH, listening_page);
+        let s = tab.live().await;
+        let answer = tab.link().hold();
+        let work = s.shell.click(s.id("add")).expect("the page runs");
+        let work = tokio::task::spawn_local(work);
+        until("the click went up", || tab.link().exchange().len() == 1).await;
+        for text in ["A", "Ad", "Ada"] {
+            assert!(s.types("name", text).is_none(), "one request at a time");
+        }
+        assert!(s.shell.click(s.id("add")).is_none());
+        assert!(s.types("name", "Ada L").is_none());
+        assert_eq!(tab.link().exchange(), [one("1", 1)]);
+        answer.send(()).unwrap();
+        work.await.unwrap();
+        // Four edits are one report of the newest, and the click after the first comes after it.
+        assert_eq!(tab.link().exchange(), [one("1", 1), one("2", 2)]);
+        assert_eq!(s.heard(), "click; name Ada L; click");
+        assert_eq!(s.value("name"), "Ada L");
+        assert_eq!(s.shell.driver().unwrap().edits(s.id("name")), Some(4));
+        s.agrees();
+    });
+}
+
+#[test]
+fn no_request_of_such_a_page_is_larger_than_its_server_takes_and_the_rest_goes_next() {
+    run(async {
+        let tab = Tab::at(PATH, listening_page);
+        let s = tab.live().await;
+        let answer = tab.link().hold();
+        let work = s.shell.click(s.id("add")).expect("the page runs");
+        let work = tokio::task::spawn_local(work);
+        until("the click went up", || tab.link().exchange().len() == 1).await;
+        // While that is answered: submits that together are larger than a request may be.
+        let full = Limits::DEFAULT.max_input_bytes;
+        let most = Limits::DEFAULT.max_events_bytes();
+        let count = most / full + 2;
+        for i in 0..count {
+            let note = format!("{i:02}{}", "x".repeat(full - 2));
+            assert!(s.types("note", &note).is_none());
+            assert!(s.shell.click(s.id("send")).is_none(), "it waits");
+        }
+        answer.send(()).unwrap();
+        work.await.unwrap();
+        let sent = tab.link().posts(false);
+        assert!(sent.iter().all(|r| r.body.len() <= most));
+        let numbers: Vec<_> = sent.iter().map(|r| r.header(HEADER_SEQ).unwrap()).collect();
+        assert_eq!(numbers, ["1", "2", "3"]);
+        let every: Vec<_> = (0..count)
+            .map(|i| format!("; submit {i:02} of {full}"))
+            .collect();
+        assert_eq!(s.heard(), format!("click{}", every.concat()));
+        assert_eq!(s.notice(), None);
+    });
+}
+
+#[test]
+fn a_form_its_server_runs_keeps_what_is_typed_while_its_answer_is_held_and_saves() {
+    run(async {
+        let tab = Tab::at(FORM, counting_page);
+        let s = tab.live().await;
+        let recipient = s.id("recipient");
+        work(s.act(Action::Focus(recipient))).await;
+        work(s.types("recipient", "Ada")).await;
+        assert_eq!(
+            tab.link().exchange(),
+            [],
+            "it reports when the user is done"
+        );
+        let answer = tab.link().hold();
+        let submit = s.act(Action::Enter(recipient)).expect("the page runs");
+        let submit = tokio::task::spawn_local(submit);
+        until("the submit went up", || tab.link().exchange().len() == 1).await;
+        // The server has answered that the form lacks a window; the user goes on typing.
+        let mut text = "Ada".to_owned();
+        for c in " Lovelace".chars() {
+            text.push(c);
+            assert!(s.types("recipient", &text).is_none());
+            assert_eq!(s.value("recipient"), text);
+        }
+        answer.send(()).unwrap();
+        submit.await.unwrap();
+        let outcome = |s: &Setup| {
+            let d = s.doc.borrow();
+            d.text(d.element("outcome"))
+        };
+        assert_eq!(outcome(&s), "Choose a delivery window.");
+        assert_eq!(s.value("recipient"), "Ada Lovelace");
+        assert_eq!(tab.link().exchange().len(), 1, "submitted once");
+        // Filled in, it saves what the user sees.
+        work(s.act(Action::Blur)).await;
+        assert_eq!(s.written("recipient"), "Ada Lovelace");
+        work(s.act(Action::Choose {
+            node: s.id("window"),
+            value: "evening".to_owned(),
+        }))
+        .await;
+        s.clicks("save").await;
+        assert_eq!(outcome(&s), "Saved.");
+        assert_eq!(s.value("recipient"), "Ada Lovelace");
+        assert_eq!(
+            s.platform.calls_to(SAVE),
+            0,
+            "its server calls it, not the shell"
+        );
+        assert_eq!(s.notice(), None);
         s.agrees();
     });
 }
