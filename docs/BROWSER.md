@@ -150,12 +150,13 @@ which is what the server sends.
 The browser fetches a page before the user follows a link to it, so that following it draws at
 once, and only from the page's own origin:
 
-- **When.** When the pointer has rested on a link of a document for a moment (80 ms), and, half
-  a second after a document finished loading, for the first four links in view, one after the
-  other. Only in the tab in front: a tab behind another fetches nothing ahead. Never for the
-  page shown, a link to another origin, or anything but a page (no module, server call or
-  form); interactive pages have no links in the view vocabulary, and the document view has
-  no keyboard focus on links, so neither starts a fetch.
+- **When.** When the pointer has rested on a link for a moment (80 ms), and, half a second after
+  the page finished loading, for the first four links in view, one after the other: the links of
+  a document, and those of an interactive page (see [Text, links and
+  images](#text-links-and-images)), by the same rules. Only in the tab in front: a tab behind
+  another fetches nothing ahead. Never for the page shown, a link to another origin, or anything
+  but a page (no module, image, server call or form). The keyboard's focus on a link starts no
+  fetch.
 - **What.** The page's frame-only answer, marked as fetched ahead (`PROTOCOL.md` section 4.8):
   a document or scene page's data, or an interactive page's first frame. The request carries
   the cookies a navigation by that link would carry; what its answer sets is not stored. A
@@ -362,6 +363,36 @@ What is weaker than the platform's own fields:
 - **Not there.** Autofill, saved passwords, password, number and date inputs, and choosing a
   file.
 
+## Text, links and images
+
+An interactive page's text, links and images (`VIEW.md`, section 15) are drawn and used as a
+document's are, whether the page runs as a guest or on its server.
+
+- **Text.** A paragraph or heading is one text, laid out with the document view's shaping, line
+  breaking and painting (`FLOW.md`): a word is broken over lines where a document's is, across
+  its styles. White space is as in HTML. A heading takes a size from its level, relative to the text
+  around it, unless the page sets one. The text of a page cannot be selected or found.
+- **Links.** A click on a link, or Enter or Space on one with the focus, is followed by the browser
+  as a document's link is, by the same call (`BrowserTab::follow_link`): the same checks, the same
+  place in the history, another site as another site. The page is told nothing, not even that there
+  was a click, also when the link is in a box that takes clicks, and also when the page is slow,
+  has stopped or never ran. A link in the server's first frame is followed at once: it waits for no
+  module. Tab reaches links with the page's controls, in its order. A `mailto:` link leads nowhere,
+  as in a document.
+- **In view** (for fetching ahead) are the links whose text or box is inside the page area. An
+  interactive page does not scroll, so what is below it is not in view.
+- **Images.** An image comes from the page's own origin, with the cookies of any request to it, and
+  one on another origin is not asked for. It is at most 8 MiB (`RuntimeLimits::max_image_bytes`)
+  and PNG or JPEG, at most 4096 pixels on a side, read by the decoder a model's textures are read
+  by. Its pixels are charged to the origin's GPU memory before they are decoded, and given back when
+  the page no longer shows it or is left. A page's images load in its order, six at a time, once
+  each however often it shows one. The image's box has the size the page says from the first frame,
+  empty until the pixels are there; when they cannot be shown its alternative text is in the box,
+  and devtools say why. A document's images are loaded the same way, by the same code, and a
+  document says no size: its image's place grows when the pixels are there (`FLOW.md`).
+- **Accessibility.** A heading gives its level, a link its name (its words, or its label), an
+  image its text; one without text is not mentioned.
+
 ## Server-driven pages
 
 An interactive page may keep its logic on its server (`PROTOCOL.md`, section 11). Its stream
@@ -388,8 +419,8 @@ draws and asks for are a guest page's.
   window does not: the server drops the page when it was idle for long enough. Back and forward
   load the page again, as for a guest.
 
-To see one, run the orders example with `RWEB_SERVER_DRIVEN=1`: its actions page then runs on the
-server, from the same source.
+To see one, run the orders example with `RWEB_SERVER_DRIVEN=1`: its actions page and its page
+about an order then run on the server, from the same source.
 
 ## Chrome
 
@@ -540,7 +571,8 @@ and grants the page nothing:
   engine shows the page (`rust` or `web`), the HTML fallback policy's mode, and how many
   origins are known to serve rweb frames; the server's first frame and how it stands; and the
   pages fetched ahead from the page shown and how each stands (`fetching`, `held` with its
-  size, `used`, `dropped` with why, `declined`), or `fetch ahead: off`.
+  size, `used`, `dropped` with why, `declined`), or `fetch ahead: off`; and each image of the
+  page that cannot be shown, with why (`image /logo.svg: not shown: …`).
 - **Console.** What the page's guest logged, oldest first, with a count of the lines dropped to
   keep the tab's console within its bound.
 - **Network.** Each request, its answer (status, and whether it came on a connection kept open
@@ -615,10 +647,11 @@ code never sees a cookie. The rules and limits are in [`RUNTIME.md`](RUNTIME.md#
 The browser uses `RuntimeLimits::DEFAULT` (see `RUNTIME.md`). Per tab: 48 MiB soft and 96 MiB
 hard memory, 64 live tasks per page and chains of at most 10,000 tasks spawned without waiting,
 a 64 KiB console, 50 runtime history entries. Per origin: a 1 MiB key-value store, 64 MiB of
-GPU memory. Per load: 16 MiB server function responses, 32 MiB model files. The browser adds: at most 100
+GPU memory. Per load: 16 MiB server function responses, 32 MiB model files, 8 MiB images. The browser adds: at most 100
 history entries per tab, interactive pages within the view format's limits (at most 20,000
 nodes nested at most 128 deep, a text node counting as a node and a level; a page past them
-keeps its last good frame with a banner, or shows the error page), at most 64 queued clipboard, file or
+keeps its last good frame with a banner, or shows the error page), 6 images of a page loading at
+once, at most 64 queued clipboard, file or
 system-browser requests, at most 64 diagnostics kept per tab, at most 10 redirects across
 origins per navigation, at most 8 hidden web views live per window and at most 256 web view
 events waiting for their tabs. Fetching ahead: the runtime's bounds (above, and

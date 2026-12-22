@@ -48,9 +48,9 @@ pub fn order_actions(id: u64, window: &mut Window, cx: &mut App) -> Div {
 | `crates/rweb-flow` | The document view: a Fenwick-tree virtualizer with scroll anchoring, a two-tier shaping cache under one byte budget, UAX #14 line breaking with bidi, layout of every block kind, selection and copy (text and Markdown) across off-screen blocks, find with `memmem`; a pure-Rust HarfRust shaper and the `DocumentFlow` GPUI element (feature `gpui`). Its core builds for `wasm32-unknown-unknown`. See [`docs/FLOW.md`](docs/FLOW.md). | built |
 | `crates/rweb-3d` | The 3D view: a gate for page-written WGSL (parse, validate, interface, static cost bound), per-origin GPU memory quotas charged before anything is created, glTF 2.0 loading for hostile input, an orbit camera, BVH picking, a wgpu PBR renderer with MSAA and instancing (feature `wgpu`), and the `Scene3dView` GPUI element (feature `gpui`). Its core builds for `wasm32-unknown-unknown`. See [`docs/THREE_D.md`](docs/THREE_D.md). | built |
 | `crates/rweb-webview` | The rules of an HTML fallback, without a window: the origin policy (three modes, host patterns, downgrade protection), the known Rust origins, the web surface seam, the navigation rule, the cookie bridge rules, the surfaces' lifecycle and their hand-over to a window; behind feature `os-webview`, the macOS backend on WebKit (through wry). The browser's tab model applies them. See [`docs/WEBVIEW.md`](docs/WEBVIEW.md). | built; macOS backend only |
-| `crates/rweb-view` | The view format: a UI tree as bytes (records with tag, length and payload; a snapshot, then keyed patches; events), its vocabulary in one file with generated tables and a registry of assigned tags, a bounded decoder with typed errors at byte offsets, a retained tree that applies a batch whole or not at all, the user's side of a page's controls with the one rule for what a page may write to them, a producer that turns descriptions into batches, the mapping from today's elements and style calls, and conformance vectors. No dependencies; builds for `wasm32-unknown-unknown`. Interactive pages reach the desktop browser and the wasm shell in it, in one process. See [`docs/VIEW.md`](docs/VIEW.md). | built |
+| `crates/rweb-view` | The view format: a UI tree as bytes (records with tag, length and payload; a snapshot, then keyed patches; events), its vocabulary in one file with generated tables and a registry of assigned tags, a bounded decoder with typed errors at byte offsets, a retained tree that applies a batch whole or not at all, text, links and images with the one rule for which URLs a page may name, the user's side of a page's controls with the one rule for what a page may write to them, a producer that turns descriptions into batches, the mapping from today's elements and style calls, and conformance vectors. No dependencies; builds for `wasm32-unknown-unknown`. Interactive pages reach the desktop browser and the wasm shell in it, in one process. See [`docs/VIEW.md`](docs/VIEW.md). | built |
 | `crates/rweb-guest` | The native engine for guest pages, whose logic is a core WebAssembly module following the guest contract: Wasmtime with Cranelift, no WASI, no code cache on disk; each call with a time budget, memory and output bounded, every instance on a thread of its own. Not a dependency of the runtime or the server; the desktop browser runs announced guest pages on it. See [`docs/GUEST.md`](docs/GUEST.md). | built |
-| `apps/rweb-browser` | The desktop browser on GPUI: tabs, history across origins with scroll restore, a URL bar with security state and retry, permission prompts in the chrome with revocable grant pills, find and copy, a devtools drawer (what produces the page and where its guest module came from, transfers, memory, GPU, diagnostics, console, cookies), an in-memory cookie jar per process, a tab router that sends HTML answers through the HTML fallback policy (set on the command line) and hands a sign-in back to the Rust page with its session, HTML pages in WebKit web views over the page area on macOS with an engine badge in the URL bar, links' pages fetched ahead from the page's own origin when the pointer rests on them (`--no-fetch-ahead` turns it off) and drawn at once when followed, `--smoke`. Documents and scenes come as their data, interactive pages run as their guest modules, a page whose guest cannot run shows its first frame, not interactive, with why, a page whose logic stays on its server runs with no module at all, and a stream of another protocol major shows a page saying whether the site or the browser is out of date. The window needs feature `gpui`. See [`docs/BROWSER.md`](docs/BROWSER.md). | built |
+| `apps/rweb-browser` | The desktop browser on GPUI: tabs, history across origins with scroll restore, a URL bar with security state and retry, permission prompts in the chrome with revocable grant pills, find and copy, a devtools drawer (what produces the page and where its guest module came from, transfers, memory, GPU, diagnostics, console, cookies), an in-memory cookie jar per process, a tab router that sends HTML answers through the HTML fallback policy (set on the command line) and hands a sign-in back to the Rust page with its session, HTML pages in WebKit web views over the page area on macOS with an engine badge in the URL bar, links' pages, of documents and of interactive pages, fetched ahead from the page's own origin when the pointer rests on them (`--no-fetch-ahead` turns it off) and drawn at once when followed, `--smoke`. Documents and scenes come as their data, interactive pages run as their guest modules, a page whose guest cannot run shows its first frame, not interactive, with why, a page whose logic stays on its server runs with no module at all, and a stream of another protocol major shows a page saying whether the site or the browser is out of date. The window needs feature `gpui`. See [`docs/BROWSER.md`](docs/BROWSER.md). | built |
 | `crates/rweb-host` | The guest host's core, without an engine: the guest lifecycle and its one mover, the limits, the interface checks (also read from a module's bytes), the driver that runs a guest page and the view reader. The client runtime and the wasm shell both use it. Builds for `wasm32-unknown-unknown`. See [`docs/GUEST.md`](docs/GUEST.md). | built |
 | `apps/rweb-wasm-shell` | The WebAssembly shell that makes interactive pages interactive in ordinary browsers: a small host that takes over the first frame in the server's HTML, runs the page's guest module with the browser's WebAssembly in a dedicated worker, applies its view batches to the DOM in place and carries out its requests with `fetch`. See [`docs/WEB.md`](docs/WEB.md). | built |
 | `sdk/typescript` | A second implementation of the view format's producer side, in TypeScript for Node, with no runtime dependencies: its tables generated from the vocabulary file, elements to build a tree with, canonical snapshots, the producer's patches between two trees, the retained tree, the text forms, the same HTML, frame streams at protocol major 2 with the first frame as a zstd frame, negotiation as the Rust server does it, route patterns with checked parameters, and a site served by Node's own `http` module. Checked against the conformance vectors and against the Rust producer on generated trees. No events yet, and its pages come without a guest module and do not say their server drives them, so the desktop browser shows their first frame, not interactive, and says so; ordinary browsers show their HTML. See [`sdk/typescript/README.md`](sdk/typescript/README.md). | built |
@@ -61,12 +61,14 @@ pub fn order_actions(id: u64, window: &mut Window, cx: &mut App) -> Div {
 
 `examples/orders` is a complete app: a list page and a page per order with loaders, an
 interactive page that calls server functions from click handlers, a delivery form
-(`/orders/{id}/delivery`) that a server function checks and saves, a 25,000-word handbook
+(`/orders/{id}/delivery`) that a server function checks and saves, a page about an order
+(`/orders/{id}/about`) with text, links and a picture beside its controls, a 25,000-word handbook
 (`/handbook`) for the document view, a 3D showroom (`/showroom`) whose models the server
 generates at start, three server functions (one idempotent), shared types, a
-server-only store and secrets that never reach clients. Its interactive pages run as its
-guest module (the actions page on the server, with `RWEB_SERVER_DRIVEN=1`), so build that first; then run it with `cargo run -p rweb-example-orders` and ask
-for one URL three ways:
+server-only store and secrets that never reach clients. Its interactive pages run as its guest
+module (the actions page and the page about an order on the server, with
+`RWEB_SERVER_DRIVEN=1`), so build that first; then run it with
+`cargo run -p rweb-example-orders` and ask for one URL three ways:
 
 ```sh
 cargo run -p rweb-guest-build -- rweb-example-orders-guest
@@ -89,7 +91,7 @@ cargo build -p rweb-wasm-shell --target wasm32-unknown-unknown --profile shell
 cargo run -p rweb-shell-build -- \
     target/wasm32-unknown-unknown/shell/rweb_wasm_shell.wasm target/rweb-shell
 RWEB_SHELL_DIR=target/rweb-shell cargo run -p rweb-example-orders
-# then open http://127.0.0.1:3000/orders/1/actions or .../orders/1/delivery
+# then open http://127.0.0.1:3000/orders/1/actions, .../orders/1/delivery or .../orders/1/about
 ```
 
 Its end-to-end tests run a real server on a loopback port. `tests/e2e.rs` checks the wire with
@@ -293,13 +295,12 @@ Markdown and semantic HTML that loads the wasm shell only when the server has on
 server-only token in any response nor in the guest module; and a new guest module deployed
 while a guest page is open, whose call is answered `stale`, reloads the page once, then says it
 is out of date. `tools/rweb-guest-build/tests/server_only.rs` builds every guest module of the
-workspace and checks that none holds its app's server-only text. The browser's
-headless window testsThe browser's
-headless window tests browse the example, follow links and `Navigator.go`, go back with scroll
-restored, find in the handbook, show what produces each page in devtools, run the actions page as
-its guest (and leave its first frame not interactive when the guest cannot run), run the Zig
-page as its guest (clicks, the store across a reload, keyed rows), answer and
-revoke prompts, and release a closed tab's GPU memory.
+workspace and checks that none holds its app's server-only text. The browser's headless window
+tests browse the example, follow links (of documents and of interactive pages) and
+`Navigator.go`, go back with scroll restored, find in the handbook, show what produces each
+page in devtools, run the actions page as its guest (and leave its first frame not interactive
+when the guest cannot run), run the Zig page as its guest (clicks, the store across a reload,
+keyed rows), answer and revoke prompts, and release a closed tab's GPU memory.
 
 Tests use no network beyond loopback, no fixed ports, no sleeps, and no assertions on time.
 Property tests (`proptest`) cover the frame codec under arbitrary chunking and arbitrary input,

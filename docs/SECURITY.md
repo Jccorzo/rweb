@@ -197,6 +197,25 @@ and an answer to a dropped prompt is ignored. Requests to other origins are aske
 navigation and cross-origin requests need `https://` (plain `http://` only to loopback, for
 development).
 
+## Links and images of a page
+
+A page's URLs are checked once, where its batch is read (`docs/VIEW.md`, section 15): relative, or
+of one scheme of a short list, with no character another parser could read differently. A batch
+with any other is refused whole, so no `javascript:` or `data:` URL reaches what draws the page,
+and the HTML writer cannot be given one.
+
+- **A link needs no capability and tells the page nothing.** The user follows it, as on a document,
+  by the same checks: another origin is a navigation to another site. A page cannot follow a link
+  itself (that is `Navigator`), nor learn that one was followed or fetched ahead, except that its
+  server sees the request.
+- **An image is a request** the page's origin gets, with the user's cookies, as for a model or a
+  navigation. The rweb browser asks for a page's images on its own origin only, so a page cannot
+  tell another site anything through one. It reads PNG and JPEG with the decoder of 3D textures,
+  under the same bounds, charged before anything is decoded; an image runs nothing and an SVG is
+  not one. **An ordinary browser loads an `<img>` from wherever the page says**: there, a page can
+  tell another site what it likes in an image's URL without asking the user, as any web page can. A
+  site that does not want its pages to sets `img-src` in its policy.
+
 ## The wire
 
 Every stream is protocol major 2. A client refuses a stream of another major at its header,

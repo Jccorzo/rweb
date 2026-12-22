@@ -14,7 +14,8 @@ cargo build -p rweb-wasm-shell --target wasm32-unknown-unknown --profile shell
 cargo run -p rweb-shell-build -- \
     target/wasm32-unknown-unknown/shell/rweb_wasm_shell.wasm target/rweb-shell
 RWEB_SHELL_DIR=target/rweb-shell cargo run -p rweb-example-orders
-# then open http://127.0.0.1:3000/orders/1/actions, or /orders/1/delivery (a form)
+# then open http://127.0.0.1:3000/orders/1/actions, /orders/1/delivery (a form),
+# or /orders/1/about (text, links and a picture)
 ```
 
 In a server of your own: `ServerConfig::default().with_shell(ShellAssets::from_dir(dir)?)` and
@@ -30,7 +31,7 @@ one (`docs/PROTOCOL.md` section 4.8). Everything else loads no script at all:
 |---|---|
 | Interactive, with a guest module for its route | The first frame in `<main>`; the head preloads the guest module and the shell; the shell takes the page over. A page with no first frame (its render failed, or it has no Rust body, as `examples/zig-guest`) has the document HTML in `<main>` until the guest's first snapshot replaces it. |
 | Interactive, no guest module | Not served by the reference server, which does not start while an interactive page has no module. Another server's such page is the first frame, with no script; its buttons do nothing. |
-| Interactive, driven by its server | The first frame in `<main>`, with no script; its buttons do nothing. The shell does not send a page's events up (`docs/PROTOCOL.md`, section 11). |
+| Interactive, driven by its server | The first frame in `<main>`, with no script; its links work, its buttons do nothing. The shell does not send a page's events up (`docs/PROTOCOL.md`, section 11). |
 | Document | The document, no script. |
 | 3D scene | The server's HTML, no script (the shell does not draw scenes). |
 | Error page | The server's HTML, no script. |
@@ -50,7 +51,8 @@ HTML.
 2. `boot.js` (hand-written, `apps/rweb-wasm-shell/js/boot.js`) runs once the document is
    parsed. Before the shell's own module is in, it:
    - listens for clicks, Enter and Space on `<main>`'s buttons (elements with
-     `data-rweb-node` and `role="button"`) and keeps the first 64 node ids, counting the rest;
+     `data-rweb-node` and `role="button"`) and keeps the first 64 node ids, counting the rest
+     (a click on a link inside such an element is the browser's, and is left to it);
    - starts the guest's worker from its own text: the source of `js/worker.js` is written into
      the served `boot.js` when the shell is built, and the worker starts from a `blob:` URL,
      with no request;
@@ -251,6 +253,9 @@ its properties):
 - `.id(..)` is `data-rweb-id`; `.aria_label(..)` is `aria-label`; an element with a click
   handler, with or without an id, gets `role="button"` and `tabindex="0"`; every element has
   `data-rweb-node`, its node id;
+- a paragraph is a `<p>`, a heading an `<h1>` to `<h6>`, strong text, emphasis and code are
+  `<strong>`, `<em>` and `<code>`, a link is an `<a href>`, in text or around a box, and an image
+  an `<img>` with its `src`, `alt`, `width` and `height` (`docs/VIEW.md`, sections 13 and 15);
 - the style properties become inline CSS (`rweb_view::html::css`), in pixels, one group per
   property in the format's order: `flow` (`display:flex` with a direction), padding (one
   `padding` when all four sides are equal), `gap`, `grow` (`flex:1 1 0%`), full width and
@@ -258,6 +263,22 @@ its properties):
   radius, cursor, and the three colors in hex (`#rrggbb`, or `#rrggbbaa` when not opaque). The
   style methods map to those properties as `docs/VIEW.md` section 9 says; anything else is
   left out.
+
+**Links** are the platform's: the browser follows an `<a href>` as it follows one of a document
+page, with a full page load (as every link here: "Gaps" below), whether it leads to this site or
+another, before the shell is in, while the guest runs and with scripts off. The shell takes no part
+in it: it listens for no click on a link, prevents none, and tells the guest of none, also when the
+link is inside a box with a click handler. An `href` was checked where the batch was read, so the
+shell checks nothing again.
+
+**Images** are the platform's too: the browser loads an `<img src>` by itself, from wherever the
+page says, unlike the rweb browser (`docs/BROWSER.md`). Its box has the size the page says from the
+first paint, and keeps it when the image does not come; the `alt` text shows in it as the browser
+shows one. The shell makes no request for it.
+
+A change of a heading's level is another element: the shell puts the new one in the old one's place
+around the same children, which keep their identity. Every other change to text, a link or an image
+is one attribute or one text.
 
 ## Controls in the DOM
 
@@ -312,7 +333,9 @@ action that works without scripts is a later step.
 The shell adds no policy. A site that sets one needs, for the shell: `script-src 'self'
 'wasm-unsafe-eval'` (the shell's module and the guest's are compiled by the page),
 `worker-src blob:` (the guest's worker starts from a `blob:` URL of the loader's own text), and
-`connect-src 'self'` (the module, server functions and origin requests).
+`connect-src 'self'` (the module, server functions and origin requests). A page's images need
+`img-src` to name where they come from (`'self'` for the site's own), and its boxes' inline styles
+`style-src 'unsafe-inline'`, with or without the shell.
 
 ## `unsafe` and the generated glue
 
@@ -339,7 +362,10 @@ server's HTML, the DOM and the tree of the example's form page agree, taken over
 nothing and after changes; that what was typed before the shell and before the guest is kept and
 reported once; that a submit made then waits; that typing while a server's answer is held loses
 nothing and the pending button does not submit; that a late write, or one to the input in use,
-does not show; that a composition is left alone; and that a refused change goes back. The shell's state and the DOM
+does not show; that a composition is left alone; and that a refused change goes back. For text,
+links and images it checks that the example's page about an order is the same elements in the HTML,
+in the DOM (taken over, and built from nothing) and in the tree, and that a change to one is made on
+the same nodes, a heading's level included. The shell's state and the DOM
 model have unit tests. The server's side is tested in `crates/rweb-server/tests/guest_module.rs`
 and `examples/orders/tests/shell.rs`.
 
@@ -351,7 +377,10 @@ module and the shell's files its head names, each once, every one started before
 (it sets the `rweb-loader` mark first); that the takeover keeps the server's nodes; that a mouse
 click calls the server function and changes the text node in place; that Enter and Space on a
 focused button each act as one click and a held key's repeats do nothing; that a document page
-loads no script; that the example's form, typed into with the keyboard while the check holds
+loads no script; that the page about an order is taken over as the server wrote it, its picture
+shows in the box the page says and keeps that box when it fails, a click on a link inside a
+clickable box is left to the browser with nothing sent to the page, and a link in a paragraph and a
+card that is a link are followed, with the shell and without scripts; that the example's form, typed into with the keyboard while the check holds
 the shell, then the guest, then the server's answer, keeps every character and the caret, submits
 once on Enter with its button busy, takes text composed with an input method once, saves with the
 button, and without scripts shows and submits nothing; and that a guest that loops forever on a
@@ -369,7 +398,8 @@ Chrome; other browsers are not checked by any tool here.
 - 3D scene pages are not drawn by the shell; their HTML is the page.
 - A page that has no guest module is HTML only in an ordinary browser.
 - The store lasts as long as the page, not across loads.
-- Links and history are full page loads.
+- Links and history are full page loads, on interactive pages as on documents, and nothing is
+  fetched ahead (the rweb browser does).
 - `cross-origin get`, the clipboard and the file picker are `unsupported` (they would need a
   prompt of the shell's own).
 - Memory growth during a call, table growth and the WebAssembly feature set are not bounded by

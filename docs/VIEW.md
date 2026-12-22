@@ -114,12 +114,15 @@ bytes, by its property's type:
 | `length` | five bytes: the unit (one byte, a value of the `unit` enum), then the number as an IEEE 754 binary32, little-endian. The number is finite, not negative, and not negative zero, for every unit. |
 | `color` | four bytes: red, green, blue, alpha (255 is opaque) |
 | `string` | UTF-8, the whole value, at most `max_value_bytes` |
+| `url` | UTF-8, the whole value, at most `max_url_bytes`: a URL as section 15 says |
 | `enum:<name>` | an integer: the number of a value of that enum, the whole value |
 | `count` | an integer, the whole value |
 
 A value that does not have its type's shape is `bad_value` (at the value's first byte): a bool
 byte of 2, a length of four bytes, a NaN, negative or negative-zero number, a color of three
-bytes. An enumerated value or a count with bytes after its integer is `trailing_bytes`.
+bytes. An enumerated value or a count with bytes after its integer is `trailing_bytes`. A URL
+that is not one a page may lead to or load is `bad_url`, at the value's first byte: there is no
+later check that could be missed.
 
 A value that has its type's shape but names an enumerated value or a unit this reader does not
 know (from a later vocabulary) is not an error: the reader **clears** the property on that node,
@@ -174,7 +177,9 @@ operation's record):
   node has no parent, no properties, no children and an empty text; it must be attached (or
   removed) before the batch ends.
 - `set`, `clear`: the node exists (`no_such_node`). Known properties are set or cleared;
-  skippable unknown ones are ignored.
+  skippable unknown ones are ignored. A URL is at most `max_url_bytes` (`url_too_long`); a
+  `heading_level` is 1 to 6, and an `image_width` or `image_height` 1 to `max_image_side`
+  (`out_of_range`).
 - `text`: the node holds text (`not_text`); the text is at most `max_text_bytes`, and at most
   `max_input_bytes` on a text input (`input_too_long`).
 - `insert`: the parent exists and holds children (`not_container`); the child exists, is not
@@ -195,13 +200,25 @@ After the last operation, in this order (at the offset equal to the batch's leng
 1. every node is reachable from the root (`unattached`, naming the smallest such id);
 2. the tree holds at most `max_nodes` nodes (`too_many_nodes`);
 3. it holds at most `max_tree_bytes` bytes of text and string values (`tree_too_large`);
-4. controls are where they may be (`misplaced`, naming the node): an `option` is a child of a
+4. it draws at most `max_images` images (`too_many_images`);
+5. controls are where they may be (`misplaced`, naming the node): an `option` is a child of a
    `select` or `radio_group`, and those hold nothing else; no `form` is inside another; no
    button or control is inside a `button`, `checkbox` or `switch`, whose children are its label;
-5. a `select` or `radio_group` holds at most `max_options` options (`too_many_options`);
-6. the controls of a form that have a `name` have different ones (`duplicate_name`) and are at
+6. a `select` or `radio_group` holds at most `max_options` options (`too_many_options`);
+7. the controls of a form that have a `name` have different ones (`duplicate_name`) and are at
    most `max_form_controls` (`too_many_controls`);
-7. no node is deeper than `max_depth` levels, the root being level 1 (`too_deep`).
+8. text and links are where they may be (`misplaced`, naming the node): a `strong`, `emphasis`,
+   `code` or `link` is a child of a `paragraph` or `heading`, and those hold nothing else but
+   `text`; no form, button, control, link or `clickable` box is inside a `link_box`; no link is
+   inside a `button`, `checkbox` or `switch`;
+9. a node has what its element cannot do without (`missing_property`, naming both): a `link` or
+   `link_box` its `href`, a `heading` its `heading_level`, an `image` its `src`, `image_width`
+   and `image_height`;
+10. a `paragraph` or `heading` has at most `max_runs` children (`too_many_runs`);
+11. no node is deeper than `max_depth` levels, the root being level 1 (`too_deep`).
+
+An element a reader does not know counts as the element it draws instead (section 6). Checks 8
+to 10 are made node by node.
 
 A reader that keeps the user's side of the controls also refuses a batch whose write to a
 control is based on an edit count its producer cannot have (`edits_backwards`, `edits_ahead`,
@@ -213,7 +230,8 @@ end.
 Cost: an `insert` walks up from the parent (at most `max_depth` steps) and scans the old and new
 parent's children; the depth check at the end visits the subtrees the batch inserted or made
 root, or the whole tree when that is cheaper; the checks on controls visit the same subtrees and
-the forms and lists around them. Nothing recurses on the input's depth.
+the forms and lists around them, and those on text and links the same subtrees and the nodes a
+`set` or `clear` could have broken. Nothing recurses on the input's depth.
 
 ## 4. Limits
 
@@ -232,6 +250,10 @@ Limits are always on. One `Limits` value is passed to every decode, apply and re
 | `max_options` | 1,024 | options of one select or radio group |
 | `max_form_controls` | 1,024 | named controls of one form, and fields of one submit |
 | `max_submit_bytes` | 1 MiB | the payload of one submit event |
+| `max_runs` | 1,024 | the runs of one paragraph or heading |
+| `max_url_bytes` | 8 KiB | one URL (as long as the browser follows) |
+| `max_image_side` | 8,192 | the pixels of an image's width, and of its height |
+| `max_images` | 256 | images in the tree |
 
 The depth and node defaults are the bounds on an interactive page in the browser and the wasm
 shell: a text node counts as a level and as a node, and a failure shown in place is two nodes (a
@@ -249,16 +271,17 @@ Every refusal is an error code and a byte offset into the batch:
 | `overlong_integer`, `integer_too_large`, `zero_id`, `zero_element` | the integer's first byte |
 | `length_past_end` | the record length's first byte |
 | `trailing_bytes` | the first byte left over |
-| `invalid_utf8`, `bad_value`, `text_too_long`, `value_too_long`, `bad_state` | the first byte of the text, value or state |
+| `invalid_utf8`, `bad_value`, `bad_url`, `text_too_long`, `value_too_long`, `bad_state` | the first byte of the text, value or state |
 | `unknown_record` | the record's tag |
 | `unknown_property`, `properties_out_of_order` | the property's tag |
 | `batch_too_large` | 0 |
 | `too_many_ops` | the first record past the limit |
 | `id_in_use`, `id_reused`, `no_such_node`, `not_text`, `not_container`, `cycle`, `root_as_child`, `has_parent`, `index_out_of_range`, `too_deep` (on insert) | the operation's record |
 | `input_too_long` | the operation's record; in an event, the value's first byte |
+| `url_too_long`, `out_of_range` | the operation's record |
 | `edits_backwards`, `edits_ahead` | the record of the operation that carries the count |
 | `submit_too_large` | the event's record |
-| `unattached`, `too_many_nodes`, `tree_too_large`, `misplaced`, `too_many_options`, `duplicate_name`, `too_many_controls`, `too_deep` (at the end) | the batch's length (`too_many_controls` in a submit event: its number of fields) |
+| `unattached`, `too_many_nodes`, `tree_too_large`, `too_many_images`, `misplaced`, `too_many_options`, `duplicate_name`, `too_many_controls`, `missing_property`, `too_many_runs`, `too_deep` (at the end) | the batch's length (`too_many_controls` in a submit event: its number of fields) |
 
 ## 6. What a reader does with what it does not know
 
@@ -274,7 +297,9 @@ Every refusal is an error code and a byte offset into the batch:
 Every element added after the first level **declares** a fallback in the vocabulary (section 12)
 that holds the same kind of content, and a producer always sends it, so an older reader shows a
 form as boxes and text: each control's label, each text input's value and each option, without
-a way to change them.
+a way to change them. It shows a paragraph or heading as a box with each run's words, a link as
+its words, an image as its alternative text, and a box that is a link as a box: everything there
+is to read, with nowhere to go.
 
 ## 7. One tree, one encoding
 
@@ -343,7 +368,8 @@ The vocabulary covers what interactive pages build today with the SDK's `rweb::u
 (`docs/RUNTIME.md`): `div`, `h_flex` and `v_flex` are all a `box`; text is a `text` node; the controls (`form`,
 `button`, `text_input`, `text_area`, `checkbox`, `switch`, `radio_group`, `select` and their
 options) are the elements of those names, with the properties their methods name, and take the
-same styles.
+same styles. So are `paragraph`, `heading`, `image` and `link_box`, which take them too, and the
+runs `strong`, `emphasis`, `code` and `link`, which take none (section 15).
 `style::box_props(kind, styles)` turns a node's kind and its style calls, as the SDK records
 them (`p_2`, `bg(#ff0000)`), into
 properties carrying exactly what the browser computes from the same record: a later call wins,
@@ -388,7 +414,7 @@ written in them.
 Values: `true` and `false`; a length as its number (the shortest decimal that reads back as the
 same binary32, written out in full, never with an exponent: `0.000001px`, not `1e-6px`)
 followed by its unit name, `8px`, `0.5px`; a count in decimal; a color as `#rrggbbaa` in
-lowercase; a string in double quotes with `\"`, `\\`, `\n`, `\r`, `\t` and `\u{hex}` for
+lowercase; a string or URL in double quotes with `\"`, `\\`, `\n`, `\r`, `\t` and `\u{hex}` for
 other control characters; an enumerated value by name; raw bytes as `x"0aff"`. An element or
 property this crate does not know is written `?tag`.
 
@@ -431,7 +457,8 @@ order to one tree that starts empty. A step has:
 - `dump`: the tree's dump after the step, as lines (unchanged by a refused step).
 
 `05-events.json` and `08-control-events.json` list events with their bytes, `07-controls.json`
-has a form with every control and the structures a reader refuses. `06-guest.json` lists each command as a
+has a form with every control and the structures a reader refuses, and `09-text-and-links.json` a
+page of text, links and an image and what is refused of those. `06-guest.json` lists each command as a
 request record, each response record and each input record of the guest contract with its
 bytes (`docs/GUEST.md`, section 7). An encoder must turn each record's text into
 its bytes, and each canonical step's tree into exactly the step's bytes; a reader must turn
@@ -612,7 +639,7 @@ bytes for the same tree.
   is a `div`; a node drawn as text is its text, escaped, with no element of its own; a node of
   an unknown element with no known fallback is a `div` with `class="rweb-unknown"` and
   `style="display:contents;"`, so its children stand in its place. The other elements are the
-  platform's own, under "Controls" below. Children follow in order. The tree is written without
+  platform's own, under "Text, links and images" and "Controls" below. Children follow in order. The tree is written without
   line breaks; the empty tree is the empty string.
 - **Attributes**, each `name="value"` after one space, in this order: `data-rweb-node` (the
   node's id in decimal, on every node's element), then for a box: `class` (`rweb-error` when
@@ -620,6 +647,25 @@ bytes for the same tree.
   `data-rweb-id` (its `key`), `role` (its `role`, or `button` when it has none and is `clickable`), `tabindex="0"`
   (when `clickable` is true) and `aria-label` (its `label`). A property that is absent, or a
   bool that is false, writes nothing.
+- **Text, links and images.** After `data-rweb-node`, a run has `class` (a `link` only),
+  `data-rweb-id` (its `key`), and a `link` then `aria-label` (its `label`) and `href`. The
+  others have `class`, `style`, `data-rweb-id`, `role` and `aria-label` as a control has
+  (below), and then the attributes of the last column. Their `style` is never empty: it starts
+  with the declarations of the table, and the node's own follow.
+
+  | Element | Tag | `class` | `style` starts with | Then |
+  |---|---|---|---|---|
+  | `paragraph` | `p` | `rweb-text` | `margin:0;` | |
+  | `heading` | `h1` to `h6`, by its `heading_level` | `rweb-heading` | `margin:0;` | |
+  | `strong`, `emphasis`, `code` | `strong`, `em`, `code` | | | |
+  | `link` | `a` | `rweb-link` | | `href` |
+  | `link_box` | `a` | `rweb-link-box` | `display:block;color:inherit;text-decoration:none;` | `href` |
+  | `image` | `img` | `rweb-image` | `display:block;max-width:100%;object-fit:contain;` | `src`, `alt` (its text, also when empty), `width`, `height`, both in decimal |
+
+  A run holds its text; a paragraph, a heading and a `link_box` hold their children. An `img` has
+  no content and no end tag. A `heading` whose level changes is another element around the same
+  children. A `text` in a paragraph has no element of its own, as anywhere: a producer that wants
+  its page taken over as it is (`docs/WEB.md`) writes no two in a row.
 - **Controls.** After `data-rweb-node`, each has these, in this order: `class` (in the table),
   `style` (when its style is not empty), `data-rweb-id` (its `key`), `role` (its `role`, or the
   one in the table when it has none) and `aria-label` (its `label`). Then come the attributes of
@@ -653,7 +699,7 @@ bytes for the same tree.
 
   Everything is what the producer wrote; what the user changed since is never in the HTML, and
   `submits`, `report` and `edits` write no attribute beyond the `type` above.
-- **Style**, of a box and of a control: one group of declarations per property, in this order,
+- **Style**, of a box, a control and the elements above that have one: one group of declarations per property, in this order,
   each `name:value;`: `flow` row or column as `display:flex;flex-direction:row;` or `…column;`
   (`block` writes nothing); the four paddings as one `padding:` when all four are set and equal, else
   `padding-top:`, `padding-right:`, `padding-bottom:`, `padding-left:` for those set; `gap:`;
@@ -752,3 +798,46 @@ typed, is based on count 0, and so overwrites nothing the user changed. Then
 (`Controls::takeover`) each text input that reports edits (`edit` or `done`) and each other
 control the user changed sends one event with its state, and a button pressed or Enter made
 meanwhile is carried out after them.
+
+## 15. Text, links and images
+
+**Text.** A `paragraph` is one text: its children are **runs** (`text`, `strong`, `emphasis`,
+`code`, `link`), which follow each other with nothing between them and wrap together, a run
+breaking over a line where its words do. A `heading` is the same with a level, 1 to 6: its size
+follows from the level unless the node says a `text_size`. White space is a page's
+in HTML: a run of it is one space, and none starts or ends the paragraph. A run says what its
+words are, not how they look: it takes no style, no `clickable` and no role. Text that is not in
+a paragraph is a `text` in a box, as it has always been.
+
+**Links.** A `link` (words in a paragraph) and a `link_box` (a whole box: a card, a row) say where
+they lead, in `href`. A link is **declared navigation, not an event**: the browser follows it, with
+what the user may ask of any link of a document, and the page is neither asked nor told. A page
+that wants to act on a press has a button. A link inside a `clickable` box takes the press for
+itself, so nothing inside a link may take one.
+
+**URLs.** An `href` or `src` is relative, or has one of the vocabulary's schemes (`urls` in
+`vocabulary.json`: the one list, for documents too), and holds only the characters a URL holds as
+they are: anything else is percent-encoded by who writes it. It is not empty and does not start with
+`//`. Everything else is `bad_url` and refuses its batch: `javascript:` and `data:`, and what
+another parser could read as one of them (a tab in a scheme, a `\` for a `/`). A value that was read
+is therefore safe to write in HTML, and there is no second place to check it. Whether a link may be
+**followed**, and an image **loaded**, is then the browser's rule, the same as for a document.
+
+**Images.** An `image` says where it is (`src`), its `image_width` and `image_height` in pixels, and
+its alternative text (the node's text; empty, or none written, for one that only decorates). The
+size is what makes its box, before the bytes are there and when they never are: the width it says,
+or its container's when that is less, and the height it says. The picture fits inside, whole, in its
+own proportions. When it cannot be shown, its text stands in the box. An image is only looked at:
+nothing in it runs.
+
+**For assistive technology** a heading is a heading with its level, a link a link named by its
+words (or its `label`), a paragraph a paragraph, and an image an image named by its text; one
+without text is left out. Links are reached with the keyboard in the tree's order, with the
+controls.
+
+**What rweb's readers do** is in `docs/BROWSER.md` (following, fetching ahead, loading) and
+`docs/WEB.md` (the same elements in an ordinary browser, which follows and loads by itself).
+
+**Not in the vocabulary:** lists, tables, quotations and blocks of code (documents have them);
+selecting and copying a page's text where the platform does not give it; styles for a link under the
+pointer or one already followed; several sources for one image; video and sound.

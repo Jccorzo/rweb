@@ -352,7 +352,12 @@ font_bold border_1 rounded_md cursor_pointer` and `bg text_color border_color` (
 `radio_group` and `select` (with `.option(value, label)`), the same type with `.name`,
 `.disabled`, `.read_only`, `.required`, `.placeholder`, `.max_length`, `.pending`, `.submit`
 and `.report`, and the handlers `.on_input`, `.on_change` and `.on_submit`: a submit handler
-gets every named control's state. The value a page gives a text input is a write that applies
+gets every named control's state. Text adds `paragraph` and `heading(level)`, whose children are
+the runs `strong`, `emphasis`, `code` and `link(href, text)` and plain text, `image(src, width,
+height, alt)` and `link_box(href)`, a box that is a link (`docs/VIEW.md`, section 15): a link is
+followed by the browser, so it has no handler. A URL is written as it reads and is encoded (a
+space, an accent); one with a scheme no page may use fails the render, as a run outside a
+paragraph does. The value a page gives a text input is a write that applies
 only where the user has not moved on (`docs/VIEW.md`, section 14). `rweb::view` turns each render into a batch with the mapping
 `rweb_view::style::element_props` gives (`docs/VIEW.md`, section 9), so a guest and the
 server's first frame give the same bytes for the same tree. The SDK records a color style in a
@@ -443,6 +448,7 @@ limit hit is an error value or a diagnostic; the tab and the runtime stay usable
 | pages fetched ahead (`AheadLimits::DEFAULT`): in flight per tab / in all; held per tab / in all, by count and by bytes; how long one is held; how soon a target is fetched again; entries tracked | 2 / 6; 8 and 1 MiB / 32 and 4 MiB; 30 s; 10 s; 256 (see Fetching ahead below) |
 | GPU memory per origin (all its tabs' 3D views) | 64 MiB |
 | one 3D model file | 32 MiB |
+| one image file of a page (`max_image_bytes`); its pixels are charged to the GPU memory of its origin | 8 MiB |
 
 Tab memory (`memory::MemoryUse`, computed from what the tab holds, never kept on the side)
 counts the page shown (a data page's encoded data, or a held page's input and first frame,
@@ -457,7 +463,8 @@ GPU memory is a separate class. The runtime keeps one `rweb_3d::quota::VramLedge
 (`Runtime::gpu_ledger`) and gives each tab an account on it (`TabContext::gpu`); a 3D view
 charges every model, image, buffer and texture to it before creating them, and a refusal is
 shown in the view, not an error page. `MemoryUse::gpu` reports a tab's bytes; they are not
-part of the soft and hard bounds above. Closing a tab closes its account. A model's source
+part of the soft and hard bounds above. Closing a tab closes its account. The images of a page
+are charged the same way, by what draws them. A model's or image's source
 must be a path on the page's own origin (`transport::asset_url`); `transport::fetch_asset`
 fetches it with a `GET`, accepts only `200`, and stops reading at the size limit. See
 [`THREE_D.md`](THREE_D.md).
@@ -592,7 +599,7 @@ transport records the server's current hash for `schema_of`.
 
 ## Fetching ahead
 
-A tab can fetch the page a link of the data page shown points to before the user follows it
+A tab can fetch the page a link of the page shown points to before the user follows it
 (`TabHandle::fetch_ahead(href)`), and hold the answer so that following the link draws at once
 (`TabHandle::take_ahead(path)`, handed out once). What is fetched is the page's frame-only
 answer (`X-Rweb-Mode: frame`, `docs/PROTOCOL.md` section 4.8), marked `X-Rweb-Purpose: ahead`:
@@ -603,7 +610,7 @@ made as always, and what it brings takes over.
 
 It is refused (`ahead::NotFetched`, with why) when fetching ahead is off
 (`Runtime::with_fetch_ahead(false)`, `Runtime::set_fetch_ahead`), when the runtime has no clock
-to bound it by (`Runtime::with_clock`), when the tab is not showing a data page (`Ready`) or is
+to bound it by (`Runtime::with_clock`), when the tab is not showing a page (`Ready`) or is
 loading one, when the link leaves the page's origin, is to the page shown or is not a link, and
 when a bound or the target's state says no. The request carries the headers a frame-only
 request carries (no `X-Rweb-Guests`: a frame-only answer does not depend on it), plus the
