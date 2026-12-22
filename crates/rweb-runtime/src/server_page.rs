@@ -576,4 +576,9 @@ impl GuestInstance for ServerInstance {
     fn pending(&self) -> bool {
         self.0.pending.get()
     }
+
+    /// The largest events request every server takes.
+    fn max_input_bytes(&self) -> usize {
+        rweb_view::Limits::DEFAULT.max_events_bytes()
+    }
 }

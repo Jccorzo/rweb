@@ -137,7 +137,33 @@ fn short(v: &str) -> String {
     }
 }
 
-static PAGES: &[GuestPageDef] = &[__rweb_guest_page_form_page];
+/// A form whose text areas together hold more than one submit carries.
+#[page("/long/{id}")]
+pub fn long_page(id: u64, window: &mut Window, cx: &mut App) -> Div {
+    let heard = window.use_keyed_state("heard", cx, |_, _| 0u32);
+    let n = *heard.read(cx);
+    form()
+        .id("form")
+        .on_submit(move |_, _, cx| {
+            heard.update(cx, |n, cx| {
+                *n += 1;
+                cx.notify();
+            })
+        })
+        .children((0..LONG).map(|i| {
+            text_area(String::new())
+                .id(format!("part {i}"))
+                .name(format!("part {i}"))
+        }))
+        .child(button().id("send").submit().child("Send"))
+        .child(div().id("log").child(format!("order {id}: {n}")))
+}
+
+/// How many text areas [`long_page`] has: full, they are over one submit's limit by less than
+/// one of them.
+const LONG: usize = Limits::DEFAULT.max_submit_bytes / Limits::DEFAULT.max_input_bytes;
+
+static PAGES: &[GuestPageDef] = &[__rweb_guest_page_form_page, __rweb_guest_page_long_page];
 
 const QUIET: AnswerRecord = AnswerRecord::End { busy: false };
 
@@ -151,6 +177,12 @@ struct Live {
 
 impl Live {
     fn open() -> Self {
+        Self::open_page("form")
+    }
+
+    /// Page `/{name}/7`.
+    fn open_page(name: &str) -> Self {
+        let (route, path) = (format!("/{name}/{{id}}"), format!("/{name}/7"));
         let server = Server::default();
         let rt = Runtime::new(
             Rc::new(server.clone()),
@@ -164,8 +196,8 @@ impl Live {
                 contract: rweb_view::guest::CONTRACT,
                 level: Some(rweb_view::vocab::LEVEL),
                 origin: Some(ORIGIN.into()),
-                route: Some("/form/{id}".into()),
-                path: Some("/form/7".into()),
+                route: Some(route.clone()),
+                path: Some(path.clone()),
                 params: Some(params.clone()),
                 grants: Some(vec![]),
                 input: None,
@@ -175,8 +207,8 @@ impl Live {
             panic!("no first frame")
         };
         let info = GuestPageInfo {
-            route: "/form/{id}".into(),
-            path: "/form/7".into(),
+            route,
+            path,
             params,
             capabilities: Vec::new(),
             input: Vec::new(),
@@ -610,4 +642,71 @@ fn a_write_the_server_cannot_have_based_on_anything_is_refused_and_a_snapshot_ke
     assert!(poll_once(&mut tasks).is_some());
     assert_eq!(l.page.banner(), None);
     assert_eq!(l.shown("name"), "ADA");
+}
+
+// ---- what cannot be sent --------------------------------------------------------------------
+
+#[test]
+fn a_submit_over_its_limit_is_refused_here_and_the_largest_one_is_sent() {
+    let mut l = Live::open_page("long");
+    let full = "x".repeat(Limits::DEFAULT.max_input_bytes);
+    for i in 0..LONG {
+        l.types(&format!("part {i}"), &full);
+    }
+    let send = l.node("send");
+    let refused = l.act(Action::Activate(send));
+    let limit = Limits::DEFAULT.max_submit_bytes;
+    let over = match refused {
+        Err(ControlError::SubmitTooLarge { bytes, limit: l }) if l == limit => bytes - limit,
+        other => panic!("{other:?}"),
+    };
+    assert!(!l.page.click(send));
+    assert!(!l.page.has_work(), "something waits to be sent");
+    assert_eq!(l.sent().len(), 0);
+    // The user makes it shorter and sends it: a submit of the largest size goes, in a body
+    // every server takes.
+    l.types("part 0", &full[over..]);
+    l.click("send");
+    l.exchange();
+    let body = l.sent()[0].body.len();
+    let most = Limits::DEFAULT.max_events_bytes();
+    assert!(body > limit && body <= most, "{body}");
+    assert_eq!(l.log(), "order 7: 1");
+}
+
+#[test]
+fn what_one_request_cannot_carry_goes_with_the_next_in_order() {
+    let mut l = Live::open();
+    let (first, second, third) = (l.answer(), l.answer(), l.answer());
+    l.click("add");
+    let mut tasks = l.tasks();
+    assert!(poll_once(&mut tasks).is_none());
+    // While that is answered: submits that together are larger than a request may be.
+    let full = Limits::DEFAULT.max_input_bytes;
+    let most = Limits::DEFAULT.max_events_bytes();
+    let count = most / full + 2;
+    for i in 0..count {
+        l.types("note", &format!("{i:02}{}", "x".repeat(full - 2)));
+        l.click("send");
+    }
+    let out = l.handled(0);
+    first.push(&bytes_of(&[out, QUIET]));
+    assert!(poll_once(&mut tasks).is_none());
+    let out = l.handled(1);
+    second.push(&bytes_of(&[out, QUIET]));
+    assert!(poll_once(&mut tasks).is_none());
+    let out = l.handled(2);
+    third.push(&bytes_of(&[out, QUIET]));
+    assert!(poll_once(&mut tasks).is_some());
+    assert_eq!(l.numbers(), ["1", "2", "3"]);
+    assert!(l.sent().iter().all(|r| r.body.len() <= most));
+    let sent: Vec<u32> = (1..=2)
+        .flat_map(|n| l.events(n))
+        .map(|e| match e {
+            Event::Submit { fields, .. } => fields[2].edits,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let every: Vec<u32> = (1..=count as u32).collect();
+    assert_eq!(sent, every, "each submit once, in order");
 }

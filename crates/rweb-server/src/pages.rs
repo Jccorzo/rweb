@@ -79,7 +79,9 @@ pub struct PageLimits {
     /// How often idle instances past their expiry are swept away (they also end when a
     /// request finds them).
     pub sweep_every: Duration,
-    /// The largest events request body.
+    /// The largest events request body. The clients send no larger one than
+    /// [`rweb_view::Limits::max_events_bytes`], and refuse a form over
+    /// [`rweb_view::Limits::max_submit_bytes`] before they send it.
     pub max_body_bytes: usize,
     /// The most output bytes an instance keeps for its next answer (produced while no answer
     /// is open); over it, the instance ends.
@@ -92,14 +94,15 @@ pub struct PageLimits {
 
 impl PageLimits {
     /// The defaults: 1024 instances, idle for at most 10 minutes, answers open for at most 3
-    /// seconds, a sweep every 30 seconds, 1 MiB bodies, 4 MiB of output kept, 64 outputs per
-    /// answer, 64 requests per output.
+    /// seconds, a sweep every 30 seconds, bodies as large as a client sends (a submit of 1 MiB
+    /// and the records around it), 4 MiB of output kept, 64 outputs per answer, 64 requests per
+    /// output.
     pub const DEFAULT: Self = Self {
         max_instances: 1024,
         idle_expiry: Duration::from_secs(600),
         answer_bound: Duration::from_secs(3),
         sweep_every: Duration::from_secs(30),
-        max_body_bytes: 1 << 20,
+        max_body_bytes: rweb_view::Limits::DEFAULT.max_events_bytes(),
         max_queued_bytes: 4 << 20,
         max_answer_outputs: 64,
         max_requests_per_output: 64,
@@ -133,7 +136,8 @@ impl PageLimits {
         self
     }
 
-    /// With a different `max_body_bytes`.
+    /// With a different `max_body_bytes`. Under the default, a page ends when its user submits
+    /// a form the client had no reason to refuse.
     #[must_use]
     pub const fn with_max_body_bytes(mut self, value: usize) -> Self {
         self.max_body_bytes = value;

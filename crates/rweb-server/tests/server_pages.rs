@@ -25,7 +25,7 @@ use rweb_server::http::{Server, ServerConfig};
 use rweb_server::pages::{ManualClock, PageLimits};
 use rweb_view::guest::answer::{AnswerLimits, AnswerReader, AnswerRecord, ended};
 use rweb_view::guest::{Input, decode_output, encode_input};
-use rweb_view::{BatchKind, Event, Limits, NodeId, Tree, encode_events};
+use rweb_view::{BatchKind, ControlValue, Event, Field, Limits, NodeId, Tree, encode_events};
 use tower::ServiceExt;
 
 const ACTIONS: &str = "/orders/{id}/actions";
@@ -489,6 +489,43 @@ async fn a_body_over_its_limit_ends_the_page() {
     let answer = events(&server, &page.token, 1, vec![0; 65]).await;
     assert_eq!(ended_kind(&answer), ended::BROKEN);
     assert_eq!(server.live_pages().await, 0);
+}
+
+#[tokio::test]
+async fn a_submit_of_the_largest_size_is_taken_and_one_over_it_ends_the_page() {
+    let server = server_with(bundle(), config());
+    // A form's largest submit: its text areas full, the last one with what is left.
+    let largest = |page: &Loaded, bytes: usize| {
+        let form = node(&page.tree, "delivery");
+        let fields = |last: usize| {
+            let full = Limits::DEFAULT.max_input_bytes;
+            let mut lens = vec![full; Limits::DEFAULT.max_submit_bytes / full - 1];
+            lens.push(last);
+            let field = |len| Field {
+                node: node(&page.tree, "note"),
+                name: "note".to_owned(),
+                edits: 1,
+                value: ControlValue::Text("x".repeat(len)),
+            };
+            Event::Submit {
+                node: form,
+                fields: lens.into_iter().map(field).collect(),
+            }
+        };
+        let probe = 1 << 15;
+        let last = probe + bytes - fields(probe).payload_len();
+        let submit = fields(last);
+        assert_eq!(submit.payload_len(), bytes);
+        encode_input(&[Input::Events(encode_events(&[submit]))])
+    };
+    let limit = Limits::DEFAULT.max_submit_bytes;
+    let page = load(&server, "/orders/1/delivery").await;
+    let body = largest(&page, limit);
+    assert!(body.len() > limit && body.len() <= Limits::DEFAULT.max_events_bytes());
+    let answer = events(&server, &page.token, 1, body).await;
+    assert_eq!(answer.last(), &AnswerRecord::End { busy: false });
+    let answer = events(&server, &page.token, 2, largest(&page, limit + 1)).await;
+    assert_eq!(ended_kind(&answer), ended::BROKEN);
 }
 
 // ---- pages of the tests' own ----------------------------------------------------------------

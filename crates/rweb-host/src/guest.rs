@@ -343,6 +343,13 @@ pub trait GuestInstance {
     fn pending(&self) -> bool {
         false
     }
+
+    /// The most bytes of input one call of it carries, when that is less than its limits
+    /// allow ([`InstanceLimits::max_input_bytes`]): the size of a request, for an instance that
+    /// runs elsewhere. What does not fit goes with the calls after.
+    fn max_input_bytes(&self) -> usize {
+        usize::MAX
+    }
 }
 
 // ---- limits ---------------------------------------------------------------------------------
@@ -1349,7 +1356,8 @@ impl GuestDriver {
     }
 
     /// Calls the guest with the input that waits: all of it, or as much as one call carries
-    /// ([`GuestSetup::max_input_bytes`]), the rest in the calls after.
+    /// ([`GuestSetup::max_input_bytes`], [`GuestInstance::max_input_bytes`]), the rest in the
+    /// calls after.
     async fn deliver(&self) {
         let (generation, instance, input) = {
             let mut inner = self.inner.borrow_mut();
@@ -1364,7 +1372,8 @@ impl GuestDriver {
                 inner.follows = Follows::Asked;
             }
             inner.calls += 1;
-            let input = inner.queue.take(self.max_input_bytes, resync);
+            let most = self.max_input_bytes.min(instance.max_input_bytes());
+            let input = inner.queue.take(most, resync);
             (inner.generation, instance, input)
         };
         let out = self.logged(instance.call(Export::Input, input).await);

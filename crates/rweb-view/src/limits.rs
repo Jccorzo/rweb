@@ -49,6 +49,23 @@ impl Limits {
         max_form_controls: 1024,
         max_submit_bytes: 1024 * 1024,
     };
+
+    /// The size of a request that carries a page's events to a server (`docs/PROTOCOL.md`,
+    /// "Server-driven pages"): the largest single event, and room for the records around it.
+    /// A client sends no larger request (what does not fit goes with the next one) and a server
+    /// must take one this large, so a form within [`Limits::max_submit_bytes`] can always be
+    /// sent, and one over it is refused where the user is, before anything is sent.
+    pub const fn max_events_bytes(&self) -> usize {
+        /// An input record's and an event record's tag and length, and a value report's node,
+        /// edit count and length, each at its longest.
+        const RECORDS: usize = 64;
+        let largest = if self.max_submit_bytes > self.max_input_bytes {
+            self.max_submit_bytes
+        } else {
+            self.max_input_bytes
+        };
+        largest + RECORDS
+    }
 }
 
 impl Default for Limits {
