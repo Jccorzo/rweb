@@ -106,10 +106,12 @@ cargo run -p rweb-browser --features gpui -- --smoke-click refresh \
 ```
 
 `--no-fetch-ahead` turns fetching ahead off for the process (see
-[Fetching ahead](#fetching-ahead)). `--smoke-links` makes a smoke run follow each URL after the
+[Fetching ahead](#fetching-ahead)), and `--no-connect-ahead` turns connecting ahead off (see
+[Connecting ahead](#connecting-ahead)). `--smoke-links` makes a smoke run follow each URL after the
 first as a link of the page shown, instead of typing it; with fetching ahead on, the link's
 answer is fetched ahead first, as a pointer resting on the link has it, and the URL's clock
-starts when the link is followed, once that fetch ended:
+starts when the link is followed, once that fetch ended (to another origin, once the connection
+opened ahead is open):
 
 ```sh
 cargo run -p rweb-browser --features gpui -- --smoke-links \
@@ -180,6 +182,32 @@ once, and only from the page's own origin:
 `--no-fetch-ahead` turns it off. Devtools list what the tab fetched ahead from the page shown
 (`fetched ahead: /orders/2  held  1.2 KB`), or say `fetch ahead: off`. What a site can learn
 from it is in [`SECURITY.md`](SECURITY.md#fetching-ahead).
+
+## Connecting ahead
+
+The browser opens a connection to another origin when the user may be about to go there, so that
+the navigation finds the name resolved, the TCP connection made and TLS negotiated:
+
+- **When.** When the pointer has rested (80 ms) on a link of a document to another origin, if the
+  policy lets that link be followed in this browser; and when the text in the URL bar is an
+  address on an origin a tab of the window has shown a page of (its history says so), as Enter
+  would open it. Only for the tab in front, and never for links that are only in view.
+- **What.** The handshake, to the origin only. No request, no cookie, and no TLS session that
+  would tell the server who the user is.
+- **Then.** A navigation to that origin takes the connection, or waits for it while it opens.
+  If it fails, the navigation opens its own. If the user goes elsewhere, it closes after 30 s
+  unused like any other connection.
+- **Limits.** At most 4 wait for a navigation at once, 12 are opened in a minute, and one in a
+  minute to an origin.
+
+One function decides all this and what is fetched ahead for a link of the page's own origin:
+`Tabs::may_go` (module `ahead`). The URL bar and the links of the document view call it, and
+whatever else sees where the user may go should call it too.
+
+`--no-connect-ahead` turns it off, and devtools then say `connect ahead: off`. A connection
+opened ahead shows in the transfer log only by the request that took it, which came on a
+`reused connection`. What it reveals is in
+[`SECURITY.md`](SECURITY.md#connecting-ahead-and-tls-sessions).
 
 ## Guest pages
 
@@ -551,11 +579,13 @@ and grants the page nothing:
   engine shows the page (`rust` or `web`), the HTML fallback policy's mode, and how many
   origins are known to serve rweb frames; the server's first frame and how it stands; and the
   pages fetched ahead from the page shown and how each stands (`fetching`, `held` with its
-  size, `used`, `dropped` with why, `declined`), or `fetch ahead: off`.
+  size, `used`, `dropped` with why, `declined`), or `fetch ahead: off`; and `connect ahead: off`
+  when that is off.
 - **Console.** What the page's guest logged, oldest first, with a count of the lines dropped to
   keep the tab's console within its bound.
-- **Network.** Each request, its answer (status, and whether it came on a connection kept open
-  from an earlier request: `reused connection` or `new connection`) and each frame received,
+- **Network.** Each request, its answer (status, and whether it came on a connection that was
+  open already, from an earlier request or opened ahead: `reused connection` or `new
+  connection`) and each frame received,
   with its time since the load began and its size on the wire, and where each guest module
   came from. For a page driven by its server, each exchange, with the bytes that went up and
   came down (never its token). Pages fetched ahead are not here: the first section lists them.
@@ -601,7 +631,7 @@ The guest modules are held to 128 MiB in all. Files an older version of the runt
 the same directory, under `v1/`, are removed when the browser starts
 (`rweb_runtime::cache::sweep_old_layout`): exactly those files and the directories they leave
 empty, at most 4096 entries looked at per start, so a large tree goes over several starts.
-Compiled code and pages fetched ahead are never written. Grants, history, cookies and each origin's key-value
+Compiled code and pages fetched ahead are never written. Grants, history, cookies, TLS sessions and each origin's key-value
 store live in memory and end with the browser.
 
 Web views on macOS keep their own storage, apart from all of that: with `--web-ephemeral` each
@@ -634,7 +664,8 @@ system-browser requests, at most 64 diagnostics kept per tab, at most 10 redirec
 origins per navigation, at most 8 hidden web views live per window and at most 256 web view
 events waiting for their tabs. Fetching ahead: the runtime's bounds (above, and
 [Fetching ahead](#fetching-ahead)); the native fetcher keeps at most 6 connections open per
-origin and 32 in all, each closed after 30 s unused. Guest pages: a module of at most 16 MiB, one compiling at a
+origin and 32 in all, each closed after 30 s unused, and opens few ahead
+([Connecting ahead](#connecting-ahead)). Guest pages: a module of at most 16 MiB, one compiling at a
 time per process, and the guest contract's limits per page (`GUEST.md`, section 6). The
 cookie jar holds at most 50 cookies per domain and 3000
 in all.

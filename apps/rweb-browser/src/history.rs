@@ -177,6 +177,14 @@ impl History {
         };
     }
 
+    /// Whether an entry on `origin` was shown: the user was there (an address that is loading
+    /// for the first time, or that failed, was not).
+    pub fn has_shown(&self, origin: &str) -> bool {
+        self.entries
+            .iter()
+            .any(|e| e.address.origin == origin && e.shown != Shown::Nothing)
+    }
+
     /// Whether there is an entry before the current one.
     pub fn can_go_back(&self) -> bool {
         self.cursor.is_some_and(|c| c > 0)

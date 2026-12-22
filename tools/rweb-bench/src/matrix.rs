@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::chrome::{Chrome, Timing};
+use crate::connect::{self, TlsFront};
 use crate::error::{Error, Result};
 use crate::process::TempDir;
 use crate::proxy::{Counts, Delay, DelayProxy};
@@ -25,6 +26,8 @@ pub struct Settings {
     pub nav: Option<(String, String)>,
     /// The pages clicked, each with the key of the node to click (rweb only).
     pub clicks: Vec<(String, String)>,
+    /// The page requested over TLS on each kind of connection (rweb's fetcher only).
+    pub connect: Option<String>,
     /// The rweb browser binary, unless rweb is left out.
     pub rweb: Option<PathBuf>,
     /// The Chrome binary, unless Chrome is left out.
@@ -65,12 +68,20 @@ pub fn run(
         chrome_version: None,
     };
     warm_up(settings, server, tmp, &mut out.chrome_version, progress)?;
+    let front = match (&settings.connect, &settings.rweb) {
+        (Some(page), Some(_)) => Some((page, TlsFront::start(server)?)),
+        _ => None,
+    };
     for &rtt in &settings.rtts {
         let proxy = DelayProxy::start(server, Delay::new(Duration::from_millis(rtt)))?;
         let base = format!("http://{}", proxy.addr());
         let driving = servers
             .driving
             .map(|addr| DelayProxy::start(addr, Delay::new(Duration::from_millis(rtt))))
+            .transpose()?;
+        let tls = front
+            .as_ref()
+            .map(|(_, f)| DelayProxy::start(f.addr(), Delay::new(Duration::from_millis(rtt))))
             .transpose()?;
         for run in 1..=settings.runs {
             let ctx = Ctx {
@@ -117,6 +128,11 @@ pub fn run(
                     };
                     out.samples.push(ctx.rweb_click(bin, page, key, &row)?);
                 }
+            }
+            if let (Some((page, front)), Some(proxy)) = (&front, &tls) {
+                progress(&format!("rtt {rtt} ms, run {run}: over TLS {page}"));
+                let ctx = Ctx { proxy, ..ctx };
+                out.samples.extend(ctx.connections(front, page));
             }
         }
     }
@@ -320,6 +336,21 @@ impl Ctx<'_> {
             &before,
             false,
         ))
+    }
+
+    /// `page` requested over TLS on each kind of connection.
+    fn connections(&self, front: &TlsFront, page: &str) -> Vec<Sample> {
+        let one = |case| {
+            let mut sample = self.sample(Browser::Rweb, case, page);
+            let before = self.proxy.counts();
+            match connect::load(front, self.proxy.addr(), page, case, self.guard) {
+                Ok(took) => sample.metrics.push((Metric::Answer, ms(took))),
+                Err(e) => sample.error = Some(e.to_string()),
+            }
+            sample.transfer = self.proxy.counts().since(&before);
+            sample
+        };
+        connect::CASES.into_iter().map(one).collect()
     }
 
     /// The navigation three ways: the second URL typed, followed as a link, and followed as a
