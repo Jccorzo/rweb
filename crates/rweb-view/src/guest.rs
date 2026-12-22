@@ -744,7 +744,8 @@ pub enum GuestErrorKind {
         tag: u32,
     },
     /// A start record's field repeated, or after a field with a greater tag (or a
-    /// self-description's `level` repeated or after a route).
+    /// self-description's `level` or `build` repeated, or a field after one with a greater
+    /// tag).
     FieldOrder {
         /// The field's tag.
         tag: u32,
@@ -765,6 +766,13 @@ pub enum GuestErrorKind {
     },
     /// A self-description naming an empty route.
     EmptyRoute,
+    /// A self-description whose `build` field is empty or longer than the limit.
+    BuildLength {
+        /// Its length, in bytes.
+        len: usize,
+        /// The limit, in bytes.
+        limit: usize,
+    },
 }
 
 impl From<Error> for GuestError {
@@ -800,6 +808,10 @@ impl fmt::Display for GuestErrorKind {
                 write!(f, "the self-description names more than {limit} routes")
             }
             Self::EmptyRoute => f.write_str("the self-description names an empty route"),
+            Self::BuildLength { len, limit } => write!(
+                f,
+                "the self-description's build identity is {len} bytes long (1 to {limit} are accepted)"
+            ),
         }
     }
 }
