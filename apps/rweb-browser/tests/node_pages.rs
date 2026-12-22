@@ -374,12 +374,15 @@ const HTML: &[u8] = b"text/html";
 const MARKDOWN: &[u8] = b"text/markdown";
 const FRAME: &[u8] = MEDIA_FRAME.as_bytes();
 
-/// The requests both servers answer the same.
-fn requests() -> Vec<(
+/// A request: method, path and headers.
+type Asked = (
     &'static str,
     &'static str,
     Vec<(&'static str, &'static [u8])>,
-)> {
+);
+
+/// The requests both servers answer the same.
+fn requests() -> Vec<Asked> {
     let ahead = vec![
         ("accept", FRAME),
         ("x-rweb-mode", b"frame".as_slice()),
