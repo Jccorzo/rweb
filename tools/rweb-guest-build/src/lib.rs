@@ -4,7 +4,8 @@
 //!
 //! The app declares its pages with `rweb::guest_pages!`; the module this gives follows
 //! `docs/GUEST.md`. A page is identified by its module's BLAKE3 hash, which [`build`] returns
-//! with the bytes.
+//! with the bytes, and the module by the identity of the app build it belongs to (from its
+//! self-description), which a server compares with its own.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -26,6 +27,9 @@ pub struct Built {
     pub bytes: Vec<u8>,
     /// Its BLAKE3 hash, as 64 lowercase hex digits.
     pub hash: String,
+    /// The identity of the app build it belongs to, as its self-description carries it, in
+    /// lowercase hex (`None` when it carries none).
+    pub build: Option<String>,
 }
 
 /// The cargo command that builds `package`'s guest, run in `dir` (a directory of the
@@ -69,7 +73,31 @@ pub fn build(package: &str, dir: &Path) -> Result<Built, String> {
         .ok_or_else(|| format!("cargo built no WebAssembly module for `{package}`"))?;
     let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let hash = blake3::hash(&bytes).to_hex().to_string();
-    Ok(Built { path, bytes, hash })
+    let build = build_identity(&bytes).map_err(|e| {
+        format!(
+            "{}: the self-description cannot be read: {e}",
+            path.display()
+        )
+    })?;
+    Ok(Built {
+        path,
+        bytes,
+        hash,
+        build,
+    })
+}
+
+/// The build identity a module's self-description carries, in lowercase hex: `None` when it
+/// has no self-description or the description no identity.
+pub fn build_identity(module: &[u8]) -> Result<Option<String>, String> {
+    use rweb_view::guest::section::{Description, find};
+    let Some(payload) = find(module).map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    let description = Description::decode(payload).map_err(|e| e.to_string())?;
+    Ok(description
+        .build
+        .map(|b| b.iter().map(|byte| format!("{byte:02x}")).collect()))
 }
 
 /// The `.wasm` file of the last compiler artifact in cargo's JSON messages.
@@ -102,6 +130,39 @@ not json
 {"reason":"build-finished","success":true}"#;
         assert_eq!(wasm_artifact(messages), Some(PathBuf::from("/t/app.wasm")));
         assert_eq!(wasm_artifact(r#"{"reason":"build-finished"}"#), None);
+    }
+
+    #[test]
+    fn the_build_identity_is_read_from_the_self_description() {
+        use rweb_view::guest::section::{Description, NAME};
+        let module = |payload: &[u8]| {
+            let mut section = vec![u8::try_from(NAME.len()).unwrap()];
+            section.extend_from_slice(NAME.as_bytes());
+            section.extend_from_slice(payload);
+            let mut m = b"\0asm\x01\0\0\0".to_vec();
+            m.push(0);
+            m.push(u8::try_from(section.len()).unwrap());
+            m.extend_from_slice(&section);
+            m
+        };
+        let described = |build: Option<Vec<u8>>| {
+            module(
+                &Description {
+                    contract: 1,
+                    level: Some(2),
+                    routes: vec!["/".into()],
+                    build,
+                }
+                .encode(),
+            )
+        };
+        assert_eq!(
+            build_identity(&described(Some(vec![0xab, 0x01]))),
+            Ok(Some("ab01".to_owned()))
+        );
+        assert_eq!(build_identity(&described(None)), Ok(None));
+        assert_eq!(build_identity(b"\0asm\x01\0\0\0"), Ok(None));
+        assert!(build_identity(&module(&[1, 5, 0])).is_err());
     }
 
     #[test]

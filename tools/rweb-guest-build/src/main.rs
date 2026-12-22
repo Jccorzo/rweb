@@ -1,4 +1,5 @@
-//! Builds an rweb app's guest module and prints its hash, size and path.
+//! Builds an rweb app's guest module and prints its hash, the identity of the app build it
+//! belongs to, its size and its path.
 //!
 //! ```text
 //! cargo run -p rweb-guest-build -- rweb-example-orders-guest
@@ -25,6 +26,7 @@ fn main() -> ExitCode {
     match rweb_guest_build::build(package, &dir) {
         Ok(built) => {
             println!("hash  {}", built.hash);
+            println!("build {}", built.build.as_deref().unwrap_or("none"));
             println!("size  {} bytes", built.bytes.len());
             println!("path  {}", built.path.display());
             ExitCode::SUCCESS
