@@ -4,7 +4,12 @@
 import type { Color, Length } from "./values.js";
 
 /** The vocabulary level of this table: what a page built with it needs at most. */
-export const LEVEL = 3;
+export const LEVEL = 4;
+
+/** The schemes a URL that is not relative may have, in lower case. */
+export const URL_SCHEMES: readonly string[] = ["http", "https", "mailto"];
+/** The characters a URL holds as they are, besides ASCII letters and digits. */
+export const URL_CHARACTERS = "-._~:/?#[]@!$&'()*+,;=%";
 
 /** The operations: record tags of a batch. */
 export const OPERATIONS = {
@@ -51,6 +56,22 @@ export const ELEMENTS = {
   select: { tag: 10, level: 3, content: "children", fallback: "box" },
   /** One choice of a select or radio group: its text is its label, its `value` what a change and a submit carry. */
   option: { tag: 11, level: 3, content: "text", fallback: "text" },
+  /** A paragraph: its children are inline runs (`text`, `strong`, `emphasis`, `code`, `link`), which flow and wrap as one text. */
+  paragraph: { tag: 12, level: 4, content: "children", fallback: "box" },
+  /** A heading of the level its `heading_level` says; its children are inline runs, as a paragraph's. */
+  heading: { tag: 13, level: 4, content: "children", fallback: "box" },
+  /** A run of strong text in a paragraph or heading. */
+  strong: { tag: 14, level: 4, content: "text", fallback: "text" },
+  /** A run of emphasized text in a paragraph or heading. */
+  emphasis: { tag: 15, level: 4, content: "text", fallback: "text" },
+  /** A run of code in a paragraph or heading. */
+  code: { tag: 16, level: 4, content: "text", fallback: "text" },
+  /** A run of text in a paragraph or heading that leads to its `href`: the browser follows it, and the page is not asked. */
+  link: { tag: 17, level: 4, content: "text", fallback: "text" },
+  /** The image at its `src`, in a box of its `image_width` and `image_height`; its text is its alternative text (empty for a decoration). */
+  image: { tag: 18, level: 4, content: "text", fallback: "text" },
+  /** A box that leads, as a whole, to its `href`: the browser follows it, and the page is not asked. */
+  link_box: { tag: 19, level: 4, content: "children", fallback: "box" },
 } as const;
 
 /** The name of an element. */
@@ -215,6 +236,16 @@ export const PROPERTIES = {
   submits: { tag: 67, level: 3, type: "bool" },
   /** When a text input reports its value to the page (`submit` when absent). */
   report: { tag: 69, level: 3, type: "enum", enum: "report" },
+  /** Where a `link` or `link_box` leads. Both must have one. */
+  href: { tag: 71, level: 4, type: "url" },
+  /** A heading's level, 1 to 6. Every heading must have one. */
+  heading_level: { tag: 73, level: 4, type: "count" },
+  /** Where an image's bytes are. Every image must have one. */
+  src: { tag: 75, level: 4, type: "url" },
+  /** An image's own width, in pixels: its box has it before the bytes arrive. Every image must have one. */
+  image_width: { tag: 77, level: 4, type: "count" },
+  /** An image's own height, in pixels: its box has it before the bytes arrive. Every image must have one. */
+  image_height: { tag: 79, level: 4, type: "count" },
 } as const;
 
 /** The name of a property. */
@@ -292,6 +323,16 @@ export interface PropValues {
   submits: boolean;
   /** When a text input reports its value to the page (`submit` when absent). */
   report: EnumValueName<"report">;
+  /** Where a `link` or `link_box` leads. Both must have one. */
+  href: string;
+  /** A heading's level, 1 to 6. Every heading must have one. */
+  heading_level: number;
+  /** Where an image's bytes are. Every image must have one. */
+  src: string;
+  /** An image's own width, in pixels: its box has it before the bytes arrive. Every image must have one. */
+  image_width: number;
+  /** An image's own height, in pixels: its box has it before the bytes arrive. Every image must have one. */
+  image_height: number;
 }
 
 /** The events: record tags of an event sequence, which readers send back. */

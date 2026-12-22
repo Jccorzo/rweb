@@ -17,6 +17,14 @@ export interface Limits {
   readonly maxOptions: number;
   /** Controls with a name in one form. */
   readonly maxFormControls: number;
+  /** Runs of text in one paragraph or heading. */
+  readonly maxRuns: number;
+  /** Bytes of one URL. */
+  readonly maxUrlBytes: number;
+  /** Pixels of an image's width, and of its height. */
+  readonly maxImageSide: number;
+  /** Images in the tree. */
+  readonly maxImages: number;
   /** Bytes of all text and string values in the tree. */
   readonly maxTreeBytes: number;
   /** Records in one batch. */
@@ -34,6 +42,10 @@ export const DEFAULT_LIMITS: Limits = Object.freeze({
   maxInputBytes: 64 << 10,
   maxOptions: 1024,
   maxFormControls: 1024,
+  maxRuns: 1024,
+  maxUrlBytes: 8 << 10,
+  maxImageSide: 8192,
+  maxImages: 256,
   maxTreeBytes: 16 << 20,
   maxOps: 131_072,
   maxBatchBytes: 16 << 20,

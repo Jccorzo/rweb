@@ -6,10 +6,10 @@ import { test } from "node:test";
 
 import { box, px, text } from "../src/elements.js";
 import { SiteError } from "../src/errors.js";
-import { safeUrl } from "../src/html.js";
 import { negotiate, requestMode, VARY_PAGE } from "../src/protocol.js";
 import { compareSpecificity, percentDecode, RoutePattern } from "../src/routes.js";
 import { Site, type Answer } from "../src/site.js";
+import { safeUrl } from "../src/url.js";
 import { toHex } from "../src/wire.js";
 
 test("negotiation follows specificity and quality", () => {

@@ -59,6 +59,46 @@ export function option(text: string, props: Props = {}): Desc {
   return element("option", props, text);
 }
 
+/** A paragraph: its children are inline runs (`text`, `strong`, `emphasis`, `code`, `link`), which flow and wrap as one text. */
+export function paragraph(props: Props = {}, ...children: Desc[]): Desc {
+  return element("paragraph", props, children);
+}
+
+/** A heading of the level its `heading_level` says; its children are inline runs, as a paragraph's. */
+export function heading(props: Props = {}, ...children: Desc[]): Desc {
+  return element("heading", props, children);
+}
+
+/** A run of strong text in a paragraph or heading. */
+export function strong(text: string, props: Props = {}): Desc {
+  return element("strong", props, text);
+}
+
+/** A run of emphasized text in a paragraph or heading. */
+export function emphasis(text: string, props: Props = {}): Desc {
+  return element("emphasis", props, text);
+}
+
+/** A run of code in a paragraph or heading. */
+export function code(text: string, props: Props = {}): Desc {
+  return element("code", props, text);
+}
+
+/** A run of text in a paragraph or heading that leads to its `href`: the browser follows it, and the page is not asked. */
+export function link(text: string, props: Props = {}): Desc {
+  return element("link", props, text);
+}
+
+/** The image at its `src`, in a box of its `image_width` and `image_height`; its text is its alternative text (empty for a decoration). */
+export function image(text: string, props: Props = {}): Desc {
+  return element("image", props, text);
+}
+
+/** A box that leads, as a whole, to its `href`: the browser follows it, and the page is not asked. */
+export function link_box(props: Props = {}, ...children: Desc[]): Desc {
+  return element("link_box", props, children);
+}
+
 /** A length of `value` in px: Pixels. */
 export function px(value: number): Length {
   return length(value, "px");

@@ -5,6 +5,7 @@
 import { ViewError } from "./errors.js";
 import type { Op, PropEntry } from "./ops.js";
 import { elementOfTag, propOfTag, propsInOrder, type Tree } from "./tree.js";
+import { urlProblem } from "./url.js";
 import { enumName, formatF32, length, type Value } from "./values.js";
 import { ELEMENTS, ENUMS, OPERATIONS, PROPERTIES, type EnumName, type PropName } from "./vocab.js";
 import { fromHex, toHex } from "./wire.js";
@@ -57,6 +58,7 @@ export function formatValue(v: Value): string {
     case "color":
       return `#${v.rgba.toString(16).padStart(8, "0")}`;
     case "string":
+    case "url":
       return quote(v.value);
     case "enum":
       return enumName(v.enum, v.value) ?? "?";
@@ -220,6 +222,10 @@ function readValue(prop: PropName, token: string): Value | undefined {
     case "string": {
       const s = unquote(token);
       return s === undefined ? undefined : { type: "string", value: s };
+    }
+    case "url": {
+      const s = unquote(token);
+      return s === undefined || urlProblem(s) !== undefined ? undefined : { type: "url", value: s };
     }
     case "count": {
       const n = decimal(token);
