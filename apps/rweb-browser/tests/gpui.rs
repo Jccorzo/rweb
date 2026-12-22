@@ -137,7 +137,9 @@ impl Harness {
     }
 
     /// Waits until `pred` holds, checking at each notification of the window's view (and
-    /// drawing a frame, which starts page tasks). Fails after a guard of 30 s.
+    /// drawing a frame, which starts page tasks). What it waits for must last, or be held by
+    /// a gate: a state that passes may have passed before it is looked at, and nothing
+    /// notifies of it again. Fails after a guard of 60 s, which only a deadlock reaches.
     async fn until(
         &self,
         cx: &mut TestAppContext,
@@ -157,7 +159,14 @@ impl Harness {
         mut pred: impl FnMut(&mut BrowserWindow, &mut Context<BrowserWindow>) -> bool,
     ) {
         let mut notes = pin!(cx.notifications(entity));
-        let mut guard = pin!(cx.executor().timer(Duration::from_secs(30)));
+        // GPUI fails a test that is parked for 15 s and nothing wakes, without a word on what
+        // it waited for: in steps shorter than that, this guard is the one that speaks.
+        let executor = cx.executor();
+        let mut guard = pin!(async move {
+            for _ in 0..6 {
+                executor.timer(Duration::from_secs(10)).await;
+            }
+        });
         loop {
             self.frame(cx, |_, _| ());
             if self.view.update(cx, &mut pred) {
@@ -170,7 +179,20 @@ impl Harness {
                 guard.as_mut().poll(c).map(|_| false)
             })
             .await;
-            assert!(woke, "deadlock guard: waited 30 s for {what}");
+            assert!(
+                woke,
+                "deadlock guard: waited 60 s for {what}; {}",
+                self.view.update(cx, |w, _| {
+                    let tab = w.active();
+                    format!(
+                        "the page is {:?}, its first frame {:?}, its guest {:?}, its notice {:?}",
+                        tab.load_state(),
+                        tab.frame_phase(),
+                        tab.guest_phase(),
+                        tab.notice()
+                    )
+                })
+            );
         }
     }
 
@@ -548,8 +570,10 @@ fn serve_gated_example(
     use hyper_util::rt::TokioIo;
     use tower::ServiceExt;
     let router = {
-        let config = on.config(rweb_server::http::ServerConfig::default());
-        rweb_example_orders::router(&orders::server_with(config))
+        // A module comes only from its own address, where the gate can hold it: in the page's
+        // stream it would pass by the gate.
+        let config = rweb_server::http::ServerConfig::default().with_module_in_stream_limit(0);
+        rweb_example_orders::router(&orders::server_with(on.config(config)))
     };
     let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -619,6 +643,16 @@ async fn the_server_s_first_frame_shows_until_the_guest_takes_over(cx: &mut Test
             by: TakenBy::Guest,
             delivered: 1
         }))
+    );
+    // The gate is what held the guest back: its module came by the address the gate holds.
+    let producer = h.update(cx, |w, _| {
+        rweb_browser::devtools::Snapshot::of(w.active()).producer_line()
+    });
+    assert!(
+        producer
+            .as_deref()
+            .is_some_and(|p| p.ends_with("(running; module fetched)")),
+        "{producer:?}"
     );
     // The click reached the guest: its server function's answer is drawn.
     h.until(cx, "the refresh to finish", |w, _| status(w) != "Order #1")
