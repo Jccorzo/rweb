@@ -300,6 +300,7 @@ pub fn keys(window: &mut Window, cx: &mut App) -> Div {
                 .on_click(move |_, _, cx| send(cx))
                 .child("Send"),
         )
+        .child(button().id("go").submit().child("Go"))
         .child(
             div()
                 .id("box")

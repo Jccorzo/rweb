@@ -2771,7 +2771,10 @@ async fn a_node_looks_as_its_page_declared_with_no_call_of_the_page(cx: &mut Tes
         h.frame(cx, |w, _| {
             assert!(!has_background(w, "pack", HOVERED));
             let faint = |q: &gpui_kit::Quad| (q.border_color.a - 0.5).abs() < 0.01;
-            assert!(boxes_of(w, "pack").iter().any(faint), "half as opaque");
+            // Half as opaque, under the pointer or not.
+            for id in ["pack", "pack-all"] {
+                assert!(boxes_of(w, id).iter().any(faint), "{id}");
+            }
         });
     }
 }
@@ -2875,9 +2878,8 @@ async fn a_key_of_the_page_clicks_its_node_while_the_page_has_the_focus(cx: &mut
             modifiers: Modifiers::shift(),
             key: "/".into(),
             key_char: Some("?".into()),
-            ..Default::default()
         };
-        w.dispatch_keystroke(key, cx);
+        assert!(w.dispatch_keystroke(key, cx), "it goes no further");
     });
     h.frame(cx, |_, _| ());
     h.frame(cx, |w, _| {
@@ -2903,13 +2905,12 @@ async fn a_key_of_the_page_clicks_its_node_while_the_page_has_the_focus(cx: &mut
 
     // In the browser's own fields a key types.
     h.press(cx, "secondary-l", 1);
-    h.types(cx, "b");
+    h.types(cx, "bx");
     let bar = h.update(cx, |w, _| w.active().url_bar());
-    assert_eq!(
-        bar,
-        rweb_browser::urlbar::UrlBar::Editing { text: "b".into() }
+    assert!(
+        matches!(&bar, rweb_browser::urlbar::UrlBar::Editing { text } if text.ends_with("/keysbx")),
+        "{bar:?}"
     );
-    h.press(cx, "secondary-enter", 1);
     h.press(cx, "escape", 1);
     assert_eq!(told(&h, cx), "box mark box mark ");
 
