@@ -14,6 +14,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::task::Poll;
+use std::time::Duration;
 
 use rweb::meta::Runs;
 use rweb_example_orders::db::{LockedRow, delivery_row};
@@ -125,9 +126,10 @@ fn shows(page: &GuestPage, key: &str) -> ControlValue {
     page.driver().shown(keyed(&page.tree(), key)).unwrap()
 }
 
-/// Drives `page` until its outcome says `text`, with work still to do.
+/// Drives `page` until its outcome says `text`, with work still to do. Fails after a guard of
+/// 30 s, if it never says anything.
 async fn says(page: &GuestPage, mut settling: Pin<&mut impl Future<Output = ()>>, text: &str) {
-    std::future::poll_fn(|cx| {
+    let said = std::future::poll_fn(|cx| {
         assert!(settling.as_mut().poll(cx).is_pending(), "nothing waited");
         match guest_text(page, "outcome").as_str() {
             "" => Poll::Pending,
@@ -136,8 +138,9 @@ async fn says(page: &GuestPage, mut settling: Pin<&mut impl Future<Output = ()>>
                 Poll::Ready(())
             }
         }
-    })
-    .await;
+    });
+    let guard = tokio::time::timeout(Duration::from_secs(30), said).await;
+    guard.expect("deadlock guard: waited 30 s");
 }
 
 /// The one test body: the form as a user fills it in and saves it, and what it showed at each
