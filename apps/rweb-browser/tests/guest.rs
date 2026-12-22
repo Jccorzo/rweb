@@ -613,9 +613,9 @@ fn streaming_server() -> Server {
     offering_with(&support::server(), orders_module(), ServerConfig::default())
 }
 
-/// A module written by hand that describes itself as the actions page: `start` and `input` are
-/// the bodies of `rweb_start` and `rweb_input` (each leaves an i32). Memory holds a snapshot
-/// showing "ok" (node 2) at 0, at 200 two `log` records: "hello", then a panic's "boom", and
+/// A module written by hand that describes itself as the example's interactive pages: `start`
+/// and `input` are the bodies of `rweb_start` and `rweb_input` (each leaves an i32). Memory
+/// holds a snapshot showing "ok" (node 2) at 0, at 200 two `log` records: "hello", then a panic's "boom", and
 /// at 300 four bytes that are no record at all.
 fn hand_module(start: &str, input: &str) -> Vec<u8> {
     let wat = format!(
@@ -636,7 +636,10 @@ fn hand_module(start: &str, input: &str) -> Vec<u8> {
     let payload = Description {
         contract: rweb_view::guest::CONTRACT,
         level: Some(rweb_view::vocab::LEVEL),
-        routes: vec!["/orders/{id}/actions".into()],
+        routes: vec![
+            "/orders/{id}/actions".into(),
+            "/orders/{id}/delivery".into(),
+        ],
     }
     .encode();
     let name = rweb_view::guest::section::NAME.as_bytes();

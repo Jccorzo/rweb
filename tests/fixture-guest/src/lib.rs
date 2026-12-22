@@ -1,6 +1,7 @@
 //! Interactive pages the browser's tests run as a guest module (`docs/GUEST.md`): a counter,
 //! a page with every style, a page whose labels follow its state, a counter that outgrows a
-//! text bound, a page nested too deep, and pages that use a capability (`Navigator`,
+//! text bound, a page nested too deep, a page that writes a text input's value, and pages that
+//! use a capability (`Navigator`,
 //! `ClipboardRead`).
 //!
 //! ```text
@@ -167,6 +168,52 @@ pub fn too_deep() -> Div {
     inner
 }
 
+/// A text input whose value the page holds and writes: every edit is reported to it, and a
+/// button makes what it holds upper case. The input is off while the page holds `OFF`. A
+/// select has no handler.
+#[page("/draft")]
+pub fn draft(window: &mut Window, cx: &mut App) -> Div {
+    let state = window.use_keyed_state("draft", cx, |_, _| Status {
+        text: "first".to_string(),
+    });
+    let text = state.read(cx).text.clone();
+    let (edit, upper) = (state.clone(), state.clone());
+    v_flex()
+        .id("root")
+        .child(div().id("held").child(text.clone()))
+        .child(
+            text_input(text.clone())
+                .id("draft")
+                .aria_label("Draft")
+                .disabled(text == "OFF")
+                .report(Report::Edit)
+                .on_input(move |e, _, cx| {
+                    let value = e.value.clone();
+                    edit.update(cx, |v, cx| {
+                        v.text = value;
+                        cx.notify();
+                    });
+                }),
+        )
+        .child(
+            button()
+                .id("upper")
+                .child("Upper case")
+                .on_click(move |_, _, cx| {
+                    upper.update(cx, |v, cx| {
+                        v.text = v.text.to_uppercase();
+                        cx.notify();
+                    });
+                }),
+        )
+        .child(
+            select(Some("s"))
+                .id("size")
+                .option("s", "Small")
+                .option("l", "Large"),
+        )
+}
+
 /// Where [`navigate`] asks to go: `place` on another origin.
 pub const ELSEWHERE: &str = "http://localhost:4000";
 
@@ -247,5 +294,5 @@ pub async fn server_word() -> Result<String, RpcError> {
 }
 
 rweb::guest_pages!(
-    counter, styled, labels, growing, too_deep, navigate, clipboard
+    counter, styled, labels, growing, too_deep, navigate, clipboard, draft
 );

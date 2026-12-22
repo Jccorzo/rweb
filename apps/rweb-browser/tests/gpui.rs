@@ -100,6 +100,10 @@ fn open_limited(
         .expect("the window opens")
     });
     let (window, view) = window;
+    // In front, as the window a person types into: focus moves are told only there.
+    cx.update_window(window, |_, w, _| w.activate_window())
+        .expect("the window is open");
+    cx.run_until_parked();
     Harness {
         window,
         view,
@@ -165,6 +169,28 @@ impl Harness {
             .await;
             assert!(woke, "deadlock guard: waited 30 s for {what}");
         }
+    }
+
+    /// Clicks the page's element `id`. What the click tells the window (the focus) has reached
+    /// it when this returns, as it has before the next key a user presses.
+    fn click(&self, cx: &mut TestAppContext, id: impl Into<gpui_kit::ElementId>) {
+        self.frame(cx, |w, cx| w.within("page").click(id, cx));
+        self.frame(cx, |_, _| ());
+    }
+
+    /// Types `text`, one key at a time, into what has the focus.
+    fn types(&self, cx: &mut TestAppContext, text: &str) {
+        for c in text.chars() {
+            self.frame(cx, |w, cx| w.input(&c.to_string(), cx));
+        }
+    }
+
+    /// Presses `key` `times` times.
+    fn press(&self, cx: &mut TestAppContext, key: &str, times: usize) {
+        for _ in 0..times {
+            self.frame(cx, |w, cx| w.press(key, cx));
+        }
+        self.frame(cx, |_, _| ());
     }
 
     async fn ready(&self, cx: &mut TestAppContext) {
@@ -377,6 +403,18 @@ fn serve_gated_guest_example() -> (
     String,
     std::sync::Arc<tokio::sync::Semaphore>,
 ) {
+    serve_gated_example("/_rweb/guest/")
+}
+
+/// [`serve_guest_example`] whose requests to addresses under `gated` wait for a permit of the
+/// returned gate each, and give it back when answered.
+fn serve_gated_example(
+    gated: &'static str,
+) -> (
+    tokio::runtime::Runtime,
+    String,
+    std::sync::Arc<tokio::sync::Semaphore>,
+) {
     use hyper_util::rt::TokioIo;
     use tower::ServiceExt;
     let router = rweb_example_orders::router(&orders::server());
@@ -397,7 +435,7 @@ fn serve_gated_guest_example() -> (
             let service = hyper::service::service_fn(move |req: hyper::Request<_>| {
                 let (router, g) = (router.clone(), g.clone());
                 async move {
-                    if req.uri().path().starts_with("/_rweb/guest/") {
+                    if req.uri().path().starts_with(gated) {
                         let _pass = g.acquire().await;
                     }
                     router.oneshot(req.map(axum::body::Body::new)).await
@@ -504,6 +542,262 @@ async fn a_guest_that_cannot_run_leaves_its_first_frame_not_interactive(cx: &mut
         h.update(cx, |w, _| w.active().frame_phase()),
         Some(FramePhase::Inert)
     );
+}
+
+/// The text the field of the page's input `id` holds, as it is drawn.
+fn field_text(w: &mut gpui_kit::Window, id: &'static str) -> String {
+    let page = w.within("page");
+    let page = page.elements();
+    page.iter()
+        .filter(|e| e.path().contains(&gpui_kit::ElementId::from(id)))
+        .find_map(|e| e.value().map(str::to_owned))
+        .unwrap_or_else(|| panic!("no field in {id}"))
+}
+
+/// Whether the field of the page's input `id` has the keyboard focus.
+fn field_focused(w: &mut gpui_kit::Window, id: &'static str) -> bool {
+    let page = w.within("page");
+    page.elements()
+        .iter()
+        .filter(|e| e.path().contains(&gpui_kit::ElementId::from(id)))
+        .any(|e| e.focused() == Some(true))
+}
+
+/// What the page's control `id` shows, by the frame drawn.
+fn shown(w: &mut BrowserWindow, id: &str) -> Option<rweb_view::ControlValue> {
+    match w.active_mut().render() {
+        PageView::Page {
+            output: PageOutput::Element(f),
+            ..
+        } => f.shown(f.find(id)?.node()),
+        _ => None,
+    }
+}
+
+/// The element of option `value` of the page's radio group or select `id`.
+fn option_id(w: &mut BrowserWindow, id: &str, value: &str) -> gpui_kit::ElementId {
+    let PageView::Page {
+        output: PageOutput::Element(f),
+        ..
+    } = w.active_mut().render()
+    else {
+        panic!("a page")
+    };
+    let list = f.find(id).expect("the list").node();
+    let (node, _) = rweb_view::control::options(f.tree(), list)
+        .into_iter()
+        .find(|(_, v)| v == value)
+        .expect("the option");
+    gpui_kit::ElementId::NamedInteger("rweb-option".into(), u64::from(node.get()))
+}
+
+/// Opens order 1's delivery form, its guest running.
+async fn open_delivery(cx: &mut TestAppContext, origin: &str) -> Harness {
+    let h = open(cx, network());
+    h.update(cx, |w, cx| {
+        w.submit(&format!("{origin}/orders/1/delivery"), cx)
+    });
+    h.ready(cx).await;
+    assert_eq!(
+        h.update(cx, |w, _| w.active().guest_phase()),
+        Some(rweb_browser::guest::GuestPhase::Running)
+    );
+    h
+}
+
+#[gpui_kit::test]
+async fn a_form_is_filled_submitted_and_checked_by_its_server(cx: &mut TestAppContext) {
+    use rweb_view::ControlValue;
+    let (_server, origin, gate) = serve_gated_example("/_rweb/rpc/");
+    let h = open_delivery(cx, &origin).await;
+
+    // Real typing goes to the field and the page's control, no further than the field's bound.
+    h.click(cx, "recipient");
+    h.types(cx, &"x".repeat(81));
+    h.frame(cx, |w, _| {
+        assert_eq!(field_text(w, "recipient"), "x".repeat(80))
+    });
+    h.press(cx, "backspace", 80);
+    h.types(cx, "Ada");
+    h.frame(cx, |w, _| assert_eq!(field_text(w, "recipient"), "Ada"));
+    assert_eq!(
+        h.update(cx, |w, _| shown(w, "recipient")),
+        Some(ControlValue::Text("Ada".into()))
+    );
+
+    // Submitted: the button is busy while the server function runs, and takes no click.
+    h.click(cx, "save");
+    h.until(cx, "the save to start", |w, _| {
+        button(w, "save") == "Saving"
+    })
+    .await;
+    assert_eq!(h.update(cx, |w, _| button(w, "outcome")), "Saving…");
+    h.click(cx, "save");
+    let refused = h.update(cx, |w, _| w.active_mut().click("save").err());
+    assert!(refused.is_some_and(|d| d.to_string().contains("busy")));
+
+    // The server's answer: what is wrong, shown on the page; what was typed stays.
+    gate.add_permits(1);
+    h.until(cx, "the server's problems", |w, _| {
+        button(w, "outcome") == "Choose a delivery window."
+    })
+    .await;
+    assert_eq!(h.update(cx, |w, _| button(w, "save")), "Save");
+    h.frame(cx, |w, _| assert_eq!(field_text(w, "recipient"), "Ada"));
+
+    // A click on a checkbox's label changes it once, and so does one on its mark.
+    let gift = h.update(cx, |w, _| w.active().page_node("gift")).unwrap();
+    let mark = gpui_kit::ElementId::NamedInteger("rweb-check".into(), u64::from(gift.get()));
+    h.click(cx, "gift");
+    assert_eq!(
+        h.update(cx, |w, _| shown(w, "gift")),
+        Some(ControlValue::Checked(true))
+    );
+    h.click(cx, mark.clone());
+    assert_eq!(
+        h.update(cx, |w, _| shown(w, "gift")),
+        Some(ControlValue::Checked(false))
+    );
+    h.click(cx, mark);
+
+    // A choice, a note of two lines, and Enter in the single-line field submits.
+    let evening = h.update(cx, |w, _| option_id(w, "window", "evening"));
+    h.click(cx, evening);
+    h.click(cx, "note");
+    h.types(cx, "Ring");
+    h.press(cx, "enter", 1);
+    h.types(cx, "twice");
+    h.frame(cx, |w, _| assert_eq!(field_text(w, "note"), "Ring\ntwice"));
+    h.click(cx, "recipient");
+    h.press(cx, "enter", 1);
+    assert_eq!(
+        h.update(cx, |w, _| shown(w, "window")),
+        Some(ControlValue::Chosen(Some("evening".into())))
+    );
+    h.until(cx, "the save", |w, _| button(w, "outcome") == "Saved.")
+        .await;
+    h.frame(cx, |w, _| {
+        assert_eq!(field_text(w, "recipient"), "Ada");
+        assert_eq!(field_text(w, "note"), "Ring\ntwice");
+    });
+    assert_eq!(
+        h.update(cx, |w, _| shown(w, "gift")),
+        Some(ControlValue::Checked(true))
+    );
+}
+
+#[gpui_kit::test]
+async fn a_page_s_write_that_comes_after_more_typing_is_dropped(cx: &mut TestAppContext) {
+    let (_server, origin, gate) = serve_gated_example("/_rweb/rpc/");
+    let h = open_delivery(cx, &origin).await;
+    // The submit gives the page the note, which writes it back with its next render. Before
+    // that render, the user types on and leaves the field: only the edit count can tell.
+    h.click(cx, "note");
+    h.types(cx, "Ring");
+    h.click(cx, "save");
+    h.click(cx, "note");
+    h.press(cx, "end", 1);
+    h.types(cx, " twice");
+    h.click(cx, "title");
+    h.frame(cx, |w, _| assert!(!field_focused(w, "note")));
+    assert_eq!(h.update(cx, |w, _| button(w, "save")), "Save", "not yet");
+    h.until(cx, "the save to start", |w, _| {
+        button(w, "save") == "Saving"
+    })
+    .await;
+    h.frame(cx, |w, _| assert_eq!(field_text(w, "note"), "Ring twice"));
+    gate.add_permits(1);
+    h.until(cx, "the server's problems", |w, _| {
+        button(w, "outcome").starts_with("Say who receives the order.")
+    })
+    .await;
+    h.frame(cx, |w, _| assert_eq!(field_text(w, "note"), "Ring twice"));
+    assert_eq!(
+        h.update(cx, |w, _| shown(w, "note")),
+        Some(rweb_view::ControlValue::Text("Ring twice".into()))
+    );
+}
+
+#[gpui_kit::test]
+async fn text_typed_into_the_server_s_first_frame_is_the_guest_s(cx: &mut TestAppContext) {
+    use rweb_browser::guest::{FramePhase, TakenBy, Takeover};
+    let (_server, origin, gate) = serve_gated_guest_example();
+    let h = open(cx, network());
+    h.update(cx, |w, cx| {
+        w.submit(&format!("{origin}/orders/1/delivery"), cx)
+    });
+    h.until(cx, "the server's first frame", |w, _| {
+        w.active().frame_phase() == Some(FramePhase::Shown { waiting: 0 })
+    })
+    .await;
+    h.click(cx, "recipient");
+    h.types(cx, "Ad");
+    h.frame(cx, |w, _| assert_eq!(field_text(w, "recipient"), "Ad"));
+    gate.add_permits(1024);
+    h.until(cx, "the guest to take over", |w, _| {
+        matches!(w.active().frame_phase(), Some(FramePhase::TakenOver(_)))
+    })
+    .await;
+    assert_eq!(
+        h.update(cx, |w, _| w.active().frame_phase()),
+        Some(FramePhase::TakenOver(Takeover::Matched {
+            by: TakenBy::Guest,
+            delivered: 0
+        }))
+    );
+    // The same field, with the focus and the caret where they were.
+    h.frame(cx, |w, _| assert!(field_focused(w, "recipient")));
+    h.types(cx, "a");
+    h.frame(cx, |w, _| assert_eq!(field_text(w, "recipient"), "Ada"));
+    h.press(cx, "enter", 1);
+    // The server was sent a recipient: only the delivery window is missing.
+    h.until(cx, "the server's problems", |w, _| {
+        button(w, "outcome").contains("Choose a delivery window.")
+    })
+    .await;
+    assert_eq!(
+        h.update(cx, |w, _| button(w, "outcome")),
+        "Choose a delivery window."
+    );
+}
+
+#[gpui_kit::test]
+async fn a_form_is_filled_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    use rweb_view::ControlValue;
+    let (_server, origin) = serve_example();
+    let h = open_delivery(cx, &origin).await;
+    // Tab goes through the controls in the page's order; Space presses the one it is on.
+    h.click(cx, "recipient");
+    h.types(cx, "Ada");
+    h.press(cx, "tab", 1);
+    h.frame(cx, |w, _| {
+        assert!(field_focused(w, "note"), "Tab leaves the first field");
+    });
+    h.press(cx, "tab", 1);
+    h.frame(cx, |w, _| {
+        assert!(field_focused(w, "gift"), "and a field of several lines");
+        assert_eq!(field_text(w, "note"), "");
+    });
+    h.press(cx, "shift-tab", 1);
+    h.frame(cx, |w, _| assert!(field_focused(w, "note"), "and back"));
+    h.press(cx, "shift-tab", 1);
+    h.frame(cx, |w, _| assert!(field_focused(w, "recipient")));
+    h.press(cx, "tab", 2);
+    h.press(cx, "space", 1);
+    h.press(cx, "tab", 1);
+    h.press(cx, "space", 1);
+    assert_eq!(
+        h.update(cx, |w, _| (shown(w, "gift"), shown(w, "window"))),
+        (
+            Some(ControlValue::Checked(true)),
+            Some(ControlValue::Chosen(Some("morning".into())))
+        )
+    );
+    // The other two windows, then the button.
+    h.press(cx, "tab", 3);
+    h.press(cx, "enter", 1);
+    h.until(cx, "the save", |w, _| button(w, "outcome") == "Saved.")
+        .await;
 }
 
 /// The example's server, its module's address answering `404` and its bytes never in a
@@ -746,6 +1040,77 @@ async fn prompts_sit_in_the_chrome_and_pills_revoke(cx: &mut TestAppContext) {
         page_status(&h, cx),
         "err: the `ClipboardRead` capability was revoked"
     );
+}
+
+#[gpui_kit::test]
+async fn a_page_writes_a_field_only_while_the_user_is_not_in_it(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    fixture::serve(&server, "/draft", "/draft", CapabilityMask::EMPTY);
+    go(&h, cx, "/draft");
+    h.ready(cx).await;
+    // The field starts with the page's value, and takes what the page writes next.
+    h.frame(cx, |w, _| assert_eq!(field_text(w, "draft"), "first"));
+    h.click(cx, "upper");
+    h.until(cx, "the page's write", |w, _| button(w, "held") == "FIRST")
+        .await;
+    h.frame(cx, |w, _| assert_eq!(field_text(w, "draft"), "FIRST"));
+
+    // The user is in it: what the page writes, having seen every edit, does not change it.
+    h.click(cx, "draft");
+    h.press(cx, "end", 1);
+    h.types(cx, " one");
+    h.until(cx, "the edits", |w, _| button(w, "held") == "FIRST one")
+        .await;
+    h.update(cx, |w, cx| {
+        let upper = w.active().page_node("upper").unwrap();
+        w.click_page(w.tabs().id(0).unwrap(), upper, cx);
+    });
+    h.until(cx, "the page's write", |w, _| {
+        button(w, "held") == "FIRST ONE"
+    })
+    .await;
+    h.frame(cx, |w, _| {
+        assert!(field_focused(w, "draft"));
+        assert_eq!(field_text(w, "draft"), "FIRST one");
+    });
+    // The caret did not move either.
+    h.types(cx, "!");
+    h.frame(cx, |w, _| assert_eq!(field_text(w, "draft"), "FIRST one!"));
+
+    // A select shows its options as a list; a click chooses one.
+    let large = h.update(cx, |w, _| option_id(w, "size", "l"));
+    h.click(cx, large);
+    assert_eq!(
+        h.update(cx, |w, _| shown(w, "size")),
+        Some(rweb_view::ControlValue::Chosen(Some("l".into())))
+    );
+}
+
+#[gpui_kit::test]
+async fn a_disabled_field_takes_no_typing_and_the_window_keeps_its_shortcuts(
+    cx: &mut TestAppContext,
+) {
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    fixture::serve(&server, "/draft", "/draft", CapabilityMask::EMPTY);
+    server.answer("/a", scripted::Answer::frames(&doc_bytes("/a", "A")));
+    go(&h, cx, "/draft");
+    h.ready(cx).await;
+    // The page turns its input off while the user is in it.
+    h.click(cx, "draft");
+    h.press(cx, "end", 1);
+    h.press(cx, "backspace", 5);
+    h.types(cx, "OFF");
+    h.until(cx, "the input to be off", |w, _| button(w, "held") == "OFF")
+        .await;
+    h.types(cx, "x");
+    h.frame(cx, |w, _| assert_eq!(field_text(w, "draft"), "OFF"));
+    // Another page: the field that had the focus is gone, and the window's keys still work.
+    go(&h, cx, "/a");
+    h.ready(cx).await;
+    h.press(cx, "secondary-t", 1);
+    assert_eq!(h.update(cx, |w, _| w.tabs().len()), 2);
 }
 
 #[gpui_kit::test]

@@ -91,6 +91,8 @@ fn dump(tree: &Tree, id: NodeId, depth: usize, out: &mut Vec<String>) {
                 style_line(&style)
             ));
         }
+        // The fixture's pages here have no controls.
+        control => out.push(format!("{pad}{control:?}")),
     }
     for &c in n.children() {
         dump(tree, c, depth + 1, out);
