@@ -51,14 +51,15 @@ pub(crate) fn compute(dir: &Path) -> Result<Identity, String> {
     let mut hasher = blake3::Hasher::new_derive_key(CONTEXT);
     let mut total: u64 = 0;
     for (rel, path) in &files {
-        let bytes = std::fs::read(path)
-            .map_err(|e| format!("`{rel}` cannot be read for the build identity: {e}"))?;
-        total += bytes.len() as u64;
+        let unreadable = |e| format!("`{rel}` cannot be read for the build identity: {e}");
+        // The size is checked before anything of the file is read.
+        total = total.saturating_add(std::fs::metadata(path).map_err(unreadable)?.len());
         if total > MAX_BYTES {
             return Err(format!(
                 "the crate's source is larger than the {MAX_BYTES} bytes the build identity covers"
             ));
         }
+        let bytes = std::fs::read(path).map_err(unreadable)?;
         let bytes = normalized(bytes);
         hasher.update(&(rel.len() as u64).to_le_bytes());
         hasher.update(rel.as_bytes());
@@ -220,7 +221,9 @@ mod tests {
         let a = Scratch::app();
         let before = id(&a).hash;
         for (rel, bytes) in [
-            ("src/orders/mod.rs", &b"pub fn page() { }\n"[..]),
+            // The same length: only the text differs.
+            ("src/orders/mod.rs", &b"pub fn cage() {}\n"[..]),
+            ("src/lib.rs", b"pub mod orders; \n"),
             ("Cargo.toml", b"[package]\nname = \"app2\"\n"),
             ("src/new.txt", b"a file no module names"),
         ] {
@@ -275,6 +278,10 @@ mod tests {
             b.write(&format!("src/m/{i}.rs"), b"");
         }
         assert!(compute(&b.0).unwrap_err().contains("source files"));
+        let c = Scratch::app();
+        let big = std::fs::File::create(c.0.join("src/big.bin")).unwrap();
+        big.set_len(MAX_BYTES).unwrap();
+        assert!(compute(&c.0).unwrap_err().contains("is larger than"));
         let missing = Scratch::new();
         assert!(compute(&missing.0).unwrap_err().contains("Cargo.toml"));
     }
