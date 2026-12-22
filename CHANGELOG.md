@@ -473,6 +473,21 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `tools/rweb-bench`: Chrome's "interactive" clock (the shell's mark) and `--shell-check`,
     the shell in headless Chrome against the example server and a guest that loops forever,
     with a cold load's requests from Chrome's network log and the keyboard path.
+- A server SDK in TypeScript for Node (`sdk/typescript`, a private package with no runtime
+  dependencies; Node 20 or later): the view format's producer side written a second time, its
+  tables generated from `vocabulary.json` (`npm run generate`; `npm run check-generated`
+  fails on stale ones), checked against the conformance vectors and, on generated trees,
+  against the Rust producer (`crates/rweb-view/tests/typescript.rs`): elements to build a
+  tree with, canonical snapshots, the producer's patches, the retained tree, the text forms
+  and the same HTML; frame streams at protocol major 2 with the first frame as a zstd frame
+  (Node's own zstd where it has one, raw blocks otherwise); negotiation, route patterns with
+  checked parameters and every answer of a page without a guest module as the Rust server
+  gives it, served by Node's `http` module. `examples/node-pages` is one page written with it;
+  `apps/rweb-browser/tests/node_pages.rs` loads it in the client runtime next to the same page
+  served by the Rust server. CI runs the package on Node 20 and 24.
+- `docs/VIEW.md` defines a tree's HTML (section 13); `docs/PROTOCOL.md` says which of several
+  equally specific media ranges counts, the qvalue forms `0.` and `1.`, how several `Accept`
+  headers combine, and exactly what a page's HTML holds.
 
 ### Changed
 
