@@ -4,8 +4,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { box, button, text } from "../src/elements.js";
+import { box, button, form, text, text_area } from "../src/elements.js";
 import { sameHost, sequenceNumber } from "../src/exchange.js";
+import { DEFAULT_LIMITS } from "../src/limits.js";
 import { livePage } from "../src/live.js";
 import { Site } from "../src/site.js";
 import { Client, direct, event, events, HOST, ORIGIN, siteRequest } from "./client.js";
@@ -121,18 +122,43 @@ test("a body that did not arrive whole is not applied, and one over the bound en
   assert.equal(cut.status, 400);
   assert.equal(await c.click("add"), "quiet");
   assert.equal(c.text("n"), "1");
-  let limit = 0;
-  const over = await site.answer({
-    ...siteRequest(c.request(2)),
-    body: async (n) => {
-      limit = n;
-      return "too_large";
-    },
-  });
-  assert.equal(limit, 1 << 20);
+  const over = await site.answer(siteRequest(c.request(2, new Uint8Array((1 << 20) + 65))));
   assert.equal(over.status, 200);
-  assert.deepEqual(c.take(over.body), { why: 2, message: "the request is over the limit of 1048576 bytes" });
+  assert.deepEqual(c.take(over.body), { why: 2, message: "the request is over the limit of 1048640 bytes" });
   assert.equal((await c.send(c.request(3))).status, 410);
+});
+
+test("the largest form a browser submits is taken, and one byte more ends the page", async () => {
+  const names = Array.from({ length: 17 }, (_, i) => `n${i}`);
+  const site = new Site(
+    [
+      livePage({
+        route: "/",
+        start: () => 0,
+        render: (n: number) => box({}, text(String(n), { key: "n" }), form({ key: "f" }, ...names.map((name) => text_area("", { key: name, name })), button({ submits: true }, text("Send")))),
+        on: { submit: { f: (_, e) => names.reduce((n, name) => n + e.text(name).length, 0) } },
+      }),
+    ],
+    { zstd: "raw", log: () => {} },
+  );
+  const { maxInputBytes, maxSubmitBytes } = DEFAULT_LIMITS;
+  // A submit whose payload is `bytes` long: every field full but the last, which holds the rest.
+  const submit = (c: Client, bytes: number) => {
+    const make = (last: number) =>
+      event.submit(
+        c.id("f"),
+        names.map((name, i) => ({ node: c.id(name), name, edits: 1, state: { text: "x".repeat(i < 15 ? maxInputBytes : i === 15 ? last : 0) } })),
+      );
+    // Its own tag and length come to four bytes at this size.
+    const e = make(maxInputBytes / 2 + bytes + 4 - make(maxInputBytes / 2).length);
+    assert.equal(e.length, bytes + 4);
+    return events(e);
+  };
+  const c = await new Client(direct(site)).load("/");
+  assert.equal(await c.post(submit(c, maxSubmitBytes)), "quiet");
+  assert.ok(Number(c.text("n")) > 15 * maxInputBytes);
+  const end = await c.post(submit(c, maxSubmitBytes + 1));
+  assert.ok(typeof end === "object" && end.why === 2, JSON.stringify(end));
 });
 
 test("the body of a request that fails a check before it is never read", async () => {

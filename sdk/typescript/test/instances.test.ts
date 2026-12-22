@@ -102,7 +102,7 @@ test("a number is applied once: the next one, again, an older one, one ahead", a
 
 test("a request that breaks the exchange ends the instance, whatever it was doing", async () => {
   for (const [body, message] of [
-    ["too_large", /over the limit of 1048576 bytes/],
+    ["too_large", /over the limit of 1048640 bytes/],
     [Uint8Array.of(2, 0), /start_record/],
     [Uint8Array.of(4, 9), /length_past_end/],
     [events(event.click(0)), /zero_id/],

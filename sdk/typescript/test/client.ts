@@ -198,9 +198,10 @@ export async function concatAnswer(a: Answer): Promise<Uint8Array> {
   return concat(parts);
 }
 
-/** A request as a site reads it. */
+/** A request as a site reads it, its body bounded as a server bounds it. */
 export function siteRequest(req: Parameters<Send>[0]): SiteRequest {
-  return { method: req.method, path: req.path, headers: new Map(Object.entries(req.headers).map(([k, v]) => [k, [v]])), body: async () => req.body ?? new Uint8Array() };
+  const body = req.body ?? new Uint8Array();
+  return { method: req.method, path: req.path, headers: new Map(Object.entries(req.headers).map(([k, v]) => [k, [v]])), body: async (limit) => (body.length > limit ? "too_large" : body) };
 }
 
 /** Sends to `site` without HTTP. */

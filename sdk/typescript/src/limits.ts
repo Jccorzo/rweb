@@ -54,7 +54,7 @@ export interface PageLimits {
   readonly answerBound: number;
   /** Outputs in one answer. */
   readonly maxAnswerOutputs: number;
-  /** Bytes of the body of an events request. */
+  /** Bytes of the body of an events request. Under the default, a page ends when its user submits a form that the browser had no reason to refuse. */
   readonly maxBodyBytes: number;
   /** Events in one events request, and events of a page waiting for the handler that runs. */
   readonly maxEvents: number;
@@ -71,7 +71,8 @@ export const DEFAULT_PAGE_LIMITS: PageLimits = Object.freeze({
   sweepEvery: 30_000,
   answerBound: 3_000,
   maxAnswerOutputs: 64,
-  maxBodyBytes: 1 << 20,
+  // The largest submit, and room for its record and the one it goes in.
+  maxBodyBytes: DEFAULT_LIMITS.maxSubmitBytes + 64,
   maxEvents: 256,
   maxRequests: 64,
   maxQueuedBytes: 4 << 20,
