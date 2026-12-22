@@ -458,7 +458,9 @@ vocabulary level it appeared in, and a description. Tags are only ever added:
 
 <!-- vocabulary: generated from crates/rweb-view/vocabulary.json -->
 
-Vocabulary level 3.
+Vocabulary level 4.
+
+A `url` value holds ASCII letters, ASCII digits and `-._~:/?#[]@!$&'()*+,;=%`, and no other character; one that names a scheme names `http`, `https`, `mailto`.
 
 Operations (record tags of a batch):
 
@@ -502,6 +504,14 @@ Elements:
 | 9 | `radio_group` | children | `box` | 3 | A group of radio choices: its children are options, its state the `value` of the one chosen. |
 | 10 | `select` | children | `box` | 3 | A choice of one option out of a list: its children are options, its state the `value` of the one chosen. |
 | 11 | `option` | text | `text` | 3 | One choice of a select or radio group: its text is its label, its `value` what a change and a submit carry. |
+| 12 | `paragraph` | children | `box` | 4 | A paragraph: its children are inline runs (`text`, `strong`, `emphasis`, `code`, `link`), which flow and wrap as one text. |
+| 13 | `heading` | children | `box` | 4 | A heading of the level its `heading_level` says; its children are inline runs, as a paragraph's. |
+| 14 | `strong` | text | `text` | 4 | A run of strong text in a paragraph or heading. |
+| 15 | `emphasis` | text | `text` | 4 | A run of emphasized text in a paragraph or heading. |
+| 16 | `code` | text | `text` | 4 | A run of code in a paragraph or heading. |
+| 17 | `link` | text | `text` | 4 | A run of text in a paragraph or heading that leads to its `href`: the browser follows it, and the page is not asked. |
+| 18 | `image` | text | `text` | 4 | The image at its `src`, in a box of its `image_width` and `image_height`; its text is its alternative text (empty for a decoration). |
+| 19 | `link_box` | children | `box` | 4 | A box that leads, as a whole, to its `href`: the browser follows it, and the page is not asked. |
 
 Properties (a reader that does not know a property may skip it when its tag is odd):
 
@@ -542,6 +552,11 @@ Properties (a reader that does not know a property may skip it when its tag is o
 | 65 | `pending` | `bool` | 3 | A button shown busy: it sends nothing until the producer clears it. |
 | 67 | `submits` | `bool` | 3 | A button that submits its form instead of sending a click. |
 | 69 | `report` | `enum:report` | 3 | When a text input reports its value to the page (`submit` when absent). |
+| 71 | `href` | `url` | 4 | Where a `link` or `link_box` leads. Both must have one. |
+| 73 | `heading_level` | `count` | 4 | A heading's level, 1 to 6. Every heading must have one. |
+| 75 | `src` | `url` | 4 | Where an image's bytes are. Every image must have one. |
+| 77 | `image_width` | `count` | 4 | An image's own width, in pixels: its box has it before the bytes arrive. Every image must have one. |
+| 79 | `image_height` | `count` | 4 | An image's own height, in pixels: its box has it before the bytes arrive. Every image must have one. |
 
 Enumerated values:
 

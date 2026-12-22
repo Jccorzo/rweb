@@ -3,6 +3,7 @@
 use std::fmt;
 
 use crate::op::NodeId;
+use crate::url::UrlError;
 use crate::vocab::Prop;
 
 /// A refused batch (or event sequence): what was wrong, and where.
@@ -43,6 +44,25 @@ pub enum ErrorKind {
     BadValue {
         /// The property.
         prop: Prop,
+    },
+    /// A URL a page may not lead to or load.
+    BadUrl {
+        /// The property.
+        prop: Prop,
+        /// What is wrong with it.
+        why: UrlError,
+    },
+    /// A number outside the range its property takes: a heading's level, or an image's width
+    /// or height (at most [`crate::Limits::max_image_side`]).
+    OutOfRange {
+        /// The property.
+        prop: Prop,
+        /// The number.
+        value: u32,
+        /// The least it may be.
+        min: u32,
+        /// The most it may be.
+        max: u32,
     },
     /// A record with a tag this reader does not know and may not skip.
     UnknownRecord {
@@ -142,6 +162,27 @@ pub enum ErrorKind {
         /// The limit.
         limit: usize,
     },
+    /// A URL longer than the limit.
+    UrlTooLong {
+        /// Its size.
+        bytes: usize,
+        /// The limit.
+        limit: usize,
+    },
+    /// A paragraph or heading would hold more inline runs than the limit.
+    TooManyRuns {
+        /// The paragraph or heading.
+        node: NodeId,
+        /// The limit.
+        limit: usize,
+    },
+    /// The tree would hold more images than the limit.
+    TooManyImages {
+        /// How many it would hold.
+        images: usize,
+        /// The limit.
+        limit: usize,
+    },
 
     // ---- the tree
     /// A create names a node that exists.
@@ -177,9 +218,18 @@ pub enum ErrorKind {
     /// A node left outside the tree at the end of the batch.
     Unattached(NodeId),
     /// A node where its element may not be: an option outside a select or radio group,
-    /// anything but an option in one, a form inside a form, or a button or control inside a
-    /// button, checkbox or switch.
+    /// anything but an option in one, a form inside a form, a button, control or link inside
+    /// a button, checkbox or switch, an inline run outside a paragraph or heading, anything
+    /// but a run in one, or something the user acts on inside a link.
     Misplaced(NodeId),
+    /// A node without a property its element must have: a link without its `href`, a heading
+    /// without its level, an image without its `src`, width or height.
+    MissingProperty {
+        /// The node.
+        node: NodeId,
+        /// The property.
+        prop: Prop,
+    },
     /// A control named like an earlier control of the same form.
     DuplicateName {
         /// The later control.
@@ -222,6 +272,8 @@ impl ErrorKind {
             Self::TrailingBytes => "trailing_bytes",
             Self::InvalidUtf8 => "invalid_utf8",
             Self::BadValue { .. } => "bad_value",
+            Self::BadUrl { .. } => "bad_url",
+            Self::OutOfRange { .. } => "out_of_range",
             Self::UnknownRecord { .. } => "unknown_record",
             Self::UnknownProperty { .. } => "unknown_property",
             Self::PropertiesOutOfOrder { .. } => "properties_out_of_order",
@@ -249,7 +301,11 @@ impl ErrorKind {
             Self::BadState => "bad_state",
             Self::SubmitTooLarge { .. } => "submit_too_large",
             Self::TooManyControls { .. } => "too_many_controls",
+            Self::UrlTooLong { .. } => "url_too_long",
+            Self::TooManyRuns { .. } => "too_many_runs",
+            Self::TooManyImages { .. } => "too_many_images",
             Self::Misplaced(_) => "misplaced",
+            Self::MissingProperty { .. } => "missing_property",
             Self::DuplicateName { .. } => "duplicate_name",
             Self::EditsBackwards { .. } => "edits_backwards",
             Self::EditsAhead { .. } => "edits_ahead",
@@ -273,6 +329,23 @@ impl fmt::Display for ErrorKind {
                 "property `{}` does not hold a {}",
                 prop.name(),
                 prop.ty().name()
+            ),
+            Self::BadUrl { prop, why } => {
+                write!(
+                    f,
+                    "property `{}` is not a URL it may be: {why}",
+                    prop.name()
+                )
+            }
+            Self::OutOfRange {
+                prop,
+                value,
+                min,
+                max,
+            } => write!(
+                f,
+                "property `{}` is {value}, not {min} to {max}",
+                prop.name()
             ),
             Self::UnknownRecord { tag } => write!(f, "record {tag} is unknown and not skippable"),
             Self::UnknownProperty { tag } => {
@@ -337,7 +410,23 @@ impl fmt::Display for ErrorKind {
             Self::TooManyControls { form, limit } => {
                 write!(f, "form {form} would hold more than {limit} named controls")
             }
+            Self::UrlTooLong { bytes, limit } => {
+                write!(f, "a URL of {bytes} bytes is longer than {limit}")
+            }
+            Self::TooManyRuns { node, limit } => {
+                write!(f, "node {node} would hold more than {limit} runs of text")
+            }
+            Self::TooManyImages { images, limit } => {
+                write!(f, "the tree would have {images} images, more than {limit}")
+            }
             Self::Misplaced(id) => write!(f, "node {id} is where its element may not be"),
+            Self::MissingProperty { node, prop } => {
+                write!(
+                    f,
+                    "node {node} has no `{}`, which it must have",
+                    prop.name()
+                )
+            }
             Self::DuplicateName { node, form } => {
                 write!(
                     f,

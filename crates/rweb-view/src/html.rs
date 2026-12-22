@@ -12,14 +12,22 @@
 //! led by an `input type="checkbox"` (a switch's with `role="switch"`) before its children.
 //! The lead `input` is part of its node's element: it has no node id of its own.
 //!
+//! Text is the platform's own too: a paragraph is a `p`, a heading an `h1` to `h6` by its
+//! level, strong text a `strong`, emphasis an `em`, code a `code`, a link in text an `a`; an
+//! image is an `img` whose text is its `alt`, and a box that is a link is an `a` around its
+//! children. So a page's links work without any script. A `href` or `src` holds a
+//! [`crate::url::Url`], which only a check makes: this module cannot write a URL a reader
+//! would refuse.
+//!
 //! Attributes come from a fixed list ([`ATTRIBUTES`], [`LEAD_ATTRIBUTES`]), each one function
 //! of the node's properties (and, for an option, its list's), with values the page cannot turn
-//! into markup or URLs: `class` (`rweb-box`, `rweb-error` for an alert, `rweb-unknown`, or the
-//! control's), `style` (only declarations [`css`] writes; colors only in hex form),
+//! into markup: `class` (`rweb-box`, `rweb-error` for an alert, `rweb-unknown`, or the
+//! element's own), `style` (only declarations [`css`] writes; colors only in hex form),
 //! `data-rweb-id` (the author's id), `role`, `tabindex="0"` on a box with a click handler (so
 //! it is reachable from the keyboard), `aria-label`, and the controls' own (`type`, `name`,
 //! `value`, `placeholder`, `maxlength`, `required`, `readonly`, `disabled`, `checked`,
-//! `selected`, `aria-busy`, `method`). They are what the producer wrote: what the user
+//! `selected`, `aria-busy`, `method`), a link's `href`, and an image's `src`, `alt`, `width`
+//! and `height`. They are what the producer wrote: what the user
 //! changed since lives in the elements' properties (`value`, `checked`), never in markup.
 //! Every element also has [`NODE_ATTRIBUTE`], its node id, first.
 //!
@@ -42,7 +50,7 @@ pub const LEAD_TAG: &str = "input";
 pub const NODE_ATTRIBUTE: &str = "data-rweb-node";
 
 /// The attributes [`shape`] may give an element, in the order it gives them.
-pub const ATTRIBUTES: [&str; 18] = [
+pub const ATTRIBUTES: [&str; 23] = [
     "class",
     "style",
     "data-rweb-id",
@@ -61,6 +69,11 @@ pub const ATTRIBUTES: [&str; 18] = [
     "selected",
     "aria-busy",
     "checked",
+    "href",
+    "src",
+    "alt",
+    "width",
+    "height",
 ];
 
 /// The attributes [`shape`] may give a lead element, in the order it gives them.
@@ -78,7 +91,9 @@ pub const BOOLEAN_ATTRIBUTES: [&str; 5] =
 pub enum TextAt {
     /// Its `value` attribute (a single-line input: an `input` holds no content).
     Value,
-    /// A text node, its only child (a multi-line input, an option).
+    /// Its `alt` attribute (an image).
+    Alt,
+    /// A text node, its only child (a multi-line input, an option, a run of a paragraph).
     Child,
 }
 
@@ -99,13 +114,18 @@ pub struct Shape {
 impl Shape {
     /// Whether its element has no content and no end tag.
     pub fn is_void(&self) -> bool {
-        self.tag == "input"
+        is_void(self.tag)
     }
 
     /// How many DOM children come before the node's own children: one for a lead element.
     pub fn offset(&self) -> usize {
         usize::from(self.lead.is_some())
     }
+}
+
+/// Whether an element of `tag`, one of this module's, has no content and no end tag.
+pub fn is_void(tag: &str) -> bool {
+    matches!(tag, "input" | "img")
 }
 
 /// What node `id` of `tree` is in HTML (`None` for a node that is text, or not in the tree).
@@ -207,6 +227,62 @@ pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
             flag(&mut a, "disabled", p.disabled() == Some(true));
             plain("select", a)
         }
+        Some(Element::Paragraph) => plain("p", text_attrs(p, "rweb-text", "margin:0;")),
+        Some(Element::Heading) => {
+            let tag = match p.heading_level() {
+                Some(1) | None => "h1",
+                Some(2) => "h2",
+                Some(3) => "h3",
+                Some(4) => "h4",
+                Some(5) => "h5",
+                Some(_) => "h6",
+            };
+            plain(tag, text_attrs(p, "rweb-heading", "margin:0;"))
+        }
+        Some(kind @ (Element::Strong | Element::Emphasis | Element::Code)) => run(
+            match kind {
+                Element::Strong => "strong",
+                Element::Emphasis => "em",
+                _ => "code",
+            },
+            id_attrs(p),
+        ),
+        Some(Element::Link) => {
+            let mut a = vec![("class", "rweb-link".to_owned())];
+            a.extend(id_attrs(p));
+            if let Some(label) = p.label() {
+                a.push(("aria-label", label.to_owned()));
+            }
+            href(&mut a, p);
+            run("a", a)
+        }
+        Some(Element::LinkBox) => {
+            // A box that leads somewhere looks like a box: its text is not a link's.
+            let base = "display:block;color:inherit;text-decoration:none;";
+            let mut a = text_attrs(p, "rweb-link-box", base);
+            href(&mut a, p);
+            plain("a", a)
+        }
+        Some(Element::Image) => {
+            // Its box is there before its bytes, and stays when they do not come.
+            let base = "display:block;max-width:100%;object-fit:contain;";
+            let mut a = text_attrs(p, "rweb-image", base);
+            if let Some(src) = p.src() {
+                a.push(("src", src.to_string()));
+            }
+            a.push(("alt", node.text().unwrap_or("").to_owned()));
+            for (name, side) in [("width", p.image_width()), ("height", p.image_height())] {
+                if let Some(px) = side {
+                    a.push((name, px.to_string()));
+                }
+            }
+            Shape {
+                tag: "img",
+                attrs: a,
+                lead: None,
+                text: Some(TextAt::Alt),
+            }
+        }
         Some(Element::Option) => {
             let value = p.value().unwrap_or("");
             let list = parent.filter(|l| {
@@ -253,6 +329,42 @@ pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
 /// for a node that is text): [`shape`]'s.
 pub fn attrs(tree: &Tree, id: NodeId) -> Option<Vec<(&'static str, String)>> {
     shape(tree, id).map(|s| s.attrs)
+}
+
+/// An inline run: its text in a `tag`.
+fn run(tag: &'static str, attrs: Vec<(&'static str, String)>) -> Shape {
+    Shape {
+        tag,
+        attrs,
+        lead: None,
+        text: Some(TextAt::Child),
+    }
+}
+
+/// An inline run's attributes: its author's id. It draws no box, so it has no style.
+fn id_attrs(p: &Props) -> Vec<(&'static str, String)> {
+    p.key()
+        .map(|key| ("data-rweb-id", key.to_owned()))
+        .into_iter()
+        .collect()
+}
+
+/// Where a link leads.
+fn href(a: &mut Vec<(&'static str, String)>, p: &Props) {
+    if let Some(url) = p.href() {
+        a.push(("href", url.to_string()));
+    }
+}
+
+/// What a control has ([`control_attrs`]), with `base` before the node's own style: what makes
+/// the platform's element look as the view format says.
+fn text_attrs(p: &Props, class: &str, base: &str) -> Vec<(&'static str, String)> {
+    let mut a = control_attrs(p, class, None);
+    match a.iter_mut().find(|(n, _)| *n == "style") {
+        Some((_, style)) => style.insert_str(0, base),
+        None => a.insert(1, ("style", base.to_owned())),
+    }
+    a
 }
 
 /// Puts `a` in [`ATTRIBUTES`] order.
@@ -354,8 +466,20 @@ pub fn affected(prop: Prop) -> &'static [&'static str] {
         Prop::Pending => &["disabled", "aria-busy"],
         Prop::Submits => &["type"],
         Prop::Edits | Prop::Report => &[],
+        Prop::Href => &["href"],
+        Prop::Src => &["src"],
+        Prop::ImageWidth => &["width"],
+        Prop::ImageHeight => &["height"],
+        // Its element: see [`retags`].
+        Prop::HeadingLevel => &[],
         _ => &["style"],
     }
+}
+
+/// Whether a change to property `prop` changes the tag of the node's element: a DOM replaces
+/// the element, keeping its children.
+pub fn retags(prop: Prop) -> bool {
+    prop == Prop::HeadingLevel
 }
 
 /// The inline style of a box with properties `p`: one declaration group per property, in tag

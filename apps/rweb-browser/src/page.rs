@@ -306,6 +306,14 @@ pub fn draw(node: &Node) -> Draw<'_> {
             value: p.value().unwrap_or(""),
             disabled,
         },
+        // As a browser of an older level draws them.
+        Some(kind) => match node.text() {
+            Some(text) => Draw::Text(text),
+            None => {
+                debug_assert_eq!(kind.fallback(), Some(Element::Box));
+                Draw::Box(style())
+            }
+        },
         None => Draw::Children,
     }
 }

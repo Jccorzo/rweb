@@ -263,8 +263,102 @@ insert 1 2 300
                 ),
             ],
         },
+        Source {
+            file: "09-text-and-links.json",
+            about: "Every element and property of text, links and images, each element created with the fallback it declares, in the canonical order; then what a reader refuses: a run outside a paragraph, a box inside one, a link inside a link, a link inside a button, a heading's level out of range, an image without its height, a link that loses its URL, a URL with a scheme no page may use, one that hides it behind a tab, and one that names another host without a scheme. The last step shows the tree still takes patches.",
+            steps: vec![
+                Step {
+                    name: "a page of text, links and an image",
+                    snapshot: true,
+                    canonical: true,
+                    input: Input::Ops(TEXT),
+                },
+                patch(
+                    "a run outside a paragraph",
+                    "create 20 strong fallback=text\ninsert 1 0 20",
+                ),
+                patch("a box inside a paragraph", "create 20 box\ninsert 4 0 20"),
+                patch("a link inside a link", "insert 11 0 4"),
+                patch(
+                    "a link inside a button",
+                    "create 20 button fallback=box\ninsert 1 0 20\ninsert 20 0 11",
+                ),
+                patch("a heading of level seven", "set 2 heading_level=7"),
+                patch(
+                    "an image without its height",
+                    "create 20 image fallback=text\nset 20 src=\"/a.png\" image_width=4\ninsert 1 0 20",
+                ),
+                patch("a link that loses its URL", "clear 9 href"),
+                Step {
+                    name: "a URL with a scheme no page may use",
+                    snapshot: false,
+                    canonical: false,
+                    // set 9 href="javascript:x"
+                    input: Input::Bytes("040f09470c6a6176617363726970743a78"),
+                },
+                Step {
+                    name: "a scheme behind a tab",
+                    snapshot: false,
+                    canonical: false,
+                    // set 9 href="java\tscript:x"
+                    input: Input::Bytes("041009470d6a617661097363726970743a78"),
+                },
+                Step {
+                    name: "another host without a scheme",
+                    snapshot: false,
+                    canonical: false,
+                    // set 10 src="//other.test/a.png"
+                    input: Input::Bytes("04150a4b122f2f6f746865722e746573742f612e706e67"),
+                },
+                patch(
+                    "the tree still takes patches",
+                    "set 2 heading_level=3\nset 9 href=\"?page=2#list\"\ntext 6 \"unpaid\"\ninsert 4 0 9",
+                ),
+            ],
+        },
     ]
 }
+
+const TEXT: &str = r#"
+create 1 box
+set 1 flow=column gap=8px
+root 1
+create 2 heading fallback=box
+set 2 key="title" heading_level=1
+insert 1 0 2
+create 3 text
+text 3 "Order 7"
+insert 2 0 3
+create 4 paragraph fallback=box
+set 4 text_size=14px
+insert 1 1 4
+create 5 text
+text 5 "It is "
+insert 4 0 5
+create 6 strong fallback=text
+text 6 "paid"
+insert 4 1 6
+create 7 emphasis fallback=text
+text 7 " and sent"
+insert 4 2 7
+create 8 code fallback=text
+text 8 "A-7"
+insert 4 3 8
+create 9 link fallback=text
+set 9 label="All orders" href="/orders?page=1"
+text 9 "back"
+insert 4 4 9
+create 10 image fallback=text
+set 10 corner_radius=4px src="/chair.png" image_width=320 image_height=200
+text 10 "A green chair"
+insert 1 2 10
+create 11 link_box fallback=box
+set 11 padding_top=8px href="https://shop.test/chairs"
+insert 1 3 11
+create 12 text
+text 12 "More chairs"
+insert 11 0 12
+"#;
 
 const CONTROLS: &str = r#"
 create 1 form fallback=box
