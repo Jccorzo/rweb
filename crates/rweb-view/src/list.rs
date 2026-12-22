@@ -21,11 +21,11 @@ pub const UNITS: i64 = 64;
 
 /// How far around the view rows are needed, in heights of the view: when one of them is not
 /// there, the page is asked.
-pub const MARGIN: i64 = 1;
+pub const MARGIN: i64 = 2;
 
 /// How far around the view the page is asked for rows, in heights of the view. The distance
 /// between the two is how far the user scrolls between one question and the next.
-pub const OVERSCAN: i64 = 2;
+pub const OVERSCAN: i64 = 3;
 
 /// Rows per chunk: a row's place is the sum of the chunks before its own and of the rows before
 /// it in its own.
@@ -479,8 +479,8 @@ mod tests {
         assert_eq!(h.chunks.len(), 1);
     }
 
-    /// A list of 1000 rows of 20 pixels, in a view of 100 pixels: 5 rows, of which 15 are
-    /// needed and 25 asked for.
+    /// A list of 1000 rows of 20 pixels, in a view of 100 pixels: 5 rows show, 25 are needed and
+    /// 35 asked for.
     fn list() -> ListRows {
         let mut l = ListRows::new();
         l.declare(1000, 20 * PX);
@@ -499,68 +499,68 @@ mod tests {
     #[test]
     fn rows_are_asked_for_once_when_one_the_view_needs_is_not_held() {
         let mut l = list();
-        // At the top, 10 rows are needed and 15 asked for.
-        assert_eq!(wanted(&mut l, &[], 0), Some(rows(0, 14)));
+        // At the top, 15 rows are needed and 20 asked for.
+        assert_eq!(wanted(&mut l, &[], 0), Some(rows(0, 19)));
         // Until the reader says it asked, it did not.
-        assert_eq!(wanted(&mut l, &[], 0), Some(rows(0, 14)));
-        l.asked(rows(0, 14));
+        assert_eq!(wanted(&mut l, &[], 0), Some(rows(0, 19)));
+        l.asked(rows(0, 19));
         assert_eq!(wanted(&mut l, &[], 0), None);
-        let first = held(rows(0, 14));
+        let first = held(rows(0, 19));
         assert_eq!(wanted(&mut l, &first, 0), None);
-        // The rows needed are held until the view moved by as much as one overscan is past the
+        // The rows needed are held until the view moved by as much as the overscan is past the
         // margin.
         assert_eq!(wanted(&mut l, &first, 100), None);
-        assert_eq!(wanted(&mut l, &first, 101), Some(rows(0, 20)));
+        assert_eq!(wanted(&mut l, &first, 101), Some(rows(0, 25)));
         // A row missing in the middle is a row missing.
         let holes: Vec<u32> = first.iter().copied().filter(|r| *r != 7).collect();
-        assert_eq!(wanted(&mut l, &holes, 0), Some(rows(0, 14)));
+        assert_eq!(wanted(&mut l, &holes, 0), Some(rows(0, 19)));
     }
 
     #[test]
     fn a_newer_range_is_asked_for_while_the_answer_to_another_is_on_its_way() {
         let mut l = list();
-        l.asked(rows(0, 14));
+        l.asked(rows(0, 19));
         // Far away: another question, not held back.
-        assert_eq!(wanted(&mut l, &[], 10_000), Some(rows(490, 514)));
-        l.asked(rows(490, 514));
+        assert_eq!(wanted(&mut l, &[], 10_000), Some(rows(485, 519)));
+        l.asked(rows(485, 519));
         assert_eq!(wanted(&mut l, &[], 10_000), None);
         // The answer to the first one comes: it is not what the view needs, which was asked for.
-        let first = held(rows(0, 14));
+        let first = held(rows(0, 19));
         assert_eq!(wanted(&mut l, &first, 10_000), None);
         // The user is back before the second one comes: what the view needs is there.
         assert_eq!(wanted(&mut l, &first, 0), None);
         // Then it comes, in place of the first.
-        let second = held(rows(490, 514));
-        assert_eq!(wanted(&mut l, &second, 0), Some(rows(0, 14)));
+        let second = held(rows(485, 519));
+        assert_eq!(wanted(&mut l, &second, 0), Some(rows(0, 19)));
         // It was held: asked for again when it is needed again and gone.
-        assert_eq!(wanted(&mut l, &first, 10_000), Some(rows(490, 514)));
+        assert_eq!(wanted(&mut l, &first, 10_000), Some(rows(485, 519)));
     }
 
     #[test]
     fn a_page_that_answers_with_less_is_not_asked_again_and_again() {
         let mut l = list();
-        l.asked(rows(0, 14));
+        l.asked(rows(0, 19));
         let some = held(rows(0, 4));
         assert_eq!(wanted(&mut l, &some, 0), None);
         // A list of another length was asked for nothing yet, nor was a page started again.
         l.declare(999, 20 * PX);
-        assert_eq!(wanted(&mut l, &some, 0), Some(rows(0, 14)));
-        l.asked(rows(0, 14));
+        assert_eq!(wanted(&mut l, &some, 0), Some(rows(0, 19)));
+        l.asked(rows(0, 19));
         l.restarted();
-        assert_eq!(wanted(&mut l, &some, 0), Some(rows(0, 14)));
+        assert_eq!(wanted(&mut l, &some, 0), Some(rows(0, 19)));
     }
 
     #[test]
     fn a_question_is_within_the_list_and_the_limit() {
         let mut l = list();
-        assert_eq!(wanted(&mut l, &[], 19_900), Some(rows(985, 999)));
+        assert_eq!(wanted(&mut l, &[], 19_900), Some(rows(980, 999)));
         // The list is below the view: its first rows are needed once the view is near.
-        assert_eq!(wanted(&mut l, &[], -201), None);
-        assert_eq!(wanted(&mut l, &[], -200), None);
-        assert_eq!(wanted(&mut l, &[], -199), Some(rows(0, 5)));
+        assert_eq!(wanted(&mut l, &[], -301), None);
+        assert_eq!(wanted(&mut l, &[], -300), None);
+        assert_eq!(wanted(&mut l, &[], -299), Some(rows(0, 5)));
         // And above it.
-        assert_eq!(wanted(&mut l, &[], 20_100), None);
-        assert_eq!(wanted(&mut l, &[], 20_099), Some(rows(994, 999)));
+        assert_eq!(wanted(&mut l, &[], 20_200), None);
+        assert_eq!(wanted(&mut l, &[], 20_199), Some(rows(994, 999)));
         // At most so many rows, those around the middle of the view; the ones needed are cut
         // alike, so the answer is what was needed.
         let few = |l: &mut ListRows, held: &[u32], max| {
@@ -662,7 +662,7 @@ mod tests {
         // Only the rows that show are asked for, and those around them.
         let mut l = list();
         let part = through(&[(0, 100_000 * PX), (0, 100 * PX)]).unwrap();
-        assert_eq!(l.wanted(&[], part, 1000), Some(rows(0, 14)));
+        assert_eq!(l.wanted(&[], part, 1000), Some(rows(0, 19)));
     }
 
     #[test]

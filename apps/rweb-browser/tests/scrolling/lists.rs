@@ -179,7 +179,7 @@ async fn scroll_through_the_rows(cx: &mut TestAppContext, on: On) {
     assert_eq!(times, 2);
     let holds = h.update(cx, |w, _| held(w));
     assert_eq!(holds, (first..=last).collect::<Vec<_>>());
-    assert!(holds.len() < 80, "{}", holds.len());
+    assert!(holds.len() < 120, "{}", holds.len());
 
     // On a little: what it holds is enough, and what is drawn moves by as much.
     wheel(h, cx, 100.);
@@ -285,8 +285,8 @@ async fn scroll_the_rows_in_a_container(cx: &mut TestAppContext, on: On) {
         turn(cx, down);
         let rows = full(h, cx, "around").await;
         let holds = h.update(cx, |w, _| held(w));
-        // Two heights of the container on both sides of it, at the most.
-        assert!(holds.len() < 45, "{} rows for {}", holds.len(), rows.len());
+        // Three heights of the container on both sides of it, at the most.
+        assert!(holds.len() < 60, "{} rows for {}", holds.len(), rows.len());
     }
     assert_eq!(anchor(h, cx).block, 0, "the page is where it was");
     assert_eq!(anchor(h, cx).offset.floor_px(), 0);

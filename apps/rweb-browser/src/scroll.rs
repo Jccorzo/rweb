@@ -849,13 +849,13 @@ mod tests {
         let two = list(2, (1, 0), 10, 0..5) + &list(3, (1, 1), 1000, 0..5);
         s.sync(&tree(&two), true);
         lay(&mut s, |_, _| 20);
-        // The view shows 300 pixels: up to 600 below it are needed.
+        // The view shows 300 pixels: up to 600 below them are needed, and up to 900 asked for.
         assert_eq!(s.wanted(1000), Some((id(2), rows(0, 9))));
         assert_eq!(s.wanted(1000), Some((id(2), rows(0, 9))));
         s.asked(id(2), rows(0, 9));
-        // The second begins 300 pixels down: it is asked for what is within two views, to 900.
-        assert_eq!(s.wanted(1000), Some((id(3), rows(0, 29))));
-        s.asked(id(3), rows(0, 29));
+        // The second begins 300 pixels down: it is asked for what is within three views, to 1200.
+        assert_eq!(s.wanted(1000), Some((id(3), rows(0, 44))));
+        s.asked(id(3), rows(0, 44));
         assert_eq!(s.wanted(1000), None);
         // The answer to the first came; the user goes on before the second's.
         s.sync(
@@ -866,7 +866,7 @@ mod tests {
         assert_eq!(s.wanted(1000), None);
         s.wheel(&page, (px(0), px(2_300)));
         lay(&mut s, |_, _| 20);
-        assert_eq!(s.wanted(1000), Some((id(3), rows(70, 144))));
+        assert_eq!(s.wanted(1000), Some((id(3), rows(55, 159))));
         // Never more than a list may hold, around the middle of the view.
         assert_eq!(s.wanted(21), Some((id(3), rows(97, 117))));
         // Nobody is asked when nothing takes it.
@@ -1027,9 +1027,9 @@ mod tests {
             s.listed(id(3), px(0), (0..5).map(|r| (r, px(20))));
             s.laid(inner, rect(0, y, 400, 100), px(20_000));
         };
-        // In view: a hundred pixels of it show, and two hundred more are asked for.
+        // In view: a hundred pixels of it show, and three hundred more are asked for.
         lay(&mut s, 60);
-        assert_eq!(s.wanted(1000), Some((id(3), rows(0, 14))));
+        assert_eq!(s.wanted(1000), Some((id(3), rows(0, 19))));
         // Below what the page shows.
         lay(&mut s, 400);
         assert_eq!(s.wanted(1000), None);
@@ -1038,7 +1038,7 @@ mod tests {
         s.wheel(&[inner, AreaId::Page], (px(0), px(1_000)));
         lay(&mut s, 60);
         assert_eq!((s.offset(inner), s.anchor().block), (px(1_000), 0));
-        assert_eq!(s.wanted(1000), Some((id(3), rows(40, 64))));
+        assert_eq!(s.wanted(1000), Some((id(3), rows(35, 69))));
     }
 
     fn rows(first: u32, last: u32) -> RowRange {

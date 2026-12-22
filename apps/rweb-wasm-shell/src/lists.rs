@@ -491,25 +491,28 @@ mod tests {
     #[test]
     fn the_rows_that_show_are_asked_for_once_and_the_newer_ones_while_they_are_on_their_way() {
         let mut s = Shown::new();
-        // Ten rows are there: five of them show and as many below.
+        // Ten rows are there: five of them show, and ten below those are needed.
+        assert_eq!(s.draw(None, 50, true), [(2, rows(0, 19))]);
         assert_eq!(s.draw(None, 50, true), []);
-        assert_eq!(s.draw(None, 151, true), [(2, rows(0, 20))]);
+        s.patch(&put(2, 10, 10..20));
+        assert_eq!(s.draw(None, 150, true), []);
+        assert_eq!(s.draw(None, 151, true), [(2, rows(0, 25))]);
         assert_eq!(s.draw(None, 151, true), []);
-        assert_eq!(s.draw(None, 10_050, true), [(2, rows(490, 514))]);
+        assert_eq!(s.draw(None, 10_050, true), [(2, rows(485, 519))]);
         // It could not be asked (its first frame shows still): it is the next time.
         assert_eq!(s.draw(None, 50, true), []);
-        assert_eq!(s.draw(None, 12_050, false), [(2, rows(590, 614))]);
-        assert_eq!(s.draw(None, 12_050, true), [(2, rows(590, 614))]);
+        assert_eq!(s.draw(None, 12_050, false), [(2, rows(585, 619))]);
+        assert_eq!(s.draw(None, 12_050, true), [(2, rows(585, 619))]);
     }
 
     #[test]
     fn a_list_that_got_shorter_while_it_was_asked_is_asked_again() {
         let mut s = Shown::new();
-        assert_eq!(s.draw(None, 10_050, true), [(2, rows(490, 514))]);
+        assert_eq!(s.draw(None, 10_050, true), [(2, rows(485, 519))]);
         assert_eq!(s.draw(None, 10_050, true), []);
         // The page takes no question for rows it has no more, so nothing comes of that one.
         s.patch("set 2 total_rows=505");
-        assert_eq!(s.draw(None, 10_050, true), [(2, rows(490, 504))]);
+        assert_eq!(s.draw(None, 10_050, true), [(2, rows(485, 504))]);
         assert_eq!(s.draw(None, 10_050, true), []);
     }
 
@@ -520,9 +523,9 @@ mod tests {
         let end = 50 + 1000 * 20;
         let looks = s.fake.looks;
         s.fake.scroll.insert(Some(id(3)), 5000 * PX);
-        assert_eq!(s.draw(None, end, true), [(2, rows(990, 999))]);
+        assert_eq!(s.draw(None, end, true), [(2, rows(985, 999))]);
         assert_eq!(s.fake.looks, looks + 1);
-        assert_eq!(s.draw(None, end, true), [(4, rows(240, 264))]);
+        assert_eq!(s.draw(None, end, true), [(4, rows(235, 269))]);
         assert_eq!(s.draw(None, end, true), []);
         assert_eq!(s.fake.looks, looks + 1);
     }
@@ -530,11 +533,11 @@ mod tests {
     #[test]
     fn a_container_that_does_not_show_needs_no_rows() {
         let mut s = Shown::new();
+        s.lists.lists[0].1.rows.asked(rows(0, 999));
         assert_eq!(s.draw(Some(3), 5000, true), []);
         // Half of it does.
         s.fake.scroll.insert(None, 20_000 * PX);
-        s.lists.lists[0].1.rows.asked(rows(0, 999));
-        assert_eq!(s.draw(Some(3), 5000, true), [(4, rows(240, 262))]);
+        assert_eq!(s.draw(Some(3), 5000, true), [(4, rows(235, 267))]);
     }
 
     #[test]

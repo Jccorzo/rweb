@@ -980,9 +980,9 @@ or the container it is in.
   number of pixels. So rows above it may come, go, or turn out higher than they were thought to
   be, and what the user reads stays. At the very top of what scrolls it stays at the top;
 - sends the page a **`viewport`** event with the first and the last row the list should hold, when
-  a row within one height of the view, above or below it, is not there: for everything within two
-  heights of the view. So an event is sent once per height scrolled, not per movement, and the
-  user can go on for one more before they see empty room;
+  a row within two heights of the view, above or below it, is not there: for everything within
+  three heights of the view. So an event is sent once per height scrolled, not per movement, and
+  the user can go on for two more before they see empty room;
 - sends at most one per drawn frame, never one for what it already asked for, and does not hold a
   new range back while an answer for another is on its way. Of two that wait in the queue for the
   same list only the newer is sent (section 14).
