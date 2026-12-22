@@ -77,6 +77,7 @@ cannot do, rejects with a `RequestError` that says which.
 | idle | its next request, or its last one again, comes | handling |
 | idle | it was idle for `idleExpiry`: seen by the request that finds it, or by a sweep | ended |
 | idle | a new page needs its place and none was idle for longer | ended |
+| idle | the connection of its load was gone before all of the stream was sent | ended |
 | handling | nothing of the page runs, `answerBound` passed, `maxAnswerOutputs` went down, or the client is gone | idle |
 | any | its code fails or refuses the user, a request breaks the exchange, more waits than `maxEvents` or `maxQueuedBytes` allow, its client leaves, the site closes | ended |
 
@@ -90,7 +91,7 @@ cannot do, rejects with a `RequestError` that says which.
 | `answerBound` | 3 seconds | the answer ends, saying that the work goes on |
 | `maxAnswerOutputs` | 64 | the same |
 | `maxBodyBytes` | 1 MiB and 64 bytes | the page ends |
-| `maxEvents` | 256 | in one request, or waiting for a handler: the page ends |
+| `maxEvents` | 2,048, the fewest a server takes | in one request, or waiting for a handler: the page ends |
 | `maxRequests` | 64 | requests waiting for the browser: the next one rejects |
 | `maxQueuedBytes` | 4 MiB | events and requests that wait: the page ends, or the request rejects |
 
