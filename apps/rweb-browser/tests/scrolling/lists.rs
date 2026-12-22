@@ -110,7 +110,13 @@ async fn full(h: &Harness, cx: &mut TestAppContext, area: &'static str) -> Vec<(
         _ => w.within("page").find(area).bounds().size.height,
     });
     let mut notes = pin!(cx.notifications(&h.view));
-    let mut guard = pin!(cx.executor().timer(Duration::from_secs(30)));
+    // In steps, as the guard of `Harness::until_notified`.
+    let executor = cx.executor();
+    let mut guard = pin!(async move {
+        for _ in 0..6 {
+            executor.timer(Duration::from_secs(10)).await;
+        }
+    });
     loop {
         let rows = rows_in(h, cx, area);
         let one_after_another = rows
