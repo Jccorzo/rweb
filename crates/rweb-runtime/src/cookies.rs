@@ -26,7 +26,7 @@
 //! fetcher removes `Set-Cookie` from the responses it hands back.
 
 use std::fmt;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use rweb_protocol::cookie::{
     Cookie, CookieUrl, SetCookieError, SiteContext, cookie_header, sort_for_header,
@@ -84,10 +84,20 @@ impl Default for CookieLimits {
     }
 }
 
+/// What else keeps something of a site's, and forgets it when the site's cookies are cleared:
+/// the native fetcher, its TLS sessions and connections.
+pub(crate) trait SiteData: Send + Sync {
+    /// The data of `host` (as [`CookieUrl::host`] writes it) was cleared; of every host, for
+    /// `None`.
+    fn forget(&self, host: Option<&str>);
+}
+
 /// An in-memory cookie jar. See the module documentation. Clones share the store.
 #[derive(Clone)]
 pub struct CookieJar {
     store: Arc<Mutex<Store>>,
+    /// Told when cookies are cleared.
+    attached: Arc<Mutex<Vec<Weak<dyn SiteData>>>>,
     clock: CookieClock,
     limits: CookieLimits,
 }
@@ -240,6 +250,7 @@ impl CookieJar {
     pub fn new(clock: CookieClock) -> Self {
         Self {
             store: Arc::new(Mutex::new(Store::default())),
+            attached: Arc::default(),
             clock,
             limits: CookieLimits::DEFAULT,
         }
@@ -350,19 +361,46 @@ impl CookieJar {
         self.len() == 0
     }
 
-    /// Removes every cookie.
+    /// From now on, clearing a site's cookies clears what `data` keeps for it.
+    pub(crate) fn attach(&self, data: Weak<dyn SiteData>) {
+        let mut attached = self.attached();
+        attached.retain(|other| other.strong_count() > 0 && !other.ptr_eq(&data));
+        attached.push(data);
+    }
+
+    fn attached(&self) -> MutexGuard<'_, Vec<Weak<dyn SiteData>>> {
+        self.attached.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Clears the rest of `host`'s data, its cookies being gone: a request made in between
+    /// carries none of them, and what it leaves goes here.
+    fn forget_rest(&self, host: Option<&str>) {
+        let attached: Vec<_> = self.attached().iter().filter_map(Weak::upgrade).collect();
+        for data in attached {
+            data.forget(host);
+        }
+    }
+
+    /// Removes every cookie, and what the fetchers applying this jar keep: their TLS sessions
+    /// and open connections.
     pub fn clear(&self) {
         let _ = lock(&self.store).apply(Move::Clear, &self.limits);
+        self.forget_rest(None);
     }
 
     /// Removes every cookie that goes to `origin`'s host (`https://host[:port]`): its
     /// host-only cookies and the domain cookies covering it. Cookies are not separated by
-    /// scheme or port, so neither is this. Returns how many went, or `None` when `origin` is
-    /// not an `http(s)` origin.
+    /// scheme or port, so neither is this. What the fetchers applying this jar keep for the
+    /// host (TLS sessions, open connections) goes too. Returns how many cookies went, or
+    /// `None` when `origin` is not an `http(s)` origin.
     pub fn clear_origin(&self, origin: &str) -> Option<usize> {
         let url = CookieUrl::parse(origin).ok()?;
-        let (mut store, _) = self.read();
-        store.apply(Move::ClearHost(url.host()), &self.limits).ok()
+        let cleared = {
+            let (mut store, _) = self.read();
+            store.apply(Move::ClearHost(url.host()), &self.limits)
+        };
+        self.forget_rest(Some(url.host()));
+        cleared.ok()
     }
 }
 
