@@ -74,6 +74,9 @@ Options:
                         --shell-dir and the example's guest module; see below)
   --zig-server FILE     for --shell-check: the Zig guest example's server binary
                         (default target/release/rweb-example-zig-guest)
+  --node-server FILE    for --shell-check: the TypeScript example's server script, run by
+                        node (or by what RWEB_NODE names)
+                        (default examples/node-pages/dist/server.js)
 
 The proxy (127.0.0.1, an ephemeral port) holds every chunk half the round-trip time in its
 direction, and a new connection's first byte upstream one whole round trip more (the TCP
@@ -95,11 +98,12 @@ Cases, each for every page at every round-trip time:
                      rweb only: the same, the link's answer fetched ahead first, as a
                      pointer resting on it has it (--smoke-links); the clock starts at
                      the follow
-  click              rweb only: the page loaded cold, then one click on it that calls a
-                     server function (--smoke-click), from a handler of the click or of
-                     the submit it makes: against the example as it is (the page runs as
-                     its guest module) and against a second one this tool starts, whose
-                     server drives the page
+  click              the page loaded cold, then one click on it that calls a server
+                     function (rweb: --smoke-click), from a handler of the click or of the
+                     submit it makes: against the example as it is (the page runs as its
+                     guest module) and against a second one this tool starts, whose server
+                     drives the page. In Chrome only with --shell-dir; the loads of the pages
+                     clicked are then timed against the second one too
   over TLS, a new connection, a resumed one, one opened ahead
                      rweb's fetcher only, in this process, against the example behind TLS
                      1.3 (a certificate this tool makes; the browser itself trusts only what
@@ -132,7 +136,11 @@ own debugging port, the rweb window's size and a device scale factor of 2. The r
 browser opens its window briefly for each run. Nothing but loopback is used. On a page that
 loads the wasm shell, Chrome's runs also have the shell's own clock:
   Chrome interactive   the shell's `rweb-interactive` mark, from navigation start: the
-                       guest drew its first frame onto the page and takes clicks
+                       guest drew its first frame onto the page and takes clicks (on a page
+                       its server drives: its stream is in, and the page takes clicks)
+  Chrome click to patched DOM
+                       from the click's own time to the last change of the page's DOM, by the
+                       page's clock; nothing changed for a while after it
 
 --shell-check runs the wasm shell in headless Chrome (a fresh temporary profile) against
 the example server it starts with --shell-dir, and prints one line per check:
@@ -149,14 +157,18 @@ the example server it starts with --shell-dir, and prints one line per check:
   answer is asked for again and its click not applied twice; a page the server dropped is
   loaded again once; answers that are malformed, too large or never end stop it at its last
   frame; leaving it tells the server; and a link is followed with no click told to the
-  server. Its form driven so keeps what is typed before it is live and while an answer is
-  held, sends it up once, submits once on Enter, and saves; started again, it says that what
-  was entered is gone. Then, with a guest
+  server. The server's own count says that a view makes one instance, and that a page left
+  early, one whose shell does not load and one without scripts keep none. Its form driven so
+  keeps what is typed before it is live and while an answer is held, sends it up once, submits
+  once on Enter, and saves; started again, or left and gone back to, it keeps what was
+  entered. Then, with a guest
   module of its own that loops forever when clicked, the guest is stopped for time, its
   frame stays with a notice, and the page still answers. Then the Zig guest example
   (examples/zig-guest, built with cargo build --release -p rweb-example-zig-guest): its
   page has no first frame, the guest draws it, counts and resets clicks, keeps the count
-  in the store, and adds, moves and removes rows as the same DOM nodes.
+  in the store, and adds, moves and removes rows as the same DOM nodes. Last, a page that
+  a server written in TypeScript drives (examples/node-pages, built with npm run build in
+  sdk/typescript) counts a click and takes a submitted form.
 It exits 1 when a check fails, and 0 saying it skipped when Chrome is not installed.";
 
 /// What the command line asked for.
@@ -171,8 +183,12 @@ struct Args {
 enum Mode {
     /// Time the loads; the raw runs go to this file.
     Bench(PathBuf),
-    /// Check the wasm shell in Chrome; the Zig guest example's server binary.
-    ShellCheck { zig_server: PathBuf },
+    /// Check the wasm shell in Chrome; the Zig guest example's server binary, and the
+    /// TypeScript example's script.
+    ShellCheck {
+        zig_server: PathBuf,
+        node_server: PathBuf,
+    },
 }
 
 enum ServerChoice {
@@ -202,6 +218,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> std::result::Result<Option<A
     let mut guard = 120;
     let mut shell_check = false;
     let mut zig_server = PathBuf::from("target/release/rweb-example-zig-guest");
+    let mut node_server = PathBuf::from("examples/node-pages/dist/server.js");
     while let Some(arg) = args.next() {
         let mut value = |name: &str| args.next().ok_or_else(|| format!("{name} needs a value"));
         match arg.as_str() {
@@ -278,6 +295,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> std::result::Result<Option<A
             }
             "--shell-check" => shell_check = true,
             "--zig-server" => zig_server = PathBuf::from(value("--zig-server")?),
+            "--node-server" => node_server = PathBuf::from(value("--node-server")?),
             other => return Err(format!("unexpected argument: {other}")),
         }
     }
@@ -285,7 +303,10 @@ fn parse(args: impl IntoIterator<Item = String>) -> std::result::Result<Option<A
         (true, _) if server_addr.is_some() || shell_dir.is_none() => {
             return Err("--shell-check needs --shell-dir and a server this tool starts".into());
         }
-        (true, _) => Mode::ShellCheck { zig_server },
+        (true, _) => Mode::ShellCheck {
+            zig_server,
+            node_server,
+        },
         (false, json) => Mode::Bench(json.ok_or("--json FILE is required")?),
     };
     if rtts.is_empty() {
@@ -346,7 +367,10 @@ fn main() {
         }
     };
     let outcome = match args.mode {
-        Mode::ShellCheck { ref zig_server } => shell_check(&args, zig_server),
+        Mode::ShellCheck {
+            ref zig_server,
+            ref node_server,
+        } => shell_check(&args, zig_server, node_server),
         Mode::Bench(_) => bench(args).map(|()| true),
     };
     match outcome {
@@ -360,7 +384,7 @@ fn main() {
 }
 
 /// `--shell-check`: `Ok(false)` when a check failed.
-fn shell_check(args: &Args, zig_server: &Path) -> Result<bool> {
+fn shell_check(args: &Args, zig_server: &Path, node_server: &Path) -> Result<bool> {
     let ServerChoice::Start {
         binary,
         shell_dir: Some(shell_dir),
@@ -379,10 +403,12 @@ fn shell_check(args: &Args, zig_server: &Path) -> Result<bool> {
     };
     matrix::exists("the example server", binary)?;
     matrix::exists("the Zig guest example's server", zig_server)?;
+    matrix::exists("the TypeScript example's server", node_server)?;
     let tmp = TempDir::new(&format!("rweb-shell-check-{}", std::process::id()))?;
     let servers = check::Servers {
         orders: binary,
         zig: zig_server,
+        node: node_server,
     };
     check::run(chrome, servers, shell_dir, args.settings.guard, &tmp)
 }
@@ -416,13 +442,21 @@ fn bench(mut args: Args) -> Result<()> {
     };
     // The same example, driving its interactive pages itself.
     let driving = match &args.server {
-        ServerChoice::Start { binary, .. }
-            if !args.settings.clicks.is_empty() && args.settings.rweb.is_some() =>
+        ServerChoice::Start { binary, shell_dir }
+            if !args.settings.clicks.is_empty()
+                && (args.settings.rweb.is_some() || shell_dir.is_some()) =>
         {
-            Some(Server::start_driving(binary, None)?)
+            Some(Server::start_driving(binary, shell_dir.as_deref())?)
         }
         _ => None,
     };
+    let shell = matches!(
+        &args.server,
+        ServerChoice::Start {
+            shell_dir: Some(_),
+            ..
+        }
+    );
     let started = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
@@ -431,6 +465,7 @@ fn bench(mut args: Args) -> Result<()> {
     let servers = matrix::Servers {
         main: server.addr(),
         driving: driving.as_ref().map(Server::addr),
+        shell,
     };
     let outcome = matrix::run(&args.settings, servers, &tmp, &mut |what| {
         eprintln!("{what}");
@@ -452,7 +487,7 @@ fn bench(mut args: Args) -> Result<()> {
             "connect": s.connect,
             "rweb_browser": path(&s.rweb),
             "chrome": path(&s.chrome),
-            "shell": matches!(&args.server, ServerChoice::Start { shell_dir: Some(_), .. }),
+            "shell": shell,
             "chrome_poll_ms": chrome::POLL.as_millis() as u64,
         },
         "samples": outcome.samples.iter().map(report::Sample::json).collect::<Vec<Value>>(),
@@ -551,16 +586,26 @@ mod tests {
         assert_eq!(
             c.mode,
             Mode::ShellCheck {
-                zig_server: PathBuf::from("target/release/rweb-example-zig-guest")
+                zig_server: PathBuf::from("target/release/rweb-example-zig-guest"),
+                node_server: PathBuf::from("examples/node-pages/dist/server.js"),
             }
         );
-        let c = args(&["--shell-check", "--shell-dir", "d", "--zig-server", "z"])
-            .unwrap()
-            .unwrap();
+        let c = args(&[
+            "--shell-check",
+            "--shell-dir",
+            "d",
+            "--zig-server",
+            "z",
+            "--node-server",
+            "n",
+        ])
+        .unwrap()
+        .unwrap();
         assert_eq!(
             c.mode,
             Mode::ShellCheck {
-                zig_server: PathBuf::from("z")
+                zig_server: PathBuf::from("z"),
+                node_server: PathBuf::from("n"),
             }
         );
     }

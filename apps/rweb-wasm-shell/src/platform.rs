@@ -46,6 +46,11 @@ pub struct WebResponse {
     pub body: Vec<u8>,
 }
 
+/// The answer to a request for the stream of a page that runs on its server, on its way or in.
+/// Whoever holds it answers for the page's instance, which the stream names. Dropped before it
+/// is in, it is given up: the request is aborted, or the server is told that the instance is left.
+pub type StreamAnswer = LocalFuture<Result<ServerAnswer, String>>;
+
 /// The platform the shell runs on.
 pub trait Platform {
     /// Compiles the guest module at its address ([`BootGuest::path`]) and checks its
@@ -65,11 +70,7 @@ pub trait Platform {
     /// (`GET`, with the page's cookies): the frame stream of a page that runs on its server. The
     /// answer comes from the server, never from a cache, and from that address: a redirect is an
     /// error. Its body is read as it arrives.
-    fn open_page(
-        &self,
-        path: &str,
-        headers: Vec<(String, String)>,
-    ) -> LocalFuture<Result<ServerAnswer, String>>;
+    fn open_page(&self, path: &str, headers: Vec<(String, String)>) -> StreamAnswer;
 
     /// What carries the exchange of a page that runs on its server.
     fn server(&self) -> Rc<dyn ServerLink>;
@@ -87,8 +88,15 @@ pub trait Platform {
     /// as the browser tab's session).
     fn mark_once(&self, key: &str) -> bool;
 
-    /// Takes the session mark `key` away and says whether it was set.
-    fn take_mark(&self, key: &str) -> bool;
+    /// The page's address: its path and query.
+    fn address(&self) -> String;
+
+    /// Keeps `text` for the page that is loaded after this one in the browser tab, whole, in place
+    /// of what was kept. Returns `false`, keeping nothing, when the browser does not.
+    fn keep(&self, text: &str) -> bool;
+
+    /// Takes away what the page before kept.
+    fn take_kept(&self) -> Option<String>;
 
     /// The page became interactive: what runs it took it over (`performance.mark`).
     fn interactive(&self);

@@ -472,6 +472,85 @@ fn a_page_started_again_keeps_what_is_open_and_loses_nothing_by_it() {
     assert_eq!(hidden, [23]);
     // A disclosure that went is nothing the user entered.
     assert_eq!(again.left, []);
+    // The same where the page and its controls could not be kept.
+    let entered = p.controls.entered(&p.tree).unwrap();
+    let apart = Controls::restarted_from(&entered, &fresh, &Limits::DEFAULT).unwrap();
+    assert_eq!(apart.controls, again.controls);
+    assert_eq!(apart.left, []);
+}
+
+#[test]
+fn what_is_open_is_written_down_with_what_the_user_entered_and_is_none_of_it() {
+    let mut p = Page::of(
+        "create 1 box
+         root 1
+         create 2 disclosure fallback=box
+         set 2 key=\"more\" toggles=\"panel\"
+         insert 1 0 2
+         create 3 box
+         set 3 key=\"panel\"
+         insert 1 1 3
+         create 4 text fallback=text
+         text 4 \"Of the page\"
+         insert 3 0 4
+         create 5 disclosure fallback=box
+         set 5 toggles=\"note\"
+         insert 1 2 5
+         create 6 text_input fallback=text
+         set 6 key=\"note\" name=\"note\"
+         insert 1 3 6
+         create 7 disclosure fallback=box
+         set 7 toggles=\"order\"
+         insert 1 4 7
+         create 8 form fallback=box
+         set 8 key=\"order\"
+         insert 1 5 8
+         create 9 checkbox fallback=box
+         set 9 key=\"gift\"
+         insert 8 0 9",
+    );
+    assert_eq!(p.controls.entered(&p.tree), None);
+    p.act(Action::Toggle(id(2))).unwrap();
+    let written = |p: &Page| {
+        let entered = p.controls.entered(&p.tree).unwrap();
+        let mut kept = Tree::new();
+        kept.apply_snapshot(&entered, &Limits::DEFAULT).unwrap();
+        kept.dump()
+    };
+    assert_eq!(
+        written(&p),
+        "\
+1 box
+  2 disclosure fallback=box key=\"more\" checked=true edits=1 toggles=\"panel\"
+  3 box key=\"panel\"
+"
+    );
+    assert!(!p.controls.has_entries(), "it is how the page looks");
+    // What it toggles may be there for its own sake.
+    p.act(Action::Toggle(id(5))).unwrap();
+    p.act(Action::Toggle(id(7))).unwrap();
+    assert!(!p.controls.has_entries());
+    p.act(Action::Focus(id(6))).unwrap();
+    p.act(Action::Edit {
+        node: id(6),
+        text: "Ring twice".to_owned(),
+    })
+    .unwrap();
+    assert!(p.controls.has_entries());
+    p.act(Action::Toggle(id(9))).unwrap();
+    assert_eq!(
+        written(&p),
+        "\
+1 box
+  2 disclosure fallback=box key=\"more\" checked=true edits=1 toggles=\"panel\"
+  3 disclosure fallback=box checked=true edits=1 toggles=\"note\"
+  4 text_input fallback=text key=\"note\" name=\"note\" edits=1 \"Ring twice\"
+  5 disclosure fallback=box checked=true edits=1 toggles=\"order\"
+  6 form fallback=box key=\"order\"
+    7 checkbox fallback=box key=\"gift\" checked=true edits=1
+  8 box key=\"panel\"
+"
+    );
 }
 
 #[test]

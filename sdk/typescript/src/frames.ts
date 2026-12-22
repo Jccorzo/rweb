@@ -1,7 +1,8 @@
 // Frame streams at protocol major 2 (`docs/PROTOCOL.md`, section 4): the stream header, then
 // frames in the order section 4.3 allows. This writer covers what a page without a guest
-// module sends: a route header, at most one first frame, the token of a page whose logic runs
-// on its server, or a server error. It refuses, writing nothing, a frame a reader would refuse:
+// module sends: a route header, at most one first frame (compressed, or plain for a client that
+// asked for that: section 4.11), the token of a page whose logic runs on its server, or a server
+// error. It refuses, writing nothing, a frame a reader would refuse:
 // out of order, over a limit, or with a capability bit no capability has.
 
 import { FrameError } from "./errors.js";
@@ -29,8 +30,12 @@ export const KIND = {
   ROUTE_HEADER: 0x01,
   FIRST_FRAME_ZSTD: 0x42,
   SERVER_PAGE: 0x46,
+  FIRST_FRAME: 0x47,
   SERVER_ERROR: 0x7f,
 } as const;
+
+/** How a first frame goes: plain, or as a zstd frame made in one of the ways [`zstdFrame`] knows. */
+export type FrameForm = "plain" | "auto" | ZstdMethod;
 
 /** Where a stream is: what may come next. */
 type Phase = "route_header" | "first_frame" | "framed" | "tail" | "failed";
@@ -84,14 +89,14 @@ export class FrameWriter {
     return this;
   }
 
-  /** The page's first frame: the snapshot batch `snapshot`, as a zstd frame. */
-  firstFrame(snapshot: Uint8Array, method: "auto" | ZstdMethod = "auto"): this {
+  /** The page's first frame: the snapshot batch `snapshot`, as a zstd frame or plain. */
+  firstFrame(snapshot: Uint8Array, form: FrameForm = "auto"): this {
     this.expect("first_frame", "a first frame");
     if (snapshot.length > MAX_FRAME_BYTES) {
       throw new FrameError("frame_too_large", `the first frame would be ${snapshot.length} bytes, over the limit of ${MAX_FRAME_BYTES}`);
     }
-    const z = zstdFrame(snapshot, method);
-    this.frame(KIND.FIRST_FRAME_ZSTD, snapshot.length, z.bytes);
+    if (form === "plain") this.frame(KIND.FIRST_FRAME, snapshot.length, snapshot);
+    else this.frame(KIND.FIRST_FRAME_ZSTD, snapshot.length, zstdFrame(snapshot, form).bytes);
     this.phase = this.frameOnly ? "tail" : "framed";
     return this;
   }
@@ -130,15 +135,15 @@ export class FrameWriter {
 }
 
 /** A page's stream with `frame` (a snapshot batch) as its first frame, or none when its render failed. */
-export function pageStream(target: string, capabilities: number, frame: Uint8Array | undefined, frameOnly: boolean, method: "auto" | ZstdMethod = "auto"): Uint8Array {
+export function pageStream(target: string, capabilities: number, frame: Uint8Array | undefined, frameOnly: boolean, form: FrameForm = "auto"): Uint8Array {
   const w = new FrameWriter(frameOnly).routeHeader(target, capabilities);
-  if (frame !== undefined) w.firstFrame(frame, method);
+  if (frame !== undefined) w.firstFrame(frame, form);
   return w.finish();
 }
 
 /** The full stream of a page whose logic runs on its server: its instance's first output `frame`, then its token. */
-export function livePageStream(target: string, capabilities: number, frame: Uint8Array, token: string, busy: boolean, method: "auto" | ZstdMethod = "auto"): Uint8Array {
-  return new FrameWriter().routeHeader(target, capabilities).firstFrame(frame, method).serverPage(token, busy).finish();
+export function livePageStream(target: string, capabilities: number, frame: Uint8Array, token: string, busy: boolean, form: FrameForm = "auto"): Uint8Array {
+  return new FrameWriter().routeHeader(target, capabilities).firstFrame(frame, form).serverPage(token, busy).finish();
 }
 
 /** The stream of a page that could not be loaded: its route header, then why. */

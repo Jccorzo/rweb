@@ -4,6 +4,8 @@
 // server: an ordinary browser gets the page's first frame as its `<main>`, written with the
 // elements and attributes the wasm shell builds, and every value is escaped for its position.
 
+import { SHELL_ENTRY, type ShellAssets } from "./shell.js";
+import { MEDIA_WASM } from "./protocol.js";
 import type { Tree, TreeNode } from "./tree.js";
 import { drawnElement, elementOfTag, isStateStyle, propOfTag, propsInOrder } from "./tree.js";
 import { ariaShortcut } from "./shortcut.js";
@@ -395,12 +397,25 @@ export function treeHtml(tree: Tree): string {
 
 // ---- pages --------------------------------------------------------------------------------
 
+/** The wasm shell a page loads, which has this server drive it, and what it starts from. */
+export interface ShellPage {
+  readonly assets: ShellAssets;
+  /** The page's route pattern. */
+  readonly route: string;
+  /** Its capability mask. */
+  readonly capabilities: number;
+  /** The bytes of its first frame's snapshot, when it has one. */
+  readonly frame?: Uint8Array | undefined;
+}
+
 /** What a page's HTML head and body are written from. */
 export interface HtmlPage {
   /** The request's path, as it came. */
   readonly path: string;
   /** The site's public origin (`https://example.com`), for `og:url` and the canonical link; none without it. */
   readonly origin?: string | undefined;
+  /** The shell it loads; without it the page has no script. */
+  readonly shell?: ShellPage | undefined;
 }
 
 /** A document of headings and paragraphs: what an error page holds. */
@@ -409,7 +424,7 @@ export interface SimpleDocument {
   readonly blocks: readonly ({ readonly heading: string } | { readonly paragraph: string })[];
 }
 
-function head(title: string, description: string | undefined, page: HtmlPage): string {
+function head(title: string, description: string | undefined, page: HtmlPage, styles = ""): string {
   let out =
     '<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n';
   out += `<title>${escapeText(title)}</title>\n`;
@@ -426,7 +441,30 @@ function head(title: string, description: string | undefined, page: HtmlPage): s
   }
   const path = safeUrl(page.path);
   if (path !== undefined) out += `<link rel="alternate" type="text/markdown" href="${escapeAttribute(path)}">\n`;
-  return out;
+  out += styles;
+  return page.shell === undefined ? out : out + shellTags(page.shell.assets);
+}
+
+/** What loads the shell: everything its entry loads as preloads, so that none of it waits for a script to run, then the entry. */
+function shellTags(assets: ShellAssets): string {
+  let out = "";
+  for (const { name, contentType } of assets.files) {
+    const path = escapeAttribute(assets.path(name));
+    if (name === SHELL_ENTRY) continue;
+    out += contentType === MEDIA_WASM ? `<link rel="preload" href="${path}" as="fetch" type="application/wasm" crossorigin>\n` : `<link rel="modulepreload" href="${path}">\n`;
+  }
+  return `${out}<script type="module" src="${escapeAttribute(assets.path(SHELL_ENTRY))}"></script>\n`;
+}
+
+/** `s` as a JSON string that can stand in a script element. */
+function jsonString(s: string): string {
+  return JSON.stringify(s).replace(/[<>&\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
+/** The boot data: what the shell takes the page over from. It names no instance of the page. */
+function bootData({ route, capabilities, frame }: ShellPage): string {
+  const first = frame === undefined ? "" : `,"frame":"${Buffer.from(frame).toString("base64url")}"`;
+  return `<script type="application/json" id="rweb-boot">{"route":${jsonString(route)},"capabilities":${capabilities}${first},"runs":"server"}</script>\n`;
 }
 
 const TAIL = "</body>\n</html>\n";
@@ -438,9 +476,13 @@ const TAIL = "</body>\n</html>\n";
  * server writes it.
  */
 export function pageHtml(frame: Tree | undefined, page: HtmlPage): string {
-  const top = head(page.path, undefined, page);
-  if (frame === undefined) return `${top}</head>\n<body>\n<main>\n<article>\n</article>\n</main>\n${TAIL}`;
-  return `${top}<style>\n${stylesheet()}</style>\n</head>\n<body>\n<main>\n${treeHtml(frame)}\n</main>\n${TAIL}`;
+  // A page without a first frame gets one from its shell, whose elements need the rules too.
+  const drawn = frame !== undefined || page.shell !== undefined;
+  const styles = drawn ? `<style>\n${stylesheet()}</style>\n` : "";
+  const top = head(page.path, undefined, page, styles);
+  const end = page.shell === undefined ? TAIL : bootData(page.shell) + TAIL;
+  if (frame === undefined) return `${top}</head>\n<body>\n<main>\n<article>\n</article>\n</main>\n${end}`;
+  return `${top}</head>\n<body>\n<main>\n${treeHtml(frame)}\n</main>\n${end}`;
 }
 
 /** `s` without Unicode white space at either end. */

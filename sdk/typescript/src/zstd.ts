@@ -94,11 +94,11 @@ export function headerFits(frame: Uint8Array, size: number): boolean {
 
 /**
  * `data` as a zstd frame: by the running Node's compressor when it has one and `method` is not
- * `raw`, else of raw blocks. A native frame whose header does not declare the content size, or
+ * `raw` (at compression level `level`), else of raw blocks. A native frame whose header does not declare the content size, or
  * needs a larger window, is not used: the raw frame is. `method: "native"` on a Node without
  * zstd is an error.
  */
-export function zstdFrame(data: Uint8Array, method: "auto" | ZstdMethod = "auto"): { bytes: Uint8Array; method: ZstdMethod } {
+export function zstdFrame(data: Uint8Array, method: "auto" | ZstdMethod = "auto", level = 3): { bytes: Uint8Array; method: ZstdMethod } {
   const z = method === "raw" ? undefined : native();
   if (z === undefined) {
     if (method === "native") throw new Error("this Node has no zstd compressor (zlib.zstdCompressSync)");
@@ -110,7 +110,7 @@ export function zstdFrame(data: Uint8Array, method: "auto" | ZstdMethod = "auto"
     const k = c[name];
     if (k !== undefined) params[k] = v;
   };
-  set("ZSTD_c_compressionLevel", 3);
+  set("ZSTD_c_compressionLevel", level);
   set("ZSTD_c_windowLog", 20);
   set("ZSTD_c_contentSizeFlag", 1);
   set("ZSTD_c_checksumFlag", 0);

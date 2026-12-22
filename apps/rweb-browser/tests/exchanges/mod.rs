@@ -205,6 +205,9 @@ impl Client {
             cut(addr, method, path, &headers, &body).await;
             return Vec::new();
         };
+        let plain = headers
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("accept") && v.contains("frames=plain"));
         let (status, got, body) = super::exchange(addr, method, path, headers, body).await;
         let mut wrong = Vec::new();
         let has = |name: &str, value: &str| {
@@ -224,7 +227,7 @@ impl Client {
             return wrong;
         }
         if says.page {
-            self.load(&body);
+            self.load(&body, plain);
         }
         if let Some(records) = &says.records {
             assert!(has("content-type", MEDIA_OUTPUT) && has("cache-control", "no-store"));
@@ -251,14 +254,22 @@ impl Client {
         wrong
     }
 
-    /// Takes in a page's stream.
-    fn load(&mut self, stream: &[u8]) {
+    /// Takes in a page's stream, asked for in `plain` frames or not.
+    fn load(&mut self, stream: &[u8], plain: bool) {
         let mut dec = FrameDecoder::new(FrameLimits::DEFAULT);
         let mut input = stream;
         let mut token = None;
         while let Some(f) = dec.feed(&mut input).expect("a valid stream") {
             match f {
+                Frame::FirstFramePlain(raw) => {
+                    assert!(plain, "a plain frame nobody asked for");
+                    self.snapshot(&raw);
+                }
                 Frame::FirstFrame(c) => {
+                    assert!(
+                        !plain,
+                        "a compressed frame for one who asked for plain ones"
+                    );
                     let len = usize::try_from(c.uncompressed_len).expect("a size");
                     let raw = zstd::bulk::decompress(&c.bytes, len).expect("a zstd frame");
                     self.snapshot(&raw);

@@ -340,6 +340,17 @@ frame's size, raw and compressed, is logged at debug level against a 14 KiB firs
 (`first_frame::FIRST_FLIGHT_BUDGET`) and kept for `Server::first_frame(route)`: reported, never
 enforced.
 
+**Plain frames** (`docs/PROTOCOL.md`, section 4.11). A request whose `Accept` asks for them
+(`application/x-rweb-frame;frames=plain`: the wasm shell's, for a page the server drives) gets
+the first frame or the page's data in the kinds that are not compressed, and never a module's
+bytes. When its `Accept-Encoding` takes `zstd`, the response has that content coding: each part
+of the stream (the start, then what follows the loader) is one or more whole zstd frames at
+`zstd_level`, of at most 4 MiB of the stream each, so that a part can be read as soon as it is
+in, nothing of the stream is kept to code the next, and no reader needs a window over what a
+browser takes. The response's `Vary` then names `Accept-Encoding` too. Every other request gets
+the stream above, which is never coded. `Carried` in `http.rs` is the one place that decides
+which of the two a request gets.
+
 **Page data** (`docs/PROTOCOL.md`, section 4.9). A full load of a document or 3D page gets a
 stream with the `PAGE_DATA` flag: nothing until the loader and the render finish, then the route
 header and the page's value, postcard and zstd (`DOCUMENT_ZSTD` or `SCENE_ZSTD`). A loader
@@ -584,8 +595,9 @@ The other suites:
 - `crates/rweb-server/tests`: `guest_module.rs` (every refusal of a module at startup, the server
   that does not start while an interactive page has no module, the guest frames in the streams
   of the pages the module serves and only those, the module endpoint, the HTML that loads the
-  shell and what it says runs the page), `module_in_stream.rs`, `first_frame.rs`, `page_data.rs`
-  and `fetch_ahead.rs`.
+  shell and what it says runs the page), `module_in_stream.rs`, `first_frame.rs`, `page_data.rs`,
+  `fetch_ahead.rs` and `plain_frames.rs` (the same pages for a client that asked for plain
+  frames, coded and not, each part readable before the next is sent).
 - `examples/orders/tests`: `e2e.rs` (HTTP/1.1 and HTTP/2 over a socket, the start of a stream on
   the wire before the loader finishes, graceful shutdown, the checks on page and server function
   requests, the retired mode and path, the short `409`, the canary of section 3), `client.rs`

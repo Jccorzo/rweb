@@ -16,7 +16,9 @@ use rweb::guest::{PageArgs, PageError};
 use rweb::meta::{PageMeta, Runs};
 use rweb::prelude::*;
 use rweb_protocol::frame::{Frame, FrameDecoder, FrameKind, FrameLimits};
-use rweb_protocol::http::{HEADER_MODE, HEADER_SCHEMA, MEDIA_FRAME, MEDIA_RPC, RequestMode};
+use rweb_protocol::http::{
+    ACCEPT_PLAIN_FRAMES, HEADER_MODE, HEADER_SCHEMA, MEDIA_FRAME, MEDIA_RPC, RequestMode,
+};
 use rweb_protocol::payload::ServerPage;
 use rweb_protocol::server_page::{
     HEADER_LEAVE, HEADER_PAGE, HEADER_SEQ, MEDIA_INPUT, MEDIA_OUTPUT, PAGE_PATH, STATUS_OLD_SEQ,
@@ -990,21 +992,35 @@ async fn a_page_that_panics_ends_alone_and_says_nothing_of_why() {
     assert_eq!(server.live_pages().await, 1);
 }
 
-/// The stream of the page at `path`, not read yet.
-async fn stream(server: &Server, path: &str) -> Body {
-    let req = Request::get(path)
-        .header(header::ACCEPT, MEDIA_FRAME)
-        .header(header::HOST, HOST)
-        .body(Body::empty())
-        .unwrap();
-    server.router().oneshot(req).await.unwrap().into_body()
+/// The stream of the page at `path`, not read yet: in plain frames that a content coding
+/// compresses, or as a client gets it that asks for neither.
+async fn stream(server: &Server, path: &str, coded: bool) -> Body {
+    let accept = if coded {
+        ACCEPT_PLAIN_FRAMES
+    } else {
+        MEDIA_FRAME
+    };
+    let mut req = Request::get(path)
+        .header(header::ACCEPT, accept)
+        .header(header::HOST, HOST);
+    if coded {
+        req = req.header(header::ACCEPT_ENCODING, "zstd");
+    }
+    let req = req.body(Body::empty()).unwrap();
+    let res = server.router().oneshot(req).await.unwrap();
+    assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(res.headers().contains_key(header::CONTENT_ENCODING), coded);
+    res.into_body()
 }
 
 /// Reads the page's stream `body` up to the frame that names its instance, not to its end.
-async fn named(body: &mut Body) -> String {
+async fn named(body: &mut Body, coded: bool) -> String {
     let mut dec = FrameDecoder::new(FrameLimits::DEFAULT);
     loop {
-        let part = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        let mut part = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        if coded {
+            part = zstd::decode_all(&part[..]).unwrap().into();
+        }
         let mut input = &part[..];
         while let Some(f) = dec.feed(&mut input).unwrap() {
             if let Frame::ServerPage(ServerPage { token, .. }) = f {
@@ -1016,14 +1032,16 @@ async fn named(body: &mut Body) -> String {
 
 #[tokio::test]
 async fn a_page_is_its_client_s_once_the_frame_that_names_it_was_taken() {
-    let server = server_with(bundle(), config());
-    let mut body = stream(&server, "/orders/1/actions").await;
-    // Nothing comes after that frame, so a client may stop reading there.
-    let token = named(&mut body).await;
-    drop(body);
-    assert_eq!(server.live_pages().await, 1);
-    let answer = events(&server, &token, 1, Vec::new()).await;
-    assert_eq!(answer.last(), &AnswerRecord::End { busy: false });
+    for coded in [false, true] {
+        let server = server_with(bundle(), config());
+        let mut body = stream(&server, "/orders/1/actions", coded).await;
+        // Nothing comes after that frame, so a client may stop reading there.
+        let token = named(&mut body, coded).await;
+        drop(body);
+        assert_eq!(server.live_pages().await, 1);
+        let answer = events(&server, &token, 1, Vec::new()).await;
+        assert_eq!(answer.last(), &AnswerRecord::End { busy: false });
+    }
 }
 
 /// Where [`slow_page`] waits while it starts: it says that it is there, then waits to go on.
@@ -1051,11 +1069,11 @@ async fn a_page_whose_client_left_before_its_name_was_sent_is_not_kept() {
     });
     let server = server_with(bundle, config());
     // Gone while the page starts, or when it has started and nothing of it was sent.
-    for started_first in [false, true] {
+    for (started_first, coded) in [(false, false), (true, false), (false, true), (true, true)] {
         let (there, mut started) = tokio::sync::mpsc::unbounded_channel();
         let (go_on, gate) = std::sync::mpsc::channel();
         *STARTING.lock().unwrap() = Some((there, gate));
-        let mut body = stream(&server, "/orders/1/actions").await;
+        let mut body = stream(&server, "/orders/1/actions", coded).await;
         // Read for as long as there is something, until the page starts.
         loop {
             tokio::select! {

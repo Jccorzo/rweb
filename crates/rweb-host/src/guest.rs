@@ -672,11 +672,6 @@ pub fn stale_step(first_mark: bool) -> StaleStep {
 /// longer had it.
 pub const STARTED_AGAIN: &str = "This page was started again: its server no longer had it.";
 
-/// [`STARTED_AGAIN`] where what the user had entered in the page before did not come along (the
-/// wasm shell, which loads the page as a new document).
-pub const STARTED_AGAIN_EMPTY: &str = "This page was started again: its server no longer had it. \
-                                       What you had entered in it is gone.";
-
 /// The most characters of each value the user entered that a notice repeats.
 const SAID_CHARS: usize = 200;
 
@@ -691,7 +686,18 @@ const SAID_VALUES: usize = 8;
 /// each of them, so none is lost without a word. A long value is cut, and so is a long list;
 /// the embedder keeps the whole of it where it keeps its diagnostics.
 pub fn started_again(left: &[Left]) -> String {
-    let mut out = STARTED_AGAIN.to_owned();
+    again(STARTED_AGAIN, left)
+}
+
+/// The notice of a page that was loaded again for another reason than [`started_again`]'s and has
+/// no place for `left`, in the same words.
+pub fn loaded_again(left: &[Left]) -> String {
+    again("This page was loaded again.", left)
+}
+
+/// `what` happened to the page, and what the user had entered that found no place.
+fn again(what: &str, left: &[Left]) -> String {
+    let mut out = what.to_owned();
     if !left.is_empty() {
         out.push_str(" It has no place for something you had entered: ");
         out.push_str(&entered(left));
@@ -1293,6 +1299,12 @@ impl GuestDriver {
     /// a click, a submitting button its form's submit, a checkbox or switch its change; a
     /// disabled or pending button sends nothing. Any other node gets the click as it is.
     pub fn click(&self, node: NodeId) -> bool {
+        self.try_click(node).unwrap_or(false)
+    }
+
+    /// [`GuestDriver::click`], with why the page did not take the click when it is the page's
+    /// rules that refuse it ([`GuestDriver::act`]): a form too large to submit, above all.
+    pub fn try_click(&self, node: NodeId) -> Result<bool, ControlError> {
         let activates = self
             .inner
             .borrow()
@@ -1305,9 +1317,9 @@ impl GuestDriver {
                     || ControlKind::of(n.kind()).is_some()
             });
         if activates {
-            return self.act(Action::Activate(node)).unwrap_or(false);
+            return self.act(Action::Activate(node));
         }
-        self.queue_with(|queue, _| queue.push(vec![Event::Click { node }]))
+        Ok(self.queue_with(|queue, _| queue.push(vec![Event::Click { node }])))
     }
 
     /// Queues view format event records for the guest; see [`GuestDriver::click`].
@@ -1753,6 +1765,12 @@ mod tests {
             left(None, ControlValue::Chosen(Some("evening".into()))),
             left(Some("gift"), ControlValue::Checked(true)),
         ];
+        let said = loaded_again(&some[..1]);
+        assert_eq!(
+            said,
+            "This page was loaded again. It has no place for something you had entered: note: \
+             “Ring twice”."
+        );
         let said = started_again(&some);
         assert!(said.starts_with(STARTED_AGAIN));
         assert!(

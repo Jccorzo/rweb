@@ -32,6 +32,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+pub mod again;
 pub mod boot;
 pub mod commands;
 pub mod dom;
@@ -41,8 +42,9 @@ pub mod shell;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
+pub use again::{Again, Entered, Handover, HandoverError};
 pub use boot::{BootData, BootError, BootGuest, BootRuns};
 pub use dom::DomNode;
 pub use mount::Mount;
 pub use platform::{Method, Platform, WebRequest, WebResponse};
-pub use shell::{Kept, Shell, ShellEvent, ShellState, Stopped, Takeover, Waiting};
+pub use shell::{Kept, Running, Shell, ShellEvent, ShellState, Stopped, Takeover, Waiting};

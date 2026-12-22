@@ -64,8 +64,6 @@ rweb-guest-build.workspace = true
 rweb-example-orders = { path = "../../examples/orders" }
 # A page of the tests' own, run by the server.
 rweb-sdk.workspace = true
-# A page's stream written by hand, its frame compressed.
-ruzstd.workspace = true
 rweb-server = { workspace = true, features = ["http"] }
 axum.workspace = true
 http-body-util.workspace = true

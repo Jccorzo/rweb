@@ -31,7 +31,8 @@ Negotiation follows RFC 9110. Each representation gets the quality (`q`, default
 specific media range that matches it (`type/subtype` over `type/*` over `*/*`; of several
 equally specific ones, the last); a range whose `q` is not a valid qvalue (`0`, `1`, `0.`,
 `0.d`, `0.dd`, `0.ddd`, `1.`, `1.0`, `1.00`, `1.000`) is ignored; type and subtype compare
-case-insensitively (ASCII); parameters other than `q` are ignored. The highest non-zero quality
+case-insensitively (ASCII); parameters other than `q` are ignored, except `frames` on the frame
+stream's own media type (below), which never changes what is picked. The highest non-zero quality
 wins. On equal quality, the representation matched by the more specific range wins, then the
 earlier of HTML, Markdown, frame stream. Several `Accept` headers are one list, joined with
 `, `; one whose value is not visible ASCII (spaces and tabs allowed) leaves the request as if it
@@ -42,9 +43,16 @@ Examples: `text/html,application/xhtml+xml,*/*;q=0.8` is HTML; `*/*` is HTML;
 `text/markdown, */*` is Markdown; `application/x-rweb-frame` is the frame stream;
 `text/*, text/html;q=0` is Markdown; `application/json` is `406`.
 
+A client that does not want to decompress a stream's frames itself asks for them plain:
+`Accept: application/x-rweb-frame;frames=plain`. The parameter is read from the one range that
+gave the frame stream its quality, when that range names the type in full (never from `*/*` or
+`application/*`); its name and its value compare case-insensitively (ASCII), of several the last
+counts, and any other value is as none. Section 4.11 says what the stream is then.
+
 Every page response carries `Vary: Accept, X-Rweb-Mode, X-Rweb-Purpose, X-Rweb-Guests`: the
 body depends on all four (the last three only for frame streams, which a server may decline
-when fetched ahead, and which carry a guest module's bytes only to a client that lacks them).
+when fetched ahead, and which carry a guest module's bytes only to a client that lacks them). A
+stream of plain frames (section 4.11) carries `Accept-Encoding` after them.
 
 ## 2. Request headers
 
@@ -174,8 +182,10 @@ boot data:
   of the two.
 
 The HTML of a page the server drives makes no instance and names none: its first frame is
-rendered as any page's, and the shell asks for the page's frame stream (section 4.10), which
-makes the instance and brings its token, then follows section 11.
+rendered as any page's, and the shell's loader asks for the page's frame stream (section 4.10), its
+frames plain (section 4.11), which makes the instance and brings its token; the shell then follows
+section 11. Nothing in the HTML asks for the stream (no preload, no hint): that would make an
+instance for a visitor whose browser runs no script.
 
 Byte strings are unpadded base64url. Strings in the JSON escape `<`, `>`, `&`, U+2028 and U+2029
 as `\uXXXX`, so no value can close the element. The shell reads the page's module and input
@@ -200,10 +210,15 @@ The response is `200` with `Content-Type: text/javascript; charset=utf-8` or
 of the file>"`, `X-Content-Type-Options: nosniff` and `Vary: Accept-Encoding`. A request whose
 `Accept-Encoding` takes `zstd` gets the file zstd-compressed, as the guest module (section 3.4),
 with `Content-Encoding: zstd` and `ETag: "<hash>.zst"`, when that form is smaller than the file;
-any other request gets it as it is. A request whose `If-None-Match` lists the tag of the form it
+any other request gets it as it is. A server that has no zstd compressor (the TypeScript one, on a
+Node without zstd) does the same with `gzip` in its place, and `ETag: "<hash>.gz"`. A request whose `If-None-Match` lists the tag of the form it
 would get (or `*`) gets `304` with no body. Another hash (an older build), a name not in the set, any
 other spelling (uppercase hex, a trailing slash, `.` or `..` segments, percent escapes) and a
 server without a shell are `404`. Other methods are `405` with `Allow: GET, HEAD`.
+
+`crates/rweb-server/vectors/shell.json` has the addresses of a small shell's files, hashes of other
+lengths, and the exact HTML of pages the server drives that load it (section 3.2); the tests of both
+servers read it.
 
 ### 3.4 The guest module
 
@@ -285,6 +300,9 @@ arrive.
 | `0x44` | `SCENE_ZSTD` | zstd | a 3D page's scene, rendered by the server (4.9) |
 | `0x45` | `GUEST_BYTES_ZSTD` | zstd | the bytes of the guest module the stream announced (4.7) |
 | `0x46` | `SERVER_PAGE` | no | the page's logic stays on its server: its token (4.10) |
+| `0x47` | `FIRST_FRAME` | no | what `FIRST_FRAME_ZSTD` carries, as it is (4.11) |
+| `0x48` | `DOCUMENT` | no | what `DOCUMENT_ZSTD` carries, as it is (4.11) |
+| `0x49` | `SCENE` | no | what `SCENE_ZSTD` carries, as it is (4.11) |
 | `0x7F` | `SERVER_ERROR` | no | server error (4.6) |
 
 Kinds `0x02` to `0x05` are retired (section 5). Unknown kinds in `0x40..=0x7E` are optional
@@ -336,6 +354,9 @@ A stream moves through these phases; a frame not allowed in the current phase is
 | awaiting data (`PAGE_DATA`) | `DOCUMENT_ZSTD`, `SCENE_ZSTD` | tail |
 | tail | nothing but ignorable kinds | |
 | failed | nothing | |
+
+`FIRST_FRAME`, `DOCUMENT` and `SCENE` are allowed where the compressed kind that carries the same
+is, in its place, and lead where it leads: a stream holds one of the two at most.
 
 `SERVER_ERROR` is allowed in every phase except failed, and moves to failed: it may replace any
 frame, and nothing follows it. A stream may end only in tail, failed, unannounced, framed or
@@ -531,6 +552,29 @@ The kind is in the extension range. A client that does not know it skips it, and
 frame as a page without logic, as it does any page that came without a module. A `FRAME_ONLY`
 stream of such a page is what it is for any interactive page: the route header and a first
 frame, no token, and no instance is made.
+
+### 4.11 Plain frames
+
+A client that asked for plain frames (`frames=plain`, section 1) gets a stream with no compressed
+payload in it: the page's first frame comes in a `FIRST_FRAME`, a document or a scene in a
+`DOCUMENT` or a `SCENE`, each holding exactly the bytes its compressed twin decompresses to, and a
+guest module's bytes never come in the stream (`X-Rweb-Guests` is checked and otherwise ignored):
+the module is at its address, section 3.4. Nothing else of the stream differs. A server sends the
+three kinds only to a client that asked: one that did not know them would skip them.
+
+What is worth compressing is compressed by HTTP instead, for the client's HTTP to undo: a server
+may give the answer a `Content-Encoding` the request's `Accept-Encoding` takes, as long as that
+holds nothing back (what is ready of the stream goes out so that the client can decode all of it
+before any more comes) and needs a window of at most 8 MiB. The reference servers offer `zstd`,
+each part of the stream they send being whole zstd frames of its own (RFC 8878: the frames'
+contents, one after the other, are the content); the TypeScript one offers `gzip` too, on a Node
+without zstd. The answer's `Vary` names `Accept-Encoding`, coded or not.
+
+A server that does not know the parameter ignores it, and its stream holds the compressed kinds.
+A client that asked for plain frames because it can read no other must be ready for that: it does
+not show such a page, and when the stream names an instance (section 4.10) it tells the server that
+it leaves it, as it would on leaving the page. The wasm shell then keeps the page the HTML showed,
+with a notice that it could not start.
 
 ## 5. Retired numbers
 
@@ -844,7 +888,7 @@ first frame is there the last frame of the old one stays, and takes what the use
 values the user changed move to the fresh page's controls, by form, kind and name
 (`docs/VIEW.md`, section 14, "A page started again"), and the client's next request reports them.
 If the page cannot be loaded, the last frame stays with them, not interactive, and says so. The
-wasm shell loads a new document instead, which starts empty and says that what was entered is gone
+wasm shell loads a new document instead, and carries the same values over by the same rule
 (`docs/WEB.md`). In both, whatever was in the request that got the `410` is not sent again.
 
 A client that leaves a page whose instance is alive says so, best effort, and does not wait for

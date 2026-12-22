@@ -24,7 +24,8 @@ pub struct Settings {
     pub pages: Vec<String>,
     /// The in-site navigation, from one path to another.
     pub nav: Option<(String, String)>,
-    /// The pages clicked, each with the key of the node to click (rweb only).
+    /// The pages clicked, each with the key of the node to click (in Chrome only when the
+    /// server serves the wasm shell).
     pub clicks: Vec<(String, String)>,
     /// The page requested over TLS on each kind of connection (rweb's fetcher only).
     pub connect: Option<String>,
@@ -49,9 +50,12 @@ pub struct Outcome {
 pub struct Servers {
     /// The example, its interactive pages run as its guest module.
     pub main: SocketAddr,
-    /// The same example driving its interactive pages itself, for the click case (`None`: those
-    /// rows are left out).
+    /// The same example driving its interactive pages itself, for the clicked pages (`None`:
+    /// those rows are left out).
     pub driving: Option<SocketAddr>,
+    /// Whether they serve the wasm shell, without which Chrome shows an interactive page and
+    /// takes no click.
+    pub shell: bool,
 }
 
 /// Runs the matrix against `servers`, keeping profiles under `tmp`, saying what
@@ -99,8 +103,12 @@ pub fn run(
                 }
                 if let Some(bin) = &settings.chrome {
                     progress(&format!("rtt {rtt} ms, run {run}: Chrome {page}"));
-                    out.samples
-                        .extend(ctx.chrome_page(bin, page, &mut out.chrome_version)?);
+                    out.samples.extend(ctx.chrome_page(
+                        bin,
+                        page,
+                        page,
+                        &mut out.chrome_version,
+                    )?);
                 }
             }
             if let Some((from, to)) = &settings.nav {
@@ -114,19 +122,32 @@ pub fn run(
                 }
             }
             for (page, key) in &settings.clicks {
-                let Some(bin) = &settings.rweb else { break };
-                progress(&format!("rtt {rtt} ms, run {run}: rweb click on {page}"));
-                out.samples.push(ctx.rweb_click(bin, page, key, page)?);
-                if let Some(proxy) = &driving {
-                    let row = format!("{page} (driven by its server)");
-                    progress(&format!("rtt {rtt} ms, run {run}: rweb click on {row}"));
+                let driven = driving.as_ref().map(|proxy| {
                     let base = format!("http://{}", proxy.addr());
-                    let ctx = Ctx {
-                        proxy,
-                        base: &base,
-                        ..ctx
-                    };
-                    out.samples.push(ctx.rweb_click(bin, page, key, &row)?);
+                    (proxy, base, format!("{page} (driven by its server)"))
+                });
+                let driven = driven.as_ref().map(|(proxy, base, row)| {
+                    let ctx = Ctx { proxy, base, ..ctx };
+                    (ctx, row)
+                });
+                let rows = std::iter::once((&ctx, page)).chain(driven.iter().map(|(c, r)| (c, *r)));
+                for (ctx, row) in rows {
+                    if let Some(bin) = &settings.rweb {
+                        progress(&format!("rtt {rtt} ms, run {run}: rweb click on {row}"));
+                        out.samples.push(ctx.rweb_click(bin, page, key, row)?);
+                    }
+                    if let Some(bin) = settings.chrome.as_ref().filter(|_| servers.shell) {
+                        progress(&format!("rtt {rtt} ms, run {run}: Chrome click on {row}"));
+                        out.samples.push(ctx.chrome_click(bin, page, key, row)?);
+                    }
+                }
+                // Its loads as a guest are the pages' above.
+                if let (Some((ctx, row)), Some(bin)) = (&driven, &settings.chrome)
+                    && servers.shell
+                {
+                    progress(&format!("rtt {rtt} ms, run {run}: Chrome {row}"));
+                    out.samples
+                        .extend(ctx.chrome_page(bin, page, row, &mut out.chrome_version)?);
                 }
             }
             if let (Some((page, front)), Some(proxy)) = (&front, &tls) {
@@ -435,17 +456,19 @@ impl Ctx<'_> {
         Ok((chrome, t))
     }
 
-    /// Cold, then warm in the same process, then warm in a second process on the profile.
+    /// `page` cold, then warm in the same process, then warm in a second process on the
+    /// profile, reported as `row`.
     fn chrome_page(
         &self,
         bin: &Path,
         page: &str,
+        row: &str,
         version: &mut Option<String>,
     ) -> Result<Vec<Sample>> {
         let profile = self.tmp.child("chrome-profile")?;
         let url = self.url(page);
-        let mut cold = self.sample(Browser::Chrome, Case::Cold, page);
-        let mut warm = self.sample(Browser::Chrome, Case::WarmSameProcess, page);
+        let mut cold = self.sample(Browser::Chrome, Case::Cold, row);
+        let mut warm = self.sample(Browser::Chrome, Case::WarmSameProcess, row);
         let before = self.proxy.counts();
         match self.chrome_load(bin, &profile, &url) {
             Ok((mut chrome, t)) => {
@@ -476,7 +499,7 @@ impl Ctx<'_> {
                 warm.error = Some("the cold run failed".to_owned());
             }
         }
-        let mut second = self.sample(Browser::Chrome, Case::WarmNewProcess, page);
+        let mut second = self.sample(Browser::Chrome, Case::WarmNewProcess, row);
         let before = self.proxy.counts();
         match self.chrome_load(bin, &profile, &url) {
             Ok((chrome, t)) => {
@@ -492,6 +515,32 @@ impl Ctx<'_> {
             Err(e) => second.error = Some(e.to_string()),
         }
         Ok(vec![cold, warm, second])
+    }
+
+    /// `page` loaded cold, then its node `key` clicked once the page is interactive, reported
+    /// as `row`. The load's bytes count with the click's.
+    fn chrome_click(&self, bin: &Path, page: &str, key: &str, row: &str) -> Result<Sample> {
+        let profile = self.tmp.child("chrome-profile")?;
+        let mut sample = self.sample(Browser::Chrome, Case::Click, row);
+        let before = self.proxy.counts();
+        let clicked =
+            self.chrome_load(bin, &profile, &self.url(page))
+                .and_then(|(mut chrome, t)| {
+                    let took = match t.interactive {
+                        Some(_) => {
+                            chrome.click_to_dom(key, Duration::from_millis(self.rtt), self.guard)
+                        }
+                        None => Err(Error::new("the page was never interactive")),
+                    };
+                    chrome.close();
+                    took
+                });
+        sample.transfer = self.proxy.counts().since(&before);
+        match clicked {
+            Ok(took) => sample.metrics.push((Metric::Patched, ms(took))),
+            Err(e) => sample.error = Some(e.to_string()),
+        }
+        Ok(sample)
     }
 
     fn chrome_nav(&self, bin: &Path, from: &str, to: &str) -> Result<Sample> {

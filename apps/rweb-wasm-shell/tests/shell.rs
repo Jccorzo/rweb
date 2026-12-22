@@ -12,6 +12,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::num::NonZeroU32;
+use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -24,15 +25,17 @@ use rweb::prelude::*;
 use rweb_guest::WasmtimeEngine;
 use rweb_host::LocalFuture;
 use rweb_host::guest::{
-    GuestEngine, GuestLimits, GuestState, ModuleHash, StopReason, VerifiedModule,
+    GuestEngine, GuestLimits, GuestState, ModuleHash, StopReason, VerifiedModule, not_started_again,
 };
-use rweb_host::server_page::{AnswerBody, ServerAnswer, ServerLink, ServerRequest};
+use rweb_host::server_page::{AnswerBody, ServerAnswer, ServerLink, ServerRequest, stream_headers};
 use rweb_protocol::Capability;
 use rweb_protocol::caps::CapabilityMask;
-use rweb_protocol::frame::{Compressed, Frame, FrameEncoder, StreamFlags};
+use rweb_protocol::frame::{Frame, FrameEncoder, FrameKind, StreamFlags};
 use rweb_protocol::http::MEDIA_FRAME;
 use rweb_protocol::payload::{RouteHeader, ServerError, ServerPage};
-use rweb_protocol::server_page::{HEADER_LEAVE, HEADER_SEQ, MEDIA_OUTPUT, PageToken};
+use rweb_protocol::server_page::{
+    HEADER_LEAVE, HEADER_PAGE, HEADER_SEQ, MEDIA_OUTPUT, PAGE_PATH, PageToken,
+};
 use rweb_server::guest::GuestModule;
 use rweb_server::http::{Server, ServerConfig};
 use rweb_server::shell::ShellAssets;
@@ -41,15 +44,15 @@ use rweb_view::guest::answer::{AnswerRecord, ended};
 use rweb_view::guest::{Command, Request, encode_batch, encode_request};
 use rweb_view::vocab::Report;
 use rweb_view::{
-    Action, BatchKind, ControlValue, Desc, DescContent, Element, Limits, NodeId, NodeKind,
-    Producer, Prop, Props, Tree, Value, html,
+    Action, BatchKind, ControlKind, ControlValue, Controls, Desc, DescContent, Element, Limits,
+    NodeId, NodeKind, Producer, Prop, Props, Tree, Value, html,
 };
 use rweb_wasm_shell::dom::{DomItem, DomRead, adoption, fill};
-use rweb_wasm_shell::platform::check_module;
-use rweb_wasm_shell::shell::{NOT_LIVE, STARTED_AGAIN, STARTED_AGAIN_EMPTY};
+use rweb_wasm_shell::platform::{StreamAnswer, check_module};
+use rweb_wasm_shell::shell::{NOT_LIVE, STARTED_AGAIN, UNKEPT};
 use rweb_wasm_shell::{
-    BootGuest, Kept, Method, Mount, Platform, Shell, ShellState, Stopped, Takeover, Waiting,
-    WebRequest, WebResponse,
+    BootGuest, Handover, Kept, Method, Mount, Platform, Running, Shell, ShellState, Stopped,
+    Takeover, Waiting, WebRequest, WebResponse,
 };
 use tower::ServiceExt;
 
@@ -857,8 +860,12 @@ struct TestPlatform {
     gates: RefCell<HashMap<String, tokio::sync::oneshot::Receiver<()>>>,
     /// What carries the exchange of a page that runs on its server.
     link: Rc<TestLink>,
-    /// The browser keeps no session marks.
-    unmarkable: Cell<bool>,
+    /// What the page before left for the next one.
+    kept: RefCell<Option<String>>,
+    /// The browser has no session storage.
+    keeps_nothing: Cell<bool>,
+    /// The page's path and query.
+    address: RefCell<String>,
     /// What its clock says, once the test sets it.
     now: Cell<Option<Duration>>,
 }
@@ -867,7 +874,9 @@ impl TestPlatform {
     fn new(router: axum::Router) -> Rc<Self> {
         Rc::new(Self {
             link: TestLink::new(router.clone()),
-            unmarkable: Cell::new(false),
+            kept: RefCell::default(),
+            keeps_nothing: Cell::new(false),
+            address: RefCell::new(PATH.to_owned()),
             now: Cell::new(None),
             router,
             engine: Rc::new(WasmtimeEngine::with_time_held().unwrap()),
@@ -989,11 +998,23 @@ impl Platform for TestPlatform {
     }
 
     fn mark_once(&self, key: &str) -> bool {
-        !self.unmarkable.get() && self.marks.borrow_mut().insert(key.to_owned())
+        !self.keeps_nothing.get() && self.marks.borrow_mut().insert(key.to_owned())
     }
 
-    fn take_mark(&self, key: &str) -> bool {
-        self.marks.borrow_mut().remove(key)
+    fn address(&self) -> String {
+        self.address.borrow().clone()
+    }
+
+    fn keep(&self, text: &str) -> bool {
+        let keeps = !self.keeps_nothing.get();
+        if keeps {
+            *self.kept.borrow_mut() = Some(text.to_owned());
+        }
+        keeps
+    }
+
+    fn take_kept(&self) -> Option<String> {
+        self.kept.borrow_mut().take()
     }
 
     fn open_page(
@@ -1048,6 +1069,7 @@ async fn setup(module: Vec<u8>, path: &str) -> Setup {
     let page = page(&router, path).await;
     let doc = Rc::new(RefCell::new(Doc::parse(&page.main)));
     let platform = TestPlatform::new(router);
+    *platform.address.borrow_mut() = path.to_owned();
     let shell = Shell::new(Box::new(Recorded(doc.clone())), platform.clone());
     Setup {
         page,
@@ -1086,10 +1108,10 @@ fn the_first_frame_is_taken_over_as_it_is_and_a_click_changes_it_in_place() {
         work.await;
         assert_eq!(
             s.shell.state(),
-            ShellState::Running(Takeover::Matched {
+            ShellState::Running(Running::new(Takeover::Matched {
                 delivered: 0,
                 dropped: 0
-            })
+            }))
         );
         assert_eq!(s.platform.interactive.get(), 1);
         {
@@ -1146,10 +1168,10 @@ fn clicks_before_the_guest_is_ready_wait_and_are_delivered_once() {
         work.await;
         assert_eq!(
             s.shell.state(),
-            ShellState::Running(Takeover::Matched {
+            ShellState::Running(Running::new(Takeover::Matched {
                 delivered: 2,
                 dropped: 0
-            })
+            }))
         );
         assert_eq!(s.platform.calls_to(LOAD), 2, "each click once");
         let d = s.doc.borrow();
@@ -1183,7 +1205,7 @@ fn a_guest_frame_that_differs_replaces_the_page_and_the_waiting_clicks_are_dropp
         work.await;
         assert_eq!(
             s.shell.state(),
-            ShellState::Running(Takeover::Replaced { dropped: 70 })
+            ShellState::Running(Running::new(Takeover::Replaced { dropped: 70 }))
         );
         let driver = s.shell.driver().unwrap();
         assert_eq!(driver.calls(), 1, "no click reached the guest");
@@ -1214,7 +1236,10 @@ fn a_dom_that_is_not_the_frame_is_built_again_from_it() {
         // The frame it was built from is the guest's first: the takeover matched.
         assert!(matches!(
             s.shell.state(),
-            ShellState::Running(Takeover::Matched { .. })
+            ShellState::Running(Running {
+                takeover: Takeover::Matched { .. },
+                ..
+            })
         ));
         let d = s.doc.borrow();
         assert_eq!(d.calls.first(), Some(&Call::Adopt(false)));
@@ -1618,20 +1643,24 @@ struct PageInput {
     schemas: Vec<(String, u64)>,
 }
 
+/// The boot data of `page`, its guest's input with schema hashes the server no longer has.
+fn with_other_schemas(page: &Page) -> String {
+    let mut v: serde_json::Value = serde_json::from_str(page.boot.as_ref().unwrap()).unwrap();
+    let input = rweb_protocol::base64::decode(v["guest"]["input"].as_str().unwrap()).unwrap();
+    let mut input: PageInput = postcard::from_bytes(&input).unwrap();
+    for (_, schema) in &mut input.schemas {
+        *schema ^= 1;
+    }
+    v["guest"]["input"] =
+        rweb_protocol::base64::encode(&postcard::to_allocvec(&input).unwrap()).into();
+    v.to_string()
+}
+
 #[test]
 fn a_stale_answer_loads_the_page_again_once() {
     run(async {
         let s = setup(example_guest(), PATH).await;
-        // The guest's input with schema hashes the server no longer has.
-        let mut v: serde_json::Value = serde_json::from_str(s.page.boot.as_ref().unwrap()).unwrap();
-        let input = rweb_protocol::base64::decode(v["guest"]["input"].as_str().unwrap()).unwrap();
-        let mut input: PageInput = postcard::from_bytes(&input).unwrap();
-        for (_, schema) in &mut input.schemas {
-            *schema ^= 1;
-        }
-        v["guest"]["input"] =
-            rweb_protocol::base64::encode(&postcard::to_allocvec(&input).unwrap()).into();
-        let boot = v.to_string();
+        let boot = with_other_schemas(&s.page);
         for (round, reloads) in [(0, 1), (1, 1)] {
             let doc = Rc::new(RefCell::new(Doc::parse(&s.page.main)));
             let shell = Shell::new(Box::new(Recorded(doc.clone())), s.platform.clone());
@@ -1753,6 +1782,9 @@ struct TestLink {
     timers: RefCell<Vec<(Duration, tokio::sync::oneshot::Sender<()>)>>,
     /// The leaves on their way.
     leaving: RefCell<Vec<tokio::task::JoinHandle<()>>>,
+    /// The server is one from before clients could ask for plain frames: it takes no notice of
+    /// that.
+    knows_no_plain_frames: Cell<bool>,
 }
 
 impl TestLink {
@@ -1763,6 +1795,7 @@ impl TestLink {
             sent: RefCell::default(),
             timers: RefCell::default(),
             leaving: RefCell::default(),
+            knows_no_plain_frames: Cell::default(),
         })
     }
 
@@ -1822,6 +1855,7 @@ impl TestLink {
         self.sent.borrow_mut().push(request.clone());
         let fate = self.fates.borrow_mut().pop_front();
         let router = self.router.borrow().clone();
+        let unheard = self.knows_no_plain_frames.get();
         Box::pin(async move {
             if let Some(Fate::Instead {
                 status,
@@ -1850,7 +1884,8 @@ impl TestLink {
                 req = req.header("origin", "http://app.test");
             }
             for (k, v) in &request.headers {
-                req = req.header(k, v);
+                let known = v.strip_suffix(";frames=plain").filter(|_| unheard);
+                req = req.header(k, known.unwrap_or(v));
             }
             let Ok(res) = router
                 .oneshot(req.body(Body::from(request.body)).unwrap())
@@ -1948,7 +1983,7 @@ impl ServerLink for TestLink {
 }
 
 /// A page its server runs, in a browser's tab: each load of it is a document of its own, over
-/// the same server, link and session marks.
+/// the same server, link and session storage.
 struct Tab {
     server: Server,
     platform: Rc<TestPlatform>,
@@ -1966,6 +2001,7 @@ impl Tab {
     fn at(path: &'static str, draw: Draw) -> Self {
         let server = driving_server(draw);
         let platform = TestPlatform::new(server.router());
+        *platform.address.borrow_mut() = path.to_owned();
         Self {
             server,
             platform,
@@ -2059,10 +2095,10 @@ fn a_page_its_server_runs_goes_live_with_no_module_and_its_clicks_change_it_in_p
             ShellState::Waiting(Waiting { adopted: true, .. })
         ));
         boot.await;
-        let matched = ShellState::Running(Takeover::Matched {
+        let matched = ShellState::Running(Running::new(Takeover::Matched {
             delivered: 0,
             dropped: 0,
-        });
+        }));
         assert_eq!(s.shell.state(), matched);
         assert_eq!(s.platform.interactive.get(), 1);
         assert_eq!(tab.server.live_pages().await, 1);
@@ -2079,6 +2115,126 @@ fn a_page_its_server_runs_goes_live_with_no_module_and_its_clicks_change_it_in_p
     });
 }
 
+/// A request for a page's stream made before the shell was in: its answer, and whether it was
+/// given up (dropped before that was in).
+struct AskedAhead {
+    answer: Option<StreamAnswer>,
+    given_up: Rc<Cell<bool>>,
+}
+
+impl AskedAhead {
+    fn with(answer: StreamAnswer) -> (StreamAnswer, Rc<Cell<bool>>) {
+        let given_up = Rc::new(Cell::new(false));
+        let asked = Self {
+            answer: Some(answer),
+            given_up: given_up.clone(),
+        };
+        (Box::pin(asked), given_up)
+    }
+}
+
+impl Future for AskedAhead {
+    type Output = Result<ServerAnswer, String>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let answer = self.answer.as_mut().expect("polled once it is in");
+        let answered = answer.as_mut().poll(cx);
+        if answered.is_ready() {
+            self.answer = None;
+        }
+        answered
+    }
+}
+
+impl Drop for AskedAhead {
+    fn drop(&mut self) {
+        self.given_up.set(self.answer.is_some());
+    }
+}
+
+#[test]
+fn a_page_whose_stream_was_asked_for_before_the_shell_was_in_asks_for_no_other() {
+    run(async {
+        let tab = Tab::new();
+        let s = tab.load().await;
+        let ahead = tab.platform.open_page(PATH, stream_headers());
+        let (ahead, given_up) = AskedAhead::with(ahead);
+        let boot = s.page.boot.as_deref();
+        let work = s.shell.boot_with_stream(boot, PATH, Some(ahead));
+        work.expect("its server runs it").await;
+        assert!(matches!(s.shell.state(), ShellState::Running(_)));
+        assert_eq!((tab.link().opens(), tab.link().leaves()), (1, 0));
+        assert_eq!(tab.server.live_pages().await, 1, "one view, one instance");
+        assert!(!given_up.get());
+        s.clicks("add").await;
+        assert_eq!(s.number(), "2");
+        // Loaded again by the shell or shown again, it asks for a stream of its own.
+        let again = tab.live().await;
+        again.clicks("add").await;
+        assert_eq!(tab.link().opens(), 2);
+    });
+}
+
+#[test]
+fn a_stream_asked_for_ahead_is_given_up_by_a_page_with_no_use_for_it() {
+    run(async {
+        let tab = Tab::new();
+        let ahead = || AskedAhead::with(tab.platform.open_page(PATH, stream_headers()));
+        // The page stays as it is.
+        for boot in [None, Some("{}")] {
+            let s = tab.load().await;
+            let (stream, given_up) = ahead();
+            let work = s.shell.boot_with_stream(boot, PATH, Some(stream));
+            assert!(work.is_none(), "{boot:?}");
+            assert!(given_up.get(), "{boot:?}");
+        }
+        // A guest runs it.
+        let s = setup(example_guest(), PATH).await;
+        let (stream, given_up) = ahead();
+        let boot = s.page.boot.as_deref();
+        let work = s.shell.boot_with_stream(boot, PATH, Some(stream)).unwrap();
+        assert!(given_up.get());
+        work.await;
+        assert!(matches!(s.shell.state(), ShellState::Running(_)));
+        // An answer that never comes is given up with the page.
+        let s = tab.load().await;
+        let (stream, given_up) = AskedAhead::with(Box::pin(std::future::pending()));
+        let boot = s.page.boot.as_deref();
+        let work = s.shell.boot_with_stream(boot, PATH, Some(stream)).unwrap();
+        let work = tokio::task::spawn_local(work);
+        until("it waits for the stream", || {
+            !tab.link().timers.borrow().is_empty()
+        })
+        .await;
+        assert!(!given_up.get());
+        tab.link().time_passes();
+        work.await.unwrap();
+        assert!(given_up.get());
+        assert!(matches!(s.shell.state(), ShellState::Stopped(_)));
+    });
+}
+
+#[test]
+fn the_loader_asks_for_a_page_s_stream_and_leaves_it_as_the_shell_does() {
+    let loader = include_str!("../js/boot.js");
+    let headers = stream_headers().into_iter();
+    let mut said: Vec<String> = headers
+        .map(|(name, value)| match name.as_str() {
+            "accept" => format!("accept: \"{value}\""),
+            _ => format!("\"{name}\": \"{value}\""),
+        })
+        .collect();
+    said.extend([
+        format!("new Request(\"{PAGE_PATH}\""),
+        format!("\"{HEADER_PAGE}\": name"),
+        format!("\"{HEADER_LEAVE}\": \"1\""),
+        format!("SERVER_PAGE = {:#x};", FrameKind::ServerPage as u8),
+    ]);
+    for said in said {
+        assert!(loader.contains(&said), "the loader does not say {said}");
+    }
+}
+
 #[test]
 fn clicks_before_such_a_page_is_live_wait_and_go_up_together_in_order() {
     run(async {
@@ -2093,10 +2249,10 @@ fn clicks_before_such_a_page_is_live_wait_and_go_up_together_in_order() {
         assert!(tab.link().exchange().is_empty());
         stream.send(()).unwrap();
         boot.await.unwrap();
-        let matched = ShellState::Running(Takeover::Matched {
+        let matched = ShellState::Running(Running::new(Takeover::Matched {
             delivered: 3,
             dropped: 0,
-        });
+        }));
         assert_eq!(s.shell.state(), matched);
         assert_eq!(tab.link().exchange(), [one("1", 3)]);
         assert_eq!(s.number(), "5", "(1 + 1) * 2 + 1");
@@ -2131,7 +2287,7 @@ fn another_first_frame_replaces_such_a_page_and_drops_the_waiting_clicks() {
         assert_eq!(s.number(), "7");
         s.shell.click(s.id("add"));
         boot.await;
-        let replaced = ShellState::Running(Takeover::Replaced { dropped: 1 });
+        let replaced = ShellState::Running(Running::new(Takeover::Replaced { dropped: 1 }));
         assert_eq!(s.shell.state(), replaced);
         assert_eq!(s.number(), "1");
         assert!(tab.link().exchange().is_empty(), "no click was sent");
@@ -2255,10 +2411,10 @@ fn a_page_its_server_no_longer_has_is_loaded_again_once_and_says_so() {
 }
 
 #[test]
-fn without_session_marks_a_page_its_server_lost_is_never_loaded_again() {
+fn without_a_session_storage_a_page_its_server_lost_is_never_loaded_again() {
     run(async {
         let mut tab = Tab::new();
-        tab.platform.unmarkable.set(true);
+        tab.platform.keeps_nothing.set(true);
         let s = tab.live().await;
         tab.restart();
         s.clicks("add").await;
@@ -2394,7 +2550,7 @@ fn a_stream_that_opens_no_page_leaves_the_server_s_html_with_a_notice() {
     });
     let whole = stream(&[
         header("/orders/{id}"),
-        Frame::FirstFrame(framed(&snapshot_batch("other"))),
+        Frame::FirstFramePlain(snapshot_batch("other")),
         names("another-page"),
     ]);
     run(async {
@@ -2468,6 +2624,32 @@ fn a_stream_that_opens_no_page_leaves_the_server_s_html_with_a_notice() {
 }
 
 #[test]
+fn a_server_that_sends_compressed_frames_keeps_no_page_and_its_html_stays() {
+    run(async {
+        let tab = Tab::new();
+        tab.link().knows_no_plain_frames.set(true);
+        let s = tab.load().await;
+        let boot = s.boot();
+        s.shell.click(s.id("add"));
+        boot.await;
+        let st = stopped(&s);
+        assert!(!st.took_over);
+        assert_eq!(st.dropped, 1);
+        assert_eq!(s.doc.borrow().html(), s.page.main);
+        let notice = s.notice().unwrap();
+        assert!(notice.contains("could not start"), "{notice}");
+        assert!(notice.contains("compressed"), "{notice}");
+        assert_eq!((tab.link().opens(), tab.link().leaves()), (1, 1));
+        let leaving = tab.link().leaving.take();
+        for leave in leaving {
+            leave.await.unwrap();
+        }
+        assert_eq!(tab.server.live_pages().await, 0, "it was told");
+        assert!(tab.link().exchange().is_empty());
+    });
+}
+
+#[test]
 fn what_such_a_page_asks_the_web_for_and_cannot_have_is_answered_unsupported() {
     run(async {
         let tab = Tab::new();
@@ -2479,7 +2661,7 @@ fn what_such_a_page_asks_the_web_for_and_cannot_have_is_answered_unsupported() {
                 target: ACTIONS.into(),
                 capabilities: CapabilityMask::EMPTY.with(Capability::ClipboardWrite),
             }),
-            Frame::FirstFrame(framed(&snapshot_batch("clipboard"))),
+            Frame::FirstFramePlain(snapshot_batch("clipboard")),
             names("a-page"),
         ] {
             e.push(&f).unwrap();
@@ -2548,8 +2730,6 @@ fn a_page_left_tells_its_server_once_and_what_was_on_its_way_lands_nowhere() {
         s.shell.show_again();
         assert_eq!(s.shell.state(), ShellState::Reloading);
         assert_eq!(s.platform.reloads.get(), 1);
-        s.shell.show_again();
-        assert_eq!(s.platform.reloads.get(), 1);
         let again = tab.live().await;
         assert_eq!(again.notice(), None, "its server did not lose it");
     });
@@ -2595,15 +2775,6 @@ fn snapshot_batch(text: &str) -> Vec<u8> {
     let bytes = snapshot(text);
     let output = rweb_view::guest::decode_output(&bytes, 1).unwrap();
     output.batch.unwrap().1
-}
-
-/// A first frame's bytes as a stream carries them.
-fn framed(raw: &[u8]) -> Compressed {
-    let level = ruzstd::encoding::CompressionLevel::Fastest;
-    Compressed {
-        uncompressed_len: raw.len() as u32,
-        bytes: ruzstd::encoding::compress_to_vec(raw, level),
-    }
 }
 
 /// The frame that names a page's instance.
@@ -2694,7 +2865,10 @@ fn a_page_of_text_links_and_an_image_is_the_same_elements_in_the_html_the_dom_an
         assert!(
             matches!(
                 s.shell.state(),
-                ShellState::Running(Takeover::Matched { .. })
+                ShellState::Running(Running {
+                    takeover: Takeover::Matched { .. },
+                    ..
+                })
             ),
             "{:?}",
             s.shell.state()
@@ -2839,7 +3013,10 @@ fn a_form_page_is_the_platform_s_form_in_the_html_the_dom_and_the_tree() {
         assert!(
             matches!(
                 s.shell.state(),
-                ShellState::Running(Takeover::Matched { .. })
+                ShellState::Running(Running {
+                    takeover: Takeover::Matched { .. },
+                    ..
+                })
             ),
             "{:?}",
             s.shell.state()
@@ -3180,47 +3357,559 @@ fn a_form_its_server_runs_keeps_what_is_typed_while_its_answer_is_held_and_saves
     });
 }
 
+impl Tab {
+    /// Loads the page and makes it live, after the user filled in its form on the way: `early` is
+    /// what they typed as the recipient before the shell was in.
+    async fn live_after(&self, early: Option<&str>) -> Setup {
+        let s = self.load().await;
+        if let Some(text) = early {
+            s.doc.borrow_mut().type_into("recipient", text);
+        }
+        s.boot().await;
+        let state = s.shell.state();
+        assert!(matches!(state, ShellState::Running(_)), "{state:?}");
+        s
+    }
+
+    fn kept(&self) -> bool {
+        self.platform.kept.borrow().is_some()
+    }
+}
+
+impl Setup {
+    /// The user fills in the delivery form.
+    async fn fills_in(&self) {
+        work(self.types("recipient", "Ada")).await;
+        work(self.act(Action::Choose {
+            node: self.id("window"),
+            value: "evening".to_owned(),
+        }))
+        .await;
+        work(self.act(Action::Toggle(self.id("gift")))).await;
+        work(self.types("note", "Ring twice.\nThanks.")).await;
+    }
+
+    /// Every element of the form shows what was filled in.
+    fn is_filled_in(&self) {
+        assert_eq!(self.value("recipient"), "Ada");
+        assert_eq!(self.value("note"), "Ring twice.\nThanks.");
+        let live = |key, kind| Recorded(self.doc.clone()).value(self.id(key), kind);
+        let chosen = ControlValue::Chosen(Some("evening".to_owned()));
+        assert_eq!(live("window", ControlKind::RadioGroup), Some(chosen));
+        let on = Some(ControlValue::Checked(true));
+        assert_eq!(live("gift", ControlKind::Checkbox), on);
+    }
+
+    fn outcome(&self) -> String {
+        let d = self.doc.borrow();
+        d.text(d.element("outcome"))
+    }
+}
+
 #[test]
-fn a_form_started_again_says_that_what_was_entered_in_it_is_gone() {
+fn a_form_started_again_keeps_what_was_entered_in_it() {
     run(async {
-        // What the user entered, whether the browser fills it in again, and what is said.
-        for (typed, filled_in, said) in [
-            (Some("Ada"), false, STARTED_AGAIN_EMPTY),
-            (Some("Ada"), true, STARTED_AGAIN),
-            // Emptied again, there is nothing to lose.
-            (Some(""), false, STARTED_AGAIN),
-            (None, false, STARTED_AGAIN),
+        let mut tab = Tab::at(FORM, counting_page);
+        let s = tab.live().await;
+        s.fills_in().await;
+        assert!(!tab.kept(), "nothing is written before it has to be");
+        tab.restart();
+        s.clicks("save").await;
+        assert_eq!(s.shell.state(), ShellState::Reloading);
+        assert!(tab.kept());
+        // The page that comes is a new document, whose form is empty.
+        let again = tab.load().await;
+        assert_eq!(again.value("recipient"), "");
+        let boot = again.boot();
+        assert!(!tab.kept(), "it is taken away at once");
+        again.is_filled_in();
+        boot.await;
+        again.is_filled_in();
+        assert_eq!(again.notice().as_deref(), Some(STARTED_AGAIN));
+        assert_eq!(again.outcome(), "", "no click is sent again");
+        // Its server knows what is in it.
+        again.clicks("save").await;
+        assert_eq!(again.outcome(), "Saved.");
+        assert_eq!(again.notice().as_deref(), Some(STARTED_AGAIN));
+        again.is_filled_in();
+        again.agrees();
+        // The one time of that navigation is used; what was entered stays on the screen.
+        tab.restart();
+        again.clicks("save").await;
+        assert_eq!(again.notice().as_deref(), Some(NOT_LIVE));
+        assert_eq!(s.platform.reloads.get(), 1);
+        again.is_filled_in();
+        // A load by the user finds nothing of it.
+        assert!(!tab.kept());
+        let later = tab.live().await;
+        assert_eq!(
+            (later.value("recipient").as_str(), later.notice()),
+            ("", None)
+        );
+    });
+}
+
+#[test]
+fn what_the_user_did_in_the_page_started_again_is_newer_than_what_they_had_entered() {
+    run(async {
+        // What they typed before the shell was in, what the form shows then, and what is said.
+        let lost = format!(
+            "{STARTED_AGAIN} It has no place for something you had entered: recipient: “Ada”."
+        );
+        for (early, shown, said) in [
+            (None, "Ada", STARTED_AGAIN),
+            // As a browser that fills a form in again by itself.
+            (Some("Ada"), "Ada", STARTED_AGAIN),
+            (Some("Grace"), "Grace", lost.as_str()),
         ] {
             let mut tab = Tab::at(FORM, counting_page);
             let s = tab.live().await;
-            if let Some(text) = typed {
-                work(s.types("recipient", "A")).await;
-                work(s.types("recipient", text)).await;
-            }
+            work(s.types("recipient", "Ada")).await;
             tab.restart();
             s.clicks("save").await;
-            assert_eq!(s.shell.state(), ShellState::Reloading);
-            let again = tab.load().await;
-            if filled_in {
-                again.doc.borrow_mut().type_into("recipient", "Ada");
-            }
-            again.boot().await;
-            assert_eq!(
-                again.notice().as_deref(),
-                Some(said),
-                "{typed:?} {filled_in}"
-            );
-            let shown = if filled_in { "Ada" } else { "" };
+            let again = tab.live_after(early).await;
             assert_eq!(again.value("recipient"), shown);
-            // It says so as long as it lives, and the mark is gone with the first start.
-            again.clicks("save").await;
             assert_eq!(again.notice().as_deref(), Some(said));
-            assert_eq!(tab.live().await.notice(), None);
-            // It was that navigation's one time.
-            tab.restart();
+            work(again.act(Action::Blur)).await;
             again.clicks("save").await;
-            assert_eq!(again.notice().as_deref(), Some(NOT_LIVE));
+            assert_eq!(again.written("recipient"), shown);
         }
+    });
+}
+
+#[test]
+fn a_form_left_and_shown_again_keeps_what_the_browser_kept() {
+    run(async {
+        let tab = Tab::at(FORM, counting_page);
+        let s = tab.live().await;
+        s.fills_in().await;
+        s.shell.hide();
+        assert!(!tab.kept(), "a page that is left writes nothing");
+        // Another page of the tab in between finds nothing.
+        assert_eq!(tab.live().await.value("recipient"), "");
+        s.shell.show_again();
+        assert_eq!(s.shell.state(), ShellState::Reloading);
+        assert_eq!(s.platform.reloads.get(), 1);
+        let again = tab.live().await;
+        again.is_filled_in();
+        assert_eq!(again.notice(), None, "nothing is lost, so nothing is said");
+        again.clicks("save").await;
+        assert_eq!(again.outcome(), "Saved.");
+        assert!(!tab.kept());
+
+        // Left before it was live, and with a text an input method still held.
+        let s = tab.load().await;
+        let stream = tab.link().hold();
+        let boot = tokio::task::spawn_local(s.boot());
+        s.act(Action::Focus(s.id("recipient")));
+        s.act(Action::Compose {
+            node: s.id("recipient"),
+            active: true,
+        });
+        s.types("recipient", "愛");
+        s.shell.hide();
+        stream.send(()).unwrap();
+        boot.await.unwrap();
+        s.shell.show_again();
+        assert_eq!(tab.live().await.value("recipient"), "愛");
+
+        // With nothing entered, nothing is written.
+        let s = tab.live().await;
+        s.shell.hide();
+        s.shell.show_again();
+        assert_eq!(s.shell.state(), ShellState::Reloading);
+        assert!(!tab.kept());
+    });
+}
+
+#[test]
+fn a_page_shown_again_while_it_was_being_loaded_again_is_loaded_again_then() {
+    run(async {
+        let tab = Tab::at(FORM, counting_page);
+        let s = tab.live().await;
+        s.fills_in().await;
+        s.shell.hide();
+        s.shell.show_again();
+        // The user goes elsewhere before the load is there, and comes back to this document.
+        s.shell.hide();
+        tab.live().await;
+        s.shell.show_again();
+        assert_eq!(s.shell.state(), ShellState::Reloading);
+        assert_eq!(s.platform.reloads.get(), 2);
+        tab.live().await.is_filled_in();
+    });
+}
+
+/// A page with a form of text inputs with these names, and a box to click, which does nothing.
+fn fields(names: &[&'static str]) -> Div {
+    let mut form = form().id("card");
+    for name in names {
+        form = form.child(text_input("").id(*name).name(*name));
+    }
+    let poke = div().id("poke").child("Poke").on_click(|_, _, _| {});
+    v_flex().id("root").child(form).child(poke)
+}
+
+fn two_fields(_: &PageArgs, _: &mut Window, _: &mut App) -> Result<Div, PageError> {
+    Ok(fields(&["note", "name"]))
+}
+
+/// [`two_fields`] in the version of the site that comes with the restart.
+fn one_field(_: &PageArgs, _: &mut Window, _: &mut App) -> Result<Div, PageError> {
+    Ok(fields(&["name"]))
+}
+
+#[test]
+fn what_has_no_place_in_the_page_that_is_loaded_again_is_said() {
+    run(async {
+        for gone in [true, false] {
+            let mut tab = Tab::at(PATH, two_fields);
+            let s = tab.live().await;
+            work(s.types("note", "Ring twice")).await;
+            work(s.types("name", "Ada")).await;
+            if !gone {
+                s.shell.hide();
+            }
+            tab.draw = one_field;
+            tab.restart();
+            if gone {
+                s.clicks("poke").await;
+            } else {
+                s.shell.show_again();
+            }
+            assert_eq!(s.shell.state(), ShellState::Reloading);
+            let again = tab.live().await;
+            assert_eq!(again.value("name"), "Ada");
+            let what = if gone {
+                STARTED_AGAIN
+            } else {
+                "This page was loaded again."
+            };
+            let said = format!(
+                "{what} It has no place for something you had entered: note: “Ring twice”."
+            );
+            assert_eq!(again.notice().as_deref(), Some(said.as_str()));
+            // It is not hidden by what comes later: here, the end of the page.
+            tab.link().next_is(Fate::Lost);
+            tab.link().next_is(Fate::Lost);
+            again.clicks("poke").await;
+            let notice = again.notice().unwrap();
+            assert!(notice.starts_with("This page stopped: "), "{notice}");
+            assert!(notice.ends_with(&said), "{notice}");
+        }
+    });
+}
+
+#[test]
+fn a_page_that_cannot_keep_what_was_entered_stays_with_it_and_says_so() {
+    run(async {
+        // Left and shown again.
+        let mut tab = Tab::at(FORM, counting_page);
+        let s = tab.live().await;
+        s.fills_in().await;
+        s.shell.hide();
+        tab.platform.keeps_nothing.set(true);
+        s.shell.show_again();
+        assert_eq!(s.shell.state(), ShellState::Unkept);
+        assert_eq!(s.notice().as_deref(), Some(UNKEPT));
+        s.is_filled_in();
+        assert!(s.shell.click(s.id("save")).is_none(), "nothing runs it");
+        // Its server lost it.
+        let s = tab.live().await;
+        s.fills_in().await;
+        tab.restart();
+        s.clicks("save").await;
+        assert_eq!(stopped(&s).reason, StopReason::ServerGone);
+        let said = not_started_again("this browser cannot keep what you entered");
+        assert_eq!(s.notice(), Some(said));
+        s.is_filled_in();
+        assert_eq!(s.platform.reloads.get(), 0);
+        // With nothing entered there is nothing to keep.
+        let s = tab.live().await;
+        s.shell.hide();
+        s.shell.show_again();
+        assert_eq!(s.shell.state(), ShellState::Reloading);
+        assert_eq!(s.platform.reloads.get(), 1);
+    });
+}
+
+#[test]
+fn a_guest_s_page_loaded_again_for_a_stale_answer_keeps_what_was_entered() {
+    run(async {
+        let s = setup(example_guest(), FORM).await;
+        let boot = with_other_schemas(&s.page);
+        let load = || {
+            let doc = Rc::new(RefCell::new(Doc::parse(&s.page.main)));
+            let shell = Shell::new(Box::new(Recorded(doc.clone())), s.platform.clone());
+            Setup {
+                page: Page {
+                    path: s.page.path.clone(),
+                    main: s.page.main.clone(),
+                    boot: Some(boot.clone()),
+                },
+                doc,
+                platform: s.platform.clone(),
+                shell,
+            }
+        };
+        let first = load();
+        first.boot().await;
+        first.fills_in().await;
+        first.clicks("save").await;
+        assert_eq!(first.shell.state(), ShellState::Reloading);
+        assert_eq!(s.platform.reloads.get(), 1);
+        let again = load();
+        again.boot().await;
+        again.is_filled_in();
+        assert_eq!(again.notice(), None);
+        // Still stale: it stays, with what was entered, and nothing is left in the storage.
+        again.clicks("save").await;
+        assert_eq!(s.platform.reloads.get(), 1);
+        let outdated = rweb_wasm_shell::shell::OUTDATED;
+        assert_eq!(again.notice().as_deref(), Some(outdated));
+        again.is_filled_in();
+        assert!(s.platform.kept.borrow().is_none());
+    });
+}
+
+/// What a page with `inputs`, each a text input's key and what was typed there, leaves the page
+/// that is loaded again.
+fn handover(address: &str, inputs: &[(&str, &str)]) -> String {
+    let mut ops = "create 1 box\nroot 1\n".to_owned();
+    for (i, (key, _)) in inputs.iter().enumerate() {
+        let id = i + 2;
+        ops += &format!(
+            "create {id} text_input fallback=text\nset {id} key=\"{key}\"\ninsert 1 {i} {id}\n"
+        );
+    }
+    let typed = inputs
+        .iter()
+        .enumerate()
+        .map(|(i, (_, text))| Action::Edit {
+            node: NodeId::new(i as u32 + 2).unwrap(),
+            text: (*text).to_owned(),
+        });
+    left_by(address, &ops, typed)
+}
+
+/// What the page that `ops` make leaves the page that is loaded again, once the user did `actions`.
+fn left_by(address: &str, ops: &str, actions: impl IntoIterator<Item = Action>) -> String {
+    let bytes = rweb_view::encode(&rweb_view::parse_ops(ops).unwrap());
+    let (mut tree, mut controls) = (Tree::new(), Controls::waiting());
+    controls
+        .apply(&mut tree, BatchKind::Snapshot, &bytes, &Limits::DEFAULT)
+        .unwrap();
+    for action in actions {
+        controls.act(&tree, action, &Limits::DEFAULT).unwrap();
+    }
+    let left = Handover {
+        address: address.to_owned(),
+        gone: false,
+        entered: controls.entered(&tree),
+    };
+    left.write().unwrap()
+}
+
+#[test]
+fn a_page_whose_html_has_no_frame_gets_what_was_entered_in_its_guest_s_first_one() {
+    run(async {
+        let input = |key: &str| {
+            keyed(
+                Element::TextInput,
+                key,
+                vec![],
+                DescContent::Text(String::new()),
+            )
+        };
+        let unframed = |mut s: Setup| {
+            let mut boot: serde_json::Value =
+                serde_json::from_str(s.page.boot.as_ref().unwrap()).unwrap();
+            boot.as_object_mut().unwrap().remove("frame");
+            s.page.boot = Some(boot.to_string());
+            s.page.main = "<p>The page as text.</p>".to_owned();
+            *s.doc.borrow_mut() = Doc::parse(&s.page.main);
+            let kept = handover(PATH, &[("name", "Ada"), ("note", "Ring twice")]);
+            *s.platform.kept.borrow_mut() = Some(kept);
+            s
+        };
+        let lost = |what: &str| {
+            format!(
+                "This page was loaded again. It has no place for something you had entered: {what}."
+            )
+        };
+        let form = vec![input("name"), input("city")];
+        // The form's own children, not a form's: the page before had them outside any.
+        let s = unframed(form_setup(form.clone(), form, "text 3 \"Lima\"").await);
+        s.shell.boot(s.page.boot.as_deref(), PATH).unwrap().await;
+        assert!(matches!(s.shell.state(), ShellState::Running(_)));
+        assert_eq!(s.notice(), Some(lost("name: “Ada”; note: “Ring twice”")));
+
+        let s = unframed(setup(boxed_inputs(&["name", "city"]), PATH).await);
+        s.shell.boot(s.page.boot.as_deref(), PATH).unwrap().await;
+        assert!(matches!(s.shell.state(), ShellState::Running(_)));
+        assert_eq!(
+            (s.value("name"), s.value("city")),
+            ("Ada".into(), "".into())
+        );
+        assert_eq!(s.notice(), Some(lost("note: “Ring twice”")));
+        assert!(s.platform.kept.borrow().is_none());
+
+        // One that never draws a frame has no place for any of it.
+        let s = unframed(setup(hostile("unreachable", &[], "", &[], MEMORY), PATH).await);
+        s.shell.boot(s.page.boot.as_deref(), PATH).unwrap().await;
+        assert!(!stopped(&s).took_over);
+        let notice = s.notice().unwrap();
+        assert!(
+            notice.starts_with("This page could not start: "),
+            "{notice}"
+        );
+        let both = lost("name: “Ada”; note: “Ring twice”");
+        assert!(notice.ends_with(&both), "{notice}");
+    });
+}
+
+/// A guest whose page is a box of text inputs with these keys, and that answers nothing.
+fn boxed_inputs(keys: &[&str]) -> Vec<u8> {
+    let children = keys.iter().map(|key| {
+        keyed(
+            Element::TextInput,
+            key,
+            vec![],
+            DescContent::Text(String::new()),
+        )
+    });
+    let page = Desc {
+        kind: NodeKind::Known(Element::Box),
+        props: Props::new(),
+        content: DescContent::Children(children.collect()),
+    };
+    let frame = Producer::new(Limits::DEFAULT).render(&page).unwrap();
+    let mut start = Vec::new();
+    encode_batch(&mut start, BatchKind::Snapshot, &frame.encode());
+    hostile("", &start, "", &[], MEMORY)
+}
+
+#[test]
+fn what_is_not_this_page_s_or_no_handover_is_taken_away_and_not_used() {
+    run(async {
+        let whole = handover(FORM, &[("recipient", "Ada")]);
+        let elsewhere = handover("/orders/2/delivery", &[("recipient", "Ada")]);
+        let logged = "what the page before left is not used";
+        for (kept, logs) in [
+            (elsewhere, false),
+            ("1".to_owned(), true),
+            ("gone\n/orders/1/delivery".to_owned(), true),
+            (whole.replace("again", "often"), true),
+            (whole.clone() + "=", true),
+            ("x".repeat(4 << 20), true),
+            // Written as one, with no snapshot in it.
+            (format!("again\n{FORM}\nAAAA"), false),
+        ] {
+            let tab = Tab::at(FORM, counting_page);
+            *tab.platform.kept.borrow_mut() = Some(kept.clone());
+            let s = tab.live().await;
+            let start = &kept[..kept.len().min(40)];
+            assert!(!tab.kept(), "{start}");
+            assert_eq!(
+                (s.value("recipient").as_str(), s.notice()),
+                ("", None),
+                "{start}"
+            );
+            let said = s
+                .platform
+                .logs
+                .borrow()
+                .iter()
+                .any(|l| l.starts_with(logged));
+            assert_eq!(said, logs, "{start}");
+        }
+        // A page that stays the server's HTML has no control the shell knows.
+        let tab = Tab::at(FORM, counting_page);
+        *tab.platform.kept.borrow_mut() = Some(whole);
+        let s = tab.load().await;
+        assert!(s.shell.boot(Some("{"), FORM).is_none());
+        assert!(!tab.kept());
+        let notice = s.notice().unwrap();
+        assert!(notice.ends_with(": recipient: “Ada”."), "{notice}");
+    });
+}
+
+#[test]
+fn a_form_too_large_to_submit_is_said_in_the_page_until_it_takes_something() {
+    run(async {
+        // Each input holds what an input may, and the form more than a submit may.
+        let inputs = Limits::DEFAULT.max_submit_bytes / Limits::DEFAULT.max_input_bytes + 1;
+        let long = "x".repeat(Limits::DEFAULT.max_input_bytes);
+        let area = |i: usize| {
+            keyed(
+                Element::TextArea,
+                &format!("part{i}"),
+                vec![(Prop::Name, Value::String(format!("part{i}")))],
+                DescContent::Text(String::new()),
+            )
+        };
+        let line = keyed(
+            Element::TextInput,
+            "line",
+            vec![],
+            DescContent::Text(String::new()),
+        );
+        let send = keyed(
+            Element::Button,
+            "send",
+            vec![(Prop::Submits, Value::Bool(true))],
+            DescContent::Children(vec![Desc::text("Send")]),
+        );
+        let children: Vec<Desc> = (0..inputs).map(area).chain([line, send]).collect();
+        let said = |s: &Setup| {
+            let notice = s.notice().unwrap_or_default();
+            let bytes = Limits::DEFAULT.max_submit_bytes;
+            let end = format!(" bytes are more than the {bytes} a submit holds.");
+            notice.starts_with("This form was not sent: the form's ") && notice.ends_with(&end)
+        };
+        let s = form_page(children.clone(), "text 2 \"\"").await;
+        for i in 0..inputs {
+            work(s.types(&format!("part{i}"), &long)).await;
+        }
+        let calls = s.shell.driver().unwrap().calls();
+        work(s.shell.click(s.id("send"))).await;
+        assert!(said(&s), "{:?}", s.notice());
+        // Going elsewhere in the page changes nothing of it; a shorter text does.
+        work(s.act(Action::Focus(s.id("line")))).await;
+        assert!(said(&s));
+        work(s.types("part0", "")).await;
+        assert_eq!(s.notice(), None);
+        work(s.types("part0", &long)).await;
+        work(s.act(Action::Enter(s.id("line")))).await;
+        assert!(said(&s), "{:?}", s.notice());
+        assert_eq!(s.shell.driver().unwrap().calls(), calls, "nothing was sent");
+        // Small enough, it goes.
+        for i in 0..inputs {
+            work(s.types(&format!("part{i}"), "")).await;
+        }
+        work(s.shell.click(s.id("send"))).await;
+        assert_eq!(s.notice(), None);
+        assert_eq!(s.shell.driver().unwrap().calls(), calls + 1);
+
+        // A click made before the guest runs is refused when it is delivered.
+        let s = form_setup(children.clone(), children, "text 2 \"\"").await;
+        for i in 0..inputs {
+            s.doc.borrow_mut().type_into(&format!("part{i}"), &long);
+        }
+        let boot = s.shell.boot(s.page.boot.as_deref(), PATH).unwrap();
+        s.shell.click(s.id("send"));
+        boot.await;
+        assert!(said(&s), "{:?}", s.notice());
+
+        // A text over what its input takes goes back, and is said too.
+        let s = setup(example_guest(), FORM).await;
+        s.boot().await;
+        work(s.types("recipient", &"x".repeat(81))).await;
+        assert_eq!(s.value("recipient"), "");
+        let too_long = "That text was not taken: 81 characters is more than the 80 allowed.";
+        assert_eq!(s.notice().as_deref(), Some(too_long));
+        work(s.types("recipient", "Ada")).await;
+        assert_eq!(s.notice(), None);
     });
 }
 
@@ -3233,7 +3922,10 @@ async fn form_page(children: Vec<Desc>, ops: &str) -> Setup {
     assert!(
         matches!(
             s.shell.state(),
-            ShellState::Running(Takeover::Matched { .. })
+            ShellState::Running(Running {
+                takeover: Takeover::Matched { .. },
+                ..
+            })
         ),
         "{:?}",
         s.shell.state()
@@ -3508,7 +4200,10 @@ fn another_first_frame_keeps_what_was_typed_in_a_control_it_keeps() {
         assert!(
             matches!(
                 s.shell.state(),
-                ShellState::Running(Takeover::Replaced { .. })
+                ShellState::Running(Running {
+                    takeover: Takeover::Replaced { .. },
+                    ..
+                })
             ),
             "{:?}",
             s.shell.state()
@@ -3623,7 +4318,10 @@ fn a_disclosure_needs_no_page_before_it_runs_while_it_runs_or_after_it_stopped()
         assert!(
             matches!(
                 s.shell.state(),
-                ShellState::Running(Takeover::Matched { delivered: 0, .. })
+                ShellState::Running(Running {
+                    takeover: Takeover::Matched { delivered: 0, .. },
+                    ..
+                })
             ),
             "{:?}",
             s.shell.state()
@@ -3637,6 +4335,129 @@ fn a_disclosure_needs_no_page_before_it_runs_while_it_runs_or_after_it_stopped()
         assert!(matches!(s.shell.state(), ShellState::Stopped(_)));
         click(false);
         click(true);
+    });
+}
+
+/// A page of a text input `note` that the user has to open with `toggle`.
+fn fold(toggle: Div) -> Div {
+    let panel = div()
+        .id("panel")
+        .child(text_input("").id("note").name("note"));
+    v_flex()
+        .id("root")
+        .child(toggle.id("toggle").child("A note"))
+        .child(panel)
+        .child(div().id("poke").child("Poke").on_click(|_, _, _| {}))
+}
+
+fn folded(_: &PageArgs, _: &mut Window, _: &mut App) -> Result<Div, PageError> {
+    Ok(fold(disclosure("panel", false)))
+}
+
+/// [`folded`], the page told each time.
+fn folded_and_told(_: &PageArgs, _: &mut Window, _: &mut App) -> Result<Div, PageError> {
+    let toggle = disclosure("panel", false).report(rweb::ui::Report::Edit);
+    Ok(fold(toggle.on_change(|_, _, _| {})))
+}
+
+#[test]
+fn what_is_open_stays_open_in_the_page_that_is_loaded_again() {
+    run(async {
+        for gone in [true, false] {
+            for typed in ["", "Ring twice"] {
+                let mut tab = Tab::at(PATH, folded);
+                let s = tab.live().await;
+                assert!(s.shell.click(s.id("toggle")).is_none());
+                if !typed.is_empty() {
+                    work(s.types("note", typed)).await;
+                }
+                if gone {
+                    tab.restart();
+                    s.clicks("poke").await;
+                } else {
+                    s.shell.hide();
+                    s.shell.show_again();
+                }
+                assert_eq!(s.shell.state(), ShellState::Reloading);
+                let again = tab.load().await;
+                let boot = again.boot();
+                for _ in 0..2 {
+                    assert!(!again.hides("panel"));
+                    let open = again.attr("toggle", "aria-expanded");
+                    assert_eq!(open.as_deref(), Some("true"));
+                    assert_eq!(again.value("note"), typed);
+                }
+                boot.await;
+                assert!(!again.hides("panel"));
+                assert_eq!(again.value("note"), typed);
+                assert_eq!(again.notice().as_deref(), gone.then_some(STARTED_AGAIN));
+                assert!(again.shell.click(again.id("toggle")).is_none());
+                assert!(again.hides("panel"));
+            }
+        }
+    });
+}
+
+#[test]
+fn what_is_open_is_open_in_the_first_frame_a_guest_draws() {
+    run(async {
+        let children = disclosed(Report::Submit);
+        let mut s = form_setup(children.clone(), children, "text 7 \"heard\"").await;
+        let mut boot: serde_json::Value =
+            serde_json::from_str(s.page.boot.as_ref().unwrap()).unwrap();
+        boot.as_object_mut().unwrap().remove("frame");
+        s.page.boot = Some(boot.to_string());
+        *s.doc.borrow_mut() = Doc::parse("<p>The page as text.</p>");
+        let before = "create 1 form fallback=box
+                      root 1
+                      create 2 disclosure fallback=box
+                      set 2 toggles=\"panel\"
+                      insert 1 0 2
+                      create 3 box
+                      set 3 key=\"panel\"
+                      insert 1 1 3";
+        let opened = Action::Toggle(NodeId::new(2).unwrap());
+        *s.platform.kept.borrow_mut() = Some(left_by(PATH, before, [opened]));
+        s.shell.boot(s.page.boot.as_deref(), PATH).unwrap().await;
+        assert!(!s.hides("panel"));
+        assert_eq!(s.attr("toggle", "aria-expanded").as_deref(), Some("true"));
+        assert_eq!(s.notice(), None);
+    });
+}
+
+#[test]
+fn what_is_open_is_no_reason_to_keep_a_page_that_has_to_be_loaded_again() {
+    run(async {
+        let mut tab = Tab::at(PATH, folded_and_told);
+        tab.platform.keeps_nothing.set(true);
+        let s = tab.live().await;
+        s.clicks("toggle").await;
+        assert_eq!(tab.link().exchange().len(), 1, "the page is told");
+        s.shell.hide();
+        s.shell.show_again();
+        assert_eq!(s.shell.state(), ShellState::Reloading);
+        // What the user entered is one, and they can still open and close what it is in.
+        let s = tab.live().await;
+        s.clicks("toggle").await;
+        work(s.types("note", "Ring twice")).await;
+        s.clicks("toggle").await;
+        s.shell.hide();
+        s.shell.show_again();
+        assert_eq!(s.shell.state(), ShellState::Unkept);
+        assert!(s.hides("panel"));
+        assert!(
+            s.shell.click(s.id("toggle")).is_none(),
+            "nobody is told of it any more"
+        );
+        assert!(!s.hides("panel"));
+        // A page its server lost is not loaded again without a storage, and says that something
+        // the user entered is why only when there is something.
+        let s = tab.live().await;
+        s.clicks("toggle").await;
+        tab.restart();
+        s.clicks("poke").await;
+        assert_eq!(stopped(&s).reason, StopReason::ServerGone);
+        assert_eq!(s.notice().as_deref(), Some(NOT_LIVE));
     });
 }
 

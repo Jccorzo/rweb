@@ -19,7 +19,10 @@ browser through one page written for both, and sends both the requests no browse
    too: a snapshot keeps the state of every control whose node id stays, so its ids must be
    stable from one render to the next.
 2. **The page's stream**: the route header, the first frame, then a `SERVER_PAGE` frame with the
-   token (`PROTOCOL.md`, section 4.10).
+   token (`PROTOCOL.md`, section 4.10). The first frame is compressed for the rweb browser, and
+   plain for a client that asks for that in its `Accept` (section 4.11): the wasm shell, which
+   ordinary browsers run the page with, reads no other. What compresses a plain stream is a
+   `Content-Encoding`, if any; what is ready of the stream must not wait in the compressor.
 3. **A table of the pages that are open**, by token.
 4. **The events path**, `POST /_rweb/page`: the checks, then the page, then the answer.
 
@@ -191,4 +194,4 @@ In an ordinary browser such a page is its HTML first frame, and nothing on it re
 unless the HTML loads the wasm shell ([`WEB.md`](WEB.md)). The shell then does what the desktop
 browser does, by the same code, over the same requests: the server needs nothing more in the
 exchange, only the shell's files and the boot data that says it runs the page (`PROTOCOL.md`,
-sections 3.2 and 3.3). The Rust server's HTML loads it; the TypeScript one's does not.
+sections 3.2 and 3.3). The HTML of both servers loads it, when they are given the shell's files.

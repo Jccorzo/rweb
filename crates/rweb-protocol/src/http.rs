@@ -210,6 +210,9 @@ impl DataKind {
 
 /// Media type of a frame stream (see [`frame`](crate::frame)).
 pub const MEDIA_FRAME: &str = "application/x-rweb-frame";
+/// The `Accept` value of a client that wants a frame stream whose frames are not compressed
+/// ([`Payloads::Plain`]).
+pub const ACCEPT_PLAIN_FRAMES: &str = "application/x-rweb-frame;frames=plain";
 /// `Content-Type` of the Markdown representation of a page.
 pub const MEDIA_MARKDOWN: &str = "text/markdown; charset=utf-8";
 /// `Content-Type` of the HTML representation of a page.
@@ -327,15 +330,10 @@ impl Representation {
         let Some(accept) = accept else {
             return Some(Self::Html);
         };
-        let ranges: Vec<MediaRange<'_>> = accept.split(',').filter_map(MediaRange::parse).collect();
         let mut best: Option<(Self, (u16, u8))> = None;
         for rep in Self::ALL {
-            let (ty, sub) = rep.media_type();
-            let Some(score) = ranges
-                .iter()
-                .filter_map(|range| range.specificity(ty, sub).map(|s| (s, range.quality)))
-                .max_by_key(|(specificity, _)| *specificity)
-                .map(|(specificity, quality)| (quality, specificity))
+            let Some(score) = MediaRange::deciding(accept, rep)
+                .map(|(specificity, range)| (range.quality, specificity))
             else {
                 continue;
             };
@@ -347,14 +345,53 @@ impl Representation {
     }
 }
 
+/// How the payloads of a frame stream travel, as its client asked in its `Accept` header.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Payloads {
+    /// Each on its own, in the kinds that are compressed
+    /// ([`FrameKind::is_compressed`](crate::frame::FrameKind::is_compressed)): the client
+    /// decompresses them.
+    #[default]
+    Zstd,
+    /// As they are, in the plain kinds
+    /// ([`FrameKind::plain`](crate::frame::FrameKind::plain)): the answer may be compressed as a
+    /// whole by HTTP's content coding, which the client's HTTP undoes ([`ACCEPT_PLAIN_FRAMES`]).
+    Plain,
+}
+
+impl Payloads {
+    /// What the `Accept` value of a request that gets a frame stream asks for: `Plain` when the
+    /// range that decided the frame stream's quality names its type in full, with the parameter
+    /// `frames=plain`.
+    pub fn asked(accept: Option<&str>) -> Self {
+        match accept.and_then(|a| MediaRange::deciding(a, Representation::Frame)) {
+            Some((2, range)) if range.plain => Self::Plain,
+            _ => Self::Zstd,
+        }
+    }
+}
+
 /// One `type/subtype;params` element of an `Accept` header, quality in thousandths.
 struct MediaRange<'a> {
     ty: &'a str,
     sub: &'a str,
     quality: u16,
+    /// Its last `frames` parameter is `plain`.
+    plain: bool,
 }
 
 impl<'a> MediaRange<'a> {
+    /// The range of `accept` that decides `rep`'s quality, with how specifically it matches:
+    /// the most specific one, and of equally specific ones the last.
+    fn deciding(accept: &'a str, rep: Representation) -> Option<(u8, Self)> {
+        let (ty, sub) = rep.media_type();
+        accept
+            .split(',')
+            .filter_map(Self::parse)
+            .filter_map(|range| range.specificity(ty, sub).map(|s| (s, range)))
+            .max_by_key(|(specificity, _)| *specificity)
+    }
+
     fn parse(text: &'a str) -> Option<Self> {
         let mut parts = text.split(';');
         let (ty, sub) = parts.next()?.trim().split_once('/')?;
@@ -363,15 +400,24 @@ impl<'a> MediaRange<'a> {
             return None;
         }
         let mut quality = 1000;
+        let mut plain = false;
         for param in parts {
             let Some((name, value)) = param.split_once('=') else {
                 continue;
             };
-            if name.trim().eq_ignore_ascii_case("q") {
-                quality = parse_quality(value.trim())?;
+            let (name, value) = (name.trim(), value.trim());
+            if name.eq_ignore_ascii_case("q") {
+                quality = parse_quality(value)?;
+            } else if name.eq_ignore_ascii_case("frames") {
+                plain = value.eq_ignore_ascii_case("plain");
             }
         }
-        Some(Self { ty, sub, quality })
+        Some(Self {
+            ty,
+            sub,
+            quality,
+            plain,
+        })
     }
 
     /// How specifically this range matches `ty/sub`: 2 exact, 1 `type/*`, 0 `*/*`.

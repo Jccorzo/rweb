@@ -7254,7 +7254,6 @@ name = "rweb-host"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "ruzstd",
  "rweb-protocol",
  "rweb-view",
 ]
@@ -7297,6 +7296,7 @@ dependencies = [
  "rcgen",
  "rustls",
  "rustls-platform-verifier",
+ "ruzstd",
  "rweb-3d",
  "rweb-host",
  "rweb-protocol",
@@ -7371,7 +7371,6 @@ dependencies = [
  "http-body-util",
  "js-sys",
  "postcard",
- "ruzstd",
  "rweb-example-orders",
  "rweb-guest",
  "rweb-guest-build",

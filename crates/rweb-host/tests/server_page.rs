@@ -21,7 +21,7 @@ use rweb_host::server_page::{
 use rweb_host::{LocalFuture, PageId};
 use rweb_protocol::caps::CapabilityMask;
 use rweb_protocol::frame::{Compressed, Frame, FrameEncoder, StreamFlags};
-use rweb_protocol::http::{HEADER_GUESTS, HEADER_MODE, MEDIA_FRAME};
+use rweb_protocol::http::{ACCEPT_PLAIN_FRAMES, HEADER_GUESTS, HEADER_MODE, MEDIA_FRAME};
 use rweb_protocol::payload::{
     GuestBytes, GuestModule as Announced, RouteHeader, ServerError, ServerPage,
 };
@@ -373,16 +373,16 @@ fn route() -> Frame {
     })
 }
 
-fn compressed(raw: &[u8]) -> Compressed {
-    let level = ruzstd::encoding::CompressionLevel::Fastest;
-    Compressed {
-        uncompressed_len: raw.len() as u32,
-        bytes: ruzstd::encoding::compress_to_vec(raw, level),
-    }
+fn first_frame() -> Frame {
+    Frame::FirstFramePlain(snapshot(0))
 }
 
-fn first_frame() -> Frame {
-    Frame::FirstFrame(compressed(&snapshot(0)))
+/// What a server that knows no plain frames sends in its place: nobody here reads it.
+fn compressed_frame() -> Frame {
+    Frame::FirstFrame(Compressed {
+        uncompressed_len: 100,
+        bytes: vec![0x28, 0xb5, 0x2f, 0xfd],
+    })
 }
 
 fn names_the_page(busy: bool) -> Frame {
@@ -405,18 +405,33 @@ fn stream(frames: &[Frame]) -> Vec<u8> {
 
 /// Opens a page from an answer with `status`, `media` and what `pipe` is fed, all of it in.
 fn opened(status: u16, media: Option<&str>, pipe: &Pipe) -> Result<Opened, StopReason> {
-    let answer = ServerAnswer {
-        status,
-        content_type: media.map(str::to_owned),
-        body: Box::new(Piped(pipe.clone())),
-    };
-    opened_from(Ok(answer))
+    let link = Link::default();
+    let page = opened_from(&link, status, media, pipe);
+    assert!(link.left.borrow().is_empty(), "it leaves a page unread");
+    page
 }
 
-fn opened_from(answer: Result<ServerAnswer, String>) -> Result<Opened, StopReason> {
+/// The same, over `link`.
+fn opened_from(
+    link: &Link,
+    status: u16,
+    media: Option<&str>,
+    pipe: &Pipe,
+) -> Result<Opened, StopReason> {
+    opened_with(
+        link,
+        Ok(ServerAnswer {
+            status,
+            content_type: media.map(str::to_owned),
+            body: Box::new(Piped(pipe.clone())),
+        }),
+    )
+}
+
+fn opened_with(link: &Link, answer: Result<ServerAnswer, String>) -> Result<Opened, StopReason> {
     let answer = std::future::ready(answer);
     let mut found = None;
-    run(async { found = Some(open(answer, None, &FrameLimits::DEFAULT).await) });
+    run(async { found = Some(open(link, answer, None, &FrameLimits::DEFAULT).await) });
     found.unwrap()
 }
 
@@ -424,7 +439,7 @@ fn opened_from(answer: Result<ServerAnswer, String>) -> Result<Opened, StopReaso
 fn a_page_opens_from_its_stream_as_the_bytes_come() {
     let headers = stream_headers();
     let named = |n: &str| headers.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone());
-    assert_eq!(named("accept").as_deref(), Some(MEDIA_FRAME));
+    assert_eq!(named("accept").as_deref(), Some(ACCEPT_PLAIN_FRAMES));
     assert_eq!(named(HEADER_MODE).as_deref(), Some("full"));
     assert_eq!(named(HEADER_GUESTS), None, "it runs no module");
     for busy in [false, true] {
@@ -450,10 +465,6 @@ fn a_stream_that_is_not_such_a_page_s_opens_nothing() {
         contract: 1,
         level: 1,
         bytes: GuestBytes::Address,
-    });
-    let bomb = Frame::FirstFrame(Compressed {
-        uncompressed_len: 10,
-        ..compressed(&vec![0; 1 << 20])
     });
     let whole = stream(&[route(), first_frame(), names_the_page(false)]);
     let mut other_major = whole.clone();
@@ -521,11 +532,23 @@ fn a_stream_that_is_not_such_a_page_s_opens_nothing() {
         ),
         ("a frame over the limit", 200, ok, huge, Why::Malformed),
         (
-            "a frame larger than it says",
+            "a page nothing runs, compressed",
             200,
             ok,
-            stream(&[route(), bomb]),
-            Why::Malformed,
+            stream(&[route(), compressed_frame()]),
+            Why::Silent,
+        ),
+        (
+            "a document",
+            200,
+            ok,
+            {
+                let mut page = FrameEncoder::new(StreamFlags::PAGE_DATA);
+                page.push(&route()).unwrap();
+                page.push(&Frame::DocumentPlain(vec![1])).unwrap();
+                page.take_bytes()
+            },
+            Why::Silent,
         ),
     ] {
         let pipe = Pipe::default();
@@ -538,7 +561,7 @@ fn a_stream_that_is_not_such_a_page_s_opens_nothing() {
         assert!(pipe.dropped(), "{what}");
     }
     // The connection fails, before the answer or in it.
-    let failed = opened_from(Err("the connection failed".into()));
+    let failed = opened_with(&Link::default(), Err("the connection failed".into()));
     assert_eq!(of(failed.unwrap_err()), Why::Silent);
     let pipe = Pipe::default();
     pipe.push(&whole[..20]);
@@ -548,8 +571,28 @@ fn a_stream_that_is_not_such_a_page_s_opens_nothing() {
 }
 
 #[test]
-fn a_stream_that_never_names_its_page_is_given_up_on_at_its_time_bound() {
+fn a_page_that_comes_compressed_is_not_opened_and_its_instance_is_left() {
     let link = Link::default();
+    let pipe = Pipe::default();
+    for b in stream(&[route(), compressed_frame(), names_the_page(true)]) {
+        pipe.push(&[b]);
+    }
+    let refused = opened_from(&link, 200, Some(MEDIA_FRAME), &pipe).unwrap_err();
+    assert!(
+        matches!(&refused, StopReason::ServerSilent(why) if why.contains("compressed")),
+        "{refused:?}"
+    );
+    assert!(pipe.dropped());
+    let left = link.left.borrow();
+    assert_eq!(left.len(), 1, "its server is told once");
+    assert_eq!(left[0].path, PAGE_PATH);
+    assert_eq!(header(&left[0], HEADER_PAGE).as_deref(), Some(TOKEN));
+    assert_eq!(header(&left[0], HEADER_LEAVE).as_deref(), Some("1"));
+}
+
+#[test]
+fn a_stream_that_never_names_its_page_is_given_up_on_at_its_time_bound() {
+    let link = Rc::new(Link::default());
     let never = Pipe::default();
     never.push(&stream(&[route(), first_frame()]));
     let begun = ServerAnswer {
@@ -564,9 +607,9 @@ fn a_stream_that_never_names_its_page_is_given_up_on_at_its_time_bound() {
         let deadline = link.after(ANSWER_TIME);
         let found = Rc::new(RefCell::new(None));
         let mut work: Work = {
-            let found = found.clone();
+            let (found, link) = (found.clone(), link.clone());
             Box::pin(async move {
-                let page = open(answer, deadline, &FrameLimits::DEFAULT).await;
+                let page = open(&*link, answer, deadline, &FrameLimits::DEFAULT).await;
                 *found.borrow_mut() = Some(page);
             })
         };

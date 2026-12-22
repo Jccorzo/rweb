@@ -664,6 +664,14 @@ Nothing is on crates.io; every crate has `publish = false`.
     same HTML; `/basket` in `examples/node-pages` has a heading and text with a link;
   - `sdk/zig`: the elements and properties, with the rules and limits checked in the page's tree;
   - `examples/orders`: a page about an order (`/orders/{id}/about`), with controls beside the text.
+- Frame streams of plain frames, for a client that has no decompressor of its own: it asks with
+  `Accept: application/x-rweb-frame;frames=plain`, and gets the first frame, document or scene in
+  the kinds `FIRST_FRAME`, `DOCUMENT` and `SCENE`, never a module's bytes, in a response that HTTP's
+  content coding may compress. Both servers do it; `crates/rweb-protocol/vectors/frames.json` holds
+  the rows they and the readers share. A client that does not ask gets the bytes it always got.
+- `rweb-view`: `Controls::entered` writes what the user entered in a page as a small snapshot, and
+  `Controls::restarted_from` puts it in a fresh first frame by the rule of `Controls::restarted`, for
+  a reader that starts a page again in another document.
 - `rweb-protocol`: `vectors/server-driven.json`, what a server of server-driven pages answers to
   the requests a browser sends it and to those none does, as data for a server in any language
   (`docs/SERVER_DRIVEN.md`, section 7). `apps/rweb-browser/tests/node_driven.rs` holds the Rust
@@ -690,7 +698,9 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `apps/rweb-browser`: draws and carries out all four; its own shortcuts are bound from the
     vocabulary's list;
   - `apps/rweb-wasm-shell`: state styles are CSS of a style sheet in the page's head, disclosures
-    set `aria-expanded`, `aria-controls` and `hidden`, and there is one `keydown` listener;
+    set `aria-expanded`, `aria-controls` and `hidden`, and there is one `keydown` listener. What the
+    user opened or closed stays so in a page that is loaded again (`Controls::entered`), and is no
+    reason not to load it (`Controls::has_entries`);
   - `sdk/typescript` and `sdk/zig`: the elements, properties, rules and limits, and the HTML;
   - `rweb-protocol`: `vectors/server-driven.json` has a disclosure whose page asks to hear of it
     once, as `/basket` in `examples/node-pages` does;
@@ -874,6 +884,27 @@ Nothing is on crates.io; every crate has `publish = false`.
   a list of blocks).
 - `rweb-view`: `guest::section::encoded_len` and `encode_const` take the build identity (or
   `None`) after the routes, and `section::Description` has `build`.
+- The wasm shell asks for a page's stream in plain frames and no longer carries a zstd decoder. A
+  server that sends the page compressed all the same is told that its instance is left, and its
+  HTML stays the page. `rweb_host::stream` is gone: the client runtime, the one reader of
+  compressed frames, has it as `transport::decompress`.
+- The wasm shell's loader asks for the stream of a page its server drives while the shell's module is
+  on its way, and hands it over: the request no longer waits until that module is in, compiled and
+  started. There is still one request, and one instance, for each view: a loader or a shell with no
+  use for the stream tells the server that its instance is left.
+- `apps/rweb-wasm-shell`: a page that is loaded again keeps what the user had entered, by the rule of
+  the rweb browser (`Controls::restarted`), and says what has no place in it; it said that what was
+  entered is gone, or nothing. It is in the tab's session storage between the two documents, bounded
+  and taken away by the second. This holds for a page its server lost, a page left and gone back to,
+  and a guest's page after a `stale` answer; one that cannot keep it stays, with a notice.
+  `rweb_host::guest::STARTED_AGAIN_EMPTY` is gone; `loaded_again` is the notice of the other two.
+- `apps/rweb-wasm-shell`: a form too large to submit, or a text longer than its input takes, is said
+  in the page's notice; it was a line in the console, or nothing. `GuestDriver::try_click` gives the
+  reason.
+- `sdk/typescript`: a site given the wasm shell's files (`ShellAssets`, the option `shell`) serves
+  them at the addresses the Rust server gives them, and the HTML of its pages with logic loads them,
+  so an ordinary browser runs those pages. `crates/rweb-server/vectors/shell.json` has the addresses
+  and the HTML both servers must agree on. `examples/node-pages` takes the folder in `RWEB_SHELL_DIR`.
 
 ### Fixed
 
