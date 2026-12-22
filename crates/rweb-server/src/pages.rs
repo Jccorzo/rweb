@@ -1106,13 +1106,14 @@ fn new_token() -> Result<PageToken, String> {
 
 // ---- the events exchange ----------------------------------------------------------------------
 
-/// The request's `Host`, lowercased: the site an instance is bound to.
+/// The request's `Host`, lowercased: the site an instance is bound to. `None` for a request that
+/// has none, or two.
 pub(crate) fn site_of(req: &Parts) -> Option<String> {
-    let host = req
-        .headers
-        .get(axum::http::header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .or_else(|| req.uri.authority().map(|a| a.as_str()))?;
+    let host = match crate::http::header_str(req, "host") {
+        Ok(Some(host)) => host,
+        Ok(None) => req.uri.authority()?.as_str(),
+        Err(()) => return None,
+    };
     Some(host.to_ascii_lowercase())
 }
 
@@ -1239,18 +1240,11 @@ pub(crate) async fn exchange(pages: Option<&Pages>, req: &Parts, body: Body) -> 
         },
         _ => return crate::http::plain(StatusCode::BAD_REQUEST, "X-Rweb-Seq is required"),
     };
-    let media = req
-        .headers
-        .get(axum::http::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .map(|v| {
-            v.split(';')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .to_ascii_lowercase()
-        });
-    if media.as_deref() != Some(MEDIA_INPUT) {
+    let media = match crate::http::header_str(req, "content-type") {
+        Ok(Some(v)) => v.split(';').next().unwrap_or("").trim(),
+        _ => "",
+    };
+    if !media.eq_ignore_ascii_case(MEDIA_INPUT) {
         return crate::http::plain(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "an events request is application/x-rweb-input",

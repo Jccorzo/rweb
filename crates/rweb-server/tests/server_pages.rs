@@ -437,6 +437,30 @@ async fn an_events_request_without_its_token_or_from_another_site_gets_nothing()
 }
 
 #[tokio::test]
+async fn a_header_sent_twice_is_not_one() {
+    let server = server_with(bundle(), config());
+    let mut page = load(&server, "/orders/1/actions").await;
+    let body = click(&page.tree, "refresh");
+    for (name, status) in [
+        (HEADER_PAGE, 403),
+        ("origin", 403),
+        ("host", 403),
+        ("sec-fetch-site", 403),
+        (HEADER_SEQ, 400),
+        ("content-type", 415),
+    ] {
+        let mut req = events_request(Some(&page.token), 1).header("sec-fetch-site", "same-origin");
+        let headers = req.headers_mut().unwrap();
+        let value = headers[name].clone();
+        headers.append(name, value);
+        let answer = send(&server, req.body(Body::from(body.clone())).unwrap()).await;
+        assert_eq!(answer.status, status, "{name}");
+    }
+    let answer = events(&server, &page.token, 1, body).await;
+    assert_eq!(answer.apply(&mut page.tree), [BatchKind::Patch]);
+}
+
+#[tokio::test]
 async fn the_table_is_bounded_and_the_oldest_idle_page_goes_first() {
     let limits = PageLimits::DEFAULT.with_max_instances(2);
     let server = server_with(bundle(), config().with_page_limits(limits));
