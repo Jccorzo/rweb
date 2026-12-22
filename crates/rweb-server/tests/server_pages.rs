@@ -346,6 +346,21 @@ async fn a_start_record_or_undecodable_events_end_the_page() {
 }
 
 #[tokio::test]
+async fn an_event_that_raced_the_page_takes_nothing_after_it_along() {
+    // A client may put what the user did in one record: a click on a node that is gone by now,
+    // then one on a node that is there.
+    let server = server_with(bundle(), config());
+    let mut page = load(&server, "/orders/1/actions").await;
+    let clicks =
+        [NodeId::new(9999).unwrap(), node(&page.tree, "refresh")].map(|node| Event::Click { node });
+    let body = encode_input(&[Input::Events(encode_events(&clicks))]);
+    let answer = events(&server, &page.token, 1, body).await;
+    assert_eq!(answer.last(), &AnswerRecord::End { busy: false });
+    answer.apply(&mut page.tree);
+    assert!(text(&page.tree, "status").contains("Ada"));
+}
+
+#[tokio::test]
 async fn an_events_request_without_its_token_or_from_another_site_gets_nothing() {
     let server = server_with(bundle(), config());
     let mut page = load(&server, "/orders/4/actions").await;
@@ -544,32 +559,46 @@ async fn guarded() -> Result<&'static str, String> {
     }
 }
 
-/// The actions page's route, drawn differently: `act` calls [`guarded`]; `work` starts work
-/// that never ends; `headers` shows what the page sees of the request; `panic` panics.
+/// Calls [`guarded`], and shows what it said in `state`.
+fn call_guarded(state: Entity<Shown>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let text = match guarded().await {
+            Ok(t) => t.to_owned(),
+            Err(e) => e,
+        };
+        state.update(cx, |s, cx| {
+            s.text = text;
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+/// The actions page's route, drawn differently: `act` calls [`guarded`], and so does a submit
+/// of `form`; `work` starts work that never ends; `headers` shows what the page sees of the request; `panic` panics.
 fn guarded_page(_: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, PageError> {
     let state = window.use_keyed_state("shown", cx, |_, _| Shown {
         text: "ready".into(),
     });
     let shown = state.read(cx).text.clone();
     let act = state.clone();
+    let submit = state.clone();
     let headers = state.clone();
     Ok(v_flex()
         .id("root")
         .child(div().id("status").child(shown))
-        .child(div().id("act").child("Act").on_click(move |_, _, cx| {
-            let state = act.clone();
-            cx.spawn(async move |cx| {
-                let text = match guarded().await {
-                    Ok(t) => t.to_owned(),
-                    Err(e) => e,
-                };
-                state.update(cx, |s, cx| {
-                    s.text = text;
-                    cx.notify();
-                });
-            })
-            .detach();
-        }))
+        .child(
+            div()
+                .id("act")
+                .child("Act")
+                .on_click(move |_, _, cx| call_guarded(act.clone(), cx)),
+        )
+        .child(
+            form()
+                .id("form")
+                .on_submit(move |_, _, cx| call_guarded(submit.clone(), cx))
+                .child(text_input("").id("name").name("name")),
+        )
         .child(
             div()
                 .id("panic")
@@ -630,6 +659,70 @@ async fn a_function_refusing_the_user_on_a_later_request_ends_the_page() {
     assert_eq!(*kind, ended::REFUSED);
     assert_eq!(message, "you are signed out");
     assert_eq!(server.live_pages().await, 0);
+}
+
+/// The input records of a submit of form `form` of `tree`, its text input `key` showing `text`
+/// after one edit.
+fn submit(tree: &Tree, form: &str, fields: &[(&str, ControlValue)]) -> Vec<u8> {
+    let field = |(key, value): &(&str, ControlValue)| Field {
+        node: node(tree, key),
+        name: (*key).to_owned(),
+        edits: 1,
+        value: value.clone(),
+    };
+    let submit = Event::Submit {
+        node: node(tree, form),
+        fields: fields.iter().map(field).collect(),
+    };
+    encode_input(&[Input::Events(encode_events(&[submit]))])
+}
+
+#[tokio::test]
+async fn a_function_refusing_the_user_on_the_submit_ends_the_page() {
+    let server = server_with(guarded_bundle(), config());
+    // Signed in when the page was loaded, signed out by the time the form is sent.
+    let page = load_from(&server, "/orders/1/actions", HOST, Some("session=ok")).await;
+    let ada = ControlValue::Text("Ada".to_owned());
+    let body = submit(&page.tree, "form", &[("name", ada)]);
+    let answer = events(&server, &page.token, 1, body.clone()).await;
+    let AnswerRecord::Ended { kind, message } = answer.last() else {
+        panic!("{:?}", answer.records)
+    };
+    assert_eq!(*kind, ended::REFUSED);
+    assert_eq!(message, "you are signed out");
+    assert_eq!(server.live_pages().await, 0);
+    // Signing in again does not bring that page back: the client loads it anew.
+    let answer = events(&server, &page.token, 2, body).await;
+    assert_eq!(answer.status, STATUS_UNKNOWN_PAGE);
+}
+
+#[tokio::test]
+async fn a_submit_sent_again_runs_its_server_function_once() {
+    let server = server_with(bundle(), config());
+    // Order 1 stays open, and no other test here saves its delivery.
+    let row = rweb_example_orders::db::delivery_row(1);
+    let mut page = load(&server, "/orders/1/delivery").await;
+    let body = submit(
+        &page.tree,
+        "delivery",
+        &[
+            ("recipient", ControlValue::Text("Ada".to_owned())),
+            ("window", ControlValue::Chosen(Some("morning".to_owned()))),
+        ],
+    );
+    let lost = events(&server, &page.token, 1, body.clone()).await;
+    assert_eq!(lost.last(), &AnswerRecord::End { busy: false });
+    assert_eq!(row.lock().await.saves, 1);
+    // The client never heard the answer: it sends the same request, and gets the page as it is.
+    for _ in 0..2 {
+        let again = events(&server, &page.token, 1, body.clone()).await;
+        again.apply(&mut page.tree);
+        assert_eq!(text(&page.tree, "outcome"), "Saved.");
+        assert_eq!(row.lock().await.saves, 1, "saved once");
+    }
+    let again = events(&server, &page.token, 2, body).await;
+    again.apply(&mut page.tree);
+    assert_eq!(row.lock().await.saves, 2, "a second submit is one more");
 }
 
 #[tokio::test]

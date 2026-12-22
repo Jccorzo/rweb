@@ -177,18 +177,14 @@ struct Live {
 
 impl Live {
     fn open() -> Self {
-        Self::open_page("form")
+        Self::open_page("form", RuntimeLimits::DEFAULT)
     }
 
-    /// Page `/{name}/7`.
-    fn open_page(name: &str) -> Self {
+    /// Page `/{name}/7`, its client bounded by `limits`.
+    fn open_page(name: &str, limits: RuntimeLimits) -> Self {
         let (route, path) = (format!("/{name}/{{id}}"), format!("/{name}/7"));
         let server = Server::default();
-        let rt = Runtime::new(
-            Rc::new(server.clone()),
-            Rc::new(DefaultEmbedder),
-            RuntimeLimits::DEFAULT,
-        );
+        let rt = Runtime::new(Rc::new(server.clone()), Rc::new(DefaultEmbedder), limits);
         let mut native = GuestRuntime::new(PAGES);
         let params = vec![("id".to_owned(), "7".to_owned())];
         let first = native
@@ -503,6 +499,37 @@ fn a_newer_value_takes_the_place_of_the_input_s_waiting_one_and_nothing_else_is_
 }
 
 #[test]
+fn a_full_queue_loses_no_typing_and_refuses_what_it_cannot_send() {
+    let mut limits = RuntimeLimits::DEFAULT;
+    limits.guest.max_queued_events = 2;
+    let mut l = Live::open_page("form", limits);
+    let (name, gift) = (l.node("name"), l.node("gift"));
+    assert_eq!(l.act(Action::Toggle(gift)), Ok(true));
+    assert_eq!(l.act(Action::Toggle(gift)), Ok(true));
+    // Two wait: a toggle and a submit do nothing rather than change what the page never hears.
+    assert_eq!(l.act(Action::Toggle(gift)), Ok(false));
+    let unchanged = Some(ControlValue::Checked(false));
+    assert_eq!(l.page.driver().shown(gift), unchanged);
+    assert!(!l.page.click(l.node("send")));
+    // Typing goes on: at most one record more for each input.
+    for text in ["a", "ab", "abc", "abcd"] {
+        l.types("name", text);
+    }
+    l.exchange();
+    let toggled = |edits, on| Event::Change {
+        node: gift,
+        edits,
+        value: ControlValue::Checked(on),
+    };
+    let sent = [toggled(1, true), toggled(2, false), value(name, 4, "abcd")];
+    assert_eq!(l.events(0), sent);
+    // There is room again.
+    l.click("send");
+    l.exchange();
+    assert!(l.log().ends_with("name abcd; submit ABCD||"), "{}", l.log());
+}
+
+#[test]
 fn a_value_typed_after_a_submit_that_waits_goes_after_it() {
     let mut l = Live::open();
     let name = l.node("name");
@@ -648,7 +675,7 @@ fn a_write_the_server_cannot_have_based_on_anything_is_refused_and_a_snapshot_ke
 
 #[test]
 fn a_submit_over_its_limit_is_refused_here_and_the_largest_one_is_sent() {
-    let mut l = Live::open_page("long");
+    let mut l = Live::open_page("long", RuntimeLimits::DEFAULT);
     let full = "x".repeat(Limits::DEFAULT.max_input_bytes);
     for i in 0..LONG {
         l.types(&format!("part {i}"), &full);

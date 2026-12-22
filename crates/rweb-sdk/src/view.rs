@@ -293,58 +293,75 @@ impl NativeView {
     /// Runs the events in `bytes` in order: a click goes to [`NativeView::click`]; a value,
     /// change or submit first gives the producer the state it carries ([`Producer::saw`]),
     /// then runs the node's input, change or submit handler, if it has one; an event this
-    /// version does not know is ignored. Stops at the first that fails.
+    /// version does not know is ignored. Bytes that do not decode run nothing. A click that
+    /// runs nothing takes nothing after it along: its node is gone because it raced a render,
+    /// and what the user did next still counts. The first such error is returned once all have
+    /// run. A value past a bound ([`ClickError::Events`]) ends it.
     pub fn dispatch_events(
         &mut self,
         bytes: &[u8],
         window: &mut Window,
         cx: &mut App,
     ) -> Result<(), ClickError> {
+        let mut first = Ok(());
         for event in decode_events(bytes, &self.limits).map_err(ClickError::Events)? {
-            match event {
-                Event::Click { node } => self.click(node, window, cx)?,
-                Event::Value { node, edits, value } => {
-                    let value = ControlValue::Text(value);
-                    self.saw(node, edits, &value)?;
-                    if let Some(h) = self.handler(node, |h| h.input.clone()) {
-                        let ControlValue::Text(value) = value else {
-                            continue;
-                        };
-                        h(&InputEvent { value }, window, cx);
-                    }
-                }
-                Event::Change { node, edits, value } => {
-                    self.saw(node, edits, &value)?;
-                    if let Some(h) = self.handler(node, |h| h.change.clone()) {
-                        let change = match value {
-                            ControlValue::Checked(c) => ChangeEvent::Checked(c),
-                            ControlValue::Chosen(c) => ChangeEvent::Chosen(c),
-                            ControlValue::Text(_) => continue,
-                        };
-                        h(&change, window, cx);
-                    }
-                }
-                Event::Submit { node, fields } => {
-                    for f in &fields {
-                        self.saw(f.node, f.edits, &f.value)?;
-                    }
-                    if let Some(h) = self.handler(node, |h| h.submit.clone()) {
-                        let fields = fields
-                            .into_iter()
-                            .map(|f| {
-                                let v = match f.value {
-                                    ControlValue::Text(t) => FieldValue::Text(t),
-                                    ControlValue::Checked(c) => FieldValue::Checked(c),
-                                    ControlValue::Chosen(c) => FieldValue::Chosen(c),
-                                };
-                                (f.name, v)
-                            })
-                            .collect();
-                        h(&SubmitEvent { fields }, window, cx);
-                    }
-                }
-                Event::Unknown { .. } => {}
+            match self.dispatch(event, window, cx) {
+                Err(e @ ClickError::Events(_)) => return Err(e),
+                ran => first = first.and(ran),
             }
+        }
+        first
+    }
+
+    /// Runs one event of [`NativeView::dispatch_events`].
+    fn dispatch(
+        &mut self,
+        event: Event,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<(), ClickError> {
+        match event {
+            Event::Click { node } => self.click(node, window, cx)?,
+            Event::Value { node, edits, value } => {
+                let value = ControlValue::Text(value);
+                self.saw(node, edits, &value)?;
+                if let (Some(h), ControlValue::Text(value)) =
+                    (self.handler(node, |h| h.input.clone()), value)
+                {
+                    h(&InputEvent { value }, window, cx);
+                }
+            }
+            Event::Change { node, edits, value } => {
+                self.saw(node, edits, &value)?;
+                if let Some(h) = self.handler(node, |h| h.change.clone()) {
+                    let change = match value {
+                        ControlValue::Checked(c) => ChangeEvent::Checked(c),
+                        ControlValue::Chosen(c) => ChangeEvent::Chosen(c),
+                        ControlValue::Text(_) => return Ok(()),
+                    };
+                    h(&change, window, cx);
+                }
+            }
+            Event::Submit { node, fields } => {
+                for f in &fields {
+                    self.saw(f.node, f.edits, &f.value)?;
+                }
+                if let Some(h) = self.handler(node, |h| h.submit.clone()) {
+                    let fields = fields
+                        .into_iter()
+                        .map(|f| {
+                            let v = match f.value {
+                                ControlValue::Text(t) => FieldValue::Text(t),
+                                ControlValue::Checked(c) => FieldValue::Checked(c),
+                                ControlValue::Chosen(c) => FieldValue::Chosen(c),
+                            };
+                            (f.name, v)
+                        })
+                        .collect();
+                    h(&SubmitEvent { fields }, window, cx);
+                }
+            }
+            Event::Unknown { .. } => {}
         }
         Ok(())
     }
