@@ -934,12 +934,13 @@ async fn document_page(
             .meta
             .first_frame
             .and_then(|render| first_frame(app, pattern, render, raw, &loaded.props));
-        // It loads the shell when a guest runs it and the server has a shell.
+        // It loads the shell when a guest runs it (an interactive page: one without data,
+        // whether or not the server can render its first frame) and the server has a shell.
         let shell = app
             .config
             .shell
             .as_ref()
-            .filter(|_| route.meta.first_frame.is_some());
+            .filter(|_| route.meta.data.is_none());
         let offer = shell.and_then(|_| guest_offer(app, route, GuestBytes::Address));
         let input = match &offer {
             Some(offer) => match page_input(offer, &loaded.props) {

@@ -19,7 +19,7 @@ mod server;
 mod stats;
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -63,6 +63,8 @@ Options:
   --guard SECONDS       the longest one browser process may take (default 120)
   --shell-check         instead of timing: check the wasm shell in Chrome (needs
                         --shell-dir and the example's guest module; see below)
+  --zig-server FILE     for --shell-check: the Zig guest example's server binary
+                        (default target/release/rweb-example-zig-guest)
 
 The proxy (127.0.0.1, an ephemeral port) holds every chunk half the round-trip time in its
 direction, and a new connection's first byte upstream one whole round trip more (the TCP
@@ -114,7 +116,10 @@ the example server it starts with --shell-dir, and prints one line per check:
   typed, Enter and the button submit it, and without scripts it shows and submits
   nothing; and, with a guest
   module of its own that loops forever when clicked, the guest is stopped for time, its
-  frame stays with a notice, and the page still answers.
+  frame stays with a notice, and the page still answers. Then the Zig guest example
+  (examples/zig-guest, built with cargo build --release -p rweb-example-zig-guest): its
+  page has no first frame, the guest draws it, counts and resets clicks, keeps the count
+  in the store, and adds, moves and removes rows as the same DOM nodes.
 It exits 1 when a check fails, and 0 saying it skipped when Chrome is not installed.";
 
 /// What the command line asked for.
@@ -129,8 +134,8 @@ struct Args {
 enum Mode {
     /// Time the loads; the raw runs go to this file.
     Bench(PathBuf),
-    /// Check the wasm shell in Chrome.
-    ShellCheck,
+    /// Check the wasm shell in Chrome; the Zig guest example's server binary.
+    ShellCheck { zig_server: PathBuf },
 }
 
 enum ServerChoice {
@@ -156,6 +161,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> std::result::Result<Option<A
     let mut chrome = Some(PathBuf::from(chrome::DEFAULT_CHROME));
     let mut guard = 120;
     let mut shell_check = false;
+    let mut zig_server = PathBuf::from("target/release/rweb-example-zig-guest");
     while let Some(arg) = args.next() {
         let mut value = |name: &str| args.next().ok_or_else(|| format!("{name} needs a value"));
         match arg.as_str() {
@@ -214,6 +220,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> std::result::Result<Option<A
                     .ok_or("--guard is seconds, from 1 to 3600")?;
             }
             "--shell-check" => shell_check = true,
+            "--zig-server" => zig_server = PathBuf::from(value("--zig-server")?),
             other => return Err(format!("unexpected argument: {other}")),
         }
     }
@@ -221,7 +228,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> std::result::Result<Option<A
         (true, _) if server_addr.is_some() || shell_dir.is_none() => {
             return Err("--shell-check needs --shell-dir and a server this tool starts".into());
         }
-        (true, _) => Mode::ShellCheck,
+        (true, _) => Mode::ShellCheck { zig_server },
         (false, json) => Mode::Bench(json.ok_or("--json FILE is required")?),
     };
     if rtts.is_empty() {
@@ -270,7 +277,7 @@ fn main() {
         }
     };
     let outcome = match args.mode {
-        Mode::ShellCheck => shell_check(&args),
+        Mode::ShellCheck { ref zig_server } => shell_check(&args, zig_server),
         Mode::Bench(_) => bench(args).map(|()| true),
     };
     match outcome {
@@ -284,7 +291,7 @@ fn main() {
 }
 
 /// `--shell-check`: `Ok(false)` when a check failed.
-fn shell_check(args: &Args) -> Result<bool> {
+fn shell_check(args: &Args, zig_server: &Path) -> Result<bool> {
     let ServerChoice::Start {
         binary,
         shell_dir: Some(shell_dir),
@@ -302,8 +309,13 @@ fn shell_check(args: &Args) -> Result<bool> {
         return Ok(true);
     };
     matrix::exists("the example server", binary)?;
+    matrix::exists("the Zig guest example's server", zig_server)?;
     let tmp = TempDir::new(&format!("rweb-shell-check-{}", std::process::id()))?;
-    check::run(chrome, binary, shell_dir, args.settings.guard, &tmp)
+    let servers = check::Servers {
+        orders: binary,
+        zig: zig_server,
+    };
+    check::run(chrome, servers, shell_dir, args.settings.guard, &tmp)
 }
 
 fn bench(mut args: Args) -> Result<()> {
@@ -435,7 +447,21 @@ mod tests {
         let c = args(&["--shell-check", "--shell-dir", "d"])
             .unwrap()
             .unwrap();
-        assert_eq!(c.mode, Mode::ShellCheck);
+        assert_eq!(
+            c.mode,
+            Mode::ShellCheck {
+                zig_server: PathBuf::from("target/release/rweb-example-zig-guest")
+            }
+        );
+        let c = args(&["--shell-check", "--shell-dir", "d", "--zig-server", "z"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            c.mode,
+            Mode::ShellCheck {
+                zig_server: PathBuf::from("z")
+            }
+        );
     }
 
     #[test]

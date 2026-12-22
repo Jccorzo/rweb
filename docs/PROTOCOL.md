@@ -112,8 +112,8 @@ tables with `text-align`, lists, `blockquote`, `figure`/`img`/`figcaption`, `hr`
 interactive page, `<main>` holds the page's first frame instead (section 4.8), each view node
 written as the view format's HTML definition says (`rweb_view::html`: a `div` per box with
 `data-rweb-node`, its class, inline style, id, role, `tabindex` and label; text as text), which
-is exactly what the wasm shell builds from the same frame; a page whose first render fails gets
-the document HTML. `<title>`,
+is exactly what the wasm shell builds from the same frame; a page whose first render fails, or
+that has none (no Rust body: a guest written in another language), gets the document HTML. `<title>`,
 `og:title`, `og:type`, `description` and `og:description` from the document; `og:url` and a
 canonical link only when the server is configured with its public origin; and
 `<link rel="alternate" type="text/markdown">` to the same URL. Every value is escaped for its
@@ -155,7 +155,7 @@ Its body ends with the boot data:
 
 - `route`: the page's route pattern (section 10), which the location's path must match;
 - `capabilities`: the page's capability mask (section 9), what the shell grants the guest;
-- `frame` (absent when the page's first render failed): the page's first frame, the one in `<main>`, as
+- `frame` (absent when the page has no first frame: its render failed, or it has no Rust body): the page's first frame, the one in `<main>`, as
   the view format's snapshot bytes (the payload of the `FIRST_FRAME_ZSTD` frame, section 4.8,
   uncompressed), so the shell can take the DOM over without rendering it;
 - `guest`: the module (its BLAKE3 hash as 64 lowercase hex digits, its size in bytes, its

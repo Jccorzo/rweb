@@ -374,6 +374,12 @@ impl GuestPage {
         self.ctx.gpu.close();
     }
 
+    /// Starts the guest, leaving its requests' answers to [`GuestPage::settle`]
+    /// ([`GuestDriver::start`]).
+    pub async fn start(&self) {
+        self.driver.start().await;
+    }
+
     /// Drives the guest until it has nothing to do ([`GuestDriver::settle`]).
     pub async fn settle(&self) {
         self.driver.settle().await;

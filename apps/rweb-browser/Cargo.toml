@@ -50,6 +50,8 @@ gpui-kit = { workspace = true, optional = true }
 rweb-webview = { workspace = true, features = ["test-support"] }
 rweb-server = { workspace = true, features = ["http"] }
 rweb-example-orders = { path = "../../examples/orders" }
+# A page whose guest is written in Zig (its module is committed, so no Zig is needed).
+rweb-example-zig-guest = { path = "../../examples/zig-guest" }
 axum.workspace = true
 hyper = { workspace = true, features = ["server", "client", "http1"] }
 hyper-util = { workspace = true, features = ["tokio"] }

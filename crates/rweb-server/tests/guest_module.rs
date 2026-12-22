@@ -250,7 +250,8 @@ fn a_server_given_a_module_built_from_other_source_does_not_start() {
         .expect("the example's pages carry a build identity");
     let start = |build: Option<Vec<u8>>| {
         let module =
-            GuestModule::from_bytes(describing_build(&[ACTIONS], build), &bundle()).unwrap();
+            GuestModule::from_bytes(describing_build(&[ACTIONS, DELIVERY], build), &bundle())
+                .unwrap();
         Server::new(bundle(), ServerConfig::default().with_guest(module))
     };
     // The same identity: it starts.
@@ -262,7 +263,7 @@ fn a_server_given_a_module_built_from_other_source_does_not_start() {
     assert_eq!(
         e,
         StartError::OtherSource {
-            routes: vec![ACTIONS.to_owned()],
+            routes: vec![ACTIONS.to_owned(), DELIVERY.to_owned()],
             app,
             module: Some(other.clone()),
         }
@@ -284,7 +285,7 @@ fn a_server_given_a_module_built_from_other_source_does_not_start() {
     assert_eq!(
         e,
         StartError::OtherSource {
-            routes: vec![ACTIONS.to_owned()],
+            routes: vec![ACTIONS.to_owned(), DELIVERY.to_owned()],
             app,
             module: None,
         }
@@ -296,20 +297,29 @@ fn a_server_given_a_module_built_from_other_source_does_not_start() {
 
 #[test]
 fn a_server_whose_pages_carry_no_build_identity_accepts_any_module() {
-    let actions = *rweb_example_orders::manifest()
-        .pages()
-        .iter()
-        .find(|p| p.route == ACTIONS)
-        .unwrap();
+    let page = |route| {
+        *rweb_example_orders::manifest()
+            .pages()
+            .iter()
+            .find(|p| p.route == route)
+            .unwrap()
+    };
+    let (actions, delivery) = (page(ACTIONS), page(DELIVERY));
     let without = || {
-        bundle().with_page(rweb::meta::PageMeta {
-            build: None,
-            ..actions
-        })
+        bundle()
+            .with_page(rweb::meta::PageMeta {
+                build: None,
+                ..actions
+            })
+            .with_page(rweb::meta::PageMeta {
+                build: None,
+                ..delivery
+            })
     };
     for build in [None, Some(vec![1; 32]), app_build()] {
         let module =
-            GuestModule::from_bytes(describing_build(&[ACTIONS], build), &without()).unwrap();
+            GuestModule::from_bytes(describing_build(&[ACTIONS, DELIVERY], build), &without())
+                .unwrap();
         assert!(Server::new(without(), ServerConfig::default().with_guest(module)).is_ok());
     }
 }

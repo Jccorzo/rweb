@@ -243,7 +243,7 @@ fn built_description() -> Description {
 
 fn generate() -> String {
     let mut out = String::new();
-    out.push_str("{\n  \"about\": \"The guest contract (docs/GUEST.md): each command as a request record (number, command tag, payload) inside a guest's output, each kind of response record and each input record a host sends, with their bytes. A request numbered 1, 2, ... in order; the last command is one this reader does not know (skippable: a host answers it as unsupported).\",\n");
+    out.push_str("{\n  \"about\": \"The guest contract (docs/GUEST.md): each command as a request record (number, command tag, payload) inside a guest's output, each kind of response record and each input record a host sends, with their bytes. A request numbered 1, 2, ... in order; the last command is one this reader does not know (skippable: a host answers it as unsupported). Every `bytes`, `body` and `payload` is bytes in hex; a call's `schema` is the hash as a 16-digit hexadecimal number, which its bytes hold little-endian.\",\n");
     out.push_str("  \"requests\": [\n");
     let commands = commands();
     for (i, c) in commands.iter().enumerate() {
@@ -305,7 +305,7 @@ fn generate() -> String {
     };
     writeln!(
         out,
-        "    \"about\": \"A whole output: a snapshot record whose batch is `create 1 text`, then a request numbered 5 to navigate to /orders.\",\n    \"bytes\": \"{}\"\n  }},",
+        "    \"about\": \"A whole output: a snapshot record whose batch is `create 1 text` (only the framing: a reader would refuse that batch, its node being in no tree), then a request numbered 5 to navigate to /orders.\",\n    \"bytes\": \"{}\"\n  }},",
         hex(&output.encode())
     )
     .unwrap();

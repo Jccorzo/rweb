@@ -527,6 +527,17 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `docs/VIEW.md` defines a tree's HTML (section 13); `docs/PROTOCOL.md` says which of several
   equally specific media ranges counts, the qvalue forms `0.` and `1.`, how several `Accept`
   headers combine, and exactly what a page's HTML holds.
+- Guests written in another language: `sdk/zig`, a Zig SDK written from `docs/GUEST.md` and
+  `docs/VIEW.md` alone (record reader and writer with every length checked, a retained tree
+  whose changes are the call's patch, the start record, requests and answers, the entry points,
+  a build step writing the self-description, tables generated from the vocabulary file with a
+  staleness check, tests against the shared conformance vectors), and `examples/zig-guest`, a
+  counter with a reset kept in the origin's store and a list of keyed rows, written with it.
+  The module is committed and `zig build check` fails when it is stale; the Rust app only
+  declares the page (`#[page]` with an empty body) and registers it without a build identity,
+  which would not cover the Zig source. Its tests run it on Wasmtime call by call
+  and in the native runtime; the browser's window test and `rweb-bench --shell-check` run it
+  too, and CI has a Zig job.
 
 ### Changed
 
@@ -687,6 +698,11 @@ Nothing is on crates.io; every crate has `publish = false`.
   `transport::rpc_exchange` takes whether the call is idempotent. `apps/rweb-browser`:
   `guest::FrameMove::TakeOver` carries a `guest::First`; `cli::Command::{Window, Smoke}` carry
   `fetch_ahead` (and `Smoke` the `SmokeLoads`), and `BrowserWindow::smoke` takes them.
+- `rweb-server`: an interactive page with no first frame (one declared without a body, for a
+  guest written in another language) loads the wasm shell like any interactive page; the
+  boot data then has no `frame`.
+- The guest vectors (`06-guest.json`) say how a call's `schema` is written, and that the whole
+  output's snapshot is framing only.
 - The Markdown renderer and its escapes moved from `rweb-server` into `rweb::doc::markdown`,
   so the server and the document view's copy share one definition (`blocks_markdown` renders
   a list of blocks).
@@ -695,6 +711,11 @@ Nothing is on crates.io; every crate has `publish = false`.
 
 ### Fixed
 
+- `rweb-browser`: a guest page whose start call makes a request the browser answers at once
+  (reading its store, say) stopped with "the page was left in the middle of a call": the load
+  let go of the guest while it was handling the answer. `rweb-host`'s `GuestDriver::start` (and
+  `rweb-runtime`'s `GuestPage::start`) starts a guest and leaves its requests' answers to
+  `settle`; the load now uses it.
 - `rweb-browser`: a load that ends without the page after its stream announced a guest
   module (the stream fails or is cut short, the server answers an error, the connection dies)
   ends the page's guest run in the same move (`GuestStep::Load`): nothing stays fetching or

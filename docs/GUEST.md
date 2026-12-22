@@ -25,9 +25,14 @@ it, verifies and compiles it while the rest of the stream arrives, and runs it; 
 guest cannot run is shown as the server's first frame, not interactive, or the error page,
 with why (`docs/BROWSER.md`, guest pages). It holds verified module bytes in memory and keeps
 them on disk for its next process, never compiled code. The wasm shell runs the same guests in
-an ordinary browser, taking over the first frame the server wrote into the page's HTML
-(`docs/WEB.md`); a page it cannot run stays the server's HTML. Document and scene pages are
-never guests: they come as data.
+an ordinary browser, taking over the first frame the server wrote into the page's HTML when
+there is one (`docs/WEB.md`); a page it cannot run stays the server's HTML. Document and scene
+pages are never guests: they come as data.
+
+A guest need not be written in Rust. `examples/zig-guest` is a page written in Zig with the
+SDK in `sdk/zig`, from this document and `docs/VIEW.md` alone; the rweb server serves it and
+both hosts run it unchanged. The app declares the page without a body, to name its route and
+capabilities, so the server has no first frame for it (section 5).
 
 Words used below: a **record** is the view format's `tag, length, payload`; an **integer** is
 the view format's unsigned LEB128 (at most five bytes, one accepted encoding;
@@ -41,7 +46,8 @@ contract's WebAssembly features (below). It must:
 
 - have exactly one linear memory, export it as `memory` (a 32-bit memory; addresses are
   `i32`, read as unsigned), and declare at most four tables;
-- export the three functions below with exactly these signatures;
+- export the three functions below with exactly these signatures (other exports, a linker's
+  stack pointer for one, are ignored);
 - import nothing but `rweb.output`, with exactly its signature. Any other import (a function,
   a memory, a table, a global), from any module, refuses the module before any of its code
   runs. So does a missing or mistyped export.
@@ -153,8 +159,8 @@ for the user's answer, and is answered `refused` if the user says no.
 The output of one call holds:
 
 - **at most one batch** (a `snapshot` or a `patch`). The batch's bytes are exactly what a
-  reader applies (`docs/VIEW.md`): the same bytes the page compiled natively would produce for
-  the same render;
+  reader applies (`docs/VIEW.md`); for a page written with rweb, the same bytes its native build
+  produces for the same render (section 8);
 - a snapshot in the output of `rweb_start`, and in the output of a call that delivered
   `resync`;
 - any number of requests, up to the limit (section 6), in the order the guest made them.
@@ -281,6 +287,11 @@ values do not overwrite it, and the guest hears of it once, before anything else
 take the events that carry it and write with their edit count (the `edits` property); one
 written with the SDK does (section 8).
 
+A page the server cannot render has no first frame: one whose render failed, and one with no
+Rust body to render (a guest written in another language, declared with `#[page]` and an empty
+body). The host shows the guest's first snapshot when its start call returns; until then the
+desktop browser shows the page as loading and the wasm shell shows the server's HTML.
+
 What makes a guest's first snapshot differ from the server's frame: a task the page spawns
 that changes state synchronously on the first turn (the start call then folds a second render
 into its snapshot), a `notify` during the render, code that renders differently in the server
@@ -324,7 +335,8 @@ output, each kind of response record and each input record a host sends (a start
 every field, and one with only a route), with their bytes, one whole output, a `log` record
 of each kind, and a self-description payload (section 10), without and with its `build`
 field. A guest's encoder must produce each `bytes` from its fields; a host must
-decode each to its fields.
+decode each to its fields. The Zig SDK checks itself against them and against the view
+format's vectors (`sdk/zig/tests/vectors.zig`), reading the files where they are.
 
 ## 8. Guests written with rweb
 
@@ -388,6 +400,10 @@ and 13). Page code never sees a count.
 What follows is the SDK's convention, not part of the contract: the start record's `input` is
 a postcard `PageInput { props: Vec<u8>, schemas: Vec<(String, u64)> }`, the page's props and,
 by name, the schema hash of every server function of the app (`docs/PROTOCOL.md`, section 8).
+The rweb server sends it to every guest it serves, whatever its language. In postcard every
+length and the `u64` are unsigned LEB128 varints (the `u64` up to ten bytes): the props' length
+and bytes, the number of functions, then each one's name (length, UTF-8) and hash. A page with
+no loader in an app with no server functions gets the two bytes `00 00`.
 
 ## 9. A guest without the SDK
 
@@ -485,7 +501,9 @@ WebAssembly text that is one annotation, for instance
 `(@custom "rweb.guest" "\01\01\01\02\03\08/counter")` (contract 1, vocabulary level 2, the
 route `/counter`). A module that belongs to an app build with an identity ends the payload with
 the `build` field: tag 5, the identity's length, its bytes (`\05\20` and 32 bytes for an
-identity of 32 bytes).
+identity of 32 bytes). A toolchain that cannot write a custom section (Zig's, for one) appends
+it to the linked module: a custom section may come after the last section. The Zig SDK's build
+does that (`sdk/zig/tools/describe.zig`).
 
 ## 10. Self-description
 
@@ -504,7 +522,8 @@ At most 64 KiB and 256 routes; a field repeated or out of order, a `build` that 
 longer than 64 bytes, an unknown field with an even tag, or bytes after the last record refuse
 it (`rweb_view::guest::section`). The `build` bytes mean nothing to the contract: a server
 compares them with what its own build says (the rweb server: section 8's build identity, 32
-bytes) and a module from a toolchain that has no such identity leaves the field out. A server reading a
+bytes) and a module from a toolchain that has no such identity leaves the field out; its page
+is then registered without one (`docs/SERVER.md`, section 2). A server reading a
 module at startup (`docs/PROTOCOL.md`) refuses one without the section, one whose contract
 level is not its own or that names no level, and one that lists no route, a route twice, a
 route the app does not have, or a document page; and the rweb server does not start with a

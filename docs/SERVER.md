@@ -149,7 +149,12 @@ and give it to the server
 
 A page whose `PageMeta` has no identity (one described by hand, or a crate compiled without
 cargo) accepts any module, as does every page of a server not built with the SDK's macros.
-Nothing turns the check off. Building the module and then the server from one checkout always
+A page whose guest is written in another language is registered that way: the identity covers
+the Rust crate's source, not the guest's, so a module built from other files cannot honestly
+carry it. The app copies the declared page into its manifest with the field cleared
+(`AppManifest::page(PageMeta { build: None, ..page })`; `examples/zig-guest/src/lib.rs`), and
+its own build must then keep the module current.
+Nothing else turns the check off. Building the module and then the server from one checkout always
 agrees: the error is only reached with a module from other source.
 
 What the identity does not cover: the app crate's dependencies (other crates of the workspace
@@ -314,11 +319,16 @@ hash prefixes and any past the 16th are ignored; a repeated or non-text header i
 
 **First frames** (`docs/PROTOCOL.md`, section 4.8). Once the loader has produced the props, the
 server renders an interactive page's first frame itself, through the render function `#[page]`
-gives every interactive page (`PageMeta::first_frame`), the same adapter the guest build uses:
+gives every interactive page with a Rust body (`PageMeta::first_frame`), the same adapter the
+guest build uses:
 the page is called natively, through `NativeView`, with the route values as the client's page
 gets them (not percent-decoded) and the props. Only the first render counts: no task runs, no
 capability is granted and the page sees no origin (`rweb::guest::first_frame`). A render that
-fails or panics sends no frame and the load goes on; the failure is logged once per route. Each
+fails or panics sends no frame and the load goes on; the failure is logged once per route. A
+page declared without a body (`#[page("/counter")] pub fn counter(_store: OriginKvStore) {}`)
+names a route and its capabilities for a guest written in another language
+(`examples/zig-guest`): it has no first frame, and is offered, streamed and given the shell like
+any interactive page. Each
 frame's size, raw and compressed, is logged at debug level against a 14 KiB first-flight budget
 (`first_frame::FIRST_FLIGHT_BUDGET`) and kept for `Server::first_frame(route)`: reported, never
 enforced.

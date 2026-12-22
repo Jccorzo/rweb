@@ -23,12 +23,12 @@ In a server of your own: `ServerConfig::default().with_shell(ShellAssets::from_d
 ## Which pages load it
 
 The server puts the shell on a page only when the shell would run there: an interactive page
-whose first frame the server rendered into `<main>` (`docs/PROTOCOL.md` section 4.8), whose
-route the guest module serves. Everything else loads no script at all:
+whose route the guest module serves, with its first frame in `<main>` when the server rendered
+one (`docs/PROTOCOL.md` section 4.8). Everything else loads no script at all:
 
 | Page | What the browser gets |
 |---|---|
-| Interactive, with a guest module for its route | The first frame in `<main>`; the head preloads the guest module and the shell; the shell takes the page over. |
+| Interactive, with a guest module for its route | The first frame in `<main>`; the head preloads the guest module and the shell; the shell takes the page over. A page with no first frame (its render failed, or it has no Rust body, as `examples/zig-guest`) has the document HTML in `<main>` until the guest's first snapshot replaces it. |
 | Interactive, no guest module | Not served by the reference server, which does not start while an interactive page has no module. Another server's such page is the first frame, with no script; its buttons do nothing. |
 | Document | The document, no script. |
 | 3D scene | The server's HTML, no script (the shell does not draw scenes). |
@@ -353,8 +353,13 @@ focused button each act as one click and a held key's repeats do nothing; that a
 loads no script; that the example's form, typed into with the keyboard while the check holds
 the shell, then the guest, then the server's answer, keeps every character and the caret, submits
 once on Enter with its button busy, takes text composed with an input method once, saves with the
-button, and without scripts shows and submits nothing; and that a guest that loops forever on a click is stopped with its frame and a
-notice while the page still answers. It skips, saying
+button, and without scripts shows and submits nothing; and that a guest that loops forever on a
+click is stopped with its frame and a notice while the page still answers. Then it runs the Zig
+guest example's server
+(`examples/zig-guest`, `cargo build --release -p rweb-example-zig-guest`; `--zig-server` names
+another binary): its page has no first frame in its HTML, the guest draws it, counts and resets
+clicks with the store answering, and adds, moves and removes rows that stay the same DOM nodes.
+It skips, saying
 so, when Chrome is not installed. CI does not run it (no browser there). It has been run only in
 Chrome; other browsers are not checked by any tool here.
 

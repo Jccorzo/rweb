@@ -830,6 +830,49 @@ fn the_actions_page_runs_as_its_guest_from_the_server_s_first_frame() {
     assert_eq!(guest.producer(), Some(Producer::Data));
 }
 
+/// The Zig example's server (`examples/zig-guest`), offering its committed module.
+fn zig_server() -> Server {
+    let bundle = rweb_example_zig_guest::bundle().unwrap();
+    let module = std::fs::read(rweb_example_zig_guest::MODULE).unwrap_or_else(|e| {
+        panic!(
+            "{}: {e}; it is built with `{}`",
+            rweb_example_zig_guest::MODULE,
+            rweb_example_zig_guest::BUILD_COMMAND
+        )
+    });
+    let module = GuestModule::from_bytes(module, &bundle).unwrap();
+    Server::new(bundle, ServerConfig::default().with_guest(module)).unwrap()
+}
+
+/// The Zig page asks for its stored count in its start call. The store answers at once, so
+/// the guest is called again before the load lets go of it: that call must end too.
+#[test]
+fn a_guest_whose_start_makes_a_request_answered_at_once_runs() {
+    let served = Served::start(zig_server());
+    let mut guest = tab();
+    for count in 0..2 {
+        open(&mut guest, &served, rweb_example_zig_guest::ROUTE);
+        assert_eq!(guest.guest_phase(), Some(GuestPhase::Running));
+        let (page, banner) = element(&mut guest);
+        assert_eq!(banner, None);
+        assert_eq!(
+            page.find("count").unwrap().text(),
+            format!("Count: {count}")
+        );
+        assert_eq!(
+            page.find("store").unwrap().text(),
+            "Kept in this origin's store."
+        );
+        click(&mut guest, "increment");
+        let (page, banner) = element(&mut guest);
+        assert_eq!(banner, None);
+        assert_eq!(
+            page.find("count").unwrap().text(),
+            format!("Count: {}", count + 1)
+        );
+    }
+}
+
 #[test]
 fn a_call_in_flight_when_the_tab_navigates_lands_nowhere() {
     let served = Served::start(orders_server());

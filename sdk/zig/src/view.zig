@@ -1,0 +1,639 @@
+//! A page's UI in the view format (`docs/VIEW.md`).
+//!
+//! `Batch` writes operations as records, in their shortest form. `Tree` is the retained tree a
+//! page changes in place: each change is checked against the tree as a reader checks it
+//! (section 3), applied, and written as an operation into the pending patch, so the patch says
+//! exactly what changed (a keyed row that moves is one `insert`, one that goes is one `remove`).
+//! The tree also gives its one encoding as a snapshot (section 7), for a page's first frame and
+//! whenever the host asks for a whole frame again (`resync`).
+
+const std = @import("std");
+const vocab = @import("vocab.zig");
+const wire = @import("wire.zig");
+
+/// A node's id: chosen by the producer, never 0, never reused.
+pub const NodeId = u32;
+
+/// The view format's limits a reader applies by default (`docs/VIEW.md`, section 4), as far as
+/// a producer checks them.
+pub const Limits = struct {
+    max_depth: u32 = 128,
+    max_nodes: u32 = 20_000,
+    max_text_bytes: usize = 1 << 20,
+    max_value_bytes: usize = 16 << 10,
+    max_tree_bytes: usize = 16 << 20,
+    max_ops: u32 = 131_072,
+    max_batch_bytes: usize = 16 << 20,
+};
+
+/// Writes a batch's operations as records.
+pub const Batch = struct {
+    w: wire.Writer,
+    /// The records written.
+    ops: u32 = 0,
+
+    pub fn init(gpa: std.mem.Allocator) Batch {
+        return .{ .w = .init(gpa) };
+    }
+
+    pub fn deinit(b: *Batch) void {
+        b.w.deinit();
+    }
+
+    pub fn bytes(b: *const Batch) []const u8 {
+        return b.w.bytes.items;
+    }
+
+    pub fn clear(b: *Batch) void {
+        b.w.clear();
+        b.ops = 0;
+    }
+
+    /// Whether a reader takes a batch of this many records and bytes.
+    pub fn within(b: *const Batch, limits: Limits) bool {
+        return b.ops <= limits.max_ops and b.bytes().len <= limits.max_batch_bytes;
+    }
+
+    fn close(b: *Batch, o: wire.Writer.Open) !void {
+        try b.w.close(o);
+        b.ops += 1;
+    }
+
+    /// `create id element fallback`, the element and fallback as tags (0: no fallback).
+    pub fn create(b: *Batch, id: NodeId, element: u32, fallback: u32) !void {
+        const o = try b.w.open(@backingInt(vocab.Operation.create));
+        try b.w.integer(id);
+        try b.w.integer(element);
+        try b.w.integer(fallback);
+        try b.close(o);
+    }
+
+    /// `set id props...`: each property is a record of its tag and its value's bytes, in the
+    /// order given (a reader needs strictly ascending tags).
+    pub fn set(b: *Batch, id: NodeId, props: []const Encoded) !void {
+        const o = try b.w.open(@backingInt(vocab.Operation.set));
+        try b.w.integer(id);
+        for (props) |p| try b.w.record(p.tag, p.value);
+        try b.close(o);
+    }
+
+    /// `clear id tags...`.
+    pub fn clearProps(b: *Batch, id: NodeId, tags: []const u32) !void {
+        const o = try b.w.open(@backingInt(vocab.Operation.clear));
+        try b.w.integer(id);
+        for (tags) |t| try b.w.integer(t);
+        try b.close(o);
+    }
+
+    /// `text id "..."`.
+    pub fn text(b: *Batch, id: NodeId, s: []const u8) !void {
+        const o = try b.w.open(@backingInt(vocab.Operation.text));
+        try b.w.integer(id);
+        try b.w.raw(s);
+        try b.close(o);
+    }
+
+    /// `insert parent index child`.
+    pub fn insert(b: *Batch, parent: NodeId, index: u32, child: NodeId) !void {
+        const o = try b.w.open(@backingInt(vocab.Operation.insert));
+        try b.w.integer(parent);
+        try b.w.integer(index);
+        try b.w.integer(child);
+        try b.close(o);
+    }
+
+    /// `remove id`.
+    pub fn remove(b: *Batch, id: NodeId) !void {
+        const o = try b.w.open(@backingInt(vocab.Operation.remove));
+        try b.w.integer(id);
+        try b.close(o);
+    }
+
+    /// `root id`.
+    pub fn root(b: *Batch, id: NodeId) !void {
+        const o = try b.w.open(@backingInt(vocab.Operation.root));
+        try b.w.integer(id);
+        try b.close(o);
+    }
+
+    /// A record of any tag (one this vocabulary does not have, say).
+    pub fn record(b: *Batch, tag: u32, payload: []const u8) !void {
+        try b.w.record(tag, payload);
+        b.ops += 1;
+    }
+};
+
+/// A property as its tag and its value's bytes.
+pub const Encoded = struct {
+    tag: u32,
+    value: []const u8,
+};
+
+/// Why a property's value cannot be written.
+pub const ValueError = error{
+    /// A length that is not finite, is negative or is negative zero.
+    BadValue,
+    /// A string longer than `max_value_bytes`, or not UTF-8.
+    ValueTooLong,
+    InvalidUtf8,
+};
+
+/// The bytes of `prop`'s value (`docs/VIEW.md`, section 2), into `buf` (at least 5 bytes)
+/// unless the value is a string or raw, whose bytes are returned as they are.
+pub fn encodeValue(prop: vocab.Prop, buf: *[5]u8, limits: Limits) ValueError![]const u8 {
+    switch (prop) {
+        inline else => |v| {
+            const T = @TypeOf(v);
+            if (T == []const u8) {
+                if (v.len > limits.max_value_bytes) return error.ValueTooLong;
+                if (!std.unicode.utf8ValidateSlice(v)) return error.InvalidUtf8;
+                return v;
+            } else if (T == bool) {
+                buf[0] = @intFromBool(v);
+                return buf[0..1];
+            } else if (T == vocab.Length) {
+                if (!std.math.isFinite(v.value) or std.math.signbit(v.value)) return error.BadValue;
+                const unit = @backingInt(v.unit);
+                if (unit > 0xff) return error.BadValue;
+                buf[0] = @intCast(unit);
+                std.mem.writeInt(u32, buf[1..5], @bitCast(v.value), .little);
+                return buf[0..5];
+            } else if (T == vocab.Color) {
+                buf[0..4].* = .{ v.r, v.g, v.b, v.a };
+                return buf[0..4];
+            } else if (T == vocab.Raw) {
+                if (v.bytes.len > limits.max_value_bytes) return error.ValueTooLong;
+                return v.bytes;
+            } else {
+                // An enumerated value: its number.
+                return wire.encodeInteger(buf, @backingInt(v));
+            }
+        },
+    }
+}
+
+/// Why a change to the tree was refused: the reader's error for the same operation
+/// (`docs/VIEW.md`, section 5), or a limit. The tree is unchanged.
+pub const TreeError = error{
+    NoSuchNode,
+    NotText,
+    NotContainer,
+    Cycle,
+    RootAsChild,
+    HasParent,
+    IndexOutOfRange,
+    TooDeep,
+    TooManyNodes,
+    TextTooLong,
+    PropertyTwice,
+    OutOfMemory,
+} || ValueError;
+
+/// What `Tree.check` finds wrong with a whole tree.
+pub const TreeCheck = error{ Unattached, TooDeep, TreeTooLarge, OutOfMemory };
+
+/// Whether the property `tag` holds a string.
+fn isString(tag: u32) bool {
+    const info = @typeInfo(vocab.Prop).@"union";
+    inline for (info.field_names, info.field_types) |name, T| {
+        if (T == []const u8 and @backingInt(@field(vocab.Property, name)) == tag) return true;
+    }
+    return false;
+}
+
+const Prop = struct {
+    tag: u32,
+    value: []u8,
+};
+
+const Node = struct {
+    element: u32,
+    content: vocab.Content,
+    parent: NodeId = 0,
+    /// Ascending by tag.
+    props: std.ArrayList(Prop) = .empty,
+    children: std.ArrayList(NodeId) = .empty,
+    text: std.ArrayList(u8) = .empty,
+
+    fn deinit(n: *Node, gpa: std.mem.Allocator) void {
+        for (n.props.items) |p| gpa.free(p.value);
+        n.props.deinit(gpa);
+        n.children.deinit(gpa);
+        n.text.deinit(gpa);
+    }
+
+    fn find(n: *const Node, tag: u32) ?usize {
+        for (n.props.items, 0..) |p, i| {
+            if (p.tag == tag) return i;
+        }
+        return null;
+    }
+};
+
+/// The page's retained tree and the patch its changes make.
+pub const Tree = struct {
+    gpa: std.mem.Allocator,
+    limits: Limits,
+    nodes: std.AutoHashMapUnmanaged(NodeId, Node) = .empty,
+    root: NodeId = 0,
+    next_id: NodeId = 1,
+    /// The changes since the last batch was taken.
+    patch: Batch,
+
+    pub fn init(gpa: std.mem.Allocator, limits: Limits) Tree {
+        return .{ .gpa = gpa, .limits = limits, .patch = .init(gpa) };
+    }
+
+    pub fn deinit(t: *Tree) void {
+        var it = t.nodes.valueIterator();
+        while (it.next()) |n| n.deinit(t.gpa);
+        t.nodes.deinit(t.gpa);
+        t.patch.deinit();
+    }
+
+    /// The number of nodes, attached or not.
+    pub fn count(t: *const Tree) usize {
+        return t.nodes.count();
+    }
+
+    /// Whether `id` is a node of the tree.
+    pub fn contains(t: *const Tree, id: NodeId) bool {
+        return t.nodes.contains(id);
+    }
+
+    /// A new node of `element`, not attached anywhere: it must be inserted (or made the root)
+    /// before the batch is taken.
+    pub fn create(t: *Tree, element: vocab.Element) TreeError!NodeId {
+        if (t.nodes.count() >= t.limits.max_nodes) return error.TooManyNodes;
+        if (t.next_id == 0) return error.TooManyNodes; // every id was used
+        const id = t.next_id;
+        try t.nodes.ensureUnusedCapacity(t.gpa, 1);
+        try t.patch.create(id, @backingInt(element), 0);
+        t.nodes.putAssumeCapacityNoClobber(id, .{
+            .element = @backingInt(element),
+            .content = element.content(),
+        });
+        t.next_id +%= 1;
+        return id;
+    }
+
+    /// Sets `props` on `id` (at most one value per property). Properties whose value is
+    /// already that value are left out of the patch.
+    pub fn set(t: *Tree, id: NodeId, props: []const vocab.Prop) TreeError!void {
+        const node = t.nodes.getPtr(id) orelse return error.NoSuchNode;
+        var bufs: [64][5]u8 = undefined;
+        var encoded: [64]Encoded = undefined;
+        if (props.len > encoded.len) return error.PropertyTwice;
+        var n: usize = 0;
+        for (props, 0..) |p, i| {
+            const tag = @backingInt(std.meta.activeTag(p));
+            for (props[0..i]) |q| {
+                if (@backingInt(std.meta.activeTag(q)) == tag) return error.PropertyTwice;
+            }
+            const value = try encodeValue(p, &bufs[i], t.limits);
+            if (node.find(tag)) |at| {
+                if (std.mem.eql(u8, node.props.items[at].value, value)) continue;
+            }
+            encoded[n] = .{ .tag = tag, .value = value };
+            n += 1;
+        }
+        if (n == 0) return;
+        const changed = encoded[0..n];
+        std.mem.sort(Encoded, changed, {}, struct {
+            fn lt(_: void, a: Encoded, b: Encoded) bool {
+                return a.tag < b.tag;
+            }
+        }.lt);
+        // Copy the values first, so a failure leaves the node as it was.
+        var copies: [64][]u8 = undefined;
+        for (changed, 0..) |e, i| {
+            copies[i] = t.gpa.dupe(u8, e.value) catch {
+                for (copies[0..i]) |c| t.gpa.free(c);
+                return error.OutOfMemory;
+            };
+        }
+        errdefer for (copies[0..n]) |c| t.gpa.free(c);
+        try node.props.ensureUnusedCapacity(t.gpa, n);
+        try t.patch.set(id, changed);
+        for (changed, 0..) |e, i| {
+            if (node.find(e.tag)) |at| {
+                t.gpa.free(node.props.items[at].value);
+                node.props.items[at].value = copies[i];
+            } else {
+                var at: usize = 0;
+                while (at < node.props.items.len and node.props.items[at].tag < e.tag) at += 1;
+                node.props.insertAssumeCapacity(at, .{ .tag = e.tag, .value = copies[i] });
+            }
+        }
+    }
+
+    /// Clears `props` from `id`. Properties it does not have are left out of the patch.
+    pub fn clear(t: *Tree, id: NodeId, props: []const vocab.Property) TreeError!void {
+        const node = t.nodes.getPtr(id) orelse return error.NoSuchNode;
+        var tags: [64]u32 = undefined;
+        var n: usize = 0;
+        for (props) |p| {
+            const tag = @backingInt(p);
+            if (node.find(tag) == null) continue;
+            if (std.mem.indexOfScalar(u32, tags[0..n], tag) != null) continue;
+            if (n == tags.len) return error.PropertyTwice;
+            tags[n] = tag;
+            n += 1;
+        }
+        if (n == 0) return;
+        std.mem.sort(u32, tags[0..n], {}, std.sort.asc(u32));
+        try t.patch.clearProps(id, tags[0..n]);
+        for (tags[0..n]) |tag| {
+            const at = node.find(tag).?;
+            t.gpa.free(node.props.items[at].value);
+            _ = node.props.orderedRemove(at);
+        }
+    }
+
+    /// Sets the text of the text node `id`; the same text is left out of the patch.
+    pub fn setText(t: *Tree, id: NodeId, s: []const u8) TreeError!void {
+        const node = t.nodes.getPtr(id) orelse return error.NoSuchNode;
+        if (node.content != .text) return error.NotText;
+        if (s.len > t.limits.max_text_bytes) return error.TextTooLong;
+        if (!std.unicode.utf8ValidateSlice(s)) return error.InvalidUtf8;
+        if (std.mem.eql(u8, node.text.items, s)) return;
+        try node.text.ensureTotalCapacity(t.gpa, s.len);
+        try t.patch.text(id, s);
+        node.text.clearRetainingCapacity();
+        node.text.appendSliceAssumeCapacity(s);
+    }
+
+    /// Inserts `child` under `parent` before the child at `index` (at the end when `index` is
+    /// the number of children), taking it out of its current parent first, as a reader does.
+    pub fn insert(t: *Tree, parent: NodeId, index: usize, child: NodeId) TreeError!void {
+        const p = t.nodes.getPtr(parent) orelse return error.NoSuchNode;
+        if (p.content != .children) return error.NotContainer;
+        const c = t.nodes.getPtr(child) orelse return error.NoSuchNode;
+        if (child == t.root) return error.RootAsChild;
+        // Neither the parent nor one of its ancestors, which also counts its depth.
+        var ancestors: u32 = 0;
+        var up = parent;
+        while (up != 0) {
+            if (up == child) return error.Cycle;
+            up = t.nodes.getPtr(up).?.parent;
+            if (up != 0) ancestors += 1;
+        }
+        if (ancestors >= t.limits.max_depth) return error.TooDeep;
+        const old = c.parent;
+        const same = old == parent;
+        const count_after = p.children.items.len - @intFromBool(same);
+        if (index > count_after) return error.IndexOutOfRange;
+        if (!same) try p.children.ensureUnusedCapacity(t.gpa, 1);
+        try t.patch.insert(parent, @intCast(index), child);
+        if (old != 0) {
+            const o = t.nodes.getPtr(old).?;
+            const at = std.mem.indexOfScalar(NodeId, o.children.items, child).?;
+            _ = o.children.orderedRemove(at);
+        }
+        p.children.insertAssumeCapacity(index, child);
+        c.parent = parent;
+    }
+
+    /// Inserts `child` as the last child of `parent`.
+    pub fn append(t: *Tree, parent: NodeId, child: NodeId) TreeError!void {
+        const p = t.nodes.getPtr(parent) orelse return error.NoSuchNode;
+        const c = t.nodes.getPtr(child) orelse return error.NoSuchNode;
+        const end = p.children.items.len - @intFromBool(c.parent == parent);
+        return t.insert(parent, end, child);
+    }
+
+    /// Removes `id` and its whole subtree. Their ids are never used again.
+    pub fn remove(t: *Tree, id: NodeId) TreeError!void {
+        const node = t.nodes.getPtr(id) orelse return error.NoSuchNode;
+        try t.patch.remove(id);
+        if (node.parent != 0) {
+            const o = t.nodes.getPtr(node.parent).?;
+            const at = std.mem.indexOfScalar(NodeId, o.children.items, id).?;
+            _ = o.children.orderedRemove(at);
+        }
+        if (t.root == id) t.root = 0;
+        // Leaves first, last child first, walking the parent links: no stack to allocate.
+        var cur = id;
+        while (true) {
+            const n = t.nodes.getPtr(cur).?;
+            if (n.children.items.len > 0) {
+                cur = n.children.items[n.children.items.len - 1];
+                continue;
+            }
+            const parent = n.parent;
+            n.deinit(t.gpa);
+            _ = t.nodes.remove(cur);
+            if (cur == id) return;
+            _ = t.nodes.getPtr(parent).?.children.pop();
+            cur = parent;
+        }
+    }
+
+    /// Makes `id`, which has no parent, the root. The old root, if another node, is left
+    /// without a parent: it must be attached or removed before the batch is taken.
+    pub fn setRoot(t: *Tree, id: NodeId) TreeError!void {
+        const node = t.nodes.getPtr(id) orelse return error.NoSuchNode;
+        if (node.parent != 0) return error.HasParent;
+        try t.patch.root(id);
+        t.root = id;
+    }
+
+    /// The children of `id`, in order.
+    pub fn children(t: *const Tree, id: NodeId) []const NodeId {
+        const node = t.nodes.getPtr(id) orelse return &.{};
+        return node.children.items;
+    }
+
+    /// What a reader checks of the whole tree after a batch (`docs/VIEW.md`, section 3): every
+    /// node is reachable from the root (or the tree is empty), none is deeper than
+    /// `max_depth` levels, and its text and string values fit `max_tree_bytes`.
+    pub fn check(t: *const Tree) TreeCheck!void {
+        if (t.root == 0) return if (t.nodes.count() == 0) {} else error.Unattached;
+        const Item = struct { id: NodeId, level: u32 };
+        var stack: std.ArrayList(Item) = .empty;
+        defer stack.deinit(t.gpa);
+        try stack.append(t.gpa, .{ .id = t.root, .level = 1 });
+        var reached: usize = 0;
+        var strings: usize = 0;
+        while (stack.pop()) |item| {
+            if (item.level > t.limits.max_depth) return error.TooDeep;
+            const node = t.nodes.getPtr(item.id).?;
+            reached += 1;
+            strings += node.text.items.len;
+            for (node.props.items) |p| {
+                if (isString(p.tag)) strings += p.value.len;
+            }
+            if (strings > t.limits.max_tree_bytes) return error.TreeTooLarge;
+            for (node.children.items) |c| try stack.append(t.gpa, .{ .id = c, .level = item.level + 1 });
+        }
+        if (reached != t.nodes.count()) return error.Unattached;
+    }
+
+    /// The pending patch's bytes; `takePatch` forgets them.
+    pub fn pendingPatch(t: *const Tree) []const u8 {
+        return t.patch.bytes();
+    }
+
+    /// Forgets the pending patch (after it was handed over, or when a snapshot replaces it).
+    pub fn takePatch(t: *Tree) void {
+        t.patch.clear();
+    }
+
+    /// The tree's one encoding (`docs/VIEW.md`, section 7), appended to `out`: for each node in
+    /// document order, `create`, `set` with all its properties, `text` when it is a text node
+    /// with text, then `root` or `insert` under its parent at its index.
+    pub fn snapshot(t: *const Tree, out: *Batch) !void {
+        if (t.root == 0) return;
+        const Item = struct { id: NodeId, parent: NodeId, index: u32 };
+        var stack: std.ArrayList(Item) = .empty;
+        defer stack.deinit(t.gpa);
+        try stack.append(t.gpa, .{ .id = t.root, .parent = 0, .index = 0 });
+        var encoded: std.ArrayList(Encoded) = .empty;
+        defer encoded.deinit(t.gpa);
+        while (stack.pop()) |item| {
+            const node = t.nodes.getPtr(item.id).?;
+            try out.create(item.id, node.element, 0);
+            if (node.props.items.len > 0) {
+                encoded.clearRetainingCapacity();
+                for (node.props.items) |p| try encoded.append(t.gpa, .{ .tag = p.tag, .value = p.value });
+                try out.set(item.id, encoded.items);
+            }
+            if (node.content == .text and node.text.items.len > 0) try out.text(item.id, node.text.items);
+            if (item.parent == 0) try out.root(item.id) else try out.insert(item.parent, item.index, item.id);
+            // Children in reverse, so the first is visited next.
+            var i = node.children.items.len;
+            while (i > 0) {
+                i -= 1;
+                try stack.append(t.gpa, .{ .id = node.children.items[i], .parent = item.id, .index = @intCast(i) });
+            }
+        }
+    }
+
+    /// The tree's one encoding, into a new buffer the caller owns.
+    pub fn snapshotBytes(t: *const Tree, gpa: std.mem.Allocator) ![]u8 {
+        var b = Batch.init(gpa);
+        errdefer b.deinit();
+        try t.snapshot(&b);
+        return b.w.bytes.toOwnedSlice(gpa);
+    }
+
+    /// Creates a node with a chosen `id` (at least every id used before): for replaying a
+    /// batch someone else wrote, such as a conformance vector. Pages use `create`.
+    pub fn createWithId(t: *Tree, id: NodeId, element: vocab.Element) TreeError!void {
+        if (id == 0 or id < t.next_id) return error.NoSuchNode;
+        t.next_id = id;
+        _ = try t.create(element);
+    }
+
+    /// The node `id`'s element, properties and text, for tests and readers of the tree.
+    pub fn get(t: *const Tree, id: NodeId) ?NodeView {
+        const n = t.nodes.getPtr(id) orelse return null;
+        return .{ .element = n.element, .parent = n.parent, .text = n.text.items, .props = n.props.items };
+    }
+
+    pub const NodeView = struct {
+        element: u32,
+        parent: NodeId,
+        text: []const u8,
+        props: []const Prop,
+    };
+};
+
+const testing = std.testing;
+
+test "a change the reader would refuse leaves the tree and the patch as they were" {
+    var t = Tree.init(testing.allocator, .{});
+    defer t.deinit();
+    const root = try t.create(.box);
+    try t.setRoot(root);
+    const text = try t.create(.text);
+    try t.append(root, text);
+    const before = t.pendingPatch().len;
+    try testing.expectError(error.NotContainer, t.insert(text, 0, root));
+    try testing.expectError(error.RootAsChild, t.insert(root, 0, root));
+    try testing.expectError(error.NotText, t.setText(root, "x"));
+    try testing.expectError(error.IndexOutOfRange, t.insert(root, 2, text));
+    try testing.expectError(error.HasParent, t.setRoot(text));
+    try testing.expectError(error.NoSuchNode, t.remove(99));
+    try testing.expectError(error.BadValue, t.set(root, &.{.{ .gap = .{ .unit = .px, .value = -0.0 } }}));
+    try testing.expectError(error.PropertyTwice, t.set(root, &.{ .{ .bold = true }, .{ .bold = false } }));
+    try testing.expectEqual(before, t.pendingPatch().len);
+    try t.check();
+}
+
+test "a node under its own descendant is a cycle" {
+    var t = Tree.init(testing.allocator, .{});
+    defer t.deinit();
+    const a = try t.create(.box);
+    try t.setRoot(a);
+    const b = try t.create(.box);
+    try t.append(a, b);
+    const c = try t.create(.box);
+    try t.append(b, c);
+    try testing.expectError(error.Cycle, t.insert(c, 0, b));
+}
+
+test "unchanged values and text make an empty patch" {
+    var t = Tree.init(testing.allocator, .{});
+    defer t.deinit();
+    const root = try t.create(.box);
+    try t.setRoot(root);
+    try t.set(root, &.{ .{ .flow = .column }, .{ .key = "app" } });
+    const text = try t.create(.text);
+    try t.append(root, text);
+    try t.setText(text, "hi");
+    t.takePatch();
+    try t.set(root, &.{ .{ .key = "app" }, .{ .flow = .column } });
+    try t.setText(text, "hi");
+    try t.clear(root, &.{.gap});
+    try testing.expectEqual(@as(usize, 0), t.pendingPatch().len);
+}
+
+test "removing a subtree frees it and its ids stay used" {
+    var t = Tree.init(testing.allocator, .{});
+    defer t.deinit();
+    const root = try t.create(.box);
+    try t.setRoot(root);
+    const row = try t.create(.box);
+    try t.append(root, row);
+    const label = try t.create(.text);
+    try t.append(row, label);
+    try t.remove(row);
+    try testing.expectEqual(@as(usize, 1), t.count());
+    try testing.expect(!t.contains(label));
+    try testing.expect((try t.create(.text)) > label);
+}
+
+test "a node limit is a refusal, not a batch the reader refuses" {
+    var t = Tree.init(testing.allocator, .{ .max_nodes = 2 });
+    defer t.deinit();
+    _ = try t.create(.box);
+    _ = try t.create(.box);
+    try testing.expectError(error.TooManyNodes, t.create(.box));
+}
+
+test "a whole tree is checked as a reader checks it" {
+    var t = Tree.init(testing.allocator, .{ .max_depth = 3, .max_tree_bytes = 8 });
+    defer t.deinit();
+    try t.check();
+    const root = try t.create(.box);
+    try testing.expectError(error.Unattached, t.check());
+    try t.setRoot(root);
+    const a = try t.create(.box);
+    try testing.expectError(error.Unattached, t.check());
+    try t.append(root, a);
+    const label = try t.create(.text);
+    try t.append(a, label);
+    // Three levels, eight bytes: exactly the bounds (an enumerated value is no string).
+    try t.set(a, &.{ .{ .key = "row" }, .{ .flow = .row } });
+    try t.setText(label, "hello");
+    try t.check();
+    try t.setText(label, "hello!");
+    try testing.expectError(error.TreeTooLarge, t.check());
+    try t.setText(label, "");
+    const b = try t.create(.box);
+    try t.append(root, b);
+    try t.check();
+    try t.append(b, a);
+    try testing.expectError(error.TooDeep, t.check());
+}
