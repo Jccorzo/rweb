@@ -21,7 +21,7 @@ use rweb::rpc::RpcError;
 use rweb_protocol::cookie::SiteContext;
 use rweb_protocol::frame::{Compressed, FrameError, StreamFlags, VersionSkew};
 use rweb_protocol::http::{self, DataKind, RequestMode};
-use rweb_protocol::payload::{GuestInput, GuestModule, RouteHeader, ServerError};
+use rweb_protocol::payload::{GuestInput, GuestModule, RouteHeader, ServerError, ServerPage};
 use rweb_protocol::{Frame, FrameDecoder, FrameLimits, RpcName, SchemaHash};
 
 use crate::limits::RuntimeLimits;
@@ -456,6 +456,9 @@ pub enum StreamItem {
         /// Its encoded size (the frame's payload decompressed).
         bytes: usize,
     },
+    /// The page's logic stays on its server (`SERVER_PAGE`, after its first frame, last): its
+    /// token, and whether it had work running when the first frame was drawn.
+    ServerPage(ServerPage),
     /// The server failed (the stream ends here).
     ServerError(ServerError),
 }
@@ -563,6 +566,7 @@ impl PageStream {
             Frame::Document(c) => self.data(DataKind::Document, &c)?,
             Frame::Scene(c) => self.data(DataKind::Scene, &c)?,
             Frame::GuestBytes(c) => StreamItem::GuestBytes(c),
+            Frame::ServerPage(p) => StreamItem::ServerPage(p),
             Frame::ServerError(e) => StreamItem::ServerError(e),
         })
     }
@@ -596,6 +600,7 @@ fn frame_kind(frame: &Frame) -> &'static str {
         Frame::Document(_) => "document",
         Frame::Scene(_) => "scene",
         Frame::GuestBytes(_) => "guest bytes",
+        Frame::ServerPage(_) => "server page",
         Frame::ServerError(_) => "server error",
     }
 }

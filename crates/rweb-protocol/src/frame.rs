@@ -36,7 +36,14 @@
 //!    shows first.
 //!
 //! A stream without a `GUEST_MODULE` is the route header and at most a first frame: the
-//! server has no module for the page, and a client cannot run it.
+//! server has no module for the page, and a client cannot run it. After that first frame, a
+//! page whose logic stays on its server sends one more:
+//!
+//! 6. `SERVER_PAGE` (`0x46`, [`Frame::ServerPage`]), at most once, last, only after a first
+//!    frame and never in a stream with a `GUEST_MODULE`: the page token and what the client
+//!    needs to send the page's events to its server (`docs/PROTOCOL.md`, "Server-driven
+//!    pages"). It is in the extension range, so a client that does not know it skips it and
+//!    shows the first frame as a page without logic.
 //!
 //! `SERVER_ERROR` (`0x7F`, [`ServerError`]) may replace any frame and ends the stream: nothing
 //! may follow it. A stream that ends before the frames its phase needs is truncated.
@@ -87,7 +94,9 @@
 
 use core::fmt;
 
-use crate::payload::{GuestBytes, GuestInput, GuestModule, PayloadError, RouteHeader, ServerError};
+use crate::payload::{
+    GuestBytes, GuestInput, GuestModule, PayloadError, RouteHeader, ServerError, ServerPage,
+};
 
 /// The first four bytes of every stream.
 pub const MAGIC: [u8; 4] = *b"RWEB";
@@ -232,6 +241,8 @@ pub enum FrameKind {
     Scene = 0x44,
     /// `0x45`: the bytes of the guest module the stream announced, zstd-compressed, last.
     GuestBytes = 0x45,
+    /// `0x46`: the page's logic stays on its server: its token ([`ServerPage`]), last.
+    ServerPage = 0x46,
     /// `0x7F`: the server failed ([`ServerError`]); the stream ends.
     ServerError = 0x7F,
 }
@@ -249,7 +260,7 @@ pub enum KindClass {
 
 impl FrameKind {
     /// Every known kind.
-    pub const ALL: [FrameKind; 8] = [
+    pub const ALL: [FrameKind; 9] = [
         Self::RouteHeader,
         Self::GuestModule,
         Self::GuestInput,
@@ -257,6 +268,7 @@ impl FrameKind {
         Self::Document,
         Self::Scene,
         Self::GuestBytes,
+        Self::ServerPage,
         Self::ServerError,
     ];
 
@@ -313,6 +325,8 @@ pub enum Frame {
     Scene(Compressed),
     /// `GUEST_BYTES_ZSTD`: the announced guest module's bytes, compressed.
     GuestBytes(Compressed),
+    /// `SERVER_PAGE`: the page's logic stays on its server.
+    ServerPage(ServerPage),
     /// `SERVER_ERROR`.
     ServerError(ServerError),
 }
@@ -328,6 +342,7 @@ impl Frame {
             Self::Document(_) => FrameKind::Document,
             Self::Scene(_) => FrameKind::Scene,
             Self::GuestBytes(_) => FrameKind::GuestBytes,
+            Self::ServerPage(_) => FrameKind::ServerPage,
             Self::ServerError(_) => FrameKind::ServerError,
         }
     }
@@ -420,6 +435,9 @@ pub enum StreamPhase {
     /// The route header of a stream with no guest module arrived: at most its first frame
     /// comes next, or the stream ends.
     Unannounced,
+    /// A stream with no guest module sent its first frame: its `SERVER_PAGE` may come next,
+    /// or the stream ends.
+    Framed,
     /// A frame-only stream's route header arrived: its first frame (or, for a document or
     /// scene page, its data) comes next, or the stream ends.
     AwaitingFrame,
@@ -478,6 +496,9 @@ impl StreamPhase {
             ) => true,
             (Self::AwaitingGuestInput(_) | Self::GuestFramed(_), FrameKind::GuestInput) => true,
             (Self::AwaitingGuestBytes, FrameKind::GuestBytes) => true,
+            // Only after a first frame of a stream without a module (never frame-only or
+            // page-data: those never reach `Framed`).
+            (Self::Framed, FrameKind::ServerPage) => true,
             (Self::AwaitingFrame | Self::AwaitingData, FrameKind::Document | FrameKind::Scene) => {
                 true
             }
@@ -505,6 +526,7 @@ impl StreamPhase {
             }
             (Frame::RouteHeader(_), _) => Self::Unannounced,
             (Frame::FirstFrame(_), Self::AwaitingGuestInput(b)) => Self::GuestFramed(b),
+            (Frame::FirstFrame(_), Self::Unannounced) => Self::Framed,
             // The module's bytes, when they follow, are the stream's last frame.
             (Frame::GuestInput(_), Self::AwaitingGuestInput(b) | Self::GuestFramed(b)) => match b {
                 GuestBytes::Stream => Self::AwaitingGuestBytes,
@@ -515,7 +537,8 @@ impl StreamPhase {
                 | Frame::GuestInput(_)
                 | Frame::Document(_)
                 | Frame::Scene(_)
-                | Frame::GuestBytes(_),
+                | Frame::GuestBytes(_)
+                | Frame::ServerPage(_),
                 _,
             ) => Self::Tail,
         })
@@ -525,7 +548,9 @@ impl StreamPhase {
     pub fn finish(self) -> Result<(), SequenceError> {
         match self {
             // A page with no first frame ends after its header.
-            Self::Tail | Self::Failed | Self::AwaitingFrame | Self::Unannounced => Ok(()),
+            Self::Tail | Self::Failed | Self::AwaitingFrame | Self::Unannounced | Self::Framed => {
+                Ok(())
+            }
             phase => Err(SequenceError::Truncated(phase)),
         }
     }
@@ -950,6 +975,9 @@ impl FrameDecoder {
                 uncompressed_len,
                 bytes: payload,
             }),
+            FrameKind::ServerPage => {
+                Frame::ServerPage(ServerPage::decode(&payload).map_err(payload_error)?)
+            }
             FrameKind::ServerError => {
                 Frame::ServerError(ServerError::decode(&payload).map_err(payload_error)?)
             }
@@ -1024,6 +1052,10 @@ impl FrameEncoder {
             }
             Frame::GuestInput(input) => {
                 encoded = input.encode();
+                (encoded.len(), &encoded)
+            }
+            Frame::ServerPage(page) => {
+                encoded = page.encode();
                 (encoded.len(), &encoded)
             }
             Frame::FirstFrame(c) | Frame::Document(c) | Frame::Scene(c) | Frame::GuestBytes(c) => {
@@ -1175,6 +1207,83 @@ mod tests {
             }
             Frame::Document(_) | Frame::Scene(_) => StreamPhase::AwaitingData,
             Frame::GuestBytes(_) => StreamPhase::AwaitingGuestBytes,
+            Frame::ServerPage(_) => StreamPhase::Framed,
+        }
+    }
+
+    fn server_page(busy: bool) -> Frame {
+        Frame::ServerPage(ServerPage {
+            token: crate::server_page::PageToken::parse("tok-EN_1").unwrap(),
+            busy,
+        })
+    }
+
+    #[test]
+    fn a_server_driven_page_s_stream_is_the_header_the_frame_and_its_token_last() {
+        for busy in [false, true] {
+            let frames = [route(), first_frame(), server_page(busy)];
+            let bytes = stream(StreamFlags::NONE, &frames).unwrap();
+            assert_eq!(decode_all(&bytes, FrameLimits::DEFAULT).unwrap(), frames);
+        }
+        // The payload: the token's length and bytes, then the flags.
+        let Frame::ServerPage(p) = server_page(true) else {
+            unreachable!()
+        };
+        assert_eq!(
+            p.encode(),
+            [
+                8, 0, 0, 0, b't', b'o', b'k', b'-', b'E', b'N', b'_', b'1', 1
+            ]
+        );
+        // Later fields are ignored; reserved flag bits, a bad token or a long one are refused.
+        let mut later = p.encode();
+        later.push(7);
+        assert_eq!(ServerPage::decode(&later).unwrap(), p);
+        let mut reserved = p.encode();
+        reserved[12] = 2;
+        assert!(ServerPage::decode(&reserved).is_err());
+        assert!(ServerPage::decode(&[1, 0, 0, 0, b' ', 0]).is_err());
+        assert!(ServerPage::decode(&[0, 0, 0, 0, 0]).is_err());
+        assert!(ServerPage::decode(&[200, 0, 0, 0]).is_err());
+        // Only after a first frame, never with a module, never twice, never in a frame-only
+        // or page-data stream.
+        let refused: [(StreamFlags, &[Frame]); 6] = [
+            (StreamFlags::NONE, &[route(), server_page(false)]),
+            (
+                StreamFlags::NONE,
+                &[module(), route(), first_frame(), server_page(false)],
+            ),
+            (
+                StreamFlags::NONE,
+                &[
+                    module(),
+                    route(),
+                    first_frame(),
+                    input(),
+                    server_page(false),
+                ],
+            ),
+            (
+                StreamFlags::NONE,
+                &[
+                    route(),
+                    first_frame(),
+                    server_page(false),
+                    server_page(false),
+                ],
+            ),
+            (
+                StreamFlags::FRAME_ONLY,
+                &[route(), first_frame(), server_page(false)],
+            ),
+            (StreamFlags::PAGE_DATA, &[route(), server_page(false)]),
+        ];
+        for (flags, frames) in refused {
+            assert!(stream(flags, frames).is_err(), "{flags:?} {frames:?}");
+            assert!(
+                decode_all(&raw(flags, frames), FrameLimits::DEFAULT).is_err(),
+                "{flags:?} {frames:?}"
+            );
         }
     }
 

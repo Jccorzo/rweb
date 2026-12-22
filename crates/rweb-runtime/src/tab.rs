@@ -1366,6 +1366,11 @@ impl TabHandle {
                 // Only after the page's input, read there; the decoder refuses them anywhere
                 // else.
                 Some(StreamItem::GuestBytes(_)) => {}
+                // Only after a first frame of a stream without a module, which fails at its
+                // route header here.
+                Some(StreamItem::ServerPage(_)) => {
+                    return Err(TabError::NoGuest(NoGuest::NotOffered));
+                }
                 Some(StreamItem::ServerError(e)) => {
                     return Err(TabError::Server {
                         status: e.status,
