@@ -388,8 +388,9 @@ document's are, whether the page runs as a guest or on its server.
   the page no longer shows it or is left. A page's images load in its order, six at a time, once
   each however often it shows one. The image's box has the size the page says from the first frame,
   empty until the pixels are there; when they cannot be shown its alternative text is in the box,
-  and devtools say why. A document's images are loaded the same way, by the same code, and a
-  document says no size: its image's place grows when the pixels are there (`FLOW.md`).
+  and devtools say why. A document's images are loaded the same way, by the same code, the first 256
+  of them (as many as an interactive page may have), and a document says no size: its image's place
+  grows when the pixels are there (`FLOW.md`).
 - **Accessibility.** A heading gives its level, a link its name (its words, or its label), an
   image its text; one without text is not mentioned.
 
@@ -572,7 +573,8 @@ and grants the page nothing:
   origins are known to serve rweb frames; the server's first frame and how it stands; and the
   pages fetched ahead from the page shown and how each stands (`fetching`, `held` with its
   size, `used`, `dropped` with why, `declined`), or `fetch ahead: off`; and each image of the
-  page that cannot be shown, with why (`image /logo.svg: not shown: …`).
+  page that cannot be shown, with why (`image /logo.svg: not shown: …`), and how many more a
+  document names than load.
 - **Console.** What the page's guest logged, oldest first, with a count of the lines dropped to
   keep the tab's console within its bound.
 - **Network.** Each request, its answer (status, and whether it came on a connection kept open
@@ -651,7 +653,7 @@ GPU memory. Per load: 16 MiB server function responses, 32 MiB model files, 8 Mi
 history entries per tab, interactive pages within the view format's limits (at most 20,000
 nodes nested at most 128 deep, a text node counting as a node and a level; a page past them
 keeps its last good frame with a banner, or shows the error page), 6 images of a page loading at
-once, at most 64 queued clipboard, file or
+once and 256 in all, at most 64 queued clipboard, file or
 system-browser requests, at most 64 diagnostics kept per tab, at most 10 redirects across
 origins per navigation, at most 8 hidden web views live per window and at most 256 web view
 events waiting for their tabs. Fetching ahead: the runtime's bounds (above, and

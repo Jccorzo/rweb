@@ -1708,9 +1708,12 @@ impl BrowserWindow {
                         }
                     }
                 });
-                let sources = document.read(cx).image_sources().to_vec();
+                let all = document.read(cx).image_sources();
+                let over = all.len().saturating_sub(images::MAX_IMAGES);
+                let sources = all[..all.len() - over].to_vec();
                 let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
-                ui.images.sync(&sources, id, self.tabs.active(), window, cx);
+                ui.images
+                    .sync(&sources, over, id, self.tabs.active(), window, cx);
                 document.update(cx, |d, cx| d.set_images(ui.images.shown(), cx));
                 document.into_any_element()
             }
@@ -1739,7 +1742,9 @@ impl BrowserWindow {
             PageOutput::Element(frame) => {
                 ui.inputs.sync(&frame, id, window, cx);
                 let sources = page::image_sources(frame.tree());
-                ui.images.sync(&sources, id, self.tabs.active(), window, cx);
+                // Its tree holds no more than may load.
+                ui.images
+                    .sync(&sources, 0, id, self.tabs.active(), window, cx);
                 let drawn = page::Drawn {
                     inputs: &ui.inputs,
                     images: &ui.images,

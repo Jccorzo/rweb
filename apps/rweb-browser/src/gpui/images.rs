@@ -19,7 +19,7 @@
 //! A load belongs to its entry: an entry that goes takes its load with it, so an answer never
 //! arrives for a page that was left.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -33,6 +33,10 @@ use crate::tab::BrowserTab;
 
 /// How many images of a page load at once.
 const MAX_LOADING: usize = 6;
+
+/// How many images of a page load at all: as many as an interactive page may have. A document
+/// may name more; those after are left as they are, and devtools say how many.
+pub(super) const MAX_IMAGES: usize = rweb_view::Limits::DEFAULT.max_images;
 
 /// An image's pixels, with the memory charged for them.
 struct Pixels {
@@ -62,6 +66,8 @@ pub(super) enum Look {
 #[derive(Default)]
 pub(super) struct PageImages {
     images: HashMap<String, State>,
+    /// How many more the page names than may load.
+    over: usize,
     /// Pixels no page shows any more, still in the window's texture atlas.
     gone: Vec<Arc<RenderImage>>,
 }
@@ -70,6 +76,7 @@ impl PageImages {
     /// Forgets every image: another page shows.
     pub(super) fn clear(&mut self) {
         self.keep(|_| false);
+        self.over = 0;
     }
 
     fn keep(&mut self, wanted: impl Fn(&str) -> bool) {
@@ -86,17 +93,21 @@ impl PageImages {
     }
 
     /// Brings the images in line with `sources`, what the page of `tab` (browser tab `id`)
-    /// shows now, in its order: forgets the others, and starts the first ones that wait, as
-    /// many as may load at once. Called for every frame of the page.
+    /// shows now, in its order (the first [`MAX_IMAGES`] of them): forgets the others, and
+    /// starts the first ones that wait, as many as may load at once. Called for every frame of
+    /// the page. `over` is how many it names after those.
     pub(super) fn sync(
         &mut self,
         sources: &[&str],
+        over: usize,
         id: u64,
         tab: &BrowserTab,
         window: &mut Window,
         cx: &mut Context<BrowserWindow>,
     ) {
-        self.keep(|src| sources.contains(&src));
+        let wanted: HashSet<&str> = sources.iter().copied().collect();
+        self.keep(|src| wanted.contains(src));
+        self.over = over;
         for image in self.gone.drain(..) {
             // Its texture goes with it; an image never painted has none.
             let _ = window.drop_image(image);
@@ -160,7 +171,8 @@ impl PageImages {
         })
     }
 
-    /// A line for each image that cannot be shown, saying why (for devtools).
+    /// A line for each image that cannot be shown, saying why, and one for those over
+    /// [`MAX_IMAGES`] (for devtools).
     pub(super) fn failures(&self) -> Vec<String> {
         let mut lines: Vec<String> = self
             .images
@@ -171,6 +183,12 @@ impl PageImages {
             })
             .collect();
         lines.sort();
+        if self.over > 0 {
+            lines.push(format!(
+                "images: the first {MAX_IMAGES} of the page load, {} more do not",
+                self.over
+            ));
+        }
         lines
     }
 }

@@ -2212,6 +2212,48 @@ async fn the_images_of_a_document_load_as_a_page_s_do(cx: &mut TestAppContext) {
     assert_eq!(ledger.borrow().used(), 0);
 }
 
+#[gpui_kit::test]
+async fn a_document_with_very_many_images_loads_the_first_ones_and_says_so(
+    cx: &mut TestAppContext,
+) {
+    use rweb::data::PageData;
+    use rweb::doc::{DocBlock, Document, ImageBlock};
+    let most = rweb_view::Limits::DEFAULT.max_images;
+    let server = scripted::Server::default();
+    let mut doc = Document::new().block(DocBlock::heading(1, "Pictures"));
+    // Each twice: an image is one, however often the page names it.
+    for i in (0..most + 3).chain(0..most + 3) {
+        let image = ImageBlock::new(format!("/{i}.png"), "A picture");
+        doc = doc.block(DocBlock::Image(image));
+    }
+    server.answer(
+        "/doc",
+        scripted::Answer::frames(&scripted::data_page("/doc", &PageData::Document(doc))),
+    );
+    // Nothing answers for them: each is asked for once, and fails.
+    let h = open(cx, Rc::new(server.clone()));
+    go(&h, cx, "/doc");
+    h.ready(cx).await;
+    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    h.until(cx, "the images to be asked for", |_, _| {
+        server.requests.borrow().len() == most + 1
+    })
+    .await;
+    cx.run_until_parked();
+    h.frame(cx, |_, _| ());
+    h.frame(cx, |w, _| {
+        let stats = w.find("devtools-stats").label().unwrap_or("").to_owned();
+        let last = format!("image /{}.png: not shown: ", most - 1);
+        assert!(stats.contains(&last), "{stats}");
+        let over = format!("images: the first {most} of the page load, 3 more do not");
+        assert!(stats.contains(&over), "{stats}");
+    });
+    for i in 0..most + 3 {
+        let asked = server.requests_to(&format!("/{i}.png"));
+        assert_eq!(asked, usize::from(i < most), "{i}");
+    }
+}
+
 /// What the page about an order shows and does, whoever runs it.
 async fn use_the_page_about_an_order(h: &Harness, cx: &mut TestAppContext, origin: &str) {
     use gpui_kit::Role;

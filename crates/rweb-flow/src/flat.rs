@@ -11,6 +11,7 @@
 
 use core::hash::{Hash, Hasher};
 use core::ops::Range;
+use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
 use icu_segmenter::options::WordBreakInvariantOptions;
@@ -533,12 +534,13 @@ impl DocIndex {
 
     /// The URLs of the images the blocks show, each once, in order.
     pub fn image_sources(&self) -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
         for b in &self.blocks {
             for s in &b.segments {
                 if let SegmentKind::ImageAlt { src } = s.kind
                     && let Some(url) = b.links.get(src as usize)
-                    && !out.contains(url)
+                    && seen.insert(url.as_str())
                 {
                     out.push(url.clone());
                 }
