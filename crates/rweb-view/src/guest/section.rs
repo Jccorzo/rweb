@@ -1,14 +1,17 @@
 //! A guest module's self-description (`docs/GUEST.md`, section 10): a WebAssembly custom
 //! section named [`NAME`] saying which contract level the module speaks, which view
-//! vocabulary level it needs, and which routes it serves. A server reads it when it loads the
-//! module, so the module needs no second list beside it.
+//! vocabulary level it needs, which routes it serves, and which build of its app it belongs
+//! to. A server reads it when it loads the module, so the module needs no second list beside
+//! it.
 //!
 //! The section's payload has the form of a start record: the contract level (an integer),
 //! then field records (`tag, length, payload`), every tag odd so a reader skips a field it
 //! does not know:
 //!
 //! - [`field::LEVEL`] (once, first): the view vocabulary level the module needs, an integer;
-//! - [`field::ROUTE`] (once per page, after `level`): a route pattern the module serves, UTF-8.
+//! - [`field::ROUTE`] (once per page, after `level`): a route pattern the module serves, UTF-8;
+//! - [`field::BUILD`] (optional, once, after the routes): the identity of the app build the
+//!   module belongs to, opaque bytes (1 to [`MAX_BUILD_BYTES`]); a server may require it.
 //!
 //! [`encoded_len`] and [`encode_const`] build the payload at compile time (what
 //! `rweb::guest_pages!` puts in a `#[link_section]` static); [`Description::decode`] reads it
@@ -27,6 +30,8 @@ pub mod field {
     pub const LEVEL: u32 = 1;
     /// `route`: a route pattern the module serves (UTF-8), one record per page.
     pub const ROUTE: u32 = 3;
+    /// `build`: the identity of the app build the module belongs to (opaque bytes).
+    pub const BUILD: u32 = 5;
 }
 
 /// The largest payload a reader accepts.
@@ -34,6 +39,9 @@ pub const MAX_SECTION_BYTES: usize = 64 * 1024;
 
 /// The most routes a reader accepts.
 pub const MAX_ROUTES: usize = 256;
+
+/// The longest `build` field a reader accepts, in bytes.
+pub const MAX_BUILD_BYTES: usize = 64;
 
 /// What a module says about itself.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -44,6 +52,9 @@ pub struct Description {
     pub level: Option<u32>,
     /// The route patterns it serves, in the section's order.
     pub routes: Vec<String>,
+    /// The identity of the app build it belongs to, opaque (`None` when the section did not
+    /// say).
+    pub build: Option<Vec<u8>>,
 }
 
 impl Description {
@@ -59,13 +70,18 @@ impl Description {
         for route in &self.routes {
             put_record(&mut out, field::ROUTE, route.as_bytes());
         }
+        if let Some(build) = &self.build {
+            put_record(&mut out, field::BUILD, build);
+        }
         out
     }
 
     /// Reads a section's payload. Refused: more than [`MAX_SECTION_BYTES`] or
     /// [`MAX_ROUTES`], a malformed integer or record, a `level` that is repeated, comes after
-    /// a route or holds anything after its integer, a route that is not UTF-8 or is empty, and
-    /// a field this reader does not know whose tag is even. Unknown odd fields are skipped.
+    /// a route or holds anything after its integer, a route that is not UTF-8, is empty or
+    /// comes after `build`, a `build` that is repeated, empty or longer than
+    /// [`MAX_BUILD_BYTES`], and a field this reader does not know whose tag is even. Unknown
+    /// odd fields are skipped.
     pub fn decode(bytes: &[u8]) -> Result<Self, GuestError> {
         if bytes.len() > MAX_SECTION_BYTES {
             return Err(GuestError {
@@ -85,7 +101,7 @@ impl Description {
             let mut p = rec.payload;
             match rec.tag {
                 field::LEVEL => {
-                    if out.level.is_some() || !out.routes.is_empty() {
+                    if out.level.is_some() || !out.routes.is_empty() || out.build.is_some() {
                         return Err(GuestError {
                             offset: rec.offset,
                             kind: GuestErrorKind::FieldOrder { tag: rec.tag },
@@ -97,6 +113,12 @@ impl Description {
                     }
                 }
                 field::ROUTE => {
+                    if out.build.is_some() {
+                        return Err(GuestError {
+                            offset: rec.offset,
+                            kind: GuestErrorKind::FieldOrder { tag: rec.tag },
+                        });
+                    }
                     if out.routes.len() >= MAX_ROUTES {
                         return Err(GuestError {
                             offset: rec.offset,
@@ -113,6 +135,25 @@ impl Description {
                     }
                     out.routes.push(route);
                 }
+                field::BUILD => {
+                    if out.build.is_some() {
+                        return Err(GuestError {
+                            offset: rec.offset,
+                            kind: GuestErrorKind::FieldOrder { tag: rec.tag },
+                        });
+                    }
+                    let build = p.rest();
+                    if build.is_empty() || build.len() > MAX_BUILD_BYTES {
+                        return Err(GuestError {
+                            offset: rec.offset,
+                            kind: GuestErrorKind::BuildLength {
+                                len: build.len(),
+                                limit: MAX_BUILD_BYTES,
+                            },
+                        });
+                    }
+                    out.build = Some(build.to_vec());
+                }
                 tag if skippable(tag) => {}
                 tag => {
                     return Err(GuestError {
@@ -126,8 +167,8 @@ impl Description {
     }
 }
 
-/// The length of the payload [`encode_const`] writes for `routes`.
-pub const fn encoded_len(routes: &[&str]) -> usize {
+/// The length of the payload [`encode_const`] writes for `routes` and `build`.
+pub const fn encoded_len(routes: &[&str], build: Option<&[u8]>) -> usize {
     let level_len = uleb_len(crate::vocab::LEVEL);
     let mut n =
         uleb_len(super::CONTRACT) + uleb_len(field::LEVEL) + uleb_len(level_len as u32) + level_len;
@@ -137,13 +178,17 @@ pub const fn encoded_len(routes: &[&str]) -> usize {
         n += uleb_len(field::ROUTE) + uleb_len(len as u32) + len;
         i += 1;
     }
+    if let Some(build) = build {
+        n += uleb_len(field::BUILD) + uleb_len(build.len() as u32) + build.len();
+    }
     n
 }
 
-/// The payload for `routes` at this crate's contract level ([`super::CONTRACT`]) and
-/// vocabulary level ([`crate::vocab::LEVEL`]), at compile time. `N` must be
-/// [`encoded_len`]`(routes)`; any other length fails the constant's evaluation.
-pub const fn encode_const<const N: usize>(routes: &[&str]) -> [u8; N] {
+/// The payload for `routes` and `build` at this crate's contract level ([`super::CONTRACT`])
+/// and vocabulary level ([`crate::vocab::LEVEL`]), at compile time. `N` must be
+/// [`encoded_len`]`(routes, build)`, and `build` 1 to [`MAX_BUILD_BYTES`] long; anything else
+/// fails the constant's evaluation.
+pub const fn encode_const<const N: usize>(routes: &[&str], build: Option<&[u8]>) -> [u8; N] {
     let mut out = [0u8; N];
     let mut at = put_uleb_const(&mut out, 0, super::CONTRACT);
     at = put_uleb_const(&mut out, at, field::LEVEL);
@@ -162,7 +207,24 @@ pub const fn encode_const<const N: usize>(routes: &[&str]) -> [u8; N] {
         }
         i += 1;
     }
-    assert!(at == N, "the section's length is not `encoded_len(routes)`");
+    if let Some(build) = build {
+        assert!(
+            !build.is_empty() && build.len() <= MAX_BUILD_BYTES,
+            "a build identity is 1 to 64 bytes long"
+        );
+        at = put_uleb_const(&mut out, at, field::BUILD);
+        at = put_uleb_const(&mut out, at, build.len() as u32);
+        let mut j = 0;
+        while j < build.len() {
+            out[at] = build[j];
+            at += 1;
+            j += 1;
+        }
+    }
+    assert!(
+        at == N,
+        "the section's length is not `encoded_len(routes, build)`"
+    );
     out
 }
 
@@ -262,8 +324,11 @@ mod tests {
     use super::*;
 
     const ROUTES: [&str; 2] = ["/orders/{id}/actions", "/"];
-    const LEN: usize = encoded_len(&ROUTES);
-    static CONST: [u8; LEN] = encode_const::<LEN>(&ROUTES);
+    const LEN: usize = encoded_len(&ROUTES, None);
+    static CONST: [u8; LEN] = encode_const::<LEN>(&ROUTES, None);
+    const BUILD: [u8; 32] = [7; 32];
+    const BUILT_LEN: usize = encoded_len(&ROUTES, Some(&BUILD));
+    static BUILT: [u8; BUILT_LEN] = encode_const::<BUILT_LEN>(&ROUTES, Some(&BUILD));
 
     fn module_with(sections: &[(u8, &[u8])]) -> Vec<u8> {
         let mut m = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
@@ -285,13 +350,70 @@ mod tests {
 
     #[test]
     fn the_constant_encoder_writes_what_the_encoder_writes() {
-        let d = Description {
+        let mut d = Description {
             contract: super::super::CONTRACT,
             level: Some(crate::vocab::LEVEL),
             routes: ROUTES.iter().map(|r| (*r).to_owned()).collect(),
+            build: None,
         };
         assert_eq!(CONST.to_vec(), d.encode());
         assert_eq!(Description::decode(&CONST).unwrap(), d);
+        d.build = Some(BUILD.to_vec());
+        assert_eq!(BUILT.to_vec(), d.encode());
+        assert_eq!(Description::decode(&BUILT).unwrap(), d);
+        // The field is the last record: tag 5, length 32, the bytes.
+        assert_eq!(BUILT[..LEN], CONST[..]);
+        assert_eq!(BUILT[LEN..LEN + 2], [5, 32]);
+    }
+
+    #[test]
+    fn decode_refuses_a_build_field_repeated_out_of_order_or_out_of_bounds() {
+        let base = |build: Option<Vec<u8>>| Description {
+            contract: 1,
+            level: Some(2),
+            routes: vec!["/".into()],
+            build,
+        };
+        let refused = |bytes: &[u8]| Description::decode(bytes).unwrap_err().kind;
+        let mut twice = base(Some(vec![1])).encode();
+        put_record(&mut twice, field::BUILD, &[1]);
+        assert_eq!(
+            refused(&twice),
+            GuestErrorKind::FieldOrder { tag: field::BUILD }
+        );
+        let mut route_after = base(Some(vec![1])).encode();
+        put_record(&mut route_after, field::ROUTE, b"/x");
+        assert_eq!(
+            refused(&route_after),
+            GuestErrorKind::FieldOrder { tag: field::ROUTE }
+        );
+        let mut level_after = Vec::new();
+        put_uleb(&mut level_after, 1);
+        put_record(&mut level_after, field::BUILD, &[1]);
+        put_record(&mut level_after, field::LEVEL, &[2]);
+        assert_eq!(
+            refused(&level_after),
+            GuestErrorKind::FieldOrder { tag: field::LEVEL }
+        );
+        let limit = MAX_BUILD_BYTES;
+        assert_eq!(
+            refused(&base(Some(Vec::new())).encode()),
+            GuestErrorKind::BuildLength { len: 0, limit }
+        );
+        assert_eq!(
+            refused(&base(Some(vec![9; limit + 1])).encode()),
+            GuestErrorKind::BuildLength {
+                len: limit + 1,
+                limit
+            }
+        );
+        let longest = base(Some(vec![9; limit]));
+        assert_eq!(Description::decode(&longest.encode()).unwrap(), longest);
+        // A module without the field reads as one with no identity.
+        assert_eq!(
+            Description::decode(&base(None).encode()).unwrap().build,
+            None
+        );
     }
 
     #[test]
@@ -354,6 +476,7 @@ mod tests {
             contract: 1,
             level: Some(2),
             routes: vec![String::new()],
+            build: None,
         });
         assert_eq!(
             Description::decode(&empty).unwrap_err().kind,
@@ -363,6 +486,7 @@ mod tests {
             contract: 1,
             level: None,
             routes: vec![],
+            build: None,
         });
         put_record(&mut even, 4, b"");
         assert!(Description::decode(&even).is_err());
@@ -370,13 +494,15 @@ mod tests {
             contract: 1,
             level: Some(2),
             routes: vec!["/".into()],
+            build: None,
         });
-        put_record(&mut odd, 5, b"future");
+        put_record(&mut odd, 7, b"future");
         assert_eq!(Description::decode(&odd).unwrap().routes, vec!["/"]);
         let too_many = Description {
             contract: 1,
             level: None,
             routes: vec!["/".into(); MAX_ROUTES + 1],
+            build: None,
         };
         assert_eq!(
             Description::decode(&too_many.encode()).unwrap_err().kind,

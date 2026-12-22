@@ -4,7 +4,7 @@
 //! The app gives the server its module once, at startup ([`GuestModule::from_path`] or
 //! [`GuestModule::from_bytes`], then [`crate::http::ServerConfig::with_guest`]). Loading it
 //! reads the bytes, hashes them (BLAKE3) and reads the module's self-description (its
-//! `rweb.guest` custom section: contract level, vocabulary level, routes) without compiling
+//! `rweb.guest` custom section: contract level, vocabulary level, routes, build identity) without compiling
 //! or running anything: the server never links a WebAssembly engine. A module the server
 //! cannot offer is refused there, with a [`GuestModuleError`] that says why:
 //!
@@ -16,9 +16,10 @@
 //!   document page (only interactive pages run as guests).
 //!
 //! An app with an interactive page needs a module that serves it: without one
-//! [`crate::http::Server::new`] refuses to start ([`crate::http::StartError`]). An app with no
-//! interactive page needs none; no page is announced then, and the module endpoint answers
-//! `404`.
+//! [`crate::http::Server::new`] refuses to start ([`crate::http::StartError`]), and so it does
+//! with a module that does not carry the build identity of the pages it serves (the
+//! self-description's `build`, `rweb::meta::BuildIdentity`). An app with no interactive page
+//! needs none; no page is announced then, and the module endpoint answers `404`.
 
 use std::fmt;
 use std::path::Path;

@@ -177,20 +177,24 @@ impl std::error::Error for PageError {}
 /// A page's render, from its arguments: what `#[page]`'s adapter is.
 pub type RenderFn = fn(&PageArgs, &mut Window, &mut App) -> Result<Div, PageError>;
 
-/// One page a guest exposes: its route pattern and its render. `#[page]` writes one per
-/// interactive page (as `__rweb_guest_page_<name>`).
+/// One page a guest exposes: its route pattern, its render and the identity of the build it
+/// belongs to. `#[page]` writes one per interactive page (as `__rweb_guest_page_<name>`).
 #[derive(Clone, Copy)]
 pub struct GuestPageDef {
     /// The route pattern (`/orders/{id}/actions`).
     pub route: &'static str,
     /// The render.
     pub render: RenderFn,
+    /// The identity of the build of the crate the page is declared in
+    /// ([`crate::meta::BuildIdentity`]): what the module's self-description carries.
+    pub build: Option<crate::meta::BuildIdentity>,
 }
 
 impl fmt::Debug for GuestPageDef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GuestPageDef")
             .field("route", &self.route)
+            .field("build", &self.build)
             .finish_non_exhaustive()
     }
 }
@@ -735,7 +739,50 @@ pub mod __export {
 
     use super::{GuestPageDef, GuestRuntime};
 
-    pub use rweb_view::guest::section::{encode_const as section, encoded_len as section_len};
+    use crate::meta::BuildIdentity;
+
+    /// The length of the self-description [`section`] writes.
+    pub const fn section_len(routes: &[&str], build: Option<BuildIdentity>) -> usize {
+        rweb_view::guest::section::encoded_len(routes, bytes(&build))
+    }
+
+    /// The self-description of a module serving `routes`, belonging to the build `build`, at
+    /// compile time. `N` must be [`section_len`]`(routes, build)`.
+    pub const fn section<const N: usize>(routes: &[&str], build: Option<BuildIdentity>) -> [u8; N] {
+        rweb_view::guest::section::encode_const::<N>(routes, bytes(&build))
+    }
+
+    const fn bytes(build: &Option<BuildIdentity>) -> Option<&[u8]> {
+        match build {
+            Some(b) => Some(b.as_bytes()),
+            None => None,
+        }
+    }
+
+    /// The one build identity of the pages a module exposes, at compile time. Pages declared
+    /// in crates built from different source (or some with an identity and some without)
+    /// fail the constant's evaluation: a module carries one identity.
+    pub const fn one_build(pages: &[GuestPageDef]) -> Option<BuildIdentity> {
+        let mut i = 1;
+        while i < pages.len() {
+            let same = match (&pages[0].build, &pages[i].build) {
+                (Some(a), Some(b)) => a.same(b),
+                (None, None) => true,
+                _ => false,
+            };
+            assert!(
+                same,
+                "the pages a guest module exposes come from crates built from different source; \
+                 a module carries one build identity, so name pages of one crate only"
+            );
+            i += 1;
+        }
+        if pages.is_empty() {
+            None
+        } else {
+            pages[0].build
+        }
+    }
 
     /// The `log` record of a panic whose message reads `message`.
     pub fn panic_record(message: &str) -> Vec<u8> {

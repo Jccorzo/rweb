@@ -747,7 +747,8 @@ pub enum GuestErrorKind {
         tag: u32,
     },
     /// A start record's field repeated, or after a field with a greater tag (or a
-    /// self-description's `level` repeated or after a route).
+    /// self-description's `level` or `build` repeated, or a field after one with a greater
+    /// tag).
     FieldOrder {
         /// The field's tag.
         tag: u32,
@@ -776,6 +777,13 @@ pub enum GuestErrorKind {
     /// More outputs than the limit in one answer ([`answer`]).
     TooManyOutputs {
         /// The limit.
+        limit: usize,
+    },
+    /// A self-description whose `build` field is empty or longer than the limit.
+    BuildLength {
+        /// Its length, in bytes.
+        len: usize,
+        /// The limit, in bytes.
         limit: usize,
     },
 }
@@ -817,6 +825,10 @@ impl fmt::Display for GuestErrorKind {
             Self::TooManyOutputs { limit } => {
                 write!(f, "the answer holds more than {limit} outputs")
             }
+            Self::BuildLength { len, limit } => write!(
+                f,
+                "the self-description's build identity is {len} bytes long (1 to {limit} are accepted)"
+            ),
         }
     }
 }

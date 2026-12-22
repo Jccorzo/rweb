@@ -2,8 +2,8 @@
 //!
 //! One [`Server`] value holds everything a request needs (the [`AppBundle`] and the
 //! [`ServerConfig`]); there is no other state. [`Server::new`] refuses an app with an
-//! interactive page that no guest module given serves ([`StartError`]): such a page runs only
-//! as a guest. Every request goes through [`Server::router`],
+//! interactive page that no guest module given serves, and a module built from other source
+//! than the app ([`StartError`]): such a page runs only as a guest. Every request goes through [`Server::router`],
 //! whose single handler classifies the path:
 //!
 //! - `/_rweb/guest/<hash>`: the app's guest module, immutable, when the server has one
@@ -57,8 +57,8 @@ use axum::response::Response;
 use bytes::Bytes;
 use rweb::data::DataKind;
 use rweb::doc::{DocBlock, Document};
+use rweb::meta::{BuildIdentity, Runs, ServerFnMeta};
 use rweb::meta::{HandlerError, LoadError, Loaded, RenderError, Rendered, Wants};
-use rweb::meta::{Runs, ServerFnMeta};
 use rweb::request::RequestContext;
 use rweb::rpc::DecodeLimits;
 use rweb_protocol::frame::{Compressed, Frame, FrameEncoder, StreamFlags};
@@ -317,6 +317,25 @@ pub enum StartError {
     },
     /// The thread of the instances of pages that run on the server could not start.
     PageThread(String),
+    /// The guest module was built from other source than the app: the interactive pages it
+    /// serves carry a build identity (`rweb::meta::BuildIdentity`) and the module carries
+    /// none, or another one. Its page code is not the server's, so the server does not offer
+    /// it.
+    ///
+    /// Building the module again from the server's source clears it. When both were already
+    /// built from the same source, one of them was compiled before a file no source names was
+    /// added under the app crate's `src/`: touching any of the crate's source files and
+    /// building both again clears that (`docs/SERVER.md`, section 2, also says how an app
+    /// avoids it).
+    OtherSource {
+        /// The routes whose identity the module does not carry, in the app's order.
+        routes: Vec<String>,
+        /// The identity those pages carry (the first one's, should they differ).
+        app: BuildIdentity,
+        /// The identity the module carries, as its self-description has it; `None` when it
+        /// carries none.
+        module: Option<Vec<u8>>,
+    },
 }
 
 impl fmt::Display for StartError {
@@ -346,6 +365,34 @@ impl fmt::Display for StartError {
             }
             Self::PageThread(e) => {
                 write!(f, "the thread of the pages that run on the server: {e}")
+            }
+            Self::OtherSource {
+                routes,
+                app,
+                module,
+            } => {
+                let routes = routes
+                    .iter()
+                    .map(|r| format!("`{r}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let module = match module {
+                    Some(bytes) => format!(
+                        "it belongs to build {}",
+                        bytes
+                            .iter()
+                            .take(8)
+                            .map(|b| format!("{b:02x}"))
+                            .collect::<String>()
+                    ),
+                    None => "it says no build it belongs to".to_owned(),
+                };
+                write!(
+                    f,
+                    "the guest module was built from other source than this server: {module}, \
+                     and the pages {routes} to build {app}; build it again from the server's \
+                     source (`{GUEST_BUILD_COMMAND}`) and give it to the server"
+                )
             }
         }
     }
@@ -383,12 +430,44 @@ fn unserved_pages(
         .collect()
 }
 
+/// [`StartError::OtherSource`] when `guest` does not carry the build identity of a page it
+/// serves and that runs as a guest under `config`; a page without an identity accepts any
+/// module.
+fn other_source(
+    bundle: &AppBundle,
+    config: &ServerConfig,
+    guest: &GuestModule,
+) -> Option<StartError> {
+    let module = guest.description().build.as_deref();
+    let mut app = None;
+    let routes: Vec<String> = bundle
+        .routes
+        .iter()
+        .filter(|r| r.meta.data.is_none() && guest.serves(r.pattern.as_str()))
+        .filter(|r| runs_under(config, r) == Runs::Guest)
+        .filter_map(|r| Some((r, r.meta.build?)))
+        .filter(|(_, build)| module != Some(&build.as_bytes()[..]))
+        .map(|(r, build)| {
+            app.get_or_insert(build);
+            r.pattern.as_str().to_owned()
+        })
+        .collect();
+    Some(StartError::OtherSource {
+        routes,
+        app: app?,
+        module: module.map(<[u8]>::to_vec),
+    })
+}
+
 impl Server {
     /// A server for `bundle`. Every interactive page of the app that runs as a guest needs the
     /// config's guest module to serve it ([`ServerConfig::with_guest`]); an app without such
-    /// pages needs none (a page that runs on the server needs no module). Otherwise the
-    /// server does not start: [`StartError::UnservedPages`] names the pages and the command
-    /// that builds the module.
+    /// pages needs none. The module must also belong to the same build of the app as the pages
+    /// that run as guests: it carries the build identity they carry
+    /// (`rweb::meta::BuildIdentity`), unless they carry none. Otherwise the server does not
+    /// start: [`StartError::UnservedPages`] or [`StartError::OtherSource`] names the pages and
+    /// the command that builds the module. Neither check applies to a page that runs on the
+    /// server: its code is the server's own.
     pub fn new(bundle: AppBundle, config: ServerConfig) -> Result<Self, StartError> {
         let routes = unserved_pages(&bundle, &config, config.guest.as_ref());
         if !routes.is_empty() {
@@ -396,6 +475,10 @@ impl Server {
                 routes,
                 has_module: config.guest.is_some(),
             });
+        }
+        let guest = config.guest.as_ref();
+        if let Some(e) = guest.and_then(|g| other_source(&bundle, &config, g)) {
+            return Err(e);
         }
         let module_bytes = config.guest.as_ref().and_then(compress_module);
         let shell_zstd = config.shell.as_ref().map_or_else(Vec::new, compress_shell);
@@ -1488,6 +1571,7 @@ async fn server_rest(job: ServerJob, outcome: Result<Loaded, ServerError>) -> Ve
     let def = rweb::guest::GuestPageDef {
         route: route.meta.route,
         render,
+        build: route.meta.build,
     };
     match pages.create(def, start, site, ctx).await {
         Ok(created) => {

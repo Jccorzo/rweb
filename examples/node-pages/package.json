@@ -1,0 +1,14 @@
+{
+  "name": "rweb-example-node-pages",
+  "version": "0.1.0",
+  "description": "An rweb page served by Node's http module, written with the TypeScript package in sdk/typescript.",
+  "private": true,
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node dist/server.js"
+  }
+}

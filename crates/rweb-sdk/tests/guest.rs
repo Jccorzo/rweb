@@ -354,11 +354,43 @@ fn the_self_description_guest_pages_writes_reads_back() {
     // The custom section's name the macro writes with `link_section`.
     assert_eq!(NAME, "rweb.guest");
     const ROUTES: &[&str] = &["/count/{start}", "/orders/{id}/actions"];
-    const BYTES: [u8; section_len(ROUTES)] = section::<{ section_len(ROUTES) }>(ROUTES);
+    const BUILD: Option<rweb::meta::BuildIdentity> = __rweb_guest_page_counter.build;
+    const BYTES: [u8; section_len(ROUTES, BUILD)] =
+        section::<{ section_len(ROUTES, BUILD) }>(ROUTES, BUILD);
     let d = Description::decode(&BYTES).unwrap();
     assert_eq!(d.contract, rweb_view::guest::CONTRACT);
     assert_eq!(d.level, Some(rweb_view::vocab::LEVEL));
     assert_eq!(d.routes, ROUTES);
+    // The identity `#[page]` computed for this crate, as the module carries it.
+    let build = BUILD.expect("a page compiled by cargo has a build identity");
+    assert_eq!(d.build.as_deref(), Some(&build.as_bytes()[..]));
+    const NONE: [u8; section_len(ROUTES, None)] =
+        section::<{ section_len(ROUTES, None) }>(ROUTES, None);
+    assert_eq!(Description::decode(&NONE).unwrap().build, None);
+}
+
+#[test]
+fn a_module_carries_the_one_build_identity_of_its_pages() {
+    use rweb::guest::__export::one_build;
+    use rweb::meta::BuildIdentity;
+    // Every page of this crate carries the same identity.
+    assert_eq!(one_build(PAGES), __rweb_guest_page_counter.build);
+    assert!(one_build(PAGES).is_some());
+    assert_eq!(one_build(&[]), None);
+    let other = GuestPageDef {
+        build: Some(BuildIdentity::from_bytes([1; 32])),
+        ..__rweb_guest_page_counter
+    };
+    let none = GuestPageDef {
+        build: None,
+        ..__rweb_guest_page_counter
+    };
+    assert_eq!(one_build(&[none, none]), None);
+    for mixed in [[__rweb_guest_page_counter, other], [none, other]] {
+        let panic = std::panic::catch_unwind(|| one_build(&mixed)).unwrap_err();
+        let message = panic.downcast_ref::<&str>().copied().unwrap_or_default();
+        assert!(message.contains("one build identity"), "{message}");
+    }
 }
 
 /// A page that starts a task in its render and asks for the network: neither may happen on

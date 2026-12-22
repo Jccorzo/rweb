@@ -138,15 +138,19 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
         None => quote!(::core::option::Option::None),
     };
 
-    let (guest, first_frame) = match guest_adapter(&func, &signature, &name, &vis, route_str) {
-        Some((tokens, adapter)) => (tokens, quote!(::core::option::Option::Some(#adapter))),
-        None => (TokenStream::new(), quote!(::core::option::Option::None)),
-    };
+    let (build, tracked) = crate::build_identity::tokens()?;
+    let (guest, first_frame) =
+        match guest_adapter(&func, &signature, &name, &vis, route_str, &build) {
+            Some((tokens, adapter)) => (tokens, quote!(::core::option::Option::Some(#adapter))),
+            None => (TokenStream::new(), quote!(::core::option::Option::None)),
+        };
     let line = quote_spanned!(func.sig.ident.span()=> ::core::line!());
     Ok(quote! {
         #func
 
         #guest
+
+        #tracked
 
         #[cfg(feature = "ssr")]
         #[doc(hidden)]
@@ -186,6 +190,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
             load: #load_ident,
             first_frame: #first_frame,
             runs: #runs,
+            build: #build,
             file: ::core::file!(),
             line: #line,
         };
@@ -203,6 +208,7 @@ fn guest_adapter(
     name: &syn::Ident,
     vis: &TokenStream,
     route: &str,
+    build: &TokenStream,
 ) -> Option<(TokenStream, syn::Ident)> {
     let returns_div = match &func.sig.output {
         syn::ReturnType::Type(_, ty) => matches!(
@@ -266,6 +272,7 @@ fn guest_adapter(
         #vis const #def: ::rweb::guest::GuestPageDef = ::rweb::guest::GuestPageDef {
             route: #route,
             render: #adapter,
+            build: #build,
         };
     };
     Some((tokens, adapter))

@@ -28,12 +28,15 @@ the `Accept` request header:
 | HTML | `text/html; charset=utf-8` | everything else |
 
 Negotiation follows RFC 9110. Each representation gets the quality (`q`, default 1) of the most
-specific media range that matches it (`type/subtype` over `type/*` over `*/*`); a range whose
-`q` is not a valid qvalue (`0`, `1`, `0.d`, `0.dd`, `0.ddd`, `1.0`, `1.00`, `1.000`) is ignored;
-type and subtype compare case-insensitively; parameters other than `q` are ignored. The highest
-non-zero quality wins. On equal quality, the representation matched by the more specific range
-wins, then the earlier of HTML, Markdown, frame stream. A request without `Accept` gets HTML; a
-request that accepts none of the three gets `406`.
+specific media range that matches it (`type/subtype` over `type/*` over `*/*`; of several
+equally specific ones, the last); a range whose `q` is not a valid qvalue (`0`, `1`, `0.`,
+`0.d`, `0.dd`, `0.ddd`, `1.`, `1.0`, `1.00`, `1.000`) is ignored; type and subtype compare
+case-insensitively (ASCII); parameters other than `q` are ignored. The highest non-zero quality
+wins. On equal quality, the representation matched by the more specific range wins, then the
+earlier of HTML, Markdown, frame stream. Several `Accept` headers are one list, joined with
+`, `; one whose value is not visible ASCII (spaces and tabs allowed) leaves the request as if it
+had none. A request without `Accept` gets HTML; a request that accepts none of the three gets
+`406`.
 
 Examples: `text/html,application/xhtml+xml,*/*;q=0.8` is HTML; `*/*` is HTML;
 `text/markdown, */*` is Markdown; `application/x-rweb-frame` is the frame stream;
@@ -55,10 +58,11 @@ when fetched ahead, and which carry a guest module's bytes only to a client that
 | `X-Rweb-Seq` | events request (section 11) | The request's number: decimal digits, from 1 to 4,294,967,295, no sign and no leading zero. |
 | `X-Rweb-Leave` | leave (section 11) | `1`. |
 
-Each of these headers appears at most once; a repeated one, or one that is not visible ASCII,
-is a `400`. Header names are case-insensitive; the crate's constants are lowercase
-(`x-rweb-mode`, `x-rweb-schema`, `x-rweb-purpose`, `x-rweb-guests`, `x-rweb-page`,
-`x-rweb-seq`, `x-rweb-leave`, and the response header `x-rweb-idempotent`).
+Each of these headers appears at most once; a repeated one, or one whose value is not visible
+ASCII (spaces and tabs allowed), is a `400` (for `X-Rweb-Page`, a `403`: section 11.2). Header
+names are case-insensitive; the crate's constants are lowercase (`x-rweb-mode`,
+`x-rweb-schema`, `x-rweb-purpose`, `x-rweb-guests`, `x-rweb-page`, `x-rweb-seq`,
+`x-rweb-leave`, and the response header `x-rweb-idempotent`).
 
 `X-Rweb-Cache` and `X-Rweb-Data` are retired with major 1 (section 5): a server ignores them,
 and they are never given another meaning.
@@ -122,6 +126,20 @@ the document HTML. `<title>`,
 canonical link only when the server is configured with its public origin; and
 `<link rel="alternate" type="text/markdown">` to the same URL. Every value is escaped for its
 position; URLs other than relative, `http:`, `https:` and `mailto:` are dropped.
+
+Exactly, a page's HTML is these lines, each ending in a line break: `<!DOCTYPE html>`,
+`<html lang="en">`, `<head>`, `<meta charset="utf-8">`,
+`<meta name="viewport" content="width=device-width, initial-scale=1">`, `<title>`, the
+`og:type` (`website`) and `og:title` metas, the `description` and `og:description` metas
+(when there is a description), the `og:url` meta and the canonical link (with a public
+origin), the `alternate` link (when the path is a safe URL), the shell's tags (below), then
+`</head>`, `<body>`, `<main>`, the first frame's HTML on one line (or `<article>`, the
+document's blocks, `</article>`), `</main>`, the boot data (below), `</body>` and `</html>`.
+The title is the document's own, else its first heading's text, else the request's path; the
+description is the text of its first paragraph that has any, trimmed, at most 200 characters.
+A page without a loader has an empty document: its title is the path, it has no description,
+and its Markdown is a single line break. An error page's document has the status's reason
+phrase (`Not Found`) as its title and as a level-1 heading, then the message as a paragraph.
 
 When the server has a wasm shell (section 3.3) and a guest module (section 3.4) for an
 interactive page's route, and the page's input encodes, the page loads the shell. Its
@@ -188,7 +206,10 @@ self-description (`docs/GUEST.md`, section 10) when it starts, refuses to start 
 it cannot offer (no self-description, another contract level, a route the app does not have, a
 document page, more than 16 MiB), and announces the module in the frame stream of each page
 whose route the module lists (section 4.7). The reference server does not start while an
-interactive page of the app has no module serving it: no client could run that page.
+interactive page of the app has no module serving it: no client could run that page. Nor does
+it start with a module that does not carry the identity of the app build its pages were
+compiled from (the self-description's optional `build` field): its page code is not the
+server's (`docs/SERVER.md`, section 2).
 
 `GET /_rweb/guest/<hash>` serves the module's bytes, `<hash>` being their BLAKE3 hash as 64
 lowercase hex digits. The response is `200` with `Content-Type: application/wasm`,
@@ -592,6 +613,9 @@ u64      the length of the function's name (section 7), little-endian
 
 So every new guest module changes every hash: a page loaded before a deployment gets a `409` on
 its next call and is loaded again, and a server restarted with the same module keeps its hashes.
+The module's hash stands for the server's own build because the reference server refuses to
+start with a module from another build of the app (section 3.4): a server whose app source
+changed is given a module built from the changed source, and so a new hash for every function.
 Another server may compute it otherwise; the protocol only requires that a hash changes whenever
 a page loaded before might misread the function's arguments or result.
 

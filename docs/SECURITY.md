@@ -32,8 +32,9 @@ ordinary browser (below, and [`WEB.md`](WEB.md)).
   the grants of the capabilities the page's route header lists, and no more: a server can make
   its pages do whatever those grants allow, and nothing else. The server checks only what it
   can without an engine (the module's self-description: the contract level, the routes it
-  serves, that none is a document or scene page); it links no WebAssembly engine, so a module
-  it serves cannot run on it.
+  serves, that none is a document or scene page, and that it belongs to the same build of the
+  app as the server's pages); it links no WebAssembly engine, so a module it serves cannot run
+  on it.
 - **What the browser checks before running it.** The announcement's contract level and
   vocabulary level against its own, and the announced size against the 16 MiB module limit,
   before fetching anything; the module is fetched from the page's own origin only, at its hash's
@@ -415,13 +416,20 @@ check that nothing the page wrote becomes markup.
   exists. A page that reads server state there (a static, a file, the environment, a value only
   that build has) puts it in what every client receives. Nothing checks this; the example's
   tests only check that its first frames are, byte for byte, its guest's first snapshots.
-- **A module from another build of the app**: the server checks a module only against the
-  manifest's routes (each route it lists must be the app's and interactive, and each interactive
-  page must be served). Nothing checks that the module was built from the same version of the
-  app as the server binary. A module whose props or server function types differ from the
-  server's is served, and its pages fail to decode their input or send arguments the server
-  refuses or reads differently. The schema hash follows the module, not the types, so a server
-  deployed with the old module keeps the old hashes and answers no call `409`.
+- **A module from another build of the app, past what the build identity covers**: the
+  server refuses a module that does not carry the build identity of the pages it serves
+  ([`SERVER.md`](SERVER.md), section 2), so a server binary rebuilt from changed app source does
+  not start with a module built before the change. The identity covers the source of the crate
+  the pages are declared in (its `Cargo.toml` and its `src/` folder), not its dependencies: a
+  server function or a type an interactive page uses that lives in another crate (another
+  crate of the workspace included) can change without changing the identity, and then a module
+  whose server function types differ from the server's is served as before this check (its
+  pages fail to decode their input or send arguments the server refuses or reads differently,
+  and the schema hash, which follows the module, answers no call `409`). Files outside `src/`, a
+  build script's output, the compiler and its options, and a page without an identity (one
+  described by hand, or a crate compiled without cargo) are not covered either. The identity is
+  a check that two builds agree, not a signature: anyone who can write the module file can
+  write any identity into it.
 - **Cookies across registrable domains**: without the public suffix list, a multi-label public
   suffix (`co.uk`, `github.io`) is not recognised, so `a.co.uk` can set a cookie for `co.uk`
   that `b.co.uk` then receives. Cookies are not separated by port or scheme, as RFC 6265 says:
