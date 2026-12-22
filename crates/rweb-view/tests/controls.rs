@@ -616,11 +616,6 @@ fn hostile_batches_are_refused_whole() {
             ..
         }
     ));
-    // Backwards within one batch.
-    assert!(matches!(
-        refuse(&mut page, &format!("set {n} edits=1\nset {n} edits=0")),
-        ErrorKind::EditsBackwards { edits: 0, .. }
-    ));
     // A new control whose value is based on edits nobody made.
     let order = page.id("order");
     assert!(matches!(
@@ -697,6 +692,16 @@ fn hostile_batches_are_refused_whole() {
         ErrorKind::TooManyControls { limit: 4, .. }
     ));
     assert_eq!((page.tree.clone(), page.controls.clone()), before);
+    // Backwards within one batch, though neither count is lower than one written before it.
+    edit(&mut page, "name", "Ada?");
+    assert!(matches!(
+        refuse(&mut page, &format!("set {n} edits=2\nset {n} edits=1")),
+        ErrorKind::EditsBackwards {
+            edits: 1,
+            before: 2,
+            ..
+        }
+    ));
 }
 
 #[test]
