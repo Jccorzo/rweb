@@ -11,8 +11,15 @@
 //! constant nothing uses), so a change to any of them compiles the crate again, and so computes
 //! the identity again, in every build of it: a file the compiler would not otherwise read (one
 //! no module names) cannot leave one build with an older identity than the other.
+//!
+//! Every `#[page]` of a crate needs the identity, so it is computed once per compiler process
+//! ([`Identities`]): the crate's first expansion reads the files and emits the items that track
+//! them, and the others reuse its result.
 
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -129,19 +136,82 @@ fn normalized(bytes: Vec<u8>) -> Vec<u8> {
     }
 }
 
+/// The identities computed in this process, by the crate's folder: a hash, or why there is
+/// none. A folder is computed by the first expansion that asks for it, which is also the one
+/// that tracks its files; the entry is then final.
+///
+/// Keeping it for the whole process is sound because the compiler runs every expansion of a
+/// crate again each time it compiles the crate, in a new process: the first expansion of each
+/// compile computes the identity and emits the tracking items, and within one compile the
+/// source is one source (computing it once also keeps a file saved in the middle from giving
+/// two pages of one crate different identities). A tool that keeps the macros loaded between
+/// edits, as an editor's language server does, may see an old identity until it restarts;
+/// nothing it produces is checked against a module.
+struct Identities(Mutex<BTreeMap<PathBuf, Result<[u8; 32], String>>>);
+
+/// What one expansion gets from [`Identities::get`].
+#[derive(Debug, PartialEq, Eq)]
+struct Answer {
+    /// The identity, or why there is none.
+    hash: Result<[u8; 32], String>,
+    /// The files this expansion must make the compiler track: every covered file for the
+    /// crate's first expansion, none for the others.
+    track: Vec<String>,
+}
+
+impl Identities {
+    const fn new() -> Self {
+        Self(Mutex::new(BTreeMap::new()))
+    }
+
+    /// The identity of the crate in `dir`, computed with `compute` when this is the first time
+    /// it is asked for.
+    fn get(&self, dir: PathBuf, compute: impl FnOnce(&Path) -> Result<Identity, String>) -> Answer {
+        // Held while computing, so two expansions at once cannot both be the first. An entry is
+        // inserted whole or not at all, so a panic elsewhere leaves the map good.
+        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match known.entry(dir) {
+            Entry::Occupied(e) => Answer {
+                hash: e.get().clone(),
+                track: Vec::new(),
+            },
+            Entry::Vacant(e) => {
+                let (hash, track) = match compute(e.key()) {
+                    Ok(identity) => (Ok(identity.hash), identity.files),
+                    Err(why) => (Err(why), Vec::new()),
+                };
+                e.insert(hash.clone());
+                Answer { hash, track }
+            }
+        }
+    }
+}
+
 /// The identity of the crate being compiled, as an expression of type
 /// `Option<rweb::meta::BuildIdentity>`, and the items that make the compiler track the files
-/// it covers. `None` (and no items) when the compiler was not started by cargo (no
-/// `CARGO_MANIFEST_DIR`): such a build has no identity, and a server does not check its
-/// module.
+/// it covers (none when an earlier expansion of the crate emitted them). `None` when the
+/// compiler was not started by cargo (no `CARGO_MANIFEST_DIR`): such a build has no identity,
+/// and a server does not check its module.
 pub(crate) fn tokens() -> syn::Result<(TokenStream, TokenStream)> {
+    static IDENTITIES: Identities = Identities::new();
     let Some(dir) = std::env::var_os("CARGO_MANIFEST_DIR") else {
         return Ok((quote!(::core::option::Option::None), TokenStream::new()));
     };
-    let identity =
-        compute(Path::new(&dir)).map_err(|e| syn::Error::new(proc_macro2::Span::call_site(), e))?;
-    let hash = identity.hash;
-    let paths = identity.files.iter().map(|rel| format!("/{rel}"));
+    expansion(IDENTITIES.get(PathBuf::from(dir), compute))
+}
+
+/// What an expansion emits for `answer`: the identity and the tracking items.
+fn expansion(answer: Answer) -> syn::Result<(TokenStream, TokenStream)> {
+    let hash = answer
+        .hash
+        .map_err(|e| syn::Error::new(proc_macro2::Span::call_site(), e))?;
+    let value = quote!(::core::option::Option::Some(
+        ::rweb::meta::BuildIdentity::from_bytes([#(#hash),*])
+    ));
+    if answer.track.is_empty() {
+        return Ok((value, TokenStream::new()));
+    }
+    let paths = answer.track.iter().map(|rel| format!("/{rel}"));
     let tracked = quote! {
         #[doc(hidden)]
         const _: () = {
@@ -151,12 +221,7 @@ pub(crate) fn tokens() -> syn::Result<(TokenStream, TokenStream)> {
             ));)*
         };
     };
-    Ok((
-        quote!(::core::option::Option::Some(
-            ::rweb::meta::BuildIdentity::from_bytes([#(#hash),*])
-        )),
-        tracked,
-    ))
+    Ok((value, tracked))
 }
 
 #[cfg(test)]
@@ -287,15 +352,64 @@ mod tests {
     }
 
     #[test]
-    fn the_expansion_tracks_every_covered_file() {
-        let (value, tracked) = tokens().unwrap();
-        let value = value.to_string();
+    fn the_first_expansion_of_a_crate_reads_and_tracks_its_files_and_the_others_reuse_it() {
+        let (a, b) = (Scratch::app(), Scratch::app());
+        b.write("src/lib.rs", b"pub mod orders; // another app\n");
+        let identities = Identities::new();
+        let computed = std::cell::Cell::new(0);
+        let expand = |s: &Scratch| {
+            let answer = identities.get(s.0.clone(), |dir| {
+                computed.set(computed.get() + 1);
+                compute(dir)
+            });
+            let (value, tracked) = expansion(answer).unwrap();
+            (value.to_string(), tracked.to_string())
+        };
+        let (value, tracked) = expand(&a);
         assert!(value.contains("BuildIdentity :: from_bytes"), "{value}");
-        let tracked = tracked.to_string();
-        // This crate's own source, as `cargo test` runs it.
-        for rel in ["/Cargo.toml", "/src/lib.rs", "/src/build_identity.rs"] {
+        for rel in ["/Cargo.toml", "/src/lib.rs", "/src/orders/mod.rs"] {
             assert!(tracked.contains(&format!("\"{rel}\"")), "{rel}: {tracked}");
         }
-        assert!(!tracked.contains(env!("CARGO_MANIFEST_DIR")));
+        assert_eq!(tracked.matches("include_bytes").count(), 3);
+        // The path of the crate's folder is the compiler's to fill in.
+        assert!(!tracked.contains(&*a.0.to_string_lossy()));
+        // Another page of the same crate: the same value, nothing read, nothing tracked again.
+        assert_eq!(expand(&a), (value.clone(), String::new()));
+        assert_eq!(computed.get(), 1);
+        // Another crate in the same process has its own value and tracks its own files.
+        let (other, tracked) = expand(&b);
+        assert_ne!(other, value);
+        assert_eq!(tracked.matches("include_bytes").count(), 3);
+        assert_eq!(computed.get(), 2);
+        assert_eq!(expand(&a).0, value);
+        assert_eq!(expand(&b), (other, String::new()));
+        assert_eq!(computed.get(), 2);
+    }
+
+    #[test]
+    fn a_crate_without_an_identity_says_why_in_every_expansion() {
+        let missing = Scratch::new();
+        let identities = Identities::new();
+        let first = identities.get(missing.0.clone(), compute);
+        assert!(first.hash.as_ref().unwrap_err().contains("Cargo.toml"));
+        let again = identities.get(missing.0.clone(), |_| unreachable!("computed twice"));
+        assert_eq!(again, first);
+        let error = expansion(again).unwrap_err().to_string();
+        assert!(error.contains("Cargo.toml"), "{error}");
+    }
+
+    #[test]
+    fn pages_expanded_in_one_process_track_the_crate_once() {
+        // The macro's own path: this crate's source, as `cargo test` runs it. Other tests of
+        // this process may have expanded the first page.
+        let tracking = (0..2)
+            .map(|_| tokens().unwrap())
+            .filter(|(_, tracked)| !tracked.is_empty())
+            .count();
+        assert!(tracking <= 1, "{tracking}");
+        assert_eq!(
+            tokens().unwrap().0.to_string(),
+            tokens().unwrap().0.to_string()
+        );
     }
 }
