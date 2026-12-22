@@ -2498,6 +2498,8 @@ async fn the_images_of_a_document_load_as_a_page_s_do(cx: &mut TestAppContext) {
     h.ready(cx).await;
     h.until(cx, "the pixels", |_, _| ledger.borrow().used() > 0)
         .await;
+    // An image is charged for before it is decoded: run its decoding to the end.
+    cx.run_until_parked();
     h.frame(cx, |_, _| ());
     let shown = h.update(cx, |w, cx| {
         let doc = w.document_view().unwrap().read(cx);
@@ -2606,6 +2608,8 @@ async fn use_the_page_about_an_order(h: &Harness, cx: &mut TestAppContext, origi
     });
     h.until(cx, "the picture", |_, _| ledger.borrow().used() > 0)
         .await;
+    // An image is charged for before it is decoded: run its decoding to the end.
+    cx.run_until_parked();
     h.frame(cx, |_, _| ());
     h.frame(cx, |w, _| assert!(image_draws(w, "picture", "rweb-pixels")));
 
