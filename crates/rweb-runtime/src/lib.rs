@@ -34,6 +34,7 @@ pub mod memory;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 pub mod native;
 pub mod nav;
+pub mod server_page;
 pub mod tab;
 pub mod transport;
 pub mod view;
@@ -103,6 +104,8 @@ impl Runtime {
                 ahead: RefCell::new(ahead::AheadStore::default()),
                 clock: RefCell::new(None),
                 modules: RefCell::new(cache::kept::ModuleKeep::new()),
+                timer: RefCell::new(None),
+                departures: RefCell::new(Vec::new()),
             }),
             gpu: RefCell::new(HashMap::new()),
             next_tab: Cell::new(0),

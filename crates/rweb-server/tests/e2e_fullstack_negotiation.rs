@@ -258,10 +258,10 @@ async fn load_actions(rt: &rweb_runtime::Runtime, running: &Running) -> (GuestPa
         TabState::Held { held, .. } => (**held).clone(),
         other => panic!("the page is not held for its guest: {other:?}"),
     };
-    let hash = ModuleHash(held.module.module);
+    let hash = ModuleHash(held.module().unwrap().module);
     let reply = guard(
         "the guest module",
-        get(running, &guest_path(&held.module.module), "*/*"),
+        get(running, &guest_path(&held.module().unwrap().module), "*/*"),
     )
     .await;
     assert_eq!(reply.status, StatusCode::OK);
@@ -276,7 +276,7 @@ async fn load_actions(rt: &rweb_runtime::Runtime, running: &Running) -> (GuestPa
                 path: held.path.clone(),
                 params: held.route.clone(),
                 capabilities: held.header.capabilities.iter().collect(),
-                input: held.input.clone(),
+                input: held.input().unwrap().to_vec(),
             },
         )
         .unwrap();
@@ -370,7 +370,11 @@ async fn frame_streams_and_the_first_rendered_tree() {
         held.frame.is_some(),
         "the page is held with its first frame"
     );
-    let streamed = guard("the module's bytes", t.streamed_module(&held.module.module)).await;
+    let streamed = guard(
+        "the module's bytes",
+        t.streamed_module(&held.module().unwrap().module),
+    )
+    .await;
     assert!(streamed.is_some(), "the module's bytes follow the page");
 }
 

@@ -203,6 +203,26 @@ fn serve_example() -> (tokio::runtime::Runtime, String) {
     (rt, origin)
 }
 
+/// The example driving its actions page itself, on a clock the test turns.
+fn serve_driving() -> (
+    tokio::runtime::Runtime,
+    String,
+    std::sync::Arc<rweb_server::pages::ManualClock>,
+) {
+    let clock = rweb_server::pages::ManualClock::new();
+    let config = rweb_server::http::ServerConfig::default()
+        .with_page_runs("/orders/{id}/actions", rweb::meta::Runs::Server)
+        .with_page_clock(clock.clone());
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let running = rt.block_on(orders::Running::start(orders::server_with(config)));
+    let origin = running.origin();
+    (rt, origin, clock)
+}
+
 fn network() -> Rc<dyn Fetcher> {
     Rc::new(ThreadedFetcher::native(NativeConfig::default(), CookieJar::default()).unwrap())
 }
@@ -935,6 +955,7 @@ async fn a_smoke_run_reports_once_after_drawing_the_settled_page(cx: &mut TestAp
         w.smoke(
             vec![address("/a")],
             rweb_browser::cli::SmokeLoads::Typed,
+            None,
             Duration::from_secs(30),
             Box::new(move |l| sink.borrow_mut().push(l.clone())),
             cx,
@@ -958,6 +979,7 @@ async fn a_smoke_run_reports_once_after_drawing_the_settled_page(cx: &mut TestAp
         w.smoke(
             vec!["localhost:4000/a".into()],
             rweb_browser::cli::SmokeLoads::Typed,
+            None,
             Duration::from_secs(30),
             Box::new(move |l| sink.borrow_mut().push(l.clone())),
             cx,
@@ -994,6 +1016,7 @@ async fn a_smoke_run_over_several_urls_loads_each_in_turn_in_one_tab(cx: &mut Te
         w.smoke(
             vec!["localhost:4000/a".into(), "localhost:4000/b".into()],
             rweb_browser::cli::SmokeLoads::Typed,
+            None,
             Duration::from_secs(30),
             Box::new(move |l| sink.borrow_mut().push(l.clone())),
             cx,
@@ -1146,4 +1169,81 @@ async fn following_a_link_fetched_ahead_draws_it_before_its_load_answers(cx: &mu
     assert_eq!(h.update(cx, |w, _| w.active().frames_replaced()), 0);
     assert_eq!(h.document_title(cx), "B");
     assert_eq!(server.requests_to("/b"), 2);
+}
+
+#[gpui_kit::test]
+async fn a_page_driven_by_its_server_end_to_end(cx: &mut TestAppContext) {
+    let (_server, origin, clock) = serve_driving();
+    let h = open(cx, network());
+    h.update(cx, |w, cx| {
+        w.submit(&format!("{origin}/orders/1/actions"), cx)
+    });
+    h.ready(cx).await;
+    assert_eq!(h.update(cx, |w, _| status(w)), "Order #1");
+
+    // A real click goes up to the server; what it draws shows.
+    h.frame(cx, |w, cx| w.within("page").click("refresh", cx));
+    h.until(cx, "the server's answer", |w, _| status(w).contains("Ada"))
+        .await;
+    h.ready(cx).await;
+
+    // Devtools say who drives it, and the exchange; no module came or was asked for.
+    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+    h.frame(cx, |w, _| {
+        let network = w.find("devtools-network").label().unwrap_or("").to_owned();
+        assert!(network.contains("  events  "), "{network}");
+        assert!(!network.contains(" guest module "), "{network}");
+        assert!(!network.contains("/_rweb/guest/"), "{network}");
+        let stats = w.find("devtools-stats").label().unwrap_or("").to_owned();
+        assert!(stats.contains("page: driven by its server"), "{stats}");
+    });
+    h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
+
+    // Its server lets it go: a click loads it again, with a notice, and it works.
+    clock.advance(Duration::from_secs(60 * 60));
+    h.frame(cx, |w, cx| w.within("page").click("refresh", cx));
+    h.until(cx, "the page started again", |w, _| {
+        w.active().notice() == Some(rweb_runtime::guest::STARTED_AGAIN)
+            && matches!(w.active().load_state(), LoadState::Ready { .. })
+    })
+    .await;
+    assert_eq!(h.update(cx, |w, _| status(w)), "Order #1");
+    h.frame(cx, |w, cx| w.within("page").click("refresh", cx));
+    h.until(cx, "the server's answer", |w, _| status(w).contains("Ada"))
+        .await;
+}
+
+#[gpui_kit::test]
+async fn a_smoke_run_that_clicks_waits_for_the_answer(cx: &mut TestAppContext) {
+    use rweb_browser::cli::{SmokeLine, SmokeOutcome};
+
+    let (_server, origin, _clock) = serve_driving();
+    let h = open(cx, network());
+    let lines: Rc<RefCell<Vec<SmokeLine>>> = Rc::default();
+    let sink = lines.clone();
+    h.update(cx, |w, cx| {
+        w.smoke(
+            vec![format!("{origin}/orders/1/actions")],
+            rweb_browser::cli::SmokeLoads::Typed,
+            Some("refresh".into()),
+            Duration::from_secs(30),
+            Box::new(move |l| sink.borrow_mut().push(l.clone())),
+            cx,
+        )
+    });
+    let seen = lines.clone();
+    h.until(cx, "the smoke line", move |_, _| !seen.borrow().is_empty())
+        .await;
+    let lines = lines.borrow().clone();
+    assert!(
+        matches!(
+            &lines[..],
+            [SmokeLine {
+                outcome: SmokeOutcome::Drawn { click: Some(_), .. },
+                ..
+            }]
+        ),
+        "{lines:?}"
+    );
+    assert!(h.update(cx, |w, _| status(w)).contains("Ada"));
 }

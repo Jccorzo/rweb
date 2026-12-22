@@ -73,13 +73,20 @@ pub struct RuntimeLimits {
     pub guest: crate::guest::GuestLimits,
     /// The bounds of fetching pages ahead of a navigation (see [`crate::ahead`]).
     pub ahead: crate::ahead::AheadLimits,
+    /// The longest one answer of a page driven by its server may take, with the embedder's
+    /// timer ([`crate::Runtime::set_timer`]); past it the answer is lost (asked for once
+    /// more, then the page stops). A server ends its answers well before (a few seconds).
+    pub server_answer_time: std::time::Duration,
+    /// The most outputs in one answer of a page driven by its server.
+    pub max_answer_outputs: usize,
 }
 
 impl RuntimeLimits {
     /// The defaults: the protocol's [`FrameLimits::DEFAULT`], 16 MiB server function
     /// responses, 50 history entries, a 1 MiB key-value store per origin, a 64 KiB console per
     /// tab, [`MemoryLimits::DEFAULT`], 64 MiB of GPU memory per origin, 32 MiB model files,
-    /// [`crate::guest::GuestLimits::DEFAULT`] and [`crate::ahead::AheadLimits::DEFAULT`].
+    /// [`crate::guest::GuestLimits::DEFAULT`], [`crate::ahead::AheadLimits::DEFAULT`], and
+    /// answers of pages driven by their server of at most 30 seconds and 64 outputs.
     pub const DEFAULT: Self = Self {
         frames: FrameLimits::DEFAULT,
         max_rpc_response_bytes: 16 * 1024 * 1024,
@@ -91,6 +98,8 @@ impl RuntimeLimits {
         max_model_bytes: rweb_3d::loader::GltfLimits::DEFAULT.max_file_bytes,
         guest: crate::guest::GuestLimits::DEFAULT,
         ahead: crate::ahead::AheadLimits::DEFAULT,
+        server_answer_time: std::time::Duration::from_secs(30),
+        max_answer_outputs: 64,
     };
 
     /// With different frame decoder bounds.
@@ -146,6 +155,13 @@ impl RuntimeLimits {
     #[must_use]
     pub const fn with_max_model_bytes(mut self, n: usize) -> Self {
         self.max_model_bytes = n;
+        self
+    }
+
+    /// With a different time bound on answers of pages driven by their server.
+    #[must_use]
+    pub const fn with_server_answer_time(mut self, d: std::time::Duration) -> Self {
+        self.server_answer_time = d;
         self
     }
 

@@ -76,8 +76,8 @@ fn a_page_with_a_module_is_held_with_its_input_and_route_values() {
         let TabState::Held { held, .. } = tab.state() else {
             panic!("not held: {:?}", tab.state())
         };
-        assert_eq!(held.input, b"input");
-        assert_eq!(held.module.module, MODULE);
+        assert_eq!(held.input(), Some(&b"input"[..]));
+        assert_eq!(held.module().unwrap().module, MODULE);
         assert_eq!(held.path, "/about/ada");
         assert_eq!(held.route, [("name".to_owned(), "ada".to_owned())]);
     }

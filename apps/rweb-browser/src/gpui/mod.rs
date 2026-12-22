@@ -394,6 +394,9 @@ impl BrowserWindow {
             cx.subscribe_in(&url, window, Self::on_url_event),
             cx.subscribe_in(&find_input, window, Self::on_find_event),
         ];
+        // Answers of pages driven by their server are bounded by the window's timer.
+        let executor = cx.background_executor().clone();
+        runtime.set_timer(Rc::new(move |after| Box::pin(executor.timer(after))));
         let signal = embedder.signal();
         let service = cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -853,7 +856,16 @@ impl BrowserWindow {
         self.find.apply(FindEvent::Close);
     }
 
+    /// Tells the servers of pages they drove that those pages went (best effort: nothing
+    /// waits for it, and a window that closes sends none).
+    fn send_departures(&self, cx: &mut Context<Self>) {
+        for leave in self.tabs.runtime().take_departures() {
+            cx.spawn(async move |_, _| leave.await).detach();
+        }
+    }
+
     fn run_nav(&mut self, id: u64, mut nav: Nav, cx: &mut Context<Self>) {
+        self.send_departures(cx);
         let generation = nav.generation;
         let mut future = std::mem::replace(&mut nav.future, Box::pin(async { Ok(()) }));
         let task = cx.spawn(async move |this, cx| {
@@ -947,10 +959,44 @@ impl BrowserWindow {
     }
 
     fn run_tasks(&mut self, id: u64, tasks: Tasks, cx: &mut Context<Self>) {
-        let Tasks { tab, future } = tasks;
+        let Tasks { tab, mut future } = tasks;
+        // The page's guest, watched while its tasks run: what it draws before they end (each
+        // batch of an answer from the page's server, say) is painted as it comes.
+        let page = self
+            .tabs
+            .index_of(id)
+            .and_then(|i| self.tabs.all().get(i))
+            .and_then(BrowserTab::guest_page);
         cx.spawn(async move |this, cx| {
-            let result = future.await;
-            let _ = this.update(cx, |w, cx| w.tasks_done(id, tab, result, cx));
+            let mut seen = page.as_ref().map(|p| p.revision());
+            let result = loop {
+                let step = std::future::poll_fn(|cx| {
+                    if let Poll::Ready(r) = future.as_mut().poll(cx) {
+                        return Poll::Ready(Some(r));
+                    }
+                    let now = page.as_ref().map(|p| p.revision());
+                    if now != seen {
+                        seen = now;
+                        return Poll::Ready(None);
+                    }
+                    Poll::Pending
+                })
+                .await;
+                match step {
+                    Some(result) => break result,
+                    None => {
+                        if this.update(cx, |_, cx| cx.notify()).is_err() {
+                            return;
+                        }
+                    }
+                }
+            };
+            // A page left while its server's answer was on its way goes only now.
+            drop((page, future));
+            let _ = this.update(cx, |w, cx| {
+                w.tasks_done(id, tab, result, cx);
+                w.send_departures(cx);
+            });
         })
         .detach();
     }
@@ -973,6 +1019,7 @@ impl BrowserWindow {
             self.before_leaving(id, cx);
             self.run_nav(id, nav, cx);
         }
+        self.check_smoke_click(cx);
         cx.notify();
     }
 
@@ -1042,6 +1089,7 @@ impl BrowserWindow {
     pub fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.set_engine_info(false, cx);
         self.tabs.close(index);
+        self.send_departures(cx);
         self.ensure_ui(window, cx);
         self.find.apply(FindEvent::Close);
         cx.notify();
@@ -1216,10 +1264,13 @@ impl BrowserWindow {
     /// within `guard`, its line is a failure saying how far it came, and the run ends there
     /// (as at any failure). The frame is drawn here rather than waiting for the display,
     /// which does not draw a window that is hidden or covered. Without a URL nothing happens.
+    /// With `click`, each page's node of that key is clicked once the page is drawn, and its
+    /// line waits for the frame drawn once the page has nothing left to do.
     pub fn smoke(
         &mut self,
         urls: Vec<String>,
         loads: SmokeLoads,
+        click: Option<String>,
         guard: Duration,
         report: SmokeReport,
         cx: &mut Context<Self>,
@@ -1227,7 +1278,7 @@ impl BrowserWindow {
         let Some(run) = SmokeRun::new(urls, Instant::now()) else {
             return;
         };
-        let run = run.with_loads(loads);
+        let run = run.with_loads(loads).with_click(click);
         self.smoke = Some(Smoke { run, guard, report });
         self.start_smoke_load(cx);
     }
@@ -1298,6 +1349,7 @@ impl BrowserWindow {
     ) {
         let Some(smoke) = &mut self.smoke else { return };
         let Some(line) = smoke.run.settled(index, result, Instant::now()) else {
+            self.smoke_click(index, cx);
             return;
         };
         (smoke.report)(&line);
@@ -1305,6 +1357,46 @@ impl BrowserWindow {
             self.start_smoke_load(cx);
         }
         cx.notify();
+    }
+
+    /// Makes the smoke run's click on page `index`, if it was drawn just now.
+    fn smoke_click(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(smoke) = &self.smoke else { return };
+        let Some((_, key)) = smoke.run.clicking().filter(|(i, _)| *i == index) else {
+            return;
+        };
+        let node = self.tabs.active().guest_page().and_then(|p| {
+            p.tree()
+                .walk()
+                .find(|(_, n, _)| n.props().key() == Some(key))
+                .map(|(id, _, _)| id)
+        });
+        match node {
+            Some(node) => self.click_page(self.active_id(), node, cx),
+            None => {
+                let reason = format!("the page has no node keyed `{key}` to click");
+                self.smoke_settled(index, Err(reason), cx);
+            }
+        }
+    }
+
+    /// Once the page the smoke run clicked has nothing left to do: draw a frame, then report.
+    fn check_smoke_click(&mut self, cx: &mut Context<Self>) {
+        let Some((index, _)) = self.smoke.as_ref().and_then(|s| s.run.clicking()) else {
+            return;
+        };
+        let result = match self.tabs.active().guest_page() {
+            Some(p) => match p.state() {
+                rweb_runtime::guest::GuestState::Idle if !p.has_work() => Ok(()),
+                rweb_runtime::guest::GuestState::Stopped(why) => Err(why.to_string()),
+                _ => return,
+            },
+            None => Err("the page went away".to_owned()),
+        };
+        match result {
+            Ok(()) => self.draw_for_smoke(index, cx),
+            Err(reason) => self.smoke_settled(index, Err(reason), cx),
+        }
     }
 
     /// Once the smoke run's current load shows its page (the server's first frame, before the
@@ -1348,6 +1440,11 @@ impl BrowserWindow {
         if !smoke.run.begin_drawing(index) {
             return;
         }
+        self.draw_for_smoke(index, cx);
+    }
+
+    /// Draws a frame of the smoke run's page `index`, then settles it.
+    fn draw_for_smoke(&mut self, index: usize, cx: &mut Context<Self>) {
         let handle = self.handle;
         cx.spawn(async move |this, cx| {
             let drawn = cx.update_window(handle, |_, window, cx| {

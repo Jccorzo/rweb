@@ -200,6 +200,14 @@ pub enum TransferKind {
         /// The bytes it took on the wire (the stream's header included, for the first).
         bytes: usize,
     },
+    /// An events exchange of a page driven by its server ended: the bytes it sent up and
+    /// the answer's bytes that came down.
+    Exchange {
+        /// The events request's body.
+        up: usize,
+        /// The answer's body.
+        down: usize,
+    },
     /// A page's guest module was had, verified: where its bytes came from.
     Module {
         /// Where.
@@ -270,6 +278,14 @@ impl TransferStats {
             status: response.status,
             reused: response.reused,
         });
+    }
+
+    pub(crate) fn add_exchange(&self, up: usize, down: usize) {
+        self.record(TransferKind::Exchange { up, down });
+    }
+
+    pub(crate) fn add_body_bytes(&self, n: usize) {
+        self.add_bytes(n);
     }
 
     pub(crate) fn add_module(&self, from: crate::guest::ModuleFrom, bytes: usize) {

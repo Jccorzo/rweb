@@ -73,6 +73,8 @@ pub enum Progress {
     GuestModule,
     /// The guest module is compiling and starting.
     GuestStart,
+    /// A page driven by its server sent its events up: its answer is on its way.
+    ServerAnswer,
 }
 
 impl Progress {
@@ -84,6 +86,7 @@ impl Progress {
             Self::WebPage => 60,
             Self::GuestModule => 85,
             Self::GuestStart => 92,
+            Self::ServerAnswer => 96,
         }
     }
 
@@ -95,6 +98,7 @@ impl Progress {
             Self::WebPage => "loading the HTML page",
             Self::GuestModule => "loading the page's module",
             Self::GuestStart => "starting the page's module",
+            Self::ServerAnswer => "waiting for the page's server",
         }
     }
 }

@@ -16,7 +16,9 @@
 //! run ([`SmokeRun`]). The exit status is 0 when every line is `ok` and 1 otherwise. With
 //! `--smoke-links`, each URL after the first is followed as a link of the page shown instead of
 //! typed, after its answer was fetched ahead as a pointer resting on the link would have it
-//! (unless `--no-fetch-ahead`); its clock starts at the follow.
+//! (unless `--no-fetch-ahead`); its clock starts at the follow. With `--smoke-click KEY`, once a
+//! page's frame is drawn its node keyed `KEY` is clicked, and the line ends with ` click <ms>`:
+//! from the click to the frame drawn once the page has nothing left to do.
 //!
 //! The options set the HTML fallback policy (see `docs/WEBVIEW.md`), one for the process:
 //!
@@ -40,6 +42,7 @@
 //! ```text
 //! --no-fetch-ahead            never fetch a link's page before it is followed
 //! --smoke-links               the smoke run follows its later URLs as links (see above)
+//! --smoke-click KEY           the smoke run clicks the node keyed KEY of each page (see above)
 //! ```
 //!
 //! The policy is checked as it is parsed ([`WebFallbackPolicy::new`]); a bad one is an error
@@ -75,6 +78,8 @@ pub enum Command {
         fetch_ahead: bool,
         /// How the URLs after the first are loaded.
         loads: SmokeLoads,
+        /// The key of the node clicked on each page once it is drawn (`--smoke-click`).
+        click: Option<String>,
     },
     /// Print the usage.
     Help,
@@ -98,7 +103,7 @@ options:
   --web-policy unrestricted|app-shell|zero-trust
   --primary-origin ORIGIN   --allow-html HOST   --rust-only HOST   --rust-origin ORIGIN
   --unlisted-html block|external   --web-ephemeral   --no-fetch-ahead
-  --smoke-links";
+  --smoke-links   --smoke-click KEY";
 
 /// The HTML fallback policy the command line set: valid (checked when parsed).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -224,6 +229,7 @@ impl Command {
         let mut smoke = Vec::new();
         let mut fetch_ahead = true;
         let mut loads = SmokeLoads::Typed;
+        let mut click = None;
         while let Some(arg) = args.next() {
             let mut value = |name: &str| {
                 args.next()
@@ -246,6 +252,7 @@ impl Command {
                 "--web-ephemeral" => flags.ephemeral = true,
                 "--no-fetch-ahead" => fetch_ahead = false,
                 "--smoke-links" => loads = SmokeLoads::Links,
+                "--smoke-click" => click = Some(value("--smoke-click")?),
                 a if !a.starts_with('-') && url.is_none() && smoke.is_empty() => {
                     url = Some(arg.clone());
                 }
@@ -256,6 +263,9 @@ impl Command {
         Ok(if smoke.is_empty() {
             if loads == SmokeLoads::Links {
                 return Err("--smoke-links applies to the smoke run only".into());
+            }
+            if click.is_some() {
+                return Err("--smoke-click applies to the smoke run only".into());
             }
             Self::Window {
                 url,
@@ -268,6 +278,7 @@ impl Command {
                 web,
                 fetch_ahead,
                 loads,
+                click,
             }
         })
     }
@@ -284,6 +295,9 @@ pub enum SmokeOutcome {
         elapsed: Duration,
         /// From start to the first frame that showed the page (at most `elapsed`).
         first_frame: Duration,
+        /// From the click ([`SmokeRun::with_click`]) to the frame drawn once the page had
+        /// nothing left to do, if one was made.
+        click: Option<Duration>,
     },
     /// It failed.
     Failed(String),
@@ -297,11 +311,18 @@ impl SmokeOutcome {
                 state,
                 elapsed,
                 first_frame,
-            } => format!(
-                "ok {url} {state} {} first-frame {}",
-                elapsed.as_millis(),
-                first_frame.as_millis()
-            ),
+                click,
+            } => {
+                let mut line = format!(
+                    "ok {url} {state} {} first-frame {}",
+                    elapsed.as_millis(),
+                    first_frame.as_millis()
+                );
+                if let Some(click) = click {
+                    line.push_str(&format!(" click {}", click.as_millis()));
+                }
+                line
+            }
             Self::Failed(reason) => {
                 let reason: String = reason
                     .chars()
@@ -329,11 +350,12 @@ impl SmokeOutcome {
 pub struct SmokeRun {
     urls: Vec<String>,
     loads: SmokeLoads,
+    click: Option<String>,
     stage: SmokeStage,
 }
 
 /// Where a smoke run stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SmokeStage {
     /// URL `index`, a link to follow, is being fetched ahead first: its clock has not started
     /// ([`SmokeRun::begin`] starts it).
@@ -358,6 +380,20 @@ pub enum SmokeStage {
         started: Instant,
         /// When a frame first showed its page, if one did yet.
         first_frame: Option<Instant>,
+    },
+    /// URL `index` was drawn and the run's click was made on it, at `clicked`: once the page
+    /// has nothing left to do, a frame is drawn and its line is out.
+    Clicking {
+        /// The URL's index.
+        index: usize,
+        /// The runtime tab's state name when the page was drawn.
+        state: String,
+        /// From the load's start to that frame.
+        elapsed: Duration,
+        /// From the load's start to the first frame that showed the page.
+        first_frame: Duration,
+        /// When the click was made.
+        clicked: Instant,
     },
     /// Every line is out; the process exits with `status`.
     Finished {
@@ -408,6 +444,7 @@ impl SmokeRun {
         Some(Self {
             urls,
             loads: SmokeLoads::Typed,
+            click: None,
             stage: SmokeStage::Loading {
                 index: 0,
                 started: now,
@@ -420,6 +457,20 @@ impl SmokeRun {
     pub fn with_loads(mut self, loads: SmokeLoads) -> Self {
         self.loads = loads;
         self
+    }
+
+    /// The same run, clicking the node keyed `key` (if given) of each page once it is drawn.
+    pub fn with_click(mut self, key: Option<String>) -> Self {
+        self.click = key;
+        self
+    }
+
+    /// The load whose page is being clicked, and the key of the node to click, if one is.
+    pub fn clicking(&self) -> Option<(usize, &str)> {
+        match (&self.stage, &self.click) {
+            (SmokeStage::Clicking { index, .. }, Some(key)) => Some((*index, key.as_str())),
+            _ => None,
+        }
     }
 
     /// How the run loads its URLs after the first.
@@ -453,7 +504,7 @@ impl SmokeRun {
 
     /// Where the run stands.
     pub fn stage(&self) -> SmokeStage {
-        self.stage
+        self.stage.clone()
     }
 
     /// The URL loading now and its index, if one is.
@@ -519,37 +570,75 @@ impl SmokeRun {
     /// Load `index` ended at `now`: drawn with the runtime tab in a state (`Ok(state)`), or
     /// failed (`Err(reason)`). Returns its line, and moves to the next URL (loading since
     /// `now`) or to the end: after the last URL, or at the first failure. `None` (and nothing
-    /// changes) when `index` is not the load in progress, or the run is over.
+    /// changes) when `index` is not the load in progress, or the run is over. A run that
+    /// clicks ([`SmokeRun::with_click`]) moves from the drawn page to
+    /// [`SmokeStage::Clicking`] first (`None`, with [`SmokeRun::clicking`] saying what to
+    /// click), and settles again once the page answered.
     pub fn settled(
         &mut self,
         index: usize,
         result: Result<String, String>,
         now: Instant,
     ) -> Option<SmokeLine> {
-        let (started, first_frame) = match self.stage {
-            SmokeStage::Loading {
-                index: i,
-                started,
-                first_frame,
-            }
-            | SmokeStage::Drawing {
-                index: i,
-                started,
-                first_frame,
-            } if i == index => (started, first_frame),
-            _ => return None,
-        };
-        let outcome = match result {
-            Ok(state) => SmokeOutcome::Drawn {
-                state,
-                elapsed: now.saturating_duration_since(started),
+        let outcome = match (&self.stage, result) {
+            (
+                SmokeStage::Loading {
+                    index: i,
+                    started,
+                    first_frame,
+                }
+                | SmokeStage::Drawing {
+                    index: i,
+                    started,
+                    first_frame,
+                },
+                Ok(state),
+            ) if *i == index => {
+                let elapsed = now.saturating_duration_since(*started);
                 // The frame drawn now shows the page, if none did before.
-                first_frame: first_frame
+                let first_frame = first_frame
                     .unwrap_or(now)
                     .min(now)
-                    .saturating_duration_since(started),
+                    .saturating_duration_since(*started);
+                if self.click.is_some() {
+                    self.stage = SmokeStage::Clicking {
+                        index,
+                        state,
+                        elapsed,
+                        first_frame,
+                        clicked: now,
+                    };
+                    return None;
+                }
+                SmokeOutcome::Drawn {
+                    state,
+                    elapsed,
+                    first_frame,
+                    click: None,
+                }
+            }
+            (
+                SmokeStage::Clicking {
+                    index: i,
+                    elapsed,
+                    first_frame,
+                    clicked,
+                    ..
+                },
+                Ok(state),
+            ) if *i == index => SmokeOutcome::Drawn {
+                state,
+                elapsed: *elapsed,
+                first_frame: *first_frame,
+                click: Some(now.saturating_duration_since(*clicked)),
             },
-            Err(reason) => SmokeOutcome::Failed(reason),
+            (
+                SmokeStage::Loading { index: i, .. }
+                | SmokeStage::Drawing { index: i, .. }
+                | SmokeStage::Clicking { index: i, .. },
+                Err(reason),
+            ) if *i == index => SmokeOutcome::Failed(reason),
+            _ => return None,
         };
         let next_index = index + 1;
         let next = match (&outcome, self.urls.get(next_index)) {
@@ -629,6 +718,7 @@ mod tests {
                 web: WebOptions::default(),
                 fetch_ahead: true,
                 loads: SmokeLoads::Typed,
+                click: None,
             })
         );
         // Repeated, in order.
@@ -641,6 +731,7 @@ mod tests {
                 web: WebOptions::default(),
                 fetch_ahead: true,
                 loads: SmokeLoads::Typed,
+                click: None,
             })
         );
         // There is no switch to run pages interpreted.
@@ -658,6 +749,7 @@ mod tests {
                 web: WebOptions::default(),
                 fetch_ahead: false,
                 loads: SmokeLoads::Links,
+                click: None,
             })
         );
         assert!(matches!(
@@ -668,6 +760,11 @@ mod tests {
             })
         ));
         assert!(Command::parse(args(&["h/a", "--smoke-links"])).is_err());
+        assert!(matches!(
+            Command::parse(args(&["--smoke-click", "refresh", "--smoke", "h/a"])),
+            Ok(Command::Smoke { click: Some(key), .. }) if key == "refresh"
+        ));
+        assert!(Command::parse(args(&["h/a", "--smoke-click", "refresh"])).is_err());
         assert!(Command::parse(args(&["h/a", "--interpreted"])).is_err());
         assert_eq!(Command::parse(args(&["--help"])), Ok(Command::Help));
         assert!(Command::parse(args(&["--smoke"])).is_err());
@@ -771,6 +868,7 @@ mod tests {
             state: "ready".into(),
             elapsed: Duration::from_millis(412),
             first_frame: Duration::from_millis(97),
+            click: None,
         };
         assert_eq!(
             ok.line("http://h/orders"),
@@ -842,6 +940,29 @@ mod tests {
         let line = run.settled(1, Ok("ready".into()), t0 + ms(45)).unwrap();
         assert_eq!(line.text(), "ok u/b ready 5 first-frame 5");
         assert_eq!(line.next, SmokeNext::Exit(0));
+    }
+
+    #[test]
+    fn a_run_that_clicks_times_the_click_after_the_page_is_drawn() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut run = SmokeRun::new(vec!["u/a".into(), "u/b".into()], t0)
+            .unwrap()
+            .with_click(Some("refresh".into()));
+        assert_eq!(run.clicking(), None);
+        assert!(run.begin_drawing(0));
+        // Drawn: no line yet, the click is made now.
+        assert_eq!(run.settled(0, Ok("ready".into()), t0 + ms(30)), None);
+        assert_eq!(run.clicking(), Some((0, "refresh")));
+        assert_eq!(run.loading(), None);
+        let line = run.settled(0, Ok("ready".into()), t0 + ms(75)).unwrap();
+        assert_eq!(line.text(), "ok u/a ready 30 first-frame 30 click 45");
+        assert!(matches!(line.next, SmokeNext::Load { index: 1, .. }));
+        // The next page is clicked too; one with no such node, say, fails there.
+        assert_eq!(run.settled(1, Ok("ready".into()), t0 + ms(80)), None);
+        let line = run.settled(1, Err("no node".into()), t0 + ms(81)).unwrap();
+        assert_eq!(line.text(), "error u/b no node");
+        assert_eq!(line.next, SmokeNext::Exit(1));
     }
 
     #[test]

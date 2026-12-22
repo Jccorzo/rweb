@@ -108,6 +108,7 @@ use rweb_runtime::ahead::{Held, HeldPage};
 use rweb_runtime::caps::{Ask, GrantScope, Prompt};
 use rweb_runtime::guest::{GuestPage, GuestPageInfo};
 use rweb_runtime::nav::{NavTarget, parse_url};
+use rweb_runtime::tab::HeldRuns;
 use rweb_runtime::tab::{TabError, TabState, View};
 use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{Diagnostic, PageId, Runtime, TabContext, TabHandle, TabId};
@@ -486,6 +487,9 @@ pub struct BrowserTab {
     /// The modules a `stale` answer reloaded the page for, oldest first (at most
     /// [`MAX_STALE_MARKS`]): a module in here is not reloaded for again.
     stale_marks: std::collections::VecDeque<rweb_runtime::guest::ModuleHash>,
+    /// Whether this navigation's page was loaded again because its server no longer had it
+    /// (cleared by every other navigation): it is not loaded again for that a second time.
+    restarted: bool,
     /// Whether the tab is hidden: it fetches nothing ahead then.
     hidden: bool,
 }
@@ -526,6 +530,7 @@ impl BrowserTab {
             diagnostics: Vec::new(),
             guest: Rc::default(),
             stale_marks: std::collections::VecDeque::new(),
+            restarted: false,
             hidden: false,
         }
     }
@@ -677,7 +682,16 @@ impl BrowserTab {
                 Some(GuestPhase::Running) => {
                     // A batch it could not draw: the last good frame stays, with why.
                     let guest = self.guest_page();
+                    let answering = self.guest.borrow().by_server()
+                        && guest.as_ref().is_some_and(|g| {
+                            g.state() == rweb_runtime::guest::GuestState::Handling
+                        });
                     match guest.as_ref().and_then(|g| g.banner()) {
+                        // Its events went up to its server: the answer is on its way.
+                        None if answering => LoadState::Loading {
+                            address,
+                            progress: Progress::ServerAnswer,
+                        },
                         Some(banner) => LoadState::Failed {
                             address,
                             error: guest_error(banner),
@@ -966,6 +980,7 @@ impl BrowserTab {
         self.generation += 1;
         self.typing.apply(TypingEvent::Navigated);
         self.notice = None;
+        self.restarted = false;
         if how == How::Push {
             self.history.push(address.clone());
         }
@@ -1881,7 +1896,34 @@ impl BrowserTab {
         if let Some(nav) = self.reload_if_stale() {
             return Some(nav);
         }
+        if let Some(nav) = self.reload_if_gone() {
+            return Some(nav);
+        }
         self.take_page_navigation()
+    }
+
+    /// The page is driven by its server, which no longer has it: loads the page again, once
+    /// per navigation, else says the page is not kept live (the host core's rule,
+    /// `rweb_runtime::guest::stale_step`; see [`crate::guest`]).
+    fn reload_if_gone(&mut self) -> Option<Nav> {
+        use rweb_runtime::guest::{NOT_LIVE, STARTED_AGAIN, StaleStep, StopReason, stale_step};
+        let key = self.shown_key()?;
+        let page = self.guest.borrow().page(key)?;
+        if page.state().stopped() != Some(&StopReason::ServerGone) {
+            return None;
+        }
+        match stale_step(!self.restarted) {
+            StaleStep::Outdated => {
+                self.notice = Some(NOT_LIVE.to_owned());
+                None
+            }
+            StaleStep::Reload => {
+                let nav = self.reload()?;
+                self.restarted = true;
+                self.notice = Some(STARTED_AGAIN.to_owned());
+                Some(nav)
+            }
+        }
     }
 
     /// Whether the page has work for the window to drive as its tasks
@@ -2005,7 +2047,14 @@ impl BrowserTab {
                 return Some(Producer::Data);
             }
             match instance.state() {
-                TabState::Held { held, .. } => rweb_runtime::guest::ModuleHash(held.module.module),
+                TabState::Held { held, .. } => match held.module() {
+                    Some(m) => rweb_runtime::guest::ModuleHash(m.module),
+                    None => {
+                        return Some(Producer::Server {
+                            phase: self.guest_phase().unwrap_or(GuestPhase::Starting),
+                        });
+                    }
+                },
                 _ => return None,
             }
         };
@@ -2106,6 +2155,11 @@ pub enum Producer {
     Data,
     /// Nothing: the interactive page came with no guest module.
     NoModule,
+    /// Its server: the page is driven by its server, as it stands.
+    Server {
+        /// How it stands.
+        phase: GuestPhase,
+    },
     /// Its guest module, as it stands.
     Guest {
         /// The module.
@@ -2123,6 +2177,10 @@ impl Producer {
         match self {
             Self::Data => "drawn from the server's data (no code)".into(),
             Self::NoModule => "none (the server offered no guest module for it)".into(),
+            Self::Server {
+                phase: GuestPhase::Stopped(why),
+            } => format!("driven by its server (stopped: {why})"),
+            Self::Server { phase } => format!("driven by its server ({})", phase.name()),
             Self::Guest {
                 phase:
                     GuestPhase::Failed {
@@ -2201,29 +2259,50 @@ async fn after_load(h: &TabHandle, cell: Rc<RefCell<GuestCell>>, epoch: u64, run
             crate::guest::arrive(&cell, epoch, &runtime, frame);
         }
     };
-    if !cell.borrow().has_run(epoch) {
-        let module = held.module.module;
-        let prepare = crate::guest::prepare(
-            cell.clone(),
-            epoch,
-            runtime.clone(),
-            h.context(),
-            held.module.clone(),
-            async move { h.streamed_module(&module).await },
-        );
-        join(prepare, frame).await;
-    } else {
-        frame.await;
-    }
+    let (input, server) = match &held.runs {
+        HeldRuns::Guest { module, input } => {
+            if !cell.borrow().has_run(epoch) {
+                let hash = module.module;
+                let prepare = crate::guest::prepare(
+                    cell.clone(),
+                    epoch,
+                    runtime.clone(),
+                    h.context(),
+                    module.clone(),
+                    async move { h.streamed_module(&hash).await },
+                );
+                join(prepare, frame).await;
+            } else {
+                frame.await;
+            }
+            (input.clone(), None)
+        }
+        // Driven by its server: nothing to fetch or compile; its first frame is its start.
+        HeldRuns::Server(server) => {
+            cell.borrow_mut().serve(epoch);
+            frame.await;
+            let Some(first) = held.frame.as_ref() else {
+                cell.borrow_mut()
+                    .refuse(epoch, "the page's server sent no first frame for it".into());
+                return;
+            };
+            let start = rweb_runtime::server_page::ServerPageStart {
+                token: server.token.clone(),
+                frame: first.bytes.to_vec(),
+                busy: server.busy,
+            };
+            (Vec::new(), Some(start))
+        }
+    };
     let info = GuestPageInfo {
         route: held.header.target.clone(),
         path: held.path.clone(),
         params: held.route.clone(),
         capabilities: held.header.capabilities.iter().collect(),
-        input: held.input.clone(),
+        input,
     };
     let origin = h.context().origin.clone();
-    crate::guest::start(cell, epoch, runtime, &origin, (tab, page), info).await;
+    crate::guest::start(cell, epoch, runtime, &origin, (tab, page), info, server).await;
 }
 
 /// Runs the load and `early` (the work that began with its stream: the module's preparation and

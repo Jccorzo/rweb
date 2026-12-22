@@ -26,7 +26,7 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let (url, smoke, web, fetch_ahead, loads) = match command {
+    let (url, smoke, web, fetch_ahead, loads, click) = match command {
         Command::Help => {
             println!("{USAGE}");
             return;
@@ -35,13 +35,14 @@ fn main() {
             url,
             web,
             fetch_ahead,
-        } => (url, Vec::new(), web, fetch_ahead, SmokeLoads::Typed),
+        } => (url, Vec::new(), web, fetch_ahead, SmokeLoads::Typed, None),
         Command::Smoke {
             urls,
             web,
             fetch_ahead,
             loads,
-        } => (urls.first().cloned(), urls, web, fetch_ahead, loads),
+            click,
+        } => (urls.first().cloned(), urls, web, fetch_ahead, loads, click),
     };
     let smoke_run = !smoke.is_empty();
     // The profile's cookies: one jar for the process, in memory, on the system clock.
@@ -127,7 +128,7 @@ fn main() {
                                 std::process::exit(status);
                             }
                         });
-                        w.smoke(smoke, loads, SMOKE_GUARD, report, cx)
+                        w.smoke(smoke, loads, click, SMOKE_GUARD, report, cx)
                     }
                     (Some(u), false) => w.submit(u, cx),
                     (None, _) => {}
