@@ -16,6 +16,8 @@ rweb-protocol = { workspace = true, features = ["syntax"] }
 syn = { workspace = true, features = ["proc-macro"] }
 quote.workspace = true
 proc-macro2.workspace = true
+# The app build identity: a hash of the crate's source, computed while `#[page]` expands.
+blake3.workspace = true
 
 [lints]
 workspace = true

@@ -229,6 +229,15 @@ fn description() -> Description {
         contract: CONTRACT,
         level: Some(rweb_view::vocab::LEVEL),
         routes: vec!["/orders/{id}/actions".into(), "/".into()],
+        build: None,
+    }
+}
+
+/// The same self-description with a build identity: the 32 bytes 0, 1, ..., 31.
+fn built_description() -> Description {
+    Description {
+        build: Some((0..32).collect()),
+        ..description()
     }
 }
 
@@ -318,11 +327,20 @@ fn generate() -> String {
     let d = description();
     writeln!(
         out,
-        "  ],\n  \"section\": {{\n    \"about\": \"The payload of a module's `rweb.guest` custom section: contract level {}, vocabulary level {}, two routes.\",\n    \"routes\": [{}],\n    \"bytes\": \"{}\"\n  }}\n}}",
+        "  ],\n  \"section\": {{\n    \"about\": \"The payload of a module's `rweb.guest` custom section: contract level {}, vocabulary level {}, two routes.\",\n    \"routes\": [{}],\n    \"bytes\": \"{}\"\n  }},",
         d.contract,
         d.level.unwrap_or_default(),
         d.routes.iter().map(|r| q(r)).collect::<Vec<_>>().join(", "),
         hex(&d.encode())
+    )
+    .unwrap();
+    let b = built_description();
+    writeln!(
+        out,
+        "  \"built_section\": {{\n    \"about\": \"The same payload with the optional build field last: the identity of the app build the module belongs to, here the 32 bytes 0 to 31.\",\n    \"routes\": [{}],\n    \"build\": \"{}\",\n    \"bytes\": \"{}\"\n  }}\n}}",
+        b.routes.iter().map(|r| q(r)).collect::<Vec<_>>().join(", "),
+        hex(b.build.as_deref().unwrap_or_default()),
+        hex(&b.encode())
     )
     .unwrap();
     out
@@ -410,6 +428,16 @@ fn the_guest_vectors_decode_from_the_file_alone() {
         .collect();
     assert_eq!(d.routes, routes);
     assert_eq!(d.contract, CONTRACT);
+    assert_eq!(d.build, None);
+    let built = unhex(v["built_section"]["bytes"].as_str().unwrap());
+    let b = Description::decode(&built).unwrap();
+    assert_eq!(b.routes, routes);
+    assert_eq!(
+        b.build,
+        Some(unhex(v["built_section"]["build"].as_str().unwrap()))
+    );
+    // The field is appended: the payload without it is the plain section's.
+    assert_eq!(built[..section.len()], section[..]);
 }
 
 #[test]

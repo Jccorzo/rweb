@@ -193,6 +193,63 @@ impl std::error::Error for HandlerError {}
 /// limits; resolves to the postcard bytes of its result.
 pub type RpcHandlerFn = fn(Vec<u8>, DecodeLimits) -> BoxFuture<Result<Vec<u8>, HandlerError>>;
 
+/// The identity of an app build: a BLAKE3 hash of the source of the crate a page is declared
+/// in, which `#[page]` computes when the crate is compiled. The server build and the guest
+/// build of one crate compile the same files, so they carry the same identity; it differs when
+/// any of them differs. A server refuses to start with a guest module that carries another
+/// identity than the pages it serves (`docs/GUEST.md`, section 8).
+///
+/// It covers the crate's `Cargo.toml` and every file under its `src/` folder (at any depth)
+/// whose name does not start with `.`: each by its path relative to the crate's folder, with
+/// `/` between folders, and its bytes (with `\r\n` read as `\n` in a file that is UTF-8). The
+/// files are taken in the order of their paths. It does not depend on the build's features,
+/// target or profile, or on where the crate's folder is. It does not cover the crate's
+/// dependencies (other crates of the workspace included), files outside `src/` (a file
+/// `include!`d from elsewhere, a build script and what it generates), or the compiler and its
+/// options.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BuildIdentity([u8; 32]);
+
+impl BuildIdentity {
+    /// The identity with these bytes.
+    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    /// Its bytes, as a guest module's self-description carries them.
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    /// Whether two identities are the same, at compile time.
+    pub const fn same(&self, other: &Self) -> bool {
+        let mut i = 0;
+        while i < 32 {
+            if self.0[i] != other.0[i] {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+}
+
+impl fmt::Display for BuildIdentity {
+    /// The first 8 bytes, as 16 lowercase hex digits.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for b in &self.0[..8] {
+            write!(f, "{b:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for BuildIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "BuildIdentity({self})")
+    }
+}
+
 /// A page, as `#[page]` describes it.
 #[derive(Clone, Copy, Debug)]
 pub struct PageMeta {
@@ -217,6 +274,10 @@ pub struct PageMeta {
     /// the server runs once for the page's first frame ([`crate::guest::first_frame`]);
     /// `None` for a page that does not render an element tree.
     pub first_frame: Option<crate::guest::RenderFn>,
+    /// The identity of the build of the crate it is declared in ([`BuildIdentity`]), which
+    /// `#[page]` computes; `None` for a page described another way, whose guest module the
+    /// server then does not check.
+    pub build: Option<BuildIdentity>,
     /// Source file of the declaration.
     pub file: &'static str,
     /// Source line of the declaration.

@@ -7237,6 +7237,7 @@ name = "rweb-guest-build"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "rweb-view",
  "serde_json",
 ]
 
@@ -7253,6 +7254,7 @@ dependencies = [
 name = "rweb-macros"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "proc-macro2",
  "quote",
  "rweb-protocol",

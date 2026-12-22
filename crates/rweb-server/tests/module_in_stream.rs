@@ -35,6 +35,16 @@ fn leb(out: &mut Vec<u8>, mut v: usize) {
     }
 }
 
+/// The build identity of the example's pages, as the example's guest module carries it.
+fn app_build() -> Option<Vec<u8>> {
+    rweb_example_orders::manifest()
+        .pages()
+        .iter()
+        .find(|p| p.route == ACTIONS)
+        .and_then(|p| p.build)
+        .map(|b| b.as_bytes().to_vec())
+}
+
 /// A minimal WebAssembly binary holding only a self-description serving the actions page,
 /// padded with a custom section of `padding` bytes that compress poorly (the server reads the
 /// bytes and the description, never compiles them).
@@ -43,6 +53,7 @@ fn module(padding: usize) -> GuestModule {
         contract: rweb_view::guest::CONTRACT,
         level: Some(rweb_view::vocab::LEVEL),
         routes: vec![ACTIONS.to_owned()],
+        build: app_build(),
     };
     let mut m = b"\0asm\x01\0\0\0".to_vec();
     for (name, payload) in [

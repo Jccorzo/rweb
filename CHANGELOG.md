@@ -473,6 +473,35 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `tools/rweb-bench`: Chrome's "interactive" clock (the shell's mark) and `--shell-check`,
     the shell in headless Chrome against the example server and a guest that loops forever,
     with a cold load's requests from Chrome's network log and the keyboard path.
+- A guest module carries the identity of the app build it belongs to, and the server refuses a
+  module built from other source:
+  - `rweb-macros`: `#[page]` computes the crate's build identity when the crate is compiled (a
+    BLAKE3 hash of its `Cargo.toml` and the files under its `src/`, by relative path, in path
+    order, line endings normalized; the same in the server and the guest build), once per
+    compile, and makes the compiler track every file it covers; `guest_pages!` writes it into
+    the self-description and refuses pages that carry different identities;
+  - `rweb-sdk`: `meta::BuildIdentity`, `PageMeta::build`, `guest::GuestPageDef::build`;
+  - `rweb-view`: the self-description's optional `build` field (tag 5, 1 to 64 opaque bytes,
+    once, after the routes; `section::MAX_BUILD_BYTES`, `GuestErrorKind::BuildLength`), and a
+    vector of it;
+  - `rweb-server`: `StartError::OtherSource`, when the module carries no identity, or another
+    than the interactive pages it serves;
+  - `tools/rweb-guest-build`: prints the module's build identity (`Built::build`).
+- A server SDK in TypeScript for Node (`sdk/typescript`, a private package with no runtime
+  dependencies; Node 20 or later): the view format's producer side written a second time, its
+  tables generated from `vocabulary.json` (`npm run generate`; `npm run check-generated`
+  fails on stale ones), checked against the conformance vectors and, on generated trees,
+  against the Rust producer (`crates/rweb-view/tests/typescript.rs`): elements to build a
+  tree with, canonical snapshots, the producer's patches, the retained tree, the text forms
+  and the same HTML; frame streams at protocol major 2 with the first frame as a zstd frame
+  (Node's own zstd where it has one, raw blocks otherwise); negotiation, route patterns with
+  checked parameters and every answer of a page without a guest module as the Rust server
+  gives it, served by Node's `http` module. `examples/node-pages` is one page written with it;
+  `apps/rweb-browser/tests/node_pages.rs` loads it in the client runtime next to the same page
+  served by the Rust server. CI runs the package on Node 20 and 24.
+- `docs/VIEW.md` defines a tree's HTML (section 13); `docs/PROTOCOL.md` says which of several
+  equally specific media ranges counts, the qvalue forms `0.` and `1.`, how several `Accept`
+  headers combine, and exactly what a page's HTML holds.
 - Guests written in another language: `sdk/zig`, a Zig SDK written from `docs/GUEST.md` and
   `docs/VIEW.md` alone (record reader and writer with every length checked, a retained tree
   whose changes are the call's patch, the start record, requests and answers, the entry points,
@@ -480,7 +509,8 @@ Nothing is on crates.io; every crate has `publish = false`.
   staleness check, tests against the shared conformance vectors), and `examples/zig-guest`, a
   counter with a reset kept in the origin's store and a list of keyed rows, written with it.
   The module is committed and `zig build check` fails when it is stale; the Rust app only
-  declares the page (`#[page]` with an empty body). Its tests run it on Wasmtime call by call
+  declares the page (`#[page]` with an empty body) and registers it without a build identity,
+  which would not cover the Zig source. Its tests run it on Wasmtime call by call
   and in the native runtime; the browser's window test and `rweb-bench --shell-check` run it
   too, and CI has a Zig job.
 
@@ -647,6 +677,8 @@ Nothing is on crates.io; every crate has `publish = false`.
 - The Markdown renderer and its escapes moved from `rweb-server` into `rweb::doc::markdown`,
   so the server and the document view's copy share one definition (`blocks_markdown` renders
   a list of blocks).
+- `rweb-view`: `guest::section::encoded_len` and `encode_const` take the build identity (or
+  `None`) after the routes, and `section::Description` has `build`.
 
 ### Fixed
 

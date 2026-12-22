@@ -67,6 +67,8 @@ fn the_server_reads_the_module_s_description_and_will_not_start_without_it() {
     assert_eq!(d.contract, rweb_view::guest::CONTRACT);
     assert_eq!(d.level, Some(2));
     assert_eq!(d.routes, [rweb_example_zig_guest::ROUTE]);
+    // It is not built from this crate's Rust source, and does not say it is.
+    assert_eq!(d.build, None);
     let refused = Server::new(
         rweb_example_zig_guest::bundle().unwrap(),
         ServerConfig::default(),

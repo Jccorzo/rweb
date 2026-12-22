@@ -1,0 +1,303 @@
+// A view tree as HTML (`docs/VIEW.md`, section 13), and a page's HTML and Markdown documents
+// as the reference server writes them for a page whose content is a view tree
+// (`docs/PROTOCOL.md`, section 3.2). The same tree gives the same bytes as the reference
+// server: an ordinary browser gets the page's first frame as its `<main>`, written with the
+// elements and attributes the wasm shell builds, and every value is escaped for its position.
+
+import type { Tree, TreeNode } from "./tree.js";
+import { drawnElement } from "./tree.js";
+import { enumName, formatF32, type Value } from "./values.js";
+import { PROPERTIES, type PropName } from "./vocab.js";
+
+/** The tag of every element. */
+export const TAG = "div";
+
+/** The attribute holding an element's node id. */
+export const NODE_ATTRIBUTE = "data-rweb-node";
+
+/** `s` as the text content of an element: `&`, `<` and `>` as references, NUL as U+FFFD. */
+export function escapeText(s: string): string {
+  return s.replace(/[&<>\0]/g, (c) => (c === "&" ? "&amp;" : c === "<" ? "&lt;" : c === ">" ? "&gt;" : "\uFFFD"));
+}
+
+/** `s` as an attribute value between double quotes: besides the text escapes, both quotes and the backtick as references. */
+export function escapeAttribute(s: string): string {
+  return s.replace(/[&<>"'`\0]/g, (c) => {
+    switch (c) {
+      case "&":
+        return "&amp;";
+      case "<":
+        return "&lt;";
+      case ">":
+        return "&gt;";
+      case '"':
+        return "&quot;";
+      case "'":
+        return "&#39;";
+      case "`":
+        return "&#96;";
+      default:
+        return "\uFFFD";
+    }
+  });
+}
+
+function prop(node: TreeNode, name: PropName): Value | undefined {
+  return node.props.get(PROPERTIES[name].tag);
+}
+
+function flag(node: TreeNode, name: PropName): boolean {
+  const v = prop(node, name);
+  return v?.type === "bool" && v.value;
+}
+
+function word(node: TreeNode, name: PropName): string | undefined {
+  const v = prop(node, name);
+  return v?.type === "enum" ? enumName(v.enum, v.value) : undefined;
+}
+
+function str(node: TreeNode, name: PropName): string | undefined {
+  const v = prop(node, name);
+  return v?.type === "string" ? v.value : undefined;
+}
+
+function len(node: TreeNode, name: PropName): number | undefined {
+  const v = prop(node, name);
+  return v?.type === "length" ? v.value : undefined;
+}
+
+function hexColor(rgba: number): string {
+  return (rgba & 0xff) === 0xff ? `#${(rgba >>> 8).toString(16).padStart(6, "0")}` : `#${rgba.toString(16).padStart(8, "0")}`;
+}
+
+/** The inline style of a box: one declaration group per property, in tag order, in pixels. */
+export function css(node: TreeNode): string {
+  let out = "";
+  const px = (name: string, v: number) => {
+    out += `${name}:${formatF32(v)}px;`;
+  };
+  switch (word(node, "flow")) {
+    case "row":
+      out += "display:flex;flex-direction:row;";
+      break;
+    case "column":
+      out += "display:flex;flex-direction:column;";
+      break;
+  }
+  const sides = [len(node, "padding_top"), len(node, "padding_right"), len(node, "padding_bottom"), len(node, "padding_left")];
+  if (sides.every((s) => s === sides[0])) {
+    if (sides[0] !== undefined) px("padding", sides[0]);
+  } else {
+    ["top", "right", "bottom", "left"].forEach((side, i) => {
+      const s = sides[i];
+      if (s !== undefined) px(`padding-${side}`, s);
+    });
+  }
+  const gap = len(node, "gap");
+  if (gap !== undefined) px("gap", gap);
+  if (flag(node, "grow")) out += "flex:1 1 0%;";
+  if (flag(node, "full_width")) out += "width:100%;";
+  if (flag(node, "full_height")) out += "height:100%;";
+  if (word(node, "align") === "center") out += "align-items:center;";
+  switch (word(node, "justify")) {
+    case "between":
+      out += "justify-content:space-between;";
+      break;
+    case "center":
+      out += "justify-content:center;";
+      break;
+  }
+  const size = len(node, "text_size");
+  if (size !== undefined) px("font-size", size);
+  if (flag(node, "bold")) out += "font-weight:700;";
+  const border = len(node, "border_width");
+  if (border !== undefined) {
+    px("border-width", border);
+    out += "border-style:solid;";
+  }
+  const radius = len(node, "corner_radius");
+  if (radius !== undefined) px("border-radius", radius);
+  if (word(node, "cursor") === "pointer") out += "cursor:pointer;";
+  for (const [name, p] of [["background-color", "background"], ["color", "text_color"], ["border-color", "border_color"]] as const) {
+    const c = prop(node, p);
+    if (c?.type === "color") out += `${name}:${hexColor(c.rgba)};`;
+  }
+  return out;
+}
+
+/** The attributes of the element for `node`, in order (`undefined` for a node that is text). Its node id is not among them. */
+export function attributes(node: TreeNode): [string, string][] | undefined {
+  const drawn = drawnElement(node.kind);
+  switch (drawn) {
+    case "text":
+      return undefined;
+    case undefined:
+      return [
+        ["class", "rweb-unknown"],
+        ["style", "display:contents;"],
+      ];
+    case "box": {
+      const clickable = flag(node, "clickable");
+      const role = word(node, "role") ?? (clickable ? "button" : undefined);
+      const out: [string, string][] = [["class", role === "alert" ? "rweb-error" : "rweb-box"]];
+      const style = css(node);
+      if (style.length > 0) out.push(["style", style]);
+      const key = str(node, "key");
+      if (key !== undefined) out.push(["data-rweb-id", key]);
+      if (role !== undefined) out.push(["role", role]);
+      if (clickable) out.push(["tabindex", "0"]);
+      const label = str(node, "label");
+      if (label !== undefined) out.push(["aria-label", label]);
+      return out;
+    }
+    default: {
+      // An element added to the vocabulary needs its HTML here, as `docs/VIEW.md` gives it.
+      const unhandled: never = drawn;
+      throw new Error(`no HTML for element ${String(unhandled)}`);
+    }
+  }
+}
+
+/** The HTML of `tree`: its root's element (or text) and everything under it. Empty for an empty tree. Written without recursion. */
+export function treeHtml(tree: Tree): string {
+  let out = "";
+  const open: number[] = [];
+  for (const [id, node, depth] of tree.walk()) {
+    while (open.length > 0 && open[open.length - 1]! >= depth) {
+      open.pop();
+      out += `</${TAG}>`;
+    }
+    const attrs = attributes(node);
+    if (attrs === undefined) {
+      out += escapeText(node.text ?? "");
+    } else {
+      out += `<${TAG} ${NODE_ATTRIBUTE}="${id}"`;
+      for (const [name, value] of attrs) out += ` ${name}="${escapeAttribute(value)}"`;
+      out += ">";
+      open.push(depth);
+    }
+  }
+  for (let i = 0; i < open.length; i++) out += `</${TAG}>`;
+  return out;
+}
+
+// ---- pages --------------------------------------------------------------------------------
+
+const SAFE_SCHEMES = ["http", "https", "mailto"];
+
+function urlChar(c: string): boolean {
+  return /^[A-Za-z0-9]$/.test(c) || "-._~:/?#[]@!$&'()*+,;=%".includes(c);
+}
+
+/** A URL that is safe to follow from a page (relative, `http:`, `https:` or `mailto:`), with control characters and white space removed and every other character a URL cannot hold percent-encoded; `undefined` for any other scheme. */
+export function safeUrl(url: string): string | undefined {
+  const cleaned = [...url].filter((c) => !/^[\p{Cc}\p{White_Space}]$/u.test(c)).join("");
+  const end = cleaned.search(/[/?#]/);
+  const head = end < 0 ? cleaned : cleaned.slice(0, end);
+  const colon = head.indexOf(":");
+  if (colon >= 0 && !SAFE_SCHEMES.includes(head.slice(0, colon).toLowerCase())) return undefined;
+  let out = "";
+  for (const c of cleaned) {
+    if (urlChar(c)) out += c;
+    else for (const b of new TextEncoder().encode(c)) out += `%${b.toString(16).toUpperCase().padStart(2, "0")}`;
+  }
+  return out;
+}
+
+/** What a page's HTML head and body are written from. */
+export interface HtmlPage {
+  /** The request's path, as it came. */
+  readonly path: string;
+  /** The site's public origin (`https://example.com`), for `og:url` and the canonical link; none without it. */
+  readonly origin?: string | undefined;
+}
+
+/** A document of headings and paragraphs: what an error page holds. */
+export interface SimpleDocument {
+  readonly title?: string | undefined;
+  readonly blocks: readonly ({ readonly heading: string } | { readonly paragraph: string })[];
+}
+
+function head(title: string, description: string | undefined, page: HtmlPage): string {
+  let out =
+    '<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n';
+  out += `<title>${escapeText(title)}</title>\n`;
+  out += '<meta property="og:type" content="website">\n';
+  out += `<meta property="og:title" content="${escapeAttribute(title)}">\n`;
+  if (description !== undefined) {
+    const d = escapeAttribute(description);
+    out += `<meta name="description" content="${d}">\n<meta property="og:description" content="${d}">\n`;
+  }
+  const url = page.origin === undefined ? undefined : safeUrl(`${page.origin}${page.path}`);
+  if (url !== undefined) {
+    const u = escapeAttribute(url);
+    out += `<meta property="og:url" content="${u}">\n<link rel="canonical" href="${u}">\n`;
+  }
+  const path = safeUrl(page.path);
+  if (path !== undefined) out += `<link rel="alternate" type="text/markdown" href="${escapeAttribute(path)}">\n`;
+  return out;
+}
+
+const TAIL = "</body>\n</html>\n";
+
+/**
+ * The HTML document of a page whose content is the view tree `frame`: its `<main>` holds the
+ * tree. Such a page has no document of its own, so its title is the request's path. With
+ * `frame` undefined (its render failed) `<main>` holds an empty article, as the reference
+ * server writes it.
+ */
+export function pageHtml(frame: Tree | undefined, page: HtmlPage): string {
+  const top = head(page.path, undefined, page);
+  if (frame === undefined) return `${top}</head>\n<body>\n<main>\n<article>\n</article>\n</main>\n${TAIL}`;
+  return `${top}</head>\n<body>\n<main>\n${treeHtml(frame)}\n</main>\n${TAIL}`;
+}
+
+/** `s` without Unicode white space at either end. */
+function trimWhiteSpace(s: string): string {
+  return s.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+}
+
+/** The HTML document of `doc` (an error page). */
+export function documentHtml(doc: SimpleDocument, page: HtmlPage): string {
+  const firstHeading = doc.blocks.find((b) => "heading" in b);
+  const title = doc.title ?? (firstHeading !== undefined && "heading" in firstHeading ? firstHeading.heading : page.path);
+  // The text of the first paragraph that has any, trimmed, at most 200 characters.
+  const texts = doc.blocks.flatMap((b) => ("paragraph" in b ? [trimWhiteSpace(b.paragraph)] : []));
+  const first = texts.find((t) => t.length > 0);
+  const description = first === undefined ? undefined : [...first].slice(0, 200).join("");
+  let out = head(title, description, page) + "</head>\n<body>\n<main>\n<article>\n";
+  for (const b of doc.blocks) {
+    out += "heading" in b ? `<h1>${escapeText(b.heading)}</h1>\n` : `<p>${escapeText(b.paragraph)}</p>\n`;
+  }
+  return `${out}</article>\n</main>\n${TAIL}`;
+}
+
+const MARKDOWN_SPECIAL = "\\`*_[]<>|~&";
+const MARKDOWN_LINE_START = "#-+=";
+
+/** Plain text in Markdown: special characters escaped, line breaks as spaces; when it starts a line, what would start a heading or a list escaped too. */
+export function markdownInline(s: string, lineStart: boolean): string {
+  const chars = [...s];
+  let digits = 0;
+  while (digits < chars.length && /^[0-9]$/.test(chars[digits]!)) digits += 1;
+  let out = "";
+  chars.forEach((c, i) => {
+    if (c === "\n" || c === "\r" || c === "\u2028" || c === "\u2029") out += " ";
+    else if (c === "\0") out += "\uFFFD";
+    else if (MARKDOWN_SPECIAL.includes(c) || (lineStart && i === 0 && MARKDOWN_LINE_START.includes(c))) out += `\\${c}`;
+    else if ((c === "." || c === ")") && lineStart && digits > 0 && i === digits && (i + 1 >= chars.length || /^\p{White_Space}$/u.test(chars[i + 1]!))) {
+      out += `\\${c}`;
+    } else out += c;
+  });
+  return out;
+}
+
+/** The Markdown of `doc`: its title as a heading unless it has one, then its blocks, one blank line between them. */
+export function documentMarkdown(doc: SimpleDocument): string {
+  const blocks: string[] = [];
+  if (doc.title !== undefined && !doc.blocks.some((b) => "heading" in b)) blocks.push(`# ${markdownInline(doc.title, false)}`);
+  for (const b of doc.blocks) {
+    blocks.push("heading" in b ? `# ${markdownInline(b.heading, false)}` : markdownInline(b.paragraph, true));
+  }
+  return `${blocks.filter((b) => b.length > 0).join("\n\n")}\n`;
+}

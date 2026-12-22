@@ -53,8 +53,9 @@ pub fn order_actions(id: u64, window: &mut Window, cx: &mut App) -> Div {
 | `apps/rweb-browser` | The desktop browser on GPUI: tabs, history across origins with scroll restore, a URL bar with security state and retry, permission prompts in the chrome with revocable grant pills, find and copy, a devtools drawer (what produces the page and where its guest module came from, transfers, memory, GPU, diagnostics, console, cookies), an in-memory cookie jar per process, a tab router that sends HTML answers through the HTML fallback policy (set on the command line) and hands a sign-in back to the Rust page with its session, HTML pages in WebKit web views over the page area on macOS with an engine badge in the URL bar, links' pages fetched ahead from the page's own origin when the pointer rests on them (`--no-fetch-ahead` turns it off) and drawn at once when followed, `--smoke`. Documents and scenes come as their data, interactive pages run as their guest modules, a page whose guest cannot run shows its first frame, not interactive, with why, and a stream of another protocol major shows a page saying whether the site or the browser is out of date. The window needs feature `gpui`. See [`docs/BROWSER.md`](docs/BROWSER.md). | built |
 | `crates/rweb-host` | The guest host's core, without an engine: the guest lifecycle and its one mover, the limits, the interface checks (also read from a module's bytes), the driver that runs a guest page and the view reader. The client runtime and the wasm shell both use it. Builds for `wasm32-unknown-unknown`. See [`docs/GUEST.md`](docs/GUEST.md). | built |
 | `apps/rweb-wasm-shell` | The WebAssembly shell that makes interactive pages interactive in ordinary browsers: a small host that takes over the first frame in the server's HTML, runs the page's guest module with the browser's WebAssembly in a dedicated worker, applies its view batches to the DOM in place and carries out its requests with `fetch`. See [`docs/WEB.md`](docs/WEB.md). | built |
+| `sdk/typescript` | A second implementation of the view format's producer side, in TypeScript for Node, with no runtime dependencies: its tables generated from the vocabulary file, elements to build a tree with, canonical snapshots, the producer's patches between two trees, the retained tree, the text forms, the same HTML, frame streams at protocol major 2 with the first frame as a zstd frame, negotiation as the Rust server does it, route patterns with checked parameters, and a site served by Node's own `http` module. Checked against the conformance vectors and against the Rust producer on generated trees. No events yet, and its pages come without a guest module, so the desktop browser does not open them (`cannot run here`); ordinary browsers show their HTML. See [`sdk/typescript/README.md`](sdk/typescript/README.md). | built |
 | `tools/rweb-shell-build` | Builds the shell's served files (wasm-bindgen as a library) and its loader, with the worker's source written into it. | built |
-| `tools/rweb-guest-build` | Builds an app's guest module (its client build for `wasm32-unknown-unknown`) and prints its hash and size. | built |
+| `tools/rweb-guest-build` | Builds an app's guest module (its client build for `wasm32-unknown-unknown`) and prints its hash, the identity of the app build it belongs to, and its size. | built |
 | `sdk/zig` | A guest SDK in Zig, written from the guest contract and the view format alone: records with every length checked, a retained tree whose changes are a call's patch, requests and answers, the entry points, the self-description written by its build, tables generated from the vocabulary file. Tested against the shared conformance vectors. See [`sdk/zig/README.md`](sdk/zig/README.md). | built |
 | `tools/rweb-bench` | Times page loads of the orders example behind a loopback proxy that adds a round-trip time: the desktop browser's `--smoke` run and, for reference, the server's HTML in headless Chrome over the DevTools protocol, with the wasm shell's own "interactive" clock; `--shell-check` checks the shell in Chrome. Reports only. | built |
 
@@ -99,11 +100,11 @@ natively, and the showroom's scene and models load.
 
 `examples/orders-guest` declares the actions page as a guest page; `tests/guest.rs` checks that
 the server's first frame of it is the guest's first snapshot. The example's server needs the
-module the build tool wrote (it does not start without it, and names the command), and the
-desktop browser runs the actions page as a guest:
+module the build tool wrote (it does not start without it, nor with one built from other
+source, and names the command), and the desktop browser runs the actions page as a guest:
 
 ```sh
-cargo run -p rweb-guest-build -- rweb-example-orders-guest   # prints the hash, size and path
+cargo run -p rweb-guest-build -- rweb-example-orders-guest   # prints the hash, build, size and path
 RWEB_ADDR=127.0.0.1:3000 cargo run -p rweb-example-orders    # says which module it offers
 cargo run -p rweb-browser --features gpui -- localhost:3000/orders/1/actions
 ```
@@ -121,6 +122,19 @@ cargo run -p rweb-browser --features gpui -- localhost:3000/counter
 (cd examples/zig-guest && zig build update)                   # after changing page/counter.zig
 ```
 
+`examples/node-pages` is one page written in TypeScript (`/hello/{name}`), served by plain
+Node `http`; `apps/rweb-browser/tests/node_pages.rs` checks that the client runtime's
+transport reads the same first frame from it as from the same page served by the Rust server,
+that the tree and what the window draws of it are the same, and that both servers answer the
+same HTML, Markdown and frames, failures included (the Rust server's guest module aside). The
+desktop browser itself does not open the page yet: it has no guest module. With Node 20 or
+later:
+
+```sh
+cd sdk/typescript && npm ci --ignore-scripts && npm run build
+node ../../examples/node-pages/dist/server.js     # PORT=8080 for a fixed port
+```
+
 `tests/fixture-server` and `tests/fixture-client` compile one small app (`tests/fixture-app`)
 as a server build and as a client build, and test the macros' output in both.
 `tests/fixture-guest` holds the interactive pages the browser's tests run as a guest module.
@@ -136,7 +150,9 @@ as a server build and as a client build, and test the macros' output in both.
 - **Two artifacts, no source on the wire.** The server binary is the app built with `ssr`. The
   guest module is a separate guest crate (`examples/orders-guest`) that depends on the app
   without `ssr` and lists its interactive pages; `rweb-guest-build` compiles it for
-  `wasm32-unknown-unknown`. Tests check that no server-only text of the example reaches any
+  `wasm32-unknown-unknown`. Both builds record the same identity of the app crate's source,
+  which the module carries, so the server does not start with a module built from other source.
+  Tests check that no server-only text of the example reaches any
   module or response (`docs/SERVER.md`). In the browser the module runs in a sandbox: its only
   import is the guest contract's output call, every request it makes is checked against the
   page's grants, and each call has a time budget and bounded memory and output.
@@ -189,6 +205,19 @@ cargo tree -p rweb-server --all-features -e normal,build | grep -i -E 'wasmtime|
 cargo tree -p rweb-wasm-shell --target wasm32-unknown-unknown -e normal,build | grep -i -E 'wasmtime|cranelift|rweb-guest'   # must print nothing
 cargo tree --workspace --all-features --target all -e normal,build,dev | grep -i 'hot-ui'   # must print nothing
 grep -i 'hot-ui' Cargo.lock                                                  # must print nothing
+```
+
+The TypeScript package's checks need Node 20 or later (and nothing else from npm than its two
+pinned development dependencies); CI runs them in a job of their own:
+
+```sh
+cd sdk/typescript
+npm ci --ignore-scripts
+npm run check-generated                                     # the generated tables are current
+npm test                                                    # builds it and the example, runs its tests
+cd ../..
+cargo test -p rweb-view --test typescript -- --ignored      # against the Rust producer
+cargo test -p rweb-browser --test node_pages -- --ignored   # the Node page in the client runtime
 ```
 
 The Zig SDK and the Zig page, with Zig 0.17.1 (CI runs them in a job of their own; no other

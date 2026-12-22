@@ -57,8 +57,9 @@ my-app = { path = "../my-app", default-features = false }
 rweb::guest_pages!(my_app::orders::order_actions);
 ```
 
-`cargo run -p rweb-guest-build -- <the guest crate>` builds the module and prints its hash, size
-and path. The server is given the bundle and the module at startup:
+`cargo run -p rweb-guest-build -- <the guest crate>` builds the module and prints its hash, the
+identity of the app build it belongs to (section 2), its size and its path. The server is given
+the bundle and the module at startup:
 
 ```rust,ignore
 // src/main.rs
@@ -98,9 +99,9 @@ The server reads no source. It is built from three things, each checked once, at
   (`rweb_protocol::server::check_signature`: a free `async fn` with owned, concrete arguments
   bound to plain names and a concrete return type). In the server build each one gets a
   metadata constant: a page's `PageMeta` (route, capabilities, whether it has a loader, whether
-  its output is a document or a scene, its load function, its first-frame render, its file and
-  line), a server function's `ServerFnMeta` (its handler, whether it is idempotent, its file and
-  line).
+  its output is a document or a scene, its load function, its first-frame render, the identity
+  of the app build, its file and line), a server function's `ServerFnMeta` (its handler,
+  whether it is idempotent, its file and line).
 - **The guest module**, when the app has interactive pages (section 5).
 
 `AppBundle::new(manifest)` checks the manifest (`AppManifest::validate`: every route parses, no
@@ -126,10 +127,56 @@ the app has no module serving it (none given, or one whose routes leave it out):
 runs only as a guest. The error names those routes and the command that builds a module
 (`GUEST_BUILD_COMMAND`). An app with no interactive page needs no module.
 
-That is everything checked at startup. Nothing checks that the module was built from the same
-version of the app as the server binary: the server knows the module only by its bytes, its
-hash and the routes it lists. A module built from an older version of the app, whose props or
-server function types differ, is served as long as its routes match.
+It returns `StartError::OtherSource` when the module was built from other source than the
+server's app. `#[page]` records, in both builds of the crate it is used in, the crate's **build
+identity** (`rweb::meta::BuildIdentity`): a BLAKE3 hash, computed when the crate is compiled,
+of its `Cargo.toml` and every file under its `src/` folder whose name does not start with `.`
+(each by its path relative to the crate's folder, `/` between folders, and its bytes, with
+`\r\n` read as `\n` in a UTF-8 file; in the order of their paths). The server build and the
+guest build compile the same files, so they get the same value; the value does not depend on
+the build's features, target, profile or folder. `rweb::guest_pages!` writes it into the
+module's self-description, and the server compares it with the identity each interactive page
+the module serves carries (`PageMeta::build`). A module that carries none, or another, stops
+the server with an error naming the pages, both identities' first bytes and the command that
+builds the module:
+
+```text
+the guest module was built from other source than this server: it belongs to build
+1a2b3c4d5e6f7a8b, and the pages `/orders/{id}/actions` to build 9c8d7e6f5a4b3c2d; build it
+again from the server's source (`cargo run -p rweb-guest-build -- <the app's guest crate>`)
+and give it to the server
+```
+
+A page whose `PageMeta` has no identity (one described by hand, or a crate compiled without
+cargo) accepts any module, as does every page of a server not built with the SDK's macros.
+A page whose guest is written in another language is registered that way: the identity covers
+the Rust crate's source, not the guest's, so a module built from other files cannot honestly
+carry it. The app copies the declared page into its manifest with the field cleared
+(`AppManifest::page(PageMeta { build: None, ..page })`; `examples/zig-guest/src/lib.rs`), and
+its own build must then keep the module current.
+Nothing else turns the check off. Building the module and then the server from one checkout always
+agrees: the error is only reached with a module from other source.
+
+What the identity does not cover: the app crate's dependencies (other crates of the workspace
+included, so a page whose server functions or types live in another crate is not checked
+against them), files outside `src/` (one `include!`d from elsewhere, a build script and what it
+generates), and the compiler and its options. The compiler is made to track every file the
+identity covers, so a change to one compiles the crate again in each build; a file *added*
+under `src/` that no source file names does not, so a build made before it was added keeps its
+older identity until the crate is compiled again. If the server refuses a module for that
+reason, touch any of the app crate's source files and build both the module and the server
+again. An app that wants every added or removed file to compile it again can say so in a build
+script of its own (`build.rs` beside its `Cargo.toml`), which cargo then runs, and compiles the
+crate after, whenever anything under `src/` changes:
+
+```rust,ignore
+fn main() {
+    println!("cargo:rerun-if-changed=src");
+}
+```
+
+That is everything checked at startup. The server knows the module by its bytes, its hash, the
+routes it lists and the build identity it carries.
 
 ## 3. What keeps server-only code away from clients
 
@@ -186,9 +233,9 @@ app's server functions (`docs/PROTOCOL.md`, section 8).
 
 So a new module changes every hash: a page loaded before it was deployed calls with an old hash,
 gets `409`, and is loaded again once. A server restarted with the same module keeps its hashes.
-A module built from changed types is a different module, so the hash follows the types only as
-far as the module is rebuilt with them: a server binary whose server function types changed,
-deployed with the old module, keeps the old hashes.
+A module built from changed types is a different module, and a server binary whose app source
+changed does not start with the old module (section 2), so a running server's module is always
+the one its functions were built with.
 
 A call whose `X-Rweb-Schema` is not the current hash gets `409` before its body is read, with a
 short plain-text body (`the server function changed; load the page again`), the current hash in

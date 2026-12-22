@@ -22,13 +22,28 @@ pub const BUILD_COMMAND: &str = "cd examples/zig-guest && zig build update";
 #[page("/counter")]
 pub fn counter(_store: OriginKvStore) {}
 
-/// Every page the server serves.
+/// Every page the server serves, registered without a build identity.
+///
+/// `#[page]` gives a page the identity of this crate's Rust source, and a server refuses a
+/// module that does not carry it (`docs/SERVER.md`, section 2). The module here is built from
+/// `page/counter.zig`, which that identity does not cover, so it says no build it belongs to
+/// and the page asks for none. What ties the module to its source is `zig build check`.
 #[cfg(feature = "ssr")]
 pub fn manifest() -> rweb::meta::AppManifest {
-    rweb::manifest! {
+    use rweb::meta::{AppManifest, PageMeta};
+    let declared = rweb::manifest! {
         pages: [counter],
         server_fns: [],
-    }
+    };
+    declared
+        .pages()
+        .iter()
+        .fold(AppManifest::new(), |manifest, page| {
+            manifest.page(PageMeta {
+                build: None,
+                ..*page
+            })
+        })
 }
 
 /// The app, checked.

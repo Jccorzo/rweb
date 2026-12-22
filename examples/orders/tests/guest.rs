@@ -80,3 +80,29 @@ async fn every_interactive_page_s_server_frame_is_its_guest_s_first_snapshot() {
     // Document pages have no first frame (their frame is the document).
     assert_eq!(server_frame(&server, "/orders/1").await, None);
 }
+
+/// The server build (this test's, with `ssr`) and the guest build (the module, compiled for
+/// `wasm32-unknown-unknown` without `ssr`) of the example are compiled from one source, so the
+/// module carries the identity of the build the server's pages carry.
+#[test]
+fn the_guest_module_carries_the_build_identity_of_the_server_s_pages() {
+    use rweb_view::guest::section::{Description, find};
+    let module = support::orders_module();
+    let description = Description::decode(find(&module).unwrap().unwrap()).unwrap();
+    let manifest = rweb_example_orders::manifest();
+    let builds: Vec<_> = manifest.pages().iter().map(|p| p.build).collect();
+    let build = builds[0].expect("the example's pages carry a build identity");
+    // One crate, one identity: every page carries it, interactive or not.
+    assert!(builds.iter().all(|b| *b == Some(build)), "{builds:?}");
+    assert_eq!(description.build.as_deref(), Some(&build.as_bytes()[..]));
+    // And so the server starts with it.
+    let bundle = rweb_example_orders::bundle().unwrap();
+    let module = rweb_server::guest::GuestModule::from_bytes(module, &bundle).unwrap();
+    assert!(
+        rweb_server::http::Server::new(
+            bundle,
+            rweb_server::http::ServerConfig::default().with_guest(module)
+        )
+        .is_ok()
+    );
+}

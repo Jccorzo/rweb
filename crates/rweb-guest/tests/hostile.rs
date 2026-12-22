@@ -925,6 +925,7 @@ fn the_self_description_annotation_in_the_docs_reads_back() {
             contract: 1,
             level: Some(2),
             routes: vec!["/counter".into()],
+            build: None,
         }
     );
     // The module runs as before: the section is for servers.

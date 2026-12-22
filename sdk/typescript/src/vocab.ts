@@ -1,0 +1,237 @@
+// Generated from crates/rweb-view/vocabulary.json by scripts/generate-vocabulary.ts. Do not edit:
+// change the vocabulary file and run `npm run generate`.
+
+import type { Color, Length } from "./values.js";
+
+/** The vocabulary level of this table: what a page built with it needs at most. */
+export const LEVEL = 2;
+
+/** The operations: record tags of a batch. */
+export const OPERATIONS = {
+  /** Creates a detached node: its id, its element tag and a fallback element tag (0 for none). */
+  create: { tag: 2, level: 1, payload: "id element fallback" },
+  /** Sets properties of a node: its id, then property records in ascending tag order. */
+  set: { tag: 4, level: 1, payload: "id properties" },
+  /** Clears properties of a node: its id, then property tags in ascending order. */
+  clear: { tag: 6, level: 1, payload: "id tags" },
+  /** Sets the text of a text node: its id, then the text (the rest of the payload). */
+  text: { tag: 8, level: 1, payload: "id string" },
+  /** Inserts a node as a child at an index, moving it if it already has a parent. */
+  insert: { tag: 10, level: 1, payload: "parent index child" },
+  /** Removes a node and its whole subtree. */
+  remove: { tag: 12, level: 1, payload: "id" },
+  /** Makes a node without a parent the root. */
+  root: { tag: 14, level: 1, payload: "id" },
+} as const;
+
+/** The name of an operation. */
+export type OperationName = keyof typeof OPERATIONS;
+
+/** The elements: what a node is. */
+export const ELEMENTS = {
+  /** A box: lays out its children in its flow. */
+  box: { tag: 1, level: 1, content: "children" },
+  /** A string, drawn as text (never markup). */
+  text: { tag: 2, level: 1, content: "text" },
+} as const;
+
+/** The name of an element. */
+export type ElementName = keyof typeof ELEMENTS;
+
+/** The enumerated values, by enum, each with its number. */
+export const ENUMS = {
+  /** The unit of a length. */
+  unit: {
+    /** Pixels. */
+    px: { value: 0, level: 1 },
+  },
+  /** How a box lays out its children. */
+  flow: {
+    /** One after another, top to bottom. */
+    block: { value: 0, level: 1 },
+    /** A flex row. */
+    row: { value: 1, level: 1 },
+    /** A flex column. */
+    column: { value: 2, level: 1 },
+  },
+  /** Where a flex box places its children on the cross axis. */
+  align: {
+    /** Centered. */
+    center: { value: 0, level: 1 },
+  },
+  /** How a flex box spreads its children along the main axis. */
+  justify: {
+    /** The free space between the children. */
+    between: { value: 0, level: 1 },
+    /** The children centered. */
+    center: { value: 1, level: 1 },
+  },
+  /** The pointer shape over a node. */
+  cursor: {
+    /** A pointing hand. */
+    pointer: { value: 0, level: 1 },
+  },
+  /** What a node is, for assistive technology. */
+  role: {
+    /** Something that acts when activated. */
+    button: { value: 0, level: 1 },
+    /** A message that needs attention, such as a failure shown in place. */
+    alert: { value: 1, level: 1 },
+  },
+  /** How the host answered a command, in a guest's response record. */
+  outcome: {
+    /** Done: the body is the command's answer. */
+    ok: { value: 0, level: 2 },
+    /** It failed: the body is a message (UTF-8). */
+    error: { value: 1, level: 2 },
+    /** A capability check refused it (denied, revoked, too many prompts): the body is a message (UTF-8). */
+    refused: { value: 2, level: 2 },
+    /** The host does not carry out this command: the body is empty. */
+    unsupported: { value: 3, level: 2 },
+    /** The server no longer has the schema a call was built with: the body is the server's current schema hash (8 bytes, little-endian) or empty. */
+    stale: { value: 4, level: 2 },
+    /** The server answered with an error status: the body is the status (an integer), then a message (UTF-8). */
+    status: { value: 5, level: 2 },
+  },
+} as const;
+
+/** The name of an enum. */
+export type EnumName = keyof typeof ENUMS;
+/** The name of a value of enum `E`. */
+export type EnumValueName<E extends EnumName> = keyof (typeof ENUMS)[E] & string;
+
+/** The properties: their tags and value types. */
+export const PROPERTIES = {
+  /** The author's id for the node; a producer matches nodes between renders by it. */
+  key: { tag: 1, level: 1, type: "string" },
+  /** The accessible label. */
+  label: { tag: 3, level: 1, type: "string" },
+  /** The accessible role. */
+  role: { tag: 5, level: 1, type: "enum", enum: "role" },
+  /** Whether a click on the node is sent to the page as a click event. */
+  clickable: { tag: 7, level: 1, type: "bool" },
+  /** How the children are laid out (block when absent). */
+  flow: { tag: 9, level: 1, type: "enum", enum: "flow" },
+  /** Space inside the top edge. */
+  padding_top: { tag: 11, level: 1, type: "length" },
+  /** Space inside the right edge. */
+  padding_right: { tag: 13, level: 1, type: "length" },
+  /** Space inside the bottom edge. */
+  padding_bottom: { tag: 15, level: 1, type: "length" },
+  /** Space inside the left edge. */
+  padding_left: { tag: 17, level: 1, type: "length" },
+  /** Space between the children of a flex box. */
+  gap: { tag: 19, level: 1, type: "length" },
+  /** Grows and shrinks from a zero basis to share the parent's free space. */
+  grow: { tag: 21, level: 1, type: "bool" },
+  /** As wide as the parent's content box. */
+  full_width: { tag: 23, level: 1, type: "bool" },
+  /** As tall as the parent's content box. */
+  full_height: { tag: 25, level: 1, type: "bool" },
+  /** Cross-axis placement of the children. */
+  align: { tag: 27, level: 1, type: "enum", enum: "align" },
+  /** Main-axis spreading of the children. */
+  justify: { tag: 29, level: 1, type: "enum", enum: "justify" },
+  /** The size of text in the node and its descendants. */
+  text_size: { tag: 31, level: 1, type: "length" },
+  /** Bold text in the node and its descendants. */
+  bold: { tag: 33, level: 1, type: "bool" },
+  /** A solid border of this width on every side. */
+  border_width: { tag: 35, level: 1, type: "length" },
+  /** The radius of the corners. */
+  corner_radius: { tag: 37, level: 1, type: "length" },
+  /** The pointer shape over the node. */
+  cursor: { tag: 39, level: 1, type: "enum", enum: "cursor" },
+  /** The background color. */
+  background: { tag: 41, level: 1, type: "color" },
+  /** The color of text in the node and its descendants. */
+  text_color: { tag: 43, level: 1, type: "color" },
+  /** The border color. */
+  border_color: { tag: 45, level: 1, type: "color" },
+} as const;
+
+/** The name of a property. */
+export type PropName = keyof typeof PROPERTIES;
+
+/** The value each property takes. */
+export interface PropValues {
+  /** The author's id for the node; a producer matches nodes between renders by it. */
+  key: string;
+  /** The accessible label. */
+  label: string;
+  /** The accessible role. */
+  role: EnumValueName<"role">;
+  /** Whether a click on the node is sent to the page as a click event. */
+  clickable: boolean;
+  /** How the children are laid out (block when absent). */
+  flow: EnumValueName<"flow">;
+  /** Space inside the top edge. */
+  padding_top: Length;
+  /** Space inside the right edge. */
+  padding_right: Length;
+  /** Space inside the bottom edge. */
+  padding_bottom: Length;
+  /** Space inside the left edge. */
+  padding_left: Length;
+  /** Space between the children of a flex box. */
+  gap: Length;
+  /** Grows and shrinks from a zero basis to share the parent's free space. */
+  grow: boolean;
+  /** As wide as the parent's content box. */
+  full_width: boolean;
+  /** As tall as the parent's content box. */
+  full_height: boolean;
+  /** Cross-axis placement of the children. */
+  align: EnumValueName<"align">;
+  /** Main-axis spreading of the children. */
+  justify: EnumValueName<"justify">;
+  /** The size of text in the node and its descendants. */
+  text_size: Length;
+  /** Bold text in the node and its descendants. */
+  bold: boolean;
+  /** A solid border of this width on every side. */
+  border_width: Length;
+  /** The radius of the corners. */
+  corner_radius: Length;
+  /** The pointer shape over the node. */
+  cursor: EnumValueName<"cursor">;
+  /** The background color. */
+  background: Color;
+  /** The color of text in the node and its descendants. */
+  text_color: Color;
+  /** The border color. */
+  border_color: Color;
+}
+
+/** The events: record tags of an event sequence, which readers send back. */
+export const EVENTS = {
+  /** The node was clicked or activated. */
+  click: { tag: 1, level: 1, payload: "none" },
+} as const;
+
+/** The name of an event. */
+export type EventName = keyof typeof EVENTS;
+
+/** The commands a guest page sends (they share the operations' tag space). */
+export const COMMANDS = {
+  /** Calls a server function of the page's app on the page's own origin: its name (a string), the schema hash the guest was built with (8 bytes, little-endian), then the argument bytes (the rest). Answered with the function's response body. */
+  call: { tag: 15, level: 2, payload: "name schema body", capability: "none" },
+  /** A GET of a path on the page's own origin (the rest of the payload). Answered with the body as UTF-8 text. */
+  origin_get: { tag: 17, level: 2, payload: "string", capability: "OriginHttp" },
+  /** Reads a key of the origin's key-value store (the rest of the payload). Answered with 0 (absent) or 1 followed by the value. */
+  store_get: { tag: 19, level: 2, payload: "string", capability: "OriginKvStore" },
+  /** Sets a key of the origin's key-value store: the key (a string), then the value (the rest). Answered with an empty body. */
+  store_set: { tag: 21, level: 2, payload: "key string", capability: "OriginKvStore" },
+  /** Removes a key of the origin's key-value store (the rest of the payload). Answered with an empty body. */
+  store_remove: { tag: 23, level: 2, payload: "string", capability: "OriginKvStore" },
+  /** Asks the browser to navigate the tab to a target (the rest of the payload): a path on the page's origin or an https URL. Answered with an empty body once the request is queued. */
+  navigate: { tag: 25, level: 2, payload: "string", capability: "Navigator" },
+  /** Reads the clipboard's text, behind the user's permission. Answered with the text. */
+  clipboard_read: { tag: 27, level: 2, payload: "none", capability: "ClipboardRead" },
+  /** Puts text (the rest of the payload) on the clipboard, behind the user's permission. Answered with an empty body. */
+  clipboard_write: { tag: 29, level: 2, payload: "string", capability: "ClipboardWrite" },
+  /** Lets the user pick a file, behind the user's permission. Answered with 0 (cancelled) or 1, the file's name (a string) and its text (the rest). */
+  pick_file: { tag: 31, level: 2, payload: "none", capability: "FilePickerRead" },
+  /** A GET of an URL on another origin (the rest of the payload), behind the user's permission for that origin; no cookies go or are kept. Answered with the body as UTF-8 text. */
+  cross_origin_get: { tag: 33, level: 2, payload: "string", capability: "CrossOriginHttp" },
+} as const;

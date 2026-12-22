@@ -1,6 +1,6 @@
 [package]
 name = "rweb-guest-build"
-description = "Builds an rweb app's guest module (its client build compiled to WebAssembly, docs/GUEST.md) and prints its hash and size."
+description = "Builds an rweb app's guest module (its client build compiled to WebAssembly, docs/GUEST.md) and prints its hash, build identity and size."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,8 @@ publish.workspace = true
 [dependencies]
 blake3.workspace = true
 serde_json.workspace = true
+# Reads the built module's self-description (its build identity).
+rweb-view.workspace = true
 
 [lints]
 workspace = true

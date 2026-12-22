@@ -43,5 +43,11 @@
     "about": "The payload of a module's `rweb.guest` custom section: contract level 1, vocabulary level 2, two routes.",
     "routes": ["/orders/{id}/actions", "/"],
     "bytes": "0101010203142f6f72646572732f7b69647d2f616374696f6e7303012f"
+  },
+  "built_section": {
+    "about": "The same payload with the optional build field last: the identity of the app build the module belongs to, here the 32 bytes 0 to 31.",
+    "routes": ["/orders/{id}/actions", "/"],
+    "build": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "bytes": "0101010203142f6f72646572732f7b69647d2f616374696f6e7303012f0520000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
   }
 }

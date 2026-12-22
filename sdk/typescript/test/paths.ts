@@ -1,0 +1,13 @@
+// Where the tests find the files the repository shares between implementations.
+
+import { fileURLToPath } from "node:url";
+import * as path from "node:path";
+
+/** The package's folder (tests run from `dist/test`). */
+export const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+/** The repository's root. */
+export const REPO_ROOT = path.resolve(PACKAGE_ROOT, "..", "..");
+
+/** The view format's conformance vectors, read where they are. */
+export const VECTORS = path.join(REPO_ROOT, "crates", "rweb-view", "vectors");

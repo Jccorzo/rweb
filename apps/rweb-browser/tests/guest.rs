@@ -613,6 +613,15 @@ fn streaming_server() -> Server {
     offering_with(&support::server(), orders_module(), ServerConfig::default())
 }
 
+/// The build identity the example's pages carry: a module its server offers must carry it.
+fn orders_build() -> Option<Vec<u8>> {
+    rweb_example_orders::manifest()
+        .pages()
+        .iter()
+        .find_map(|p| p.build)
+        .map(|b| b.as_bytes().to_vec())
+}
+
 /// A module written by hand that describes itself as the actions page: `start` and `input` are
 /// the bodies of `rweb_start` and `rweb_input` (each leaves an i32). Memory holds a snapshot
 /// showing "ok" (node 2) at 0, at 200 two `log` records: "hello", then a panic's "boom", and
@@ -637,6 +646,7 @@ fn hand_module(start: &str, input: &str) -> Vec<u8> {
         contract: rweb_view::guest::CONTRACT,
         level: Some(rweb_view::vocab::LEVEL),
         routes: vec!["/orders/{id}/actions".into()],
+        build: orders_build(),
     }
     .encode();
     let name = rweb_view::guest::section::NAME.as_bytes();
