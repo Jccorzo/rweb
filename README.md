@@ -317,6 +317,38 @@ Property tests (`proptest`) cover the frame codec under arbitrary chunking and a
 the document view's height tree and scroll anchoring, and the glTF loader under truncated and
 mutated files.
 
+### Tests do not depend on timing
+
+A test gives the same result however fast the machine is and whichever of two threads, processes
+or requests goes first. Where the order matters, the test decides it, in one of three ways:
+
+- **A gate the test opens.** What must not have happened yet is held at a place the test
+  controls: a server's answer, a module's bytes, a row of the store. A state that passes by
+  itself is looked at only while a gate holds the page in it.
+- **A clock the test turns.** `ManualClock` for the pages a server runs (in Rust and in
+  TypeScript), tokio's paused clock for the native fetcher, the test executor's clock in the
+  window tests, and `WasmtimeEngine::with_time_held` for a guest's time budget.
+- **A signal from what is waited for.** A channel, a condition variable, a waker or a child
+  process's output, given once it is done.
+
+A gate is two signals: what arrives says so, then waits for the test. In outline:
+
+```rust
+let gate = server.hold("/next");      // its answer waits for the test
+let load = tab.follow_link("/next");
+gate.arrived();                       // a signal: the request is there
+assert!(tab.is_loading());            // true for as long as the gate is shut
+gate.open();
+block_on(load);                       // woken by the answer
+assert_eq!(tab.title(), "Next");
+```
+
+A sleep, a retry or a longer timeout is none of these. A deadline in a test is a deadlock guard
+only: far longer than the wait takes on any machine, and a test that reaches it fails, saying
+"deadlock guard" and what it waited for. Polling once and asserting that something is still
+pending needs a gate that keeps it pending. To check a test, delay the other side where the two
+could race, and see the test pass in both orders.
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
