@@ -282,14 +282,19 @@ shown (clicks wait) ──▶ taken over: the same frame (clicks delivered) | re
 
 - **Shown.** A click on the frame waits in a queue (at most 64, the guest's own bound on
   queued events; one more is refused with a diagnostic). Links, the URL bar, back and forward
-  are navigations and never wait.
+  are navigations and never wait. Its controls work at once: typing, toggling and choosing
+  change what they show and wait for nothing, while a submit or a click on a button waits as a
+  click does.
 - **Taken over.** When the guest's start call returns, its first frame is compared with the
-  server's, byte for byte as the view format encodes their trees. The same: nothing is redrawn,
-  and the waiting clicks go to the guest, in order, each once. Not the same: the guest's frame
-  replaces the server's and the clicks are dropped; devtools show it and count the
-  replacements in the tab. Neither is an error.
+  server's, byte for byte as the view format encodes their trees. What the user entered in the
+  controls is carried over either way, in every control that kept its node id and element (the
+  text, the focus and the caret stay where they were), and the guest hears of it first. The
+  same: nothing is redrawn, and the waiting clicks go to the guest, in order, each once. Not
+  the same: the guest's frame replaces the server's and the clicks are dropped; devtools show
+  it and count the replacements in the tab. Neither is an error.
 - **Not interactive.** When the guest cannot run, the frame stays, marked as not
-  interactive: the clicks that waited are dropped, and later clicks do nothing.
+  interactive: the clicks that waited are dropped, and later clicks do nothing. Its controls
+  keep what the user entered, to read and copy, and no longer change.
 - **Gone.** A navigation or a close begins a new epoch: the frame goes with the run, its clicks
   are dropped, and nothing of the old page's frame lands on the new one.
 
@@ -306,6 +311,45 @@ answered `stale` again, the notice line says the page is out of date (`This page
 older than its server's; load the page again to update it.`) and nothing reloads by itself.
 The rule and its words are the host core's (`rweb_host::guest::stale_step`, `OUTDATED`), which
 the browser follows in `BrowserTab::reload_if_stale` and the wasm shell follows too.
+
+## Page controls
+
+An interactive page's forms, buttons, text inputs, checkboxes, switches, radio groups and
+selects are drawn with the browser's own controls. Who owns what, and when a page's write to a
+control applies, are the view format's rules (`VIEW.md`, section 13); the tab keeps them in one
+place, `rweb_view::Controls`, and everything the window draws of a control is read from there
+(`PageFrame::shown`). What the user does takes one path, `BrowserTab::act`.
+
+- **Text inputs** are the window's text fields, one per node, kept while the page changes
+  around them. The field owns the caret, the selection, the undo history, scrolling and an
+  input method's uncommitted text; the page is told of committed changes only. A page's write
+  reaches a field only when it applied and the field does not have the focus. A single-line
+  input takes no character past the page's length bound; other text the page's bounds refuse is
+  taken back out of the field. A required one has a mark beside it and says so in its name;
+  nothing is enforced. Enter submits from a single-line input and adds a line in one
+  of several lines.
+- **Buttons** show hover, pressed, disabled and busy (while the page says the button is
+  pending). A disabled or busy one takes no click.
+- **Checkboxes, switches and radio groups** change on a click on the mark or its label. A
+  **select** is drawn as the list of its options, all visible.
+- **Keyboard.** Tab and Shift+Tab go through the controls and clickable boxes in the page's
+  order, past the disabled ones; Enter or Space presses the one with the focus. When the
+  element with the focus goes away, the focus goes back to the window. A page cannot move it.
+
+What is weaker than the platform's own fields:
+
+- **Input methods.** Composition works in the field, without the system's spelling and grammar
+  checks, automatic correction, text replacement or dictation controls.
+- **Selection.** The mouse and keyboard select within one field. A selection does not run from
+  a field into the page's text, and an interactive page's other text cannot be selected.
+- **Clipboard.** Cut, copy and paste carry plain text.
+- **Undo** is per field, and is emptied when the page writes the field's value, or when the
+  browser takes a refused edit back.
+- **Accessibility.** Controls give their role, name and state. A radio group is a series of
+  separate stops for Tab, without arrow keys, and so is a select, which has no pop-up and no
+  typing to find an option. Which message on the page belongs to which input is not told.
+- **Not there.** Autofill, saved passwords, password, number and date inputs, and choosing a
+  file.
 
 ## Chrome
 
@@ -339,7 +383,8 @@ From the top of the window:
    limits; the window draws that tree, each node as one function of its properties says
    (`page::draw`: a box with its `BoxStyle`, text, or, for an element the browser does not know
    and has no fallback for, its children in its place; a property it does not know is
-   ignored). A click sends the clicked node's id back to the page. A batch the tree refuses
+   ignored; the controls as [Page controls](#page-controls) says). A click sends the clicked
+   node's id back to the page. A batch the tree refuses
    never changes what shows: the last good frame stays, with a banner saying why, and the tab
    reads as failed until a render draws again; a page past a limit on its first frame shows
    the error page. While the page has failed since it last showed, the last good version stays with a
