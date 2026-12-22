@@ -26,7 +26,11 @@ serde_json.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 js-sys.workspace = true
+# `Abort*` and `Request*` are the exchange of a page that runs on its server: a request given up
+# on is aborted, and none is answered from the browser's cache or by another address.
 web-sys = { workspace = true, features = [
+    "AbortController",
+    "AbortSignal",
     "console",
     "Document",
     "Element",
@@ -40,8 +44,11 @@ web-sys = { workspace = true, features = [
     "ReadableStream",
     "ReadableStreamDefaultReader",
     "Request",
+    "RequestCache",
     "RequestCredentials",
     "RequestInit",
+    "RequestMode",
+    "RequestRedirect",
     "Response",
     "Storage",
     "Text",
@@ -55,6 +62,10 @@ web-sys = { workspace = true, features = [
 rweb-guest.workspace = true
 rweb-guest-build.workspace = true
 rweb-example-orders = { path = "../../examples/orders" }
+# A page of the tests' own, run by the server.
+rweb-sdk.workspace = true
+# A page's stream written by hand, its frame compressed.
+ruzstd.workspace = true
 rweb-server = { workspace = true, features = ["http"] }
 axum.workspace = true
 http-body-util.workspace = true

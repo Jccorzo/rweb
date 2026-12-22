@@ -9,21 +9,34 @@
 //! long it took.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::num::NonZeroU32;
 use std::rc::Rc;
+use std::task::{Context, Poll};
+use std::time::Duration;
 
 use axum::body::Body;
 use http_body_util::BodyExt;
+use rweb::guest::{PageArgs, PageError};
+use rweb::meta::{PageMeta, Runs};
+use rweb::prelude::*;
 use rweb_guest::WasmtimeEngine;
 use rweb_host::LocalFuture;
-use rweb_host::guest::{GuestEngine, GuestState, ModuleHash, StopReason, VerifiedModule};
+use rweb_host::guest::{
+    GuestEngine, GuestLimits, GuestState, ModuleHash, StopReason, VerifiedModule,
+};
+use rweb_host::server_page::{AnswerBody, ServerAnswer, ServerLink, ServerRequest};
 use rweb_protocol::Capability;
 use rweb_protocol::caps::CapabilityMask;
+use rweb_protocol::frame::{Compressed, Frame, FrameEncoder, StreamFlags};
+use rweb_protocol::http::MEDIA_FRAME;
+use rweb_protocol::payload::{RouteHeader, ServerError, ServerPage};
+use rweb_protocol::server_page::{HEADER_LEAVE, HEADER_SEQ, MEDIA_OUTPUT, PageToken};
 use rweb_server::guest::GuestModule;
 use rweb_server::http::{Server, ServerConfig};
 use rweb_server::shell::ShellAssets;
+use rweb_view::guest::answer::{AnswerRecord, ended};
 use rweb_view::guest::{Command, Request, encode_batch, encode_request};
 use rweb_view::vocab::Report;
 use rweb_view::{
@@ -32,6 +45,7 @@ use rweb_view::{
 };
 use rweb_wasm_shell::dom::{DomItem, DomRead, adoption, fill};
 use rweb_wasm_shell::platform::check_module;
+use rweb_wasm_shell::shell::{NOT_LIVE, STARTED_AGAIN};
 use rweb_wasm_shell::{
     BootGuest, Kept, Method, Mount, Platform, Shell, ShellState, Stopped, Takeover, Waiting,
     WebRequest, WebResponse,
@@ -800,11 +814,17 @@ struct TestPlatform {
     interactive: Cell<usize>,
     /// Holds each request to a path until the test lets it go.
     gates: RefCell<HashMap<String, tokio::sync::oneshot::Receiver<()>>>,
+    /// What carries the exchange of a page that runs on its server.
+    link: Rc<TestLink>,
+    /// The browser keeps no session marks.
+    unmarkable: Cell<bool>,
 }
 
 impl TestPlatform {
     fn new(router: axum::Router) -> Rc<Self> {
         Rc::new(Self {
+            link: TestLink::new(router.clone()),
+            unmarkable: Cell::new(false),
             router,
             engine: Rc::new(WasmtimeEngine::new().unwrap()),
             modules: RefCell::new(HashMap::new()),
@@ -925,7 +945,28 @@ impl Platform for TestPlatform {
     }
 
     fn mark_once(&self, key: &str) -> bool {
-        self.marks.borrow_mut().insert(key.to_owned())
+        !self.unmarkable.get() && self.marks.borrow_mut().insert(key.to_owned())
+    }
+
+    fn take_mark(&self, key: &str) -> bool {
+        self.marks.borrow_mut().remove(key)
+    }
+
+    fn open_page(
+        &self,
+        path: &str,
+        headers: Vec<(String, String)>,
+    ) -> LocalFuture<Result<ServerAnswer, String>> {
+        self.link.carry(Sent {
+            method: Method::Get,
+            path: path.to_owned(),
+            headers,
+            body: Vec::new(),
+        })
+    }
+
+    fn server(&self) -> Rc<dyn ServerLink> {
+        self.link.clone()
     }
 
     fn interactive(&self) {
@@ -1563,6 +1604,948 @@ fn a_stale_answer_loads_the_page_again_once() {
             }
         }
     });
+}
+
+// ---- a page that runs on its server ---------------------------------------------------------
+
+/// A number the page shows, which `add` adds one to and `double` doubles: what it shows says
+/// which clicks its server got, in which order.
+struct Number(u32);
+
+fn counting_page(_: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, PageError> {
+    let state = window.use_keyed_state("number", cx, |_, _| Number(1));
+    let shown = state.read(cx).0.to_string();
+    let (add, double) = (state.clone(), state.clone());
+    Ok(v_flex()
+        .id("root")
+        .child(div().id("number").child(shown))
+        .child(div().id("add").child("Add").on_click(move |_, _, cx| {
+            add.update(cx, |s, cx| {
+                s.0 += 1;
+                cx.notify();
+            });
+        }))
+        .child(
+            div()
+                .id("double")
+                .child("Double")
+                .on_click(move |_, _, cx| {
+                    double.update(cx, |s, cx| {
+                        s.0 *= 2;
+                        cx.notify();
+                    });
+                }),
+        ))
+}
+
+/// The example's server with the shell, no guest module, its interactive pages run by it and
+/// the actions page drawn as [`counting_page`].
+fn driving_server() -> Server {
+    let actions = *rweb_example_orders::manifest()
+        .pages()
+        .iter()
+        .find(|p| p.route == ACTIONS)
+        .unwrap();
+    let bundle = rweb_example_orders::bundle().unwrap().with_page(PageMeta {
+        first_frame: Some(counting_page),
+        ..actions
+    });
+    let config = ServerConfig::default()
+        .with_shell(shell_files())
+        .with_page_runs(ACTIONS, Runs::Server)
+        .with_page_runs("/orders/{id}/delivery", Runs::Server);
+    Server::new(bundle, config).unwrap()
+}
+
+/// What becomes of the next request of a page that runs on its server.
+enum Fate {
+    /// The server gets it; its answer is on its way until the test lets it in.
+    Held(tokio::sync::oneshot::Receiver<()>),
+    /// The server gets it and answers, and the answer is lost on the way.
+    Lost,
+    /// The server never sees it: this comes back, and unless it `ends`, nothing after it.
+    Instead {
+        status: u16,
+        media: &'static str,
+        bytes: Vec<u8>,
+        ends: bool,
+    },
+}
+
+/// A request of a page that runs on its server, as it went.
+#[derive(Clone, Debug)]
+struct Sent {
+    method: Method,
+    path: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl Sent {
+    fn header(&self, name: &str) -> Option<&str> {
+        let found = self.headers.iter().find(|(n, _)| n == name)?;
+        Some(&found.1)
+    }
+}
+
+/// What carries such a page's exchange: straight to the server that runs now, unless the test
+/// gave the next requests another fate. Its timers pass when the test says so.
+struct TestLink {
+    router: RefCell<axum::Router>,
+    fates: RefCell<VecDeque<Fate>>,
+    sent: RefCell<Vec<Sent>>,
+    timers: RefCell<Vec<tokio::sync::oneshot::Sender<()>>>,
+    /// The leaves on their way.
+    leaving: RefCell<Vec<tokio::task::JoinHandle<()>>>,
+}
+
+impl TestLink {
+    fn new(router: axum::Router) -> Rc<Self> {
+        Rc::new(Self {
+            router: RefCell::new(router),
+            fates: RefCell::default(),
+            sent: RefCell::default(),
+            timers: RefCell::default(),
+            leaving: RefCell::default(),
+        })
+    }
+
+    fn next_is(&self, fate: Fate) {
+        self.fates.borrow_mut().push_back(fate);
+    }
+
+    /// The next request's answer waits until the sender is used.
+    fn hold(&self) -> tokio::sync::oneshot::Sender<()> {
+        let (open, gate) = tokio::sync::oneshot::channel();
+        self.next_is(Fate::Held(gate));
+        open
+    }
+
+    /// The timers handed out pass.
+    fn time_passes(&self) {
+        for timer in self.timers.borrow_mut().drain(..) {
+            let _ = timer.send(());
+        }
+    }
+
+    /// The requests for the page's stream.
+    fn opens(&self) -> usize {
+        let sent = self.sent.borrow();
+        sent.iter().filter(|r| r.method == Method::Get).count()
+    }
+
+    fn posts(&self, leaves: bool) -> Vec<Sent> {
+        let sent = self.sent.borrow();
+        sent.iter()
+            .filter(|r| r.method == Method::Post && r.header(HEADER_LEAVE).is_some() == leaves)
+            .cloned()
+            .collect()
+    }
+
+    /// The numbers of the events requests, and how many events each carried.
+    fn exchange(&self) -> Vec<(String, usize)> {
+        self.posts(false)
+            .iter()
+            .map(|r| {
+                let input = rweb_view::guest::decode_input(&r.body).unwrap();
+                let events = input
+                    .iter()
+                    .filter(|i| matches!(i, rweb_view::guest::Input::Events(_)))
+                    .count();
+                (r.header(HEADER_SEQ).unwrap().to_owned(), events)
+            })
+            .collect()
+    }
+
+    fn leaves(&self) -> usize {
+        self.posts(true).len()
+    }
+
+    /// Sends `request` as the browser does: with its `Host` and `Origin`.
+    fn carry(&self, request: Sent) -> LocalFuture<Result<ServerAnswer, String>> {
+        self.sent.borrow_mut().push(request.clone());
+        let fate = self.fates.borrow_mut().pop_front();
+        let router = self.router.borrow().clone();
+        Box::pin(async move {
+            if let Some(Fate::Instead {
+                status,
+                media,
+                bytes,
+                ends,
+            }) = fate
+            {
+                return Ok(ServerAnswer {
+                    status,
+                    content_type: Some(media.to_owned()),
+                    body: Box::new(Canned {
+                        bytes: Some(bytes),
+                        ends,
+                    }),
+                });
+            }
+            let mut req = axum::http::Request::builder()
+                .method(match request.method {
+                    Method::Get => "GET",
+                    Method::Post => "POST",
+                })
+                .uri(&request.path)
+                .header("host", "app.test");
+            if request.method == Method::Post {
+                req = req.header("origin", "http://app.test");
+            }
+            for (k, v) in &request.headers {
+                req = req.header(k, v);
+            }
+            let Ok(res) = router
+                .oneshot(req.body(Body::from(request.body)).unwrap())
+                .await;
+            let status = res.status().as_u16();
+            let content_type = res
+                .headers()
+                .get("content-type")
+                .map(|v| v.to_str().unwrap().to_owned());
+            let body = match fate {
+                Some(Fate::Held(gate)) => {
+                    // The server worked it all out; only then is it held.
+                    let whole = res.into_body().collect().await.unwrap().to_bytes();
+                    gate.await.expect("the test opens the gate");
+                    Body::from(whole)
+                }
+                Some(Fate::Lost) => {
+                    let _ = res.into_body().collect().await;
+                    return Err("the connection failed".into());
+                }
+                _ => res.into_body(),
+            };
+            Ok(ServerAnswer {
+                status,
+                content_type,
+                body: Box::new(Streamed(body)),
+            })
+        })
+    }
+}
+
+/// A body the test wrote.
+struct Canned {
+    bytes: Option<Vec<u8>>,
+    ends: bool,
+}
+
+impl AnswerBody for Canned {
+    fn poll_next(&mut self, _: &mut Context<'_>) -> Poll<Option<Result<Vec<u8>, String>>> {
+        match self.bytes.take() {
+            Some(bytes) => Poll::Ready(Some(Ok(bytes))),
+            None if self.ends => Poll::Ready(None),
+            None => Poll::Pending,
+        }
+    }
+}
+
+/// A body of the server's, as it makes it.
+struct Streamed(Body);
+
+impl AnswerBody for Streamed {
+    fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<Vec<u8>, String>>> {
+        let mut next = std::pin::pin!(self.0.frame());
+        next.as_mut().poll(cx).map(|frame| {
+            frame.map(|f| match f {
+                Ok(f) => Ok(f.into_data().unwrap_or_default().to_vec()),
+                Err(e) => Err(e.to_string()),
+            })
+        })
+    }
+}
+
+impl ServerLink for TestLink {
+    fn send(&self, r: ServerRequest) -> LocalFuture<Result<ServerAnswer, String>> {
+        self.carry(Sent {
+            method: Method::Post,
+            path: r.path.to_owned(),
+            headers: r.headers,
+            body: r.body,
+        })
+    }
+
+    fn after(&self, _: Duration) -> Option<LocalFuture<()>> {
+        let (passes, passed) = tokio::sync::oneshot::channel();
+        self.timers.borrow_mut().push(passes);
+        Some(Box::pin(async move {
+            if passed.await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }))
+    }
+
+    fn leave(&self, r: ServerRequest) {
+        let sent = self.carry(Sent {
+            method: Method::Post,
+            path: r.path.to_owned(),
+            headers: r.headers,
+            body: r.body,
+        });
+        let leaving = tokio::task::spawn_local(async move {
+            sent.await.expect("the server answers a leave");
+        });
+        self.leaving.borrow_mut().push(leaving);
+    }
+}
+
+/// A page its server runs, in a browser's tab: each load of it is a document of its own, over
+/// the same server, link and session marks.
+struct Tab {
+    server: Server,
+    platform: Rc<TestPlatform>,
+}
+
+impl Tab {
+    fn new() -> Self {
+        let server = driving_server();
+        let platform = TestPlatform::new(server.router());
+        Self { server, platform }
+    }
+
+    fn link(&self) -> &TestLink {
+        &self.platform.link
+    }
+
+    /// The server restarts: it has none of its pages any more.
+    fn restart(&mut self) {
+        self.server = driving_server();
+        *self.link().router.borrow_mut() = self.server.router();
+    }
+
+    /// Loads the page: its HTML, and a shell on it that did not start yet.
+    async fn load(&self) -> Setup {
+        let page = page(&self.server.router(), PATH).await;
+        let doc = Rc::new(RefCell::new(Doc::parse(&page.main)));
+        let shell = Shell::new(Box::new(Recorded(doc.clone())), self.platform.clone());
+        Setup {
+            page,
+            doc,
+            platform: self.platform.clone(),
+            shell,
+        }
+    }
+
+    /// Loads the page and makes it live.
+    async fn live(&self) -> Setup {
+        let s = self.load().await;
+        s.boot().await;
+        let state = s.shell.state();
+        assert!(matches!(state, ShellState::Running(_)), "{state:?}");
+        s
+    }
+}
+
+impl Setup {
+    /// The work of starting the page, to its end.
+    fn boot(&self) -> LocalFuture<()> {
+        let boot = self.page.boot.as_deref();
+        self.shell.boot(boot, PATH).expect("something runs it")
+    }
+
+    /// The user clicks button `key`; what the shell does about it, until it has nothing to do.
+    async fn clicks(&self, key: &str) {
+        work(self.shell.click(self.id(key))).await;
+    }
+
+    fn number(&self) -> String {
+        let d = self.doc.borrow();
+        d.text(d.element("number"))
+    }
+
+    fn notice(&self) -> Option<String> {
+        self.doc.borrow().notice.clone()
+    }
+}
+
+/// Lets what was spawned go on until `done`.
+async fn until(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..10_000 {
+        if done() {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("never: {what}");
+}
+
+fn one(seq: &str, events: usize) -> (String, usize) {
+    (seq.to_owned(), events)
+}
+
+#[test]
+fn a_page_its_server_runs_goes_live_with_no_module_and_its_clicks_change_it_in_place() {
+    run(async {
+        let tab = Tab::new();
+        let s = tab.load().await;
+        assert_eq!(tab.server.live_pages().await, 0, "HTML starts nothing");
+        let attached = s.doc.borrow().attached();
+        let boot = s.boot();
+        assert!(matches!(
+            s.shell.state(),
+            ShellState::Waiting(Waiting { adopted: true, .. })
+        ));
+        boot.await;
+        let matched = ShellState::Running(Takeover::Matched {
+            delivered: 0,
+            dropped: 0,
+        });
+        assert_eq!(s.shell.state(), matched);
+        assert_eq!(s.platform.interactive.get(), 1);
+        assert_eq!(tab.server.live_pages().await, 1);
+        assert_eq!((tab.link().opens(), tab.link().exchange()), (1, vec![]));
+        assert_eq!(s.doc.borrow().changes(), [], "nothing is drawn again");
+        s.clicks("add").await;
+        assert_eq!(s.number(), "2");
+        assert_eq!(tab.link().exchange(), [one("1", 1)]);
+        assert_eq!(s.doc.borrow().attached(), attached, "the same nodes");
+        assert_eq!(s.notice(), None);
+        // No module was compiled, and nothing but the exchange was fetched.
+        assert_eq!(s.platform.compiles.get(), 0);
+        assert!(s.platform.fetches.borrow().is_empty());
+    });
+}
+
+#[test]
+fn clicks_before_such_a_page_is_live_wait_and_go_up_together_in_order() {
+    run(async {
+        let tab = Tab::new();
+        let s = tab.load().await;
+        let stream = tab.link().hold();
+        let boot = tokio::task::spawn_local(s.boot());
+        until("the page is asked for", || tab.link().opens() == 1).await;
+        for key in ["add", "double", "add"] {
+            assert!(s.shell.click(s.id(key)).is_none(), "it waits");
+        }
+        assert!(tab.link().exchange().is_empty());
+        stream.send(()).unwrap();
+        boot.await.unwrap();
+        let matched = ShellState::Running(Takeover::Matched {
+            delivered: 3,
+            dropped: 0,
+        });
+        assert_eq!(s.shell.state(), matched);
+        assert_eq!(tab.link().exchange(), [one("1", 3)]);
+        assert_eq!(s.number(), "5", "(1 + 1) * 2 + 1");
+    });
+}
+
+#[test]
+fn another_first_frame_replaces_such_a_page_and_drops_the_waiting_clicks() {
+    run(async {
+        let tab = Tab::new();
+        let mut s = tab.load().await;
+        // The page's HTML is of before: its number was another.
+        s.page.main = s.page.main.replace(">1<", ">7<");
+        let boot = s.page.boot.as_ref().unwrap();
+        let mut boot: serde_json::Value = serde_json::from_str(boot).unwrap();
+        let was = rweb_protocol::base64::decode(boot["frame"].as_str().unwrap()).unwrap();
+        let mut tree = Tree::new();
+        tree.apply_snapshot(&was, &Limits::DEFAULT).unwrap();
+        let mut ops = tree.snapshot_ops();
+        for op in &mut ops {
+            if let rweb_view::Op::Text { text, .. } = op
+                && text == "1"
+            {
+                *text = "7".to_owned();
+            }
+        }
+        let frame = rweb_view::encode(&ops);
+        boot["frame"] = rweb_protocol::base64::encode(&frame).into();
+        s.page.boot = Some(boot.to_string());
+        *s.doc.borrow_mut() = Doc::parse(&s.page.main);
+        let boot = s.boot();
+        assert_eq!(s.number(), "7");
+        s.shell.click(s.id("add"));
+        boot.await;
+        let replaced = ShellState::Running(Takeover::Replaced { dropped: 1 });
+        assert_eq!(s.shell.state(), replaced);
+        assert_eq!(s.number(), "1");
+        assert!(tab.link().exchange().is_empty(), "no click was sent");
+        s.clicks("add").await;
+        assert_eq!(s.number(), "2");
+    });
+}
+
+#[test]
+fn clicks_while_an_answer_is_on_its_way_go_up_in_order_once_each() {
+    run(async {
+        let tab = Tab::new();
+        let s = tab.live().await;
+        let answer = tab.link().hold();
+        let work = s.shell.click(s.id("add")).expect("the page runs");
+        let work = tokio::task::spawn_local(work);
+        until("the click went up", || tab.link().exchange().len() == 1).await;
+        for key in ["double", "add", "double"] {
+            assert!(s.shell.click(s.id(key)).is_none(), "one request at a time");
+        }
+        assert_eq!(tab.link().exchange(), [one("1", 1)]);
+        assert_eq!(s.number(), "1");
+        answer.send(()).unwrap();
+        work.await.unwrap();
+        assert_eq!(tab.link().exchange(), [one("1", 1), one("2", 3)]);
+        assert_eq!(s.number(), "10", "((1 + 1) * 2 + 1) * 2");
+    });
+}
+
+#[test]
+fn a_lost_answer_is_asked_for_again_and_its_click_is_not_applied_twice() {
+    run(async {
+        let tab = Tab::new();
+        let s = tab.live().await;
+        tab.link().next_is(Fate::Lost);
+        s.clicks("add").await;
+        assert_eq!(s.number(), "2");
+        assert_eq!(tab.link().exchange(), [one("1", 1), one("1", 1)]);
+        s.clicks("double").await;
+        assert_eq!(s.number(), "4");
+        // Lost twice, the page stops at its last frame and says why.
+        tab.link().next_is(Fate::Lost);
+        tab.link().next_is(Fate::Lost);
+        s.clicks("add").await;
+        let st = stopped(&s);
+        assert!(st.took_over);
+        assert!(matches!(st.reason, StopReason::ServerSilent(_)));
+        assert_eq!(s.number(), "4");
+        let notice = s.notice().unwrap();
+        assert!(notice.starts_with("This page stopped: "), "{notice}");
+        assert!(s.shell.click(s.id("add")).is_none());
+    });
+}
+
+#[test]
+fn what_a_server_refuses_is_said_in_its_own_words() {
+    run(async {
+        for (message, said) in [
+            ("sign in first", "sign in first."),
+            ("Sign in to add one.", "Sign in to add one."),
+            ("Who are you?", "Who are you?"),
+        ] {
+            let tab = Tab::new();
+            let s = tab.live().await;
+            let mut bytes = Vec::new();
+            AnswerRecord::Ended {
+                kind: ended::REFUSED,
+                message: message.to_owned(),
+            }
+            .encode(&mut bytes);
+            tab.link().next_is(Fate::Instead {
+                status: 200,
+                media: MEDIA_OUTPUT,
+                bytes,
+                ends: true,
+            });
+            s.clicks("add").await;
+            assert_eq!(
+                stopped(&s).reason,
+                StopReason::ServerRefused(message.into())
+            );
+            let notice = format!("This page stopped: the page's server refused: {said}");
+            assert_eq!(s.notice(), Some(notice));
+            assert_eq!(s.number(), "1");
+        }
+    });
+}
+
+#[test]
+fn a_page_its_server_no_longer_has_is_loaded_again_once_and_says_so() {
+    run(async {
+        let mut tab = Tab::new();
+        let s = tab.live().await;
+        tab.restart();
+        s.clicks("add").await;
+        assert_eq!(s.shell.state(), ShellState::Reloading);
+        assert_eq!(s.platform.reloads.get(), 1);
+        assert_eq!(s.number(), "1", "nothing says the click was taken");
+        assert!(s.shell.click(s.id("add")).is_none());
+        // The page that comes is live, and says what happened, as long as it is.
+        let again = tab.live().await;
+        assert_eq!(again.notice().as_deref(), Some(STARTED_AGAIN));
+        again.clicks("add").await;
+        assert_eq!(again.number(), "2");
+        assert_eq!(again.notice().as_deref(), Some(STARTED_AGAIN));
+        // Gone again: it stays as it is and takes no input.
+        tab.restart();
+        again.clicks("add").await;
+        assert_eq!(stopped(&again).reason, StopReason::ServerGone);
+        assert_eq!(again.notice().as_deref(), Some(NOT_LIVE));
+        assert_eq!(s.platform.reloads.get(), 1, "it is not loaded again");
+        assert!(again.shell.click(again.id("add")).is_none());
+        // The user loads it: a navigation of its own, which may be started again once.
+        let later = tab.live().await;
+        assert_eq!(later.notice(), None);
+        tab.restart();
+        later.clicks("add").await;
+        assert_eq!(later.shell.state(), ShellState::Reloading);
+        assert_eq!(s.platform.reloads.get(), 2);
+    });
+}
+
+#[test]
+fn without_session_marks_a_page_its_server_lost_is_never_loaded_again() {
+    run(async {
+        let mut tab = Tab::new();
+        tab.platform.unmarkable.set(true);
+        let s = tab.live().await;
+        tab.restart();
+        s.clicks("add").await;
+        assert_eq!(stopped(&s).reason, StopReason::ServerGone);
+        assert_eq!(s.notice().as_deref(), Some(NOT_LIVE));
+        assert_eq!(s.platform.reloads.get(), 0);
+    });
+}
+
+#[test]
+fn a_hostile_answer_stops_such_a_page_at_its_last_frame() {
+    let records = |outputs: &[Vec<u8>]| {
+        let mut bytes = Vec::new();
+        for o in outputs {
+            AnswerRecord::Output(o.clone()).encode(&mut bytes);
+        }
+        AnswerRecord::End { busy: false }.encode(&mut bytes);
+        bytes
+    };
+    let mut patch = Vec::new();
+    encode_batch(&mut patch, BatchKind::Patch, &[0xff; 7]);
+    let mut nowhere = Vec::new();
+    let ops = rweb_view::parse_ops("text 4000 \"x\"").unwrap();
+    encode_batch(&mut nowhere, BatchKind::Patch, &rweb_view::encode(&ops));
+    let mut oversized = Vec::new();
+    AnswerRecord::Output(vec![0; 8]).encode(&mut oversized);
+    // Its length says more than an output may be; the bytes need not come.
+    let large = GuestLimits::DEFAULT.max_output_bytes as u64 + 1;
+    let mut declared = vec![oversized[0]];
+    leb64(&mut declared, large);
+    let ask = Command::Navigate {
+        target: "/orders/2".into(),
+    };
+    let ungranted = with_request(Vec::new(), 1, ask);
+    type Expect = fn(&StopReason) -> bool;
+    let malformed: Expect = |r| matches!(r, StopReason::MalformedOutput(_));
+    let cases: [(&str, Vec<u8>, Expect); 4] = [
+        ("bytes that are no records", vec![0xff; 32], malformed),
+        (
+            "an output that is none",
+            records(&[vec![0xff; 9]]),
+            malformed,
+        ),
+        ("an output over its bound", declared, malformed),
+        ("a request it was not granted", records(&[ungranted]), |r| {
+            matches!(r, StopReason::Ungranted(Capability::Navigator))
+        }),
+    ];
+    run(async {
+        for (what, bytes, expect) in cases {
+            let tab = Tab::new();
+            let s = tab.live().await;
+            tab.link().next_is(Fate::Instead {
+                status: 200,
+                media: MEDIA_OUTPUT,
+                bytes,
+                ends: false,
+            });
+            s.clicks("add").await;
+            let st = stopped(&s);
+            assert!(st.took_over && expect(&st.reason), "{what}: {st:?}");
+            assert_eq!(s.number(), "1", "{what}");
+            assert_eq!(tab.link().exchange().len(), 1, "{what}: no second try");
+            assert!(s.notice().is_some(), "{what}");
+            assert!(s.platform.navigations.borrow().is_empty());
+        }
+        // A batch the view reader refuses is not drawn, and the page asks for a whole frame:
+        // the rule of any guest's batch.
+        for batch in [patch, nowhere] {
+            let tab = Tab::new();
+            let s = tab.live().await;
+            tab.link().next_is(Fate::Instead {
+                status: 200,
+                media: MEDIA_OUTPUT,
+                bytes: records(&[batch]),
+                ends: true,
+            });
+            s.clicks("add").await;
+            let input = tab.link().posts(false);
+            let asked = rweb_view::guest::decode_input(&input[1].body).unwrap();
+            assert!(
+                matches!(asked[..], [rweb_view::guest::Input::Resync]),
+                "{asked:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn an_answer_that_never_ends_is_given_up_on_at_its_time_bound() {
+    run(async {
+        let tab = Tab::new();
+        let s = tab.live().await;
+        for _ in 0..2 {
+            tab.link().next_is(Fate::Instead {
+                status: 200,
+                media: MEDIA_OUTPUT,
+                bytes: Vec::new(),
+                ends: false,
+            });
+        }
+        let work = s.shell.click(s.id("add")).unwrap();
+        let work = tokio::task::spawn_local(work);
+        for tries in 1..=2 {
+            until("it is asked for", || tab.link().exchange().len() == tries).await;
+            tab.link().time_passes();
+        }
+        work.await.unwrap();
+        assert!(matches!(stopped(&s).reason, StopReason::ServerSilent(_)));
+        assert_eq!(tab.link().exchange(), [one("1", 1), one("1", 1)]);
+        assert_eq!(s.number(), "1");
+    });
+}
+
+#[test]
+fn a_stream_that_opens_no_page_leaves_the_server_s_html_with_a_notice() {
+    let header = |route: &str| {
+        Frame::RouteHeader(RouteHeader {
+            target: route.into(),
+            capabilities: CapabilityMask::EMPTY,
+        })
+    };
+    let stream = |frames: &[Frame]| {
+        let mut e = FrameEncoder::new(StreamFlags::NONE);
+        for f in frames {
+            e.push(f).unwrap();
+        }
+        e.take_bytes()
+    };
+    let failed = Frame::ServerError(ServerError {
+        status: 500,
+        message: "the loader failed".into(),
+    });
+    let whole = stream(&[
+        header("/orders/{id}"),
+        Frame::FirstFrame(framed(&snapshot_batch("other"))),
+        names("another-page"),
+    ]);
+    run(async {
+        for (what, status, media, bytes, says) in [
+            ("no answer", 503, "text/plain", vec![], "503"),
+            ("HTML", 200, "text/html", b"<p>".to_vec(), "stream"),
+            ("not frames", 200, MEDIA_FRAME, vec![b'<'; 64], "malformed"),
+            ("nothing", 200, MEDIA_FRAME, vec![], "malformed"),
+            (
+                "a page that failed",
+                200,
+                MEDIA_FRAME,
+                stream(&[header(ACTIONS), failed.clone()]),
+                "the loader failed",
+            ),
+            (
+                "a page nothing runs",
+                200,
+                MEDIA_FRAME,
+                stream(&[header(ACTIONS)]),
+                "no longer runs",
+            ),
+            (
+                "another page",
+                200,
+                MEDIA_FRAME,
+                whole.clone(),
+                "another page",
+            ),
+        ] {
+            let tab = Tab::new();
+            let s = tab.load().await;
+            tab.link().next_is(Fate::Instead {
+                status,
+                media,
+                bytes,
+                ends: true,
+            });
+            let boot = s.boot();
+            s.shell.click(s.id("add"));
+            boot.await;
+            let st = stopped(&s);
+            assert!(!st.took_over, "{what}");
+            assert_eq!(st.dropped, 1, "{what}: the waiting click");
+            assert_eq!(s.doc.borrow().html(), s.page.main, "{what}");
+            let notice = s.notice().unwrap();
+            assert!(notice.contains("could not start"), "{what}: {notice}");
+            assert!(notice.contains(says), "{what}: {notice}");
+            assert!(tab.link().exchange().is_empty(), "{what}");
+            // One the server did make is not kept there for nobody.
+            let made = usize::from(what == "another page");
+            assert_eq!(tab.link().leaves(), made, "{what}");
+        }
+        // One that never comes is given up on at its time bound.
+        let tab = Tab::new();
+        let s = tab.load().await;
+        tab.link().next_is(Fate::Instead {
+            status: 200,
+            media: MEDIA_FRAME,
+            bytes: vec![],
+            ends: false,
+        });
+        let boot = tokio::task::spawn_local(s.boot());
+        until("it is asked for", || tab.link().opens() == 1).await;
+        tab.link().time_passes();
+        let stopped_now = || matches!(s.shell.state(), ShellState::Stopped(_));
+        until("it is given up on", stopped_now).await;
+        boot.await.unwrap();
+        assert!(matches!(stopped(&s).reason, StopReason::ServerSilent(_)));
+    });
+}
+
+#[test]
+fn what_such_a_page_asks_the_web_for_and_cannot_have_is_answered_unsupported() {
+    run(async {
+        let tab = Tab::new();
+        let s = tab.load().await;
+        // A server whose page may write the clipboard, which this shell cannot.
+        let mut e = FrameEncoder::new(StreamFlags::NONE);
+        for f in [
+            Frame::RouteHeader(RouteHeader {
+                target: ACTIONS.into(),
+                capabilities: CapabilityMask::EMPTY.with(Capability::ClipboardWrite),
+            }),
+            Frame::FirstFrame(framed(&snapshot_batch("clipboard"))),
+            names("a-page"),
+        ] {
+            e.push(&f).unwrap();
+        }
+        tab.link().next_is(Fate::Instead {
+            status: 200,
+            media: MEDIA_FRAME,
+            bytes: e.take_bytes(),
+            ends: true,
+        });
+        let answer = |output: Option<Vec<u8>>| {
+            let mut bytes = Vec::new();
+            if let Some(o) = output {
+                AnswerRecord::Output(o).encode(&mut bytes);
+            }
+            AnswerRecord::End { busy: false }.encode(&mut bytes);
+            Fate::Instead {
+                status: 200,
+                media: MEDIA_OUTPUT,
+                bytes,
+                ends: true,
+            }
+        };
+        let write = Command::ClipboardWrite { text: "x".into() };
+        let ask = with_request(snapshot("asked"), 1, write);
+        tab.link().next_is(answer(Some(ask)));
+        tab.link().next_is(answer(None));
+        s.boot().await;
+        work(s.shell.click(NodeId::new(1).unwrap())).await;
+        let sent = tab.link().posts(false);
+        assert_eq!(sent.len(), 2);
+        let up = rweb_view::guest::decode_input(&sent[1].body).unwrap();
+        let [rweb_view::guest::Input::Response(r)] = &up[..] else {
+            panic!("{up:?}")
+        };
+        assert_eq!(r.outcome, rweb_view::vocab::Outcome::Unsupported.value());
+        assert!(matches!(s.shell.state(), ShellState::Running(_)));
+    });
+}
+
+#[test]
+fn a_page_left_tells_its_server_once_and_what_was_on_its_way_lands_nowhere() {
+    run(async {
+        let tab = Tab::new();
+        let s = tab.live().await;
+        let answer = tab.link().hold();
+        let work = tokio::task::spawn_local(s.shell.click(s.id("add")).unwrap());
+        until("the click went up", || tab.link().exchange().len() == 1).await;
+        let calls = s.doc.borrow().calls.len();
+        s.shell.hide();
+        s.shell.hide();
+        assert_eq!(s.shell.state(), ShellState::Left);
+        answer.send(()).unwrap();
+        work.await.unwrap();
+        assert_eq!(s.number(), "1");
+        assert_eq!(s.doc.borrow().calls.len(), calls, "the page is not touched");
+        assert_eq!(tab.link().leaves(), 1);
+        let leaving = tab.link().leaving.take();
+        for leave in leaving {
+            leave.await.unwrap();
+        }
+        assert_eq!(tab.server.live_pages().await, 0);
+        assert!(s.shell.click(s.id("add")).is_none());
+        assert_eq!(s.platform.reloads.get(), 0);
+        // Shown again as it was, it is loaded again: nothing runs it.
+        s.shell.show_again();
+        assert_eq!(s.shell.state(), ShellState::Reloading);
+        assert_eq!(s.platform.reloads.get(), 1);
+        s.shell.show_again();
+        assert_eq!(s.platform.reloads.get(), 1);
+        let again = tab.live().await;
+        assert_eq!(again.notice(), None, "its server did not lose it");
+    });
+}
+
+#[test]
+fn a_page_left_before_it_is_live_is_not_kept_on_its_server() {
+    run(async {
+        let tab = Tab::new();
+        let s = tab.load().await;
+        let stream = tab.link().hold();
+        let boot = tokio::task::spawn_local(s.boot());
+        until("the page is asked for", || tab.link().opens() == 1).await;
+        s.shell.click(s.id("add"));
+        s.shell.hide();
+        assert_eq!(tab.link().leaves(), 0, "it has no name yet");
+        stream.send(()).unwrap();
+        boot.await.unwrap();
+        assert_eq!(s.shell.state(), ShellState::Left);
+        assert_eq!(tab.link().leaves(), 1);
+        assert!(tab.link().exchange().is_empty(), "no click was sent");
+        assert_eq!(s.platform.interactive.get(), 0);
+        assert_eq!(s.notice(), None);
+    });
+}
+
+#[test]
+fn leaving_a_page_a_guest_runs_changes_nothing() {
+    run(async {
+        let s = setup(ok_guest(), PATH).await;
+        s.shell.boot(s.page.boot.as_deref(), PATH).unwrap().await;
+        let state = s.shell.state();
+        s.shell.hide();
+        s.shell.show_again();
+        assert_eq!(s.shell.state(), state);
+        assert_eq!(s.platform.reloads.get(), 0);
+        assert!(s.platform.link.sent.borrow().is_empty());
+    });
+}
+
+/// The view batch of [`snapshot`].
+fn snapshot_batch(text: &str) -> Vec<u8> {
+    let bytes = snapshot(text);
+    let output = rweb_view::guest::decode_output(&bytes, 1).unwrap();
+    output.batch.unwrap().1
+}
+
+/// A first frame's bytes as a stream carries them.
+fn framed(raw: &[u8]) -> Compressed {
+    let level = ruzstd::encoding::CompressionLevel::Fastest;
+    Compressed {
+        uncompressed_len: raw.len() as u32,
+        bytes: ruzstd::encoding::compress_to_vec(raw, level),
+    }
+}
+
+/// The frame that names a page's instance.
+fn names(token: &str) -> Frame {
+    Frame::ServerPage(ServerPage {
+        token: PageToken::parse(token).unwrap(),
+        busy: false,
+    })
+}
+
+/// A number as a record's length is written.
+fn leb64(out: &mut Vec<u8>, v: u64) {
+    leb(out, usize::try_from(v).unwrap());
 }
 
 // ---- controls -------------------------------------------------------------------------------

@@ -1,14 +1,19 @@
 //! The shell in the browser (wasm32 only): the page's `<main>` as its [`Mount`], and the web
 //! platform: the guest module compiled by the browser and run in a dedicated worker, HTTP with
-//! `fetch`, the location, a session mark and `performance.mark`.
+//! `fetch`, the exchange of a page that runs on its server ([`WebLink`]), the location, session
+//! marks and `performance.mark`.
 //!
-//! `boot.js` starts it: it creates the worker, starts compiling the module the page's head
-//! preloads (`WebAssembly.compileStreaming`, which reads the bytes as they arrive), listens for
-//! clicks on `<main>` and keeps the first ones, instantiates this module, then calls [`boot`]
-//! and hands every later click to [`Page::click`], and what the user does with the page's
-//! controls to [`Page::input`], [`Page::focus`], [`Page::blur`], [`Page::compose`],
-//! [`Page::enter`], [`Page::checked`] and [`Page::choose`]. A form's submit event never
+//! `boot.js` starts it: when the page's head preloads a guest module, it creates the worker and
+//! starts compiling the module (`WebAssembly.compileStreaming`, which reads the bytes as they
+//! arrive); it listens for clicks on `<main>` and keeps the first ones, instantiates this
+//! module, then calls [`boot`] and hands every later click to [`Page::click`], what the user
+//! does with the page's controls to [`Page::input`], [`Page::focus`], [`Page::blur`],
+//! [`Page::compose`], [`Page::enter`], [`Page::checked`] and [`Page::choose`], and the page's
+//! leaving and coming back to [`Page::hide`] and [`Page::show`]. A form's submit event never
 //! submits anything (the loader prevents it): a submit is a click on its button, or Enter.
+//!
+//! A page that runs on its server has no module, so no worker is made for it: its answers are
+//! read from `fetch`'s body as they arrive, and their time bound is a timer of this document.
 //!
 //! The worker (`js/worker.js`, written into the loader) holds one instance of the guest and
 //! runs one call at a time (see `docs/WEB.md` for its messages). Each call (and the
@@ -36,6 +41,7 @@ use rweb_host::guest::{
     CallFailed, CallOutput, Export, GuestInstance, GuestModule, InstanceLimits, StopReason,
 };
 use rweb_host::module::Interface;
+use rweb_host::server_page::{AnswerBody, ServerAnswer, ServerLink, ServerRequest};
 use rweb_view::{Action, ControlKind, ControlValue, NodeId, Tree, html};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -130,14 +136,25 @@ impl Page {
             self.act(Action::Choose { node, value });
         }
     }
+
+    /// The browser is leaving the page (`pagehide`).
+    pub fn hide(&self) {
+        self.shell.hide();
+    }
+
+    /// The browser shows the page again as it was (`pageshow` of a page it kept in memory).
+    pub fn show(&self) {
+        self.shell.show_again();
+    }
 }
 
-/// Starts the shell on the page: `worker` runs the guest; `compile(url)` gives a promise of
-/// the module at `url` compiled and of its bytes (`[module, bytes]`); `early` holds the node
-/// ids of the clicks made before (`dropped` more were not kept).
+/// Starts the shell on the page: `worker` runs the guest (none for a page without one);
+/// `compile(url)` gives a promise of the module at `url` compiled and of its bytes (`[module,
+/// bytes]`); `early` holds the node ids of the clicks made before (`dropped` more were not
+/// kept).
 #[wasm_bindgen]
 pub fn boot(
-    worker: Worker,
+    worker: Option<Worker>,
     compile: Function,
     early: Array,
     dropped: u32,
@@ -165,7 +182,7 @@ pub fn boot(
     let platform = Rc::new(WebPlatform {
         window,
         origin,
-        worker: RefCell::new(Some(worker)),
+        worker: RefCell::new(worker),
         compile,
     });
     let shell = Rc::new(Shell::new(Box::new(mount), platform.clone()));
@@ -247,6 +264,23 @@ impl Platform for WebPlatform {
         Box::pin(async move { fetch(&window, request, max_body).await })
     }
 
+    fn open_page(
+        &self,
+        path: &str,
+        headers: Vec<(String, String)>,
+    ) -> LocalFuture<Result<ServerAnswer, String>> {
+        let search = self.window.location().search().unwrap_or_default();
+        let window = self.window.clone();
+        let url = format!("{path}{search}");
+        Box::pin(async move { answer_of(&window, Method::Get, &url, &headers, &[]).await })
+    }
+
+    fn server(&self) -> Rc<dyn ServerLink> {
+        Rc::new(WebLink {
+            window: self.window.clone(),
+        })
+    }
+
     fn origin(&self) -> String {
         self.origin.clone()
     }
@@ -269,6 +303,17 @@ impl Platform for WebPlatform {
             Ok(None) => storage.set_item(key, "1").is_ok(),
             _ => false,
         }
+    }
+
+    fn take_mark(&self, key: &str) -> bool {
+        let Ok(Some(storage)) = self.window.session_storage() else {
+            return false;
+        };
+        let set = matches!(storage.get_item(key), Ok(Some(_)));
+        if set {
+            let _ = storage.remove_item(key);
+        }
+        set
     }
 
     fn interactive(&self) {
@@ -347,6 +392,237 @@ async fn fetch(
     })
 }
 
+// ---- a page that runs on its server ---------------------------------------------------------
+
+/// The exchange of a page that runs on its server, over `fetch`: same origin, with the page's
+/// cookies, never from the browser's cache. The browser adds `Origin` and `Sec-Fetch-Site`.
+pub struct WebLink {
+    window: Window,
+}
+
+impl ServerLink for WebLink {
+    fn send(&self, request: ServerRequest) -> LocalFuture<Result<ServerAnswer, String>> {
+        let window = self.window.clone();
+        Box::pin(async move {
+            let ServerRequest {
+                path,
+                headers,
+                body,
+            } = request;
+            answer_of(&window, Method::Post, path, &headers, &body).await
+        })
+    }
+
+    fn after(&self, time: Duration) -> Option<LocalFuture<()>> {
+        Some(Box::pin(Timeout::new(time)))
+    }
+
+    /// Sent while the page goes away: `keepalive` lets the request outlive it.
+    fn leave(&self, request: ServerRequest) {
+        let sent =
+            uncached(Method::Post, &request.headers, &request.body).and_then(|init: Init| {
+                set_prop(&init, "keepalive", &true.into());
+                web_sys::Request::new_with_str_and_init(request.path, &init)
+                    .map_err(|e| message(&e))
+            });
+        if let Ok(request) = sent {
+            let done = JsFuture::from(self.window.fetch_with_request(&request));
+            // Nothing waits for it; what became of it is only not reported as unhandled.
+            wasm_bindgen_futures::spawn_local(async move {
+                let _ = done.await;
+            });
+        }
+    }
+}
+
+type Init = web_sys::RequestInit;
+
+/// What every request of such a page is made with.
+fn uncached(method: Method, headers: &[(String, String)], body: &[u8]) -> Result<Init, String> {
+    let init = Init::new();
+    init.set_credentials(web_sys::RequestCredentials::SameOrigin);
+    init.set_mode(web_sys::RequestMode::SameOrigin);
+    init.set_cache(web_sys::RequestCache::NoStore);
+    init.set_redirect(web_sys::RequestRedirect::Error);
+    match method {
+        Method::Get => init.set_method("GET"),
+        Method::Post => {
+            init.set_method("POST");
+            init.set_body(&Uint8Array::from(body));
+        }
+    }
+    let list = web_sys::Headers::new().map_err(|e| message(&e))?;
+    for (name, value) in headers {
+        list.append(name, value).map_err(|e| message(&e))?;
+    }
+    init.set_headers(&list);
+    Ok(init)
+}
+
+/// The answer to a request of a page that runs on its server, its body read as it arrives.
+/// Dropped at any point, the request is aborted.
+async fn answer_of(
+    window: &Window,
+    method: Method,
+    url: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+) -> Result<ServerAnswer, String> {
+    let init = uncached(method, headers, body)?;
+    let abort = Abort(web_sys::AbortController::new().map_err(|e| message(&e))?);
+    init.set_signal(Some(&abort.0.signal()));
+    let request = web_sys::Request::new_with_str_and_init(url, &init).map_err(|e| message(&e))?;
+    let response: web_sys::Response = JsFuture::from(window.fetch_with_request(&request))
+        .await
+        .map_err(|e| message(&e))?
+        .dyn_into()
+        .map_err(|_| "fetch gave no response".to_owned())?;
+    let reader = match response.body() {
+        None => None,
+        Some(stream) => Some(
+            stream
+                .get_reader()
+                .dyn_into()
+                .map_err(|_| "the body has no reader".to_owned())?,
+        ),
+    };
+    Ok(ServerAnswer {
+        status: response.status(),
+        content_type: response.headers().get("content-type").ok().flatten(),
+        body: Box::new(WebBody {
+            reader,
+            reading: None,
+            _abort: abort,
+        }),
+    })
+}
+
+/// Aborts its request when dropped (one that is over is not affected).
+struct Abort(web_sys::AbortController);
+
+impl Drop for Abort {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// A response's body, read chunk by chunk.
+struct WebBody {
+    /// `None` once it ended.
+    reader: Option<web_sys::ReadableStreamDefaultReader>,
+    /// The read that is waited for.
+    reading: Option<JsFuture>,
+    _abort: Abort,
+}
+
+impl AnswerBody for WebBody {
+    fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<Vec<u8>, String>>> {
+        let Some(reader) = &self.reader else {
+            return Poll::Ready(None);
+        };
+        let reading = self
+            .reading
+            .get_or_insert_with(|| JsFuture::from(reader.read()));
+        let read = match Pin::new(reading).poll(cx) {
+            Poll::Ready(read) => read,
+            Poll::Pending => return Poll::Pending,
+        };
+        self.reading = None;
+        let chunk = match read {
+            Ok(chunk) => chunk,
+            Err(e) => {
+                self.reader = None;
+                return Poll::Ready(Some(Err(message(&e))));
+            }
+        };
+        if get_prop(&chunk, "done").is_truthy() {
+            self.reader = None;
+            return Poll::Ready(None);
+        }
+        let bytes = Uint8Array::new(&get_prop(&chunk, "value")).to_vec();
+        Poll::Ready(Some(Ok(bytes)))
+    }
+}
+
+/// A timer: runs its callback once, unless it is dropped first.
+struct Timer {
+    _fire: Closure<dyn FnMut()>,
+    /// `None` when it could not be set.
+    handle: Option<i32>,
+}
+
+impl Timer {
+    fn new(within: Duration, fire: impl FnOnce() + 'static) -> Self {
+        let fire = Closure::once(fire);
+        let ms = i32::try_from(within.as_millis()).unwrap_or(i32::MAX);
+        let handle = web_sys::window().and_then(|w| {
+            w.set_timeout_with_callback_and_timeout_and_arguments_0(
+                fire.as_ref().unchecked_ref(),
+                ms,
+            )
+            .ok()
+        });
+        Self {
+            _fire: fire,
+            handle,
+        }
+    }
+}
+
+impl Drop for Timer {
+    fn drop(&mut self) {
+        if let (Some(handle), Some(w)) = (self.handle, web_sys::window()) {
+            w.clear_timeout_with_handle(handle);
+        }
+    }
+}
+
+/// Resolves once its time passed.
+struct Timeout {
+    slot: Rc<RefCell<Passed>>,
+    _timer: Timer,
+}
+
+#[derive(Default)]
+struct Passed {
+    passed: bool,
+    waker: Option<Waker>,
+}
+
+impl Timeout {
+    fn new(time: Duration) -> Self {
+        let slot = Rc::new(RefCell::new(Passed::default()));
+        let fired = slot.clone();
+        let timer = Timer::new(time, move || {
+            let waker = {
+                let mut s = fired.borrow_mut();
+                s.passed = true;
+                s.waker.take()
+            };
+            if let Some(w) = waker {
+                w.wake();
+            }
+        });
+        Self {
+            slot,
+            _timer: timer,
+        }
+    }
+}
+
+impl Future for Timeout {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let mut s = self.slot.borrow_mut();
+        if s.passed {
+            return Poll::Ready(());
+        }
+        s.waker = Some(cx.waker().clone());
+        Poll::Pending
+    }
+}
+
 // ---- the guest's engine ---------------------------------------------------------------------
 
 /// A guest module the browser compiled, with its interface read from its bytes.
@@ -371,7 +647,7 @@ impl GuestModule for WebModule {
             }
             let worker = match worker {
                 Some(w) => w,
-                None => return Err(StopReason::Engine("the guest's worker was taken".into())),
+                None => return Err(StopReason::Engine("the guest has no worker".into())),
             };
             let link = Rc::new(Link::new(&worker));
             let init = object(&[
@@ -612,22 +888,13 @@ impl Link {
         }
         let timer = {
             let slot = self.slot.clone();
-            let fire = Closure::once(move || {
+            Timer::new(within, move || {
                 let mut s = slot.borrow_mut();
                 s.timed_out = true;
                 if let Some(w) = s.waker.take() {
                     w.wake();
                 }
-            });
-            let ms = i32::try_from(within.as_millis()).unwrap_or(i32::MAX);
-            let handle = web_sys::window().and_then(|w| {
-                w.set_timeout_with_callback_and_timeout_and_arguments_0(
-                    fire.as_ref().unchecked_ref(),
-                    ms,
-                )
-                .ok()
-            });
-            (fire, handle)
+            })
         };
         Next {
             slot: self.slot.clone(),
@@ -635,9 +902,6 @@ impl Link {
         }
     }
 }
-
-/// A timer's callback and, when it was set, its handle.
-type Timer = (Closure<dyn FnMut()>, Option<i32>);
 
 /// A wait for a worker's next message.
 struct Next {
@@ -660,24 +924,8 @@ impl Future for Next {
             }
         };
         drop(s);
-        self.clear();
+        self.timer = None;
         Poll::Ready(reply)
-    }
-}
-
-impl Next {
-    fn clear(&mut self) {
-        if let Some((_fire, Some(handle))) = self.timer.take()
-            && let Some(w) = web_sys::window()
-        {
-            w.clear_timeout_with_handle(handle);
-        }
-    }
-}
-
-impl Drop for Next {
-    fn drop(&mut self) {
-        self.clear();
     }
 }
 

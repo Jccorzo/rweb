@@ -159,5 +159,10 @@ any server whose page has the nodes of the example (`examples/node-pages/src/bas
 ## 8. What this is not
 
 Nothing comes down that no request asked for: what changes on the server without an event shows
-at the page's next request. In an ordinary browser such a page is its HTML first frame, and
-nothing on it responds to input.
+at the page's next request.
+
+In an ordinary browser such a page is its HTML first frame, and nothing on it responds to input,
+unless the HTML loads the wasm shell ([`WEB.md`](WEB.md)). The shell then does what the desktop
+browser does, by the same code, over the same requests: the server needs nothing more in the
+exchange, only the shell's files and the boot data that says it runs the page (`PROTOCOL.md`,
+sections 3.2 and 3.3). The Rust server's HTML loads it; the TypeScript one's does not.

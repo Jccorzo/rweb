@@ -125,8 +125,8 @@ ordinary browser (below, and [`WEB.md`](WEB.md)).
   Another origin's `GET`, the clipboard and the file picker are answered `unsupported`. A site
   that sets a Content Security Policy needs `script-src 'self' 'wasm-unsafe-eval'`,
   `worker-src blob:` (the worker starts from a `blob:` URL of the loader's own text; the
-  policy then also lets any other script on the page start a worker from a `blob:` URL) and
-  `connect-src 'self'` for the shell.
+  policy then also lets any other script on the page start a worker from a `blob:` URL; a page
+  driven by its server needs no worker) and `connect-src 'self'` for the shell.
 - **Compiling is bounded by the module's size and by how many run at once.** The browser
   process has one engine, and the engine compiles one module at a time, on all cores but one
   (one stays free for drawing); the others wait their turn, first come first served, and a page
@@ -181,6 +181,18 @@ more. Every output passes the same reader, limits and grant check; a request for
 the route header did not list stops the page, and an elevated one asks the user. A server that
 never ends an answer is cut off by the time bound, and one that always says its work goes on
 gets one small request at a time for as long as the page is open.
+
+**In an ordinary browser** the wasm shell is the client ([`WEB.md`](WEB.md)), by the same code for
+the exchange and its checks as the rweb browser's: what comes down is checked as any guest's
+output, and what the web cannot carry out is answered `unsupported`. The page's HTML starts no
+instance and holds no token, so neither a cache nor a reader of the HTML has one; the token comes in
+the page's stream, which the shell asks for itself and keeps out of the browser's cache, and stays in
+the shell's memory. The browser sets `Origin` on each events request, so the server's check stands
+against other sites' pages there too. **Any other script of the page can act on it**: it can read the
+stream as the shell does, and send events with the user's cookies, as it can already call the
+page's server functions. A page the server no longer has is loaded again once per navigation;
+what says that it was is a mark in the tab's session storage, which such a script can remove, so
+that the page is loaded again once more, as the script could do by itself.
 
 **What it learns** that a guest's server would not: every click, when it is made, and the answers
 to the page's requests, such as what a granted clipboard read or a picked file holds. A guest

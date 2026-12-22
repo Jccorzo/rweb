@@ -98,8 +98,8 @@ impl RuntimeLimits {
         max_model_bytes: rweb_3d::loader::GltfLimits::DEFAULT.max_file_bytes,
         guest: crate::guest::GuestLimits::DEFAULT,
         ahead: crate::ahead::AheadLimits::DEFAULT,
-        server_answer_time: std::time::Duration::from_secs(30),
-        max_answer_outputs: 64,
+        server_answer_time: rweb_host::server_page::ANSWER_TIME,
+        max_answer_outputs: rweb_view::guest::answer::AnswerLimits::DEFAULT.max_outputs,
     };
 
     /// With different frame decoder bounds.

@@ -1,19 +1,24 @@
 //! The rweb wasm shell: the small host that makes an rweb page interactive in an ordinary
-//! browser by running the page's guest module (`docs/GUEST.md`) with the browser's own
-//! WebAssembly.
+//! browser: by running the page's guest module (`docs/GUEST.md`) with the browser's own
+//! WebAssembly, or by exchanging events and view batches with the server that runs the page.
 //!
-//! A page's HTML is complete without it. The server loads the shell only on a page a guest runs
-//! (an interactive page whose module it serves); the page's head preloads the shell and the
-//! module, and `boot.js` starts the shell. The shell then
+//! A page's HTML is complete without it. The server loads the shell only on an interactive page
+//! something runs (a guest whose module it serves, or the server itself); the page's head
+//! preloads the shell and the module, if there is one, and `boot.js` starts the shell. The shell
+//! then
 //!
 //! 1. reads the page's boot data ([`boot`]): the route, the capabilities, the first frame's
-//!    exact bytes and the guest (its module, size, contract and levels, and input);
+//!    exact bytes and what runs the page (for a guest its module, size, contract and levels, and
+//!    input);
 //! 2. takes over the first frame the server wrote into `<main>` ([`dom::adoption`]): each node
 //!    id is bound to the DOM node already there, and nothing is rebuilt; clicks made meanwhile
 //!    wait;
 //! 3. compiles the module from its address with the browser's streaming compile, and runs it in
 //!    a dedicated worker, one call at a time, each bounded in time (the worker is ended when a
 //!    call runs too long) and checked for memory after it (`web`, on wasm32);
+//!    A page that runs on its server has neither: the shell asks for the page's frame stream,
+//!    which makes its instance there, and the instance is the guest, its calls carried by
+//!    requests, by the rules every client shares (`rweb_host::server_page`);
 //! 4. drives the guest with the host core every rweb host shares (`rweb_host::guest`): the same
 //!    lifecycle, limits and output checks as the client runtime; takes the page over by the
 //!    rweb browser's rules ([`shell`]); replays its view batches on the DOM ([`dom`]); and
@@ -36,7 +41,7 @@ pub mod shell;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
-pub use boot::{BootData, BootError, BootGuest};
+pub use boot::{BootData, BootError, BootGuest, BootRuns};
 pub use dom::DomNode;
 pub use mount::Mount;
 pub use platform::{Method, Platform, WebRequest, WebResponse};

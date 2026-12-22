@@ -3,10 +3,11 @@
 Every rweb page is complete HTML (`docs/PROTOCOL.md` section 3.2). In an ordinary browser, the
 **wasm shell** (`apps/rweb-wasm-shell`) makes an interactive page interactive: a small host
 that runs the page's **guest module** (`docs/GUEST.md`) with the browser's own WebAssembly, in
-a dedicated worker, and applies the view batches it hands back to the DOM the server wrote. A
-server opts in by serving the shell's files (it serves an app with
-interactive pages only with a guest module for them); without the shell's files, or with
-scripting off, the HTML is the page.
+a dedicated worker, or, for a page whose logic stays on its server, exchanges events with that
+server; and that applies the view batches either hands back to the DOM the server wrote. A
+server opts in by serving the shell's files (it serves an app with interactive pages only with
+a guest module for them, or driving them itself); without the shell's files, or with scripting
+off, the HTML is the page.
 
 ```text
 cargo run -p rweb-guest-build -- rweb-example-orders-guest
@@ -15,6 +16,7 @@ cargo run -p rweb-shell-build -- \
     target/wasm32-unknown-unknown/shell/rweb_wasm_shell.wasm target/rweb-shell
 RWEB_SHELL_DIR=target/rweb-shell cargo run -p rweb-example-orders
 # then open http://127.0.0.1:3000/orders/1/actions, or /orders/1/delivery (a form)
+# with RWEB_SERVER_DRIVEN=1 too, /orders/1/actions runs on the server: no module goes out for it
 ```
 
 In a server of your own: `ServerConfig::default().with_shell(ShellAssets::from_dir(dir)?)` and
@@ -23,25 +25,29 @@ In a server of your own: `ServerConfig::default().with_shell(ShellAssets::from_d
 ## Which pages load it
 
 The server puts the shell on a page only when the shell would run there: an interactive page
-whose route the guest module serves, with its first frame in `<main>` when the server rendered
-one (`docs/PROTOCOL.md` section 4.8). Everything else loads no script at all:
+whose route the guest module serves, or that the server drives, with its first frame in
+`<main>` when the server rendered one (`docs/PROTOCOL.md` section 4.8). Everything else loads
+no script at all:
 
 | Page | What the browser gets |
 |---|---|
 | Interactive, with a guest module for its route | The first frame in `<main>`; the head preloads the guest module and the shell; the shell takes the page over. A page with no first frame (its render failed, or it has no Rust body, as `examples/zig-guest`) has the document HTML in `<main>` until the guest's first snapshot replaces it. |
 | Interactive, no guest module | Not served by the reference server, which does not start while an interactive page has no module. Another server's such page is the first frame, with no script; its buttons do nothing. |
-| Interactive, driven by its server | The first frame in `<main>`, with no script; its buttons do nothing. The shell does not send a page's events up (`docs/PROTOCOL.md`, section 11). |
+| Interactive, driven by its server | The first frame in `<main>`; the head preloads the shell, and no module; the shell takes the page over and exchanges its events with the server ("A page driven by its server", below). |
 | Document | The document, no script. |
 | 3D scene | The server's HTML, no script (the shell does not draw scenes). |
 | Error page | The server's HTML, no script. |
 
 The rweb browser asks for frame streams instead (`docs/PROTOCOL.md` section 4.3) and runs the
-same guest modules. The shell decodes no frame stream: it starts from the page's HTML and its
-boot data (below), so it has no outcome for a stream of another protocol major
-(`docs/PROTOCOL.md` section 6). Boot data it cannot read, from any server, keeps the server's
-HTML.
+same guest modules. The shell starts from the page's HTML and its boot data (below), and reads a
+frame stream only of a page its server drives: a stream it cannot read, one of another protocol
+major (`docs/PROTOCOL.md` section 6) among them, leaves the server's HTML with a notice. Boot
+data it cannot read, from any server, keeps the server's HTML.
 
 ## How a page starts
+
+What follows is a page a guest runs; where a page driven by its server differs, the next
+section says so.
 
 1. The head preloads the guest module (`<link rel="preload" href="/_rweb/guest/<hash>"
    as="fetch" type="application/wasm" crossorigin>`), then the shell's glue and module, then
@@ -87,7 +93,7 @@ HTML.
    applied to the tree and replayed on the DOM; its requests are carried out (below).
 
 The shell's life is one value (`shell::ShellState`: idle, kept, waiting, running, stopped,
-reloading, leaving) moved in one place (`ShellState::apply`); the guest's own life is the
+reloading, leaving, left) moved in one place (`ShellState::apply`); the guest's own life is the
 contract's (`rweb_host::guest::GuestState`), moved by the same driver the rweb browser uses
 (`rweb_host::guest::GuestDriver`). Every failure ends in a state with the page still usable:
 
@@ -103,6 +109,53 @@ contract's (`rweb_host::guest::GuestState`), moved by the same driver the rweb b
 
 A notice is a `<div class="rweb-notice" role="status">` put before `<main>`. The classes are
 there for the site's own CSS; the shell adds no stylesheet.
+
+## A page driven by its server
+
+The page's logic runs on the server (`docs/PROTOCOL.md`, section 11): the shell sends the
+page's events up and draws what comes back. No module and no worker are asked for: the head
+names none, the boot data says `"runs":"server"` in place of a guest, and a load's requests are
+the HTML, the shell's files and the page's frame stream.
+
+How such a page is driven is defined once for every client, in `rweb_host::server_page`: the
+requests and their numbers, one of them on its way at a time, a lost answer asked for once more,
+what an answer may hold, its bounds, and when the page is over. The rweb browser and the shell
+both call it. The page's instance on the server is a guest to them like any other, whose calls
+are carried by requests, so its output meets the same reader, limits and grants, its events wait
+in the same bounded queue, and a request the web cannot carry out (below) is answered
+`unsupported`. The shell supplies the requests (`fetch`), a response's body as it arrives, a
+timer, and the DOM.
+
+1. The HTML starts nothing on the server and carries no name of an instance, so a reader who
+   only looks at it, and a cache that keeps it, cost the server nothing.
+2. The shell adopts the first frame as above; what the user does then waits.
+3. It asks for the page at the location's own address, as a frame stream. That request makes the
+   page's instance, and the stream brings the page's grants, the instance's first frame and its
+   name. The stream's first frame is compared with the one adopted, as a guest's first snapshot
+   is: normally they are the same and nothing is redrawn, and then the page is live and the
+   clicks that waited go up in the first events request, in order.
+4. Each events request is a `POST` to `/_rweb/page` on the page's origin with its cookies. Its
+   answer is read as it arrives. Requests of this kind are never answered from the browser's
+   cache, and a redirect is a failure, not followed.
+
+| What happens | What the page shows |
+|---|---|
+| The stream cannot be fetched, is not one, holds an error or another page, or is not in within the time bound | The server's HTML, with a notice ("This page could not start: …"). |
+| An answer is lost or late | Nothing yet: it is asked for once more under the same number, and the server does not apply its events twice. Lost again, the page stops at its last frame, with a notice. |
+| An answer is malformed, too large, or asks for what the page was not granted | Its last good frame, with a notice. |
+| A batch in it the view reader refuses | The last good frame; a whole frame is asked for. |
+| The server ended the page, or refuses the user | Its last frame, with a notice. |
+| The server no longer has the page (`410`: it restarted, or the page was idle too long) | The page is loaded again, once, and the new one says that it was started again. When the server does not have that one either, it stays, not interactive, with a notice. |
+| The user leaves the page | The server is told, best effort (a `keepalive` request as the browser hides the page); one that is not told lets the page go after its idle bound. Shown again from the browser's memory, the page is loaded again. |
+
+"Once" is once per navigation: the page that is loaded again finds a mark in the tab's session
+storage and takes it away, so a later load by the user starts anew. In a browser that keeps no
+session storage such a page is not loaded again at all, since a second time could not be told
+from the first.
+
+Not here: what the server draws without an event of the page (section 11 of the protocol has no
+such thing), and a page that goes on while the browser is offline: its events are lost with
+their second try. Such pages have been run only in Chrome; other browsers are not verified.
 
 ## The worker
 
@@ -127,7 +180,9 @@ bytes and numbers above, each checked against its limit.
 
 ## Limits on the web
 
-The web host keeps the contract's limits (`GuestLimits::DEFAULT`, `docs/GUEST.md` section 6)
+For a page driven by its server the limits are those of the rules both clients share
+(`docs/RUNTIME.md`, "Server-driven pages"); the shell adds none. For a guest it runs, the web
+host keeps the contract's limits (`GuestLimits::DEFAULT`, `docs/GUEST.md` section 6)
 with the browser's means; where the browser cannot do what Wasmtime does, it says so here and
 in `docs/GUEST.md`:
 
@@ -148,7 +203,7 @@ in `docs/GUEST.md`:
 
 ## Requests
 
-What the guest asks (`docs/GUEST.md`, section 4), on the web. The capability is the one the
+What the guest asks (`docs/GUEST.md`, section 4), on the web, wherever the guest runs. The capability is the one the
 request needs; the shell grants those the boot data lists (the server's choice for the page)
 and shows no prompt. A request without its capability stops the guest (`ungranted`), as on
 every host.
@@ -309,10 +364,13 @@ action that works without scripts is a later step.
 
 ## Content Security Policy
 
-The shell adds no policy. A site that sets one needs, for the shell: `script-src 'self'
-'wasm-unsafe-eval'` (the shell's module and the guest's are compiled by the page),
-`worker-src blob:` (the guest's worker starts from a `blob:` URL of the loader's own text), and
-`connect-src 'self'` (the module, server functions and origin requests).
+The shell adds no policy. A site that sets one needs, for the shell:
+
+| Directive | A page a guest runs | A page driven by its server |
+|---|---|---|
+| `script-src 'self' 'wasm-unsafe-eval'` | the loader and the glue; the shell's module and the guest's are compiled by the page | the same, without a guest's module |
+| `connect-src 'self'` | the modules, server functions and origin requests | the shell's module, the page's stream, its events and origin requests |
+| `worker-src blob:` | the guest's worker starts from a `blob:` URL of the loader's own text | not needed |
 
 ## `unsafe` and the generated glue
 
@@ -339,8 +397,16 @@ server's HTML, the DOM and the tree of the example's form page agree, taken over
 nothing and after changes; that what was typed before the shell and before the guest is kept and
 reported once; that a submit made then waits; that typing while a server's answer is held loses
 nothing and the pending button does not submit; that a late write, or one to the input in use,
-does not show; that a composition is left alone; and that a refused change goes back. The shell's state and the DOM
-model have unit tests. The server's side is tested in `crates/rweb-server/tests/guest_module.rs`
+does not show; that a composition is left alone; and that a refused change goes back. For a page
+driven by its server, against the example's server in the same process with every answer in the
+test's hand: that nothing is redrawn, compiled or fetched beside the exchange; that clicks made
+before it is live, or while an answer is held, go up in order, once each; that a lost answer's
+click is not applied twice; that a page the server lost is loaded again once and says so, and
+stays when it is lost again; that hostile streams and answers, one that never ends among them,
+end at the last good frame; and that a page left, live or not yet, is not kept on the server and
+takes nothing that was on its way. The shell's state and the DOM
+model have unit tests; the rules both clients share are tested in
+`crates/rweb-host/tests/server_page.rs`. The server's side is tested in `crates/rweb-server/tests/guest_module.rs`
 and `examples/orders/tests/shell.rs`.
 
 The browser glue is checked in headless Chrome: `cargo run --release -p rweb-bench --
@@ -355,7 +421,15 @@ loads no script; that the example's form, typed into with the keyboard while the
 the shell, then the guest, then the server's answer, keeps every character and the caret, submits
 once on Enter with its button busy, takes text composed with an input method once, saves with the
 button, and without scripts shows and submits nothing; and that a guest that loops forever on a
-click is stopped with its frame and a notice while the page still answers. Then it runs the Zig
+click is stopped with its frame and a notice while the page still answers. It loads the
+interactive page driven by its server too: that load's requests are the page, the shell's files
+and the page's stream, with no module and no worker; a click changes the text node in place;
+clicks made while the check holds the stream, or an answer, go up in order, once each; an answer
+the check loses is asked for again, its click not applied twice; a page the server dropped is
+loaded again once;
+malformed, oversized and endless answers put in place of the server's stop the page at its last
+frame (its time bound passes when the check says so); and leaving the page is told to the
+server, and going back to it makes it live. Then it runs the Zig
 guest example's server
 (`examples/zig-guest`, `cargo build --release -p rweb-example-zig-guest`; `--zig-server` names
 another binary): its page has no first frame in its HTML, the guest draws it, counts and resets
@@ -367,7 +441,9 @@ Chrome; other browsers are not checked by any tool here.
 ## Gaps
 
 - 3D scene pages are not drawn by the shell; their HTML is the page.
-- A page that has no guest module is HTML only in an ordinary browser.
+- A page that has no guest module and is not driven by its server is HTML only in an ordinary
+  browser.
+- A page driven by its server shows nothing the server did not draw for an event of the page.
 - The store lasts as long as the page, not across loads.
 - Links and history are full page loads.
 - `cross-origin get`, the clipboard and the file picker are `unsupported` (they would need a

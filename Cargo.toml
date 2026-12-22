@@ -74,7 +74,7 @@ tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 #   client).
 getrandom = { version = "0.4.4", default-features = false }
 
-# The client runtime. Each builds for wasm32-unknown-unknown:
+# The client runtime and the guest host's core. Each builds for wasm32-unknown-unknown:
 # - ruzstd decodes compressed frames in pure Rust (the zstd crate binds the C library, which
 #   does not build for wasm32-unknown-unknown without a C toolchain for it).
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }

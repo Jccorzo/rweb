@@ -141,10 +141,10 @@ A page without a loader has an empty document: its title is the path, it has no 
 and its Markdown is a single line break. An error page's document has the status's reason
 phrase (`Not Found`) as its title and as a level-1 heading, then the message as a paragraph.
 
-When the server has a wasm shell (section 3.3) and a guest module (section 3.4) for an
-interactive page's route, and the page's input encodes, the page loads the shell. Its
-head, after the `alternate` link, preloads the module and the shell and loads the shell's
-entry:
+When the server has a wasm shell (section 3.3) and something runs the interactive page, the
+page loads the shell. What runs it is a guest module (section 3.4) that serves the page's route,
+when the page's input encodes, or the server itself (section 11). The head, after the
+`alternate` link, preloads the module and the shell and loads the shell's entry:
 
 ```html
 <link rel="preload" href="/_rweb/guest/<module hash>" as="fetch" type="application/wasm" crossorigin>
@@ -155,7 +155,8 @@ entry:
 
 one `modulepreload` per other script of the shell and one `preload` per module of the shell,
 then the entry `boot.js`: everything the shell loads, so none of it waits for a script to run.
-Its body ends with the boot data:
+A page the server drives has no module to preload; the rest is the same. The body ends with the
+boot data:
 
 ```html
 <script type="application/json" id="rweb-boot">{"route":"/orders/{id}/actions","capabilities":0,"frame":"<base64url>","guest":{"module":"<64 hex digits>","size":<bytes>,"contract":1,"level":2,"input":"<base64url>"}}</script>
@@ -168,16 +169,21 @@ Its body ends with the boot data:
   uncompressed), so the shell can take the DOM over without rendering it;
 - `guest`: the module (its BLAKE3 hash as 64 lowercase hex digits, its size in bytes, its
   contract and vocabulary levels, as in the `GUEST_MODULE` frame, section 4.7) and `input`, the
-  page's guest input (the `GUEST_INPUT` frame's payload, section 4.7).
+  page's guest input (the `GUEST_INPUT` frame's payload, section 4.7);
+- `runs`: `"server"`, in place of `guest`, on a page the server drives. A page has exactly one
+  of the two.
+
+The HTML of a page the server drives makes no instance and names none: its first frame is
+rendered as any page's, and the shell asks for the page's frame stream (section 4.10), which
+makes the instance and brings its token, then follows section 11.
 
 Byte strings are unpadded base64url. Strings in the JSON escape `<`, `>`, `&`, U+2028 and U+2029
 as `\uXXXX`, so no value can close the element. The shell reads the page's module and input
 from here. Module scripts run after the document is parsed, so the boot data is there when the
 shell starts.
 
-Every other page has no script at all: documents, scenes, interactive pages without a guest
-module or driven by their server (section 11), error pages, and every page of a server without a
-shell.
+Every other page has no script at all: documents, scenes, interactive pages that nothing runs,
+error pages, and every page of a server without a shell.
 With or without the shell, the page's HTML is complete without scripting.
 
 ### 3.3 The wasm shell's files
@@ -849,9 +855,10 @@ another is malformed (`400`).
   a snapshot first.
 
 [`SERVER_DRIVEN.md`](SERVER_DRIVEN.md) takes one through it, with the bytes of an exchange and
-the choices this section leaves. It needs neither WebAssembly nor server functions over HTTP. Not in the protocol: anything the
-server sends without a request, and running such a page in an ordinary browser, where it is its
-HTML first frame, not interactive (section 3.2).
+the choices this section leaves. It needs neither WebAssembly nor server functions over HTTP. In an
+ordinary browser the wasm shell is the client of this section, by the same rules as the rweb
+browser, on a page whose HTML loads it; without a shell such a page is its HTML first frame, not
+interactive (section 3.2). Not in the protocol: anything the server sends without a request.
 
 ### 11.8 Forms: what a server does with edit counts
 
