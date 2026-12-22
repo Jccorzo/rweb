@@ -6,7 +6,7 @@ import { test } from "node:test";
 
 import type { Desc } from "../src/build.js";
 import { ManualClock } from "../src/clock.js";
-import { box, button, checkbox, disclosure, form, paragraph, strong, text, text_input } from "../src/elements.js";
+import { box, button, checkbox, disclosure, form, list, list_rest, paragraph, row, scroll, strong, text, text_input } from "../src/elements.js";
 import { ViewError } from "../src/errors.js";
 import { treeHtml } from "../src/html.js";
 import { DEFAULT_LIMITS } from "../src/limits.js";
@@ -65,6 +65,23 @@ test("a disclosure that toggles no node it can is refused, and so is a patch tha
   refuses(page(), "bad_toggle", p);
   refuses(page(box({})), "bad_toggle", p);
   assert.deepEqual(p.render(page(box({ key: "more" }))).ops, []);
+});
+
+test("a disclosure of a list or in a row comes and goes with it", () => {
+  const more = (i: number) => [disclosure({ toggles: `more-${i}` }, text("More")), box({ key: `more-${i}` })];
+  const page = (toggles: string, first: number) =>
+    box(
+      {},
+      disclosure({ toggles }, text("Rows")),
+      scroll({ key: "area" }, list({ key: "rows", total_rows: 9, row_height: 20 }, row({ key: `row-${first}`, row_index: first }, ...more(first)), list_rest({ key: "rest" }))),
+    );
+  for (const [toggles, stays] of [["area", true], ["rows", true], ["rest", true], ["row-1", false]] as const) {
+    const p = new Producer();
+    p.render(page(toggles, 1));
+    // Another row in the place of the first, with a disclosure of its own.
+    if (stays) p.render(page(toggles, 2));
+    else refuses(page(toggles, 2), "bad_toggle", p);
+  }
 });
 
 test("a key somebody else does something with, or that is none, is refused", () => {

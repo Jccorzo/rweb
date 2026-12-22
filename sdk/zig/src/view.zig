@@ -1186,6 +1186,37 @@ test "a disclosure names one node it can hide, as a reader checks it" {
     try testing.expectError(error.TooManyDisclosures, t.check());
 }
 
+test "a disclosure of a list or in a row comes and goes with it, as a reader checks it" {
+    var t = Tree.init(testing.allocator, .{});
+    defer t.deinit();
+    const root = try t.create(.box);
+    try t.setRoot(root);
+    const outside = try t.create(.disclosure);
+    try t.append(root, outside);
+    try t.set(outside, &.{.{ .toggles = "rows" }});
+    const list = try t.create(.list);
+    try t.append(root, list);
+    try t.set(list, &.{ .{ .key = "rows" }, .{ .total_rows = 2 }, .{ .row_height = 20 } });
+    const row = try t.create(.row);
+    try t.append(list, row);
+    try t.set(row, &.{ .{ .key = "row" }, .{ .row_index = 0 } });
+    const inside = try t.create(.disclosure);
+    try t.append(row, inside);
+    try t.set(inside, &.{.{ .toggles = "more" }});
+    const more = try t.create(.box);
+    try t.append(row, more);
+    try t.set(more, &.{.{ .key = "more" }});
+    try t.append(list, try t.create(.list_rest));
+    try t.check();
+    // One outside the list may toggle its row, and is left with nothing when the row goes.
+    try t.set(outside, &.{.{ .toggles = "row" }});
+    try t.check();
+    try t.remove(row);
+    try testing.expectError(error.BadToggle, t.check());
+    try t.set(outside, &.{.{ .toggles = "rows" }});
+    try t.check();
+}
+
 test "a page binds no key it may not, as a reader checks it" {
     var t = Tree.init(testing.allocator, .{ .max_shortcuts = 1 });
     defer t.deinit();

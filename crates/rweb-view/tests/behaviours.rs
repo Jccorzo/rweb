@@ -1,6 +1,7 @@
 //! What a page declares and the browser carries out (`docs/VIEW.md`, section 17): what a tree
 //! accepts of it, and what a reader makes of it. One test per rule: each fails without its code.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use rweb_view::behaviour::{
@@ -712,6 +713,138 @@ fn a_disclosure_is_a_button_and_its_html_hides_nothing() {
          <button data-rweb-node=\"11\" class=\"rweb-button\" data-rweb-id=\"panel\" \
          type=\"button\" disabled></button></div>"
     );
+}
+
+// ---- what scrolls ---------------------------------------------------------------------------
+
+/// Three closed disclosures, of a scroll container (10), of the long list in it (20) and of that
+/// one's first row (21), which has a button (22). Its next row (23) has a disclosure (24) of a box
+/// beside it (25) with another button (26).
+const SCROLLED: &str = r#"
+create 1 box
+root 1
+create 2 disclosure fallback=box
+set 2 toggles="area"
+insert 1 0 2
+create 3 disclosure fallback=box
+set 3 toggles="rows"
+insert 1 1 3
+create 4 disclosure fallback=box
+set 4 toggles="first"
+insert 1 2 4
+create 10 scroll fallback=box
+set 10 key="area"
+insert 1 3 10
+create 20 list fallback=box
+set 20 key="rows" total_rows=100 row_height=20
+insert 10 0 20
+create 21 row fallback=box
+set 21 key="first" row_index=0
+insert 20 0 21
+create 22 button fallback=box
+insert 21 0 22
+create 23 row fallback=box
+set 23 row_index=1
+insert 20 1 23
+create 24 disclosure fallback=box
+set 24 toggles="more"
+insert 23 0 24
+create 25 box
+set 25 key="more"
+insert 23 1 25
+create 26 button fallback=box
+insert 25 0 26
+create 29 list_rest fallback=box
+insert 20 2 29
+"#;
+
+#[test]
+fn a_disclosure_shows_and_hides_a_container_a_list_and_a_row() {
+    let mut p = Page::of(SCROLLED);
+    assert_eq!(p.hidden(), [10, 20, 21, 25]);
+    // A container is not in the order of the focus itself: whether it takes it follows from how
+    // much of it shows, which nothing here knows.
+    assert_eq!(p.focus_order(), [2, 3, 4]);
+    for (disclosure, hidden, focus) in [
+        (2, &[20, 21, 25][..], &[2, 3, 4][..]),
+        (3, &[21, 25], &[2, 3, 4, 24]),
+        (24, &[21], &[2, 3, 4, 24, 26]),
+        (4, &[], &[2, 3, 4, 22, 24, 26]),
+        (2, &[10], &[2, 3, 4]),
+    ] {
+        p.act(Action::Activate(id(disclosure))).unwrap();
+        assert_eq!(p.hidden(), hidden, "{disclosure}");
+        assert_eq!(p.focus_order(), focus, "{disclosure}");
+    }
+    assert!(!p.controls.is_shown(&p.tree, id(20)));
+}
+
+#[test]
+fn a_disclosure_comes_and_goes_with_the_row_that_has_what_it_toggles() {
+    let mut p = Page::of(SCROLLED);
+    p.act(Action::Activate(id(24))).unwrap();
+    // One outside the row is left with nothing to toggle.
+    assert_eq!(
+        p.patch("remove 21").unwrap_err().kind,
+        ErrorKind::BadToggle {
+            node: id(4),
+            why: ToggleError::Missing
+        }
+    );
+    p.patch("remove 23").unwrap();
+    assert_eq!(p.hidden(), [10, 20, 21]);
+    // The row comes back, as its page writes it: it is another node, that nobody opened.
+    p.patch(
+        "create 33 row fallback=box
+         set 33 row_index=1
+         insert 20 1 33
+         create 34 disclosure fallback=box
+         set 34 toggles=\"more\"
+         insert 33 0 34
+         create 35 box
+         set 35 key=\"more\"
+         insert 33 1 35",
+    )
+    .unwrap();
+    assert_eq!(p.hidden(), [10, 20, 21, 35]);
+}
+
+#[test]
+fn what_is_open_among_what_scrolls_stays_when_the_page_is_started_again() {
+    let mut p = Page::of(SCROLLED);
+    for disclosure in [2, 3, 4, 24] {
+        p.act(Action::Activate(id(disclosure))).unwrap();
+    }
+    // Rows and lists come from the page: what is open among them is nothing the user entered.
+    assert!(!p.controls.has_entries());
+    let entered = p.controls.entered(&p.tree).unwrap();
+    // The fresh page holds the first row alone.
+    let mut fresh = page(SCROLLED);
+    patch(&mut fresh, "remove 23", &Limits::DEFAULT).unwrap();
+    let again = p.controls.restarted(&p.tree, &fresh);
+    assert_eq!(again.controls.hidden(&fresh), BTreeSet::new());
+    let apart = Controls::restarted_from(&entered, &fresh, &Limits::DEFAULT).unwrap();
+    assert_eq!(apart.controls, again.controls);
+    assert_eq!((again.left, apart.left), (vec![], vec![]));
+}
+
+#[test]
+fn what_scrolls_has_the_styles_of_states_as_any_box() {
+    let mut t = page(SCROLLED);
+    for n in [10, 20, 21, 29] {
+        let styled = format!("set {n} hover_background=#eeeeeeff focus_opacity=90");
+        patch(&mut t, &styled, &Limits::DEFAULT).unwrap();
+        let node = t.get(id(n)).unwrap();
+        let hovered = StateStyle::laid(node.kind(), node.props(), |s| s == State::Hover);
+        assert_eq!(hovered.background, Some(Color::from_rgba(0xeeee_eeff)));
+        let out = html::tree(&t);
+        let (_, tag) = out
+            .split_once(&format!("<div data-rweb-node=\"{n}\""))
+            .unwrap();
+        let (tag, _) = tag.split_once('>').unwrap();
+        let css = "--rweb-hover-background:#eeeeee;--rweb-focus-opacity:90%;";
+        assert!(tag.contains(css), "{tag}");
+    }
 }
 
 // ---- the quiet time of a text input ---------------------------------------------------------

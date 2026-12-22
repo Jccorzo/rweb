@@ -1152,7 +1152,10 @@ or the container it is in.
   the user can go on for two more before they see empty room;
 - sends at most one per drawn frame, never one for what it already asked for, and does not hold a
   new range back while an answer for another is on its way. Of two that wait in the queue for the
-  same list only the newer is sent (section 14).
+  same list only the newer is sent (section 14);
+- leaves a list that is hidden (section 17) alone, itself or with what it is in: none of it is in
+  view, so it needs no rows, and the heights of its rows stay as they were measured. It is looked
+  at again once it shows. A row that is hidden in a list that is not has no height.
 
 The page answers with a patch like any other: it renders the rows of the range it was told, and
 the producer sends the rows that are new and removes those that are gone. A row keeps its node
@@ -1220,9 +1223,10 @@ every state.
 - An opacity is a whole number from 0 to 100, and draws the node with all that is in it.
 - The page is not told that a state holds, and cannot ask.
 
-Which states a node can be in follows from what it is: any box can be under the pointer or
-pressed; only what takes the focus can have it, and only a button or a control can be disabled. A
-style for a state a node is never in does nothing. The focus also keeps the look the browser gives
+Which states a node can be in follows from what it is: any box, a `scroll`, a `list` and a `row`
+among them, can be under the pointer or pressed; only what takes the focus can have it, and only a
+button or a control can be disabled. A scroll container takes the focus while it holds more than it
+shows and nothing in it takes it. A style for a state a node is never in does nothing. The focus also keeps the look the browser gives
 it: a page can add to how it shows and cannot take it away.
 
 ### Disclosures
@@ -1246,6 +1250,12 @@ the page takes no part.
 - **What it may name** is checked with every batch that could change it (section 3, check 13), so a
   tree never holds a disclosure that toggles nothing, itself or what it is in. A page that removes a
   node removes or changes its disclosure in the same batch.
+- **What scrolls** is named like any other node: a `scroll`, a `list`, one `row` of it. A hidden list
+  asks for no rows. The rows of a list come and go as the user scrolls, so a disclosure and what it
+  toggles belong in the same row, where they come and go together. One left outside the row toggles
+  nothing once the row is gone, and that batch is refused. A row that comes back is another node: its
+  disclosure starts as the page writes it, and a page that wants to remember what was open asks to be
+  told.
 - **Two disclosures may each be in what the other toggles.** What is hidden follows from which are
   closed, and from nothing else, so nothing goes round: with both closed both are hidden, and only a
   write of the page shows one again.
@@ -1314,9 +1324,13 @@ other node it does nothing.
   composes. A key held down counts once.
 - **Which node.** The first, in the order of the tree, that names the key and that the user could
   click: not one that is disabled, pending or hidden. So a page may name one key in several places of
-  which it shows one.
+  which it shows one. One that is scrolled out of view counts, and nothing scrolls to it; a row that
+  the list does not hold has no key.
 - **The key goes no further.** A key that activates a node does nothing else: `secondary-enter` in a text
   input is no Enter there. A key that activates none is as if the page had not named it.
+- **What has the focus keeps its own keys.** Enter and Space activate a button, a disclosure or a
+  clickable box that has the focus, whatever it is inside of, and scroll nothing. The other keys that
+  scroll do, from there outwards (section 16): they are nobody's to bind.
 - **It is a click in every way.** Before the page's code runs it waits as a click does, and a report that
   waits for its quiet time is sent before it.
 - **For assistive technology** the node says its key.

@@ -1169,7 +1169,9 @@ impl Controls {
         focusable(tree, id) && self.is_shown(tree, id)
     }
 
-    /// The nodes of `tree` that can take the focus now, in tree order: the order it moves in.
+    /// The nodes of `tree` that can take the focus now, in tree order: the order it moves in. A
+    /// scroll container is not among them: whether it takes the focus too, to be scrolled with the
+    /// keyboard, follows from how it is laid out, and is its reader's to say.
     pub fn focus_order(&self, tree: &Tree) -> Vec<NodeId> {
         let hidden = self.hidden(tree);
         let mut out = Vec::new();
