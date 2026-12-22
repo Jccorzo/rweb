@@ -1,0 +1,24 @@
+{
+  "name": "rweb-sdk",
+  "version": "0.1.0",
+  "description": "The rweb view format's producer side in TypeScript, and pages served from Node's http module.",
+  "private": true,
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "exports": {
+    ".": "./dist/src/index.js"
+  },
+  "scripts": {
+    "generate": "tsc -p tsconfig.generate.json && node dist/scripts/generate-vocabulary.js",
+    "build": "tsc -p . && tsc -p ../../examples/node-pages",
+    "check-generated": "tsc -p tsconfig.generate.json && node dist/scripts/generate-vocabulary.js --check",
+    "test": "npm run build && node --test dist/test/"
+  },
+  "devDependencies": {
+    "@types/node": "20.8.2",
+    "typescript": "6.0.3"
+  }
+}
