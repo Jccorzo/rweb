@@ -42,6 +42,19 @@ impl Default for MaterialSpec {
     }
 }
 
+/// A PNG file of `width` × `height` RGBA8 pixels; empty when `rgba` is not that many.
+pub fn png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+    use image::ImageEncoder;
+    let mut png = Vec::new();
+    let ok = image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(rgba, width, height, image::ExtendedColorType::Rgba8)
+        .is_ok();
+    if !ok {
+        png.clear();
+    }
+    png
+}
+
 /// Builds a `.glb` in memory. See the module documentation.
 #[derive(Debug, Default)]
 pub struct GlbBuilder {
@@ -102,15 +115,7 @@ impl GlbBuilder {
 
     /// Adds an RGBA8 image, encoded as PNG. Returns its image index.
     pub fn image_png(&mut self, width: u32, height: u32, rgba: &[u8]) -> usize {
-        use image::ImageEncoder;
-        let mut png = Vec::new();
-        let ok = image::codecs::png::PngEncoder::new(&mut png)
-            .write_image(rgba, width, height, image::ExtendedColorType::Rgba8)
-            .is_ok();
-        if !ok {
-            png.clear();
-        }
-        let view = self.view(&png, None);
+        let view = self.view(&png(width, height, rgba), None);
         self.images
             .push(json!({ "bufferView": view, "mimeType": "image/png" }));
         self.textures
