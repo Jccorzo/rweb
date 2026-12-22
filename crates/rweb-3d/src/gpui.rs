@@ -60,8 +60,8 @@ fn painted(width: u32, height: u32, bgra: Vec<u8>) -> Option<Arc<RenderImage>> {
 /// window, so it may run on another thread; the caller has charged [`ImageHead::alloc`].
 pub fn decode_for_window(head: &ImageHead, bytes: &[u8]) -> Result<Arc<RenderImage>, LoadError> {
     let mut pixels = head.decode(bytes)?;
-    for p in pixels.chunks_exact_mut(4) {
-        p.swap(0, 2);
+    for [r, _, b, _] in pixels.as_chunks_mut::<4>().0 {
+        std::mem::swap(r, b);
     }
     painted(head.width, head.height, pixels)
         .ok_or_else(|| LoadError::Malformed("an image without all its pixels".into()))
@@ -294,10 +294,10 @@ impl Scene3dView {
                 Ok(()) => {
                     self.viewport.presented(frame.version);
                     let (w, h) = surface.size();
-                    if let Some(img) = painted(w, h, surface.pixels().to_vec()) {
-                        if let Some(old) = self.image.replace(img) {
-                            self.retired.push(old);
-                        }
+                    if let Some(img) = painted(w, h, surface.pixels().to_vec())
+                        && let Some(old) = self.image.replace(img)
+                    {
+                        self.retired.push(old);
                     }
                 }
                 Err(RenderError::Quota(e)) => self.viewport.targets_refused(size.0, size.1, e),
