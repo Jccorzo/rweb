@@ -14,6 +14,13 @@ serde_json.workspace = true
 # - tungstenite: the WebSocket client the DevTools protocol runs over (blocking, over a std
 #   `TcpStream`, no TLS); everything else of the protocol is a few JSON calls here.
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+# The connection cases: the browser's own fetcher, and what stands in front of the example with
+# TLS (all of it in the workspace already).
+rweb-protocol.workspace = true
+rweb-runtime = { workspace = true, features = ["native"] }
+rcgen.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread", "time"] }
+tokio-rustls.workspace = true
 # The view records of the guest `--shell-check` writes out (a workspace crate with no
 # dependencies).
 rweb-view.workspace = true
