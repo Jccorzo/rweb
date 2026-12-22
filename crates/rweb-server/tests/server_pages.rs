@@ -253,6 +253,32 @@ async fn a_page_that_runs_on_the_server_streams_its_frame_and_token_and_no_modul
 }
 
 #[tokio::test]
+async fn no_cache_keeps_the_stream_that_carries_a_token() {
+    let server = server_with(bundle(), config());
+    let kept = async |method: &str, path: &str, mode: RequestMode| {
+        let req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::ACCEPT, MEDIA_FRAME)
+            .header(header::HOST, HOST)
+            .header(HEADER_MODE, mode.as_str());
+        let res = server.router().oneshot(req.body(Body::empty()).unwrap());
+        let res = res.await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        res.headers().get(header::CACHE_CONTROL).cloned()
+    };
+    let no_store = Some("no-store".parse().unwrap());
+    // A `HEAD` says what the `GET` would.
+    for method in ["GET", "HEAD"] {
+        let page = "/orders/1/actions";
+        assert_eq!(kept(method, page, RequestMode::Full).await, no_store);
+        // Its frame alone, and a page of data, carry no token.
+        assert_eq!(kept(method, page, RequestMode::FrameOnly).await, None);
+        assert_eq!(kept(method, "/orders/1", RequestMode::Full).await, None);
+    }
+}
+
+#[tokio::test]
 async fn without_the_override_the_page_still_needs_its_module() {
     let Err(e) = Server::new(bundle(), ServerConfig::default()) else {
         panic!("a guest page without its module")

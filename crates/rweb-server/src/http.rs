@@ -1322,12 +1322,6 @@ fn frame_page(
         Ok(value) => HeldGuests::from_header(value),
         Err(()) => return bad("X-Rweb-Guests must be one header of text".into()),
     };
-    let mut res = Response::new(Body::new(FrameBody::empty()));
-    set(res.headers_mut(), "content-type", MEDIA_FRAME);
-    let res = with_vary(res);
-    if head {
-        return res;
-    }
     let pattern = route.pattern.as_str();
     let module = app
         .config
@@ -1340,8 +1334,19 @@ fn frame_page(
         limit: app.config.module_in_stream_limit,
         held: held.as_ref(),
     });
+    let shape = stream_shape(mode, route.meta.data, app.runs(route), facts);
+    let mut res = Response::new(Body::new(FrameBody::empty()));
+    set(res.headers_mut(), "content-type", MEDIA_FRAME);
+    if shape == StreamShape::Server {
+        // It carries the token of an instance, which is one client's alone.
+        set(res.headers_mut(), "cache-control", "no-store");
+    }
+    let res = with_vary(res);
+    if head {
+        return res;
+    }
     let ctx = request_context(req);
-    let state = match stream_shape(mode, route.meta.data, app.runs(route), facts) {
+    let state = match shape {
         StreamShape::PageData(kind) => {
             // Nothing is sent before the loader and the render have finished: whether the
             // stream carries the page's data or the render's failure depends on the render.
