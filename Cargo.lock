@@ -7159,6 +7159,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "rweb-example-zig-guest"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "http-body-util",
+ "postcard",
+ "rweb-guest",
+ "rweb-host",
+ "rweb-protocol",
+ "rweb-runtime",
+ "rweb-sdk",
+ "rweb-server",
+ "rweb-view",
+ "serde_json",
+ "tokio",
+ "tower",
+]
+
+[[package]]
 name = "rweb-fixture-client"
 version = "0.1.0"
 dependencies = [

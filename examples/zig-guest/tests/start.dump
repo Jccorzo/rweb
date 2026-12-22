@@ -1,0 +1,15 @@
+1 box key="counter" flow=column padding_top=16px padding_right=16px padding_bottom=16px padding_left=16px gap=12px
+  2 box key="title" text_size=20px bold=true
+    3 text "A counter and a list, in Zig"
+  5 box key="count" text_size=18px
+    4 text "Count: 0"
+  6 box flow=row gap=8px
+    7 box key="increment" label="+1" role=button clickable=true padding_top=4px padding_right=8px padding_bottom=4px padding_left=8px border_width=1px corner_radius=6px cursor=pointer background=#f4f4f5ff border_color=#a1a1aaff
+      8 text "+1"
+    9 box key="reset" label="Reset" role=button clickable=true padding_top=4px padding_right=8px padding_bottom=4px padding_left=8px border_width=1px corner_radius=6px cursor=pointer background=#f4f4f5ff border_color=#a1a1aaff
+      10 text "Reset"
+  12 box key="store" text_size=14px
+    11 text "Reading the saved count…"
+  13 box key="add" label="Add a row" role=button clickable=true padding_top=4px padding_right=8px padding_bottom=4px padding_left=8px border_width=1px corner_radius=6px cursor=pointer background=#f4f4f5ff border_color=#a1a1aaff
+    14 text "Add a row"
+  15 box key="rows" flow=column gap=4px
