@@ -710,14 +710,14 @@ pub(crate) async fn open_request(
     PageStream::new(response, limits.frames, stats.clone())
 }
 
-/// The URL of asset `src` (a 3D model, say) on `origin`: `src` must be an absolute path on
+/// The URL of asset `src` (a 3D model or an image) on `origin`: `src` must be an absolute path on
 /// the page's own origin (`/models/a.glb`). Anything else (another origin, a scheme, a
 /// relative path, control characters) is refused: a page reaches other origins only through
 /// capabilities.
 pub fn asset_url(origin: &str, src: &str) -> Result<String, String> {
     let ok = src.starts_with('/')
         && !src.starts_with("//")
-        && src.len() <= 2048
+        && src.len() <= crate::nav::MAX_TARGET_BYTES
         && !src
             .chars()
             .any(|c| c.is_control() || c.is_whitespace() || c == '\\');
@@ -725,7 +725,7 @@ pub fn asset_url(origin: &str, src: &str) -> Result<String, String> {
         Ok(format!("{origin}{src}"))
     } else {
         Err(format!(
-            "`{src}` is not a path on the page's origin (models load from `/...` paths only)"
+            "`{src}` is not a path on the page's origin (assets load from `/...` paths only)"
         ))
     }
 }
@@ -759,7 +759,7 @@ pub async fn fetch_asset(
             url,
         });
     }
-    read_body(&mut response.body, limit, "a model", stats).await
+    read_body(&mut response.body, limit, "an asset", stats).await
 }
 
 /// The SDK's [`RpcTransport`](rweb::rpc::RpcTransport) over a [`Fetcher`], for client code

@@ -69,6 +69,9 @@ pub struct RuntimeLimits {
     pub gpu_budget_bytes: u64,
     /// Largest 3D model file a page may load.
     pub max_model_bytes: usize,
+    /// Largest image file a page may load (as sent). What its pixels take is charged to
+    /// [`RuntimeLimits::gpu_budget_bytes`] before it is decoded.
+    pub max_image_bytes: usize,
     /// The bounds of guest pages (see [`crate::guest`]).
     pub guest: crate::guest::GuestLimits,
     /// The bounds of fetching pages ahead of a navigation (see [`crate::ahead`]).
@@ -85,7 +88,7 @@ impl RuntimeLimits {
     /// The defaults: the protocol's [`FrameLimits::DEFAULT`], 16 MiB server function
     /// responses, 50 history entries, a 1 MiB key-value store per origin, a 64 KiB console per
     /// tab, [`MemoryLimits::DEFAULT`], 64 MiB of GPU memory per origin, 32 MiB model files,
-    /// [`crate::guest::GuestLimits::DEFAULT`], [`crate::ahead::AheadLimits::DEFAULT`], and
+    /// 8 MiB image files, [`crate::guest::GuestLimits::DEFAULT`], [`crate::ahead::AheadLimits::DEFAULT`], and
     /// answers of pages driven by their server of at most 30 seconds and 64 outputs.
     pub const DEFAULT: Self = Self {
         frames: FrameLimits::DEFAULT,
@@ -96,6 +99,7 @@ impl RuntimeLimits {
         memory: MemoryLimits::DEFAULT,
         gpu_budget_bytes: rweb_3d::quota::DEFAULT_BUDGET_BYTES,
         max_model_bytes: rweb_3d::loader::GltfLimits::DEFAULT.max_file_bytes,
+        max_image_bytes: 8 * 1024 * 1024,
         guest: crate::guest::GuestLimits::DEFAULT,
         ahead: crate::ahead::AheadLimits::DEFAULT,
         server_answer_time: std::time::Duration::from_secs(30),
