@@ -218,15 +218,26 @@ pub fn draft(window: &mut Window, cx: &mut App) -> Div {
 /// and one on another origin.
 pub const PICTURES: [&str; 3] = ["/dot.png", "/broken.png", "https://elsewhere.test/dot.png"];
 
-/// Text with links inside a box that counts its clicks (one of them leads nowhere a browser
-/// goes), a card that is a link, pictures (the first is shown until the box is clicked), and a
-/// link far below them.
+/// Text with links inside a box that counts its clicks, a card that is a link, pictures, and a
+/// link far below them. Clicking the box takes the first picture away, and adds a link that leads
+/// nowhere a browser goes.
 #[page("/links")]
 pub fn links(window: &mut Window, cx: &mut App) -> Div {
     let state = window.use_keyed_state("count", cx, |_, _| Big { n: 0 });
     let n = state.read(cx).n;
     let inc = state.clone();
     let [dot, broken, elsewhere] = PICTURES;
+    let mut text = paragraph()
+        .id("text")
+        .child("Go to the ")
+        .child(link("/b", "next page").id("next"))
+        .child(", or to ")
+        .child(link("https://elsewhere.test/", "another site").id("away"));
+    if n > 0 {
+        text = text
+            .child(", or ")
+            .child(link("mailto:help@elsewhere.test", "write").id("write"));
+    }
     let mut page = v_flex()
         .id("root")
         .child(div().id("n").child(format!("{n}")))
@@ -240,17 +251,7 @@ pub fn links(window: &mut Window, cx: &mut App) -> Div {
                         cx.notify();
                     });
                 })
-                .child(
-                    paragraph()
-                        .id("text")
-                        .child("Go to the ")
-                        .child(link("/b", "next page").id("next"))
-                        .child(", or to ")
-                        .child(link("https://elsewhere.test/", "another site").id("away"))
-                        .child(", or ")
-                        .child(link("mailto:help@elsewhere.test", "write").id("write"))
-                        .child("."),
-                ),
+                .child(text.child(".")),
         )
         .child(
             link_box("/c")
