@@ -797,6 +797,17 @@ impl BrowserTab {
         t.fetch_ahead(href)
     }
 
+    /// Where on the page's origin the image at `src` of the page shown is: read as a link of
+    /// the page is ([`rweb_runtime::tab::TabHandle::resolve_link`]), and refused, with why,
+    /// when it is on another origin (a page reaches those only through capabilities).
+    pub fn image_path(&self, src: &str) -> Result<String, String> {
+        let t = self.runtime_tab().ok_or("no page is open")?;
+        match t.resolve_link(src).map_err(|e| e.to_string())? {
+            NavTarget::Path(path) => Ok(path),
+            NavTarget::External { origin, .. } => Err(format!("it is on another origin, {origin}")),
+        }
+    }
+
     /// Says whether the tab is hidden (another tab is in front, or its window is): a hidden
     /// tab fetches nothing ahead.
     pub fn set_hidden(&mut self, hidden: bool) {
@@ -808,17 +819,11 @@ impl BrowserTab {
         self.hidden
     }
 
-    /// Whether the tab shows a document the runtime has finished loading: its links in view
-    /// are the ones the window may fetch ahead at idle.
-    pub fn shows_document(&self) -> bool {
-        self.runtime_tab().is_some_and(|t| {
-            let instance = t.borrow();
-            matches!(instance.state(), TabState::Ready { .. })
-                && instance
-                    .current_page()
-                    .and_then(|p| instance.data_page(p))
-                    .is_some_and(|d| matches!(d.data, PageData::Document(_)))
-        })
+    /// Whether the tab shows a page the runtime has finished loading: its links in view are
+    /// the ones the window may fetch ahead at idle.
+    pub fn is_settled(&self) -> bool {
+        self.runtime_tab()
+            .is_some_and(|t| matches!(t.borrow().state(), TabState::Ready { .. }))
     }
 
     /// What the tab fetched ahead from the page shown, oldest first (for devtools).
@@ -1762,10 +1767,20 @@ impl BrowserTab {
     /// The node of the box with id `id` (`.id(..)`) in the page last drawn, the first in
     /// document order.
     pub fn page_node(&self, id: &str) -> Option<NodeId> {
+        self.page_element(id, |node, _| node)
+    }
+
+    /// Where the element with id `id` of the page last drawn leads, when it is a link:
+    /// following it is [`BrowserTab::follow_link`], and the page is not asked.
+    pub fn link(&self, id: &str) -> Option<String> {
+        self.page_element(id, |_, n| n.props().href().map(|u| u.as_str().to_owned()))?
+    }
+
+    fn page_element<R>(&self, id: &str, read: impl Fn(NodeId, &rweb_view::Node) -> R) -> Option<R> {
         let find = |tree: &rweb_view::Tree| {
             tree.walk()
                 .find(|(_, n, _)| n.props().key() == Some(id))
-                .map(|(node, _, _)| node)
+                .map(|(node, n, _)| read(node, n))
         };
         let cell = self.guest.borrow();
         if let Some((_, tree)) = cell
