@@ -2,7 +2,7 @@
 // checks, and an action not everybody may take. Its state is plain data; every handler takes it
 // and gives the next one, and `render` draws whatever it is given.
 
-import { box, button, form, heading, link, livePage, paragraph, px, Refusal, strong, text, text_input } from "../../../sdk/typescript/dist/src/index.js";
+import { box, button, disclosure, form, heading, link, livePage, paragraph, px, Refusal, strong, text, text_input } from "../../../sdk/typescript/dist/src/index.js";
 
 interface Item {
   readonly id: number;
@@ -16,6 +16,8 @@ interface Basket {
   readonly next: number;
   /** What was wrong with the last submit. */
   readonly problem: string | undefined;
+  /** Whether the user has opened how it comes: until then it is marked new. */
+  readonly read: boolean;
 }
 
 const start: Basket = {
@@ -26,6 +28,7 @@ const start: Basket = {
   ],
   next: 3,
   problem: undefined,
+  read: false,
 };
 
 /** What makes a node one to click, with the role that says so. */
@@ -43,7 +46,7 @@ function row(item: Item) {
 export const basket = livePage<Basket>({
   route: "/basket",
   start: () => start,
-  render: ({ count, items, problem }) =>
+  render: ({ count, items, problem, read }) =>
     box(
       { key: "basket", flow: "column", padding_top: px(16), padding_right: px(16), padding_bottom: px(16), padding_left: px(16), gap: px(8) },
       box({ key: "count" }, text(`Clicked ${count} times`)),
@@ -66,6 +69,9 @@ export const basket = livePage<Basket>({
         link("a note", { key: "to-note", href: "/note" }),
         text(" of what else to buy."),
       ),
+      // The browser shows and hides it by itself. The page asks to be told of the first time only.
+      disclosure({ key: "how", toggles: "delivery", checked: read, ...(read ? {} : { report: "edit" }) }, text(read ? "How it comes" : "New: how it comes")),
+      paragraph({ key: "delivery" }, text("By road, to the door.")),
     ),
   on: {
     click: {
@@ -77,6 +83,9 @@ export const basket = livePage<Basket>({
         if (ctx.request.cookie("session") === undefined) throw new Refusal("Sign in to empty the basket.");
         return { ...s, items: [] };
       },
+    },
+    change: {
+      how: (s) => ({ ...s, read: true }),
     },
     submit: {
       "new-item": (s, e) => {

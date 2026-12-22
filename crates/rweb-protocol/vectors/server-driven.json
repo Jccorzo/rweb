@@ -18,7 +18,9 @@
       "15": "the button that removes that item",
       "17": "the form, whose submitting button is node 19",
       "18": "its one control: a text input named `name`, empty, of at most 40 characters (`max_length`), which reports with the form",
-      "21": "a button that empties the basket"
+      "21": "a button that empties the basket",
+      "31": "a disclosure with `report` `edit`, closed, which shows and hides the text of node 33",
+      "32": "its label, the text `New: how it comes`"
     },
     "does": [
       "A submit adds an item named by the input's text without the spaces around it, and draws the input empty.",
@@ -26,6 +28,7 @@
       "A submit of a name an item has adds nothing and draws the text `<name> is in the basket already.` there. Either text goes with the next item that is added.",
       "Emptying the basket needs a cookie `session` on the request that asks. Without one the user is refused, with the message `Sign in to empty the basket.`",
       "The button that empties the basket is `disabled` while the basket is empty.",
+      "The first `change` of the disclosure draws its label as `How it comes`, and draws it open and without a `report` from then on.",
       "No handler waits for anything, so what one request does goes down in one output."
     ]
   },
@@ -273,6 +276,17 @@
         {"name": "the second item removed", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "040301010f"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "lacks": ["Bread"]},
         {"name": "a click on the disabled button", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "3"]], "body": "0403010115"}, "answer": {"status": 200, "records": ["quiet"]}},
         {"name": "the same, then a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "4"]], "body": "0406010115010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 1 times"]}
+      ]
+    },
+    {
+      "name": "a change the page asked for once",
+      "about": "The user opens a disclosure, which the browser carries out by itself. The page hears of it while the disclosure has a `report`, and takes that away when it has heard once. A change of it after that is late: were it taken, what the page draws would go down again.",
+      "steps": [
+        {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true}},
+        {"name": "a click on it", "about": "No client sends one: what opens it is a change.", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "040301011f"}, "answer": {"status": 200, "records": ["quiet"]}},
+        {"name": "it is opened", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "040505031f0101"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["How it comes"], "lacks": ["New: how it comes"]},
+        {"name": "it is closed", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "3"]], "body": "040505031f0200"}, "answer": {"status": 200, "records": ["quiet"]}},
+        {"name": "the same, then a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "4"]], "body": "040805031f0200010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 1 times"]}
       ]
     },
     {

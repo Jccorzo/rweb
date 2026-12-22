@@ -27,8 +27,8 @@ use rweb::meta::{
     AppManifest, BoxFuture, LoadError, Loaded, PageMeta, Rendered, RouteParams, Runs, Wants,
 };
 use rweb::ui::{
-    App, Div, Window, button, div, form, h_flex, heading, link, paragraph, strong, text_input,
-    v_flex,
+    App, Div, Report, Window, button, disclosure, div, form, h_flex, heading, link, paragraph,
+    strong, text_input, v_flex,
 };
 use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::guest::GuestPhase;
@@ -63,6 +63,8 @@ struct Basket {
     items: Vec<(u32, String)>,
     next: u32,
     problem: Option<String>,
+    /// Whether the user has opened how it comes.
+    read: bool,
 }
 
 /// The page, as `basket.ts` writes it.
@@ -72,6 +74,7 @@ fn basket(_: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, PageEr
         items: vec![(1, "Apples".into()), (2, "Bread".into())],
         next: 3,
         problem: None,
+        read: false,
     });
     let shown = state.read(cx);
     let rows = shown.items.iter().map(|(id, name)| {
@@ -123,6 +126,20 @@ fn basket(_: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, PageEr
     if let Some(problem) = &shown.problem {
         entry = entry.child(div().id("problem").child(problem.clone()));
     }
+    let read = state.clone();
+    let mut how = disclosure("delivery", shown.read)
+        .id("how")
+        .on_change(move |_, _, cx| {
+            read.update(cx, |s, cx| {
+                s.read = true;
+                cx.notify();
+            });
+        });
+    how = if shown.read {
+        how.child("How it comes")
+    } else {
+        how.report(Report::Edit).child("New: how it comes")
+    };
     Ok(v_flex()
         .id("basket")
         .p_4()
@@ -170,7 +187,9 @@ fn basket(_: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, PageEr
                 .child(" things. Keep ")
                 .child(link("/note", "a note").id("to-note"))
                 .child(" of what else to buy."),
-        ))
+        )
+        .child(how)
+        .child(paragraph().id("delivery").child("By road, to the door.")))
 }
 
 fn load(_: RouteParams, wants: Wants) -> BoxFuture<Result<Loaded, LoadError>> {
@@ -446,6 +465,16 @@ fn steps(addr: &str) -> Vec<Seen> {
     t.click(&["add-one"]);
     assert_eq!(t.text(&["count"]), "Clicked 2 times");
     note(&t, "clicked twice");
+    let sent = t.sent.clone();
+    let before = sent.load(Ordering::Relaxed);
+    t.click(&["how"]);
+    assert_eq!(t.text(&["how"]), "How it comes");
+    assert_eq!(sent.load(Ordering::Relaxed), before + 1);
+    note(&t, "opened how it comes");
+    // Now the browser keeps it to itself.
+    t.click(&["how"]);
+    assert_eq!(sent.load(Ordering::Relaxed), before + 1);
+    note(&t, "closed it");
     t.click(&["item-1", "remove"]);
     note(&t, "removed the first item");
     t.click(&["add-item"]);

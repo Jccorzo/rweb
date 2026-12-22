@@ -690,6 +690,8 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `apps/rweb-wasm-shell`: state styles are CSS of a style sheet in the page's head, disclosures
     set `aria-expanded`, `aria-controls` and `hidden`, and there is one `keydown` listener;
   - `sdk/typescript` and `sdk/zig`: the elements, properties, rules and limits, and the HTML;
+  - `rweb-protocol`: `vectors/server-driven.json` has a disclosure whose page asks to hear of it
+    once, as `/basket` in `examples/node-pages` does;
   - `examples/orders`: a page that finds the items of an order (`/orders/{id}/items`), with all four;
     `rweb-bench --shell-check` uses it in Chrome, run by its guest and driven by its server.
 

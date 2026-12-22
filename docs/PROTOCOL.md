@@ -934,6 +934,14 @@ server's batches so far have built: what it compares its next render with.
     what a submit may hold, and check the user's authority on the request that carries it (section
     11.2, "Authority"): a function that refuses the user ends the instance.
 
+What a page declares for the browser to carry out (`docs/VIEW.md`, section 16) comes as these events
+and is taken by the same rules. A key pressed in the page is a `click` of its node (or, where a click
+on that node is a `change` or a `submit`, that). The `value` of an input with a quiet time is a
+`value`, sent later. A disclosure is a control with a count: opened or closed by the user it is a
+`change`, which is taken only while the disclosure has a `report`. With none the server hears
+nothing, and what it writes to `checked` after the user has opened or closed it changes nothing in
+the client.
+
 A page started again (section 11.6) needs nothing of its own from the server: its first request
 brings a `value` or `change` for each control that kept the user's value, with a count above 0,
 and step 2 takes them. Inputs that report with the form are not reported then; their values come
