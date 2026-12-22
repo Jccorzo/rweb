@@ -123,9 +123,11 @@ and never the token.
 | An answer the connection lost | the retry gets a snapshot | the next output is a snapshot, whatever request brings it |
 | Work while the client is away | goes on; its output waits, within a bound | the same |
 
-Bounds are each server's own. The body's has a lower end: the largest event a browser sends is a
-form of `max_submit_bytes` (`VIEW.md`, section 4), and the records around it need up to 64 bytes
-more. A server that takes less ends the page of a user who did nothing wrong.
+Bounds are each server's own. Two have a lower end (`PROTOCOL.md`, section 11.2). The largest event
+a browser sends is a form of `max_submit_bytes` (`VIEW.md`, section 4), and the records around it
+need up to 64 bytes more; and one request may hold 2,048 events. A server that takes less ends the
+page of a user who did nothing wrong. The Rust server has no bound on events but the view format's
+(`max_ops` in one record); the TypeScript one stops at 2,048 unless it is told another number.
 
 ## 6. Easy to get wrong
 

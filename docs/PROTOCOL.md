@@ -718,6 +718,11 @@ with the next request. A form over the submit's own limit is refused in the brow
 form's error, and nothing of it is sent. An answer to one of the page's requests that no body
 could hold goes up as a failed one.
 
+A server takes at least 2,048 events in one request, in however many records they come. A page
+started again (section 11.6) can bring a report of every control of the largest form at once
+(`max_form_controls`, 1,024), and the rest is room for what the user did meanwhile. A server that
+takes no more than it must ends the instance at more, as at a body over its limit.
+
 The server checks, in this order; each failure is a short plain text and changes nothing:
 
 | Check | Failure |
@@ -739,9 +744,10 @@ host.
 
 Otherwise the answer is `200`, `Content-Type: application/x-rweb-output`,
 `Cache-Control: no-store`, and its body is an answer (section 11.3). A request that breaks the
-exchange (a number ahead of the next, a body over the server's limit, records or events that do
-not decode, a `start` record) also gets a `200`, whose one record says the instance ended: such a client has
-lost track of the page, and going on would show it something else than what it did.
+exchange (a number ahead of the next, a body over the server's limit, more events than it takes,
+records or events that do not decode, a `start` record) also gets a `200`, whose one record says
+the instance ended: such a client has lost track of the page, and going on would show it something
+else than what it did.
 
 What a number means, when the last applied one is `n`:
 

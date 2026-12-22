@@ -83,7 +83,7 @@ cannot do, rejects with a `RequestError` that says which.
 | `answerBound` | 3 seconds | the answer ends, saying that the work goes on |
 | `maxAnswerOutputs` | 64 | the same |
 | `maxBodyBytes` | 1 MiB and 64 bytes | the page ends |
-| `maxEvents` | 256 | in one request, or waiting for a handler: the page ends |
+| `maxEvents` | 2,048, the fewest a server takes | in one request, or waiting for a handler: the page ends |
 | `maxRequests` | 64 | requests waiting for the browser: the next one rejects |
 | `maxQueuedBytes` | 4 MiB | events and requests that wait: the page ends, or the request rejects |
 

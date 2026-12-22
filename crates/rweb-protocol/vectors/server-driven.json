@@ -305,6 +305,13 @@
       ]
     },
     {
+      "name": "as many events as every server takes",
+      "steps": [
+        {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true}},
+        {"name": "2,048 clicks in one request", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": ["048030", {"repeat": "010104", "times": 2048}]}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 2048 times"]}
+      ]
+    },
+    {
       "name": "a leave",
       "about": "It passes the checks of the method, the token, the origin and the host, and has one value.",
       "steps": [
