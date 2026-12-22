@@ -16,6 +16,11 @@
 //!   [`code`] and [`link`], which flow and wrap as one text; [`image`] shows an image, and
 //!   [`link_box`] is a box that leads somewhere as a whole. A link is declared, not handled:
 //!   the browser follows it, and no code of the page runs (`docs/VIEW.md`, section 15);
+//! - what the browser does by itself, with no code of the page and no request, is declared
+//!   (`docs/VIEW.md`, section 16): how a node looks while hovered, focused, pressed or disabled
+//!   ([`Div::hover`] and the like), a button that shows and hides another node
+//!   ([`disclosure`]), how long a text input waits before it reports ([`Div::quiet_time`]),
+//!   and the key that activates a node ([`Div::shortcut`]);
 //! - [`Window::use_keyed_state`] keeps an [`Entity`] per key across renders;
 //! - [`Entity::read`] and [`Entity::update`] reach its value; [`Context::notify`] asks for a
 //!   render;
@@ -35,7 +40,11 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::time::Duration;
 
+use rweb_view::vocab::State;
+
 use crate::scene::Color;
+
+pub use rweb_view::behaviour::StateStyle;
 
 /// A future the app keeps for the embedder.
 pub type LocalTask = Pin<Box<dyn Future<Output = ()>>>;
@@ -410,6 +419,8 @@ pub enum Kind {
     Image,
     /// A box that is a link.
     LinkBox,
+    /// A button that shows and hides another node.
+    Disclosure,
 }
 
 impl Kind {
@@ -419,7 +430,8 @@ impl Kind {
     }
 }
 
-/// The properties of an element other than a box: a control's, a text's, an image's.
+/// The properties of an element besides its box's: a control's, a text's, an image's, and what
+/// any element declares for the browser to carry out.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ControlProps {
     pub(crate) name: Option<String>,
@@ -444,6 +456,12 @@ pub(crate) struct ControlProps {
     pub(crate) size: Option<(u32, u32)>,
     /// A text input's quiet time, in milliseconds.
     pub(crate) quiet_time: Option<u32>,
+    /// The id of the node a disclosure shows and hides.
+    pub(crate) toggles: Option<String>,
+    /// What any element, a box too, declares of its look in a state.
+    pub(crate) states: Vec<(State, StateStyle)>,
+    /// The key that activates any element that takes a press, a box too.
+    pub(crate) shortcut: Option<String>,
 }
 
 /// A box: children, an id, a label, a click handler and styles; or a control, with its
@@ -630,6 +648,27 @@ pub fn image(src: impl Into<String>, width: u32, height: u32, alt: impl Into<Str
     d
 }
 
+/// A button that shows and hides the element with id `toggles`, shown at first when `open`: the
+/// browser does it, and the page is told only when it asks ([`Div::report`] with
+/// [`Report::Edit`], then [`Div::on_change`]). Its children are its label. What it toggles is
+/// elsewhere in the page, not around it; a browser that does not know disclosures shows it.
+pub fn disclosure(toggles: impl Into<String>, open: bool) -> Div {
+    let mut d = control(Kind::Disclosure, "div");
+    d.control.toggles = Some(toggles.into());
+    d.control.checked = open;
+    d
+}
+
+/// The opaque color `0xRRGGBB`, for a [`StateStyle`].
+pub fn rgb(hex: u32) -> rweb_view::Color {
+    rgba(hex << 8 | 0xff)
+}
+
+/// The color `0xRRGGBBAA`, for a [`StateStyle`].
+pub fn rgba(hex: u32) -> rweb_view::Color {
+    rweb_view::Color::from_rgba(hex)
+}
+
 macro_rules! styles {
     ($($name:ident),* $(,)?) => {
         $(
@@ -757,7 +796,8 @@ impl Div {
         self
     }
 
-    /// When the text input reports what the user typed to [`Div::on_input`].
+    /// When the text input reports what the user typed to [`Div::on_input`]; or, with
+    /// [`Report::Edit`], that a [`disclosure`] reports to [`Div::on_change`].
     pub fn report(mut self, report: Report) -> Div {
         self.control.report = report;
         self
@@ -772,6 +812,45 @@ impl Div {
         self
     }
 
+    /// How its look differs while the pointer is over it, such as
+    /// `.hover(|s| s.bg(rgb(0xeeeeee)))`. The browser applies it, and the page is not told.
+    pub fn hover(self, style: impl FnOnce(StateStyle) -> StateStyle) -> Div {
+        self.look(State::Hover, style)
+    }
+
+    /// How its look differs while the pointer is pressed on it.
+    pub fn pressed(self, style: impl FnOnce(StateStyle) -> StateStyle) -> Div {
+        self.look(State::Pressed, style)
+    }
+
+    /// How its look differs while it has the keyboard focus, where the browser shows the focus.
+    pub fn focus(self, style: impl FnOnce(StateStyle) -> StateStyle) -> Div {
+        self.look(State::Focus, style)
+    }
+
+    /// How its look differs while the user cannot use it: a control or button that is disabled,
+    /// or a button that is pending. It is in no other state then.
+    pub fn when_disabled(self, style: impl FnOnce(StateStyle) -> StateStyle) -> Div {
+        self.look(State::Disabled, style)
+    }
+
+    fn look(mut self, state: State, style: impl FnOnce(StateStyle) -> StateStyle) -> Div {
+        self.control
+            .states
+            .push((state, style(StateStyle::default())));
+        self
+    }
+
+    /// The key that does what a click on it does, while the page has the focus: `secondary-`
+    /// (command on macOS, control elsewhere) and `shift-`, in that order, before a letter,
+    /// `enter`, or (without `shift-`) a digit, `/` or `?`, such as `"secondary-enter"`. In a
+    /// text input only one with `secondary-` works. A page that binds one of
+    /// [`rweb_view::vocab::RESERVED_KEYS`] is not drawn.
+    pub fn shortcut(mut self, key: impl Into<String>) -> Div {
+        self.control.shortcut = Some(key.into());
+        self
+    }
+
     /// Calls `handler` with a text input's value, as [`Div::report`] says.
     pub fn on_input(
         mut self,
@@ -781,7 +860,8 @@ impl Div {
         self
     }
 
-    /// Calls `handler` when the user changes a checkbox, switch, radio group or select.
+    /// Calls `handler` when the user changes a checkbox, switch, radio group or select, or opens or
+    /// closes a [`disclosure`] that reports it.
     pub fn on_change(
         mut self,
         handler: impl Fn(&ChangeEvent, &mut Window, &mut App) + 'static,

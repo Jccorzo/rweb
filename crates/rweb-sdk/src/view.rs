@@ -69,6 +69,7 @@ fn element_of(kind: Kind) -> Element {
         Kind::Link => Element::Link,
         Kind::Image => Element::Image,
         Kind::LinkBox => Element::LinkBox,
+        Kind::Disclosure => Element::Disclosure,
     }
 }
 
@@ -83,7 +84,7 @@ fn own_props(div: &Div, mut p: Props) -> Result<Props, RenderError> {
     if let Some(v) = &c.value {
         p.set_value(v);
     }
-    if matches!(kind, Kind::Checkbox | Kind::Switch) {
+    if matches!(kind, Kind::Checkbox | Kind::Switch | Kind::Disclosure) {
         p.set_checked(c.checked);
     }
     if c.disabled {
@@ -132,7 +133,21 @@ fn own_props(div: &Div, mut p: Props) -> Result<Props, RenderError> {
     if let Some(ms) = c.quiet_time {
         p.set_quiet_time(ms);
     }
+    if let Some(id) = &c.toggles {
+        p.set_toggles(id);
+    }
     Ok(p)
+}
+
+/// What any element may declare for the browser to carry out: its looks in its states, and the
+/// key that activates it.
+fn declared(div: &Div, p: &mut Props) {
+    for (state, style) in &div.control().states {
+        style.declare(p, *state);
+    }
+    if let Some(key) = &div.control().shortcut {
+        p.set_shortcut(key);
+    }
 }
 
 /// The [`Desc`] of `root`, bounded by `limits` while it walks: no deeper than
@@ -150,12 +165,19 @@ fn has_text(kind: Kind) -> bool {
     element_of(kind).content() == Content::Text
 }
 
-/// Whether a click handler on `kind` is one: text, an image and a link send no clicks.
+/// Whether a click handler on `kind` is one: text, an image, a link and a disclosure send no
+/// clicks.
 fn takes_clicks(kind: Kind) -> bool {
     !(kind.holds_runs()
         || matches!(
             kind,
-            Kind::Strong | Kind::Emphasis | Kind::Code | Kind::Link | Kind::Image | Kind::LinkBox
+            Kind::Strong
+                | Kind::Emphasis
+                | Kind::Code
+                | Kind::Link
+                | Kind::Image
+                | Kind::LinkBox
+                | Kind::Disclosure
         ))
 }
 
@@ -168,13 +190,14 @@ fn describe_div(
 ) -> Result<Desc, RenderError> {
     budget.node(depth).map_err(RenderError::OverBudget)?;
     handlers.push(Handlers::of(div));
-    let props = element_props(
+    let mut props = element_props(
         div.kind(),
         div.styles(),
         div.element_id(),
         div.label(),
         div.handler().is_some() && takes_clicks(div.element()),
     );
+    declared(div, &mut props);
     if div.element() != Kind::Box {
         let props = own_props(div, props)?;
         let kind = NodeKind::Known(element_of(div.element()));
@@ -692,5 +715,84 @@ mod tests {
         assert_eq!(*got.borrow(), ["input Ad", "submit Some(\"Ad\") None"]);
         let (send, _) = find(&v, "send");
         assert_eq!(v.tree().get(send).unwrap().props().submits(), Some(true));
+    }
+
+    #[test]
+    fn what_the_browser_carries_out_is_declared_and_its_handlers_run_when_told() {
+        use crate::ui::{button, disclosure, rgb, rgba, text_input};
+        use std::time::Duration;
+        let heard = Rc::new(Cell::new(None));
+        let page = |open: bool| {
+            let heard = heard.clone();
+            div()
+                .hover(|s| s.bg(rgb(0xeeeeee)))
+                .on_click(|_, _, _| {})
+                .shortcut("k")
+                .child(
+                    button()
+                        .shortcut("secondary-enter")
+                        .hover(|s| s.bg(rgba(0x11223344)).opacity(90))
+                        .pressed(|s| s.text_color(rgb(0x000000)))
+                        .focus(|s| s.border_color(rgb(0x0000ff)))
+                        .when_disabled(|s| s.opacity(40)),
+                )
+                .child(
+                    disclosure("more", open)
+                        .id("toggle")
+                        .report(Report::Edit)
+                        .on_click(|_, _, _| panic!("a disclosure sends no click"))
+                        .on_change(move |e, _, _| {
+                            heard.set(Some(*e == ChangeEvent::Checked(false)))
+                        }),
+                )
+                .child(
+                    text_input("")
+                        .id("more")
+                        .report(Report::Edit)
+                        .quiet_time(Duration::from_millis(300)),
+                )
+        };
+        let mut v = NativeView::new(Limits::DEFAULT);
+        v.render(&page(true)).unwrap();
+        assert_eq!(
+            v.tree().dump(),
+            "1 box role=button clickable=true hover_background=#eeeeeeff shortcut=\"k\"\n\
+             \x20 2 button fallback=box hover_background=#11223344 hover_opacity=90 \
+             pressed_text_color=#000000ff focus_border_color=#0000ffff disabled_opacity=40 \
+             shortcut=\"secondary-enter\"\n\
+             \x20 3 disclosure fallback=box key=\"toggle\" checked=true report=edit \
+             toggles=\"more\"\n\
+             \x20 4 text_input fallback=text key=\"more\" report=edit quiet_time=300 \"\"\n"
+        );
+        let toggle = NodeId::new(3).unwrap();
+        let change = Event::Change {
+            node: toggle,
+            edits: 1,
+            value: ControlValue::Checked(false),
+        };
+        v.dispatch_events(
+            &rweb_view::encode_events(&[change]),
+            &mut Window::new(),
+            &mut App::new(),
+        )
+        .unwrap();
+        assert_eq!(heard.get(), Some(true));
+        // The page answers what it was told, and nothing else.
+        let patch = v.render(&page(false)).unwrap();
+        assert_eq!(patch.ops.len(), 1, "{:?}", patch.ops);
+        // What a reader would refuse is an error of the render, which names it.
+        for bad in [
+            button().shortcut("secondary-t"),
+            button().shortcut("ctrl-k"),
+            button().hover(|s| s.opacity(101)),
+            disclosure("nothing", true),
+            text_input("").quiet_time(Duration::from_secs(11)),
+            text_input("").quiet_time(Duration::MAX),
+        ] {
+            assert!(matches!(
+                NativeView::new(Limits::DEFAULT).render(&bad),
+                Err(RenderError::Produce(_))
+            ));
+        }
     }
 }
