@@ -15,6 +15,9 @@ pub const max_module_bytes = 16 << 20;
 
 const field_level: u32 = 1;
 const field_route: u32 = 3;
+const field_build: u32 = 5;
+/// The longest `build` a server reads.
+pub const max_build_bytes = 64;
 
 /// What a module says it is.
 pub const Description = struct {
@@ -22,11 +25,15 @@ pub const Description = struct {
     level: u32,
     /// The route patterns it serves (each once, not empty).
     routes: []const []const u8,
+    /// The identity of the app build the module belongs to, as that build's server says it
+    /// (1 to `max_build_bytes` opaque bytes), or null when it belongs to none.
+    build: ?[]const u8 = null,
 };
 
-pub const Error = error{ NoRoute, EmptyRoute, RouteTwice, TooManyRoutes, TooLarge, InvalidUtf8, OutOfMemory };
+pub const Error = error{ NoRoute, EmptyRoute, RouteTwice, TooManyRoutes, BuildLength, TooLarge, InvalidUtf8, OutOfMemory };
 
-/// The section's payload: the contract level, `level`, then each route.
+/// The section's payload: the contract level, `level`, each route, then `build` if there is
+/// one.
 pub fn encode(w: *wire.Writer, d: Description) Error!void {
     if (d.routes.len == 0) return error.NoRoute;
     if (d.routes.len > max_routes) return error.TooManyRoutes;
@@ -37,12 +44,16 @@ pub fn encode(w: *wire.Writer, d: Description) Error!void {
             if (std.mem.eql(u8, q, r)) return error.RouteTwice;
         }
     }
+    if (d.build) |id| {
+        if (id.len == 0 or id.len > max_build_bytes) return error.BuildLength;
+    }
     const start = w.bytes.items.len;
     try w.integer(guest.contract);
     const o = try w.open(field_level);
     try w.integer(d.level);
     try w.close(o);
     for (d.routes) |r| try w.record(field_route, r);
+    if (d.build) |id| try w.record(field_build, id);
     if (w.bytes.items.len - start > max_bytes) return error.TooLarge;
 }
 
@@ -90,6 +101,17 @@ test "a description is the contract level, the vocabulary level and the routes" 
     try std.testing.expectEqualSlices(u8, "\x01\x01\x01\x02\x03\x08/counter", w.bytes.items);
     try std.testing.expectError(error.RouteTwice, encode(&w, .{ .level = 2, .routes = &.{ "/a", "/a" } }));
     try std.testing.expectError(error.NoRoute, encode(&w, .{ .level = 2, .routes = &.{} }));
+}
+
+test "a build identity comes last, 1 to 64 bytes" {
+    var w = wire.Writer.init(std.testing.allocator);
+    defer w.deinit();
+    try encode(&w, .{ .level = 2, .routes = &.{"/a"}, .build = "\xaa\xbb" });
+    try std.testing.expectEqualSlices(u8, "\x01\x01\x01\x02\x03\x02/a\x05\x02\xaa\xbb", w.bytes.items);
+    const long: [max_build_bytes + 1]u8 = @splat(1);
+    try encode(&w, .{ .level = 2, .routes = &.{"/a"}, .build = long[1..] });
+    try std.testing.expectError(error.BuildLength, encode(&w, .{ .level = 2, .routes = &.{"/a"}, .build = &long }));
+    try std.testing.expectError(error.BuildLength, encode(&w, .{ .level = 2, .routes = &.{"/a"}, .build = "" }));
 }
 
 test "the section goes at the end of a whole module, once" {

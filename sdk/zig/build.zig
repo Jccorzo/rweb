@@ -41,6 +41,10 @@ pub const GuestOptions = struct {
     level: u32,
     /// The route patterns the page serves.
     routes: []const []const u8,
+    /// The identity of the app build the module belongs to, in hexadecimal, for a server whose
+    /// page asks for one (`docs/GUEST.md`, section 10). A page of an app whose own source does
+    /// not include the guest's is registered without one, and the module names none.
+    app_build: ?[]const u8 = null,
     /// Safety checks stay on by default: a bug in the page or the SDK (an index past an end,
     /// an overflow) then traps with its message in the page's console, where `.ReleaseSmall`
     /// would go on with undefined behaviour.
@@ -70,6 +74,7 @@ pub fn addGuest(b: *std.Build, sdk: *std.Build.Dependency, options: GuestOptions
     describe.addArtifactArg(exe);
     const out = describe.addOutputFileArg(b.fmt("{s}.wasm", .{options.name}));
     describe.addArg(b.fmt("{d}", .{options.level}));
+    describe.addArg(options.app_build orelse "-");
     describe.addArgs(options.routes);
     return out;
 }

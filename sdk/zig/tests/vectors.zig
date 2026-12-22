@@ -473,12 +473,16 @@ test "each request, the whole output, each log line and the self-description are
         try testing.expectEqualSlices(u8, try hex(arena, str(l, "bytes")), w.bytes.items);
     }
 
-    {
-        const s = v.object.get("section").?;
+    for ([_][]const u8{ "section", "built_section" }) |which| {
+        const s = v.object.get(which).?;
         var routes: std.ArrayList([]const u8) = .empty;
         for (s.object.get("routes").?.array.items) |r| try routes.append(arena, r.string);
         var w = wire.Writer.init(arena);
-        try rweb.section.encode(&w, .{ .level = vocab.level, .routes = routes.items });
+        try rweb.section.encode(&w, .{
+            .level = vocab.level,
+            .routes = routes.items,
+            .build = if (s.object.get("build")) |id| try hex(arena, id.string) else null,
+        });
         try testing.expectEqualSlices(u8, try hex(arena, str(s, "bytes")), w.bytes.items);
     }
 }

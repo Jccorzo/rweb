@@ -94,6 +94,20 @@ Zig cannot place a custom section from source, so `tools/describe.zig` appends `
 to the linked module. The output depends only on the source and the compiler: building twice,
 in another folder, with empty caches gives the same bytes.
 
+**The app build.** A module can say which build of its app it belongs to (the `build` field,
+`docs/GUEST.md` section 10), and the rweb server refuses one that does not carry the identity
+of the page it serves. `#[page]` gives a page the identity of its crate's `Cargo.toml` and
+`src/`, which says nothing about a page written in Zig. So the app registers the page without
+one, and the module names none, as `examples/zig-guest/src/lib.rs` does:
+
+```rust,ignore
+AppManifest::new().page(PageMeta { build: None, ..page })
+```
+
+The server then takes any module that lists the page's route: keeping the module current is up
+to the app's own build (`zig build check`, for a committed one). For a server that does ask
+for an identity, `.app_build` writes the bytes that server compares with, in hexadecimal.
+
 `addCommitted` adds `update` (write the built module where it is committed) and `check` (fail
 when the committed module is not what the source builds), for a guest whose module is
 committed so that tools without Zig can use it.
