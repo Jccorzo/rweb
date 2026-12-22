@@ -101,6 +101,40 @@ test("handlers run one at a time, and what they show on the way comes down", asy
   assert.equal(c.text("said"), "()()");
 });
 
+test("an event that waited is dropped when the handler before it left nothing that takes it", async () => {
+  const g = gate();
+  let calls = 0;
+  const w = world(
+    livePage({
+      route: "/",
+      start: () => ["a", "b"],
+      render: (rows: string[]) => box({}, ...rows.map((r) => button({ key: r, clickable: true }, text(r)))),
+      on: {
+        click: {
+          a: async (rows) => {
+            calls += 1;
+            await g.opened;
+            return rows.slice(1);
+          },
+          b: (rows) => {
+            calls += 1;
+            return [...rows, "c"];
+          },
+        },
+      },
+    }),
+  );
+  const c = await w.client().load("/");
+  const [a, b] = [event.click(c.id("a")), event.click(c.id("b"))];
+  // The row is removed by the first click: the second one on it has nothing to act on.
+  const done = c.post(events(a, a, b));
+  g.open();
+  assert.equal(await done, "quiet");
+  assert.equal(calls, 2);
+  assert.ok(c.id("b") > 0 && c.id("c") > 0);
+  assert.deepEqual(w.logged, []);
+});
+
 test("a handler that takes longer than an answer stays open goes on, and the next answer brings the rest", async () => {
   const g = gate();
   const w = world(
