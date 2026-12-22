@@ -50,6 +50,8 @@ gpui-kit = { workspace = true, optional = true }
 rweb-webview = { workspace = true, features = ["test-support"] }
 rweb-server = { workspace = true, features = ["http"] }
 rweb-example-orders = { path = "../../examples/orders" }
+# The fixture's pages, built natively: a server drives them where a test asks for it.
+rweb-fixture-guest = { path = "../../tests/fixture-guest", features = ["ssr"] }
 # A page whose guest is written in Zig (its module is committed, so no Zig is needed).
 rweb-example-zig-guest = { path = "../../examples/zig-guest" }
 axum.workspace = true

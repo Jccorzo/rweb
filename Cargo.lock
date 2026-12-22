@@ -7110,6 +7110,7 @@ dependencies = [
  "rweb-3d",
  "rweb-example-orders",
  "rweb-example-zig-guest",
+ "rweb-fixture-guest",
  "rweb-flow",
  "rweb-guest",
  "rweb-guest-build",

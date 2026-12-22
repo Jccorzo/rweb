@@ -57,10 +57,14 @@
 //!   None ──Arrive(page, frame)──▶ Shown          (drawn at once, before the module is fetched)
 //!   None ──Hold(frame)──▶ Shown (ahead)          (the link's answer fetched ahead, at the click)
 //!   None ──Hold(data)──▶ Data                    (a document or scene page's, likewise)
+//!   None ──Hold(page before)──▶ Shown (again)    (the page's server no longer had it: its last
+//!                                                 frame, while it is started again)
 //!   Shown (ahead) ──Arrive(frame)──▶ Shown       (the load's own frame: the same, nothing
 //!                                                 redrawn; not the same, it replaces the held
 //!                                                 one, the clicks are dropped, counted; what
 //!                                                 the user entered stays)
+//!   Shown (again) ──Arrive(frame)──▶ Shown       (the page started again: what the user
+//!                                                 entered moves to it by form and name)
 //!   Shown ──Click(node)──▶ Shown                 (queued, in order, at most the guest's bound)
 //!   Shown ──Act(action)──▶ Shown                 (on its controls; a submit or click is queued)
 //!   Shown ──TakeOver(guest)──▶ TakenOver(Matched | Replaced)
@@ -70,6 +74,8 @@
 //!   None | Shown (ahead) ──Arrive, the run failed──▶ Inert
 //!   Shown | Data | Inert ──the load fails──▶ TakenOver(Replaced by the load)
 //!                                                (the tab's error shows; nothing arrives later)
+//!   Shown (again) ──the load fails, or is stopped──▶ Inert
+//!                                                (with what the user entered, and why)
 //! ```
 //!
 //! A held frame shows as the page of the navigation that follows the link, whatever id the
@@ -90,6 +96,20 @@
 //! that kept its node and its element. Until then the frame
 //! stays: the page area is never blank between the frame and the guest. Links, the URL bar,
 //! back and forward are navigations and never wait in the queue.
+//!
+//! # A page started again
+//!
+//! A page driven by its server whose server no longer has it is loaded again, once per
+//! navigation. Nothing the user typed goes with the instance that is gone: the page's last frame
+//! shows, and takes what the user does, until the load has the page's fresh first frame. Then
+//! each control the user changed keeps what it shows where the fresh frame has a control of the
+//! same kind and name in the same form, its edit count going on from the old one, and the
+//! page hears of it as of anything entered before it ran
+//! (`rweb_view::Controls::restarted`, the one rule); every other control is as the fresh frame
+//! says. The window's text fields, with the keyboard focus and the caret, move along
+//! ([`GuestCell::moved`]). What has no place in the fresh page is said in the notice
+//! ([`GuestCell::left`]). A click or a submit is never sent again: only the page that is gone
+//! knew whether it ran.
 //!
 //! # The generation guard
 //!
@@ -146,7 +166,7 @@ use rweb_runtime::tab::FirstFrame;
 use rweb_runtime::{PageId, Runtime, TabContext, TabId};
 use rweb_view::control::submitter;
 use rweb_view::guest::CONTRACT;
-use rweb_view::{Action, BatchKind, ControlError, Controls, Limits, NodeId, Tree};
+use rweb_view::{Action, BatchKind, ControlError, Controls, Left, Limits, NodeId, Tree};
 
 /// The step a guest failed at before it ran.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -324,9 +344,21 @@ pub enum GuestMove {
     Frame(FrameMove),
 }
 
-/// What shows of the page before what produces it takes over: the server's first frame, or
-/// the answer fetched ahead for the link followed; from its arrival to its takeover. One per
-/// epoch, moved by [`GuestCell::apply`] only.
+/// What a frame that shows is to the load.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Standing {
+    /// The load's own first frame.
+    Own,
+    /// The answer fetched ahead for the link followed, until the load's own first frame arrives:
+    /// what the load draws takes over from it, whatever the id of its page.
+    Ahead,
+    /// The last frame of the page the load starts again, likewise.
+    Again,
+}
+
+/// What shows of the page before what produces it takes over: the server's first frame, the
+/// answer fetched ahead for the link followed, or the last frame of a page being started again;
+/// from its arrival to its takeover. One per epoch, moved by [`GuestCell::apply`] only.
 enum Framing {
     /// No frame came (yet).
     None,
@@ -335,9 +367,8 @@ enum Framing {
         /// The page it is of (the id the runtime tab keeps for the page; for a frame fetched
         /// ahead, until the load's own frame arrives, an id reserved for it).
         page: PageId,
-        /// Whether it was fetched ahead and the load's own first frame has not arrived: what
-        /// the load draws takes over from it, whatever the id of its page.
-        ahead: bool,
+        /// What it is to the load.
+        standing: Standing,
         /// The snapshot of the tree it builds (what a takeover is compared with).
         bytes: Rc<[u8]>,
         /// The tree they build.
@@ -364,15 +395,29 @@ enum Framing {
         tree: Rc<Tree>,
         /// Its controls, as the user left them.
         controls: Controls,
+        /// Why it takes nothing.
+        why: Inert,
     },
     /// What produces the page took over from it.
-    TakenOver {
-        /// How.
-        takeover: Takeover,
-        /// For data fetched ahead: the id it showed as, and the id of the load's page, which
-        /// continues it (the window keeps its scroll).
-        continued: Option<(PageId, PageId)>,
-    },
+    TakenOver(Takeover),
+}
+
+/// Why a frame that shows takes nothing the user does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Inert {
+    /// The page's guest could not run.
+    NotRun,
+    /// It is the last frame of a page that could not be started again, for this reason.
+    NotStartedAgain(String),
+}
+
+/// The page that goes on from the one the window showed before it, under another id.
+struct Continued {
+    from: PageId,
+    to: PageId,
+    /// Each text input and other control of the page before that this one has: its node there,
+    /// and here.
+    moved: Rc<[(NodeId, NodeId)]>,
 }
 
 /// What produced the page when it took over from its first frame.
@@ -408,6 +453,15 @@ pub enum HeldShow {
     },
     /// A document or scene page's data.
     Data(Rc<PageData>),
+    /// The last frame of the page the load starts again.
+    Again {
+        /// Its tree.
+        tree: Rc<Tree>,
+        /// The user's side of it.
+        controls: Controls,
+        /// The most clicks that may wait on it.
+        max_clicks: usize,
+    },
 }
 
 /// How a takeover from the server's first frame went.
@@ -444,7 +498,13 @@ pub enum FramePhase {
         /// Clicks waiting for what takes over.
         waiting: usize,
     },
-    /// The guest could not run: it shows, not interactive.
+    /// The last frame of a page its server no longer had shows while the page is started again.
+    Again {
+        /// Clicks waiting for what takes over.
+        waiting: usize,
+    },
+    /// The guest could not run, or the page could not be started again: it shows, not
+    /// interactive.
     Inert,
     /// Something took over.
     TakenOver(Takeover),
@@ -469,7 +529,11 @@ impl FramePhase {
             Self::Ahead { waiting } => {
                 format!("fetched ahead, shown, {} waiting", clicks(*waiting))
             }
-            Self::Inert => "shown, not interactive (the page's module did not run)".to_owned(),
+            Self::Again { waiting } => format!(
+                "of the page before, shown while it is started again, {} waiting",
+                clicks(*waiting)
+            ),
+            Self::Inert => "shown, not interactive (the page did not run)".to_owned(),
             Self::TakenOver(Takeover::Matched { by: b, delivered }) => format!(
                 "taken over by {} (the same frame; {} delivered)",
                 by(b),
@@ -487,7 +551,7 @@ impl FramePhase {
 /// What moves the epoch's `Framing`.
 pub enum FrameMove {
     /// The answer fetched ahead for the link followed shows at once, as page `page` (an id
-    /// reserved for it).
+    /// reserved for it); or the last frame of the page being started again, as the page it was.
     Hold {
         /// The id it shows as.
         page: PageId,
@@ -562,6 +626,11 @@ pub struct GuestCell {
     run: Option<Run>,
     /// What shows of the epoch's page before what produces it takes over.
     framing: Framing,
+    /// The epoch's page goes on from the one that showed before it had its own id (data
+    /// fetched ahead, a page started again).
+    continued: Option<Continued>,
+    /// What the user entered in the page before that this one, started again, has no place for.
+    left: Vec<Left>,
     /// First frames from the server that what took over replaced, in this tab's life.
     replaced: u64,
     version: u64,
@@ -574,6 +643,8 @@ impl Default for GuestCell {
             epoch: 0,
             run: None,
             framing: Framing::None,
+            continued: None,
+            left: Vec::new(),
             replaced: 0,
             version: 0,
             waker: None,
@@ -602,6 +673,8 @@ impl GuestCell {
             p.close();
         }
         self.framing = Framing::None;
+        self.continued = None;
+        self.left.clear();
         self.epoch += 1;
         self.touch();
         self.epoch
@@ -733,8 +806,24 @@ impl GuestCell {
                 step: GuestStep::Load,
                 reason,
             } => {
-                // The tab's error replaces what showed of the page.
+                // The tab's error replaces what showed of the page, but not the page being
+                // started again: that frame holds what the user entered.
                 let dropped = match std::mem::replace(&mut self.framing, Framing::None) {
+                    Framing::Shown {
+                        page,
+                        standing: Standing::Again,
+                        tree,
+                        controls,
+                        ..
+                    } => {
+                        self.framing = Framing::Inert {
+                            page,
+                            tree,
+                            controls,
+                            why: Inert::NotStartedAgain(reason.clone()),
+                        };
+                        None
+                    }
                     Framing::Shown { clicks, .. } => Some(clicks.len()),
                     Framing::Data { .. } | Framing::Inert { .. } => Some(0),
                     other => {
@@ -743,13 +832,10 @@ impl GuestCell {
                     }
                 };
                 if let Some(dropped) = dropped {
-                    self.framing = Framing::TakenOver {
-                        takeover: Takeover::Replaced {
-                            by: TakenBy::Load,
-                            dropped,
-                        },
-                        continued: None,
-                    };
+                    self.framing = Framing::TakenOver(Takeover::Replaced {
+                        by: TakenBy::Load,
+                        dropped,
+                    });
                     self.replaced += 1;
                 }
                 GuestRun::Failed {
@@ -762,6 +848,7 @@ impl GuestCell {
                 self.framing = match std::mem::replace(&mut self.framing, Framing::None) {
                     Framing::Shown {
                         page,
+                        standing,
                         tree,
                         controls,
                         ..
@@ -769,6 +856,10 @@ impl GuestCell {
                         page,
                         tree,
                         controls,
+                        why: match standing {
+                            Standing::Own | Standing::Ahead => Inert::NotRun,
+                            Standing::Again => Inert::NotStartedAgain(reason.clone()),
+                        },
                     },
                     other => other,
                 };
@@ -826,12 +917,13 @@ impl GuestCell {
                     page: frame.page,
                     controls: controls_of(&frame.bytes),
                     tree,
+                    why: Inert::NotRun,
                 };
                 Advanced::Done
             }
             (
                 Framing::Shown {
-                    ahead: true,
+                    standing: Standing::Ahead,
                     bytes,
                     controls,
                     ..
@@ -850,6 +942,7 @@ impl GuestCell {
                     page: frame.page,
                     tree: new,
                     controls,
+                    why: Inert::NotRun,
                 };
                 Advanced::Done
             }
@@ -861,7 +954,7 @@ impl GuestCell {
                         max_clicks,
                     } => Framing::Shown {
                         page,
-                        ahead: true,
+                        standing: Standing::Ahead,
                         controls: controls_of(&bytes),
                         bytes,
                         tree,
@@ -869,6 +962,20 @@ impl GuestCell {
                         max_clicks,
                     },
                     HeldShow::Data(data) => Framing::Data { page, data },
+                    HeldShow::Again {
+                        tree,
+                        controls,
+                        max_clicks,
+                    } => Framing::Shown {
+                        page,
+                        standing: Standing::Again,
+                        bytes: tree.snapshot().into(),
+                        tree,
+                        clicks: VecDeque::new(),
+                        max_clicks,
+                        // Its page is gone: what the user does waits for the one that comes.
+                        controls: controls.without_page(),
+                    },
                 };
                 Advanced::Done
             }
@@ -883,7 +990,7 @@ impl GuestCell {
             ) if guest && !started => {
                 self.framing = Framing::Shown {
                     page: frame.page,
-                    ahead: false,
+                    standing: Standing::Own,
                     controls: controls_of(&frame.bytes),
                     bytes: frame.bytes,
                     tree,
@@ -892,12 +999,12 @@ impl GuestCell {
                 };
                 Advanced::Done
             }
-            // The load's own first frame, after the one fetched ahead: the same, and nothing is
-            // redrawn; not the same, and it replaces the one fetched ahead.
+            // The first frame of the page started again takes the place of its last one: what
+            // the user entered moves to it.
             (
                 Framing::Shown {
                     page,
-                    ahead,
+                    standing: standing @ Standing::Again,
                     bytes,
                     tree,
                     clicks,
@@ -907,9 +1014,43 @@ impl GuestCell {
                 FrameMove::Arrive {
                     frame, tree: new, ..
                 },
-            ) if *ahead && guest && !started => {
+            ) if guest && !started => {
+                let made = controls.restarted(tree, &new);
+                self.continued = Some(Continued {
+                    from: *page,
+                    to: frame.page,
+                    moved: made.moved.into(),
+                });
+                self.left = made.left;
                 *page = frame.page;
-                *ahead = false;
+                *standing = Standing::Own;
+                *controls = made.controls;
+                *tree = new;
+                // A click was on what the page showed then.
+                if frame.bytes != *bytes {
+                    clicks.clear();
+                }
+                *bytes = frame.bytes;
+                Advanced::Done
+            }
+            // The load's own first frame, after the one fetched ahead: the same, and nothing is
+            // redrawn; not the same, and it replaces the one fetched ahead.
+            (
+                Framing::Shown {
+                    page,
+                    standing: standing @ Standing::Ahead,
+                    bytes,
+                    tree,
+                    clicks,
+                    controls,
+                    ..
+                },
+                FrameMove::Arrive {
+                    frame, tree: new, ..
+                },
+            ) if guest && !started => {
+                *page = frame.page;
+                *standing = Standing::Own;
                 if frame.bytes != *bytes {
                     *controls = carried(std::mem::take(controls), &frame.bytes);
                     *bytes = frame.bytes;
@@ -966,6 +1107,46 @@ impl GuestCell {
                     Err(_) => return Advanced::Refused,
                 }
             }
+            // The page started again came without a first frame of its server's, or is not one
+            // that runs any more.
+            (
+                Framing::Shown {
+                    page,
+                    standing: Standing::Again,
+                    tree,
+                    clicks,
+                    controls,
+                    ..
+                },
+                FrameMove::TakeOver { by, first },
+            ) => {
+                let mut new = Tree::new();
+                if let First::Frame(f) = &first {
+                    // On error the tree stays empty, and nothing has a place in it.
+                    let _ = new.apply_snapshot(f, &Limits::DEFAULT);
+                }
+                let made = controls.restarted(tree, &new);
+                let to = match (&first, &self.run) {
+                    (First::Data(to, _), _) => Some(*to),
+                    (First::Frame(_), Some(run)) => run.bound.as_ref().map(|b| b.page.1),
+                    _ => None,
+                };
+                self.continued = to.map(|to| Continued {
+                    from: *page,
+                    to,
+                    moved: made.moved.into(),
+                });
+                self.left = made.left;
+                let dropped = clicks.len();
+                self.framing = Framing::TakenOver(Takeover::Replaced { by, dropped });
+                match first {
+                    First::Frame(_) => Advanced::Deliver {
+                        clicks: Vec::new(),
+                        controls: made.controls,
+                    },
+                    _ => Advanced::Done,
+                }
+            }
             (
                 Framing::Shown {
                     bytes,
@@ -978,25 +1159,19 @@ impl GuestCell {
                 let clicks = std::mem::take(clicks);
                 let controls = std::mem::take(controls);
                 if matches!(&first, First::Frame(f) if **f == **bytes) {
-                    self.framing = Framing::TakenOver {
-                        takeover: Takeover::Matched {
-                            by,
-                            delivered: clicks.len(),
-                        },
-                        continued: None,
-                    };
+                    self.framing = Framing::TakenOver(Takeover::Matched {
+                        by,
+                        delivered: clicks.len(),
+                    });
                     Advanced::Deliver {
                         clicks: clicks.into(),
                         controls,
                     }
                 } else {
-                    self.framing = Framing::TakenOver {
-                        takeover: Takeover::Replaced {
-                            by,
-                            dropped: clicks.len(),
-                        },
-                        continued: None,
-                    };
+                    self.framing = Framing::TakenOver(Takeover::Replaced {
+                        by,
+                        dropped: clicks.len(),
+                    });
                     self.replaced += 1;
                     match first {
                         // Another first frame of the page: what the user entered stays where
@@ -1022,10 +1197,12 @@ impl GuestCell {
                 if matches!(takeover, Takeover::Replaced { .. }) {
                     self.replaced += 1;
                 }
-                self.framing = Framing::TakenOver {
-                    takeover,
-                    continued,
-                };
+                self.framing = Framing::TakenOver(takeover);
+                self.continued = continued.map(|(from, to)| Continued {
+                    from,
+                    to,
+                    moved: Rc::new([]),
+                });
                 Advanced::Done
             }
             _ => return Advanced::Refused,
@@ -1052,32 +1229,74 @@ impl GuestCell {
         }
     }
 
-    /// The page's first frame when its guest could not run: it shows, not interactive, its
-    /// controls as the user left them.
+    /// The page's first frame when its guest could not run, or the last frame of a page that
+    /// could not be started again: it shows, not interactive, its controls as the user left
+    /// them.
     pub fn frame_inert(&self) -> Option<(PageId, Rc<Tree>, Controls)> {
         match &self.framing {
             Framing::Inert {
                 page,
                 tree,
                 controls,
+                ..
             } => Some((*page, tree.clone(), controls.clone())),
             _ => None,
         }
     }
 
+    /// Why the frame that shows takes nothing the user does, if it takes nothing.
+    pub fn why_inert(&self) -> Option<&Inert> {
+        match &self.framing {
+            Framing::Inert { why, .. } => Some(why),
+            _ => None,
+        }
+    }
+
+    /// Whether the navigation of epoch `epoch` starts its page again and has no frame of it yet:
+    /// the last frame of the page before shows.
+    pub fn starts_again(&self, epoch: u64) -> bool {
+        epoch == self.epoch
+            && matches!(
+                self.framing,
+                Framing::Shown {
+                    standing: Standing::Again,
+                    ..
+                }
+            )
+    }
+
     /// Whether the frame that shows was fetched ahead and the load's own first frame has not
     /// arrived: what the load draws takes over from it, whatever the id of its page.
     pub fn frame_ahead(&self) -> bool {
-        matches!(self.framing, Framing::Shown { ahead: true, .. })
-    }
-
-    /// Whether page `to` continues page `from` (data fetched ahead that the load took over):
-    /// the window then keeps what it showed `from` with (its scroll).
-    pub fn continues(&self, from: PageId, to: PageId) -> bool {
         matches!(
             self.framing,
-            Framing::TakenOver { continued: Some((f, t)), .. } if f == from && t == to
+            Framing::Shown {
+                standing: Standing::Ahead,
+                ..
+            }
         )
+    }
+
+    /// Whether page `to` continues page `from` (data fetched ahead that the load took over, or
+    /// a page that was started again): the window then keeps what it showed `from` with (its
+    /// scroll, and the fields of the nodes that [`GuestCell::moved`]).
+    pub fn continues(&self, from: PageId, to: PageId) -> bool {
+        self.moved(from, to).is_some()
+    }
+
+    /// Where the controls of page `from` are in page `to`, which continues it (each node there,
+    /// and here); `None` if it does not.
+    pub fn moved(&self, from: PageId, to: PageId) -> Option<Rc<[(NodeId, NodeId)]>> {
+        self.continued
+            .as_ref()
+            .filter(|c| c.from == from && c.to == to)
+            .map(|c| c.moved.clone())
+    }
+
+    /// What the user entered in the page before that this one, started again, has no place
+    /// for: the notice says it.
+    pub fn left(&self) -> &[Left] {
+        &self.left
     }
 
     /// A document or scene page's data fetched ahead, while it shows: its id and the data.
@@ -1094,18 +1313,18 @@ impl GuestCell {
         match &self.framing {
             Framing::None => None,
             Framing::Shown {
-                clicks,
-                ahead: false,
-                ..
-            } => Some(FramePhase::Shown {
-                waiting: clicks.len(),
-            }),
-            Framing::Shown { clicks, .. } => Some(FramePhase::Ahead {
-                waiting: clicks.len(),
-            }),
+                clicks, standing, ..
+            } => {
+                let waiting = clicks.len();
+                Some(match standing {
+                    Standing::Own => FramePhase::Shown { waiting },
+                    Standing::Ahead => FramePhase::Ahead { waiting },
+                    Standing::Again => FramePhase::Again { waiting },
+                })
+            }
             Framing::Data { .. } => Some(FramePhase::Ahead { waiting: 0 }),
             Framing::Inert { .. } => Some(FramePhase::Inert),
-            Framing::TakenOver { takeover, .. } => Some(FramePhase::TakenOver(*takeover)),
+            Framing::TakenOver(takeover) => Some(FramePhase::TakenOver(*takeover)),
         }
     }
 
@@ -1239,15 +1458,16 @@ impl GuestCell {
     /// The load of epoch `epoch` ended without the page, for `reason` (what the tab's error
     /// says), after its stream announced `module`: its run fails ([`GuestStep::Load`]) unless
     /// the page was held and bound; one is made for it when the load ended before the
-    /// navigation saw the announcement, so how the load ended does not depend on that. Returns
-    /// whether it applied (`false` also when the load announced no module).
+    /// navigation saw the announcement, so how the load ended does not depend on that, and when
+    /// it was to start a page again (its last frame stays, and says why). Returns whether it
+    /// applied (`false` also when any other load announced no module).
     pub fn load_failed(&mut self, epoch: u64, module: Option<ModuleHash>, reason: String) -> bool {
         if epoch == self.epoch
             && self.run.is_none()
-            && let Some(module) = module
+            && (module.is_some() || self.starts_again(epoch))
         {
             self.run = Some(Run {
-                module: Some(module),
+                module,
                 bound: None,
                 run: GuestRun::Announced,
             });
@@ -2307,5 +2527,144 @@ mod tests {
         cell.apply(epoch, form("written", 2).1);
         let (.., controls) = cell.frame_inert().unwrap();
         assert_eq!(text(controls).as_deref(), Some("written"));
+    }
+
+    /// The page of [`WHO`] as the user left it, being started again.
+    fn again() -> (GuestCell, u64) {
+        let ops = rweb_view::encode(&rweb_view::parse_ops(WHO).unwrap());
+        let mut tree = Tree::new();
+        let mut controls = Controls::new();
+        controls
+            .apply(&mut tree, BatchKind::Snapshot, &ops, &Limits::DEFAULT)
+            .unwrap();
+        for a in [
+            Action::Focus(node(2)),
+            Action::Edit {
+                node: node(2),
+                text: "Ada".into(),
+            },
+        ] {
+            controls.act(&tree, a, &Limits::DEFAULT).unwrap();
+        }
+        let mut cell = GuestCell::default();
+        let epoch = cell.begin();
+        let hold = FrameMove::Hold {
+            page: PageId(3),
+            held: HeldShow::Again {
+                tree: Rc::new(tree),
+                controls,
+                max_clicks: 2,
+            },
+        };
+        assert_eq!(cell.apply(epoch, GuestMove::Frame(hold)), Advanced::Done);
+        assert!(cell.starts_again(epoch));
+        (cell, epoch)
+    }
+
+    const WHO: &str = "create 1 form fallback=box\nroot 1\n\
+        create 2 text_input fallback=text\nset 2 name=\"who\"\ninsert 1 0 2";
+
+    /// The fresh page: the input as another node, or none.
+    fn fresh(placed: bool) -> Vec<u8> {
+        let ops = match placed {
+            true => WHO
+                .replace("create 2", "create 12")
+                .replace("set 2", "set 12"),
+            false => WHO.lines().take(2).collect::<Vec<_>>().join("\n"),
+        };
+        let ops = ops.replace("insert 1 0 2", "insert 1 0 12");
+        let mut tree = Tree::new();
+        let ops = rweb_view::encode(&rweb_view::parse_ops(&ops).unwrap());
+        tree.apply_snapshot(&ops, &Limits::DEFAULT).unwrap();
+        tree.snapshot().to_vec()
+    }
+
+    fn arrive_tree(bytes: Vec<u8>) -> GuestMove {
+        let mut tree = Tree::new();
+        tree.apply_snapshot(&bytes, &Limits::DEFAULT).unwrap();
+        GuestMove::Frame(FrameMove::Arrive {
+            frame: FirstFrame {
+                page: PageId(7),
+                bytes: bytes.into(),
+            },
+            tree: Rc::new(tree),
+            max_clicks: 2,
+        })
+    }
+
+    #[test]
+    fn a_page_started_again_takes_what_the_user_entered_to_the_frame_that_comes() {
+        for placed in [true, false] {
+            for own_frame in [true, false] {
+                let (mut cell, epoch) = again();
+                assert_eq!(cell.frame_phase(), Some(FramePhase::Again { waiting: 0 }));
+                assert_eq!(cell.frame_shown().map(|(p, ..)| p), Some(PageId(3)));
+                // The user goes on in it, and a click waits.
+                assert_eq!(cell.apply(epoch, typed("Ada L")), Advanced::Done);
+                assert_eq!(cell.apply(epoch, click(2)), Advanced::Done);
+                assert!(cell.announce(epoch, ModuleHash::of(b"m")));
+                let controls = if own_frame {
+                    let came = cell.apply(epoch, arrive_tree(fresh(placed)));
+                    assert_eq!(came, Advanced::Done);
+                    assert_eq!(cell.frame_phase(), Some(FramePhase::Shown { waiting: 0 }));
+                    let moved = cell.moved(PageId(3), PageId(7)).unwrap();
+                    let expected: &[_] = if placed { &[(node(2), node(12))] } else { &[] };
+                    assert_eq!(&moved[..], expected);
+                    assert_eq!(cell.moved(PageId(7), PageId(3)), None);
+                    cell.frame_controls().unwrap()
+                } else {
+                    // The server sent no first frame: the guest's own is the one.
+                    match cell.apply(epoch, take_over(TakenBy::Guest, Some(&fresh(placed)))) {
+                        Advanced::Deliver { clicks, controls } => {
+                            assert!(clicks.is_empty(), "a click on the page before");
+                            controls
+                        }
+                        moved => panic!("{moved:?}"),
+                    }
+                };
+                assert!(!cell.starts_again(epoch));
+                assert_eq!(cell.replaced(), 0, "the page before is no first frame");
+                let left: Vec<_> = cell.left().iter().map(|l| l.value.text()).collect();
+                if placed {
+                    let who = controls.get(node(12)).unwrap();
+                    assert_eq!(who.value().text(), Some("Ada L"));
+                    assert_eq!(controls.focus().node(), Some(node(12)));
+                    assert!(left.is_empty());
+                } else {
+                    assert_eq!(left, [Some("Ada L")]);
+                }
+                // The next navigation knows nothing of it.
+                cell.begin();
+                assert!(cell.left().is_empty());
+                assert_eq!(cell.moved(PageId(3), PageId(7)), None);
+            }
+        }
+    }
+
+    #[test]
+    fn a_page_that_cannot_be_started_again_stays_with_what_the_user_entered() {
+        let text = |c: Controls| c.get(node(2)).unwrap().value().text().map(str::to_owned);
+        // The load failed before anything was announced, or what was to run it could not.
+        for announced in [false, true] {
+            let (mut cell, epoch) = again();
+            if announced {
+                assert!(cell.announce(epoch, ModuleHash::of(b"m")));
+                assert!(cell.advance(epoch, fail(GuestStep::Offer)));
+            } else {
+                assert!(cell.load_failed(epoch, None, "no".into()));
+            }
+            let (page, _, controls) = cell.frame_inert().unwrap();
+            assert_eq!((page, text(controls).as_deref()), (PageId(3), Some("Ada")));
+            assert_eq!(cell.why_inert(), Some(&Inert::NotStartedAgain("no".into())));
+            assert_eq!(cell.apply(epoch, typed("Bob")), Advanced::Refused);
+            // A frame that comes after all does not take its place without a word.
+            let late = cell.apply(epoch, arrive_tree(fresh(false)));
+            assert_eq!(late, Advanced::Refused);
+            assert!(cell.frame_inert().is_some());
+        }
+        // An older navigation's failure is nothing to it.
+        let (mut cell, epoch) = again();
+        assert!(!cell.load_failed(epoch - 1, None, "no".into()));
+        assert!(cell.starts_again(epoch));
     }
 }

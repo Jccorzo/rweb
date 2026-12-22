@@ -15,6 +15,8 @@ mod orders;
 #[path = "../../../crates/rweb-runtime/tests/support/mod.rs"]
 mod scripted;
 
+use orders::On;
+
 // The fixture's pages are served by the scripted server, under the name it uses.
 mod fixture;
 use scripted as support;
@@ -229,24 +231,35 @@ fn serve_example() -> (tokio::runtime::Runtime, String) {
     (rt, origin)
 }
 
-/// The example driving its actions page itself, on a clock the test turns.
+/// The example, its interactive pages' logic running `on`.
+fn serve_on(on: On) -> (tokio::runtime::Runtime, String) {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let config = on.config(rweb_server::http::ServerConfig::default());
+    let running = rt.block_on(orders::Running::start(orders::server_with(config)));
+    let origin = running.origin();
+    (rt, origin)
+}
+
+/// The example driving its interactive pages itself, on a clock the test turns.
 fn serve_driving() -> (
     tokio::runtime::Runtime,
-    String,
+    orders::Running,
     std::sync::Arc<rweb_server::pages::ManualClock>,
 ) {
     let clock = rweb_server::pages::ManualClock::new();
-    let config = rweb_server::http::ServerConfig::default()
-        .with_page_runs("/orders/{id}/actions", rweb::meta::Runs::Server)
-        .with_page_clock(clock.clone());
+    let config = On::Server
+        .config(rweb_server::http::ServerConfig::default().with_page_clock(clock.clone()));
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .unwrap();
     let running = rt.block_on(orders::Running::start(orders::server_with(config)));
-    let origin = running.origin();
-    (rt, origin, clock)
+    (rt, running, clock)
 }
 
 fn network() -> Rc<dyn Fetcher> {
@@ -517,36 +530,27 @@ fn serve_gated_guest_example() -> (
     String,
     std::sync::Arc<tokio::sync::Semaphore>,
 ) {
-    serve_gated_example("/_rweb/guest/")
+    serve_gated_example(On::Guest, "/_rweb/guest/")
 }
 
-/// [`serve_guest_example`] whose requests to addresses under `gated` wait for a permit of the
+/// The example, its interactive pages' logic running `on`, whose requests to addresses under
+/// `gated` wait for a permit of the
 /// returned gate each, and give it back when answered.
 fn serve_gated_example(
+    on: On,
     gated: &'static str,
 ) -> (
     tokio::runtime::Runtime,
     String,
     std::sync::Arc<tokio::sync::Semaphore>,
-) {
-    let (rt, origin, gate, _) = serve_gated_example_asked(gated);
-    (rt, origin, gate)
-}
-
-/// [`serve_gated_example`], with a notice of each request that reached the gate.
-fn serve_gated_example_asked(
-    gated: &'static str,
-) -> (
-    tokio::runtime::Runtime,
-    String,
-    std::sync::Arc<tokio::sync::Semaphore>,
-    std::sync::Arc<tokio::sync::Notify>,
 ) {
     use hyper_util::rt::TokioIo;
     use tower::ServiceExt;
-    let router = rweb_example_orders::router(&orders::server());
+    let router = {
+        let config = on.config(rweb_server::http::ServerConfig::default());
+        rweb_example_orders::router(&orders::server_with(config))
+    };
     let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
-    let asked = std::sync::Arc::new(tokio::sync::Notify::new());
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -556,15 +560,14 @@ fn serve_gated_example_asked(
         .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
         .unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let (g, a) = (gate.clone(), asked.clone());
+    let g = gate.clone();
     rt.spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
-            let (router, g, a) = (router.clone(), g.clone(), a.clone());
+            let (router, g) = (router.clone(), g.clone());
             let service = hyper::service::service_fn(move |req: hyper::Request<_>| {
-                let (router, g, a) = (router.clone(), g.clone(), a.clone());
+                let (router, g) = (router.clone(), g.clone());
                 async move {
                     if req.uri().path().starts_with(gated) {
-                        a.notify_one();
                         let _pass = g.acquire().await;
                     }
                     router.oneshot(req.map(axum::body::Body::new)).await
@@ -576,7 +579,7 @@ fn serve_gated_example_asked(
             );
         }
     });
-    (rt, origin, gate, asked)
+    (rt, origin, gate)
 }
 
 #[gpui_kit::test]
@@ -720,11 +723,11 @@ fn option_id(w: &mut BrowserWindow, id: &str, value: &str) -> gpui_kit::ElementI
     gpui_kit::ElementId::NamedInteger("rweb-option".into(), u64::from(node.get()))
 }
 
-/// Opens order 1's delivery form, its guest running.
-async fn open_delivery(cx: &mut TestAppContext, origin: &str) -> Harness {
+/// Opens order `id`'s delivery form, running.
+async fn open_delivery(cx: &mut TestAppContext, origin: &str, id: u64) -> Harness {
     let h = open(cx, network());
     h.update(cx, |w, cx| {
-        w.submit(&format!("{origin}/orders/1/delivery"), cx)
+        w.submit(&format!("{origin}/orders/{id}/delivery"), cx)
     });
     h.ready(cx).await;
     assert_eq!(
@@ -736,9 +739,16 @@ async fn open_delivery(cx: &mut TestAppContext, origin: &str) -> Harness {
 
 #[gpui_kit::test]
 async fn a_form_is_filled_submitted_and_checked_by_its_server(cx: &mut TestAppContext) {
+    for on in On::BOTH {
+        fill_submit_and_check(cx, on).await;
+    }
+}
+
+/// The delivery form as a user fills it in and sends it, its logic running `on`.
+async fn fill_submit_and_check(cx: &mut TestAppContext, on: On) {
     use rweb_view::ControlValue;
-    let (_server, origin, gate) = serve_gated_example("/_rweb/rpc/");
-    let h = open_delivery(cx, &origin).await;
+    let (_server, origin) = serve_on(on);
+    let h = open_delivery(cx, &origin, 1).await;
 
     // Real typing goes to the field and the page's control, no further than the field's bound.
     h.click(cx, "recipient");
@@ -754,19 +764,8 @@ async fn a_form_is_filled_submitted_and_checked_by_its_server(cx: &mut TestAppCo
         Some(ControlValue::Text("Ada".into()))
     );
 
-    // Submitted: the button is busy while the server function runs, and takes no click.
+    // Submitted. The server's answer: what is wrong, shown on the page; what was typed stays.
     h.click(cx, "save");
-    h.until(cx, "the save to start", |w, _| {
-        button(w, "save") == "Saving"
-    })
-    .await;
-    assert_eq!(h.update(cx, |w, _| button(w, "outcome")), "Saving…");
-    h.click(cx, "save");
-    let refused = h.update(cx, |w, _| w.active_mut().click("save").err());
-    assert!(refused.is_some_and(|d| d.to_string().contains("busy")));
-
-    // The server's answer: what is wrong, shown on the page; what was typed stays.
-    gate.add_permits(1);
     h.until(cx, "the server's problems", |w, _| {
         button(w, "outcome") == "Choose a delivery window."
     })
@@ -798,11 +797,24 @@ async fn a_form_is_filled_submitted_and_checked_by_its_server(cx: &mut TestAppCo
     h.types(cx, "twice");
     h.frame(cx, |w, _| assert_eq!(field_text(w, "note"), "Ring\ntwice"));
     h.click(cx, "recipient");
+    let row = rweb_example_orders::db::delivery_row(1);
+    let held = row.lock().await;
     h.press(cx, "enter", 1);
     assert_eq!(
         h.update(cx, |w, _| shown(w, "window")),
         Some(ControlValue::Chosen(Some("evening".into())))
     );
+
+    // The button is busy while the server function runs, and takes no click.
+    h.until(cx, "the save to start", |w, _| {
+        button(w, "save") == "Saving"
+    })
+    .await;
+    assert_eq!(h.update(cx, |w, _| button(w, "outcome")), "Saving…");
+    h.click(cx, "save");
+    let refused = h.update(cx, |w, _| w.active_mut().click("save").err());
+    assert!(refused.is_some_and(|d| d.to_string().contains("busy")));
+    drop(held);
     h.until(cx, "the save", |w, _| button(w, "outcome") == "Saved.")
         .await;
     h.frame(cx, |w, _| {
@@ -817,58 +829,66 @@ async fn a_form_is_filled_submitted_and_checked_by_its_server(cx: &mut TestAppCo
 
 #[gpui_kit::test]
 async fn what_a_page_draws_while_its_call_waits_is_shown(cx: &mut TestAppContext) {
-    let (_server, origin, gate, asked) = serve_gated_example_asked("/_rweb/rpc/");
-    let h = open_delivery(cx, &origin).await;
-    // What the button says at the window's last notification: what its next frame draws.
-    let said = Rc::new(RefCell::new(String::new()));
-    let at_notice = said.clone();
-    let _observing = cx.update(|cx| {
-        cx.observe(&h.view, move |view, cx| {
-            *at_notice.borrow_mut() = view.update(cx, |w, _| button(w, "save"));
+    for on in On::BOTH {
+        let (_server, origin) = serve_on(on);
+        let h = open_delivery(cx, &origin, 3).await;
+        h.click(cx, "recipient");
+        h.types(cx, "Edsger");
+        let morning = h.update(cx, |w, _| option_id(w, "window", "morning"));
+        h.click(cx, morning);
+        // What the button says at the window's last notification: what its next frame draws.
+        let said = Rc::new(RefCell::new(String::new()));
+        let at_notice = said.clone();
+        let _observing = cx.update(|cx| {
+            cx.observe(&h.view, move |view, cx| {
+                *at_notice.borrow_mut() = view.update(cx, |w, _| button(w, "save"));
+            })
+        });
+        // The save waits until this drops: what is drawn before that, the page drew while its
+        // call waits.
+        let row = rweb_example_orders::db::delivery_row(3);
+        let held = row.lock().await;
+        h.click(cx, "save");
+        let seen = said.clone();
+        h.until(cx, "the busy button", move |_, _| {
+            *seen.borrow() == "Saving"
         })
-    });
-    h.click(cx, "save");
-    // The call reached the server, which holds its answer: the page drew before it called.
-    asked.notified().await;
-    cx.run_until_parked();
-    assert_eq!(*said.borrow(), "Saving");
-    gate.add_permits(1);
-    h.until(cx, "the server's problems", |w, _| {
-        button(w, "save") == "Save"
-    })
-    .await;
+        .await;
+        drop(held);
+        h.until(cx, "the save", |w, _| button(w, "outcome") == "Saved.")
+            .await;
+        assert_eq!(h.update(cx, |w, _| button(w, "save")), "Save");
+    }
 }
 
 #[gpui_kit::test]
 async fn a_page_s_write_that_comes_after_more_typing_is_dropped(cx: &mut TestAppContext) {
-    let (_server, origin, gate) = serve_gated_example("/_rweb/rpc/");
-    let h = open_delivery(cx, &origin).await;
-    // The submit gives the page the note, which writes it back with its next render. Before
-    // that render, the user types on and leaves the field: only the edit count can tell.
-    h.click(cx, "note");
-    h.types(cx, "Ring");
-    h.click(cx, "save");
-    h.click(cx, "note");
-    h.press(cx, "end", 1);
-    h.types(cx, " twice");
-    h.click(cx, "title");
-    h.frame(cx, |w, _| assert!(!field_focused(w, "note")));
-    assert_eq!(h.update(cx, |w, _| button(w, "save")), "Save", "not yet");
-    h.until(cx, "the save to start", |w, _| {
-        button(w, "save") == "Saving"
-    })
-    .await;
-    h.frame(cx, |w, _| assert_eq!(field_text(w, "note"), "Ring twice"));
-    gate.add_permits(1);
-    h.until(cx, "the server's problems", |w, _| {
-        button(w, "outcome").starts_with("Say who receives the order.")
-    })
-    .await;
-    h.frame(cx, |w, _| assert_eq!(field_text(w, "note"), "Ring twice"));
-    assert_eq!(
-        h.update(cx, |w, _| shown(w, "note")),
-        Some(rweb_view::ControlValue::Text("Ring twice".into()))
-    );
+    // What the server is to answer: the guest's call, or the page's events themselves.
+    for (on, gated) in [(On::Guest, "/_rweb/rpc/"), (On::Server, "/_rweb/page")] {
+        let (_server, origin, gate) = serve_gated_example(on, gated);
+        let h = open_delivery(cx, &origin, 1).await;
+        // The submit gives the page the note, which writes it back with its next render. Before
+        // that render, the user types on and leaves the field: only the edit count can tell.
+        h.click(cx, "note");
+        h.types(cx, "Ring");
+        h.click(cx, "save");
+        h.click(cx, "note");
+        h.press(cx, "end", 1);
+        h.types(cx, " twice");
+        h.click(cx, "title");
+        h.frame(cx, |w, _| assert!(!field_focused(w, "note")));
+        assert_eq!(h.update(cx, |w, _| button(w, "save")), "Save", "not yet");
+        gate.add_permits(1024);
+        h.until(cx, "the server's problems", |w, _| {
+            button(w, "outcome").starts_with("Say who receives the order.")
+        })
+        .await;
+        h.frame(cx, |w, _| assert_eq!(field_text(w, "note"), "Ring twice"));
+        assert_eq!(
+            h.update(cx, |w, _| shown(w, "note")),
+            Some(rweb_view::ControlValue::Text("Ring twice".into()))
+        );
+    }
 }
 
 #[gpui_kit::test]
@@ -916,9 +936,17 @@ async fn text_typed_into_the_server_s_first_frame_is_the_guest_s(cx: &mut TestAp
 
 #[gpui_kit::test]
 async fn a_form_is_filled_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    for on in On::BOTH {
+        fill_with_the_keyboard(cx, on).await;
+    }
+}
+
+/// The delivery form filled in and sent with no pointer after its first field, its logic
+/// running `on`.
+async fn fill_with_the_keyboard(cx: &mut TestAppContext, on: On) {
     use rweb_view::ControlValue;
-    let (_server, origin) = serve_example();
-    let h = open_delivery(cx, &origin).await;
+    let (_server, origin) = serve_on(on);
+    let h = open_delivery(cx, &origin, 42).await;
     // Tab goes through the controls in the page's order; Space presses the one it is on.
     h.click(cx, "recipient");
     h.types(cx, "Ada");
@@ -951,6 +979,104 @@ async fn a_form_is_filled_with_the_keyboard_alone(cx: &mut TestAppContext) {
     h.press(cx, "space", 1);
     h.until(cx, "the save", |w, _| button(w, "outcome") == "Saved.")
         .await;
+}
+
+/// The next version of the example, driving its pages: its delivery page starts with a line of
+/// news.
+fn next_version() -> rweb_server::http::Server {
+    use rweb::guest::{PageArgs, PageError};
+    use rweb::prelude::*;
+    fn with_news(args: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, PageError> {
+        let form = rweb_example_orders::orders::delivery_form(args.route_param("id")?, window, cx);
+        let news = div().id("news").child("No deliveries on Sunday.");
+        Ok(v_flex().child(news).child(form))
+    }
+    let pages = rweb_example_orders::manifest();
+    let mut pages = pages.pages().iter();
+    let page = *pages.find(|p| p.function == "delivery_form").unwrap();
+    let bundle = rweb_example_orders::bundle().unwrap();
+    let bundle = bundle.with_page(rweb::meta::PageMeta {
+        first_frame: Some(with_news),
+        ..page
+    });
+    let config = rweb_example_orders::driven_by_server(Default::default());
+    rweb_server::http::Server::new(bundle, config).unwrap()
+}
+
+#[gpui_kit::test]
+async fn a_field_keeps_the_keyboard_and_the_caret_when_its_page_is_started_again(
+    cx: &mut TestAppContext,
+) {
+    let (_rt, server, _clock) = serve_driving();
+    let h = open_delivery(cx, &server.origin(), 1).await;
+    h.click(cx, "recipient");
+    h.types(cx, "Ada");
+    h.click(cx, "note");
+    h.types(cx, "Ring twice");
+    h.press(cx, "left", " twice".len());
+    // Its server is another one now, which never had the page: the next thing it hears of starts
+    // the page again. Every control of the fresh page is another node.
+    server.swap(next_version());
+    let note = h.update(cx, |w, cx| {
+        let gift = w.active().page_node("gift").unwrap();
+        w.click_page(w.tabs().id(0).unwrap(), gift, cx);
+        w.active().page_node("note")
+    });
+    h.until(cx, "the page started again", |w, _| {
+        w.active().notice() == Some(rweb_runtime::guest::STARTED_AGAIN)
+            && matches!(w.active().load_state(), LoadState::Ready { .. })
+    })
+    .await;
+    assert_ne!(h.update(cx, |w, _| w.active().page_node("note")), note);
+    // The user is where they were, in the fresh page's note.
+    h.frame(cx, |w, _| {
+        assert!(field_focused(w, "note"));
+        assert_eq!(field_text(w, "note"), "Ring twice");
+        assert_eq!(field_text(w, "recipient"), "Ada");
+    });
+    h.types(cx, ",");
+    h.frame(cx, |w, _| assert_eq!(field_text(w, "note"), "Ring, twice"));
+    let text = |t: &str| Some(rweb_view::ControlValue::Text(t.into()));
+    assert_eq!(h.update(cx, |w, _| shown(w, "note")), text("Ring, twice"));
+    assert_eq!(
+        h.update(cx, |w, _| shown(w, "gift")),
+        Some(rweb_view::ControlValue::Checked(true)),
+        "it was checked when the page went"
+    );
+    // The page the server runs now has it all: only the delivery window is missing.
+    h.click(cx, "save");
+    h.until(cx, "the server's problems", |w, _| {
+        button(w, "outcome") == "Choose a delivery window."
+    })
+    .await;
+}
+
+#[gpui_kit::test]
+async fn a_field_typed_in_before_its_page_runs_keeps_the_keyboard_on_a_tab_s_second_page(
+    cx: &mut TestAppContext,
+) {
+    use rweb_browser::guest::FramePhase;
+    let (_server, origin, gate) = serve_gated_guest_example();
+    let h = open(cx, network());
+    h.update(cx, |w, cx| w.submit(&format!("{origin}/orders/1"), cx));
+    h.ready(cx).await;
+    h.update(cx, |w, cx| {
+        w.submit(&format!("{origin}/orders/1/delivery"), cx)
+    });
+    h.until(cx, "the server's first frame", |w, _| {
+        w.active().frame_phase() == Some(FramePhase::Shown { waiting: 0 })
+    })
+    .await;
+    h.click(cx, "recipient");
+    h.types(cx, "Ad");
+    gate.add_permits(1024);
+    h.until(cx, "the guest to take over", |w, _| {
+        matches!(w.active().frame_phase(), Some(FramePhase::TakenOver(_)))
+    })
+    .await;
+    h.frame(cx, |w, _| assert!(field_focused(w, "recipient")));
+    h.types(cx, "a");
+    h.frame(cx, |w, _| assert_eq!(field_text(w, "recipient"), "Ada"));
 }
 
 /// The example's server, its module's address answering `404` and its bytes never in a
@@ -1195,13 +1321,58 @@ async fn prompts_sit_in_the_chrome_and_pills_revoke(cx: &mut TestAppContext) {
     );
 }
 
+/// The fixture's draft page, open, its logic running `on`: as its guest from the scripted
+/// server, or driven by a server of the fixture's app. Also the address of its counter, and
+/// what serves them.
+async fn open_draft(
+    cx: &mut TestAppContext,
+    on: On,
+) -> (Harness, String, Option<tokio::runtime::Runtime>) {
+    let (h, origin, serving) = match on {
+        On::Guest => {
+            let server = scripted::Server::default();
+            let h = open(cx, Rc::new(server.clone()));
+            for path in ["/draft", "/counter"] {
+                fixture::serve_page(&server, path, path, CapabilityMask::EMPTY);
+            }
+            fixture::serve_module(&server);
+            (h, ORIGIN.to_owned(), None)
+        }
+        On::Server => {
+            let app = rweb::manifest! {
+                pages: [rweb_fixture_guest::draft, rweb_fixture_guest::counter],
+                server_fns: [],
+            };
+            let runs = rweb::meta::Runs::Server;
+            let config = rweb_server::http::ServerConfig::default()
+                .with_page_runs("/draft", runs)
+                .with_page_runs("/counter", runs);
+            let app = rweb_server::AppBundle::new(app).unwrap();
+            let server = rweb_server::http::Server::new(app, config).unwrap();
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap();
+            let origin = rt.block_on(orders::Running::start(server)).origin();
+            (open(cx, network()), origin, Some(rt))
+        }
+    };
+    h.update(cx, |w, cx| w.open_address(&origin, "/draft", cx));
+    h.ready(cx).await;
+    (h, origin, serving)
+}
+
 #[gpui_kit::test]
 async fn a_page_writes_a_field_only_while_the_user_is_not_in_it(cx: &mut TestAppContext) {
-    let server = scripted::Server::default();
-    let h = open(cx, Rc::new(server.clone()));
-    fixture::serve(&server, "/draft", "/draft", CapabilityMask::EMPTY);
-    go(&h, cx, "/draft");
-    h.ready(cx).await;
+    for on in On::BOTH {
+        write_while_the_user_is_in_it(cx, on).await;
+    }
+}
+
+/// The fixture's draft page, its logic running `on`, the user in its field and out of it.
+async fn write_while_the_user_is_in_it(cx: &mut TestAppContext, on: On) {
+    let (h, _, _server) = open_draft(cx, on).await;
     // The field starts with the page's value, and takes what the page writes next.
     h.frame(cx, |w, _| assert_eq!(field_text(w, "draft"), "first"));
     h.click(cx, "upper");
@@ -1244,12 +1415,14 @@ async fn a_page_writes_a_field_only_while_the_user_is_not_in_it(cx: &mut TestApp
 async fn a_disabled_field_takes_no_typing_and_the_window_keeps_its_shortcuts(
     cx: &mut TestAppContext,
 ) {
-    let server = scripted::Server::default();
-    let h = open(cx, Rc::new(server.clone()));
-    fixture::serve(&server, "/draft", "/draft", CapabilityMask::EMPTY);
-    server.answer("/a", scripted::Answer::frames(&doc_bytes("/a", "A")));
-    go(&h, cx, "/draft");
-    h.ready(cx).await;
+    for on in On::BOTH {
+        turn_the_field_off(cx, on).await;
+    }
+}
+
+/// The fixture's draft page, its logic running `on`, turning off the field the user is in.
+async fn turn_the_field_off(cx: &mut TestAppContext, on: On) {
+    let (h, origin, _server) = open_draft(cx, on).await;
     // The page turns its input off while the user is in it.
     h.click(cx, "draft");
     h.press(cx, "end", 1);
@@ -1260,7 +1433,7 @@ async fn a_disabled_field_takes_no_typing_and_the_window_keeps_its_shortcuts(
     h.types(cx, "x");
     h.frame(cx, |w, _| assert_eq!(field_text(w, "draft"), "OFF"));
     // Another page: the field that had the focus is gone, and the window's keys still work.
-    go(&h, cx, "/a");
+    h.update(cx, |w, cx| w.open_address(&origin, "/counter", cx));
     h.ready(cx).await;
     h.press(cx, "secondary-t", 1);
     assert_eq!(h.update(cx, |w, _| w.tabs().len()), 2);
@@ -1671,7 +1844,8 @@ async fn following_a_link_fetched_ahead_draws_it_before_its_load_answers(cx: &mu
 
 #[gpui_kit::test]
 async fn a_page_driven_by_its_server_end_to_end(cx: &mut TestAppContext) {
-    let (_server, origin, clock) = serve_driving();
+    let (_rt, server, clock) = serve_driving();
+    let origin = server.origin();
     let h = open(cx, network());
     h.update(cx, |w, cx| {
         w.submit(&format!("{origin}/orders/1/actions"), cx)
@@ -1715,7 +1889,8 @@ async fn a_page_driven_by_its_server_end_to_end(cx: &mut TestAppContext) {
 async fn a_smoke_run_that_clicks_waits_for_the_answer(cx: &mut TestAppContext) {
     use rweb_browser::cli::{SmokeLine, SmokeOutcome};
 
-    let (_server, origin, _clock) = serve_driving();
+    let (_rt, server, _clock) = serve_driving();
+    let origin = server.origin();
     let h = open(cx, network());
     let lines: Rc<RefCell<Vec<SmokeLine>>> = Rc::default();
     let sink = lines.clone();

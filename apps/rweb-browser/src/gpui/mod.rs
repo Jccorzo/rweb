@@ -1625,13 +1625,18 @@ impl BrowserWindow {
         };
         let runtime_tab = runtime_ctx.as_ref().map(|c| c.tab);
         let shown = self.tabs.active().loads_in().map(|t| (t, page));
-        // The load's page that continues data fetched ahead is the same page to the reader.
-        let continued = matches!(
-            (ui.shown, shown),
-            (Some((t0, from)), Some((t1, to)))
-                if t0 == t1 && self.tabs.active().page_continues(from, to)
-        );
-        let new_page = ui.shown != shown && !continued;
+        // The load's page that continues data fetched ahead, or the page before that was started
+        // again, is the same page to the reader.
+        let continued = match (ui.shown, shown) {
+            (Some((t0, from)), Some((t1, to))) if t0 == t1 => {
+                self.tabs.active().page_moved(from, to)
+            }
+            _ => None,
+        };
+        let new_page = ui.shown != shown && continued.is_none();
+        if let Some(moved) = &continued {
+            ui.inputs.follow(moved);
+        }
         ui.shown = shown;
         if !matches!(output, PageOutput::Scene(_)) {
             // Its models and frames go with the view.

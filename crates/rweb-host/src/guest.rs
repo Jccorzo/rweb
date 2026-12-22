@@ -42,7 +42,7 @@ use rweb_view::guest::{
 use rweb_view::vocab::Outcome;
 use rweb_view::{
     Action, Applied, BatchKind, ControlError, ControlKind, ControlValue, Controls, Element, Event,
-    Focus, NodeId, NodeKind, Phase, Tree,
+    Focus, Left, NodeId, NodeKind, Phase, Tree,
 };
 
 use crate::diag::Diagnostic;
@@ -670,6 +670,72 @@ pub fn stale_step(first_mark: bool) -> StaleStep {
 /// The notice of a page driven by its server that was loaded again because the server no
 /// longer had it.
 pub const STARTED_AGAIN: &str = "This page was started again: its server no longer had it.";
+
+/// The most characters of each value the user entered that a notice repeats.
+const SAID_CHARS: usize = 200;
+
+/// The most characters of a control's name in a notice: the page chose it.
+const SAID_LABEL_CHARS: usize = 40;
+
+/// The most values a notice repeats.
+const SAID_VALUES: usize = 8;
+
+/// The notice of a page that was started again and has no place for `left`, what the user
+/// entered in the page before ([`rweb_view::Controls::restarted`]): [`STARTED_AGAIN`], then
+/// each of them, so none is lost without a word. A long value is cut, and so is a long list;
+/// the embedder keeps the whole of it where it keeps its diagnostics.
+pub fn started_again(left: &[Left]) -> String {
+    let mut out = STARTED_AGAIN.to_owned();
+    if !left.is_empty() {
+        out.push_str(" It has no place for something you had entered: ");
+        out.push_str(&entered(left));
+    }
+    out
+}
+
+/// `text` on one line, cut after `max` characters.
+fn line(text: &str, max: usize) -> String {
+    let mut chars = text.chars();
+    let plain = |c: char| if c.is_control() { ' ' } else { c };
+    let mut out: String = chars.by_ref().take(max).map(plain).collect();
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    out
+}
+
+/// What the user entered, in words: each control's name, and what it showed.
+pub fn entered(left: &[Left]) -> String {
+    let one = |l: &Left| {
+        let label = line(l.label.as_deref().unwrap_or("a field"), SAID_LABEL_CHARS);
+        let value = match &l.value {
+            ControlValue::Text(t) | ControlValue::Chosen(Some(t)) => {
+                format!("“{}”", line(t, SAID_CHARS))
+            }
+            ControlValue::Checked(true) => "on".to_owned(),
+            ControlValue::Checked(false) => "off".to_owned(),
+            ControlValue::Chosen(None) => "none chosen".to_owned(),
+        };
+        format!("{label}: {value}")
+    };
+    let said = left.iter().take(SAID_VALUES).map(one);
+    let mut out = said.collect::<Vec<_>>().join("; ");
+    if left.len() > SAID_VALUES {
+        out.push_str(&format!("; and {} more", left.len() - SAID_VALUES));
+    }
+    out.push('.');
+    out
+}
+
+/// The notice of a page driven by its server that its server no longer had, when loading it
+/// again failed for `reason`: its last frame stays, not interactive, with what the user
+/// entered.
+pub fn not_started_again(reason: &str) -> String {
+    format!(
+        "This page's server no longer had it, and it could not be started again: {reason}. What \
+         you entered is still shown; copy it before you load the page again."
+    )
+}
 
 /// The notice of a page driven by its server whose server did not have it even after it was
 /// loaded again: it stays as it is, not interactive.
@@ -1605,6 +1671,35 @@ pub fn capability_of(command: &Command) -> Option<Capability> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_page_started_again_has_no_place_for_is_said_and_bounded() {
+        assert_eq!(started_again(&[]), STARTED_AGAIN);
+        let left = |label: Option<&str>, value| Left {
+            label: label.map(str::to_owned),
+            value,
+        };
+        let some = [
+            left(Some("note"), ControlValue::Text("Ring twice".into())),
+            left(None, ControlValue::Chosen(Some("evening".into()))),
+            left(Some("gift"), ControlValue::Checked(true)),
+        ];
+        let said = started_again(&some);
+        assert!(said.starts_with(STARTED_AGAIN));
+        assert!(
+            said.ends_with(": note: “Ring twice”; a field: “evening”; gift: on."),
+            "{said}"
+        );
+        // Long values and long lists are cut, at a character.
+        let long = vec![left(Some("n"), ControlValue::Text("é".repeat(1000))); 20];
+        let said = started_again(&long);
+        assert!(said.ends_with("; and 12 more."), "{said}");
+        assert_eq!(said.matches(&format!("“{}…”", "é".repeat(200))).count(), 8);
+        // The page chose the name, and a note has lines: neither breaks the notice's.
+        let name = "x\u{1b}\n".repeat(100);
+        let said = entered(&[left(Some(&name), ControlValue::Text("a\nb".into()))]);
+        assert_eq!(said, format!("{}x…: “a b”.", "x  ".repeat(13)));
+    }
 
     #[test]
     fn a_stale_page_reloads_once_per_module_then_stays_outdated() {

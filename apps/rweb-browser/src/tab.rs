@@ -120,7 +120,8 @@ use rweb_webview::{
 use crate::address::Address;
 use crate::embedder::BrowserEmbedder;
 use crate::guest::{
-    First, FrameMove, FramePhase, GuestCell, GuestMove, GuestPhase, GuestStep, HeldShow, TakenBy,
+    First, FrameMove, FramePhase, GuestCell, GuestMove, GuestPhase, GuestStep, HeldShow, Inert,
+    TakenBy,
 };
 use crate::history::{Engine, History};
 use crate::page::PageFrame;
@@ -468,6 +469,21 @@ impl Start {
     }
 }
 
+/// What the page area shows while a navigation's own page is on its way.
+enum Meanwhile {
+    /// Nothing of its own: what the load brings, as it comes.
+    Nothing,
+    /// The answer fetched ahead for the link followed.
+    Ahead(Rc<Held>),
+    /// The page the navigation starts again, as it was.
+    PageBefore {
+        /// The id it showed as.
+        page: PageId,
+        /// Its last frame.
+        held: HeldShow,
+    },
+}
+
 /// A browser tab. See the module documentation.
 pub struct BrowserTab {
     runtime: Rc<Runtime>,
@@ -654,6 +670,12 @@ impl BrowserTab {
         };
         let tab = t.borrow();
         match tab.state() {
+            // A page was being started again and the load was stopped: its last frame stays.
+            TabState::Idle if self.guest.borrow().why_inert().is_some() => LoadState::Failed {
+                address,
+                error: guest_error("the load was stopped".to_owned()),
+                last_good: true,
+            },
             TabState::Idle | TabState::Closed => LoadState::Blank,
             TabState::Fetching { .. } => LoadState::Loading {
                 address,
@@ -722,7 +744,7 @@ impl BrowserTab {
             TabState::Failed { error, last_good } => LoadState::Failed {
                 address,
                 error: error.clone(),
-                last_good: last_good.is_some(),
+                last_good: last_good.is_some() || self.guest.borrow().frame_inert().is_some(),
             },
         }
     }
@@ -873,7 +895,8 @@ impl BrowserTab {
             hops: Vec::new(),
             undo: Undo::Discard,
         };
-        Ok(self.go_with(address, How::Push, start, ahead))
+        let meanwhile = ahead.map_or(Meanwhile::Nothing, Meanwhile::Ahead);
+        Ok(self.go_with(address, How::Push, start, meanwhile))
     }
 
     /// Queues `url` for the system browser; the notice line says so (and it is returned).
@@ -948,7 +971,17 @@ impl BrowserTab {
                 }
             }
             None => {
-                self.guest.borrow_mut().begin();
+                let mut cell = self.guest.borrow_mut();
+                let epoch = cell.epoch();
+                if cell.starts_again(epoch) {
+                    // The page before has no server to go back to: its last frame stays, with
+                    // what the user entered.
+                    const STOPPED: &str = "the load was stopped";
+                    cell.load_failed(epoch, None, STOPPED.to_owned());
+                    self.notice = Some(rweb_runtime::guest::not_started_again(STOPPED));
+                } else {
+                    cell.begin();
+                }
             }
         }
         match &self.slot {
@@ -964,18 +997,12 @@ impl BrowserTab {
     /// Starts a navigation to `address`: the one place a navigation begins. It always goes to
     /// the Rust engine first (see the module documentation).
     fn go(&mut self, address: Address, how: How, start: Start) -> Nav {
-        self.go_with(address, how, start, None)
+        self.go_with(address, how, start, Meanwhile::Nothing)
     }
 
-    /// [`BrowserTab::go`], showing `ahead` (the answer fetched ahead for the link followed) at
-    /// once when the navigation stays on the page's origin.
-    fn go_with(
-        &mut self,
-        address: Address,
-        how: How,
-        start: Start,
-        ahead: Option<Rc<Held>>,
-    ) -> Nav {
+    /// [`BrowserTab::go`], showing `meanwhile` at once when the navigation stays on the page's
+    /// origin.
+    fn go_with(&mut self, address: Address, how: How, start: Start, meanwhile: Meanwhile) -> Nav {
         self.generation += 1;
         self.typing.apply(TypingEvent::Navigated);
         self.notice = None;
@@ -1015,8 +1042,14 @@ impl BrowserTab {
             };
         };
         let h = t.clone();
-        if let Some(held) = ahead.filter(|_| same_origin) {
-            self.show_ahead(&h, epoch, &held);
+        match meanwhile {
+            Meanwhile::Ahead(held) if same_origin => self.show_ahead(&h, epoch, &held),
+            Meanwhile::PageBefore { page, held } if same_origin => {
+                self.guest
+                    .borrow_mut()
+                    .advance(epoch, GuestMove::Frame(FrameMove::Hold { page, held }));
+            }
+            _ => {}
         }
         let path = address.path.clone();
         let runtime_step = match how {
@@ -1165,10 +1198,18 @@ impl BrowserTab {
             self.web.profile().note_served_frames(&ctx.origin);
             self.enter_page(&ctx, page, landed);
         }
-        if let Some((step, reason)) = self.guest_failure() {
+        let elsewhere = matches!(
+            failed,
+            Some(TabError::NotFrames { .. } | TabError::Redirected { .. })
+        );
+        if self.restarted {
+            self.say_restarted(elsewhere);
+        } else if let Some((step, reason)) = self.guest_failure() {
             self.notice = Some(crate::guest::failure_notice(step, &reason));
         }
-        match failed {
+        // What was entered in a page that is gone is said wherever its address leads.
+        let said = self.notice.clone().filter(|_| self.restarted && elsewhere);
+        let finished = match failed {
             Some(TabError::NotFrames { url, content_type }) if is_html(&content_type) => {
                 self.route_html(url, start)
             }
@@ -1176,7 +1217,54 @@ impl BrowserTab {
                 self.follow_redirect(url, &location, start)
             }
             _ => Finished::Taken,
+        };
+        if said.is_some() {
+            self.notice = said;
         }
+        finished
+    }
+
+    /// The page its server no longer had was loaded again: how that went, on the notice line.
+    /// What the user entered and the fresh page has no place for is said there, and whole in
+    /// the diagnostics. `elsewhere`: its address answered with something this engine does not
+    /// show, so the page area shows neither page.
+    fn say_restarted(&mut self, elsewhere: bool) {
+        use rweb_runtime::guest::{entered, not_started_again, started_again};
+        let failed = self.guest_failure();
+        let left = {
+            let cell = self.guest.borrow();
+            match cell.frame_inert() {
+                // Its controls go with the frame.
+                Some((_, tree, controls)) if elsewhere => {
+                    controls.restarted(&tree, &Tree::new()).left
+                }
+                _ => cell.left().to_vec(),
+            }
+        };
+        self.diagnose(left.iter().map(|l| {
+            let label = l.label.as_deref().unwrap_or("a field");
+            let text = match &l.value {
+                ControlValue::Text(t) | ControlValue::Chosen(Some(t)) => t.clone(),
+                other => format!("{other:?}"),
+            };
+            Diagnostic::general(
+                "view",
+                format!("entered in {label} before the page was started again: {text}"),
+            )
+        }));
+        self.notice = Some(match failed {
+            Some(_) if elsewhere && left.is_empty() => {
+                "This page's server no longer had it, and its address answers something else now."
+                    .to_owned()
+            }
+            Some(_) if elsewhere => format!(
+                "This page's server no longer had it, and its address answers something else now. \
+                 You had entered: {}",
+                entered(&left)
+            ),
+            Some((_, reason)) => not_started_again(&reason),
+            None => started_again(&left),
+        });
     }
 
     /// The current history entry shows page `page` of the runtime tab, at the path the
@@ -1578,13 +1666,14 @@ impl BrowserTab {
                 return view;
             }
             if let Some((page, tree, controls)) = self.guest.borrow().frame_inert() {
-                // The guest could not run: its frame stays, not interactive.
+                // The guest could not run, or the page could not be started again: its frame
+                // stays, not interactive.
                 return PageView::Page {
                     page,
                     output: PageOutput::Element(
                         PageFrame::with_controls(tree, controls).interactive(false),
                     ),
-                    banner: Some(not_interactive()),
+                    banner: self.guest.borrow().why_inert().map(not_interactive),
                 };
             }
             // A load that failed shows the tab's own error (its heading, its last good page).
@@ -1740,8 +1829,13 @@ impl BrowserTab {
                 None => PageView::Blank,
             };
         }
+        // The page the runtime tab holds for it, whose id is the tab's own (the guest's is only
+        // unique in the context it runs in).
+        let Some((_, page)) = self.shown_key() else {
+            return PageView::Blank;
+        };
         PageView::Page {
-            page: guest.page(),
+            page,
             output: PageOutput::Element(
                 PageFrame::with_controls(tree, guest.driver().controls())
                     .interactive(guest.state().stopped().is_none()),
@@ -2017,7 +2111,7 @@ impl BrowserTab {
     /// per navigation, else says the page is not kept live (the host core's rule,
     /// `rweb_runtime::guest::stale_step`; see [`crate::guest`]).
     fn reload_if_gone(&mut self) -> Option<Nav> {
-        use rweb_runtime::guest::{NOT_LIVE, STARTED_AGAIN, StaleStep, StopReason, stale_step};
+        use rweb_runtime::guest::{NOT_LIVE, StaleStep, StopReason, stale_step};
         let key = self.shown_key()?;
         let page = self.guest.borrow().page(key)?;
         if page.state().stopped() != Some(&StopReason::ServerGone) {
@@ -2029,9 +2123,20 @@ impl BrowserTab {
                 None
             }
             StaleStep::Reload => {
-                let nav = self.reload()?;
+                // The page that is gone shows until the fresh one is there: what the user
+                // entered, and enters meanwhile, moves to it (see [`crate::guest`]).
+                let meanwhile = Meanwhile::PageBefore {
+                    page: key.1,
+                    held: HeldShow::Again {
+                        tree: page.tree(),
+                        controls: page.driver().controls(),
+                        max_clicks: self.runtime.limits().guest.max_queued_events,
+                    },
+                };
+                let address = self.address()?.clone();
+                let start = Start::user(Undo::Stay);
+                let nav = self.go_with(address, How::Reload, start, meanwhile);
                 self.restarted = true;
-                self.notice = Some(STARTED_AGAIN.to_owned());
                 Some(nav)
             }
         }
@@ -2115,9 +2220,16 @@ impl BrowserTab {
     }
 
     /// Whether page `to` (the load's) continues page `from` (data fetched ahead for the link
-    /// followed, shown until the load had the page): the window keeps its scroll.
+    /// followed, shown until the load had the page; or the page before, started again): the
+    /// window keeps its scroll.
     pub fn page_continues(&self, from: PageId, to: PageId) -> bool {
         self.guest.borrow().continues(from, to)
+    }
+
+    /// Where the controls of page `from` are in page `to`, which continues it: each node there,
+    /// and here. The window moves its text fields along, with the focus and the caret.
+    pub fn page_moved(&self, from: PageId, to: PageId) -> Option<Rc<[(NodeId, NodeId)]>> {
+        self.guest.borrow().moved(from, to)
     }
 
     /// How many first frames (the server's, or answers fetched ahead) what took over replaced,
@@ -2354,6 +2466,15 @@ async fn after_load(h: &TabHandle, cell: Rc<RefCell<GuestCell>>, epoch: u64, run
     };
     let Some((page, held)) = held else {
         let instance = h.borrow();
+        if matches!(instance.state(), TabState::Ready { .. }) && cell.borrow().starts_again(epoch) {
+            // The page's address brings a page of data now: nothing of it takes input.
+            let over = FrameMove::TakeOver {
+                by: TakenBy::Load,
+                first: First::Nothing,
+            };
+            cell.borrow_mut().advance(epoch, GuestMove::Frame(over));
+            return;
+        }
         let (refused, reason) = match instance.state() {
             TabState::Failed {
                 error: e @ TabError::NoGuest(_),
@@ -2499,9 +2620,14 @@ fn guest_error(message: String) -> TabError {
     TabError::Guest(Diagnostic::general("guest", message))
 }
 
-/// The banner over a page whose guest could not run (the notice line says why).
-fn not_interactive() -> TabError {
-    guest_error("not interactive: the page's module did not run".to_owned())
+/// The banner over a page that takes no input (the notice line says more).
+fn not_interactive(why: &Inert) -> TabError {
+    guest_error(match why {
+        Inert::NotRun => "not interactive: the page's module did not run".to_owned(),
+        Inert::NotStartedAgain(reason) => {
+            format!("not interactive: the page could not be started again ({reason})")
+        }
+    })
 }
 
 /// The page the runtime tab's newest navigation loaded, with the path it ended at; `None` while

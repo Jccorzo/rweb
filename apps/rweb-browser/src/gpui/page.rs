@@ -17,7 +17,9 @@
 //! What can be clicked can be reached with Tab, in tree order, and pressed with Enter or
 //! Space; disabled controls are skipped.
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::checkbox::Checkbox;
@@ -63,11 +65,18 @@ enum Field {
     Lines(Entity<TextareaState>),
 }
 
+/// A text input's field, and the node it is of now: what the user does in it goes to that node.
+struct Held {
+    field: Field,
+    node: Rc<Cell<NodeId>>,
+    _events: Subscription,
+}
+
 /// The text fields of the page shown, by node, kept across frames so a field keeps its caret,
 /// selection and focus while the page changes around it.
 #[derive(Default)]
 pub(super) struct PageInputs {
-    fields: HashMap<NodeId, (Field, Subscription)>,
+    fields: HashMap<NodeId, Held>,
 }
 
 /// What the page says of one text input, as [`sync_state`] gives it to its field.
@@ -88,6 +97,19 @@ impl PageInputs {
         self.fields.clear();
     }
 
+    /// The page was started again, and `moved` says where each of its controls is now (its node
+    /// before, and its node): the fields go along, with the caret, the focus and an input
+    /// method's uncommitted text. Those of the other inputs go.
+    pub(super) fn follow(&mut self, moved: &[(NodeId, NodeId)]) {
+        let mut before = std::mem::take(&mut self.fields);
+        for (was, now) in moved {
+            if let Some(held) = before.remove(was) {
+                held.node.set(*now);
+                self.fields.insert(*now, held);
+            }
+        }
+    }
+
     /// Makes a field for each text input of `frame` (of browser tab `tab`) that has none, and
     /// forgets those of nodes gone. A field takes the value the frame shows only while it does
     /// not have the focus. Which input has it is the frame's controls' to say, as it is for
@@ -100,8 +122,8 @@ impl PageInputs {
         cx: &mut Context<BrowserWindow>,
     ) {
         let tree = frame.tree();
-        self.fields.retain(|id, (field, _)| {
-            tree.get(*id).and_then(text_field) == Some(matches!(field, Field::Lines(_)))
+        self.fields.retain(|id, held| {
+            tree.get(*id).and_then(text_field) == Some(matches!(held.field, Field::Lines(_)))
         });
         for (id, n, _) in tree.walk() {
             let Draw::Input {
@@ -125,24 +147,31 @@ impl PageInputs {
                 focused: frame.controls().focus().node() == Some(id),
                 max_length: n.props().max_length().and_then(|m| usize::try_from(m).ok()),
             };
-            let (field, _) = self.fields.entry(id).or_insert_with(|| {
-                if multi_line {
+            let held = self.fields.entry(id).or_insert_with(|| {
+                let node = Rc::new(Cell::new(id));
+                let of = node.clone();
+                let (field, events) = if multi_line {
                     let state = cx.new(|cx| TextareaState::new(window, cx));
                     let sub = cx.subscribe_in(&state, window, move |this, s, ev, window, cx| {
                         let text = s.read(cx).value().to_string();
-                        this.page_input(tab, id, false, ev, text, window, cx);
+                        this.page_input(tab, of.get(), false, ev, text, window, cx);
                     });
                     (Field::Lines(state), sub)
                 } else {
                     let state = cx.new(|cx| InputState::new(window, cx));
                     let sub = cx.subscribe_in(&state, window, move |this, s, ev, window, cx| {
                         let text = s.read(cx).value().to_string();
-                        this.page_input(tab, id, true, ev, text, window, cx);
+                        this.page_input(tab, of.get(), true, ev, text, window, cx);
                     });
                     (Field::Line(state), sub)
+                };
+                Held {
+                    field,
+                    node,
+                    _events: events,
                 }
             });
-            match field {
+            match &held.field {
                 Field::Line(s) => {
                     s.update(cx, |s, cx| {
                         // The field itself takes no character past the bound: the caret and
@@ -176,9 +205,9 @@ impl PageInputs {
                 })
             };
         }
-        match self.fields.get(&id) {
-            Some((Field::Line(s), _)) => revert!(s),
-            Some((Field::Lines(s), _)) => revert!(s),
+        match self.fields.get(&id).map(|held| &held.field) {
+            Some(Field::Line(s)) => revert!(s),
+            Some(Field::Lines(s)) => revert!(s),
             None => {}
         }
     }
@@ -311,12 +340,12 @@ impl Page<'_> {
                         label.to_owned()
                     })
                 });
-                let field: AnyElement = match self.inputs.fields.get(&id) {
-                    Some((Field::Line(s), _)) => match name {
+                let field: AnyElement = match self.inputs.fields.get(&id).map(|held| &held.field) {
+                    Some(Field::Line(s)) => match name {
                         Some(name) => Input::new(s).aria_label(name).into_any_element(),
                         None => Input::new(s).into_any_element(),
                     },
-                    Some((Field::Lines(s), _)) => {
+                    Some(Field::Lines(s)) => {
                         let t = Textarea::new(s).h(px(72.));
                         let t = match name {
                             Some(name) => t.aria_label(name),
