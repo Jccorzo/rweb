@@ -148,6 +148,9 @@ more. A server that takes less ends the page of a user who did nothing wrong.
 - **A control's value** is the user's until the page hears of it. Write one with the edit count
   the page last saw. `PROTOCOL.md`, section 11.8, lists what that asks of a server; `VIEW.md`,
   section 14, is the browser's side.
+- **What the page declares** and the browser carries out (`VIEW.md`, section 16) asks nothing more of
+  a server. A key it bound comes as the click it stands for, and the `value` of an input with a quiet
+  time comes later and less often. A disclosure's `change` comes only when it has a `report`.
 
 ## 7. Checking one
 

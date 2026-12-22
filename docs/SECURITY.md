@@ -243,6 +243,28 @@ and the HTML writer cannot be given one.
   tell another site what it likes in an image's URL without asking the user, as any web page can. A
   site that does not want its pages to sets `img-src` in its policy.
 
+## What a page declares
+
+A page can declare how it looks while the user points at it or uses it, a node that shows and hides
+another, a wait before an input's report, and keys that click its nodes (`docs/VIEW.md`, section 16).
+The browser carries these out, and a page gains nothing by them it could not have by drawing:
+
+- **A page is not told** that the pointer is over a node, that one has the focus or is pressed, or that a
+  key was pressed: a key it bound is a click on the node, and any other key is nothing. What was opened
+  it hears only of a disclosure that asks, as of a checkbox.
+- **No key is taken from the browser.** What a page may bind is a short list, and the keys the browser and
+  web browsers use are on another, in the vocabulary; a batch that names one of those is refused whole.
+  The browser binds its own shortcuts from the same list. A key counts only while the focus is in the
+  page, so what is typed in the URL bar or in find never reaches it, and what is typed in a text input is
+  text.
+- **Nothing is drawn over anything.** A state's style is colors and an opacity, of the node's own box,
+  and moves nothing. The ring that shows the focus stays the browser's.
+- **The declared is bounded**: styles of states, disclosures and keys in a tree, and the longest quiet
+  time. A disclosure that names no node, itself or what it is in is refused, and what is hidden is worked
+  out from which are closed, in one pass, so two that toggle each other cannot loop.
+
+A page with nothing running still opens and closes what it declared: that needs none of its code.
+
 ## The wire
 
 Every stream is protocol major 2. A client refuses a stream of another major at its header,

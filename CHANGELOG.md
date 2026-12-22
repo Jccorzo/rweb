@@ -664,6 +664,24 @@ Nothing is on crates.io; every crate has `publish = false`.
     same HTML; `/basket` in `examples/node-pages` has a heading and text with a link;
   - `sdk/zig`: the elements and properties, with the rules and limits checked in the page's tree;
   - `examples/orders`: a page about an order (`/orders/{id}/about`), with controls beside the text.
+- Behaviours a page declares and the browser carries out with no page code and no request, on a page
+  that runs in the browser and on one its server drives (`docs/VIEW.md`, section 16):
+  - `rweb-view`, vocabulary level 5: styles of states (`hover_background` and fifteen more), the
+    element `disclosure` with `toggles`, `quiet_time` and `shortcut`; `behaviour::{StateStyle,
+    Shortcut}`, `Controls::{hidden, tick, next_report, shortcut}`; the limits `max_state_styles`,
+    `max_disclosures` and `max_shortcuts`, with typed errors; the vocabulary's lists of states, of
+    keys a page may bind and of keys it may not; `html::stylesheet`; `vectors/11-behaviours.json`;
+  - `rweb-host`: `GuestHost::now`, the clock a quiet time is measured by, and `GuestDriver::{tick,
+    next_report}`;
+  - `rweb-sdk`: `rweb::ui` builders `disclosure`, `Div::{hover, focus, pressed, when_disabled}`,
+    `quiet_time` and `shortcut`;
+  - `apps/rweb-browser`: draws and carries out all four; its own shortcuts are bound from the
+    vocabulary's list;
+  - `apps/rweb-wasm-shell`: state styles are CSS of a style sheet in the page's head, disclosures
+    set `aria-expanded`, `aria-controls` and `hidden`, and there is one `keydown` listener;
+  - `sdk/typescript` and `sdk/zig`: the elements, properties, rules and limits, and the HTML;
+  - `examples/orders`: a page that finds the items of an order (`/orders/{id}/items`), with all four;
+    `rweb-bench --shell-check` uses it in Chrome, run by its guest and driven by its server.
 
 ### Changed
 

@@ -520,7 +520,14 @@ server it checks that text typed before the page is live, and while the check ho
 as typed with the caret after it, and goes up once; that Enter submits once, the server's answer
 says what is missing, and the form filled in while another answer is held saves; and that the
 form started again is empty, says that what was entered is gone, sends nothing by itself, and
-works. Then it runs the Zig
+works. On the page of an order's items, run by its guest and driven by its server, it checks what the
+browser carries out by itself, with a clock of the check's own for the quiet time: that a button
+looks as declared under the pointer, pressed, focused and disabled, and a disclosure opens and closes
+by mouse, Enter and Space, with no request for either; that typing sends one report once the user
+paused; that a key clicks its button once when held, is typed where the user types unless it has the
+platform's modifier, and is left to the browser when no page may bind it or its button is disabled;
+that the server heard of nothing else; and that without scripts the looks show and nothing is hidden.
+Then it runs the Zig
 guest example's server
 (`examples/zig-guest`, `cargo build --release -p rweb-example-zig-guest`; `--zig-server` names
 another binary): its page has no first frame in its HTML, the guest draws it, counts and resets

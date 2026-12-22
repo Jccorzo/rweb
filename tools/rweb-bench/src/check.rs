@@ -3,12 +3,14 @@
 //! a fresh profile, and checks what the shell's native tests cannot: the browser's parser,
 //! WebAssembly, the worker, the DOM and the requests a cold load makes (Chrome's network log,
 //! `Network.requestWillBeSent`); then the page of text, links and a picture, its links
-//! followed; then the page with a form, typed into and submitted. Then the interactive pages
-//! driven by their server ([`driven`]), and a server whose guest loops forever in a click.
+//! followed; then the page with a form, typed into and submitted; then a page of what the browser
+//! carries out by itself ([`behaviours`]). Then the interactive pages driven by their server
+//! ([`driven`]), and a server whose guest loops forever in a click.
 //! Each check prints `ok` or why it failed; any failure fails the run. It writes nothing and
 //! times nothing. Last, the Zig guest example's server (`examples/zig-guest`): a page with no
 //! first frame, whose guest was written in Zig against the guest contract alone.
 
+mod behaviours;
 mod driven;
 
 use std::path::Path;
@@ -133,11 +135,19 @@ pub fn run(
         page.close();
     }
     {
+        let server = Server::start(servers.orders, Some(shell_dir))?;
+        let base = format!("http://{}", server.addr());
+        let mut page = open(chrome, tmp, guard)?;
+        outcomes.extend(behaviours::behaviours(&mut page, &base, guard, false));
+        page.close();
+    }
+    {
         let server = Server::start(servers.orders, None)?;
         let base = format!("http://{}", server.addr());
         let mut page = open(chrome, tmp, guard)?;
         outcomes.push(plain_form(&mut page, &base, guard));
         outcomes.push(plain_about(&mut page, &base, guard));
+        outcomes.push(behaviours::plain(&mut page, &base, guard));
         page.close();
     }
     {
@@ -153,6 +163,13 @@ pub fn run(
         let base = format!("http://{}", server.addr());
         let mut page = open(chrome, tmp, guard)?;
         outcomes.extend(driven::form(&mut page, &base));
+        page.close();
+    }
+    {
+        let server = Server::start_driving(servers.orders, Some(shell_dir))?;
+        let base = format!("http://{}", server.addr());
+        let mut page = open(chrome, tmp, guard)?;
+        outcomes.extend(behaviours::behaviours(&mut page, &base, guard, true));
         page.close();
     }
     {
@@ -1117,6 +1134,7 @@ pub fn looping_guest(build: Option<Vec<u8>>) -> Vec<u8> {
             "/orders/{id}/actions".to_owned(),
             "/orders/{id}/delivery".to_owned(),
             "/orders/{id}/about".to_owned(),
+            "/orders/{id}/items".to_owned(),
         ],
         build,
     };
@@ -1170,6 +1188,7 @@ mod tests {
             "/orders/{id}/actions",
             "/orders/{id}/delivery",
             "/orders/{id}/about",
+            "/orders/{id}/items",
         ] {
             assert!(
                 m.windows(route.len()).any(|w| w == route.as_bytes()),

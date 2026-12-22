@@ -270,7 +270,11 @@ pub async fn page_on(
     route: &str,
     id: u64,
 ) -> GuestPage {
-    let rt = runtime(fetcher);
+    page_in(on, runtime(fetcher), origin, route, id).await
+}
+
+/// [`page_on`], in the runtime `rt`.
+pub async fn page_in(on: On, rt: Runtime, origin: &str, route: &str, id: u64) -> GuestPage {
     match on {
         On::Guest => order_guest(&rt, origin, route, id).await,
         On::Server => {

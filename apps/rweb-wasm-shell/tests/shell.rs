@@ -141,6 +141,7 @@ fn hostile(start: &str, start_out: &[u8], input: &str, input_out: &[u8], memory:
             ACTIONS.to_owned(),
             "/orders/{id}/delivery".to_owned(),
             "/orders/{id}/about".to_owned(),
+            "/orders/{id}/items".to_owned(),
         ],
         build: orders_build(),
     }
@@ -1704,7 +1705,8 @@ fn driving_server(draw: Draw) -> Server {
         .with_shell(shell_files())
         .with_page_runs(ACTIONS, Runs::Server)
         .with_page_runs("/orders/{id}/delivery", Runs::Server)
-        .with_page_runs("/orders/{id}/about", Runs::Server);
+        .with_page_runs("/orders/{id}/about", Runs::Server)
+        .with_page_runs("/orders/{id}/items", Runs::Server);
     Server::new(bundle, config).unwrap()
 }
 

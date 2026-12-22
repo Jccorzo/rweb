@@ -1,5 +1,7 @@
 //! The order pages and their server functions.
 
+use std::time::Duration;
+
 #[cfg(feature = "ssr")]
 use crate::db;
 use crate::models::{Delivery, DeliveryAnswer, Order, OrderList, OrderStatus, WINDOWS, money};
@@ -469,4 +471,126 @@ pub fn order_about(id: u64, window: &mut Window, cx: &mut App) -> Div {
             .child(heading(2).child("Delivery"))
             .child(paragraph().child("Say who receives it, and when.")),
     )
+}
+
+/// What is in every order of this example.
+pub const ITEMS: [&str; 5] = [
+    "Blue cup",
+    "Blue plate",
+    "Green bowl",
+    "Red cup",
+    "White jug",
+];
+
+/// How long the user must not have typed before the page looks for an item.
+pub const QUIET: Duration = Duration::from_millis(300);
+
+/// What the page of an order's items keeps between renders.
+pub struct ItemsState {
+    /// What the user looks for.
+    pub wanted: String,
+    /// How often the page looked.
+    pub looked: u32,
+    /// How many items are packed.
+    pub packed: usize,
+}
+
+/// An order's items, to find and pack. Most of what makes it feel quick is declared here and
+/// carried out by the browser, with no call of this code and no request: how a button looks under
+/// the pointer, pressed, focused and disabled; the words on returns that a button shows and hides;
+/// the wait until the user paused before the page looks for what they typed; and the keys that
+/// press the buttons.
+#[page("/orders/{id}/items")]
+pub fn order_items(id: u64, window: &mut Window, cx: &mut App) -> Div {
+    let state = window.use_keyed_state("items", cx, |_, _| ItemsState {
+        wanted: String::new(),
+        looked: 0,
+        packed: 0,
+    });
+    let shown = state.read(cx);
+    let wanted = shown.wanted.to_lowercase();
+    let found = ITEMS.iter().filter(|i| i.to_lowercase().contains(&wanted));
+    let look = state.clone();
+    let pack = |id: &str, label: &str, key: &str, up_to: fn(usize) -> usize| {
+        let state = state.clone();
+        button()
+            .id(id)
+            .p_2()
+            .border_1()
+            .rounded_md()
+            .disabled(shown.packed == ITEMS.len())
+            .shortcut(key)
+            .hover(|s| s.bg(rgb(0xe8f0fe)).border_color(rgb(0x1a73e8)))
+            .focus(|s| s.border_color(rgb(0x1a73e8)))
+            .pressed(|s| s.bg(rgb(0xc6dafc)))
+            .when_disabled(|s| s.opacity(50))
+            .on_click(move |_, _, cx| {
+                state.update(cx, |s, cx| {
+                    s.packed = up_to(s.packed).min(ITEMS.len());
+                    cx.notify();
+                });
+            })
+            .child(label)
+    };
+    v_flex()
+        .id("items")
+        .gap_2()
+        .child(
+            heading(1)
+                .id("title")
+                .child(format!("Items of order #{id}")),
+        )
+        .child(
+            text_input(shown.wanted.clone())
+                .id("find")
+                .aria_label("Find an item")
+                .placeholder("Find an item")
+                .max_length(40)
+                .report(Report::Edit)
+                .quiet_time(QUIET)
+                .on_input(move |e, _, cx| {
+                    let value = e.value.clone();
+                    look.update(cx, |s, cx| {
+                        s.wanted = value;
+                        s.looked += 1;
+                        cx.notify();
+                    });
+                }),
+        )
+        .child(
+            div()
+                .id("looked")
+                .child(format!("Looked {} times.", shown.looked)),
+        )
+        .child(
+            v_flex()
+                .id("found")
+                .children(found.map(|item| div().child(*item))),
+        )
+        .child(
+            div()
+                .id("packed")
+                .child(format!("Packed {} of {}.", shown.packed, ITEMS.len())),
+        )
+        .child(
+            h_flex()
+                .gap_2()
+                .child(pack("pack", "Pack one (P)", "p", |n| n + 1))
+                .child(pack(
+                    "pack-all",
+                    "Pack them all (Ctrl or Cmd and Enter)",
+                    "secondary-enter",
+                    |_| ITEMS.len(),
+                )),
+        )
+        .child(
+            disclosure("returns", false)
+                .id("more")
+                .child("How a return works"),
+        )
+        .child(
+            div()
+                .id("returns")
+                .child(paragraph().child("Keep the box. A return is free of charge.")),
+        )
 }

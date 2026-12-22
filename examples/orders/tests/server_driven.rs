@@ -2,7 +2,8 @@
 //! module in the client, and driven by their server (their logic on the server, their events
 //! sent up). One test body drives both over loopback, and every step shows the same frame:
 //! the clicks of the actions page, and the delivery form as a user fills it in, types on while
-//! its save waits, and saves it. The transfer log of the server-driven one shows no module
+//! its save waits, and saves it; and an order's items, where most of what the user does is carried
+//! out from what the page declared, with no call and no request. The transfer log of the server-driven one shows no module
 //! announced, asked for or received; a submit whose answer is lost is saved once.
 
 // Only part of it is used here; the rest serves the other client tests.
@@ -18,19 +19,22 @@ use std::time::Duration;
 
 use rweb::meta::Runs;
 use rweb_example_orders::db::{LockedRow, delivery_row};
+use rweb_example_orders::orders::QUIET;
 use rweb_protocol::server_page::PAGE_PATH;
 use rweb_runtime::guest::{GuestPage, GuestState};
 use rweb_runtime::native::NativeFetcher;
 use rweb_runtime::transport::{FetchError, Fetcher, LocalFuture, Request, Response, TransferKind};
 use rweb_server::http::ServerConfig;
+use rweb_view::behaviour::Keystroke;
 use rweb_view::{Action, ControlValue};
 use support::{
-    On, Running, Untouched, actions_guest, guest_click, guest_text, keyed, page_on, runtime,
-    server_driven, server_with,
+    On, Running, Untouched, actions_guest, guest_click, guest_text, keyed, page_in, page_on,
+    runtime, server_driven, server_with,
 };
 
 const ACTIONS: &str = "/orders/{id}/actions";
 const DELIVERY: &str = "/orders/{id}/delivery";
+const ITEMS: &str = "/orders/{id}/items";
 
 /// The steps every producer takes: a click, or none (the page as it started).
 const STEPS: [Option<&str>; 5] = [
@@ -289,4 +293,121 @@ fn requests(page: &GuestPage) -> usize {
     log.iter()
         .filter(|e| matches!(e.kind, TransferKind::Request { .. }))
         .count()
+}
+
+// ---- what the browser carries out by itself --------------------------------------------------
+
+/// A page and the clock its runtime reads, turned by hand.
+struct Clocked {
+    page: GuestPage,
+    now: Rc<Cell<Duration>>,
+}
+
+impl Clocked {
+    /// The key a press of `key` clicks a node of, if any.
+    fn key(&self, key: &str, secondary: bool) -> Option<String> {
+        let stroke = Keystroke {
+            key,
+            secondary,
+            ..Keystroke::default()
+        };
+        let tree = self.page.tree();
+        let node = self.page.driver().controls().shortcut(&tree, &stroke)?;
+        tree.get(node)?.props().key().map(str::to_owned)
+    }
+
+    /// Whether the node of `key` is hidden.
+    fn hides(&self, key: &str) -> bool {
+        let tree = self.page.tree();
+        let hidden = self.page.driver().controls().hidden(&tree);
+        hidden.contains(&keyed(&tree, key))
+    }
+
+    /// The page's code was called this often, and this many requests were made for it.
+    fn asked(&self) -> (u64, usize) {
+        (self.page.driver().calls(), requests(&self.page))
+    }
+}
+
+/// The one test body: an order's items as a user finds and packs them. The page's own frame and
+/// how often its code was called after each step.
+async fn found_and_packed(p: &Clocked) -> Vec<(&'static str, Vec<u8>, u64)> {
+    let page = &p.page;
+    let start = p.asked();
+    let mut steps = Vec::new();
+    let mut step = |name| {
+        assert!(page.banner().is_none(), "{name}: {:?}", page.banner());
+        steps.push((name, page.tree().snapshot(), p.asked().0 - start.0));
+    };
+    step("the page as it starts");
+    assert!(p.hides("returns"));
+    assert!(page.click(keyed(&page.tree(), "more")));
+    assert!(!page.driver().has_work(), "nothing to tell");
+    assert!(!p.hides("returns"));
+    assert_eq!(p.asked(), start);
+    step("the words on returns shown");
+
+    // Each letter puts the report off, and one is sent once the user paused.
+    let find = keyed(&page.tree(), "find");
+    page.driver().act(Action::Focus(find)).unwrap();
+    let mut at = Duration::ZERO;
+    for text in ["c", "cu", "cup"] {
+        at += QUIET / 2;
+        p.now.set(at);
+        let text = text.to_owned();
+        page.driver()
+            .act(Action::Edit { node: find, text })
+            .unwrap();
+        assert!(!page.driver().tick());
+        assert_eq!(page.driver().next_report(), Some(QUIET));
+    }
+    assert_eq!(p.asked(), start);
+    step("typed, not told");
+    p.now.set(at + QUIET);
+    assert!(page.driver().tick(), "the user paused");
+    page.settle().await;
+    step("told once");
+    assert_eq!(guest_text(page, "looked"), "Looked 1 times.");
+    assert_eq!(guest_text(page, "found"), "Blue cupRed cup");
+
+    // A letter is text where the user types, and a button's key anywhere else.
+    assert_eq!(p.key("p", false), None);
+    page.driver().act(Action::Blur).unwrap();
+    let pack = p.key("p", false).expect("the page bound it");
+    assert_eq!(pack, "pack");
+    guest_click(page, keyed(&page.tree(), &pack)).await;
+    step("one packed, by its key");
+    assert_eq!(guest_text(page, "packed"), "Packed 1 of 5.");
+    page.driver().act(Action::Focus(find)).unwrap();
+    let all = p.key("Enter", true).expect("a key that types nothing");
+    assert_eq!(all, "pack-all");
+    guest_click(page, keyed(&page.tree(), &all)).await;
+    step("all packed, by theirs");
+    assert_eq!(guest_text(page, "packed"), "Packed 5 of 5.");
+    // Both buttons are disabled now, and so are their keys.
+    page.driver().act(Action::Blur).unwrap();
+    assert_eq!((p.key("p", false), p.key("Enter", true)), (None, None));
+    assert!(!p.hides("returns"), "as the user left it");
+    steps
+}
+
+#[tokio::test]
+async fn what_a_page_declares_is_carried_out_alike_as_a_guest_and_driven_by_its_server() {
+    let mut shown = Vec::new();
+    for on in On::BOTH {
+        let running = Running::start(server_with(on.config(ServerConfig::default()))).await;
+        let now = Rc::new(Cell::new(Duration::ZERO));
+        let clock = now.clone();
+        let rt =
+            runtime(Rc::new(NativeFetcher::default())).with_clock(Rc::new(move || clock.get()));
+        let page = page_in(on, rt, &running.origin(), ITEMS, 1).await;
+        shown.push(found_and_packed(&Clocked { page, now }).await);
+    }
+    let (as_guest, on_server) = (&shown[0], &shown[1]);
+    assert_eq!(as_guest.len(), on_server.len());
+    for (a, b) in as_guest.iter().zip(on_server) {
+        assert_eq!(a.1, b.1, "after {}: the frames differ", a.0);
+        assert_eq!(a.2, b.2, "after {}: the calls differ", a.0);
+    }
+    assert_eq!(as_guest.last().unwrap().2, 3, "one look, two buttons");
 }

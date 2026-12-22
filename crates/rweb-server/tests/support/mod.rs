@@ -17,6 +17,8 @@ pub const ACTIONS: &str = "/orders/{id}/actions";
 pub const DELIVERY: &str = "/orders/{id}/delivery";
 /// The orders example's page of text and links.
 pub const ABOUT: &str = "/orders/{id}/about";
+/// The orders example's page of an order's items.
+pub const ITEMS: &str = "/orders/{id}/items";
 
 /// A WebAssembly 1.0 preamble, then the `rweb.guest` section describing a module of the
 /// example's build that serves `routes`.
@@ -64,7 +66,7 @@ fn leb(out: &mut Vec<u8>, mut v: usize) {
 /// `config` with a module serving the interactive pages of `bundle`.
 pub fn with_guest(config: ServerConfig, bundle: &AppBundle) -> ServerConfig {
     config.with_guest(
-        GuestModule::from_bytes(describing(&[ACTIONS, DELIVERY, ABOUT]), bundle).unwrap(),
+        GuestModule::from_bytes(describing(&[ACTIONS, DELIVERY, ABOUT, ITEMS]), bundle).unwrap(),
     )
 }
 

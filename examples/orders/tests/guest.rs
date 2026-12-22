@@ -60,6 +60,7 @@ async fn every_interactive_page_s_server_frame_is_its_guest_s_first_snapshot() {
             ["/orders/1/delivery", "/orders/2/delivery"],
         ),
         ("/orders/{id}/about", ["/orders/1/about", "/orders/2/about"]),
+        ("/orders/{id}/items", ["/orders/1/items", "/orders/2/items"]),
     ];
     let interactive: Vec<&str> = rweb_example_orders::manifest()
         .pages()

@@ -660,6 +660,7 @@ fn hand_module_showing(snapshot: &[u8], start: &str, input: &str) -> Vec<u8> {
             "/orders/{id}/actions".into(),
             "/orders/{id}/delivery".into(),
             "/orders/{id}/about".into(),
+            "/orders/{id}/items".into(),
         ],
         build: orders_build(),
     }

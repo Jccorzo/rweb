@@ -27,7 +27,7 @@ use crate::error::{Error, Result};
 
 /// See the module: `__rwebDriven` counts and keeps what the shell does and holds what the next
 /// answers become (`fates`).
-const DRIVE: &str = r#"if (/\/(actions|about|delivery)$/.test(location.pathname)) {
+const DRIVE: &str = r#"if (/\/(actions|about|delivery|items)$/.test(location.pathname)) {
   window.__rwebKey = (key) => document.querySelector(`[data-rweb-id="${key}"]`);
   const d = (window.__rwebDriven = {
     opened: 0, workers: 0, modules: 0, sent: [], fates: [], timers: new Map(), held: null,
@@ -165,7 +165,7 @@ fn sent(c: &mut Chrome) -> Result<Vec<Sent>> {
 
 /// Fails unless the page's events requests so far are `expected` (their numbers, and what they
 /// asked for), all under one name.
-fn exchange(c: &mut Chrome, expected: &[(&str, &[&str])]) -> Result<()> {
+pub fn exchange(c: &mut Chrome, expected: &[(&str, &[&str])]) -> Result<()> {
     let sent = sent(c)?;
     let made: Vec<_> = sent.iter().map(|s| &s.what).collect();
     let same = made.len() == expected.len()
@@ -296,7 +296,7 @@ fn name(c: &mut Chrome) -> Result<String> {
 }
 
 /// Puts [`DRIVE`] into every document from now on.
-fn scripted(c: &mut Chrome) -> Result<()> {
+pub fn scripted(c: &mut Chrome) -> Result<()> {
     let script = json!({ "source": DRIVE });
     c.call(
         "Page.addScriptToEvaluateOnNewDocument",

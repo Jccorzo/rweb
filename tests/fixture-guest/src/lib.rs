@@ -1,7 +1,7 @@
 //! Interactive pages the browser's tests run as a guest module (`docs/GUEST.md`): a counter,
 //! a page with every style, a page whose labels follow its state, a counter that outgrows a
 //! text bound, a page nested too deep, a page that writes a text input's value, a page of
-//! links and images, and pages that use a capability (`Navigator`,
+//! links and images, a page of nodes with keys, and pages that use a capability (`Navigator`,
 //! `ClipboardRead`).
 //!
 //! ```text
@@ -268,6 +268,62 @@ pub fn links(window: &mut Window, cx: &mut App) -> Div {
         .child(link_box("/far").id("far").child("Far below"))
 }
 
+/// A node of each kind a key can click, each with a key of its own, in a form with a text input;
+/// and what the page was told of, in order.
+#[page("/keys")]
+pub fn keys(window: &mut Window, cx: &mut App) -> Div {
+    let state = window.use_keyed_state("told", cx, |_, _| Status {
+        text: String::new(),
+    });
+    let told = state.read(cx).text.clone();
+    let marked = told.matches("mark ").count() % 2 == 1;
+    let tell = |what: &'static str| {
+        let state = state.clone();
+        move |cx: &mut App| {
+            state.update(cx, |v, cx| {
+                v.text.push_str(what);
+                cx.notify();
+            });
+        }
+    };
+    let (submit, send, tap, mark) = (tell("submit "), tell("send "), tell("box "), tell("mark "));
+    form()
+        .id("form")
+        .gap_2()
+        .on_submit(move |_, _, cx| submit(cx))
+        .child(div().id("told").child(told))
+        .child(text_input("").id("words").name("words"))
+        .child(
+            button()
+                .id("send")
+                .shortcut("secondary-enter")
+                .on_click(move |_, _, cx| send(cx))
+                .child("Send"),
+        )
+        .child(
+            div()
+                .id("box")
+                .shortcut("b")
+                .on_click(move |_, _, cx| tap(cx))
+                .child("Box"),
+        )
+        .child(
+            checkbox(marked)
+                .id("mark")
+                .shortcut("x")
+                .on_change(move |_, _, cx| mark(cx))
+                .child("Mark"),
+        )
+        .child(
+            disclosure("more", false)
+                .id("open")
+                .shortcut("?")
+                .child("More"),
+        )
+        .child(div().id("more").child("What more there is."))
+        .child(link_box("/b").id("card").shortcut("g").child("Go on"))
+}
+
 /// Where [`navigate`] asks to go: `place` on another origin.
 pub const ELSEWHERE: &str = "http://localhost:4000";
 
@@ -348,5 +404,5 @@ pub async fn server_word() -> Result<String, RpcError> {
 }
 
 rweb::guest_pages!(
-    counter, styled, labels, growing, too_deep, navigate, clipboard, draft, links
+    counter, styled, labels, growing, too_deep, navigate, clipboard, draft, links, keys
 );

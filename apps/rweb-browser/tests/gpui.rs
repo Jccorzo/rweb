@@ -74,12 +74,32 @@ fn open_limited(
     fetcher: Rc<dyn Fetcher>,
     limits: RuntimeLimits,
 ) -> Harness {
+    open_with(cx, fetcher, limits, |rt| rt)
+}
+
+/// [`open`], the runtime's clock the executor's, which a test turns
+/// (`cx.executor().advance_clock`) and the window's timers wait for.
+fn open_clocked(cx: &mut TestAppContext, fetcher: Rc<dyn Fetcher>) -> Harness {
+    let executor = cx.executor();
+    let start = executor.now();
+    let clock = Rc::new(move || executor.now().duration_since(start));
+    open_with(cx, fetcher, RuntimeLimits::DEFAULT, |rt| {
+        rt.with_clock(clock)
+    })
+}
+
+/// [`open_limited`], the runtime as `with` makes it.
+fn open_with(
+    cx: &mut TestAppContext,
+    fetcher: Rc<dyn Fetcher>,
+    limits: RuntimeLimits,
+    with: impl FnOnce(Runtime) -> Runtime,
+) -> Harness {
     cx.executor().allow_parking();
     let embedder = Rc::new(BrowserEmbedder::new());
-    let runtime = Rc::new(
-        rweb_browser::runtime(fetcher, embedder.clone(), limits, None)
-            .with_guest_engine(rweb_browser::guest_engine().unwrap()),
-    );
+    let runtime = rweb_browser::runtime(fetcher, embedder.clone(), limits, None)
+        .with_guest_engine(rweb_browser::guest_engine().unwrap());
+    let runtime = Rc::new(with(runtime));
     let rt = runtime.clone();
     let window = cx.update(move |cx| {
         rweb_browser::gpui::init(cx);
@@ -2635,4 +2655,295 @@ async fn a_link_of_the_server_s_first_frame_is_followed_before_the_page_runs(
     h.frame(cx, |w, cx| w.within("page").click("order", cx));
     h.ready(cx).await;
     assert_eq!(h.document_title(cx), "Order #1");
+}
+
+// --- What a page declares and the window carries out --------------------------------------------
+
+/// Whether a box of about the size of the page's element `id`, over it, is drawn with the
+/// background `color`.
+fn has_background(w: &mut gpui_kit::Window, id: &'static str, color: u32) -> bool {
+    let color = gpui_kit::Background::from(gpui_kit::rgba(color));
+    boxes_of(w, id).iter().any(|q| q.background == color)
+}
+
+/// [`has_background`], of its border.
+fn has_border(w: &mut gpui_kit::Window, id: &'static str, color: u32) -> bool {
+    let color = gpui_kit::Hsla::from(gpui_kit::rgba(color));
+    boxes_of(w, id).iter().any(|q| q.border_color == color)
+}
+
+/// The boxes drawn where the page's element `id` is, of its size to a pixel.
+fn boxes_of(w: &mut gpui_kit::Window, id: &'static str) -> Vec<gpui_kit::Quad> {
+    let scale = w.scale_factor();
+    let at = w.within("page").find(id).bounds().scale(scale);
+    let near = |a: gpui_kit::ScaledPixels, b: gpui_kit::ScaledPixels| (a - b).0.abs() <= 1.0;
+    w.painted_quads()
+        .into_iter()
+        .filter(|q| {
+            near(q.bounds.origin.x, at.origin.x)
+                && near(q.bounds.origin.y, at.origin.y)
+                && near(q.bounds.size.width, at.size.width)
+                && near(q.bounds.size.height, at.size.height)
+        })
+        .collect()
+}
+
+/// Opens an order's items, running, on a clock the test turns.
+async fn open_items(cx: &mut TestAppContext, on: On) -> (Harness, tokio::runtime::Runtime) {
+    let (server, origin) = serve_on(on);
+    let h = open_clocked(cx, network());
+    h.update(cx, |w, cx| {
+        w.submit(&format!("{origin}/orders/1/items"), cx)
+    });
+    h.ready(cx).await;
+    (h, server)
+}
+
+/// How often the page's code was called.
+fn calls(h: &Harness, cx: &mut TestAppContext) -> u64 {
+    let page = h.update(cx, |w, _| w.active().guest_page().unwrap());
+    assert!(!page.has_work(), "nothing waits for the page");
+    page.driver().calls()
+}
+
+#[gpui_kit::test]
+async fn a_node_looks_as_its_page_declared_with_no_call_of_the_page(cx: &mut TestAppContext) {
+    use gpui_kit::{InputEvent as _, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent};
+    const HOVERED: u32 = 0xe8f0_feff;
+    const PRESSED: u32 = 0xc6da_fcff;
+    const MARKED: u32 = 0x1a73_e8ff;
+    for on in On::BOTH {
+        let (h, _server) = open_items(cx, on).await;
+        let start = calls(&h, cx);
+        h.frame(cx, |w, _| {
+            assert!(!has_background(w, "pack", HOVERED));
+            assert!(!has_border(w, "pack", MARKED));
+        });
+        h.frame(cx, |w, cx| w.within("page").hover("pack", cx));
+        h.frame(cx, |w, cx| {
+            assert!(has_background(w, "pack", HOVERED));
+            assert!(has_border(w, "pack", MARKED));
+            assert!(!has_background(w, "pack-all", HOVERED), "that one only");
+            let position = w.within("page").find("pack").bounds().center();
+            let down = MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                click_count: 1,
+                ..Default::default()
+            };
+            w.dispatch_event(down.to_platform_input(), cx);
+        });
+        h.frame(cx, |w, cx| {
+            assert!(has_background(w, "pack", PRESSED));
+            // Let go elsewhere: it is no click.
+            let position = w.within("page").find("title").bounds().center();
+            let away = MouseMoveEvent {
+                position,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            };
+            w.dispatch_event(away.to_platform_input(), cx);
+            let up = MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                click_count: 1,
+                ..Default::default()
+            };
+            w.dispatch_event(up.to_platform_input(), cx);
+        });
+        h.frame(cx, |w, _| {
+            assert!(!has_background(w, "pack", HOVERED));
+            assert!(!has_background(w, "pack", PRESSED));
+        });
+        // The focus, moved there with the keyboard.
+        h.click(cx, "find");
+        h.press(cx, "tab", 1);
+        h.frame(cx, |w, _| assert!(has_border(w, "pack", MARKED)));
+        assert_eq!(calls(&h, cx), start);
+
+        // Disabled, it is in no other state.
+        h.press(cx, "secondary-enter", 1);
+        h.until(cx, "all of them", |w, _| {
+            button(w, "packed") == "Packed 5 of 5."
+        })
+        .await;
+        h.frame(cx, |w, cx| w.within("page").hover("pack", cx));
+        h.frame(cx, |w, _| {
+            assert!(!has_background(w, "pack", HOVERED));
+            let faint = |q: &gpui_kit::Quad| (q.border_color.a - 0.5).abs() < 0.01;
+            assert!(boxes_of(w, "pack").iter().any(faint), "half as opaque");
+        });
+    }
+}
+
+#[gpui_kit::test]
+async fn a_disclosure_opens_by_mouse_and_keyboard_with_no_call_of_the_page(
+    cx: &mut TestAppContext,
+) {
+    for on in On::BOTH {
+        let (h, _server) = open_items(cx, on).await;
+        let start = calls(&h, cx);
+        let is_open = |h: &Harness, cx: &mut TestAppContext, open: bool| {
+            h.frame(cx, |_, _| ());
+            h.frame(cx, |w, _| {
+                let page = w.within("page");
+                assert_eq!(page.find("more").role(), Some(gpui_kit::Role::Button));
+                assert_eq!(page.find("more").expanded(), Some(open));
+                assert_eq!(page.try_find("returns").is_some(), open);
+            });
+        };
+        is_open(&h, cx, false);
+        h.click(cx, "more");
+        is_open(&h, cx, true);
+        // It has the focus now.
+        h.press(cx, "enter", 1);
+        is_open(&h, cx, false);
+        h.press(cx, "space", 1);
+        is_open(&h, cx, true);
+        assert_eq!(calls(&h, cx), start);
+    }
+}
+
+#[gpui_kit::test]
+async fn a_text_input_reports_once_its_quiet_time_passed(cx: &mut TestAppContext) {
+    use rweb_example_orders::orders::QUIET;
+    let step = Duration::from_millis(1);
+    for on in On::BOTH {
+        let (h, _server) = open_items(cx, on).await;
+        h.click(cx, "find");
+        cx.run_until_parked();
+        let start = calls(&h, cx);
+        for text in ["c", "u", "p"] {
+            h.types(cx, text);
+            cx.executor().advance_clock(QUIET - step);
+            cx.run_until_parked();
+        }
+        h.frame(cx, |w, _| assert_eq!(field_text(w, "find"), "cup"));
+        assert_eq!(calls(&h, cx), start);
+        cx.executor().advance_clock(step);
+        h.until(cx, "what was found", |w, _| {
+            button(w, "found") == "Blue cup Red cup"
+        })
+        .await;
+        assert_eq!(
+            h.update(cx, |w, _| button(w, "looked")),
+            "Looked 1 times.",
+            "one report"
+        );
+        // Left before it is due, it is sent at once.
+        h.types(cx, "s");
+        h.click(cx, "title");
+        h.until(cx, "the second look", |w, _| {
+            button(w, "looked") == "Looked 2 times."
+        })
+        .await;
+    }
+}
+
+/// What the fixture's page of keys was told, in order.
+fn told(h: &Harness, cx: &mut TestAppContext) -> String {
+    cx.run_until_parked();
+    h.update(cx, |w, _| button(w, "told"))
+}
+
+#[gpui_kit::test]
+async fn a_key_of_the_page_clicks_its_node_while_the_page_has_the_focus(cx: &mut TestAppContext) {
+    use gpui_kit::{InputEvent as _, KeyDownEvent, Keystroke, Modifiers};
+    use rweb_view::ControlValue;
+    let server = scripted::Server::default();
+    let h = open(cx, Rc::new(server.clone()));
+    fixture::serve(&server, "/keys", "/keys", CapabilityMask::EMPTY);
+    go(&h, cx, "/keys");
+    h.ready(cx).await;
+
+    // Nothing in the window has the focus yet: the keys are the page's.
+    h.press(cx, "b", 1);
+    h.until(cx, "the box", |w, _| button(w, "told") == "box ")
+        .await;
+    h.press(cx, "x", 1);
+    h.until(cx, "the mark", |w, _| button(w, "told") == "box mark ")
+        .await;
+    assert_eq!(
+        h.update(cx, |w, _| shown(w, "mark")),
+        Some(ControlValue::Checked(true))
+    );
+    // One named by the character it types, as a keyboard that needs shift for it sends it. The
+    // page is not told of a disclosure.
+    h.frame(cx, |w, cx| {
+        assert!(w.within("page").try_find("more").is_none());
+        let key = Keystroke {
+            modifiers: Modifiers::shift(),
+            key: "/".into(),
+            key_char: Some("?".into()),
+            ..Default::default()
+        };
+        w.dispatch_keystroke(key, cx);
+    });
+    h.frame(cx, |_, _| ());
+    h.frame(cx, |w, _| {
+        assert!(w.within("page").try_find("more").is_some())
+    });
+    // Held down, it clicks once.
+    for is_held in [false, true, true] {
+        h.frame(cx, |w, cx| {
+            let held = KeyDownEvent {
+                keystroke: Keystroke::parse("b").unwrap(),
+                is_held,
+                prefer_character_input: false,
+            };
+            w.dispatch_event(held.to_platform_input(), cx);
+        });
+    }
+    h.press(cx, "x", 1);
+    h.until(cx, "the mark again", |w, _| {
+        button(w, "told").matches("mark").count() == 2
+    })
+    .await;
+    assert_eq!(told(&h, cx), "box mark box mark ");
+
+    // In the browser's own fields a key types.
+    h.press(cx, "secondary-l", 1);
+    h.types(cx, "b");
+    let bar = h.update(cx, |w, _| w.active().url_bar());
+    assert_eq!(
+        bar,
+        rweb_browser::urlbar::UrlBar::Editing { text: "b".into() }
+    );
+    h.press(cx, "secondary-enter", 1);
+    h.press(cx, "escape", 1);
+    assert_eq!(told(&h, cx), "box mark box mark ");
+
+    // Where the user types in the page only one that types nothing clicks, and does no more than
+    // that: Enter with the modifier does not submit too.
+    h.click(cx, "words");
+    h.types(cx, "bx?g");
+    h.frame(cx, |w, _| assert_eq!(field_text(w, "words"), "bx?g"));
+    h.press(cx, "secondary-enter", 1);
+    h.until(cx, "the button", |w, _| {
+        button(w, "told").ends_with("send ")
+    })
+    .await;
+    h.press(cx, "enter", 1);
+    h.until(cx, "the submit", |w, _| {
+        button(w, "told").ends_with("submit ")
+    })
+    .await;
+    assert_eq!(told(&h, cx), "box mark box mark send submit ");
+    h.frame(cx, |w, _| assert_eq!(field_text(w, "words"), "bx?g"));
+
+    // A link's key follows it.
+    h.click(cx, "told");
+    server.answer("/b", scripted::Answer::frames(&doc_bytes("/b", "B")));
+    h.press(cx, "g", 1);
+    h.ready(cx).await;
+    assert_eq!(h.document_title(cx), "B");
+}
+
+#[test]
+fn every_key_reserved_for_the_browser_is_one_of_its_shortcuts() {
+    use rweb_view::behaviour::KeyOwner;
+    for (keys, owner) in rweb_view::vocab::RESERVED_KEYS {
+        let does = rweb_browser::gpui::shortcut(keys).is_some();
+        assert_eq!(does, owner == KeyOwner::Browser, "{keys}");
+    }
 }

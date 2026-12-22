@@ -1,5 +1,6 @@
-//! The orders example's interactive pages (`/orders/{id}/actions`, `/orders/{id}/delivery` and
-//! `/orders/{id}/about`) as guest pages (`docs/GUEST.md`): the example's client build, compiled for `wasm32-unknown-unknown`.
+//! The orders example's interactive pages (`/orders/{id}/actions`, `/orders/{id}/delivery`,
+//! `/orders/{id}/about` and `/orders/{id}/items`) as guest pages (`docs/GUEST.md`): the example's
+//! client build, compiled for `wasm32-unknown-unknown`.
 //!
 //! ```text
 //! cargo run -p rweb-guest-build -- rweb-example-orders-guest
@@ -17,5 +18,6 @@
 rweb::guest_pages!(
     rweb_example_orders::orders::order_actions,
     rweb_example_orders::orders::delivery_form,
-    rweb_example_orders::orders::order_about
+    rweb_example_orders::orders::order_about,
+    rweb_example_orders::orders::order_items
 );

@@ -31,6 +31,7 @@ use tower::ServiceExt;
 const ACTIONS: &str = "/orders/{id}/actions";
 const DELIVERY: &str = "/orders/{id}/delivery";
 const ABOUT: &str = "/orders/{id}/about";
+const ITEMS: &str = "/orders/{id}/items";
 const HOST: &str = "shop.test";
 const ORIGIN: &str = "http://shop.test";
 
@@ -44,6 +45,7 @@ fn config() -> ServerConfig {
         .with_page_runs(ACTIONS, Runs::Server)
         .with_page_runs(DELIVERY, Runs::Server)
         .with_page_runs(ABOUT, Runs::Server)
+        .with_page_runs(ITEMS, Runs::Server)
 }
 
 fn server_with(bundle: AppBundle, config: ServerConfig) -> Server {

@@ -21,6 +21,7 @@ use tower::ServiceExt;
 const ACTIONS: &str = "/orders/{id}/actions";
 const DELIVERY: &str = "/orders/{id}/delivery";
 const ABOUT: &str = "/orders/{id}/about";
+const ITEMS: &str = "/orders/{id}/items";
 
 fn bundle() -> AppBundle {
     rweb_example_orders::bundle().unwrap()
@@ -41,7 +42,7 @@ fn module() -> GuestModule {
     let payload = Description {
         contract: rweb_view::guest::CONTRACT,
         level: Some(rweb_view::vocab::LEVEL),
-        routes: vec![ACTIONS.into(), DELIVERY.into(), ABOUT.into()],
+        routes: vec![ACTIONS.into(), DELIVERY.into(), ABOUT.into(), ITEMS.into()],
         build: app_build(),
     }
     .encode();
@@ -51,7 +52,8 @@ fn module() -> GuestModule {
     section.extend_from_slice(&payload);
     let mut m = b"\0asm\x01\0\0\0".to_vec();
     m.push(0);
-    m.push(section.len() as u8);
+    // Its length as an integer of two bytes, up to 16,383.
+    m.extend([section.len() as u8 | 0x80, (section.len() >> 7) as u8]);
     m.extend_from_slice(&section);
     GuestModule::from_bytes(m, &bundle()).unwrap()
 }
