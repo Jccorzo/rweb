@@ -20,7 +20,7 @@
 //! fetches it ahead, and the page is sent nothing. An image has its box from its first frame,
 //! and shows in it its pixels or, when it cannot, the text that stands for it.
 //!
-//! A scroll container is a box around an [`Area`], and a long list the rows it holds with empty
+//! A scroll container is a box around an `Area`, and a long list the rows it holds with empty
 //! room between them for the others, so each is at its place among all the list has
 //! ([`crate::scroll`]). What the list says of the rows it does not hold is drawn only when
 //! nobody answers for them.

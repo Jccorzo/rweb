@@ -133,6 +133,14 @@ async fn full(h: &Harness, cx: &mut TestAppContext, area: &'static str) -> Vec<(
     }
 }
 
+/// Whether what showed is where it was: `left` before and `rows` now are what [`full`] returned.
+/// The second row says so, since of the first a hair may show or not.
+fn stayed(left: &[(u32, [Pixels; 2])], rows: &[(u32, [Pixels; 2])]) -> bool {
+    let (row, [top, _]) = left[1];
+    let now = rows.iter().find(|(r, _)| *r == row);
+    now.is_some_and(|(_, [at, _])| near(*at, top))
+}
+
 /// Where the page is scrolled to, as its history entry keeps it.
 fn anchor(h: &Harness, cx: &mut TestAppContext) -> rweb_flow::fenwick::ScrollAnchor {
     h.update(cx, |w, _| w.page_scroll()).expect("a page shows")
@@ -167,8 +175,7 @@ async fn scroll_through_the_rows(cx: &mut TestAppContext, on: On) {
         assert!(list.size.height > px(40. * ROWS as f32), "{list:?}");
     });
     // What it says when nobody can ask for the others is not drawn.
-    let more = |w: &mut gpui_kit::Window| w.within("page").try_find("more").is_some();
-    assert!(!h.frame(cx, |w, _| more(w)));
+    assert!(!says_more(h, cx));
     assert_eq!(anchor(h, cx).block, 0);
 
     // A place far down: it is asked for once, and the rows are there, one after another.
@@ -218,8 +225,54 @@ async fn scroll_through_the_rows(cx: &mut TestAppContext, on: On) {
         .await;
     assert_eq!(anchor(h, cx).block, 0);
     let [top, ..] = place(h, cx, row(0));
-    let [_, open, ..] = place(h, cx, "open");
-    assert!(near(top, open), "{top}, {open}");
+    let [_, above, ..] = place(h, cx, "break");
+    assert!(near(top, above), "{top}, {above}");
+}
+
+/// Whether the page shows what its list says of the rows it does not hold.
+fn says_more(h: &Harness, cx: &mut TestAppContext) -> bool {
+    h.frame(cx, |w, _| w.within("page").try_find("more").is_some())
+}
+
+#[gpui_kit::test]
+async fn a_page_that_stopped_shows_the_rows_it_holds_and_says_that_there_are_more(
+    cx: &mut TestAppContext,
+) {
+    let page = open_list(cx, On::Guest, "/rows").await;
+    let h = &page.h;
+    wheel(h, cx, 20_010.);
+    let left = full(h, cx, "page").await;
+    assert!(!says_more(h, cx));
+
+    h.update(cx, |w, cx| {
+        let breaks = w.active().page_node("break").unwrap();
+        w.click_page(w.tabs().id(0).unwrap(), breaks, cx);
+    });
+    h.until(cx, "the page to stop", |w, _| {
+        matches!(
+            w.active().guest_phase(),
+            Some(rweb_browser::guest::GuestPhase::Stopped(_))
+        )
+    })
+    .await;
+    // What the user reads is where it was below the banner that says so, and there is no room for
+    // others.
+    let mut rows = full(h, cx, "page").await;
+    let banner = h.frame(cx, |w, _| w.find("page-banner").bounds().size.height);
+    for (_, at) in &mut rows {
+        *at = at.map(|y| y - banner);
+    }
+    assert!(stayed(&left, &rows), "{left:?}, {rows:?}");
+    assert!(says_more(h, cx));
+    let holds = h.update(cx, |w, _| held(w)).len();
+    let height = h.frame(cx, |w, _| {
+        w.within("page").find("list").bounds().size.height
+    });
+    assert!(height < px(100. * holds as f32), "{height}");
+    // Scrolled on, nobody is asked for more.
+    h.press(cx, "end", 1);
+    h.frame(cx, |_, _| ());
+    assert_eq!(h.update(cx, |w, _| held(w)).len(), holds);
 }
 
 #[gpui_kit::test]
@@ -312,8 +365,7 @@ async fn a_page_gone_back_to_shows_the_row_it_was_left_at(cx: &mut TestAppContex
     h.ready(cx).await;
     // It begins with its first rows again, and is asked for those of the place.
     let rows = full(h, cx, "page").await;
-    assert_eq!(rows[0].0, left[0].0);
-    assert!(near(rows[0].1[0], left[0].1[0]), "{rows:?}, {left:?}");
+    assert!(stayed(&left, &rows), "{left:?}, {rows:?}");
 }
 
 #[gpui_kit::test]
@@ -346,6 +398,5 @@ async fn open_an_order_of_the_archive(cx: &mut TestAppContext, on: On) {
     h.update(cx, |w, cx| w.back(cx));
     h.ready(cx).await;
     let rows = full(&h, cx, "page").await;
-    assert_eq!(rows[0].0, left[0].0);
-    assert!(near(rows[0].1[0], left[0].1[0]), "{rows:?}, {left:?}");
+    assert!(stayed(&left, &rows), "{left:?}, {rows:?}");
 }

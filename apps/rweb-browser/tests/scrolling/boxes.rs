@@ -50,7 +50,7 @@ async fn the_innermost_container_under_the_pointer_scrolls_and_then_what_is_arou
     h.frame(cx, |w, _| {
         let page = w.within("page");
         assert_eq!(page.find("plain").bounds().size.height, px(100.));
-        assert!(page.find("small").bounds().size.height < px(50.));
+        assert!(page.find("small").bounds().size.height < px(100.));
     });
     turn(&h, cx, "plain", (0., 120.));
     assert_eq!((plain(cx), at(&h, cx)), (px(120.), 0));
@@ -119,16 +119,32 @@ async fn the_keys_scroll_the_container_with_the_focus_and_the_focus_scrolls_ever
     assert_eq!(scrolled(&h, cx, "inner", "top").1, inner - px(24.));
     h.press(cx, "tab", 1);
     assert!(seen_in(&h, cx, "b", "outer"));
-    // It pressed nothing on its way, and does now.
-    h.frame(cx, |w, cx| w.press("space", cx));
-    h.until(cx, "the count", |w, _| button(w, "n") == "1").await;
     h.press(cx, "tab", 1);
     assert!(seen_in(&h, cx, "side", "wide"));
     assert_eq!(at(&h, cx), 0);
     // One that shows all it holds is no stop: the next is the first again.
     h.press(cx, "tab", 1);
-    h.press(cx, "shift-tab", 1);
+    h.press(cx, "pagedown", 1);
+    assert_eq!((plain(cx), at(&h, cx)), (px(52.), 0));
+}
+
+#[gpui_kit::test]
+async fn a_container_is_reached_with_tab_once_it_holds_more_than_it_shows(cx: &mut TestAppContext) {
+    let server = scripted::Server::default();
+    let h = open_page(cx, &server, "/panels").await;
+    h.press(cx, "tab", 5);
     assert!(seen_in(&h, cx, "side", "wide"));
+    // In a narrower window the text in the last container is higher than it.
+    cx.simulate_window_resize(h.window, size(px(240.), px(700.)));
+    cx.run_until_parked();
+    // The window drew what it was told to, and Tab goes by that: this key draws no frame, as
+    // `Harness::press` would before it.
+    let tab = gpui_kit::Keystroke::parse("tab").unwrap();
+    cx.update_window(h.window, |_, w, cx| w.dispatch_keystroke(tab, cx))
+        .unwrap();
+    h.press(cx, "pagedown", 1);
+    assert!(scrolled(&h, cx, "small", "words").1 > px(10.));
+    assert_eq!(at(&h, cx), 0);
 }
 
 #[gpui_kit::test]

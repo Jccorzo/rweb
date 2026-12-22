@@ -4,7 +4,7 @@
 mod boxes;
 mod lists;
 
-use gpui_kit::{Pixels, ScrollDelta, point};
+use gpui_kit::{Pixels, ScrollDelta, point, size};
 
 use super::*;
 

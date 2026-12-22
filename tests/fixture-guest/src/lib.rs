@@ -353,7 +353,11 @@ pub fn panels(window: &mut Window, cx: &mut App) -> Div {
             scroll()
                 .id("small")
                 .max_height(100)
-                .child("No more than it shows"),
+                .child(paragraph().id("words").child(
+                    "In a window of the usual width this is a line or two, no more than the \
+                     container shows, and nothing scrolls. In a narrow one the same words need \
+                     many lines, more than there is room for, and the container does scroll.",
+                )),
         )
         .child(picture(60, 2000).id("below"))
 }
@@ -363,6 +367,7 @@ struct Listing {
     rows: ViewportEvent,
     told: u32,
     open: bool,
+    broken: bool,
 }
 
 /// How many rows the long lists have.
@@ -370,22 +375,23 @@ pub const ROWS: u32 = 1_000;
 
 /// A long list of rows higher than they are said to be, and not all as high, between a text that
 /// says which rows it was asked for and how often, and a button; `inside` puts the list in what
-/// is around it. The first button makes every row higher.
+/// is around it. The first button makes every row higher; the second draws a row outside a list,
+/// so the page stops.
 fn listing(window: &mut Window, cx: &mut App, inside: impl FnOnce(Div) -> Div) -> Div {
     let state = window.use_keyed_state("listing", cx, |_, _| Listing {
         rows: ViewportEvent::start(10),
         told: 0,
         open: false,
+        broken: false,
     });
     let s = state.read(cx);
-    let (rows, open) = (s.rows, s.open);
+    let (rows, open, broken) = (s.rows, s.open, s.broken);
     let told = format!("{} times, {} to {}", s.told, rows.first, rows.last);
-    let (asked, opened) = (state.clone(), state.clone());
+    let (asked, opened, breaks) = (state.clone(), state.clone(), state.clone());
     let all =
         list(ROWS, 40)
             .id("list")
             .aria_label("Rows")
-            .more("/all", "Every row")
             .on_viewport(move |e, _, cx| {
                 let e = *e;
                 asked.update(cx, |v, cx| {
@@ -402,7 +408,12 @@ fn listing(window: &mut Window, cx: &mut App, inside: impl FnOnce(Div) -> Div) -
                     .child(paragraph().child(
                         link(format!("/row/{i}"), format!("Row {i}")).id(format!("link-{i}")),
                     ))
-            }));
+            }))
+            .child(
+                list_rest()
+                    .id("more")
+                    .child(paragraph().child(link("/all", "Every row"))),
+            );
     v_flex()
         .id("root")
         .child(div().id("told").child(told))
@@ -412,6 +423,18 @@ fn listing(window: &mut Window, cx: &mut App, inside: impl FnOnce(Div) -> Div) -
                 cx.notify();
             });
         }))
+        .child(
+            button()
+                .id("break")
+                .child("Break")
+                .on_click(move |_, _, cx| {
+                    breaks.update(cx, |v, cx| {
+                        v.broken = true;
+                        cx.notify();
+                    });
+                }),
+        )
+        .children(broken.then(|| row(0)))
         .child(inside(all))
         .child(button().id("last").child("Last"))
 }

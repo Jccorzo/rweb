@@ -1,5 +1,5 @@
 //! The checks of a long list: the orders example's archive in Chrome, scrolled as a person
-//! scrolls it, run by its guest ([`list`]) and by its server ([`driven`]), and without scripts
+//! scrolls it, run by its guest ([`list`]) and by its server ([`driven()`]), and without scripts
 //! ([`plain`]).
 
 use std::time::Instant;
@@ -55,15 +55,15 @@ fn run(c: &mut Chrome, script: &str) -> Result<()> {
         .map(drop)
 }
 
-/// The page is as the server wrote it, with room for the rows that are not there, and does not
-/// say any more that they are missing.
+/// The page is as the server wrote it, with room for the rows that are not there (as high as the
+/// list says; those it holds may be less high), and does not say any more that they are missing.
 fn taken_over(c: &mut Chrome) -> Result<()> {
     wait_for(c, "__rwebList().rest === 'hidden'")?;
     expect(
         &c.evaluate(
             "document.querySelector('main [data-rweb-node]') === __rwebCheck.root \
              && document.querySelector('.rweb-notice') === null \
-             && __rwebList().height > 12000 * 42",
+             && __rwebList().height > 11_900 * 42",
             Instant::now() + WAIT,
         )?,
         || "the frame was rebuilt, or there is no room for all rows".into(),
