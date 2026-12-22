@@ -40,7 +40,7 @@ pub fn order_actions(id: u64, window: &mut Window, cx: &mut App) -> Div {
 
 | Crate | What it is | State |
 |---|---|---|
-| `crates/rweb-protocol` | The wire protocol, major 2: frame streams (incremental decoder for hostile input, encoder, the frame order rules in one place, a refused major said as which side is out of date), the route header, the guest module's announcement and input, schema hashes as values, capability masks, header names and values, content negotiation, URL paths, route patterns, HTTP cookie parsing and matching (RFC 6265), the one absolute URL parser, the manifest grammar and the page and server function signature rules the macros check. Builds for `wasm32-unknown-unknown`. See [`docs/PROTOCOL.md`](docs/PROTOCOL.md). | built |
+| `crates/rweb-protocol` | The wire protocol, major 2: frame streams (incremental decoder for hostile input, encoder, the frame order rules in one place, a refused major said as which side is out of date), the route header, the guest module's announcement and input, schema hashes as values, capability masks, header names and values, content negotiation, URL paths, route patterns, HTTP cookie parsing and matching (RFC 6265), the one absolute URL parser, the manifest grammar and the page and server function signature rules the macros check. `vectors/server-driven.json` is what a server of server-driven pages answers, request by request, as data for a server in any language. Builds for `wasm32-unknown-unknown`. See [`docs/PROTOCOL.md`](docs/PROTOCOL.md). | built |
 | `crates/rweb-sdk` (library `rweb`) | What apps import: `#[page]` (an interactive page runs in the browser or, with `runs = server`, on its server), `#[server]`, `manifest!`, opaque capability values, the document model, declarative 3D scene descriptions, the RPC client side, the manifest types. Builds for `wasm32-unknown-unknown`. | built |
 | `crates/rweb-macros` | The proc macros behind `#[page]`, `#[server]` and `manifest!`. | built |
 | `crates/rweb-server` | The server, built from the app's manifest, its native pages and server functions, and its guest module: the one schema hash computation, an axum server (HTTP/1.1 and HTTP/2) with negotiation, frame streams that announce the guest module and send the route header before the loader finishes, the page's first frame rendered natively, document and scene pages as data, HTML and Markdown rendering, the guest module, wasm shell and RPC endpoints, and a bounded table of the pages whose logic stays on the server, with the endpoint their events come to. See [`docs/SERVER.md`](docs/SERVER.md). | built |
@@ -131,7 +131,8 @@ cargo run -p rweb-browser --features gpui -- localhost:3000/counter
 counter, a list, a form) and `/note` (a note in the browser's store). `/hello/{name}` has none, and
 the desktop browser says that it does not respond to input. `apps/rweb-browser/tests/node_driven.rs`
 takes the browser through `/basket` and through the same page written in Rust, with the same tree
-after every step and the same bytes in the answers, and sends both servers what no browser sends;
+after every step and the same bytes in the answers, and sends both servers the requests of
+`crates/rweb-protocol/vectors/server-driven.json`, most of which no browser sends;
 `node_pages.rs` compares what the two serve of `/hello/{name}`, failures included. With Node 20 or
 later:
 

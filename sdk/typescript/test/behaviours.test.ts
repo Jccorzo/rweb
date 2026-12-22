@@ -124,3 +124,32 @@ test("a live page hears of a disclosure when it handles its change, and never in
   await c.post(events(event.submit(c.id("form"), [{ node: c.id("note"), name: "note", edits: 1, state: { text: "x" } }, { node: toggle, name: "toggle", edits: 1, state: true }])));
   assert.equal(c.text("said"), "note");
 });
+
+test("a live page takes the change of a disclosure it asked to hear of, and of no other", async () => {
+  const heard: string[] = [];
+  const hear = (key: string) => (n: number) => {
+    heard.push(key);
+    return n;
+  };
+  const c = await open(
+    livePage({
+      route: "/",
+      start: () => 0,
+      render: () =>
+        box(
+          {},
+          disclosure({ key: "asks", toggles: "a", report: "edit" }),
+          disclosure({ key: "done", toggles: "b", report: "done" }),
+          disclosure({ key: "silent", toggles: "c" }),
+          disclosure({ key: "off", toggles: "d", report: "edit", disabled: true }),
+          ...["a", "b", "c", "d"].map((key) => box({ key })),
+        ),
+      on: {
+        change: { asks: hear("asks"), done: hear("done"), silent: hear("silent"), off: hear("off") },
+        click: { asks: hear("a click") },
+      },
+    }),
+  );
+  await c.post(events(...["silent", "off", "asks", "done"].map((k) => event.change(c.id(k), 1, true)), event.click(c.id("asks"))));
+  assert.deepEqual(heard, ["asks", "done"]);
+});

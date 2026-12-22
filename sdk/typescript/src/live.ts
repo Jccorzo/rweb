@@ -14,7 +14,7 @@ import type { Capability } from "./protocol.js";
 import { batchRecord, ENDED, logRecord, readOutcome, readStored, requestRecord, type Command, type InputItem } from "./records.js";
 import type { PageContext } from "./site.js";
 import { controlOf, elementOfTag, takesClicks, type Tree, type TreeNode } from "./tree.js";
-import { COMMANDS, PROPERTIES, type PropName } from "./vocab.js";
+import { COMMANDS, ENUMS, PROPERTIES, type PropName } from "./vocab.js";
 import { concat } from "./wire.js";
 
 // ---- what a page is written with ----------------------------------------------------------
@@ -578,7 +578,7 @@ export class PageRun<S> {
       case "value":
         return event.edits >= editsOf(node) && userMayGive(tree, node, { text: event.value });
       case "change":
-        return event.edits >= editsOf(node) && controlOf(node.kind.element) !== "text" && userMayGive(tree, node, event.state);
+        return event.edits >= editsOf(node) && controlOf(node.kind.element) !== "text" && reportsChange(node) && userMayGive(tree, node, event.state);
       case "submit":
         return elementOfTag(node.kind.element) === "form" && [...within(tree, event.node)].some(([, n]) => elementOfTag(n.kind.element) === "button" && flag(n, "submits") && !isOff(n));
       case "unknown":
@@ -708,6 +708,12 @@ function canBe(tree: Tree, node: TreeNode, state: ControlState): boolean {
   const max = node.props.get(PROPERTIES.max_length.tag);
   // Characters are Unicode scalar values, never more than the string's own length.
   return max?.type !== "count" || state.text.length <= max.value || [...state.text].length <= max.value;
+}
+
+/** Whether the page hears of what the user changes in `node`: of a disclosure only when its `report` asks. */
+function reportsChange(node: TreeNode): boolean {
+  const report = node.props.get(PROPERTIES.report.tag);
+  return elementOfTag(node.kind.element) !== "disclosure" || (report?.type === "enum" && report.value !== ENUMS.report.submit.value);
 }
 
 /** Whether the user may bring control `node` into `state` now. */

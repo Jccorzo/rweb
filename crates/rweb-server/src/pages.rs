@@ -21,6 +21,7 @@
 //!   (load) ──first frame──▶ Idle ──events request──▶ Handling ──quiet | time bound──▶ Idle
 //!   Idle ──idle past its expiry (seen at a lookup, or by the sweep)──▶ ended
 //!   Idle ──the table is full and it is the oldest idle──▶ ended (evicted)
+//!   Idle ──its stream was given up before it named the page, so nobody has it──▶ ended
 //!   any ──its code fails, a function refuses the user, a request breaks the rules──▶ ended
 //!   any ──the client leaves──▶ ended
 //! ```
@@ -283,12 +284,18 @@ impl Default for ClockHandle {
 
 // ---- an instance ------------------------------------------------------------------------------
 
-/// Why an instance ended: the `ended` record's kind and message.
+/// Why an instance ended: the `ended` record's kind and message, which a stranger may read, and
+/// what only the server's log gets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Ending {
     kind: u32,
     message: String,
+    /// What failed, for a page whose own code did.
+    detail: Option<String>,
 }
+
+/// What a client is told of a page that failed, whatever failed in it.
+const FAILED: &str = "the page failed on its server";
 
 impl Ending {
     /// Whether a loader or function refused the user.
@@ -301,10 +308,19 @@ impl Ending {
         &self.message
     }
 
-    fn failed(message: impl Into<String>) -> Self {
+    /// The page failed: `detail` says how, to the log only ([`Ending::log`]).
+    fn failed(detail: impl Into<String>) -> Self {
         Self {
             kind: ended::FAILED,
-            message: message.into(),
+            message: FAILED.to_owned(),
+            detail: Some(detail.into()),
+        }
+    }
+
+    /// Writes to the server's log what the client of the page at `route` is not told.
+    fn log(&self, route: &str) {
+        if let Some(detail) = &self.detail {
+            tracing::error!(route, %detail, "a page driven by the server failed");
         }
     }
 
@@ -312,6 +328,7 @@ impl Ending {
         Self {
             kind: ended::REFUSED,
             message,
+            detail: None,
         }
     }
 
@@ -319,6 +336,7 @@ impl Ending {
         Self {
             kind: ended::BROKEN,
             message: message.into(),
+            detail: None,
         }
     }
 
@@ -326,6 +344,7 @@ impl Ending {
         Self {
             kind: ended::EVICTED,
             message: message.into(),
+            detail: None,
         }
     }
 }
@@ -363,6 +382,8 @@ enum PhaseMove {
 /// One page's instance.
 struct Instance {
     token: PageToken,
+    /// Its route's pattern.
+    route: &'static str,
     /// The `Host` its page was loaded from: its events must come from there.
     site: String,
     /// The page, running.
@@ -405,7 +426,7 @@ impl Instance {
 
     /// The output of one call of the page.
     fn run(&mut self, input: &[u8]) -> Result<Vec<u8>, Ending> {
-        self.rt.run(&self.ctx, |rt| rt.input(input))
+        self.rt.input(&self.ctx, input)
     }
 
     fn busy(&self) -> bool {
@@ -495,19 +516,33 @@ impl Drop for Running {
     }
 }
 
-/// What a client is told of a panic (the details are the log's).
-const PANICKED: &str = "the page panicked";
-
 impl Running {
-    /// Runs the page's code `f` in context `ctx`: a panic, a fault, or a function refusing the
-    /// user is why the page ends.
+    /// The output of the page's start call, with the start record `start`.
+    fn start(&mut self, ctx: &Arc<RequestContext>, start: &[u8]) -> Result<Vec<u8>, Ending> {
+        // The record is the server's own, so whatever is wrong with it is no client's doing.
+        self.run(ctx, |rt| rt.start(start))?
+            .map_err(|fault| Ending::failed(fault.to_string()))
+    }
+
+    /// The output of a call of the page with `input`.
+    fn input(&mut self, ctx: &Arc<RequestContext>, input: &[u8]) -> Result<Vec<u8>, Ending> {
+        self.run(ctx, |rt| rt.input(input))?
+            .map_err(|fault| match fault {
+                // What came up is not what a client sends (events past a bound, say).
+                GuestFault::BadInput(_) => Ending::broken(fault.to_string()),
+                _ => Ending::failed(fault.to_string()),
+            })
+    }
+
+    /// Runs the page's code `f` in context `ctx`: a panic, or a function refusing the user, is
+    /// why the page ends.
     fn run(
         &mut self,
         ctx: &Arc<RequestContext>,
         f: impl FnOnce(&mut GuestRuntime) -> Result<Vec<u8>, GuestFault>,
-    ) -> Result<Vec<u8>, Ending> {
+    ) -> Result<Result<Vec<u8>, GuestFault>, Ending> {
         let Some(rt) = self.0.as_mut() else {
-            return Err(Ending::failed(PANICKED));
+            return Err(Ending::failed("it runs no more"));
         };
         let out = {
             let _entered = enter(ctx.clone());
@@ -516,17 +551,14 @@ impl Running {
         if let Some(message) = ctx.refused() {
             return Err(Ending::refused(message));
         }
-        match out {
-            Ok(out) => out.map_err(|fault| match fault {
-                // What came up is not what a client sends (events past a bound, say).
-                GuestFault::BadInput(_) => Ending::broken(fault.to_string()),
-                _ => Ending::failed(format!("the page failed: {fault}")),
-            }),
-            Err(_) => {
-                tracing::error!("a page driven by the server panicked");
-                Err(Ending::failed(PANICKED))
-            }
-        }
+        out.map_err(|panic| {
+            let said = panic
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| panic.downcast_ref::<&str>().copied())
+                .unwrap_or("(no message)");
+            Ending::failed(format!("it panicked: {said}"))
+        })
     }
 }
 
@@ -587,18 +619,49 @@ pub(crate) fn seq_verdict(last: u64, seq: u64) -> SeqVerdict {
 
 /// A page instance made for a page load.
 pub(crate) struct Created {
-    /// Its token.
-    pub token: PageToken,
+    /// Its token, and whether its client gets it.
+    pub page: Undelivered,
     /// Its first frame: the snapshot its start call drew.
     pub frame: Vec<u8>,
     /// Whether work went on, or requests for the browser were made, after it.
     pub busy: bool,
 }
 
+/// A page whose stream has not named it yet: until it has ([`Undelivered::delivered`]) nobody has
+/// the page, so its instance ends when this is dropped. Whoever carries the page's token towards
+/// its client holds this, and no way of giving up needs to tell the table.
+pub(crate) struct Undelivered {
+    token: PageToken,
+    /// Where to say so; `None` once it was delivered.
+    table: Option<mpsc::UnboundedSender<Command>>,
+}
+
+impl Undelivered {
+    /// The page's token.
+    pub(crate) fn token(&self) -> &PageToken {
+        &self.token
+    }
+
+    /// The bytes that name the page were handed to the connection: it is its client's, and lives
+    /// until it ends or expires.
+    pub(crate) fn delivered(mut self) {
+        self.table = None;
+    }
+}
+
+impl Drop for Undelivered {
+    fn drop(&mut self) {
+        if let Some(table) = self.table.take() {
+            // (With the table gone, so is the page.)
+            let _ = table.send(Command::Undelivered(self.token.clone()));
+        }
+    }
+}
+
 /// Why a page load got no instance.
 #[derive(Debug)]
 pub(crate) enum NotCreated {
-    /// The page failed, or a loader or function refused the user (the message).
+    /// The page failed, or a loader or function refused the user.
     Failed(Ending),
     /// The table is full of instances handling a request.
     Full,
@@ -618,26 +681,30 @@ enum EventsReply {
     Answer(mpsc::UnboundedReceiver<Bytes>),
 }
 
+/// The body of an events request, as it was read.
+enum EventsBody {
+    /// All of it.
+    Whole(Bytes),
+    /// It was over the limit, and is not kept.
+    TooLarge,
+}
+
 enum Command {
     Create {
         def: GuestPageDef,
         start: Vec<u8>,
         site: String,
         ctx: Arc<RequestContext>,
+        /// The table's own queue, for a page that does not reach its client.
+        table: mpsc::UnboundedSender<Command>,
         reply: oneshot::Sender<Result<Created, NotCreated>>,
     },
     Events {
         token: PageToken,
         seq: u64,
-        body: Vec<u8>,
+        body: EventsBody,
         site: String,
         ctx: Arc<RequestContext>,
-        reply: oneshot::Sender<EventsReply>,
-    },
-    /// The body was over its limit: the instance ends.
-    Broken {
-        token: PageToken,
-        site: String,
         reply: oneshot::Sender<EventsReply>,
     },
     Leave {
@@ -645,20 +712,19 @@ enum Command {
         site: String,
         reply: oneshot::Sender<EventsReply>,
     },
+    /// The stream that names this instance was given up before it did: nobody has the page.
+    Undelivered(PageToken),
     Count(oneshot::Sender<usize>),
 }
 
 /// A server's page instances: the handle requests use (the table is on its own thread).
 pub(crate) struct Pages {
     tx: mpsc::UnboundedSender<Command>,
-    limits: PageLimits,
 }
 
 impl fmt::Debug for Pages {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Pages")
-            .field("limits", &self.limits)
-            .finish_non_exhaustive()
+        f.debug_struct("Pages").finish_non_exhaustive()
     }
 }
 
@@ -718,7 +784,7 @@ impl Pages {
                 };
                 runtime.block_on(table.run(rx, wake_rx));
             })?;
-        Ok(Self { tx, limits })
+        Ok(Self { tx })
     }
 
     /// Makes an instance of `def` started with `start` (an encoded start record), for a page
@@ -737,6 +803,7 @@ impl Pages {
                 start,
                 site,
                 ctx,
+                table: self.tx.clone(),
                 reply,
             })
             .map_err(|_| NotCreated::Gone)?;
@@ -752,11 +819,17 @@ impl Pages {
         rx.await.unwrap_or(0)
     }
 
-    async fn ask(&self, command: Command, rx: oneshot::Receiver<EventsReply>) -> EventsReply {
-        if self.tx.send(command).is_err() {
-            return EventsReply::Unknown;
+    /// What `pages` say to `command`, whose reply comes in `rx`: a server that drives no page
+    /// (`None`) knows no token.
+    async fn ask(
+        pages: Option<&Self>,
+        command: Command,
+        rx: oneshot::Receiver<EventsReply>,
+    ) -> EventsReply {
+        match pages {
+            Some(p) if p.tx.send(command).is_ok() => rx.await.unwrap_or(EventsReply::Unknown),
+            _ => EventsReply::Unknown,
         }
-        rx.await.unwrap_or(EventsReply::Unknown)
     }
 }
 
@@ -806,6 +879,7 @@ impl Table {
             return;
         };
         self.by_token.remove(&i.token);
+        ending.log(i.route);
         if let Phase::Handling { answer, .. } = &i.phase {
             let _ = answer.send(Bytes::from(
                 AnswerRecord::Ended {
@@ -841,9 +915,16 @@ impl Table {
                 start,
                 site,
                 ctx,
+                table,
                 reply,
             } => {
-                let _ = reply.send(self.create(def, &start, site, ctx));
+                let route = def.route;
+                let created = self.create(def, &start, site, ctx, table);
+                if let Err(NotCreated::Failed(ending)) = &created {
+                    ending.log(route);
+                }
+                // Nobody waits for it any more: it is dropped here, and so given up.
+                let _ = reply.send(created);
             }
             Command::Events {
                 token,
@@ -854,25 +935,6 @@ impl Table {
                 reply,
             } => {
                 let r = self.events(&token, seq, &body, &site, ctx);
-                let _ = reply.send(r);
-            }
-            Command::Broken { token, site, reply } => {
-                let r = match self.lookup(&token) {
-                    None => EventsReply::Unknown,
-                    Some(id) if self.instances[&id].site != site => EventsReply::Refused,
-                    Some(id) => {
-                        let (tx, rx) = mpsc::unbounded_channel();
-                        let _ = tx.send(Bytes::from(
-                            AnswerRecord::Ended {
-                                kind: ended::BROKEN,
-                                message: "an events request was larger than its limit".into(),
-                            }
-                            .to_bytes(),
-                        ));
-                        self.end(id, Ending::broken("an events request was too large"));
-                        EventsReply::Answer(rx)
-                    }
-                };
                 let _ = reply.send(r);
             }
             Command::Leave { token, site, reply } => {
@@ -887,6 +949,11 @@ impl Table {
                 };
                 let _ = reply.send(r);
             }
+            Command::Undelivered(token) => {
+                if let Some(id) = self.by_token.get(&token) {
+                    self.end(*id, Ending::evicted("the page never reached its client"));
+                }
+            }
             Command::Count(reply) => {
                 let _ = reply.send(self.instances.len());
             }
@@ -899,6 +966,7 @@ impl Table {
         start: &[u8],
         site: String,
         ctx: Arc<RequestContext>,
+        table: mpsc::UnboundedSender<Command>,
     ) -> Result<Created, NotCreated> {
         let now = self.now();
         // Expired ones go first; then, when full, the oldest idle.
@@ -922,15 +990,14 @@ impl Table {
         let token = new_token().map_err(|e| NotCreated::Failed(Ending::failed(e)))?;
         self.next_id += 1;
         let id = self.next_id;
+        let route = def.route;
         let mut rt = GuestRuntime::with_pages(vec![def]);
         rt.set_waker(Waker::from(Arc::new(InstanceWaker {
             id,
             tx: self.wake_tx.clone(),
         })));
         let mut rt = Running(Some(rt));
-        let out = rt
-            .run(&ctx, |rt| rt.start(start))
-            .map_err(NotCreated::Failed)?;
+        let out = rt.start(&ctx, start).map_err(NotCreated::Failed)?;
         let decoded = decode_output(&out, self.limits.max_requests_per_output)
             .map_err(|e| NotCreated::Failed(Ending::failed(format!("its first output: {e}"))))?;
         let Some((BatchKind::Snapshot, frame)) = decoded.batch else {
@@ -940,6 +1007,7 @@ impl Table {
         };
         let mut instance = Instance {
             token: token.clone(),
+            route,
             site,
             rt,
             phase: Phase::Idle { since: now },
@@ -967,14 +1035,18 @@ impl Table {
         }
         self.by_token.insert(token.clone(), id);
         self.instances.insert(id, instance);
-        Ok(Created { token, frame, busy })
+        let page = Undelivered {
+            token,
+            table: Some(table),
+        };
+        Ok(Created { page, frame, busy })
     }
 
     fn events(
         &mut self,
         token: &PageToken,
         seq: u64,
-        body: &[u8],
+        body: &EventsBody,
         site: &str,
         ctx: Arc<RequestContext>,
     ) -> EventsReply {
@@ -1001,17 +1073,21 @@ impl Table {
             deadline: now + limits.answer_bound,
         });
         i.ctx = ctx;
-        let done = match verdict {
-            SeqVerdict::Ahead => Err(Ending::broken(format!(
+        let done = match (verdict, body) {
+            (SeqVerdict::Ahead, _) => Err(Ending::broken(format!(
                 "events request {seq} came after {}",
                 i.last_seq
             ))),
-            SeqVerdict::Retry => i.resync(&limits, now),
-            SeqVerdict::Next => {
+            (_, EventsBody::TooLarge) => Err(Ending::broken(format!(
+                "events request {seq} is over the limit of {} bytes",
+                limits.max_body_bytes
+            ))),
+            (SeqVerdict::Next, EventsBody::Whole(body)) => {
                 i.last_seq = seq;
                 apply_body(i, body, &limits, now)
             }
-            SeqVerdict::Old => Ok(()),
+            // (An older one was answered above.)
+            (SeqVerdict::Retry | SeqVerdict::Old, EventsBody::Whole(_)) => i.resync(&limits, now),
         };
         match done {
             Ok(()) => {
@@ -1119,30 +1195,78 @@ fn new_token() -> Result<PageToken, String> {
 
 // ---- the events exchange ----------------------------------------------------------------------
 
-/// The request's `Host`, lowercased: the site an instance is bound to.
+/// The request's `Host`, lowercased: the site an instance is bound to. `None` for a request that
+/// has none, or two.
 pub(crate) fn site_of(req: &Parts) -> Option<String> {
-    let host = req
-        .headers
-        .get(axum::http::header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .or_else(|| req.uri.authority().map(|a| a.as_str()))?;
+    let host = match crate::http::header_str(req, "host") {
+        Ok(Some(host)) => host,
+        Ok(None) => req.uri.authority()?.as_str(),
+        Err(()) => return None,
+    };
     Some(host.to_ascii_lowercase())
 }
 
-/// Whether `req` comes from a page of its own site: an `Origin` whose host is the request's
-/// `Host`, and no `Sec-Fetch-Site` but `same-origin`.
+/// Whether `req` comes from a page of its own site: an `Origin` naming the request's `Host`
+/// ([`names_host`]), and no `Sec-Fetch-Site` but `same-origin`.
 fn same_origin(req: &Parts, site: &str) -> bool {
     let fetch_site = crate::http::header_str(req, "sec-fetch-site");
     if !matches!(fetch_site, Ok(None) | Ok(Some("same-origin"))) {
         return false;
     }
-    let Ok(Some(origin)) = crate::http::header_str(req, "origin") else {
+    matches!(crate::http::header_str(req, "origin"), Ok(Some(o)) if names_host(o, site))
+}
+
+/// Whether `origin` (an `Origin` header) names the host and port of `host` (the `Host` of the
+/// same request). Hosts compare without case; a port that either does not write is the default
+/// of the origin's scheme. An opaque origin, or one of a scheme other than `http` and `https`,
+/// names no host.
+fn names_host(origin: &str, host: &str) -> bool {
+    let Some((scheme, authority)) = origin.split_once("://") else {
         return false;
     };
-    let authority = origin
-        .strip_prefix("https://")
-        .or_else(|| origin.strip_prefix("http://"));
-    authority.is_some_and(|a| a.eq_ignore_ascii_case(site))
+    let default = if scheme.eq_ignore_ascii_case("https") {
+        "443"
+    } else if scheme.eq_ignore_ascii_case("http") {
+        "80"
+    } else {
+        return false;
+    };
+    match (host_and_port(authority), host_and_port(host)) {
+        (Some((a, a_port)), Some((b, b_port))) => {
+            a.eq_ignore_ascii_case(b) && a_port.unwrap_or(default) == b_port.unwrap_or(default)
+        }
+        _ => false,
+    }
+}
+
+/// The host and, if it is written, the port of `authority`: a name or an address (one of IPv6 in
+/// brackets), then `:` and digits. `None` for anything else, such as a user or a path.
+fn host_and_port(authority: &str) -> Option<(&str, Option<&str>)> {
+    let end = if authority.starts_with('[') {
+        authority.find(']')? + 1
+    } else {
+        authority.find(':').unwrap_or(authority.len())
+    };
+    let (host, port) = authority.split_at(end);
+    let is_host = match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        Some(address) => {
+            let ok = |b: u8| b.is_ascii_hexdigit() || b == b':' || b == b'.';
+            !address.is_empty() && address.bytes().all(ok)
+        }
+        None => {
+            let not = |b: u8| b.is_ascii_whitespace() || b"[]@/\\?#".contains(&b);
+            !host.is_empty() && !host.bytes().any(not)
+        }
+    };
+    if !is_host {
+        return None;
+    }
+    if port.is_empty() {
+        return Some((host, None));
+    }
+    let port = port.strip_prefix(':')?;
+    let is_port = !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit());
+    is_port.then_some((host, Some(port)))
 }
 
 fn refused() -> Response {
@@ -1160,15 +1284,21 @@ fn unknown() -> Response {
 }
 
 /// A `POST` of [`rweb_protocol::server_page::PAGE_PATH`]: events, or a leave
-/// ([`HEADER_LEAVE`]).
-pub(crate) async fn exchange(pages: Option<&Pages>, req: &Parts, body: Body) -> Response {
+/// ([`HEADER_LEAVE`]). `pages` are `None` on a server that drives none, whose checks are the
+/// same: it answers as one whose pages have all ended.
+pub(crate) async fn exchange(
+    pages: Option<&Pages>,
+    limits: &PageLimits,
+    req: &Parts,
+    body: Body,
+) -> Response {
     if req.method != axum::http::Method::POST {
         let mut res = crate::http::plain(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
         crate::http::set(res.headers_mut(), "allow", "POST");
         return res;
     }
     // No token, another site, another origin: nothing.
-    let (Some(pages), Some(site)) = (pages, site_of(req)) else {
+    let Some(site) = site_of(req) else {
         return refused();
     };
     let token = match crate::http::header_str(req, HEADER_PAGE) {
@@ -1181,17 +1311,22 @@ pub(crate) async fn exchange(pages: Option<&Pages>, req: &Parts, body: Body) -> 
     if !same_origin(req, &site) {
         return refused();
     }
-    if matches!(crate::http::header_str(req, HEADER_LEAVE), Ok(Some("1"))) {
-        let (reply, rx) = oneshot::channel();
-        return match pages.ask(Command::Leave { token, site, reply }, rx).await {
-            EventsReply::Answer(_) => {
-                let mut res = Response::new(Body::empty());
-                *res.status_mut() = StatusCode::NO_CONTENT;
-                res
-            }
-            EventsReply::Refused => refused(),
-            _ => unknown(),
-        };
+    match crate::http::header_str(req, HEADER_LEAVE) {
+        Ok(None) => {}
+        Ok(Some("1")) => {
+            let (reply, rx) = oneshot::channel();
+            return match Pages::ask(pages, Command::Leave { token, site, reply }, rx).await {
+                EventsReply::Answer(_) => {
+                    let mut res = Response::new(Body::empty());
+                    *res.status_mut() = StatusCode::NO_CONTENT;
+                    res
+                }
+                EventsReply::Refused => refused(),
+                _ => unknown(),
+            };
+        }
+        // Neither a leave nor events: taken for either, it would do what nobody asked.
+        _ => return crate::http::plain(StatusCode::BAD_REQUEST, "X-Rweb-Leave is 1"),
     }
     let seq = match crate::http::header_str(req, HEADER_SEQ) {
         Ok(Some(v)) => match parse_seq(v.trim()) {
@@ -1200,37 +1335,28 @@ pub(crate) async fn exchange(pages: Option<&Pages>, req: &Parts, body: Body) -> 
         },
         _ => return crate::http::plain(StatusCode::BAD_REQUEST, "X-Rweb-Seq is required"),
     };
-    let media = req
-        .headers
-        .get(axum::http::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .map(|v| {
-            v.split(';')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .to_ascii_lowercase()
-        });
-    if media.as_deref() != Some(MEDIA_INPUT) {
+    let media = match crate::http::header_str(req, "content-type") {
+        Ok(Some(v)) => v.split(';').next().unwrap_or("").trim(),
+        _ => "",
+    };
+    if !media.eq_ignore_ascii_case(MEDIA_INPUT) {
         return crate::http::plain(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "an events request is application/x-rweb-input",
         );
     }
-    let limit = pages.limits.max_body_bytes;
-    let body = match axum::body::to_bytes(body, limit).await {
-        Ok(b) => b,
-        // Cut short: nothing of it is applied, and its retry carries the same number.
+    let body = match axum::body::to_bytes(body, limits.max_body_bytes).await {
+        Ok(b) => EventsBody::Whole(b),
+        // What that means depends on its number: the table says.
         Err(e)
-            if !std::error::Error::source(&e)
+            if std::error::Error::source(&e)
                 .is_some_and(|s| s.is::<http_body_util::LengthLimitError>()) =>
         {
-            return crate::http::plain(StatusCode::BAD_REQUEST, "the body could not be read");
+            EventsBody::TooLarge
         }
+        // Cut short: nothing of it is applied, and its retry carries the same number.
         Err(_) => {
-            // Over its limit: the instance ends, and its answer says so.
-            let (reply, rx) = oneshot::channel();
-            return answer_response(pages.ask(Command::Broken { token, site, reply }, rx).await);
+            return crate::http::plain(StatusCode::BAD_REQUEST, "the body could not be read");
         }
     };
     // The page's code sees the request, but not the token: it names the instance to its client
@@ -1245,21 +1371,15 @@ pub(crate) async fn exchange(pages: Option<&Pages>, req: &Parts, body: Body) -> 
         headers.iter().map(|(n, v)| (n.as_str(), v.as_str())),
     ));
     let (reply, rx) = oneshot::channel();
-    answer_response(
-        pages
-            .ask(
-                Command::Events {
-                    token,
-                    seq,
-                    body: body.to_vec(),
-                    site,
-                    ctx,
-                    reply,
-                },
-                rx,
-            )
-            .await,
-    )
+    let events = Command::Events {
+        token,
+        seq,
+        body,
+        site,
+        ctx,
+        reply,
+    };
+    answer_response(Pages::ask(pages, events, rx).await)
 }
 
 fn answer_response(reply: EventsReply) -> Response {
@@ -1312,6 +1432,47 @@ mod tests {
         assert_eq!(seq_verdict(4, 4), SeqVerdict::Retry);
         assert_eq!(seq_verdict(4, 3), SeqVerdict::Old);
         assert_eq!(seq_verdict(4, 7), SeqVerdict::Ahead);
+    }
+
+    #[test]
+    fn an_origin_names_its_host_with_ports_by_their_defaults() {
+        for (origin, host) in [
+            ("http://shop.test", "shop.test"),
+            ("http://shop.test", "shop.test:80"),
+            ("http://shop.test:80", "shop.test"),
+            ("https://shop.test:443", "shop.test"),
+            ("https://Shop.Test", "shop.TEST:443"),
+            ("HTTP://shop.test", "shop.test"),
+            ("http://127.0.0.1:8080", "127.0.0.1:8080"),
+            ("http://[::1]:8080", "[::1]:8080"),
+            ("http://[::1]", "[::1]:80"),
+        ] {
+            assert!(names_host(origin, host), "{origin} {host}");
+        }
+        for (origin, host) in [
+            ("null", "shop.test"),
+            ("", ""),
+            ("http://", ""),
+            ("shop.test", "shop.test"),
+            ("https://shop.test", "shop.test:80"),
+            ("http://shop.test:443", "shop.test"),
+            ("http://shop.test:8080", "shop.test"),
+            ("http://shop.test", "shop.test:8080"),
+            ("http://shop.test.evil.test", "shop.test"),
+            ("http://evil.test/shop.test", "shop.test"),
+            ("http://shop.test@evil.test", "evil.test"),
+            ("http://shop.test/", "shop.test"),
+            ("ftp://shop.test", "shop.test"),
+            ("http://shop.test, http://evil.test", "shop.test"),
+            ("http://shop.test", "shop.test, evil.test"),
+            ("http://shop.test:", "shop.test"),
+            ("http://shop.test:80:80", "shop.test"),
+            ("http://[::1", "[::1"),
+            ("http://[]", "[]"),
+            ("http://::1", "::1"),
+        ] {
+            assert!(!names_host(origin, host), "{origin} {host}");
+        }
     }
 
     #[test]
