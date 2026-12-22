@@ -78,7 +78,7 @@ curl -H 'Accept: application/x-rweb-frame' http://127.0.0.1:3000/orders/1 | xxd 
 ```
 
 Open it in the desktop browser, or in any web browser with the wasm shell (both run the
-interactive pages' guest module, or have the server run the actions page). The first build takes
+interactive pages' guest module, or have the server run the pages). The first build takes
 a while: debug builds optimize the dependencies and the two drawing crates, because an
 unoptimized browser redraws 3D pages and scrolls long documents with visible lag.
 
