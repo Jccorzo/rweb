@@ -21,6 +21,7 @@
 //!   (load) ──first frame──▶ Idle ──events request──▶ Handling ──quiet | time bound──▶ Idle
 //!   Idle ──idle past its expiry (seen at a lookup, or by the sweep)──▶ ended
 //!   Idle ──the table is full and it is the oldest idle──▶ ended (evicted)
+//!   Idle ──its stream did not go out whole, so nobody has it──▶ ended
 //!   any ──its code fails, a function refuses the user, a request breaks the rules──▶ ended
 //!   any ──the client leaves──▶ ended
 //! ```
@@ -587,12 +588,42 @@ pub(crate) fn seq_verdict(last: u64, seq: u64) -> SeqVerdict {
 
 /// A page instance made for a page load.
 pub(crate) struct Created {
-    /// Its token.
-    pub token: PageToken,
+    /// Its token, and whether its client gets it.
+    pub page: Undelivered,
     /// Its first frame: the snapshot its start call drew.
     pub frame: Vec<u8>,
     /// Whether work went on, or requests for the browser were made, after it.
     pub busy: bool,
+}
+
+/// A page whose stream has not gone out whole: until it has ([`Undelivered::delivered`]) nobody
+/// has the page, so its instance ends when this is dropped. Whoever carries the page's token
+/// towards its client holds this, and no way of giving up needs to tell the table.
+pub(crate) struct Undelivered {
+    token: PageToken,
+    /// Where to say so; `None` once it was delivered.
+    table: Option<mpsc::UnboundedSender<Command>>,
+}
+
+impl Undelivered {
+    /// The page's token.
+    pub(crate) fn token(&self) -> &PageToken {
+        &self.token
+    }
+
+    /// The stream went out whole: the page is its client's, and lives until it ends or expires.
+    pub(crate) fn delivered(mut self) {
+        self.table = None;
+    }
+}
+
+impl Drop for Undelivered {
+    fn drop(&mut self) {
+        if let Some(table) = self.table.take() {
+            // (With the table gone, so is the page.)
+            let _ = table.send(Command::Undelivered(self.token.clone()));
+        }
+    }
 }
 
 /// Why a page load got no instance.
@@ -632,6 +663,8 @@ enum Command {
         start: Vec<u8>,
         site: String,
         ctx: Arc<RequestContext>,
+        /// The table's own queue, for a page that does not reach its client.
+        table: mpsc::UnboundedSender<Command>,
         reply: oneshot::Sender<Result<Created, NotCreated>>,
     },
     Events {
@@ -647,6 +680,8 @@ enum Command {
         site: String,
         reply: oneshot::Sender<EventsReply>,
     },
+    /// The stream that names this instance did not go out whole: nobody has the page.
+    Undelivered(PageToken),
     Count(oneshot::Sender<usize>),
 }
 
@@ -736,6 +771,7 @@ impl Pages {
                 start,
                 site,
                 ctx,
+                table: self.tx.clone(),
                 reply,
             })
             .map_err(|_| NotCreated::Gone)?;
@@ -846,9 +882,12 @@ impl Table {
                 start,
                 site,
                 ctx,
+                table,
                 reply,
             } => {
-                let _ = reply.send(self.create(def, &start, site, ctx));
+                let created = self.create(def, &start, site, ctx, table);
+                // Nobody waits for it any more: it is dropped here, and so given up.
+                let _ = reply.send(created);
             }
             Command::Events {
                 token,
@@ -873,6 +912,11 @@ impl Table {
                 };
                 let _ = reply.send(r);
             }
+            Command::Undelivered(token) => {
+                if let Some(id) = self.by_token.get(&token) {
+                    self.end(*id, Ending::evicted("the page never reached its client"));
+                }
+            }
             Command::Count(reply) => {
                 let _ = reply.send(self.instances.len());
             }
@@ -885,6 +929,7 @@ impl Table {
         start: &[u8],
         site: String,
         ctx: Arc<RequestContext>,
+        table: mpsc::UnboundedSender<Command>,
     ) -> Result<Created, NotCreated> {
         let now = self.now();
         // Expired ones go first; then, when full, the oldest idle.
@@ -953,7 +998,11 @@ impl Table {
         }
         self.by_token.insert(token.clone(), id);
         self.instances.insert(id, instance);
-        Ok(Created { token, frame, busy })
+        let page = Undelivered {
+            token,
+            table: Some(table),
+        };
+        Ok(Created { page, frame, busy })
     }
 
     fn events(

@@ -1559,9 +1559,16 @@ struct ServerJob {
     ctx: Arc<RequestContext>,
 }
 
+/// The rest of a server-driven page's stream.
+struct Served {
+    bytes: Vec<u8>,
+    /// The page its last frame names; `None` for a failure.
+    page: Option<crate::pages::Undelivered>,
+}
+
 /// The rest of a server-driven page's stream: its instance started, then its first frame and
 /// its token; or the failure.
-async fn server_rest(job: ServerJob, outcome: Result<Loaded, ServerError>) -> Vec<u8> {
+async fn server_rest(job: ServerJob, outcome: Result<Loaded, ServerError>) -> Served {
     let ServerJob {
         mut encoder,
         app,
@@ -1575,7 +1582,10 @@ async fn server_rest(job: ServerJob, outcome: Result<Loaded, ServerError>) -> Ve
     let pattern = route.pattern.as_str();
     let fail = |mut encoder: FrameEncoder, status: u16, message: String| {
         let _ = encoder.push(&Frame::ServerError(ServerError { status, message }));
-        encoder.take_bytes()
+        Served {
+            bytes: encoder.take_bytes(),
+            page: None,
+        }
     };
     let loaded = match outcome {
         Ok(loaded) => loaded,
@@ -1632,16 +1642,20 @@ async fn server_rest(job: ServerJob, outcome: Result<Loaded, ServerError>) -> Ve
             };
             let pushed = encoder.push(&Frame::FirstFrame(frame)).and_then(|()| {
                 encoder.push(&Frame::ServerPage(rweb_protocol::payload::ServerPage {
-                    token: created.token,
+                    token: created.page.token().clone(),
                     busy: created.busy,
                 }))
             });
-            match pushed {
-                Ok(()) => encoder.take_bytes(),
+            let page = match pushed {
+                Ok(()) => Some(created.page),
                 Err(e) => {
                     tracing::error!(route = pattern, error = %e, "cannot send the page");
-                    encoder.take_bytes()
+                    None
                 }
+            };
+            Served {
+                bytes: encoder.take_bytes(),
+                page,
             }
         }
         Err(crate::pages::NotCreated::Failed(ending)) => {
@@ -1746,7 +1760,10 @@ enum BodyState {
     /// Waiting for the loader.
     Loading(Loading),
     /// Waiting for a server-driven page's instance to start: the rest of the stream.
-    Serving(JoinHandle<Vec<u8>>),
+    Serving(JoinHandle<Served>),
+    /// The last bytes, which name the page's instance, were taken. The page is delivered when
+    /// the stream's end is asked for; dropped before that, it ends.
+    Sent(crate::pages::Undelivered),
     /// Everything was sent.
     Done,
 }
@@ -2029,21 +2046,29 @@ impl http_body::Body for FrameBody {
                     self.state = BodyState::Serving(task);
                     Poll::Pending
                 }
-                Poll::Ready(rest) => {
-                    let rest = rest.unwrap_or_else(|_| {
-                        let mut encoder = FrameEncoder::new(StreamFlags::NONE);
-                        let _ = encoder.push(&Frame::ServerError(ServerError {
-                            status: 500,
-                            message: "the server could not start this page".into(),
-                        }));
-                        // Past the stream header the other half already sent.
-                        encoder
-                            .take_bytes()
-                            .split_off(rweb_protocol::frame::STREAM_HEADER_LEN)
-                    });
+                Poll::Ready(Ok(Served { bytes, page })) => {
+                    if let Some(page) = page {
+                        self.state = BodyState::Sent(page);
+                    }
+                    Poll::Ready(Some(Ok(http_body::Frame::data(Bytes::from(bytes)))))
+                }
+                Poll::Ready(Err(_)) => {
+                    let mut encoder = FrameEncoder::new(StreamFlags::NONE);
+                    let _ = encoder.push(&Frame::ServerError(ServerError {
+                        status: 500,
+                        message: "the server could not start this page".into(),
+                    }));
+                    // Past the stream header the other half already sent.
+                    let rest = encoder
+                        .take_bytes()
+                        .split_off(rweb_protocol::frame::STREAM_HEADER_LEN);
                     Poll::Ready(Some(Ok(http_body::Frame::data(Bytes::from(rest)))))
                 }
             },
+            BodyState::Sent(page) => {
+                page.delivered();
+                Poll::Ready(None)
+            }
             BodyState::Done => Poll::Ready(None),
         }
     }

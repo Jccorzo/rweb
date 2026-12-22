@@ -5,6 +5,8 @@
 //! bound, authority on every request (no token, another site or another origin get nothing; a
 //! function refusing the user later ends the page), and a body over its limit.
 
+use std::sync::Mutex;
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use axum::body::Body;
@@ -26,6 +28,7 @@ use rweb_server::pages::{ManualClock, PageLimits};
 use rweb_view::guest::answer::{AnswerLimits, AnswerReader, AnswerRecord, ended};
 use rweb_view::guest::{Input, decode_output, encode_input};
 use rweb_view::{BatchKind, ControlValue, Event, Field, Limits, NodeId, Tree, encode_events};
+use tokio::sync::mpsc::UnboundedSender;
 use tower::ServiceExt;
 
 const ACTIONS: &str = "/orders/{id}/actions";
@@ -863,6 +866,78 @@ async fn a_page_that_panics_ends_alone_and_says_nothing_of_why() {
     let answer = events(&server, &good.token, 1, encode_input(&[Input::Resync])).await;
     assert_eq!(answer.last(), &AnswerRecord::End { busy: false });
     assert_eq!(server.live_pages().await, 1);
+}
+
+/// The stream of the page at `path`, not read yet.
+async fn stream(server: &Server, path: &str) -> Body {
+    let req = Request::get(path)
+        .header(header::ACCEPT, MEDIA_FRAME)
+        .header(header::HOST, HOST)
+        .body(Body::empty())
+        .unwrap();
+    server.router().oneshot(req).await.unwrap().into_body()
+}
+
+#[tokio::test]
+async fn a_page_whose_stream_does_not_go_out_whole_is_not_kept() {
+    let server = server_with(bundle(), config());
+    let mut body = stream(&server, "/orders/1/actions").await;
+    // All its parts, up to the one that names the instance: the client is gone before the end.
+    let mut dec = FrameDecoder::new(FrameLimits::DEFAULT);
+    let mut named = false;
+    while !named {
+        let part = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        let mut input = &part[..];
+        while let Some(f) = dec.feed(&mut input).unwrap() {
+            named |= matches!(f, Frame::ServerPage(_));
+        }
+    }
+    assert_eq!(server.live_pages().await, 1);
+    drop(body);
+    assert_eq!(server.live_pages().await, 0);
+    // One read to its end is a page somebody has.
+    let _ = load(&server, "/orders/1/actions").await;
+    assert_eq!(server.live_pages().await, 1);
+}
+
+/// Where [`slow_page`] waits while it starts: it says that it is there, then waits to go on.
+static STARTING: Mutex<Option<(UnboundedSender<()>, Receiver<()>)>> = Mutex::new(None);
+
+fn slow_page(args: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, PageError> {
+    let gate = STARTING.lock().unwrap().take();
+    if let Some((there, go_on)) = gate {
+        there.send(()).unwrap();
+        go_on.recv().unwrap();
+    }
+    guarded_page(args, window, cx)
+}
+
+#[tokio::test]
+async fn a_page_nobody_waits_for_any_more_when_it_has_started_is_not_kept() {
+    let actions = *rweb_example_orders::manifest()
+        .pages()
+        .iter()
+        .find(|p| p.function == "order_actions")
+        .unwrap();
+    let bundle = bundle().with_page(PageMeta {
+        first_frame: Some(slow_page),
+        ..actions
+    });
+    let server = server_with(bundle, config());
+    let (there, mut started) = tokio::sync::mpsc::unbounded_channel();
+    let (go_on, gate) = std::sync::mpsc::channel();
+    *STARTING.lock().unwrap() = Some((there, gate));
+    let body = stream(&server, "/orders/1/actions").await;
+    let reading = tokio::spawn(async move { body.collect().await.map(|b| b.to_bytes()) });
+    started.recv().await.unwrap();
+    // The page starts, and its client goes away.
+    reading.abort();
+    assert!(reading.await.unwrap_err().is_cancelled());
+    go_on.send(()).unwrap();
+    // The first answer comes once the page has started and was given up, which is what the
+    // second then sees done.
+    let _ = server.live_pages().await;
+    assert_eq!(server.live_pages().await, 0);
 }
 
 /// A body whose connection breaks after its first bytes.

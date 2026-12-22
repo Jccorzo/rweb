@@ -418,6 +418,7 @@ the server drives, so work that blocks belongs on a blocking pool. Work spawned 
 | idle | an events request is applied, or a retry of the last | handling |
 | idle | it was idle for `idle_expiry` (seen when a request finds it, and by a sweep every `sweep_every`) | ended |
 | idle | a new page needs its place and it is the oldest idle one | ended |
+| idle | the stream that names it was given up before its end, or while the page started: nobody has it | ended |
 | handling | nothing of the page runs, or `answer_bound` passed, or the client gave the answer up | idle |
 | any | the page's code fails or panics; a loader or function refuses the user; a request breaks the exchange; its output is over a bound; the client leaves | ended |
 

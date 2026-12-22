@@ -73,6 +73,7 @@ Give it one state and one place that moves it:
 | idle | the next request, or the last one again | handling |
 | idle | it was idle for too long, seen by the request that finds it or by a sweep | ended |
 | idle | a new page needs its place, and no other was idle for longer | ended |
+| idle | the stream that names it did not go out whole | ended |
 | handling | nothing of the page runs, or the answer was open for as long as it may be, or holds as many outputs as it may | idle |
 | handling | another request comes: the client gave this answer up | handling, with a new answer |
 | handling | the connection is gone | idle |

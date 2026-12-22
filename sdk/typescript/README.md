@@ -69,6 +69,7 @@ cannot do, rejects with a `RequestError` that says which.
 | idle | its next request, or its last one again, comes | handling |
 | idle | it was idle for `idleExpiry`: seen by the request that finds it, or by a sweep | ended |
 | idle | a new page needs its place and none was idle for longer | ended |
+| idle | the connection of its load was gone before all of the stream was sent | ended |
 | handling | nothing of the page runs, `answerBound` passed, `maxAnswerOutputs` went down, or the client is gone | idle |
 | any | its code fails or refuses the user, a request breaks the exchange, more waits than `maxEvents` or `maxQueuedBytes` allow, its client leaves, the site closes | ended |
 
