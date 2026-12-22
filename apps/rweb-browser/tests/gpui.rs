@@ -946,9 +946,9 @@ async fn a_form_is_filled_with_the_keyboard_alone(cx: &mut TestAppContext) {
             Some(ControlValue::Chosen(Some("morning".into())))
         )
     );
-    // The other two windows, then the button.
+    // The other two windows, then the button. Space, since Enter in a field submits too.
     h.press(cx, "tab", 3);
-    h.press(cx, "enter", 1);
+    h.press(cx, "space", 1);
     h.until(cx, "the save", |w, _| button(w, "outcome") == "Saved.")
         .await;
 }
