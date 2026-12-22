@@ -509,10 +509,24 @@ fn serve_gated_example(
     String,
     std::sync::Arc<tokio::sync::Semaphore>,
 ) {
+    let (rt, origin, gate, _) = serve_gated_example_asked(gated);
+    (rt, origin, gate)
+}
+
+/// [`serve_gated_example`], with a notice of each request that reached the gate.
+fn serve_gated_example_asked(
+    gated: &'static str,
+) -> (
+    tokio::runtime::Runtime,
+    String,
+    std::sync::Arc<tokio::sync::Semaphore>,
+    std::sync::Arc<tokio::sync::Notify>,
+) {
     use hyper_util::rt::TokioIo;
     use tower::ServiceExt;
     let router = rweb_example_orders::router(&orders::server());
     let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+    let asked = std::sync::Arc::new(tokio::sync::Notify::new());
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -522,14 +536,15 @@ fn serve_gated_example(
         .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
         .unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let g = gate.clone();
+    let (g, a) = (gate.clone(), asked.clone());
     rt.spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
-            let (router, g) = (router.clone(), g.clone());
+            let (router, g, a) = (router.clone(), g.clone(), a.clone());
             let service = hyper::service::service_fn(move |req: hyper::Request<_>| {
-                let (router, g) = (router.clone(), g.clone());
+                let (router, g, a) = (router.clone(), g.clone(), a.clone());
                 async move {
                     if req.uri().path().starts_with(gated) {
+                        a.notify_one();
                         let _pass = g.acquire().await;
                     }
                     router.oneshot(req.map(axum::body::Body::new)).await
@@ -541,7 +556,7 @@ fn serve_gated_example(
             );
         }
     });
-    (rt, origin, gate)
+    (rt, origin, gate, asked)
 }
 
 #[gpui_kit::test]
@@ -778,6 +793,30 @@ async fn a_form_is_filled_submitted_and_checked_by_its_server(cx: &mut TestAppCo
         h.update(cx, |w, _| shown(w, "gift")),
         Some(ControlValue::Checked(true))
     );
+}
+
+#[gpui_kit::test]
+async fn what_a_page_draws_while_its_call_waits_is_shown(cx: &mut TestAppContext) {
+    let (_server, origin, gate, asked) = serve_gated_example_asked("/_rweb/rpc/");
+    let h = open_delivery(cx, &origin).await;
+    // What the button says at the window's last notification: what its next frame draws.
+    let said = Rc::new(RefCell::new(String::new()));
+    let at_notice = said.clone();
+    let _observing = cx.update(|cx| {
+        cx.observe(&h.view, move |view, cx| {
+            *at_notice.borrow_mut() = view.update(cx, |w, _| button(w, "save"));
+        })
+    });
+    h.click(cx, "save");
+    // The call reached the server, which holds its answer: the page drew before it called.
+    asked.notified().await;
+    cx.run_until_parked();
+    assert_eq!(*said.borrow(), "Saving");
+    gate.add_permits(1);
+    h.until(cx, "the server's problems", |w, _| {
+        button(w, "save") == "Save"
+    })
+    .await;
 }
 
 #[gpui_kit::test]
