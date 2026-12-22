@@ -671,7 +671,7 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `docs/PROTOCOL.md`, section 11, says what it left open: a server takes at least 2,048 events in
   one request (`sdk/typescript` took 256); what a page hears of a report with the edit count it
   knows and another value, and of one with a lower count; what a submit's handler reads; and that a
-  page whose stream did not go out whole ends at once.
+  page whose load was given up before it was named ends at once.
 - `rweb-view`: `control::taken`, what a page's view takes of an event that came up.
   `rweb-sdk`: `ClickError::NotTaken`.
 
@@ -919,8 +919,8 @@ Nothing is on crates.io; every crate has `publish = false`.
   `HEAD`; an `X-Rweb-Leave` other than `1` is `400` (it was read as events); a `Host` or
   `Content-Type` sent twice counts as none; a server that drives no page answers `410` (it answered
   `403`).
-- `rweb-server`: a page whose stream did not reach its client, or whose client left while it started,
-  ends at once and no longer holds its place until it expires.
+- `rweb-server`: a page whose client left before the stream named it, while it started for one, ends
+  at once and no longer holds its place until it expires.
 - `rweb-sdk`: an event the page's view does not take as it is now runs nothing: a click on a button
   that is disabled or pending ran its handler, and so did a submit of a form whose button was, and
   a value the input cannot hold. A submit's handler gets each named control the form has, under its

@@ -679,10 +679,11 @@ snapshot. That snapshot is the page's first frame; the stream carries it and the
 (section 4.10). If the start also made requests, they are kept for the first answer and the token
 is sent with `busy`.
 
-A server that learns that this stream did not go out whole (its connection was gone before the
-end) ends the instance at once: nobody has its token. If a request for it came already, somebody
-does, and the instance stays. What the server does not learn of, because the last bytes were lost
-after it wrote them, expires like any page nobody asks for.
+A server that learns that this stream was given up before it named the page (its connection was
+gone while the page started, say) ends the instance at once: nobody has its token. A client that
+has read the `SERVER_PAGE` frame has the page, whether or not it reads on to the stream's end, and
+a request for the page says that somebody has it. What the server does not learn of, because the
+last bytes were lost after it wrote them, expires like any page nobody asks for.
 
 The capabilities in the start record are those the page asks for. The server cannot know what the
 client grants: the client keeps its own grants, and carries out only what it granted.

@@ -885,6 +885,13 @@ impl tracing::Subscriber for Log {
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
+/// Has the server's log kept from here on: the first test to ask sets it up, and any other waits
+/// until it has.
+fn keep_the_log() {
+    static KEPT: std::sync::Once = std::sync::Once::new();
+    KEPT.call_once(|| tracing::subscriber::set_global_default(Log).unwrap());
+}
+
 /// Whether a line of the server's log holds `text`.
 fn logged(text: &str) -> bool {
     LOG.lock().unwrap().iter().any(|l| l.contains(text))
@@ -915,7 +922,7 @@ fn undrawn_once_clicked(_: &PageArgs, window: &mut Window, cx: &mut App) -> Resu
 
 #[tokio::test]
 async fn a_client_hears_that_a_page_failed_and_the_log_hears_why() {
-    let _ = tracing::subscriber::set_global_default(Log);
+    keep_the_log();
     const FAILED: &str = "the page failed on its server";
     let actions = *rweb_example_orders::manifest()
         .pages()
@@ -958,7 +965,7 @@ async fn a_client_hears_that_a_page_failed_and_the_log_hears_why() {
 
 #[tokio::test]
 async fn a_page_that_panics_ends_alone_and_says_nothing_of_why() {
-    let _ = tracing::subscriber::set_global_default(Log);
+    keep_the_log();
     let server = server_with(guarded_bundle(), config());
     let bad = load(&server, "/orders/1/actions").await;
     let good = load(&server, "/orders/1/actions").await;
@@ -1000,26 +1007,15 @@ async fn named(body: &mut Body) -> String {
 }
 
 #[tokio::test]
-async fn a_page_whose_stream_does_not_go_out_whole_is_not_kept() {
+async fn a_page_is_its_client_s_once_the_frame_that_names_it_was_taken() {
     let server = server_with(bundle(), config());
     let mut body = stream(&server, "/orders/1/actions").await;
-    // All its parts, up to the one that names the instance: the client is gone before the end.
-    let _ = named(&mut body).await;
-    assert_eq!(server.live_pages().await, 1);
-    drop(body);
-    assert_eq!(server.live_pages().await, 0);
-    // A client that asks something of the page has it, whatever became of the stream's end.
-    let mut body = stream(&server, "/orders/1/actions").await;
+    // Nothing comes after that frame, so a client may stop reading there.
     let token = named(&mut body).await;
+    drop(body);
+    assert_eq!(server.live_pages().await, 1);
     let answer = events(&server, &token, 1, Vec::new()).await;
     assert_eq!(answer.last(), &AnswerRecord::End { busy: false });
-    drop(body);
-    assert_eq!(server.live_pages().await, 1);
-    let answer = events(&server, &token, 2, Vec::new()).await;
-    assert_eq!(answer.last(), &AnswerRecord::End { busy: false });
-    // One read to its end is a page somebody has.
-    let _ = load(&server, "/orders/1/actions").await;
-    assert_eq!(server.live_pages().await, 2);
 }
 
 /// Where [`slow_page`] waits while it starts: it says that it is there, then waits to go on.
@@ -1035,7 +1031,7 @@ fn slow_page(args: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, 
 }
 
 #[tokio::test]
-async fn a_page_nobody_waits_for_any_more_when_it_has_started_is_not_kept() {
+async fn a_page_whose_client_left_before_its_name_was_sent_is_not_kept() {
     let actions = *rweb_example_orders::manifest()
         .pages()
         .iter()
@@ -1046,20 +1042,38 @@ async fn a_page_nobody_waits_for_any_more_when_it_has_started_is_not_kept() {
         ..actions
     });
     let server = server_with(bundle, config());
-    let (there, mut started) = tokio::sync::mpsc::unbounded_channel();
-    let (go_on, gate) = std::sync::mpsc::channel();
-    *STARTING.lock().unwrap() = Some((there, gate));
-    let body = stream(&server, "/orders/1/actions").await;
-    let reading = tokio::spawn(async move { body.collect().await.map(|b| b.to_bytes()) });
-    started.recv().await.unwrap();
-    // The page starts, and its client goes away.
-    reading.abort();
-    assert!(reading.await.unwrap_err().is_cancelled());
-    go_on.send(()).unwrap();
-    // The first answer comes once the page has started and was given up, which is what the
-    // second then sees done.
-    let _ = server.live_pages().await;
-    assert_eq!(server.live_pages().await, 0);
+    // Gone while the page starts, or when it has started and nothing of it was sent.
+    for started_first in [false, true] {
+        let (there, mut started) = tokio::sync::mpsc::unbounded_channel();
+        let (go_on, gate) = std::sync::mpsc::channel();
+        *STARTING.lock().unwrap() = Some((there, gate));
+        let mut body = stream(&server, "/orders/1/actions").await;
+        // Read for as long as there is something, until the page starts.
+        loop {
+            tokio::select! {
+                biased;
+                _ = started.recv() => break,
+                part = body.frame() => assert!(part.unwrap().is_ok()),
+            }
+        }
+        if started_first {
+            go_on.send(()).unwrap();
+            // The table does one thing after another: this one after the page started.
+            assert_eq!(server.live_pages().await, 1);
+            drop(body);
+        } else {
+            drop(body);
+            go_on.send(()).unwrap();
+        }
+        // The load is dropped by this test's own runtime, once it gets a turn: each look gives it
+        // one, and is a round trip through the table.
+        let mut looks = 0;
+        while server.live_pages().await != 0 {
+            looks += 1;
+            assert!(looks < 1_000, "kept; started first: {started_first}");
+            tokio::task::yield_now().await;
+        }
+    }
 }
 
 /// A body whose connection breaks after its first bytes.

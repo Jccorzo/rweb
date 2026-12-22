@@ -1764,9 +1764,6 @@ enum BodyState {
     Loading(Loading),
     /// Waiting for a server-driven page's instance to start: the rest of the stream.
     Serving(JoinHandle<Served>),
-    /// The last bytes, which name the page's instance, were taken. The page is delivered when
-    /// the stream's end is asked for; dropped before that, it ends.
-    Sent(crate::pages::Undelivered),
     /// Everything was sent.
     Done,
 }
@@ -2050,8 +2047,10 @@ impl http_body::Body for FrameBody {
                     Poll::Pending
                 }
                 Poll::Ready(Ok(Served { bytes, page })) => {
+                    // These are the last bytes, and they name the page: whoever reads them has it,
+                    // whether or not they read on to the end.
                     if let Some(page) = page {
-                        self.state = BodyState::Sent(page);
+                        page.delivered();
                     }
                     Poll::Ready(Some(Ok(http_body::Frame::data(Bytes::from(bytes)))))
                 }
@@ -2068,10 +2067,6 @@ impl http_body::Body for FrameBody {
                     Poll::Ready(Some(Ok(http_body::Frame::data(Bytes::from(rest)))))
                 }
             },
-            BodyState::Sent(page) => {
-                page.delivered();
-                Poll::Ready(None)
-            }
             BodyState::Done => Poll::Ready(None),
         }
     }

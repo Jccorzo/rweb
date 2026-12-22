@@ -21,7 +21,7 @@
 //!   (load) ──first frame──▶ Idle ──events request──▶ Handling ──quiet | time bound──▶ Idle
 //!   Idle ──idle past its expiry (seen at a lookup, or by the sweep)──▶ ended
 //!   Idle ──the table is full and it is the oldest idle──▶ ended (evicted)
-//!   Idle ──its stream did not go out whole, so nobody has it──▶ ended
+//!   Idle ──its stream was given up before it named the page, so nobody has it──▶ ended
 //!   any ──its code fails, a function refuses the user, a request breaks the rules──▶ ended
 //!   any ──the client leaves──▶ ended
 //! ```
@@ -627,9 +627,9 @@ pub(crate) struct Created {
     pub busy: bool,
 }
 
-/// A page whose stream has not gone out whole: until it has ([`Undelivered::delivered`]) nobody
-/// has the page, so its instance ends when this is dropped. Whoever carries the page's token
-/// towards its client holds this, and no way of giving up needs to tell the table.
+/// A page whose stream has not named it yet: until it has ([`Undelivered::delivered`]) nobody has
+/// the page, so its instance ends when this is dropped. Whoever carries the page's token towards
+/// its client holds this, and no way of giving up needs to tell the table.
 pub(crate) struct Undelivered {
     token: PageToken,
     /// Where to say so; `None` once it was delivered.
@@ -642,7 +642,8 @@ impl Undelivered {
         &self.token
     }
 
-    /// The stream went out whole: the page is its client's, and lives until it ends or expires.
+    /// The bytes that name the page were handed to the connection: it is its client's, and lives
+    /// until it ends or expires.
     pub(crate) fn delivered(mut self) {
         self.table = None;
     }
@@ -711,8 +712,7 @@ enum Command {
         site: String,
         reply: oneshot::Sender<EventsReply>,
     },
-    /// The stream that names this instance did not go out whole: nobody has the page, unless a
-    /// request for it came already.
+    /// The stream that names this instance was given up before it did: nobody has the page.
     Undelivered(PageToken),
     Count(oneshot::Sender<usize>),
 }
@@ -950,14 +950,8 @@ impl Table {
                 let _ = reply.send(r);
             }
             Command::Undelivered(token) => {
-                // A request for it says that somebody has it, whatever became of the stream.
-                let nobodys = self
-                    .by_token
-                    .get(&token)
-                    .copied()
-                    .filter(|id| self.instances.get(id).is_some_and(|i| i.last_seq == 0));
-                if let Some(id) = nobodys {
-                    self.end(id, Ending::evicted("the page never reached its client"));
+                if let Some(id) = self.by_token.get(&token) {
+                    self.end(*id, Ending::evicted("the page never reached its client"));
                 }
             }
             Command::Count(reply) => {

@@ -73,7 +73,7 @@ Give it one state and one place that moves it:
 | idle | the next request, or the last one again | handling |
 | idle | it was idle for too long, seen by the request that finds it or by a sweep | ended |
 | idle | a new page needs its place, and no other was idle for longer | ended |
-| idle | the stream that names it did not go out whole | ended |
+| idle | the stream of its load was given up before it named the page, so nobody has it | ended |
 | handling | nothing of the page runs, or the answer was open for as long as it may be, or holds as many outputs as it may | idle |
 | handling | another request comes: the client gave this answer up | handling, with a new answer |
 | handling | the connection is gone | idle |
@@ -172,7 +172,7 @@ lost, a body cut short, each check of section 4 failed alone and with another, o
 bodies over the limit or that do not decode, events the page does not take, a form, a user who is
 refused, and the leave. It leaves out what one request after the other on one page cannot show: an
 answer that stays open (`busy`, a request that comes meanwhile), what a page asks of the browser,
-time (a page that expires), the table's bound, a load that does not go out whole, and a page whose
+time (a page that expires), the table's bound, a load given up before its end, and a page whose
 code fails. Its page has no control but a text input: a `value`, a `change` and the other controls
 are left out too. Check those with pages of your own and a clock the test sets.
 
