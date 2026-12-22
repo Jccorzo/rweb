@@ -598,7 +598,7 @@ async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
     let path = parts.uri.path().to_owned();
     if path == rweb_protocol::server_page::PAGE_PATH {
-        crate::pages::exchange(app.pages.as_ref(), &parts, body).await
+        crate::pages::exchange(app.pages.as_ref(), &app.config.page_limits, &parts, body).await
     } else if path.starts_with(RPC_PATH_PREFIX) {
         rpc(&app, &parts, body, &path).await
     } else if path.starts_with(SHELL_PATH_PREFIX) {
@@ -1388,13 +1388,6 @@ fn frame_page(
     };
     // A module's bytes come compressed: never in a stream of plain frames.
     let held = held.filter(|_| carried == Carried::Zstd);
-    let mut res = Response::new(Body::new(FrameBody::empty()));
-    set(res.headers_mut(), "content-type", MEDIA_FRAME);
-    let mut res = with_vary(res);
-    carried.describe(&mut res);
-    if head {
-        return res;
-    }
     let pattern = route.pattern.as_str();
     let module = app
         .config
@@ -1407,8 +1400,20 @@ fn frame_page(
         limit: app.config.module_in_stream_limit,
         held: held.as_ref(),
     });
+    let shape = stream_shape(mode, route.meta.data, app.runs(route), facts);
+    let mut res = Response::new(Body::new(FrameBody::empty()));
+    set(res.headers_mut(), "content-type", MEDIA_FRAME);
+    if shape == StreamShape::Server {
+        // It carries the token of an instance, which is one client's alone.
+        set(res.headers_mut(), "cache-control", "no-store");
+    }
+    let mut res = with_vary(res);
+    carried.describe(&mut res);
+    if head {
+        return res;
+    }
     let ctx = request_context(req);
-    let state = match stream_shape(mode, route.meta.data, app.runs(route), facts) {
+    let state = match shape {
         StreamShape::PageData(kind) => {
             // Nothing is sent before the loader and the render have finished: whether the
             // stream carries the page's data or the render's failure depends on the render.
@@ -1629,13 +1634,30 @@ struct ServerJob {
     ctx: Arc<RequestContext>,
 }
 
+/// A part of a stream, not yet handed to the connection.
+struct Served {
+    bytes: Bytes,
+    /// The page its last frame names, in the rest of a server-driven page's stream; `None` in
+    /// any other part, and for a failure.
+    page: Option<crate::pages::Undelivered>,
+}
+
+impl From<Vec<u8>> for Served {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes: bytes.into(),
+            page: None,
+        }
+    }
+}
+
 /// The rest of a server-driven page's stream: its instance started, then its first frame and
 /// its token; or the failure.
 async fn server_rest(
     job: ServerJob,
     outcome: Result<Loaded, ServerError>,
     payloads: Payloads,
-) -> Vec<u8> {
+) -> Served {
     let ServerJob {
         mut encoder,
         app,
@@ -1649,7 +1671,7 @@ async fn server_rest(
     let pattern = route.pattern.as_str();
     let fail = |mut encoder: FrameEncoder, status: u16, message: String| {
         let _ = encoder.push(&Frame::ServerError(ServerError { status, message }));
-        encoder.take_bytes()
+        Served::from(encoder.take_bytes())
     };
     let loaded = match outcome {
         Ok(loaded) => loaded,
@@ -1663,7 +1685,10 @@ async fn server_rest(
         schemas: Vec::new(),
     }) {
         Ok(i) => i,
-        Err(e) => return fail(encoder, 500, format!("the page's input: {e}")),
+        Err(e) => {
+            tracing::error!(route = pattern, error = %e, "cannot write the page's input");
+            return fail(encoder, 500, "the server could not start this page".into());
+        }
     };
     let start = rweb_view::guest::encode_input(&[rweb_view::guest::Input::Start(
         rweb_view::guest::Start {
@@ -1707,16 +1732,20 @@ async fn server_rest(
             };
             let pushed = encoder.push(&frame).and_then(|()| {
                 encoder.push(&Frame::ServerPage(rweb_protocol::payload::ServerPage {
-                    token: created.token,
+                    token: created.page.token().clone(),
                     busy: created.busy,
                 }))
             });
-            match pushed {
-                Ok(()) => encoder.take_bytes(),
+            let page = match pushed {
+                Ok(()) => Some(created.page),
                 Err(e) => {
                     tracing::error!(route = pattern, error = %e, "cannot send the page");
-                    encoder.take_bytes()
+                    None
                 }
+            };
+            Served {
+                bytes: encoder.take_bytes().into(),
+                page,
             }
         }
         Err(crate::pages::NotCreated::Failed(ending)) => {
@@ -1821,7 +1850,7 @@ enum BodyState {
     /// Waiting for the loader.
     Loading(Loading),
     /// Waiting for a server-driven page's instance to start: the rest of the stream.
-    Serving(JoinHandle<Vec<u8>>),
+    Serving(JoinHandle<Served>),
     /// Everything was sent.
     Done,
 }
@@ -2070,14 +2099,14 @@ fn page_data(
 
 impl FrameBody {
     /// The next part of the stream, as soon as it is there.
-    fn poll_part(&mut self, cx: &mut Context<'_>) -> Poll<Option<Bytes>> {
+    fn poll_part(&mut self, cx: &mut Context<'_>) -> Poll<Option<Served>> {
         let payloads = self.carried.payloads();
         match std::mem::replace(&mut self.state, BodyState::Done) {
             BodyState::Ready { bytes, then } => {
                 if let Some(loading) = then {
                     self.state = BodyState::Loading(loading);
                 }
-                Poll::Ready(Some(bytes))
+                Poll::Ready(Some(Served { bytes, page: None }))
             }
             BodyState::Loading(mut loading) => match Pin::new(&mut loading.task).poll(cx) {
                 Poll::Pending => {
@@ -2100,7 +2129,7 @@ impl FrameBody {
                             then: None,
                         };
                     }
-                    Poll::Ready(Some(Bytes::from(rest.now)))
+                    Poll::Ready(Some(rest.now.into()))
                 }
             },
             BodyState::Serving(mut task) => match Pin::new(&mut task).poll(cx) {
@@ -2108,19 +2137,18 @@ impl FrameBody {
                     self.state = BodyState::Serving(task);
                     Poll::Pending
                 }
-                Poll::Ready(rest) => {
-                    let rest = rest.unwrap_or_else(|_| {
-                        let mut encoder = FrameEncoder::new(StreamFlags::NONE);
-                        let _ = encoder.push(&Frame::ServerError(ServerError {
-                            status: 500,
-                            message: "the server could not start this page".into(),
-                        }));
-                        // Past the stream header the other half already sent.
-                        encoder
-                            .take_bytes()
-                            .split_off(rweb_protocol::frame::STREAM_HEADER_LEN)
-                    });
-                    Poll::Ready(Some(Bytes::from(rest)))
+                Poll::Ready(Ok(served)) => Poll::Ready(Some(served)),
+                Poll::Ready(Err(_)) => {
+                    let mut encoder = FrameEncoder::new(StreamFlags::NONE);
+                    let _ = encoder.push(&Frame::ServerError(ServerError {
+                        status: 500,
+                        message: "the server could not start this page".into(),
+                    }));
+                    // Past the stream header the other half already sent.
+                    let rest = encoder
+                        .take_bytes()
+                        .split_off(rweb_protocol::frame::STREAM_HEADER_LEN);
+                    Poll::Ready(Some(rest.into()))
                 }
             },
             BodyState::Done => Poll::Ready(None),
@@ -2138,10 +2166,14 @@ impl http_body::Body for FrameBody {
         cx: &mut Context<'_>,
     ) -> Poll<Option<std::io::Result<http_body::Frame<Bytes>>>> {
         let part = std::task::ready!(self.poll_part(cx));
-        Poll::Ready(part.map(|part| {
-            self.carried
-                .code(part, self.level)
-                .map(http_body::Frame::data)
+        Poll::Ready(part.map(|Served { bytes, page }| {
+            let bytes = self.carried.code(bytes, self.level)?;
+            // These are the last bytes, and they name the page: whoever reads them has it,
+            // whether or not they read on to the end.
+            if let Some(page) = page {
+                page.delivered();
+            }
+            Ok(http_body::Frame::data(bytes))
         }))
     }
 

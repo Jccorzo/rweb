@@ -128,6 +128,21 @@ test("a body that did not arrive whole is not applied, and one over the bound en
   assert.equal((await c.send(c.request(3))).status, 410);
 });
 
+test("a site that drives no page checks a request and knows no token", async () => {
+  const site = new Site([{ route: "/", render: () => box({}, text("still")) }], { zstd: "raw", log: () => {} });
+  const headers = { host: HOST, origin: ORIGIN, "x-rweb-page": "A".repeat(43), "x-rweb-seq": "1", "content-type": "application/x-rweb-input" };
+  const post = async (more: Record<string, string>, body = new Uint8Array()) => (await direct(site)({ method: "POST", path: "/_rweb/page", headers: { ...headers, ...more }, body })).status;
+  assert.equal(await post({ "x-rweb-page": "" }), 403);
+  assert.equal(await post({ origin: "http://evil.test" }), 403);
+  assert.equal(await post({ "x-rweb-leave": "yes" }), 400);
+  assert.equal(await post({ "x-rweb-seq": "" }), 400);
+  assert.equal(await post({ "content-type": "text/plain" }), 415);
+  assert.equal(await post({ "x-rweb-leave": "1" }), 410);
+  assert.equal(await post({}), 410);
+  assert.equal(await post({}, new Uint8Array((1 << 20) + 65)), 410);
+  assert.equal((await direct(site)({ method: "GET", path: "/_rweb/page", headers })).status, 405);
+});
+
 test("the largest form a browser submits is taken, and one byte more ends the page", async () => {
   const names = Array.from({ length: 17 }, (_, i) => `n${i}`);
   const site = new Site(

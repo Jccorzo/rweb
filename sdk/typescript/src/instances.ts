@@ -247,9 +247,9 @@ export class Instances {
     this.#end(token, "left");
   }
 
-  /** Ends the page of `token`, whose client never got it. */
+  /** Ends the page of `token`, whose load did not go out whole, so that nobody has it. A request for it says that somebody does. */
   forget(token: string): void {
-    this.#end(token, "closed");
+    if (this.#byToken.get(token)?.applied === 0) this.#end(token, "closed");
   }
 
   /** Ends every page. */

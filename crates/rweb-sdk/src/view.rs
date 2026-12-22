@@ -13,6 +13,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
+use rweb_view::control::taken;
 use rweb_view::style::{Budget, OverBudget, element_props};
 use rweb_view::url::{Url, UrlError};
 use rweb_view::vocab::Report as ViewReport;
@@ -255,6 +256,9 @@ pub enum ClickError {
     NotInTree(NodeId),
     /// The node has no click handler.
     NoHandler(NodeId),
+    /// The user can do no such thing to the node now ([`taken`]): the page changed since, or
+    /// the client is not one of ours.
+    NotTaken(NodeId),
     /// The events do not decode.
     Events(rweb_view::Error),
 }
@@ -264,6 +268,7 @@ impl fmt::Display for ClickError {
         match self {
             Self::NotInTree(n) => write!(f, "node {n} is not in the page (it changed since)"),
             Self::NoHandler(n) => write!(f, "node {n} has no click handler"),
+            Self::NotTaken(n) => write!(f, "node {n} takes no such event as it is now"),
             Self::Events(e) => write!(f, "the events do not decode: {e}"),
         }
     }
@@ -326,15 +331,19 @@ impl NativeView {
         self.producer.resync();
     }
 
-    /// Runs the click handler of node `node`. A node not in the tree last produced, or one
-    /// without a handler, runs nothing.
+    /// Runs the click handler of node `node`. A node not in the tree last produced, one
+    /// without a handler, or a button that is disabled or pending in it, runs nothing.
     pub fn click(&self, node: NodeId, window: &mut Window, cx: &mut App) -> Result<(), ClickError> {
+        let tree = self.producer.tree();
         match self.handlers.get(&node).and_then(|h| h.click.as_ref()) {
+            Some(_) if taken(tree, Event::Click { node }).is_none() => {
+                Err(ClickError::NotTaken(node))
+            }
             Some(h) => {
                 h(&ClickEvent, window, cx);
                 Ok(())
             }
-            None if self.producer.tree().get(node).is_some() => Err(ClickError::NoHandler(node)),
+            None if tree.get(node).is_some() => Err(ClickError::NoHandler(node)),
             None => Err(ClickError::NotInTree(node)),
         }
     }
@@ -342,10 +351,11 @@ impl NativeView {
     /// Runs the events in `bytes` in order: a click goes to [`NativeView::click`]; a value,
     /// change or submit first gives the producer the state it carries ([`Producer::saw`]),
     /// then runs the node's input, change or submit handler, if it has one; an event this
-    /// version does not know is ignored. Bytes that do not decode run nothing. A click that
-    /// runs nothing takes nothing after it along: its node is gone because it raced a render,
-    /// and what the user did next still counts. The first such error is returned once all have
-    /// run. A value past a bound ([`ClickError::Events`]) ends it.
+    /// version does not know is ignored. Bytes that do not decode run nothing. An event the view
+    /// does not take as it is now ([`taken`]) runs nothing, changes nothing and takes nothing
+    /// after it along: it raced a render, and what the user did next still counts. The first
+    /// such error is returned once all have run. A value past a bound ([`ClickError::Events`])
+    /// ends it.
     pub fn dispatch_events(
         &mut self,
         bytes: &[u8],
@@ -369,8 +379,19 @@ impl NativeView {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<(), ClickError> {
-        match event {
-            Event::Click { node } => self.click(node, window, cx)?,
+        if let Event::Click { node } = event {
+            return self.click(node, window, cx);
+        }
+        if matches!(event, Event::Unknown { .. }) {
+            return Ok(());
+        }
+        let node = event.node();
+        let tree = self.producer.tree();
+        if tree.get(node).is_none() {
+            return Err(ClickError::NotInTree(node));
+        }
+        match taken(tree, event).ok_or(ClickError::NotTaken(node))? {
+            Event::Click { .. } | Event::Unknown { .. } => {}
             Event::Value { node, edits, value } => {
                 let value = ControlValue::Text(value);
                 self.saw(node, edits, &value)?;
@@ -410,7 +431,6 @@ impl NativeView {
                     h(&SubmitEvent { fields }, window, cx);
                 }
             }
-            Event::Unknown { .. } => {}
         }
         Ok(())
     }
@@ -689,5 +709,109 @@ mod tests {
         assert_eq!(*got.borrow(), ["input Ad", "submit Some(\"Ad\") None"]);
         let (send, _) = find(&v, "send");
         assert_eq!(v.tree().get(send).unwrap().props().submits(), Some(true));
+    }
+
+    #[test]
+    fn an_event_the_view_does_not_take_runs_nothing_and_the_ones_after_it_count() {
+        use crate::ui::{button, form, link_box, text_input};
+        let ran = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let did = |what: &'static str| {
+            let ran = ran.clone();
+            move || ran.borrow_mut().push(what.to_owned())
+        };
+        let click = |id: &'static str| {
+            let did = did(id);
+            button().id(id).on_click(move |_, _, _| did())
+        };
+        let (typed, sent, followed) = (did("typed"), ran.clone(), did("followed"));
+        let page = v_flex()
+            .child(click("off").disabled(true))
+            .child(click("busy").pending(true))
+            .child(click("go"))
+            .child(
+                link_box("/")
+                    .id("link")
+                    .on_click(move |_, _, _| followed())
+                    .child("Home"),
+            )
+            .child(
+                text_input("")
+                    .id("dead")
+                    .disabled(true)
+                    .on_input(move |_, _, _| typed()),
+            )
+            .child(
+                form()
+                    .id("form")
+                    .on_submit(move |e, _, _| {
+                        sent.borrow_mut().push(format!(
+                            "{:?} {:?}",
+                            e.text("name"),
+                            e.text("admin")
+                        ));
+                    })
+                    .child(text_input("Ada").id("name").name("name").max_length(4))
+                    .child(button().id("send").submit()),
+            )
+            .child(
+                form()
+                    .id("shut")
+                    .on_submit({
+                        let did = did("shut");
+                        move |_, _, _| did()
+                    })
+                    .child(button().submit().pending(true)),
+            );
+        let mut v = NativeView::new(Limits::DEFAULT);
+        v.render(&page).unwrap();
+        let id = |v: &NativeView, k: &str| {
+            v.tree()
+                .walk()
+                .find(|(_, n, _)| n.props().key() == Some(k))
+                .map(|(id, _, _)| id)
+                .unwrap()
+        };
+        let (w, cx) = (&mut Window::new(), &mut App::new());
+        for k in ["off", "busy"] {
+            let node = id(&v, k);
+            assert_eq!(v.click(node, w, cx), Err(ClickError::NotTaken(node)));
+        }
+        let click = |k: &str| Event::Click { node: id(&v, k) };
+        let field = |name: &str, value: &str| rweb_view::Field {
+            node: id(&v, "name"),
+            name: name.to_owned(),
+            edits: 1,
+            value: ControlValue::Text(value.to_owned()),
+        };
+        let submit = |k: &str, fields| Event::Submit {
+            node: id(&v, k),
+            fields,
+        };
+        let events = rweb_view::encode_events(&[
+            click("off"),
+            click("busy"),
+            click("link"),
+            Event::Value {
+                node: id(&v, "dead"),
+                edits: 1,
+                value: "x".to_owned(),
+            },
+            submit("shut", vec![]),
+            submit("form", vec![field("admin", "longer")]),
+            submit("form", vec![field("admin", "Bo")]),
+            click("go"),
+        ]);
+        let first = id(&v, "off");
+        assert_eq!(
+            v.dispatch_events(&events, w, cx),
+            Err(ClickError::NotTaken(first))
+        );
+        assert_eq!(
+            *ran.borrow(),
+            ["Some(\"Ada\") None", "Some(\"Bo\") None", "go"]
+        );
+        // What the user could not have done is not in the tree either.
+        let dead = id(&v, "dead");
+        assert_eq!(v.tree().get(dead).unwrap().props().edits(), None);
     }
 }

@@ -55,7 +55,7 @@ export const basket = livePage<Basket>({
         ...(problem === undefined ? [] : [box({ key: "problem" }, text(problem))]),
         button({ key: "add-item", submits: true }, text("Add")),
       ),
-      button({ key: "empty", ...clicked }, text("Empty the basket")),
+      button({ key: "empty", ...clicked, ...(items.length === 0 ? { disabled: true } : {}) }, text("Empty the basket")),
       heading({ key: "beside", heading_level: 2 }, text("Beside the basket")),
       // The browser follows the link: no handler, and nothing is sent here.
       paragraph(

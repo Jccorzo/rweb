@@ -24,7 +24,8 @@
 //!
 //! What the user does reaches the controls as an [`Action`] ([`Controls::act`]), which
 //! returns the events to send: a value report as the input's `report` mode says, a change,
-//! a submit with every named control's state.
+//! a submit with every named control's state. [`taken`] is the other side of that: what the page
+//! takes of an event that came up.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -1562,7 +1563,11 @@ fn form_controls(tree: &Tree, form: NodeId) -> Vec<NodeId> {
 /// The button Enter in single-line input `input` submits with: the first submitting button
 /// of its form that is neither disabled nor pending.
 pub fn submitter(tree: &Tree, input: NodeId) -> Option<NodeId> {
-    let form = form_of(tree, input)?;
+    submitter_in(tree, form_of(tree, input)?)
+}
+
+/// The first submitting button of `form` that is neither disabled nor pending.
+fn submitter_in(tree: &Tree, form: NodeId) -> Option<NodeId> {
     let mut stack: Vec<NodeId> = tree.get(form)?.children().iter().rev().copied().collect();
     while let Some(id) = stack.pop() {
         let Some(n) = tree.get(id) else { continue };
@@ -1577,4 +1582,119 @@ pub fn submitter(tree: &Tree, input: NodeId) -> Option<NodeId> {
         stack.extend(n.children().iter().rev().copied());
     }
     None
+}
+
+/// What the page that drew `tree` takes of `event`, which came up from its reader: `None` when
+/// the user can do no such thing to the node now. The reader may have drawn an older tree when
+/// the user acted, and one that is not this crate may say anything, so an event not taken is
+/// late, never an error (`docs/GUEST.md`, section 2). It is what [`Controls::act`] sends for,
+/// asked from the other side:
+///
+/// | Event | Taken when |
+/// |---|---|
+/// | `click` | the node is `clickable`, and no button that is disabled or pending |
+/// | `value` | the node is a text input the user can type in, its text one the input can hold, its count no lower than the tree's |
+/// | `change` | the node is another control the user can use, its state one of its own (no disabled option), its count no lower than the tree's |
+/// | `submit` | the node is a form with a submitting button that is neither disabled nor pending |
+///
+/// A submit comes back with every named control the form has in `tree`, in order, under the name
+/// it has there: in the state the event gives it, or, where it gives none, one with a lower
+/// count or one the control cannot be in, the state the tree holds.
+pub fn taken(tree: &Tree, event: Event) -> Option<Event> {
+    let props = tree.get(event.node())?.props();
+    let usable = props.disabled() != Some(true) && props.read_only() != Some(true);
+    match event {
+        Event::Click { node } => {
+            let kind = tree.get(node)?.kind();
+            let off = kind == NodeKind::Known(Element::Button)
+                && (props.disabled() == Some(true) || props.pending() == Some(true));
+            (props.clickable() == Some(true) && ControlKind::of(kind).is_none() && !off)
+                .then_some(Event::Click { node })
+        }
+        Event::Value { node, edits, value } => {
+            let value = ControlValue::Text(value);
+            if !usable || edits < seen(tree, node) || !can_be(tree, node, &value) {
+                return None;
+            }
+            match value {
+                ControlValue::Text(value) => Some(Event::Value { node, edits, value }),
+                _ => None,
+            }
+        }
+        Event::Change { node, edits, value } => {
+            let off = value
+                .chosen()
+                .and_then(|v| option_of(tree, node, v))
+                .and_then(|o| tree.get(o))
+                .is_some_and(|o| o.props().disabled() == Some(true));
+            (usable
+                && !off
+                && value.text().is_none()
+                && edits >= seen(tree, node)
+                && can_be(tree, node, &value))
+            .then_some(Event::Change { node, edits, value })
+        }
+        Event::Submit { node, fields } => {
+            if tree.get(node)?.kind() != NodeKind::Known(Element::Form) {
+                return None;
+            }
+            submitter_in(tree, node)?;
+            let mut given: BTreeMap<NodeId, Field> =
+                fields.into_iter().map(|f| (f.node, f)).collect();
+            let fields = form_controls(tree, node)
+                .into_iter()
+                .filter_map(|id| {
+                    let n = tree.get(id)?;
+                    let kind = ControlKind::of(n.kind())?;
+                    let name = n.props().name()?.to_owned();
+                    let field = given
+                        .remove(&id)
+                        .filter(|f| f.edits >= seen(tree, id) && can_be(tree, id, &f.value));
+                    Some(match field {
+                        Some(f) => Field { name, ..f },
+                        None => Field {
+                            node: id,
+                            name,
+                            edits: seen(tree, id),
+                            value: written_value(tree, id, kind),
+                        },
+                    })
+                })
+                .collect();
+            Some(Event::Submit { node, fields })
+        }
+        Event::Unknown { .. } => None,
+    }
+}
+
+/// Whether `value` is a state control `node` can be in: of its own kind, within what the page
+/// declared for it.
+fn can_be(tree: &Tree, node: NodeId, value: &ControlValue) -> bool {
+    let Some(n) = tree.get(node) else {
+        return false;
+    };
+    let Some(kind) = ControlKind::of(n.kind()) else {
+        return false;
+    };
+    match value {
+        ControlValue::Checked(_) => kind.is_check(),
+        ControlValue::Chosen(None) => kind.is_list(),
+        ControlValue::Chosen(Some(v)) => kind.is_list() && option_of(tree, node, v).is_some(),
+        ControlValue::Text(t) => {
+            kind.is_text()
+                && !(kind == ControlKind::TextInput && t.contains(['\n', '\r']))
+                && n.props()
+                    .max_length()
+                    .is_none_or(|max| t.len() <= max as usize || t.chars().count() <= max as usize)
+        }
+    }
+}
+
+/// The option of list `node` whose value is `value` (an option without one has the empty value).
+fn option_of(tree: &Tree, node: NodeId, value: &str) -> Option<NodeId> {
+    tree.get(node)?.children().iter().copied().find(|c| {
+        tree.get(*c).is_some_and(|o| {
+            o.kind() == NodeKind::Known(Element::Option) && o.props().value().unwrap_or("") == value
+        })
+    })
 }

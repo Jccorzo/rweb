@@ -723,6 +723,12 @@ snapshot. That snapshot is the page's first frame; the stream carries it and the
 (section 4.10). If the start also made requests, they are kept for the first answer and the token
 is sent with `busy`.
 
+A server that learns that this stream was given up before it named the page (its connection was
+gone while the page started, say) ends the instance at once: nobody has its token. A client that
+has read the `SERVER_PAGE` frame has the page, whether or not it reads on to the stream's end, and
+a request for the page says that somebody has it. What the server does not learn of, because the
+last bytes were lost after it wrote them, expires like any page nobody asks for.
+
 The capabilities in the start record are those the page asks for. The server cannot know what the
 client grants: the client keeps its own grants, and carries out only what it granted.
 
@@ -758,6 +764,11 @@ with the next request. A form over the submit's own limit is refused in the brow
 form's error, and nothing of it is sent. An answer to one of the page's requests that no body
 could hold goes up as a failed one.
 
+A server takes at least 2,048 events in one request, in however many records they come. A page
+started again (section 11.6) can bring a report of every control of the largest form at once
+(`max_form_controls`, 1,024), and the rest is room for what the user did meanwhile. A server that
+takes no more than it must ends the instance at more, as at a body over its limit.
+
 The server checks, in this order; each failure is a short plain text and changes nothing:
 
 | Check | Failure |
@@ -779,9 +790,10 @@ host.
 
 Otherwise the answer is `200`, `Content-Type: application/x-rweb-output`,
 `Cache-Control: no-store`, and its body is an answer (section 11.3). A request that breaks the
-exchange (a number ahead of the next, a body over the server's limit, records or events that do
-not decode, a `start` record) also gets a `200`, whose one record says the instance ended: such a client has
-lost track of the page, and going on would show it something else than what it did.
+exchange (a number ahead of the next, a body over the server's limit, more events than it takes,
+records or events that do not decode, a `start` record) also gets a `200`, whose one record says
+the instance ended: such a client has lost track of the page, and going on would show it something
+else than what it did.
 
 What a number means, when the last applied one is `n`:
 
@@ -837,6 +849,11 @@ The kinds of `ended`; one a client does not know is shown as 0:
 | 2 `broken` | The request broke the exchange's rules (section 11.2). |
 | 3 `evicted` | The server ended it to stay within its bounds. |
 
+The message of `failed` says that the page failed and nothing of how: an error's text can name what
+is behind the server, and whoever has the page reads it. What failed goes to the server's log. The
+same holds for the `SERVER_ERROR` in place of the first frame of a page that cannot be started
+(section 4.10). Only what the page's own code says to the user, a refusal, goes down in its words.
+
 ### 11.4 Requests of the page
 
 Commands in an `output` (`docs/GUEST.md`, section 4) go to the client, which carries them out or
@@ -858,7 +875,9 @@ its last frame stays, not interactive, with a notice.
 ### 11.6 The end of an instance
 
 `410` is the one status for a token the server does not know: the instance expired, was evicted,
-ended, was lost in a restart, or never existed; the answer does not say which. The client loads
+ended, was lost in a restart, or never existed; the answer does not say which. A server that
+drives no page (it did before it was started again, say) makes the same checks and knows no
+token, so it answers `410` too. The client loads
 the page again, once per navigation, and says that the page was started again. If it gets `410`
 again in the same navigation, the page stays as it is, not interactive, with a notice, and
 nothing reloads by itself. This is the rule of a stale module (section 7), decided by the same
@@ -914,11 +933,18 @@ server's batches so far have built: what it compares its next render with.
 
 1. **Keep a count for every control**, 0 when its node is created. A node that is created again
    (another id) starts at 0.
-2. **Take every report into the tree, in order, before the page's code sees it.** A `value`, a
-   `change`, and each field of a `submit` carry a control's node, its count and its value. If the
-   count is higher than the one kept, the tree's value becomes the reported one (`text`, `checked`
-   or `value`) and the count kept becomes the reported one. If it is not higher, the report
-   changes nothing in the tree. A count may rise by more than one from one report to the next.
+2. **Take every report into the tree, in order, before the page's code sees it**, but for one that
+   comes too late (8). A `value`, a `change`, and each field of a `submit` carry a control's node,
+   its count and its value. If the count is higher than the one kept, the tree's value becomes the
+   reported one (`text`, `checked` or `value`) and the count kept becomes the reported one. If it
+   is not higher, the report changes nothing in the tree. A count may rise by more than one from
+   one report to the next.
+
+   **An equal count with another value** is no mistake: the client dropped what the page wrote (5),
+   and the control still shows what the report says. The tree keeps what the page wrote, and the
+   page's code hears the reported value. **A lower count** comes from no client that keeps to this
+   document: a `value` or `change` with one is not taken (8), and for a field of a `submit` with one
+   the page's code hears what the tree holds.
 3. **Say in the next batch what was taken.** The client's copy of the tree is only what the batches
    make it: it does not take the user's text by itself. So the next batch, whatever it is sent
    for, starts by writing each value taken since the last one, with `edits` set to its count.
@@ -942,10 +968,15 @@ server's batches so far have built: what it compares its next render with.
    (section 11.2): a retry is answered with a snapshot and runs nothing. A second click before the
    button was drawn `pending` is a second submit, in the same request or the next, and a server
    need not have drawn between them: a page that must act once draws its button `pending` while it
-   works, and checks its own state too.
+   works, and checks its own state too. What the handler reads is each named control the form has in
+   the tree, in the tree's order and under the name it has there, with the value the submit gives
+   for its node. For a control the submit leaves out, or gives a value it cannot hold, it is the
+   value in the tree. A field of any other node is dropped.
 10. **Check it.** `max_length`, `required` and the options of a choice are shown by the client and
-    promised by no one. Bound what a submit may hold, and check the user's authority on the request
-    that carries it (section 11.2, "Authority"): a function that refuses the user ends the instance.
+    promised by no one. The first and the last are the view's own, and checked before the page's code
+    hears a value (8, 9); `required`, and what a value means, are for the page's code to check. Bound
+    what a submit may hold, and check the user's authority on the request that carries it (section
+    11.2, "Authority"): a function that refuses the user ends the instance.
 
 A page started again (section 11.6) needs nothing of its own from the server: its first request
 brings a `value` or `change` for each control that kept the user's value, with a count above 0,

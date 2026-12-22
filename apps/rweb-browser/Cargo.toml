@@ -60,6 +60,8 @@ hyper-util = { workspace = true, features = ["tokio"] }
 tower = { workspace = true, features = ["util"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
 serde.workspace = true
+# The exchanges both servers of server-driven pages are held to are a JSON file.
+serde_json.workspace = true
 postcard.workspace = true
 zstd.workspace = true
 http-body-util.workspace = true

@@ -165,8 +165,8 @@ disk.
 **What bounds a hostile client.** The number of instances (the oldest idle one gives way), the
 idle expiry, the size of a body, the output kept for a client that does not come for it, the
 requests waiting for a client's answer, the time and the number of outputs of an answer. A
-request that breaks the exchange ends that instance and no other; a page that panics does too, and
-the client hears only that it did.
+request that breaks the exchange ends that instance and no other; a page that fails or panics does
+too, and the client hears only that it failed: what failed goes to the server's log.
 
 **What the user entered outlives an instance**, in the rweb browser and in an ordinary one (which
 keeps it on the way: below). When a page is started again,
