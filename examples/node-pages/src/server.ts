@@ -1,10 +1,13 @@
-// Serves the example's page with Node's own http module: the frame stream to clients that ask
-// for it, HTML to an ordinary browser, Markdown to an agent, as the protocol negotiates.
+// Serves the example's pages with Node's own http module: the frame stream to clients that ask
+// for it, HTML to an ordinary browser, Markdown to an agent, as the protocol negotiates, and the
+// events of the pages whose logic runs here.
 //
 //   PORT=8080 npm start        (PORT 0, the default, takes any free port)
 //
 // It prints the address it listens on and how it compresses first frames, then serves until
 // it is stopped. `RWEB_ZSTD=raw` writes them as raw zstd blocks even where Node has zstd.
+// `RWEB_MAX_PAGES` and `RWEB_IDLE_MS` bound the live pages it keeps: how many are open at once,
+// and how long one may be idle. With `RWEB_IDLE_MS=0` a page is gone at its first click.
 
 import { nativeZstdAvailable, serve, Site } from "../../../sdk/typescript/dist/src/index.js";
 import { pages } from "./page.js";
@@ -16,14 +19,33 @@ if (!Number.isInteger(port) || port < 0 || port > 65535) {
   process.exit(2);
 }
 
+/** The whole number in environment variable `name`, when it is set. */
+function count(name: string): number | undefined {
+  const value = process.env[name];
+  if (value === undefined) return undefined;
+  if (!/^[0-9]{1,9}$/.test(value)) {
+    console.error(`${name} must be a whole number, not ${JSON.stringify(value)}`);
+    process.exit(2);
+  }
+  return Number(value);
+}
+
+const pageLimits: { maxInstances?: number; idleExpiry?: number } = {};
+const maxPages = count("RWEB_MAX_PAGES");
+const idle = count("RWEB_IDLE_MS");
+if (maxPages !== undefined) pageLimits.maxInstances = maxPages;
+if (idle !== undefined) pageLimits.idleExpiry = idle;
+
 const zstd = process.env.RWEB_ZSTD === "raw" ? "raw" : "auto";
-const { server, address } = await serve(new Site(pages, { zstd }), port, host);
+const site = new Site(pages, { zstd, pageLimits });
+const { server, address } = await serve(site, port, host);
 const shown = address.family === "IPv6" ? `[${address.address}]` : address.address;
 const method = zstd === "auto" && nativeZstdAvailable() ? "native" : "raw";
 console.log(`listening on http://${shown}:${address.port} (zstd: ${method})`);
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => {
+    site.close();
     server.close();
     server.closeAllConnections();
   });

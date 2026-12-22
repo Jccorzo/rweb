@@ -80,11 +80,23 @@ function rangeOf(prop: PropName, limits: Limits): readonly [number, number] | un
 
 /** The elements a form's submit carries when they are named. */
 const CONTROLS: readonly number[] = [...TEXT_INPUTS, ELEMENTS.checkbox.tag, ELEMENTS.switch.tag, ...LISTS];
+const CHECKS: readonly number[] = [ELEMENTS.checkbox.tag, ELEMENTS.switch.tag];
 const NAME = PROPERTIES.name.tag;
+
+/** What the user changes in a node of element tag `element`: its text, whether it is on, or which of its options is chosen; `undefined` for one that is no control. */
+export function controlOf(element: number): "text" | "check" | "choice" | undefined {
+  return TEXT_INPUTS.includes(element) ? "text" : CHECKS.includes(element) ? "check" : LISTS.includes(element) ? "choice" : undefined;
+}
 
 /** The element a node of `kind` is drawn as: its own when known, else its fallback when known; `undefined` means its children are drawn. */
 export function drawnElement(kind: NodeKind): ElementName | undefined {
   return elementOfTag(kind.element) ?? elementOfTag(kind.fallback);
+}
+
+/** Whether nodes of `kind` are clicked when they are `clickable`: a box or a button. Text and an image are not, and a link is followed by the browser, which tells its page nothing. */
+export function takesClicks(kind: NodeKind): boolean {
+  const e = drawnElement(kind);
+  return e === "box" || e === "button";
 }
 
 /** Whether nodes of `kind` hold text (else children). */

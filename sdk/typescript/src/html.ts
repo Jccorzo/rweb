@@ -201,6 +201,9 @@ function option(tree: Tree, node: TreeNode): Shape {
   return { tag: "label", attributes: common(node, "rweb-option"), lead, text: true };
 }
 
+/** What the compiler says of an element of the vocabulary that `shape` has no case for: nothing is of this type, so its message names the element and what to do. */
+type NoHtml<E extends string> = [E] extends [never] ? never : `the element \`${E}\` has no HTML: write its case in shape(), in src/html.ts, as docs/VIEW.md, section 13, gives it`;
+
 /** What node `id` of `tree` is in HTML (`undefined` for a node that is text, or not in the tree). */
 export function shape(tree: Tree, id: number): Shape | undefined {
   const node = tree.get(id);
@@ -295,9 +298,8 @@ export function shape(tree: Tree, id: number): Shape | undefined {
         ],
       };
     default: {
-      // An element added to the vocabulary needs its HTML here, as `docs/VIEW.md` gives it.
-      const unhandled: never = drawn;
-      throw new Error(`no HTML for element ${String(unhandled)}`);
+      const missing: NoHtml<typeof drawn> = drawn;
+      throw new Error(`no HTML for element ${String(missing)}`);
     }
   }
 }

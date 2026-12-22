@@ -4,10 +4,14 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import * as path from "node:path";
 import { test } from "node:test";
+
+import ts from "typescript";
 
 import { generate, readVocabulary, stale, VOCABULARY } from "../scripts/generate-vocabulary.js";
 import { ELEMENTS, ENUMS, EVENTS, LEVEL, PROPERTIES, URL_CHARACTERS, URL_SCHEMES } from "../src/vocab.js";
+import { PACKAGE_ROOT } from "./paths.js";
 
 const text = fs.readFileSync(VOCABULARY, "utf8");
 
@@ -73,6 +77,31 @@ test("entries appended to the file appear in the tables", () => {
   assert.match(vocab, /hint: string;/);
   assert.match(vocab, /rows: number;/);
   assert.match(elements, /export function field\(text: string, props: Props = \{\}\): Desc/);
+});
+
+/** What the compiler says of `file` with the generated tables made from `vocabulary`. */
+function compiled(file: string, vocabulary: string): string[] {
+  const made = new Map([...generate(vocabulary)].map(([f, content]) => [path.join(PACKAGE_ROOT, f), content]));
+  const config = ts.getParsedCommandLineOfConfigFile(path.join(PACKAGE_ROOT, "tsconfig.json"), { noEmit: true }, { ...ts.sys, onUnRecoverableConfigFileDiagnostic: (d) => assert.fail(ts.flattenDiagnosticMessageText(d.messageText, " ")) })!;
+  const host = ts.createCompilerHost(config.options);
+  const { readFile, getSourceFile } = host;
+  host.readFile = (f) => made.get(path.normalize(f)) ?? readFile(f);
+  host.getSourceFile = (f, version, ...rest) => {
+    const content = made.get(path.normalize(f));
+    return content === undefined ? getSourceFile(f, version, ...rest) : ts.createSourceFile(f, content, version);
+  };
+  const program = ts.createProgram([path.join(PACKAGE_ROOT, file)], config.options, host);
+  return ts.getPreEmitDiagnostics(program).map((d) => `${path.relative(PACKAGE_ROOT, d.file?.fileName ?? "").replaceAll("\\", "/")}: ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`);
+}
+
+test("a new element or event does not compile until it is written by hand, and the message says where", () => {
+  assert.deepEqual(compiled("src/html.ts", text), []);
+  const element = compiled("src/html.ts", changed((v) => v.elements!.push({ name: "gauge", tag: 1003, level: 9, content: "text", fallback: "text", doc: "A gauge." })));
+  assert.equal(element.length, 1, element.join("\n"));
+  assert.match(element[0]!, /^src\/html\.ts: .*the element `gauge` has no HTML: write its case in shape\(\), in src\/html\.ts/);
+  const event = compiled("src/events.ts", changed((v) => v.events!.push({ name: "drop", tag: 1003, level: 9, payload: "string", doc: "Typed." })));
+  assert.ok(event.length > 0 && event.every((e) => e.startsWith("src/events.ts: ")), event.join("\n"));
+  assert.match(event.join("\n"), /drop/);
 });
 
 test("the generator refuses what it cannot type, naming the entry", () => {

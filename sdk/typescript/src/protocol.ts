@@ -4,6 +4,10 @@
 
 /** `Content-Type` of a frame stream. */
 export const MEDIA_FRAME = "application/x-rweb-frame";
+/** `Content-Type` of an events request (`docs/PROTOCOL.md`, section 11.2). */
+export const MEDIA_INPUT = "application/x-rweb-input";
+/** `Content-Type` of the answer to one. */
+export const MEDIA_OUTPUT = "application/x-rweb-output";
 /** `Content-Type` of a page's Markdown. */
 export const MEDIA_MARKDOWN = "text/markdown; charset=utf-8";
 /** `Content-Type` of a page's HTML. */
@@ -17,6 +21,12 @@ export const HEADER_MODE = "x-rweb-mode";
 export const HEADER_PURPOSE = "x-rweb-purpose";
 /** Request header: the guest modules of the origin a client holds. */
 export const HEADER_GUESTS = "x-rweb-guests";
+/** Request header: the page an events request is for, by its token. */
+export const HEADER_PAGE = "x-rweb-page";
+/** Request header: an events request's number. */
+export const HEADER_SEQ = "x-rweb-seq";
+/** Request header: the client leaves the page. */
+export const HEADER_LEAVE = "x-rweb-leave";
 /** The `X-Rweb-Purpose` value of a fetch ahead of a navigation. */
 export const PURPOSE_AHEAD = "ahead";
 
@@ -25,6 +35,14 @@ export const VARY_PAGE = "Accept, X-Rweb-Mode, X-Rweb-Purpose, X-Rweb-Guests";
 
 /** Every path the protocol itself serves starts with this; routes of a site never do. */
 export const PATH_PREFIX = "/_rweb/";
+
+/** The path events requests go to. */
+export const PAGE_PATH = "/_rweb/page";
+
+/** Whether `s` has the form of a page token (`docs/PROTOCOL.md`, section 4.10). */
+export function isToken(s: string): boolean {
+  return /^[A-Za-z0-9_-]{1,128}$/.test(s);
+}
 
 /** A page's three representations, in the order that breaks ties. */
 export type Representation = "html" | "markdown" | "frame";
@@ -43,6 +61,11 @@ export function contentType(r: Representation): string {
 /** `s` with ASCII capitals made small, and nothing else changed (header names and media types compare case-insensitively in ASCII only). */
 function asciiLower(s: string): string {
   return s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
+}
+
+/** Whether a `Content-Type` value names media type `media`, whatever its parameters. */
+export function isMedia(value: string | undefined | null, media: string): boolean {
+  return value !== undefined && value !== null && asciiLower(value.split(";", 1)[0]!.trim()) === media;
 }
 
 /** RFC 9110 `qvalue` in thousandths: `0`, `1`, or up to three decimals; `undefined` for anything else. */

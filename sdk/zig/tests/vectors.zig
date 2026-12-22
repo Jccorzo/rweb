@@ -308,7 +308,7 @@ fn dump(arena: std.mem.Allocator, tree: *const view.Tree) ![]const []const u8 {
 
 // ---- the view vectors -----------------------------------------------------------------------
 
-const view_vectors = [_][]const u8{ "01-every-value.json", "02-patches.json", "03-unknowns.json", "04-refused.json", "07-controls.json", "09-text-and-links.json" };
+const view_vectors = [_][]const u8{ "01-every-value.json", "02-patches.json", "03-unknowns.json", "04-refused.json", "07-controls.json", "10-text-and-links.json" };
 
 test "every operation's text is written as its bytes" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
@@ -398,7 +398,7 @@ test "the page's tree refuses each arrangement of controls, text and links the v
         .{ "duplicate_name", error.DuplicateName },
         .{ "missing_property", error.MissingProperty },
     };
-    for ([_][]const u8{ "07-controls.json", "09-text-and-links.json" }) |file| {
+    for ([_][]const u8{ "07-controls.json", "10-text-and-links.json" }) |file| {
         const steps = (try load(arena, file)).object.get("steps").?.array.items;
         var refused: usize = 0;
         for (steps) |step| {
