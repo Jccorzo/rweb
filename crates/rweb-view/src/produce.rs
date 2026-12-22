@@ -195,7 +195,7 @@ impl Producer {
     /// `edits` edits (a value, change or submit event). The tree takes it, with the count, so
     /// the next render is matched against what the user sees: a render that keeps the user's
     /// value writes nothing, and one that changes it writes the change based on `edits`. Every
-    /// later write to the node carries that count (`docs/VIEW.md`, section 13). A report no
+    /// later write to the node carries that count (`docs/VIEW.md`, section 14). A report no
     /// newer than the last one taken, or for a node that is not a control of that kind, is
     /// ignored (`Ok(false)`). The next batch carries the state back to the reader, which
     /// keeps the user's if they changed it since.

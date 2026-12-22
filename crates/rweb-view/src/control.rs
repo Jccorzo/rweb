@@ -1,5 +1,5 @@
 //! Controls: the reader's side of text inputs, checkboxes, switches, radio groups, selects,
-//! buttons and forms (`docs/VIEW.md`, section 13).
+//! buttons and forms (`docs/VIEW.md`, section 14).
 //!
 //! The reader owns what the user does with a control: a text input's value, caret, selection
 //! and composition, every control's state, and the focus. A producer writes a control's value
@@ -87,7 +87,7 @@ impl ControlKind {
 
 /// A control's state: what the user sees, and what a change and a submit carry.
 ///
-/// On the wire (`docs/VIEW.md`, section 13): one byte, `0` off, `1` on, `2` text, `3` an
+/// On the wire (`docs/VIEW.md`, section 14): one byte, `0` off, `1` on, `2` text, `3` an
 /// option chosen, `4` none chosen; text and a chosen option's value follow as a length and
 /// UTF-8 bytes.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

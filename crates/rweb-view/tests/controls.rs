@@ -1,4 +1,4 @@
-//! Who owns a control's value (`docs/VIEW.md`, section 13): the user's state against the
+//! Who owns a control's value (`docs/VIEW.md`, section 14): the user's state against the
 //! producer's writes, decided in one place ([`Controls`]), and what the user's actions send.
 
 use rweb_view::control::{focus_order, submitter};

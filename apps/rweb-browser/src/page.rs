@@ -10,7 +10,7 @@
 //! for an element this browser does not know and has no fallback for, its children in its
 //! place. A property it does not know is ignored.
 //!
-//! The controls (`docs/VIEW.md`, section 13) are drawn as the browser's own: a form as a box,
+//! The controls (`docs/VIEW.md`, section 14) are drawn as the browser's own: a form as a box,
 //! a button as a box that is pressed (or busy, while the page says it is pending), a text input
 //! as the browser's text field, a checkbox, switch or radio group as the browser's, and a
 //! select as a list of its options. What a control shows is the user's state, which the

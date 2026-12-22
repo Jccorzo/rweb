@@ -108,7 +108,7 @@ and answers that queued while the guest was busy), in the order they happened.
 | Tag | Record | Payload |
 |---|---|---|
 | 2 | `start` | the page (below); always alone, in the call of `rweb_start` |
-| 4 | `events` | view format event records: clicks, text inputs' values, changes of other controls and submits (`docs/VIEW.md`, section 2, events, and section 13) |
+| 4 | `events` | view format event records: clicks, text inputs' values, changes of other controls and submits (`docs/VIEW.md`, section 2, events, and section 14) |
 | 6 | `response` | `request` (an integer), `outcome` (an integer), then the body (the rest) |
 | 8 | `resync` | empty: the host refused the last batch; this call's output must hold a snapshot |
 
@@ -277,7 +277,7 @@ interactive: the clicks made on it are dropped, and later ones do nothing.
 The controls of that frame work before the guest runs, and what the user did with them is kept
 either way, wherever the guest's snapshot has the same control at the same node: the snapshot's
 values do not overwrite it, and the guest hears of it once, before anything else
-(`docs/VIEW.md`, section 13, before the page runs). A guest that shows a control's value must
+(`docs/VIEW.md`, section 14, before the page runs). A guest that shows a control's value must
 take the events that carry it and write with their edit count (the `edits` property); one
 written with the SDK does (section 8).
 
@@ -322,7 +322,8 @@ A host reads no clock of its own: time is the engine's to measure.
 `crates/rweb-view/vectors/06-guest.json` lists each command as a request record inside an
 output, each kind of response record and each input record a host sends (a start record with
 every field, and one with only a route), with their bytes, one whole output, a `log` record
-of each kind, and a self-description payload (section 10). A guest's encoder must produce each `bytes` from its fields; a host must
+of each kind, and a self-description payload (section 10), without and with its `build`
+field. A guest's encoder must produce each `bytes` from its fields; a host must
 decode each to its fields.
 
 ## 8. Guests written with rweb
@@ -335,8 +336,28 @@ rweb::guest_pages!(my_app::orders::order_actions, my_app::orders::delivery_form)
 ```
 
 The declaration also writes the module's self-description (section 10), listing the routes
-of the pages it names, and makes a panic hand its message to the host as a `log` record of
-kind 2 before the guest aborts.
+of the pages it names and the identity of the app build they belong to, and makes a panic hand
+its message to the host as a `log` record of kind 2 before the guest aborts.
+
+**The build identity.** `#[page]` computes, when the crate it is used in is compiled, a BLAKE3
+hash of that crate's source: its `Cargo.toml` and every file under its `src/` folder whose name
+does not start with `.`, each by its path relative to the crate's folder (`/` between folders)
+and its bytes (`\r\n` read as `\n` in a UTF-8 file), in the order of their paths
+(`rweb::meta::BuildIdentity`). It records the value with each page, in the server build
+(`PageMeta::build`) and in the client build (`GuestPageDef::build`). Both builds of the app
+crate compile the same files, so both get the same value, whatever their features, target,
+profile or folder; a change to any of those files compiles the crate again (the expansion makes
+the compiler track each of them) and so changes it. The declaration writes it as the
+self-description's `build` field (the pages it names must all carry the same identity, or the
+module does not compile), and the build tool prints it beside the hash. The rweb server does not
+start with a module that carries none, or another than the interactive pages it serves
+(`docs/SERVER.md`, section 2). It does not cover the crate's dependencies, files outside `src/`
+(a file `include!`d from elsewhere, a build script and what it generates), or the compiler and
+its options; and a file added under `src/` that no source file names does not compile the crate
+again, so a build made before it was added keeps its older identity until the crate is compiled
+again: touch any of its source files and build both again, or give the app crate a build script
+that prints `cargo:rerun-if-changed=src`, with which every file added or removed under `src/`
+compiles it again (`docs/SERVER.md`, section 2).
 
 `#[page]` already wrote, for each interactive page (one returning `Div` whose only contexts are
 the window and the app), the adapter the declaration lists; page and server function code is
@@ -345,7 +366,7 @@ unchanged. The declaration sits in a small crate of its own that depends on the 
 is what the guest build compiles (natively, in a workspace build where the app has `ssr`, it
 is empty). `cargo run -p rweb-guest-build --
 <crate>` builds it with the `guest` profile (size-optimized, LTO, `panic = "abort"`) and prints
-its hash and size.
+its hash, its build identity and its size.
 
 The SDK's guest needs the start record's `route` and `params` fields and gives up without
 them; a missing `origin`, `grants` or `input` reads as empty.
@@ -462,7 +483,9 @@ data segment.
 A guest that an rweb server is to serve also carries its self-description (section 10). In
 WebAssembly text that is one annotation, for instance
 `(@custom "rweb.guest" "\01\01\01\02\03\08/counter")` (contract 1, vocabulary level 2, the
-route `/counter`).
+route `/counter`). A module that belongs to an app build with an identity ends the payload with
+the `build` field: tag 5, the identity's length, its bytes (`\05\20` and 32 bytes for an
+identity of 32 bytes).
 
 ## 10. Self-description
 
@@ -475,11 +498,16 @@ know:
 |---|---|---|
 | 1 | `level` | the view vocabulary level the module needs (an integer); once, first |
 | 3 | `route` | a route pattern the module serves (UTF-8, not empty); once per page, after `level` |
+| 5 | `build` | the identity of the app build this module belongs to; a server may require it (opaque bytes, 1 to 64); optional, once, after the routes |
 
-At most 64 KiB and 256 routes; a field repeated or out of order, an unknown field with an even
-tag, or bytes after the last record refuse it (`rweb_view::guest::section`). A server reading a
+At most 64 KiB and 256 routes; a field repeated or out of order, a `build` that is empty or
+longer than 64 bytes, an unknown field with an even tag, or bytes after the last record refuse
+it (`rweb_view::guest::section`). The `build` bytes mean nothing to the contract: a server
+compares them with what its own build says (the rweb server: section 8's build identity, 32
+bytes) and a module from a toolchain that has no such identity leaves the field out. A server reading a
 module at startup (`docs/PROTOCOL.md`) refuses one without the section, one whose contract
 level is not its own or that names no level, and one that lists no route, a route twice, a
-route the app does not have, or a document page. It announces the module for exactly the
-routes listed. The section is read by walking the module's section headers; nothing else of
+route the app does not have, or a document page; and the rweb server does not start with a
+module whose `build` is missing or differs from the identity of the pages it serves, when they
+have one (section 8). It announces the module for exactly the routes listed. The section is read by walking the module's section headers; nothing else of
 the module is parsed, and the server links no WebAssembly engine.

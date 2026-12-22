@@ -126,7 +126,7 @@ pub enum ErrorKind {
         /// The limit.
         limit: usize,
     },
-    /// A control state in an event that is none of the states (`docs/VIEW.md`, section 13).
+    /// A control state in an event that is none of the states (`docs/VIEW.md`, section 14).
     BadState,
     /// A submit event with more bytes than the limit.
     SubmitTooLarge {
@@ -188,7 +188,7 @@ pub enum ErrorKind {
         form: NodeId,
     },
 
-    // ---- controls (a reader's, docs/VIEW.md section 13)
+    // ---- controls (a reader's, docs/VIEW.md section 14)
     /// A write to a control based on an edit count lower than one the producer already
     /// wrote for it: a count that goes backwards.
     EditsBackwards {

@@ -260,7 +260,7 @@ its properties):
 
 ## Controls in the DOM
 
-The controls of the view format (`docs/VIEW.md` section 13) are the platform's own elements,
+The controls of the view format (`docs/VIEW.md` section 14) are the platform's own elements,
 written the same by the server and the shell (`rweb_view::html::shape`):
 
 | Control | Element |

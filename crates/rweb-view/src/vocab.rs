@@ -89,7 +89,7 @@ pub mod event {
     /// integer), then the value (the rest).
     pub const VALUE: u32 = 3;
     /// `change`: The user changed a checkbox, switch, radio group or select: its edit count (an
-    /// integer), then its new state (docs/VIEW.md, section 13).
+    /// integer), then its new state (docs/VIEW.md, section 14).
     pub const CHANGE: u32 = 5;
     /// `submit`: The user submitted a form: how many named controls it has, then each in tree
     /// order: its node id, its name (a string), its edit count and its state.
@@ -110,7 +110,7 @@ pub enum Element {
     /// submits; neither while disabled or pending.
     Button,
     /// A single-line text input; its text is the value the producer writes (rule of ownership:
-    /// docs/VIEW.md, section 13).
+    /// docs/VIEW.md, section 14).
     TextInput,
     /// A multi-line text input; its text is the value the producer writes.
     TextArea,

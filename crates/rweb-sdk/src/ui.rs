@@ -11,7 +11,7 @@
 //!   properties of its kind and handlers for what the user does ([`Div::on_input`],
 //!   [`Div::on_change`], [`Div::on_submit`]). The browser owns what the user is typing: a
 //!   page's value is its answer, written only where the user has not changed it since
-//!   (`docs/VIEW.md`, section 13);
+//!   (`docs/VIEW.md`, section 14);
 //! - [`Window::use_keyed_state`] keeps an [`Entity`] per key across renders;
 //! - [`Entity::read`] and [`Entity::update`] reach its value; [`Context::notify`] asks for a
 //!   render;

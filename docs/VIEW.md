@@ -10,7 +10,9 @@ them.
 **Where rweb uses it.** Interactive pages reach their readers in this format. There is one
 producer: the client runtime turns each render of an interactive page into a batch
 (`docs/RUNTIME.md`), and `rweb::view` does the same for a page compiled natively, with the same
-mapping (section 9), so both give the same bytes. There are two readers: the desktop browser
+mapping (section 9), so both give the same bytes. A second implementation of the producer
+side, in TypeScript (`sdk/typescript`), writes the same snapshots, patches a Rust reader applies,
+and the same HTML (section 13), for pages served from Node. There are two readers: the desktop browser
 draws the tree its batches build (`docs/BROWSER.md`), and the wasm shell replays each batch it
 accepts on the DOM (`docs/WEB.md`). Events go back as bytes too. Batches do not cross the
 network yet: producer and reader run in one process, and only bytes cross between them. The
@@ -38,7 +40,7 @@ crate, `Tree::apply_snapshot` and `Tree::apply_patch`), never by a byte in the b
 
 **Events** (a click on a node, what the user typed or chose, a submitted form) go from the
 reader back to the producer, in records of the same form. Who owns the value of an input, the
-user or the producer, is section 13.
+user or the producer, is section 14.
 
 **Node ids** are chosen by the producer: non-zero 32-bit numbers, unique within a page instance,
 never reused (a reader detects reuse within one batch, section 5; it cannot remember every id a
@@ -146,7 +148,7 @@ UTF-8):
 | 3 | an option chosen (a radio group or select) | the option's `value` |
 | 4 | no option chosen | nothing |
 
-Any other byte is `bad_state`. Section 13 says when each event is sent and what the counts
+Any other byte is `bad_state`. Section 14 says when each event is sent and what the counts
 mean. An unknown event with an odd tag is kept as unknown (its node and the rest of its payload) for
 the receiver to ignore; an unknown even tag is `unknown_record`. The batch limits on bytes and
 records apply.
@@ -203,7 +205,7 @@ After the last operation, in this order (at the offset equal to the batch's leng
 
 A reader that keeps the user's side of the controls also refuses a batch whose write to a
 control is based on an edit count its producer cannot have (`edits_backwards`, `edits_ahead`,
-at the operation that carries the count): section 13.
+at the operation that carries the count): section 14.
 
 A batch may exceed the node bound in the middle (create, then remove) as long as it holds at the
 end.
@@ -315,7 +317,7 @@ batch left (exactly what a reader that applied every batch holds).
   children, in order, the same way.
 - An unchanged description gives an empty patch.
 - **What the reader reports.** `Producer::saw` takes the state of a control and its edit count
-  from a `value`, `change` or `submit` event (section 13) into the last tree. The next render is
+  from a `value`, `change` or `submit` event (section 14) into the last tree. The next render is
   matched against that: a description that keeps the user's value changes nothing, and one that
   differs writes the difference, based on the count just taken. The next batch starts with
   what was taken, so the reader's tree stays the producer's. The `edits` property is the
@@ -384,10 +386,11 @@ The crate reads and writes operations as lines of text (`Op`'s `Display`, `Op::p
 written in them.
 
 Values: `true` and `false`; a length as its number (the shortest decimal that reads back as the
-same binary32) followed by its unit name, `8px`, `0.5px`; a count in decimal; a color as `#rrggbbaa` in lowercase; a
-string in double quotes with `\"`, `\\`, `\n`, `\r`, `\t` and `\u{hex}` for other control
-characters; an enumerated value by name; raw bytes as `x"0aff"`. An element or property this
-crate does not know is written `?tag`.
+same binary32, written out in full, never with an exponent: `0.000001px`, not `1e-6px`)
+followed by its unit name, `8px`, `0.5px`; a count in decimal; a color as `#rrggbbaa` in
+lowercase; a string in double quotes with `\"`, `\\`, `\n`, `\r`, `\t` and `\u{hex}` for
+other control characters; an enumerated value by name; raw bytes as `x"0aff"`. An element or
+property this crate does not know is written `?tag`.
 
 Operations, one per line:
 
@@ -492,7 +495,7 @@ Elements:
 | 2 | `text` | text | none | 1 | A string, drawn as text (never markup). |
 | 3 | `form` | children | `box` | 3 | A form: groups the controls under it; a submitting button in it, or Enter in one of its single-line inputs, sends its submit event. |
 | 4 | `button` | children | `box` | 3 | A button around its label: sends a click when clickable, or its form's submit when it submits; neither while disabled or pending. |
-| 5 | `text_input` | text | `text` | 3 | A single-line text input; its text is the value the producer writes (rule of ownership: docs/VIEW.md, section 13). |
+| 5 | `text_input` | text | `text` | 3 | A single-line text input; its text is the value the producer writes (rule of ownership: docs/VIEW.md, section 14). |
 | 6 | `text_area` | text | `text` | 3 | A multi-line text input; its text is the value the producer writes. |
 | 7 | `checkbox` | children | `box` | 3 | A checkbox with its label (the children); its state is `checked`. |
 | 8 | `switch` | children | `box` | 3 | An on and off switch with its label (the children); its state is `checked`. |
@@ -578,12 +581,80 @@ Events (record tags of an event sequence):
 |---|---|---|---|---|
 | 1 | `click` | none | 1 | The node was clicked or activated. |
 | 3 | `value` | edits string | 3 | A text input's value as its report mode says: the input's edit count (an integer), then the value (the rest). |
-| 5 | `change` | edits state | 3 | The user changed a checkbox, switch, radio group or select: its edit count (an integer), then its new state (docs/VIEW.md, section 13). |
+| 5 | `change` | edits state | 3 | The user changed a checkbox, switch, radio group or select: its edit count (an integer), then its new state (docs/VIEW.md, section 14). |
 | 7 | `submit` | fields | 3 | The user submitted a form: how many named controls it has, then each in tree order: its node id, its name (a string), its edit count and its state. |
 
 <!-- end of vocabulary -->
 
-## 13. Controls: who owns what
+## 13. HTML
+
+A view tree has one HTML form: the wasm shell builds it in the DOM one batch at a time, and a
+server writes a page's first frame in it inside `<main>` (`docs/PROTOCOL.md`, section 3.2).
+The reference is `rweb_view::html`; an implementation in another language writes the same
+bytes for the same tree.
+
+- **Elements.** A node drawn as a box (a `box`, or an unknown element whose fallback is `box`)
+  is a `div`; a node drawn as text is its text, escaped, with no element of its own; a node of
+  an unknown element with no known fallback is a `div` with `class="rweb-unknown"` and
+  `style="display:contents;"`, so its children stand in its place. The other elements are the
+  platform's own, under "Controls" below. Children follow in order. The tree is written without
+  line breaks; the empty tree is the empty string.
+- **Attributes**, each `name="value"` after one space, in this order: `data-rweb-node` (the
+  node's id in decimal, on every node's element), then for a box: `class` (`rweb-error` when
+  its role is `alert`, else `rweb-box`), `style` (when its style below is not empty),
+  `data-rweb-id` (its `key`), `role` (its `role`, or `button` when it has none and is `clickable`), `tabindex="0"`
+  (when `clickable` is true) and `aria-label` (its `label`). A property that is absent, or a
+  bool that is false, writes nothing.
+- **Controls.** After `data-rweb-node`, each has these, in this order: `class` (in the table),
+  `style` (when its style is not empty), `data-rweb-id` (its `key`), `role` (its `role`, or the
+  one in the table when it has none) and `aria-label` (its `label`). Then come the attributes of
+  the table's last column, in its order. An attribute named after a property is written when the
+  property is set, one in *italics* is a boolean attribute: its name alone, when the condition
+  holds (without one: when the bool property of that name is true). `read_only` is `readonly`,
+  `max_length` is `maxlength`, in decimal.
+
+  | Element | Tag | `class` | `role` | Then |
+  |---|---|---|---|---|
+  | `form` | `form` | `rweb-form` | `form` | `method="dialog"` |
+  | `button` | `button` | `rweb-button` | | `type` (`submit` when it `submits`, else `button`), *`disabled`* (when it is `disabled` or `pending`), `aria-busy="true"` (when it is `pending`) |
+  | `text_input` | `input` | `rweb-input` | | `type="text"`, `name`, `value` (its text, also when empty), `placeholder`, `maxlength`, *`required`*, *`readonly`*, *`disabled`* |
+  | `text_area` | `textarea` | `rweb-textarea` | | `name`, `placeholder`, `maxlength`, *`required`*, *`readonly`*, *`disabled`* |
+  | `checkbox` | `label` | `rweb-check` | | |
+  | `switch` | `label` | `rweb-switch` | | |
+  | `radio_group` | `div` | `rweb-radios` | `radiogroup` | |
+  | `select` | `select` | `rweb-select` | | `name`, *`required`*, *`disabled`* |
+  | `option` of a `select` | `option` | `rweb-option` | | `value` (empty when it has none), *`disabled`* (when it or its select is `disabled`), *`selected`* (when its select has a `value` and it is this option's) |
+  | any other `option` | `label` | `rweb-option` | | |
+
+  An `input` has no content and no end tag. A `textarea` holds the node's text, after one more
+  line break when the text starts with one (an HTML parser drops the first). An `option` holds
+  its text. Each `label` starts with an `input` that has no node id, no content and no end tag,
+  and then holds the node's children, or an option's text:
+  - in a checkbox or switch: `type="checkbox"`, `role="switch"` (a switch only), `name`,
+    *`required`*, *`disabled`*, *`checked`*;
+  - in an option: `type="radio"`, `name` (`rweb-` and the parent's node id, in decimal), `value`
+    (empty when it has none), *`disabled`* (when it or its radio group is `disabled`),
+    *`checked`* (when its radio group has a `value` and it is this option's).
+
+  Everything is what the producer wrote; what the user changed since is never in the HTML, and
+  `submits`, `report` and `edits` write no attribute beyond the `type` above.
+- **Style**, of a box and of a control: one group of declarations per property, in this order,
+  each `name:value;`: `flow` row or column as `display:flex;flex-direction:row;` or `…column;`
+  (`block` writes nothing); the four paddings as one `padding:` when all four are set and equal, else
+  `padding-top:`, `padding-right:`, `padding-bottom:`, `padding-left:` for those set; `gap:`;
+  `grow` as `flex:1 1 0%;`; `full_width` as `width:100%;`; `full_height` as `height:100%;`;
+  `align=center` as `align-items:center;`; `justify` as `justify-content:space-between;` or
+  `justify-content:center;`; `text_size` as `font-size:`; `bold` as `font-weight:700;`;
+  `border_width` as `border-width:` then `border-style:solid;`; `corner_radius` as
+  `border-radius:`; `cursor=pointer` as `cursor:pointer;`; then `background-color:`, `color:`
+  (`text_color`) and `border-color:`. A length is its number as in the text forms (section 10,
+  the shortest decimal that reads back as the same binary32, never with an exponent) followed by
+  `px`; a color is `#rrggbb` when its alpha is 255, else `#rrggbbaa`, in lowercase.
+- **Escaping.** Text: `&`, `<` and `>` as `&amp;`, `&lt;` and `&gt;`, and NUL as U+FFFD.
+  Attribute values, between double quotes: the same, and `"`, `'` and `` ` `` as `&quot;`,
+  `&#39;` and `&#96;`.
+
+## 14. Controls: who owns what
 
 A text input is edited in two places at once: by the user, in the browser, and by the page,
 whose answer to a keystroke arrives after the next one. One rule keeps them apart: **the

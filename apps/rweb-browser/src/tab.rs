@@ -1859,7 +1859,7 @@ impl BrowserTab {
     }
 
     /// Carries out what the user did with a control of the page last drawn
-    /// (`docs/VIEW.md`, section 13): the one path every input of the page area takes. On the
+    /// (`docs/VIEW.md`, section 14): the one path every input of the page area takes. On the
     /// server's first frame it changes the frame's controls (a submit or a click on a button
     /// waits for the guest); on the guest's frame the guest driver carries it out and queues
     /// the events it sends. What the page refuses (a disabled control, a pending button, text

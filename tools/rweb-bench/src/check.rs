@@ -115,7 +115,7 @@ pub fn run(
     }
     {
         let module = tmp.child("looping-guest")?.join("guest.wasm");
-        std::fs::write(&module, looping_guest())?;
+        std::fs::write(&module, looping_guest(example_build(server)?))?;
         let server = Server::start_with(server, Some(shell_dir), Some(&module))?;
         let base = format!("http://{}", server.addr());
         let mut page = open(chrome, tmp, guard)?;
@@ -719,10 +719,32 @@ fn looping(c: &mut Chrome, base: &str, guard: Duration) -> Vec<Outcome> {
     out
 }
 
-/// The module of a guest serving the example's interactive pages that draws a button saying "Loop" and,
-/// on any input after its start, loops forever. Written out here as WebAssembly's binary
-/// format, so the check needs no compiler for it.
-pub fn looping_guest() -> Vec<u8> {
+/// The build identity the example's guest module carries (the one beside the server's
+/// binary, where the server finds it): the example's server offers only a module that carries
+/// it.
+fn example_build(server: &Path) -> Result<Option<Vec<u8>>> {
+    let module = server
+        .parent()
+        .and_then(Path::parent)
+        .map(|target| target.join("wasm32-unknown-unknown/guest/rweb_example_orders_guest.wasm"))
+        .ok_or(Error::new("the server binary has no target folder"))?;
+    let bytes = std::fs::read(&module)
+        .map_err(|e| Error::new(format!("cannot read {}: {e}", module.display())))?;
+    let description = rweb_view::guest::section::find(&bytes)
+        .ok()
+        .flatten()
+        .and_then(|payload| Description::decode(payload).ok())
+        .ok_or(Error::new(format!(
+            "{} has no readable self-description",
+            module.display()
+        )))?;
+    Ok(description.build)
+}
+
+/// The module of a guest serving the example's interactive pages that draws a button saying
+/// "Loop" and, on any input after its start, loops forever, belonging to the app build `build`.
+/// Written out here as WebAssembly's binary format, so the check needs no compiler for it.
+pub fn looping_guest(build: Option<Vec<u8>>) -> Vec<u8> {
     let mut snapshot = Vec::new();
     let frame = Producer::new(Limits::DEFAULT)
         .render(&Desc::boxed(
@@ -795,6 +817,7 @@ pub fn looping_guest() -> Vec<u8> {
             "/orders/{id}/actions".to_owned(),
             "/orders/{id}/delivery".to_owned(),
         ],
+        build,
     };
     section(&mut m, 0, &{
         let mut s = Vec::new();
@@ -835,7 +858,7 @@ mod tests {
 
     #[test]
     fn the_looping_guest_says_what_it_serves() {
-        let m = looping_guest();
+        let m = looping_guest(Some(vec![7; 32]));
         assert!(m.starts_with(b"\0asm\x01\0\0\0"));
         let at = m
             .windows(rweb_view::guest::section::NAME.len())
@@ -848,5 +871,10 @@ mod tests {
                 "{route}"
             );
         }
+        let payload = rweb_view::guest::section::find(&m).unwrap().unwrap();
+        assert_eq!(
+            Description::decode(payload).unwrap().build,
+            Some(vec![7; 32])
+        );
     }
 }

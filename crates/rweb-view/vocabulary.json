@@ -27,7 +27,7 @@
     { "name": "button", "tag": 4, "level": 3, "content": "children", "fallback": "box",
       "doc": "A button around its label: sends a click when clickable, or its form's submit when it submits; neither while disabled or pending." },
     { "name": "text_input", "tag": 5, "level": 3, "content": "text", "fallback": "text",
-      "doc": "A single-line text input; its text is the value the producer writes (rule of ownership: docs/VIEW.md, section 13)." },
+      "doc": "A single-line text input; its text is the value the producer writes (rule of ownership: docs/VIEW.md, section 14)." },
     { "name": "text_area", "tag": 6, "level": 3, "content": "text", "fallback": "text",
       "doc": "A multi-line text input; its text is the value the producer writes." },
     { "name": "checkbox", "tag": 7, "level": 3, "content": "children", "fallback": "box",
@@ -172,7 +172,7 @@
     { "name": "value", "tag": 3, "level": 3, "payload": "edits string",
       "doc": "A text input's value as its report mode says: the input's edit count (an integer), then the value (the rest)." },
     { "name": "change", "tag": 5, "level": 3, "payload": "edits state",
-      "doc": "The user changed a checkbox, switch, radio group or select: its edit count (an integer), then its new state (docs/VIEW.md, section 13)." },
+      "doc": "The user changed a checkbox, switch, radio group or select: its edit count (an integer), then its new state (docs/VIEW.md, section 14)." },
     { "name": "submit", "tag": 7, "level": 3, "payload": "fields",
       "doc": "The user submitted a form: how many named controls it has, then each in tree order: its node id, its name (a string), its edit count and its state." }
   ],

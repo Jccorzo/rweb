@@ -52,11 +52,28 @@ fn leb(out: &mut Vec<u8>, mut v: usize) {
     }
 }
 
+/// The build identity of the example's pages, as the example's guest module carries it.
+fn app_build() -> Option<Vec<u8>> {
+    rweb_example_orders::manifest()
+        .pages()
+        .iter()
+        .find(|p| p.route == ACTIONS)
+        .and_then(|p| p.build)
+        .map(|b| b.as_bytes().to_vec())
+}
+
+/// A module of the example's build serving `routes`.
 fn describing(routes: &[&str]) -> Vec<u8> {
+    describing_build(routes, app_build())
+}
+
+/// A module serving `routes` that carries the build identity `build`.
+fn describing_build(routes: &[&str], build: Option<Vec<u8>>) -> Vec<u8> {
     let d = Description {
         contract: rweb_view::guest::CONTRACT,
         level: Some(rweb_view::vocab::LEVEL),
         routes: routes.iter().map(|r| (*r).to_owned()).collect(),
+        build,
     };
     module_with_section(NAME, &d.encode())
 }
@@ -220,6 +237,81 @@ fn a_server_with_an_interactive_page_and_no_module_serving_it_does_not_start() {
     assert!(e.to_string().contains("build it again"), "{e}");
     // Every interactive page served: it starts.
     assert!(Server::new(bundle(), ServerConfig::default().with_guest(loaded())).is_ok());
+}
+
+#[test]
+fn a_server_given_a_module_built_from_other_source_does_not_start() {
+    let app = rweb_example_orders::manifest()
+        .pages()
+        .iter()
+        .find(|p| p.route == ACTIONS)
+        .unwrap()
+        .build
+        .expect("the example's pages carry a build identity");
+    let start = |build: Option<Vec<u8>>| {
+        let module =
+            GuestModule::from_bytes(describing_build(&[ACTIONS], build), &bundle()).unwrap();
+        Server::new(bundle(), ServerConfig::default().with_guest(module))
+    };
+    // The same identity: it starts.
+    assert!(start(Some(app.as_bytes().to_vec())).is_ok());
+    // Another identity (a module built from another version of the app's source).
+    let mut other = app.as_bytes().to_vec();
+    other[0] ^= 1;
+    let e = start(Some(other.clone())).unwrap_err();
+    assert_eq!(
+        e,
+        StartError::OtherSource {
+            routes: vec![ACTIONS.to_owned()],
+            app,
+            module: Some(other.clone()),
+        }
+    );
+    let text = e.to_string();
+    assert!(text.contains("built from other source"), "{text}");
+    assert!(text.contains(ACTIONS), "{text}");
+    assert!(text.contains(GUEST_BUILD_COMMAND), "{text}");
+    assert!(text.contains(&app.to_string()), "{text}");
+    let short: String = other[..8].iter().map(|b| format!("{b:02x}")).collect();
+    assert!(text.contains(&short), "{text}");
+    // An identity of another length is another identity too.
+    assert!(matches!(
+        start(Some(app.as_bytes()[..16].to_vec())).unwrap_err(),
+        StartError::OtherSource { .. }
+    ));
+    // No identity at all (a module that does not say which build it belongs to).
+    let e = start(None).unwrap_err();
+    assert_eq!(
+        e,
+        StartError::OtherSource {
+            routes: vec![ACTIONS.to_owned()],
+            app,
+            module: None,
+        }
+    );
+    let text = e.to_string();
+    assert!(text.contains("says no build"), "{text}");
+    assert!(text.contains(GUEST_BUILD_COMMAND), "{text}");
+}
+
+#[test]
+fn a_server_whose_pages_carry_no_build_identity_accepts_any_module() {
+    let actions = *rweb_example_orders::manifest()
+        .pages()
+        .iter()
+        .find(|p| p.route == ACTIONS)
+        .unwrap();
+    let without = || {
+        bundle().with_page(rweb::meta::PageMeta {
+            build: None,
+            ..actions
+        })
+    };
+    for build in [None, Some(vec![1; 32]), app_build()] {
+        let module =
+            GuestModule::from_bytes(describing_build(&[ACTIONS], build), &without()).unwrap();
+        assert!(Server::new(without(), ServerConfig::default().with_guest(module)).is_ok());
+    }
 }
 
 #[tokio::test]
@@ -552,6 +644,7 @@ fn a_module_the_server_cannot_offer_is_refused_at_startup() {
                 contract,
                 level,
                 routes: routes.iter().map(|r| (*r).to_owned()).collect(),
+                build: app_build(),
             }
             .encode(),
         )

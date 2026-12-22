@@ -316,7 +316,7 @@ the browser follows in `BrowserTab::reload_if_stale` and the wasm shell follows 
 
 An interactive page's forms, buttons, text inputs, checkboxes, switches, radio groups and
 selects are drawn with the browser's own controls. Who owns what, and when a page's write to a
-control applies, are the view format's rules (`VIEW.md`, section 13); the tab keeps them in one
+control applies, are the view format's rules (`VIEW.md`, section 14); the tab keeps them in one
 place, `rweb_view::Controls`, and everything the window draws of a control is read from there
 (`PageFrame::shown`). What the user does takes one path, `BrowserTab::act`.
 

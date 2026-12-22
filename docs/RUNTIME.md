@@ -303,7 +303,7 @@ font_bold border_1 rounded_md cursor_pointer` and `bg text_color border_color` (
 `.disabled`, `.read_only`, `.required`, `.placeholder`, `.max_length`, `.pending`, `.submit`
 and `.report`, and the handlers `.on_input`, `.on_change` and `.on_submit`: a submit handler
 gets every named control's state. The value a page gives a text input is a write that applies
-only where the user has not moved on (`docs/VIEW.md`, section 13). `rweb::view` turns each render into a batch with the mapping
+only where the user has not moved on (`docs/VIEW.md`, section 14). `rweb::view` turns each render into a batch with the mapping
 `rweb_view::style::element_props` gives (`docs/VIEW.md`, section 9), so a guest and the
 server's first frame give the same bytes for the same tree. The SDK records a color style in a
 form the mapping does not read, so a color draws nothing yet.

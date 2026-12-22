@@ -39,16 +39,24 @@ pub(crate) fn expand(input: TokenStream) -> syn::Result<TokenStream> {
         #[doc(hidden)]
         const __RWEB_GUEST_ROUTES: &[&str] = &[#(#defs.route),*];
 
+        /// The identity of the build the pages belong to, for the self-description.
+        #[cfg(target_arch = "wasm32")]
+        #[doc(hidden)]
+        const __RWEB_GUEST_BUILD: ::core::option::Option<::rweb::meta::BuildIdentity> =
+            ::rweb::guest::__export::one_build(&[#(#defs),*]);
+
         /// The module's self-description (`docs/GUEST.md`): a custom section a server reads
         /// when it loads the module.
         #[cfg(target_arch = "wasm32")]
         #[doc(hidden)]
         #[used]
         #[unsafe(link_section = "rweb.guest")]
-        static __RWEB_GUEST_SECTION: [u8; ::rweb::guest::__export::section_len(__RWEB_GUEST_ROUTES)] =
-            ::rweb::guest::__export::section::<
-                { ::rweb::guest::__export::section_len(__RWEB_GUEST_ROUTES) },
-            >(__RWEB_GUEST_ROUTES);
+        static __RWEB_GUEST_SECTION: [u8; ::rweb::guest::__export::section_len(
+            __RWEB_GUEST_ROUTES,
+            __RWEB_GUEST_BUILD,
+        )] = ::rweb::guest::__export::section::<
+            { ::rweb::guest::__export::section_len(__RWEB_GUEST_ROUTES, __RWEB_GUEST_BUILD) },
+        >(__RWEB_GUEST_ROUTES, __RWEB_GUEST_BUILD);
 
         /// The guest contract's exports (`docs/GUEST.md`), over the pages above.
         #[cfg(target_arch = "wasm32")]
@@ -97,6 +105,9 @@ mod tests {
         assert!(out.contains("rweb_start"));
         assert!(out.contains("link_section = \"rweb.guest\""));
         assert!(out.contains("__rweb_guest_page_home . route"));
+        assert!(out.contains(
+            "one_build (& [orders :: __rweb_guest_page_order_actions , __rweb_guest_page_home])"
+        ));
         assert!(expand(TokenStream::new()).is_err());
     }
 }

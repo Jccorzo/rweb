@@ -16,13 +16,14 @@ pub const ACTIONS: &str = "/orders/{id}/actions";
 /// The orders example's form page.
 pub const DELIVERY: &str = "/orders/{id}/delivery";
 
-/// A WebAssembly 1.0 preamble, then the `rweb.guest` section describing a module that serves
-/// `routes`.
+/// A WebAssembly 1.0 preamble, then the `rweb.guest` section describing a module of the
+/// example's build that serves `routes`.
 pub fn describing(routes: &[&str]) -> Vec<u8> {
     let payload = Description {
         contract: rweb_view::guest::CONTRACT,
         level: Some(rweb_view::vocab::LEVEL),
         routes: routes.iter().map(|r| (*r).to_owned()).collect(),
+        build: app_build(),
     }
     .encode();
     let mut section = Vec::new();
@@ -34,6 +35,16 @@ pub fn describing(routes: &[&str]) -> Vec<u8> {
     leb(&mut m, section.len());
     m.extend_from_slice(&section);
     m
+}
+
+/// The build identity of the example's pages, as the example's guest module carries it.
+pub fn app_build() -> Option<Vec<u8>> {
+    rweb_example_orders::manifest()
+        .pages()
+        .iter()
+        .find(|p| p.route == ACTIONS)
+        .and_then(|p| p.build)
+        .map(|b| b.as_bytes().to_vec())
 }
 
 fn leb(out: &mut Vec<u8>, mut v: usize) {

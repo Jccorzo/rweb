@@ -84,6 +84,15 @@ fn wat_bytes(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("\\{b:02x}")).collect()
 }
 
+/// The build identity the example's pages carry: a module its server offers must carry it.
+fn orders_build() -> Option<Vec<u8>> {
+    rweb_example_orders::manifest()
+        .pages()
+        .iter()
+        .find_map(|p| p.build)
+        .map(|b| b.as_bytes().to_vec())
+}
+
 /// A guest written as text: its start call hands over `start_out` after running `start`, its
 /// input call hands over `input_out` after running `input`; `memory` is its memory
 /// declaration. Its module ends with the self-description the server reads (the example's
@@ -114,6 +123,7 @@ fn hostile(start: &str, start_out: &[u8], input: &str, input_out: &[u8], memory:
         contract: rweb_view::guest::CONTRACT,
         level: Some(rweb_view::vocab::LEVEL),
         routes: vec![ACTIONS.to_owned(), "/orders/{id}/delivery".to_owned()],
+        build: orders_build(),
     }
     .encode();
     let name = rweb_view::guest::section::NAME;

@@ -25,12 +25,23 @@ fn bundle() -> AppBundle {
     rweb_example_orders::bundle().unwrap()
 }
 
+/// The build identity of the example's pages, as the example's guest module carries it.
+fn app_build() -> Option<Vec<u8>> {
+    rweb_example_orders::manifest()
+        .pages()
+        .iter()
+        .find(|p| p.route == ACTIONS)
+        .and_then(|p| p.build)
+        .map(|b| b.as_bytes().to_vec())
+}
+
 /// A minimal module describing itself as serving the interactive pages (the server never runs it).
 fn module() -> GuestModule {
     let payload = Description {
         contract: rweb_view::guest::CONTRACT,
         level: Some(rweb_view::vocab::LEVEL),
         routes: vec![ACTIONS.into(), DELIVERY.into()],
+        build: app_build(),
     }
     .encode();
     let mut section = Vec::new();
