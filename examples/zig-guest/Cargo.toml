@@ -1,0 +1,53 @@
+[package]
+name = "rweb-example-zig-guest"
+description = "An example rweb app whose one interactive page is a guest written in Zig (page/counter.zig), served by the rweb server like any guest."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+autobins = false
+# The page's module: built from page/ by Zig (`zig build update`), committed, and checked
+# against its source by `zig build check`.
+include = ["src", "tests", "counter.wasm"]
+
+[features]
+default = ["ssr"]
+# The server build.
+ssr = ["dep:rweb-server", "dep:tokio", "dep:axum"]
+
+[dependencies]
+rweb-sdk.workspace = true
+rweb-server = { workspace = true, features = ["http"], optional = true }
+tokio = { workspace = true, optional = true, features = ["rt-multi-thread", "macros", "net", "signal"] }
+axum = { workspace = true, optional = true }
+
+[dev-dependencies]
+rweb-protocol.workspace = true
+rweb-view.workspace = true
+rweb-host.workspace = true
+rweb-runtime = { workspace = true, features = ["native"] }
+rweb-guest.workspace = true
+axum.workspace = true
+tokio = { workspace = true, features = ["rt", "macros"] }
+http-body-util.workspace = true
+tower = { workspace = true, features = ["util"] }
+serde_json.workspace = true
+postcard.workspace = true
+
+[[bin]]
+name = "rweb-example-zig-guest"
+path = "src/main.rs"
+required-features = ["ssr"]
+
+[[test]]
+name = "guest"
+required-features = ["ssr"]
+
+[[test]]
+name = "serve"
+required-features = ["ssr"]
+
+[lints]
+workspace = true

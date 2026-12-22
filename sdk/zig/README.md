@@ -1,0 +1,128 @@
+# The Zig SDK for guest pages
+
+A small library for writing an rweb guest page in Zig: a core WebAssembly module that follows
+the guest contract ([`docs/GUEST.md`](../../docs/GUEST.md)) and draws in the view format
+([`docs/VIEW.md`](../../docs/VIEW.md)). It was written from those two documents, not from the
+Rust SDK, and uses Zig's standard library only. `examples/zig-guest` is a page written with it.
+
+Zig 0.17.1 or later. Nothing is fetched: the SDK is a path dependency.
+
+```sh
+zig build test     # the SDK's tests, and the shared conformance vectors (read where they are)
+zig build check    # fails when src/vocab.zig is stale
+zig build vocab    # writes src/vocab.zig again from crates/rweb-view/vocabulary.json
+```
+
+## A page
+
+```zig
+const rweb = @import("rweb");
+
+comptime {
+    rweb.exportGuest(@This());
+}
+pub const panic = rweb.panic;
+
+pub fn start(page: *rweb.Page) !void {
+    const root = try page.tree.create(.box);
+    try page.tree.setRoot(root);
+    const hello = try page.tree.create(.text);
+    try page.tree.setText(hello, "hello");
+    try page.tree.append(root, hello);
+}
+
+// Optional:
+pub fn click(page: *rweb.Page, node: rweb.NodeId) !void { ... }
+pub fn answer(page: *rweb.Page, answer: rweb.Answer) !void { ... }
+```
+
+The page keeps a **retained tree** (`page.tree`) and changes it in place: `create`, `set`,
+`clear`, `setText`, `insert` (also a move), `append`, `remove`, `setRoot`. Each change is
+checked the way a reader checks it (`docs/VIEW.md`, section 3) and recorded as one operation,
+so a call's patch is exactly the page's moves and removes, nothing is rebuilt, and a change a
+reader would refuse is an error in the page, never a batch the host refuses. What a reader
+checks of the whole tree (every node attached, its depth, its strings' bytes) is checked once
+the page's function returns, and a page past it gives up; a patch longer than a batch may be
+goes as the whole tree instead. At the start and
+after a `resync` the SDK sends the tree whole, as the canonical snapshot. Properties are typed
+(`.{ .key = "count" }`, `.{ .gap = .{ .unit = .px, .value = 8 } }`); an unchanged value or text
+makes no operation.
+
+Requests (`page.request(.{ .store_get = "count" })`) return their number; their answers come
+to `answer` once each, with the command they answer. A request needing a capability the page
+was not granted is an error, not a request the host stops the guest for.
+
+Each call's input is read whole and checked before the page sees any of it. Input it cannot
+read (a length past the end, an integer with two encodings, a second `start`, an answer to a
+request never made, a record or event with an even tag it does not know), or a page function
+that returns an error, makes the guest give up as the contract says: one `log` line of kind 1
+saying why, the result 1, and no batch or request. A panic writes its message as a `log` line
+of kind 2 and traps.
+
+## Building a guest
+
+A guest's `build.zig` calls `addGuest`, which compiles the page for the contract and writes
+its self-description (`docs/GUEST.md`, section 10) into the module:
+
+```zig
+const rweb = @import("rweb");
+
+pub fn build(b: *std.Build) void {
+    const sdk = b.dependency("rweb", .{});
+    const module = rweb.addGuest(b, sdk, .{
+        .name = "counter",
+        .root_source_file = b.path("page/counter.zig"),
+        .level = 2,
+        .routes = &.{"/counter"},
+    });
+    b.getInstallStep().dependOn(&b.addInstallFile(module, "counter.wasm").step);
+}
+```
+
+What it asks of the compiler, and why:
+
+| Setting | Why |
+|---|---|
+| target `wasm32-freestanding` | a core module: no WASI, no operating system |
+| CPU `mvp` plus `bulk_memory`, `multivalue`, `mutable_globals`, `nontrapping_fptoint`, `reference_types`, `sign_ext` | exactly the contract's feature set, named rather than left to the compiler's default |
+| no entry point, `rdynamic` | a library-like module: the three `export`ed functions are its exports |
+| Zig's own linker (not LLD) | it exports only those functions and the memory; LLD also exports the stack pointer |
+| `ReleaseSafe` | a bug in the page or the SDK (an index past an end, an overflow) traps with its message in the console instead of going on; `.optimize = .ReleaseSmall` gives a smaller module without those checks |
+| stripped, single-threaded | no debug sections or build paths in the module; nothing here uses threads |
+
+Zig cannot place a custom section from source, so `tools/describe.zig` appends `rweb.guest`
+to the linked module. The output depends only on the source and the compiler: building twice,
+in another folder, with empty caches gives the same bytes.
+
+**The app build.** A module can say which build of its app it belongs to (the `build` field,
+`docs/GUEST.md` section 10), and the rweb server refuses one that does not carry the identity
+of the page it serves. `#[page]` gives a page the identity of its crate's `Cargo.toml` and
+`src/`, which says nothing about a page written in Zig. So the app registers the page without
+one, and the module names none, as `examples/zig-guest/src/lib.rs` does:
+
+```rust,ignore
+AppManifest::new().page(PageMeta { build: None, ..page })
+```
+
+The server then takes any module that lists the page's route: keeping the module current is up
+to the app's own build (`zig build check`, for a committed one). For a server that does ask
+for an identity, `.app_build` writes the bytes that server compares with, in hexadecimal.
+
+`addCommitted` adds `update` (write the built module where it is committed) and `check` (fail
+when the committed module is not what the source builds), for a guest whose module is
+committed so that tools without Zig can use it.
+
+## The vocabulary
+
+`src/vocab.zig` is generated from `crates/rweb-view/vocabulary.json` by `tools/vocab.zig`:
+elements, properties and their typed values, events, commands and outcomes. Regenerating it
+is the whole update when the vocabulary grows; `zig build check` fails until then. A property
+whose type the generator does not know is written as raw bytes (`values.Raw`).
+
+## What it does not do
+
+It calls no server functions: a `call` request is written as the contract says (`Request.call`),
+but the function's schema hash comes in the page's input, which the rweb server writes as
+postcard (`docs/GUEST.md`, section 8), and the argument and answer bytes are postcard too. A
+page that calls server functions needs a postcard reader and writer for its types, and the
+server functions themselves are Rust.

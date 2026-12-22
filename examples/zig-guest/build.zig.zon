@@ -1,0 +1,14 @@
+.{
+    .name = .zig_guest_counter,
+    .version = "0.1.0",
+    .fingerprint = 0x5d7e40eaa7deead7,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .rweb = .{ .path = "../../sdk/zig" },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "page",
+    },
+}

@@ -897,6 +897,29 @@ fn a_second_settle_while_one_drives_resolves_at_once_and_the_mark_clears() {
 }
 
 #[test]
+fn starting_a_guest_leaves_the_answers_to_its_requests_for_settle() {
+    let s = setup();
+    let (fake, got) = requester(vec![req(1, Command::StoreGet { key: "k".into() })]);
+    let page = open(&s, &fake, &[Capability::OriginKvStore]);
+    let mut start = Box::pin(page.start());
+    assert!(
+        poll_once(&mut start).is_some(),
+        "the start call is all it waits for"
+    );
+    drop(start);
+    // The store answers at once, but nothing called the guest again yet.
+    assert_eq!((page.state(), fake.calls()), (GuestState::Idle, 1));
+    assert!(page.started() && page.has_work());
+    // Started once: a second start does nothing.
+    run(page.start());
+    assert_eq!(fake.calls(), 1);
+    run(page.settle());
+    assert_eq!((page.state(), fake.calls()), (GuestState::Idle, 2));
+    assert_eq!(got.borrow().len(), 1);
+    assert!(!page.has_work());
+}
+
+#[test]
 fn a_driver_dropped_in_the_middle_of_a_call_stops_the_guest() {
     let s = setup();
     let fake = counter();

@@ -144,6 +144,12 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
             Some((tokens, adapter)) => (tokens, quote!(::core::option::Option::Some(#adapter))),
             None => (TokenStream::new(), quote!(::core::option::Option::None)),
         };
+    if args.runs == page::Runs::Server && guest.is_empty() {
+        return Err(syn::Error::new(
+            func.sig.ident.span(),
+            "only an interactive page with a body (one that returns `Div`) can run on the server",
+        ));
+    }
     let line = quote_spanned!(func.sig.ident.span()=> ::core::line!());
     Ok(quote! {
         #func
@@ -325,6 +331,12 @@ mod tests {
         assert!(page("\"/a\", runs = guest").contains("runs : :: rweb :: meta :: Runs :: Guest"));
         let server = page("\"/a\", runs = server");
         assert!(server.contains("runs : :: rweb :: meta :: Runs :: Server"));
+        // A page with no logic of its own cannot say it runs on the server: a document, and a
+        // page without a body, whose guest is written elsewhere.
+        for source in ["fn p() -> Document { todo!() }", "fn p() {}"] {
+            let e = error("\"/a\", runs = server", source);
+            assert!(e.contains("only an interactive page with a body"), "{e}");
+        }
         // The same adapter either way: one page source, either place.
         assert!(server.contains("const __rweb_guest_page_actions"));
     }

@@ -1,0 +1,14 @@
+.{
+    .name = .rweb,
+    .version = "0.1.0",
+    .fingerprint = 0xafa5648b1dc4126,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{},
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "tools",
+        "tests",
+    },
+}

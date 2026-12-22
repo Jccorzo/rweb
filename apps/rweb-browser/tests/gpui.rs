@@ -391,6 +391,100 @@ async fn the_actions_page_runs_as_a_guest_in_the_window(cx: &mut TestAppContext)
     );
 }
 
+/// The Zig guest example's server (`examples/zig-guest`), offering its committed module, on a
+/// loopback port.
+fn serve_zig_example() -> (tokio::runtime::Runtime, String) {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let origin = rt.block_on(async {
+        let bundle = rweb_example_zig_guest::bundle().unwrap();
+        let bytes = std::fs::read(rweb_example_zig_guest::MODULE).unwrap_or_else(|e| {
+            panic!(
+                "{}: {e}; it is built with `{}`",
+                rweb_example_zig_guest::MODULE,
+                rweb_example_zig_guest::BUILD_COMMAND
+            )
+        });
+        let module = rweb_server::guest::GuestModule::from_bytes(bytes, &bundle).unwrap();
+        let server = rweb_server::http::Server::new(
+            bundle,
+            rweb_server::http::ServerConfig::default().with_guest(module),
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = server.router();
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        format!("http://{addr}")
+    });
+    (rt, origin)
+}
+
+#[gpui_kit::test]
+async fn the_zig_page_runs_as_a_guest_in_the_window(cx: &mut TestAppContext) {
+    let (_server, origin) = serve_zig_example();
+    let h = open(cx, network());
+    h.update(cx, |w, cx| w.submit(&format!("{origin}/counter"), cx));
+    h.ready(cx).await;
+    assert_eq!(
+        h.update(cx, |w, _| w.active().guest_phase()),
+        Some(rweb_browser::guest::GuestPhase::Running)
+    );
+    h.until(cx, "the stored count to be read", |w, _| {
+        button(w, "store") == "Kept in this origin's store."
+    })
+    .await;
+    assert_eq!(h.update(cx, |w, _| button(w, "count")), "Count: 0");
+    // Real clicks in the page area: the count goes up, and is kept in the origin's store.
+    for n in 1..=2 {
+        h.frame(cx, |w, cx| w.within("page").click("increment", cx));
+        h.until(cx, "the count to go up", |w, _| {
+            button(w, "count") == format!("Count: {n}")
+                && button(w, "store") == "Kept in this origin's store."
+        })
+        .await;
+    }
+    // Rows: added, the second moved up, the first removed.
+    for n in 1..=2 {
+        h.frame(cx, |w, cx| w.within("page").click("add", cx));
+        h.until(cx, "a row to be added", |w, _| {
+            button(w, "rows").contains(&format!("Row {n}"))
+        })
+        .await;
+    }
+    h.frame(cx, |w, cx| w.within("page").click("up-2", cx));
+    h.until(cx, "the second row to move up", |w, _| {
+        button(w, "rows").starts_with("Row 2")
+    })
+    .await;
+    h.frame(cx, |w, cx| w.within("page").click("remove-1", cx));
+    h.until(cx, "the first row to go", |w, _| {
+        !button(w, "rows").contains("Row 1")
+    })
+    .await;
+    let producer = h.update(cx, |w, _| {
+        rweb_browser::devtools::Snapshot::of(w.active()).producer_line()
+    });
+    assert!(
+        producer
+            .as_deref()
+            .is_some_and(|p| p.starts_with("page: guest module ")
+                && p.ends_with("(running; module in the stream)")),
+        "{producer:?}"
+    );
+    // Loaded again: the count the store kept; the list starts empty.
+    h.update(cx, |w, cx| w.submit(&format!("{origin}/counter"), cx));
+    h.ready(cx).await;
+    h.until(cx, "the stored count to be shown", |w, _| {
+        button(w, "count") == "Count: 2"
+    })
+    .await;
+    assert!(!h.update(cx, |w, _| button(w, "rows")).contains("Row"));
+}
+
 /// [`serve_guest_example`] whose module requests wait until the returned gate gets permits.
 fn serve_gated_guest_example() -> (
     tokio::runtime::Runtime,

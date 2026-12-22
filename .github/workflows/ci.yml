@@ -78,6 +78,26 @@ jobs:
       - run: cargo clippy -p rweb-fixture-guest --target wasm32-unknown-unknown -- -D warnings
       - run: cargo run -p rweb-guest-build -- rweb-fixture-guest
 
+  # The Zig SDK and the page written with it. Only this job needs Zig: the page's module is
+  # committed, and the Rust tests above run it from there; here it must be exactly what its
+  # source builds.
+  zig:
+    name: Zig SDK and the Zig guest page (Zig 0.17.1)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - run: zig fmt --check sdk/zig examples/zig-guest
+      # The SDK's tests and the shared conformance vectors; its tables against the vocabulary.
+      - run: zig build test
+        working-directory: sdk/zig
+      - run: zig build check
+        working-directory: sdk/zig
+      - run: zig build check
+        working-directory: examples/zig-guest
+
   msrv:
     name: MSRV (1.100)
     runs-on: ubuntu-latest

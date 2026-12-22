@@ -1,0 +1,256 @@
+//! The SDK's side of the contract driven directly: what a page sees and what a call hands
+//! back, for good input and for input the guest cannot read.
+
+const std = @import("std");
+const testing = std.testing;
+const guest = @import("guest.zig");
+const wire = @import("wire.zig");
+const view = @import("view.zig");
+
+/// A page with one button showing how often it was clicked, which asks for the stored count
+/// at the start when it may.
+const Clicks = struct {
+    var clicks: u32 = 0;
+    var label: view.NodeId = 0;
+    var button: view.NodeId = 0;
+    var answers: u32 = 0;
+
+    pub fn start(page: *guest.Page) !void {
+        clicks = 0;
+        answers = 0;
+        const t = &page.tree;
+        const root = try t.create(.box);
+        try t.setRoot(root);
+        button = try t.create(.box);
+        try t.set(button, &.{ .{ .key = "b" }, .{ .clickable = true } });
+        try t.append(root, button);
+        label = try t.create(.text);
+        try t.setText(label, "0");
+        try t.append(button, label);
+        if (page.granted(.OriginKvStore)) _ = try page.request(.{ .store_get = "clicks" });
+    }
+
+    pub fn click(page: *guest.Page, node: view.NodeId) !void {
+        if (node != button) return;
+        clicks += 1;
+        var buf: [16]u8 = undefined;
+        try page.tree.setText(label, try std.fmt.bufPrint(&buf, "{d}", .{clicks}));
+    }
+
+    pub fn answer(_: *guest.Page, a: guest.Answer) !void {
+        answers += 1;
+        try testing.expectEqual(.store_get, a.command);
+    }
+};
+
+const D = guest.Driver(Clicks);
+
+fn startRecord(gpa: std.mem.Allocator, grants: []const u32) ![]u8 {
+    var payload = wire.Writer.init(gpa);
+    defer payload.deinit();
+    try payload.integer(1);
+    try payload.record(guest.start_fields.route, "/");
+    const o = try payload.open(guest.start_fields.grants);
+    for (grants) |g| try payload.integer(g);
+    try payload.close(o);
+    var w = wire.Writer.init(gpa);
+    try w.record(guest.input_tags.start, payload.bytes.items);
+    return w.bytes.toOwnedSlice(gpa);
+}
+
+/// The records of `out`, by tag.
+fn tags(out: []const u8, buf: []u32) ![]u32 {
+    var r = wire.Reader.init(out);
+    var n: usize = 0;
+    while (!r.atEnd()) : (n += 1) buf[n] = (try r.record()).tag;
+    return buf[0..n];
+}
+
+fn gaveUp(d: *D, result: guest.CallResult) !void {
+    try testing.expectEqual(guest.CallResult.gave_up, result);
+    var r = wire.Reader.init(d.output());
+    const rec = try r.record();
+    try testing.expectEqual(guest.output_tags.log, rec.tag);
+    try testing.expectEqual(@as(u8, 1), rec.payload[0]);
+    try testing.expect(r.atEnd());
+}
+
+test "the start gives a snapshot, a click a patch, a resync a snapshot again" {
+    const gpa = testing.allocator;
+    var d = D.init(gpa);
+    defer d.deinit();
+    const start = try startRecord(gpa, &.{});
+    defer gpa.free(start);
+    try testing.expectEqual(guest.CallResult.ok, d.start(start));
+    var buf: [8]u32 = undefined;
+    try testing.expectEqualSlices(u32, &.{guest.output_tags.snapshot}, try tags(d.output(), &buf));
+
+    // A click on the button: a patch of one text.
+    var click = wire.Writer.init(gpa);
+    defer click.deinit();
+    var ev = wire.Writer.init(gpa);
+    defer ev.deinit();
+    const o = try ev.open(1);
+    try ev.integer(Clicks.button);
+    try ev.close(o);
+    try click.record(guest.input_tags.events, ev.bytes.items);
+    try testing.expectEqual(guest.CallResult.ok, d.input(click.bytes.items));
+    var r = wire.Reader.init(d.output());
+    const patch = try r.record();
+    try testing.expectEqual(guest.output_tags.patch, patch.tag);
+    var want = view.Batch.init(gpa);
+    defer want.deinit();
+    try want.text(Clicks.label, "1");
+    try testing.expectEqualSlices(u8, want.bytes(), patch.payload);
+
+    // A click on a node the page does not answer: no batch at all.
+    var other = wire.Writer.init(gpa);
+    defer other.deinit();
+    try other.record(guest.input_tags.events, "\x01\x01\x01");
+    try testing.expectEqual(guest.CallResult.ok, d.input(other.bytes.items));
+    try testing.expectEqual(@as(usize, 0), d.output().len);
+
+    // Resync: the whole tree, as it is now.
+    try testing.expectEqual(guest.CallResult.ok, d.input("\x08\x00"));
+    r = wire.Reader.init(d.output());
+    const snap = try r.record();
+    try testing.expectEqual(guest.output_tags.snapshot, snap.tag);
+    const whole = try d.page.tree.snapshotBytes(gpa);
+    defer gpa.free(whole);
+    try testing.expectEqualSlices(u8, whole, snap.payload);
+}
+
+test "a request goes out only when granted, and its answer comes back once" {
+    const gpa = testing.allocator;
+    var d = D.init(gpa);
+    defer d.deinit();
+    const start = try startRecord(gpa, &.{1});
+    defer gpa.free(start);
+    try testing.expectEqual(guest.CallResult.ok, d.start(start));
+    var buf: [8]u32 = undefined;
+    try testing.expectEqualSlices(u32, &.{ guest.output_tags.snapshot, guest.output_tags.request }, try tags(d.output(), &buf));
+    // The answer to request 1: absent.
+    try testing.expectEqual(guest.CallResult.ok, d.input("\x06\x03\x01\x00\x00"));
+    try testing.expectEqual(@as(u32, 1), Clicks.answers);
+    // A second answer to it is input the guest cannot read.
+    try gaveUp(&d, d.input("\x06\x03\x01\x00\x00"));
+    // And a guest that gave up is not entered again.
+    try gaveUp(&d, d.input("\x08\x00"));
+}
+
+test "input the guest cannot read makes it give up before the page sees any of it" {
+    const gpa = testing.allocator;
+    const start = try startRecord(gpa, &.{});
+    defer gpa.free(start);
+    const cases = [_][]const u8{
+        "\x04\x03\x01\x01", // an event record running past the end
+        "\x04\x04\x01\x02\x80\x00", // an overlong node id
+        "\x04\x03\x01\x01\x00", // a click on node 0
+        "\x04\x04\x01\x02\x05\x07", // a click with bytes after its node
+        "\x04\x02\x02\x00", // an event this SDK must know and does not
+        "\x0a\x00", // an input record it must know and does not
+        "\x02\x00", // a second start
+        "\x08\x01\x00", // a resync with a payload
+        "\x06\x02\x07\x00", // an answer to a request never made
+        "\x04\x03\x01\x01\x02\x08", // a click on the button, then a record past the end: not handled
+    };
+    for (cases) |c| {
+        var d = D.init(gpa);
+        defer d.deinit();
+        try testing.expectEqual(guest.CallResult.ok, d.start(start));
+        Clicks.clicks = 0;
+        try gaveUp(&d, d.input(c));
+        try testing.expectEqual(@as(u32, 0), Clicks.clicks);
+    }
+    // Skippable records and events this SDK does not know are passed over.
+    var d = D.init(gpa);
+    defer d.deinit();
+    try testing.expectEqual(guest.CallResult.ok, d.start(start));
+    try testing.expectEqual(guest.CallResult.ok, d.input("\x09\x00\x04\x04\x03\x02\x05\xab"));
+}
+
+test "a start record the guest cannot read makes it give up" {
+    const gpa = testing.allocator;
+    const cases = [_][]const u8{
+        "", // nothing
+        "\x04\x00", // not a start record
+        "\x02\x01\x00", // contract level 0
+        "\x02\x01\x01", // no route
+        "\x02\x07\x01\x05\x01/\x05\x01/", // the route twice
+        "\x02\x07\x01\x07\x01/\x05\x01/", // fields out of order
+        "\x02\x05\x01\x04\x01\x00\x00", // a field with an even tag
+        "\x02\x05\x01\x05\x01\xff", // a route that is not UTF-8
+        "\x02\x08\x01\x05\x01/\x09\x02\x01a", // params that end inside a pair
+        "\x02\x08\x01\x01\x02\x02\x00\x05\x01/", // a level with bytes after it
+        "\x02\x04\x01\x05\x01/\x00", // bytes after the start record
+    };
+    for (cases) |c| {
+        var d = D.init(gpa);
+        defer d.deinit();
+        try gaveUp(&d, d.start(c));
+    }
+    // The fewest fields: the contract level and a route; unknown odd fields are skipped.
+    var d = D.init(gpa);
+    defer d.deinit();
+    try testing.expectEqual(guest.CallResult.ok, d.start("\x02\x06\x01\x05\x01/\x0f\x00"));
+    try testing.expectEqualStrings("/", d.page.start.route);
+}
+
+/// A page that goes past the reader's bounds on a whole tree when it is clicked: a click on
+/// node 1 makes its tree too deep, one on node 2 makes more operations than a batch may hold
+/// (here 100).
+const PastBounds = struct {
+    pub fn start(page: *guest.Page) !void {
+        page.tree.limits.max_ops = 100;
+        const root = try page.tree.create(.box);
+        try page.tree.setRoot(root);
+        const second = try page.tree.create(.box);
+        try page.tree.append(root, second);
+    }
+
+    pub fn click(page: *guest.Page, node: view.NodeId) !void {
+        const t = &page.tree;
+        if (node == 1) {
+            // Two chains, each within the bound, one hung under the other.
+            var tops: [2]view.NodeId = undefined;
+            var ends: [2]view.NodeId = undefined;
+            for (&tops, &ends) |*top, *end| {
+                top.* = try t.create(.box);
+                end.* = top.*;
+                for (1..100) |_| {
+                    const next = try t.create(.box);
+                    try t.append(end.*, next);
+                    end.* = next;
+                }
+            }
+            try t.append(1, tops[0]);
+            try t.append(ends[0], tops[1]);
+        } else {
+            for (0..t.limits.max_ops + 1) |i| try t.set(2, &.{.{ .bold = i % 2 == 0 }});
+        }
+    }
+};
+
+test "a tree or a patch past a reader's bounds never reaches it" {
+    const gpa = testing.allocator;
+    const start = try startRecord(gpa, &.{});
+    defer gpa.free(start);
+    const Dp = guest.Driver(PastBounds);
+    {
+        // Too deep only once the batch is whole: the guest gives up rather than sending it.
+        var d = Dp.init(gpa);
+        defer d.deinit();
+        try testing.expectEqual(guest.CallResult.ok, d.start(start));
+        try testing.expectEqual(guest.CallResult.gave_up, d.input("\x04\x03\x01\x01\x01"));
+        try testing.expect(std.mem.indexOf(u8, d.output(), "TooDeep") != null);
+    }
+    {
+        // Too many operations: the tree itself is fine, so it goes whole.
+        var d = Dp.init(gpa);
+        defer d.deinit();
+        try testing.expectEqual(guest.CallResult.ok, d.start(start));
+        try testing.expectEqual(guest.CallResult.ok, d.input("\x04\x03\x01\x01\x02"));
+        var buf: [8]u32 = undefined;
+        try testing.expectEqualSlices(u32, &.{guest.output_tags.snapshot}, try tags(d.output(), &buf));
+    }
+}

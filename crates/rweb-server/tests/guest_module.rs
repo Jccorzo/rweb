@@ -625,6 +625,22 @@ async fn only_the_pages_a_guest_runs_load_the_shell_and_their_boot_data_names_it
     assert_eq!(frame, streamed, "the same frame as the stream's");
     assert_eq!(b64(&boot["guest"]["input"]), input.input);
 
+    // The same page driven by the server, which has the same module and shell: its first frame
+    // and nothing else. No guest runs it, and the shell cannot drive it.
+    let driving = Server::new(
+        bundle(),
+        ServerConfig::default()
+            .with_guest(module.clone())
+            .with_shell(shell.clone())
+            .with_page_runs(ACTIONS, Runs::Server),
+    )
+    .unwrap();
+    let html = html_of(&driving, "/orders/1/actions").await;
+    assert!(html.contains(&rweb_view::html::tree(&tree)), "{html}");
+    for shell_s in ["<script", "preload", "/_rweb/", "rweb-boot"] {
+        assert!(!html.contains(shell_s), "{shell_s}: {html}");
+    }
+
     // A document page, a scene, an error page: no script, no boot data.
     for (path, status) in [
         ("/orders", StatusCode::OK),

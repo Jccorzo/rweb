@@ -1,5 +1,6 @@
-//! The server under test: the orders example, started on an ephemeral loopback port (or one
-//! already running, given by address).
+//! The server under test: the orders example (or, for `--shell-check`, the Zig guest
+//! example), started on an ephemeral loopback port (or one already running, given by
+//! address).
 
 use std::net::SocketAddr;
 use std::path::Path;
@@ -111,10 +112,11 @@ impl Server {
     }
 }
 
-/// The address in the example's `serving the orders example on http://ADDR/orders` line.
+/// The address in an example's `serving the <name> example on http://ADDR/<path>` line.
 pub fn parse_listening(line: &str) -> Option<SocketAddr> {
-    let rest = line.strip_prefix("serving the orders example on http://")?;
-    let addr = rest.strip_suffix("/orders")?;
+    let rest = line.strip_prefix("serving the ")?;
+    let (_, url) = rest.split_once(" example on http://")?;
+    let (addr, _) = url.split_once('/')?;
     addr.parse().ok()
 }
 
@@ -127,6 +129,10 @@ mod tests {
         assert_eq!(
             parse_listening("serving the orders example on http://127.0.0.1:52011/orders"),
             Some("127.0.0.1:52011".parse().unwrap())
+        );
+        assert_eq!(
+            parse_listening("serving the zig guest example on http://127.0.0.1:52012/counter"),
+            Some("127.0.0.1:52012".parse().unwrap())
         );
         assert_eq!(parse_listening("serving the wasm shell from x"), None);
         assert_eq!(

@@ -1047,22 +1047,31 @@ impl GuestDriver {
         self.inner.borrow_mut().apply(GuestEvent::Stop(reason)) == Moved::Yes
     }
 
+    /// Compiles, instantiates and starts the guest, and resolves once its start call returned
+    /// or it stopped. The requests its start made are begun but not waited for: they are
+    /// [work](GuestDriver::has_work) for [`GuestDriver::settle`]. So an embedder that waits
+    /// for the first frame only calls this, rather than letting go of a `settle` that may be
+    /// in the middle of a later call. Resolves at once when the guest was started already or
+    /// something drives it.
+    pub async fn start(&self) {
+        {
+            let mut inner = self.inner.borrow_mut();
+            if inner.driving || !matches!(inner.state, GuestState::Verified | GuestState::Compiled)
+            {
+                return;
+            }
+            inner.driving = true;
+        }
+        let _driving = Driving(self.inner.clone());
+        self.boot().await;
+    }
+
     /// Drives the guest until it has nothing to do: compiles, instantiates and starts it the
     /// first time; delivers queued input (events, answers, a resync) in one call while it is
     /// idle; and waits for its requests' answers. Resolves when no input is queued and no
     /// request is waiting, or the guest stopped. A second call while one is driving resolves
     /// at once.
     pub async fn settle(&self) {
-        self.drive(false).await;
-    }
-
-    /// As [`GuestDriver::settle`], only until its start call returned (or it stopped): the
-    /// input it has by then waits for the next [`GuestDriver::settle`].
-    pub async fn start(&self) {
-        self.drive(true).await;
-    }
-
-    async fn drive(&self, only_start: bool) {
         {
             let mut inner = self.inner.borrow_mut();
             if inner.driving {
@@ -1086,7 +1095,6 @@ impl GuestDriver {
                 // Compiled is also a state `boot` passes through, but then this loop waits in
                 // `boot`: here it is a page made from a compiled module, not started yet.
                 GuestState::Verified | GuestState::Compiled => self.boot().await,
-                _ if only_start => return,
                 GuestState::Idle if has_input => self.deliver().await,
                 GuestState::Idle if has_flights => self.wait_for_answers().await,
                 // Nothing to do (or a state only `boot` and `deliver` pass through).

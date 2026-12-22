@@ -284,6 +284,12 @@ impl App {
         runs_under(&self.config, route)
     }
 
+    /// Whether a guest runs the page at `route`: an interactive page (one without data, whether
+    /// or not the server can render its first frame) that does not run on the server.
+    fn guest_runs(&self, route: &BoundRoute) -> bool {
+        route.meta.data.is_none() && self.runs(route) == Runs::Guest
+    }
+
     /// The current schema hash of server function `name`, if the app has it.
     fn schema(&self, name: &RpcName) -> Option<SchemaHash> {
         self.bundle
@@ -1074,11 +1080,7 @@ async fn document_page(
             .first_frame
             .and_then(|render| first_frame(app, pattern, render, raw, &loaded.props));
         // It loads the shell when a guest runs it and the server has a shell.
-        let shell = app
-            .config
-            .shell
-            .as_ref()
-            .filter(|_| route.meta.first_frame.is_some());
+        let shell = app.config.shell.as_ref().filter(|_| app.guest_runs(route));
         let offer = shell.and_then(|_| guest_offer(app, route, GuestBytes::Address));
         let input = match &offer {
             Some(offer) => match page_input(offer, &loaded.props) {
@@ -1651,7 +1653,7 @@ struct GuestOffer {
 /// where `bytes` says.
 fn guest_offer(app: &App, route: &BoundRoute, bytes: GuestBytes) -> Option<GuestOffer> {
     let module = app.config.guest.as_ref()?;
-    if !module.serves(route.pattern.as_str()) || app.runs(route) == Runs::Server {
+    if !module.serves(route.pattern.as_str()) || !app.guest_runs(route) {
         return None;
     }
     let d = module.description();
