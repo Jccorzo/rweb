@@ -2608,7 +2608,8 @@ async fn the_page_about_an_order_runs_as_a_guest(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn the_page_about_an_order_is_driven_by_its_server(cx: &mut TestAppContext) {
-    let (_server, origin, _clock) = serve_driving();
+    let (_rt, server, _clock) = serve_driving();
+    let origin = server.origin();
     let h = open(cx, network());
     h.update(cx, |w, cx| {
         w.submit(&format!("{origin}/orders/1/about"), cx)
