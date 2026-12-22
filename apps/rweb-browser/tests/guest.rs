@@ -627,6 +627,13 @@ fn orders_build() -> Option<Vec<u8>> {
 /// holds a snapshot showing "ok" (node 2) at 0, at 200 two `log` records: "hello", then a panic's "boom", and
 /// at 300 four bytes that are no record at all.
 fn hand_module(start: &str, input: &str) -> Vec<u8> {
+    hand_module_showing(&[], start, input)
+}
+
+/// [`hand_module`], with `snapshot` at 400: `$page` hands it over.
+fn hand_module_showing(snapshot: &[u8], start: &str, input: &str) -> Vec<u8> {
+    let page: String = snapshot.iter().map(|b| format!("\\{b:02x}")).collect();
+    let size = snapshot.len();
     let wat = format!(
         r#"(module
   (import "rweb" "output" (func $output (param i32 i32)))
@@ -634,9 +641,11 @@ fn hand_module(start: &str, input: &str) -> Vec<u8> {
   (data (i32.const 0) "\02\17\02\03\01\01\00\0e\01\01\02\03\02\02\00\08\03\02ok\0a\03\01\00\02")
   (data (i32.const 200) "\01\06\00hello\01\05\02boom")
   (data (i32.const 300) "\ff\ff\ff\ff")
+  (data (i32.const 400) "{page}")
   (func $snapshot (call $output (i32.const 0) (i32.const 25)))
   (func $logs (call $output (i32.const 200) (i32.const 15)))
   (func $garbage (call $output (i32.const 300) (i32.const 4)))
+  (func $page (call $output (i32.const 400) (i32.const {size})))
   (func (export "rweb_alloc") (param i32) (result i32) (i32.const 1024))
   (func (export "rweb_start") (param $ptr i32) (param $len i32) (result i32) {start})
   (func (export "rweb_input") (param $ptr i32) (param $len i32) (result i32) {input}))"#
@@ -1084,6 +1093,53 @@ fn a_guest_that_stops_keeps_its_last_frame_and_says_why_and_its_logs_reach_the_c
         ["out  hello", "err  panicked: boom"],
         "{console:#?}"
     );
+}
+
+// ---- what the browser carries out by itself -------------------------------------------------
+
+#[test]
+fn a_disclosure_needs_nothing_of_the_page_s_code_and_works_after_it_stopped() {
+    // A disclosure (2) of a box (4), and a button (5). The guest logs each time it is told
+    // anything, then traps.
+    let batch = rweb_view::encode(
+        &rweb_view::parse_ops(
+            "create 1 box\nroot 1\n\
+             create 2 disclosure fallback=box\nset 2 key=\"more\" toggles=\"details\"\ninsert 1 0 2\n\
+             create 4 box\nset 4 key=\"details\"\ninsert 1 1 4\n\
+             create 5 button fallback=box\nset 5 key=\"go\" clickable=true\ninsert 1 2 5",
+        )
+        .unwrap(),
+    );
+    // A snapshot's record: its tag, its length and the batch.
+    let mut record = vec![0x02];
+    leb(&mut record, batch.len());
+    record.extend_from_slice(&batch);
+    let module = hand_module_showing(
+        &record,
+        "(call $page) (i32.const 0)",
+        "(call $logs) (unreachable)",
+    );
+    let served = Served::start(offering(&support::server(), module));
+    let mut t = tab();
+    open(&mut t, &served, ACTIONS);
+    assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
+    let hidden = |t: &mut BrowserTab| {
+        let (frame, _) = element(t);
+        frame.hides(frame.find("details").unwrap().node())
+    };
+    // Closed until the user opens it. The page is not told.
+    assert!(hidden(&mut t));
+    drop(t.click("more").unwrap());
+    assert!(!hidden(&mut t));
+    assert!(!t.has_tasks());
+    assert!(Snapshot::of(&t).console_lines().is_empty());
+
+    click(&mut t, "go");
+    assert!(matches!(t.guest_phase(), Some(GuestPhase::Stopped(_))));
+    assert!(!hidden(&mut t));
+    drop(t.click("more").unwrap());
+    assert!(hidden(&mut t));
+    assert!(t.click("go").is_err());
 }
 
 // ---- closed or navigated while the module is fetched or compiled ----------------------------

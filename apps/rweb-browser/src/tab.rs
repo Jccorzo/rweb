@@ -111,7 +111,7 @@ use rweb_runtime::nav::{NavTarget, parse_url};
 use rweb_runtime::tab::{HeldRuns, NoGuest, TabError, TabState, View};
 use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{Diagnostic, PageId, Runtime, TabContext, TabHandle, TabId};
-use rweb_view::{Action, ControlValue, NodeId, Tree};
+use rweb_view::{Action, ControlKind, ControlValue, NodeId, Tree};
 use rweb_webview::surface::{Frame, NavigationRequest, SurfaceEvent};
 use rweb_webview::{
     BlockReason, Decision, FallbackRequest, Initiator, NavigationVerdict, RequestKind, SurfaceId,
@@ -1929,20 +1929,68 @@ impl BrowserTab {
     }
 
     fn page_element<R>(&self, id: &str, read: impl Fn(NodeId, &rweb_view::Node) -> R) -> Option<R> {
-        let find = |tree: &rweb_view::Tree| {
-            tree.walk()
-                .find(|(_, n, _)| n.props().key() == Some(id))
-                .map(|(node, n, _)| read(node, n))
+        let tree = self.drawn_tree()?;
+        tree.walk()
+            .find(|(_, n, _)| n.props().key() == Some(id))
+            .map(|(node, n, _)| read(node, n))
+    }
+
+    /// The tree of the page last drawn: the first frame's while it shows, or the guest's.
+    fn drawn_tree(&self) -> Option<Rc<rweb_view::Tree>> {
+        let framed = {
+            let cell = self.guest.borrow();
+            cell.frame_shown()
+                .map(|(_, tree)| tree)
+                .or_else(|| cell.frame_inert().map(|(_, tree, _)| tree))
         };
-        let cell = self.guest.borrow();
-        if let Some((_, tree)) = cell
-            .frame_shown()
-            .or_else(|| cell.frame_inert().map(|(page, tree, _)| (page, tree)))
-        {
-            return find(&tree);
+        framed.or_else(|| self.guest_page().map(|guest| guest.tree()))
+    }
+
+    /// Whether node `node` of the page last drawn is a disclosure.
+    fn is_disclosure(&self, node: NodeId) -> bool {
+        self.drawn_tree().is_some_and(|tree| {
+            tree.get(node)
+                .is_some_and(|n| ControlKind::of(n.kind()) == Some(ControlKind::Disclosure))
+        })
+    }
+
+    /// Opens or closes what disclosure `node` toggles. The browser does it by itself, so it does
+    /// it whatever became of the page's code: before it runs, while it runs and once it stopped,
+    /// or could not run. The page is told if it runs and asks to be.
+    fn disclose(&mut self, node: NodeId) -> Result<Tasks, Diagnostic> {
+        let action = Action::Toggle(node);
+        let refused = |why: String| Diagnostic::general("view", why);
+        let framed = {
+            let cell = self.guest.borrow();
+            cell.frame_shown().is_some() || cell.frame_inert().is_some()
+        };
+        let toggled = if framed {
+            let mut cell = self.guest.borrow_mut();
+            let epoch = cell.epoch();
+            if cell.advance(epoch, GuestMove::Frame(FrameMove::Act(action))) {
+                Ok(())
+            } else {
+                Err(refused("the page did not take that".to_owned()))
+            }
+        } else if let Some(guest) = self.guest_page() {
+            match guest.driver().act(action) {
+                // A page that stopped has nobody to tell.
+                Ok(told) if told || guest.state().stopped().is_some() => Ok(()),
+                Ok(_) => Err(refused(
+                    "the event was not queued: too many wait".to_owned(),
+                )),
+                Err(e) => Err(refused(e.to_string())),
+            }
+        } else {
+            Err(refused("the page has no controls".to_owned()))
+        };
+        match toggled {
+            Ok(()) => Ok(self.tasks()),
+            Err(d) => {
+                self.diagnose([d.clone()]);
+                Err(d)
+            }
         }
-        drop(cell);
-        self.guest_page().and_then(|guest| find(&guest.tree()))
     }
 
     /// Clicks the element with id `id` of the page last drawn ([`BrowserTab::click_node`]).
@@ -1974,6 +2022,9 @@ impl BrowserTab {
     /// [`BrowserTab::tasks_done`]). A node no longer in the page, or one without a handler, is
     /// a diagnostic and runs nothing.
     pub fn click_node(&mut self, node: NodeId) -> Result<Tasks, Diagnostic> {
+        if self.is_disclosure(node) {
+            return self.disclose(node);
+        }
         // A page whose guest could not run does nothing on a click, and queues none.
         if self.guest_failure().is_some() {
             let d =
@@ -2056,6 +2107,11 @@ impl BrowserTab {
     /// past its bounds) is a diagnostic and changes nothing; the tasks the events wake, as a
     /// future for the window to drive.
     pub fn act(&mut self, action: Action) -> Result<Tasks, Diagnostic> {
+        if let Action::Toggle(node) | Action::Activate(node) = action
+            && self.is_disclosure(node)
+        {
+            return self.disclose(node);
+        }
         if self.guest_failure().is_some() {
             let d =
                 Diagnostic::general("guest", "the page does not respond: its module did not run");

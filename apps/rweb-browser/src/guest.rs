@@ -166,7 +166,9 @@ use rweb_runtime::tab::FirstFrame;
 use rweb_runtime::{PageId, Runtime, TabContext, TabId};
 use rweb_view::control::submitter;
 use rweb_view::guest::CONTRACT;
-use rweb_view::{Action, BatchKind, ControlError, Controls, Left, Limits, NodeId, Tree};
+use rweb_view::{
+    Action, BatchKind, ControlError, Controls, Element, Left, Limits, NodeId, NodeKind, Tree,
+};
 
 /// The step a guest failed at before it ran.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -565,7 +567,8 @@ pub enum FrameMove {
     /// A click on node `node` of the frame shown.
     Click(NodeId),
     /// What the user did on the frame shown's controls: it changes them, or (a submit, a
-    /// click on a button) waits as a click.
+    /// click on a button) waits as a click. On a frame that is not interactive only a disclosure
+    /// is taken.
     Act(Action),
     /// What produces the page takes over: `first` is what it first shows.
     TakeOver {
@@ -1094,6 +1097,17 @@ impl GuestCell {
                         }
                         _ => return Advanced::Refused,
                     },
+                    Err(_) => return Advanced::Refused,
+                }
+            }
+            // Nobody runs the page: what shows and hides without it still does.
+            (Framing::Inert { tree, controls, .. }, FrameMove::Act(Action::Toggle(node)))
+                if tree
+                    .get(node)
+                    .is_some_and(|n| n.kind() == NodeKind::Known(Element::Disclosure)) =>
+            {
+                match controls.act(tree, Action::Toggle(node), &Limits::DEFAULT) {
+                    Ok(_) => Advanced::Done,
                     Err(_) => return Advanced::Refused,
                 }
             }
@@ -1878,6 +1892,46 @@ mod tests {
             step,
             reason: "no".into(),
         }
+    }
+
+    #[test]
+    fn a_disclosure_works_on_a_frame_nobody_runs_and_nothing_else_does() {
+        let bytes = rweb_view::encode(
+            &rweb_view::parse_ops(
+                "create 1 box\nroot 1\n\
+                 create 2 disclosure fallback=box\nset 2 toggles=\"more\"\ninsert 1 0 2\n\
+                 create 3 box\nset 3 key=\"more\"\ninsert 1 1 3\n\
+                 create 4 checkbox fallback=box\ninsert 1 2 4",
+            )
+            .unwrap(),
+        );
+        let mut tree = Tree::new();
+        tree.apply_snapshot(&bytes, &Limits::DEFAULT).unwrap();
+        let (mut cell, epoch) = announced();
+        let frame = FrameMove::Arrive {
+            frame: FirstFrame {
+                page: PageId(7),
+                bytes: bytes.into(),
+            },
+            tree: Rc::new(tree),
+            max_clicks: 4,
+        };
+        assert!(cell.advance(epoch, GuestMove::Frame(frame)));
+        let act =
+            |cell: &mut GuestCell, a| cell.advance(epoch, GuestMove::Frame(FrameMove::Act(a)));
+        // While the frame waits for its guest, and once that could not run.
+        assert!(act(&mut cell, Action::Toggle(node(2))));
+        assert!(cell.advance(epoch, GuestMove::Fetch(Awaiting::Address)));
+        assert!(cell.advance(epoch, fail(GuestStep::Fetch)));
+        let hidden = |cell: &GuestCell| {
+            let (_, tree, controls) = cell.frame_inert().unwrap();
+            controls.hidden(&tree).len()
+        };
+        assert_eq!(hidden(&cell), 0);
+        assert!(act(&mut cell, Action::Toggle(node(2))));
+        assert_eq!(hidden(&cell), 1);
+        assert!(!act(&mut cell, Action::Toggle(node(4))));
+        assert!(!act(&mut cell, Action::Activate(node(2))));
     }
 
     #[test]

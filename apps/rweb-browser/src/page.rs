@@ -17,6 +17,10 @@
 //! browser owns ([`rweb_view::Controls`]): a frame carries it with the tree
 //! ([`PageFrame::shown`]).
 //!
+//! What a page declares and the browser carries out (section 16) is drawn from the same two: what
+//! differs in a node's look while the pointer is over it, while it is pressed, has the focus or is
+//! disabled ([`StateLooks`]), and which nodes a closed disclosure hides ([`PageFrame::hides`]).
+//!
 //! A paragraph or heading (section 15) is one text: its runs flow and wrap together
 //! ([`runs`]), with white space collapsed as HTML collapses it. A link says where it leads
 //! ([`Draw::Link`], [`Run::href`]): the browser follows it as it follows a document's, with
@@ -25,9 +29,11 @@
 //! The tree enforces the bounds (depth, nodes, text and bytes), so a hostile page cannot
 //! exhaust the stack or the layout engine: a render past one never reaches the tree.
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use rweb_view::vocab::{self, Align, Cursor, Role};
+use rweb_view::behaviour::StateStyle;
+use rweb_view::vocab::{self, Align, Cursor, Role, State};
 use rweb_view::{
     BatchKind, ControlKind, ControlValue, Controls, Element, Limits, Node, NodeId, NodeKind, Props,
     Tree,
@@ -60,6 +66,8 @@ pub struct PageFrame {
     tree: Rc<Tree>,
     /// The user's side of its controls.
     controls: Controls,
+    /// What its closed disclosures hide.
+    hidden: Rc<BTreeSet<NodeId>>,
     /// Whether what produces the page takes what the user does.
     interactive: bool,
 }
@@ -82,6 +90,7 @@ impl PageFrame {
     /// The frame of `tree`, whose controls show `controls`: the user's state.
     pub fn with_controls(tree: Rc<Tree>, controls: Controls) -> Self {
         Self {
+            hidden: Rc::new(controls.hidden(&tree)),
             tree,
             controls,
             interactive: true,
@@ -114,6 +123,12 @@ impl PageFrame {
     /// uses): the user's state, or the page's where it wrote last.
     pub fn shown(&self, node: NodeId) -> Option<ControlValue> {
         self.controls.shown(&self.tree, node)
+    }
+
+    /// Whether node `node`, with everything in it, is not drawn: the disclosure that toggles it
+    /// is closed ([`Controls::hidden`], the one definition every reader uses).
+    pub fn hides(&self, node: NodeId) -> bool {
+        self.hidden.contains(&node)
     }
 
     /// The box with id `key` (`.id(..)`), the first in document order.
@@ -504,6 +519,41 @@ impl BoxStyle {
     }
 }
 
+/// How a node's look differs in each state, over its [`BoxStyle`] (`docs/VIEW.md`, section 16):
+/// what the window gives its toolkit, which knows when each holds and lays them over each other in
+/// the vocabulary's order ([`State::ALL`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StateLooks {
+    /// Always: what the page declares for the disabled state, on a node the user cannot use.
+    pub always: StateStyle,
+    /// While it has the focus and the browser shows that.
+    pub focus: StateStyle,
+    /// While the pointer is over it.
+    pub hover: StateStyle,
+    /// While it is pressed.
+    pub pressed: StateStyle,
+}
+
+impl StateLooks {
+    /// The looks of `node`.
+    pub fn of(node: &Node) -> Self {
+        let laid = |state: Option<State>| {
+            StateStyle::laid(node.kind(), node.props(), |s| Some(s) == state)
+        };
+        Self {
+            always: laid(None),
+            focus: laid(Some(State::Focus)),
+            hover: laid(Some(State::Hover)),
+            pressed: laid(Some(State::Pressed)),
+        }
+    }
+
+    /// Whether the node looks the same in every state.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -767,6 +817,62 @@ mod tests {
         for id in 1..=10 {
             assert_eq!(is_control(node(id).kind()), controls.contains(&id), "{id}");
         }
+    }
+
+    #[test]
+    fn a_node_looks_as_its_page_declared_in_the_states_it_can_be_in() {
+        let t = tree(
+            "create 1 box\nroot 1\nset 1 hover_background=#eeeeeeff pressed_opacity=80\n\
+             create 2 button fallback=box\nset 2 focus_text_color=#0000ffff \
+             disabled_opacity=40\ninsert 1 0 2\n\
+             create 3 button fallback=box\nset 3 pending=true hover_background=#eeeeeeff \
+             disabled_opacity=40\ninsert 1 1 3\n\
+             create 4 box\ninsert 1 2 4",
+        );
+        let looks = |id: u32| StateLooks::of(t.get(NodeId::new(id).unwrap()).unwrap());
+        let color = |c| Some(rweb_view::Color::from_rgba(c));
+        let none = StateStyle::default();
+        let one = looks(1);
+        assert_eq!(one.hover.background, color(0xeeee_eeff));
+        assert_eq!(one.pressed.opacity, Some(80));
+        assert_eq!((one.always, one.focus), (none, none));
+        // Declared for a state it is not in: not drawn.
+        let two = looks(2);
+        assert_eq!(two.focus.text_color, color(0x0000_ffff));
+        assert_eq!(two.always, none);
+        // Busy: the disabled state, whatever else is said to hold.
+        let three = looks(3);
+        assert_eq!(three.always.opacity, Some(40));
+        for look in [three.focus, three.hover, three.pressed] {
+            assert_eq!(look, three.always);
+        }
+        assert!(looks(4).is_empty() && !three.is_empty());
+    }
+
+    #[test]
+    fn a_closed_disclosure_hides_what_it_toggles() {
+        let t = Rc::new(tree(
+            "create 1 box\nroot 1\n\
+             create 2 disclosure fallback=box\nset 2 checked=true toggles=\"more\"\ninsert 1 0 2\n\
+             create 3 box\nset 3 key=\"more\"\ninsert 1 1 3",
+        ));
+        let (button, more) = (NodeId::new(2).unwrap(), NodeId::new(3).unwrap());
+        assert_eq!(
+            draw(t.get(button).unwrap()),
+            Draw::Disclosure {
+                style: BoxStyle::default(),
+                disabled: false
+            }
+        );
+        assert!(is_control(t.get(button).unwrap().kind()));
+        let f = PageFrame::new(t.clone());
+        assert!(!f.hides(more) && !f.hides(button));
+        let mut controls = f.controls().clone();
+        controls
+            .act(&t, rweb_view::Action::Toggle(button), &Limits::DEFAULT)
+            .unwrap();
+        let f = PageFrame::with_controls(t, controls);
+        assert!(f.hides(more) && !f.hides(button));
     }
 
     #[test]
