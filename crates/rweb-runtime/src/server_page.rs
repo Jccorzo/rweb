@@ -13,8 +13,8 @@
 //! # The exchange, on this side
 //!
 //! One request at a time (the driver makes one call at a time; clicks made meanwhile wait in
-//! its queue and go together in the next), numbered from 1. The instance's [`Exchange`] has one
-//! home and one mover ([`Remote::set`]):
+//! its queue and go together in the next), numbered from 1. The instance's `Exchange` has one
+//! home and one mover (`Remote::set`):
 //!
 //! ```text
 //!   Idle ──call(input)──▶ Answering(seq, try 1) ──output──▶ Answering   (handed to the driver)

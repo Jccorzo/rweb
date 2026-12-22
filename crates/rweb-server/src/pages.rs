@@ -26,7 +26,7 @@
 //! ```
 //!
 //! An ended instance is gone from the table: its token is unknown from then on
-//! ([`STATUS_UNKNOWN_PAGE`]). [`Instance::apply`] is the one place an instance's phase moves.
+//! ([`STATUS_UNKNOWN_PAGE`]). `Instance::apply` is the one place an instance's phase moves.
 //! Time is one injected clock ([`PageClock`]).
 //!
 //! # Sequence numbers
