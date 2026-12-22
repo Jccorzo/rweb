@@ -37,6 +37,9 @@
 //!   (reserved) ──connected, HTTP/1.1──▶ InUse ──answer read to its end──▶ Idle
 //!   Idle ──checked out──▶ InUse                Idle ──past the idle timeout──▶ (closed)
 //!   (reserved) ──connected, HTTP/2──▶ Shared   Shared ──idle timeout, unused──▶ (closed)
+//!   (none) ──the user may go there──▶ Ahead, opening ──open──▶ Ahead, open
+//!   Ahead, open ──a request takes it──▶ InUse (HTTP/1.1) or Shared (HTTP/2)
+//!   Ahead, open ──past the idle timeout──▶ (closed)
 //!   any ──driver ended, request failed, timed out or given up, answer dropped early,
 //!         its site's data cleared──▶ (closed)
 //! ```
@@ -54,7 +57,7 @@
 //! - **What shares a connection**: only requests to the same origin with credentials (page
 //!   loads, fetches ahead, module and asset fetches, server calls). A request with
 //!   `Credentials::Omit` always gets a connection of its own, so nothing a credentialed
-//!   request opened carries it.
+//!   request opened, or that was opened ahead of one, carries it.
 //! - **Sending again**: a request that fails on a kept connection is sent once more, on a new
 //!   one, only when no byte of its answer had come and either nothing of it was sent (the
 //!   connection was found closed) or it is repeatable: a `GET`, or a server call marked
@@ -63,6 +66,19 @@
 //!
 //! Each response says whether it came on a kept connection ([`Response::reused`]); the
 //! transfer log and devtools show it. [`NativeFetcher::pool`] counts the connections.
+//!
+//! # Connections opened ahead
+//!
+//! [`Fetcher::connect_ahead`] opens a connection to an origin the user may go to, so that the
+//! request that follows finds it open: name resolution, TCP and TLS, and nothing else. No
+//! request, no cookie and no byte of HTTP goes with it (what HTTP/2 says unasked is held back
+//! until a request takes the connection), and no TLS session is offered, for a session names
+//! the user as a cookie does. The connection is an entry of the pool from its start: a request
+//! that comes while it opens waits for it, and opens its own if it fails; one that no request
+//! takes closes after the idle timeout. It is never tried again. At most
+//! [`max_ahead`](NativeLimits::max_ahead) wait at once, at most
+//! [`max_ahead_per_minute`](NativeLimits::max_ahead_per_minute) are opened in a minute, and
+//! only within the pool's own bounds ([`NotConnected`] says what refused one).
 //!
 //! # TLS sessions
 //!
@@ -121,9 +137,10 @@
 //! The futures need a tokio runtime with IO and time enabled (current-thread is enough):
 //! connections are driven on it with `tokio::spawn`.
 
+mod cork;
 mod sessions;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -142,17 +159,19 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use rustls::pki_types::{CertificateDer, ServerName};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
+use tokio::sync::watch;
 use tokio::time::{Instant, Sleep};
 
 use rweb_protocol::cookie::CookieUrl;
 
 use crate::cookies::{CookieJar, SiteData};
 use crate::transport::{
-    Body, Credentials, FetchError, Fetcher, LocalFuture, Method, Request, Response,
+    Body, Credentials, FetchError, Fetcher, LocalFuture, Method, NotConnected, Request, Response,
 };
 
+use cork::{Cork, Corked};
 pub use sessions::SessionCounts;
-use sessions::SessionStore;
+use sessions::{Offers, SessionStore};
 
 /// The native fetcher's bounds and timeouts. Start from [`NativeLimits::DEFAULT`] and change
 /// fields with the `with_*` methods; fields may be added in later versions.
@@ -181,8 +200,14 @@ pub struct NativeLimits {
     pub max_connections_per_origin: usize,
     /// Most connections kept open in all.
     pub max_connections: usize,
-    /// How long a kept connection may go unused before it is closed.
+    /// How long a kept connection may go unused before it is closed; one opened ahead of a
+    /// request too.
     pub idle_timeout: Duration,
+    /// Most connections opened ahead of a request that no request has taken yet, open or being
+    /// opened (0 opens none).
+    pub max_ahead: usize,
+    /// Most connections opened ahead of a request in any minute.
+    pub max_ahead_per_minute: usize,
     /// Most TLS 1.3 tickets kept for one origin; the oldest goes first. (0 keeps nothing to
     /// resume.)
     pub max_sessions_per_origin: usize,
@@ -199,7 +224,8 @@ impl NativeLimits {
     /// The defaults: 64 MiB bodies, 64 KiB heads of at most 100 header fields, 5 redirects;
     /// 15 s to connect, 10 s for the TLS handshake, 60 s for the response head and 60 s between
     /// body chunks; 6 kept connections per origin and 32 in all, each closed after 30 s
-    /// unused; 4 TLS tickets per origin, 256 session entries and 1 MiB of them in all, each kept for an hour.
+    /// unused; 4 connections opened ahead and not used yet, 12 opened ahead in a minute; 4 TLS
+    /// tickets per origin, 256 session entries and 1 MiB of them in all, each kept for an hour.
     pub const DEFAULT: Self = Self {
         max_body_bytes: 64 * 1024 * 1024,
         max_header_bytes: 64 * 1024,
@@ -212,6 +238,8 @@ impl NativeLimits {
         max_connections_per_origin: 6,
         max_connections: 32,
         idle_timeout: Duration::from_secs(30),
+        max_ahead: 4,
+        max_ahead_per_minute: 12,
         max_sessions_per_origin: 4,
         max_sessions: 256,
         max_session_bytes: 1024 * 1024,
@@ -292,6 +320,20 @@ impl NativeLimits {
     #[must_use]
     pub const fn with_idle_timeout(mut self, d: Duration) -> Self {
         self.idle_timeout = d;
+        self
+    }
+
+    /// With a different `max_ahead` (0 opens no connection ahead of a request).
+    #[must_use]
+    pub const fn with_max_ahead(mut self, n: usize) -> Self {
+        self.max_ahead = n;
+        self
+    }
+
+    /// With a different `max_ahead_per_minute`.
+    #[must_use]
+    pub const fn with_max_ahead_per_minute(mut self, n: usize) -> Self {
+        self.max_ahead_per_minute = n;
         self
     }
 
@@ -474,6 +516,12 @@ impl Fetcher for NativeFetcher {
         let cookies = self.cookies.clone();
         Box::pin(async move { fetch(&shared, cookies.as_ref(), request).await })
     }
+
+    fn connect_ahead(&self, url: &str) -> LocalFuture<Result<(), NotConnected>> {
+        let shared = self.shared.clone();
+        let url = url.to_owned();
+        Box::pin(async move { connect_ahead(&shared, &url).await })
+    }
 }
 
 /// What clones of one fetcher share.
@@ -494,13 +542,17 @@ impl Shared {
             .get_or_init(|| tls_config(&self.config.roots))
             .clone()
             .map_err(|e| FetchError(format!("`{url}`: TLS is not available: {e}")))?;
-        if let Purpose::Anonymous = purpose {
-            return Ok(base);
-        }
+        let offers = match purpose {
+            Purpose::Anonymous => return Ok(base),
+            Purpose::Request(_) => Offers::Sessions,
+            Purpose::Ahead(_) => Offers::Nothing,
+        };
         // A session is resumed only under the certificate verifier it was made with: the copy
         // shares it.
         let mut config = rustls::ClientConfig::clone(&base);
-        config.resumption = self.sessions.resumption(&url.origin, &self.config.limits);
+        config.resumption = self
+            .sessions
+            .resumption(&url.origin, offers, &self.config.limits);
         Ok(Arc::new(config))
     }
 }
@@ -901,6 +953,8 @@ type ConnId = u64;
 /// request, timed out one, or sat idle past [`NativeLimits::idle_timeout`] is no longer in the
 /// pool: closed is the absence of an entry.
 enum ConnState {
+    /// Opened ahead of a request, which has not come yet.
+    Ahead(Ahead),
     /// HTTP/1.1 between two requests: the next request to its origin takes it, newest first.
     Idle {
         /// What sends on it.
@@ -922,6 +976,21 @@ enum ConnState {
     },
 }
 
+/// How a connection opened ahead of a request stands, until one takes it.
+enum Ahead {
+    /// DNS, TCP and TLS are under way. A request to its origin waits for the end of it: the
+    /// sender goes when this state does, whichever way it ends, and that wakes them.
+    Opening(watch::Sender<()>),
+    /// Open, with nothing but the handshake sent on it: the first request to its origin takes
+    /// it, and it expires as an idle connection does.
+    Open {
+        /// The connection.
+        conn: NewConn,
+        /// Since when it waits.
+        since: Instant,
+    },
+}
+
 /// One pooled connection.
 struct Pooled {
     origin: Origin,
@@ -935,13 +1004,25 @@ struct Pooled {
 struct Pool {
     conns: BTreeMap<ConnId, Pooled>,
     next_id: ConnId,
+    /// When the connections opened ahead within the last minute were started, oldest first.
+    ahead: VecDeque<Instant>,
 }
+
+/// What [`NativeLimits::max_ahead_per_minute`] counts over.
+const MINUTE: Duration = Duration::from_secs(60);
 
 /// A move of the pool.
 enum PoolMove<'a> {
     /// A request to `origin` wants a kept connection: the origin's HTTP/2 connection, or its
-    /// newest idle HTTP/1.1 one (which becomes in use). Expired and closed entries go first.
+    /// newest waiting one (an HTTP/1.1 one becomes in use; an HTTP/2 one opened ahead becomes
+    /// the origin's shared one). When there is none but one is being opened ahead, the request
+    /// waits for it. Expired and closed entries go first.
     Checkout(Origin),
+    /// The user may go to `origin`: a connection to it is opened ahead, unless it has one a
+    /// request could take, or a bound says no.
+    OpenAhead(Origin),
+    /// The connection `id` opened ahead is open.
+    Opened(ConnId, NewConn),
     /// A request to `origin` opens a new connection: it is pooled (in use) when the bounds
     /// allow, else it carries that one request and closes.
     Reserve(Origin),
@@ -961,7 +1042,7 @@ enum PoolMove<'a> {
     Closed(ConnId),
     /// Connection `id`'s idle time may be over: it closes if it is (evaluated now). An
     /// HTTP/1.1 connection only while it is still idle since the given instant (a request that
-    /// took it and gave it back started a new idle time).
+    /// took it and gave it back started a new idle time); one opened ahead likewise.
     Expire(ConnId, Option<Instant>),
     /// The data of this host was cleared (of every host, for `None`): its connections leave.
     /// Those carrying a request close after its answer.
@@ -978,6 +1059,11 @@ enum PoolOutcome {
     Reserved(Option<ConnId>),
     /// The connection is still in the pool: check its idle time again at this instant.
     Recheck(Instant),
+    /// A connection to the request's origin is being opened ahead: this is woken (its sender
+    /// goes) once that ended.
+    Wait(watch::Receiver<()>),
+    /// No connection is opened ahead.
+    Refused(NotConnected),
 }
 
 /// A kept connection handed to a request.
@@ -1015,23 +1101,94 @@ impl Pool {
                     .conns
                     .iter()
                     .filter_map(|(id, c)| match &c.state {
-                        ConnState::Idle { since, .. } if c.origin == origin => Some((*since, *id)),
+                        ConnState::Idle { since, .. }
+                        | ConnState::Ahead(Ahead::Open { since, .. })
+                            if c.origin == origin =>
+                        {
+                            Some((*since, *id))
+                        }
                         _ => None,
                     })
                     .max();
                 let Some((_, id)) = newest else {
-                    return PoolOutcome::None;
+                    let opening = self.conns.values().find_map(|c| match &c.state {
+                        ConnState::Ahead(Ahead::Opening(end)) if c.origin == origin => Some(end),
+                        _ => None,
+                    });
+                    return match opening {
+                        Some(end) => PoolOutcome::Wait(end.subscribe()),
+                        None => PoolOutcome::None,
+                    };
                 };
                 let Some(c) = self.conns.get_mut(&id) else {
                     return PoolOutcome::None;
                 };
                 match std::mem::replace(&mut c.state, ConnState::InUse) {
-                    ConnState::Idle { sender, read, .. } => {
-                        PoolOutcome::Kept(Kept::Http1 { id, sender, read })
+                    ConnState::Idle { sender, read, .. }
+                    | ConnState::Ahead(Ahead::Open {
+                        conn: NewConn::Http1 { sender, read },
+                        ..
+                    }) => PoolOutcome::Kept(Kept::Http1 { id, sender, read }),
+                    ConnState::Ahead(Ahead::Open {
+                        conn: NewConn::Http2 { sender, cork },
+                        ..
+                    }) => {
+                        if let Some(cork) = cork {
+                            cork.pull();
+                        }
+                        c.state = ConnState::Shared {
+                            sender: sender.clone(),
+                            last_used: now,
+                        };
+                        PoolOutcome::Kept(Kept::Http2 { id, sender })
                     }
                     _ => PoolOutcome::None,
                 }
             }
+            PoolMove::OpenAhead(origin) => {
+                self.sweep(now, limits);
+                while self
+                    .ahead
+                    .front()
+                    .is_some_and(|at| now.duration_since(*at) >= MINUTE)
+                {
+                    self.ahead.pop_front();
+                }
+                let connected = self
+                    .conns
+                    .values()
+                    .any(|c| c.origin == origin && !matches!(c.state, ConnState::InUse));
+                let unused = self
+                    .conns
+                    .values()
+                    .filter(|c| matches!(c.state, ConnState::Ahead(_)))
+                    .count();
+                let refused = if connected {
+                    Some(NotConnected::Connected)
+                } else if unused >= limits.max_ahead {
+                    Some(NotConnected::Busy)
+                } else if self.ahead.len() >= limits.max_ahead_per_minute {
+                    Some(NotConnected::TooMany)
+                } else if !self.has_room(&origin, limits) {
+                    Some(NotConnected::PoolFull)
+                } else {
+                    None
+                };
+                if let Some(why) = refused {
+                    return PoolOutcome::Refused(why);
+                }
+                self.ahead.push_back(now);
+                let (end, _) = watch::channel(());
+                let id = self.insert(origin, ConnState::Ahead(Ahead::Opening(end)));
+                PoolOutcome::Reserved(Some(id))
+            }
+            PoolMove::Opened(id, conn) => match self.conns.get_mut(&id) {
+                Some(c) if matches!(c.state, ConnState::Ahead(Ahead::Opening(_))) => {
+                    c.state = ConnState::Ahead(Ahead::Open { conn, since: now });
+                    PoolOutcome::Recheck(now + limits.idle_timeout)
+                }
+                _ => PoolOutcome::None,
+            },
             PoolMove::Reserve(origin) => {
                 self.sweep(now, limits);
                 if !self.has_room(&origin, limits) {
@@ -1074,9 +1231,9 @@ impl Pool {
             }
             PoolMove::Expire(id, stamp) => {
                 let deadline = match self.conns.get(&id).map(|c| &c.state) {
-                    Some(ConnState::Idle { since, .. }) if Some(*since) == stamp => {
-                        *since + limits.idle_timeout
-                    }
+                    Some(
+                        ConnState::Idle { since, .. } | ConnState::Ahead(Ahead::Open { since, .. }),
+                    ) if Some(*since) == stamp => *since + limits.idle_timeout,
                     Some(ConnState::Shared { last_used, .. }) => *last_used + limits.idle_timeout,
                     _ => return PoolOutcome::None,
                 };
@@ -1110,6 +1267,10 @@ impl Pool {
     /// Drops the entries whose idle time is over or whose connection closed.
     fn sweep(&mut self, now: Instant, limits: &NativeLimits) {
         self.conns.retain(|_, c| match &c.state {
+            ConnState::Ahead(Ahead::Opening(_)) => true,
+            ConnState::Ahead(Ahead::Open { conn, since }) => {
+                !conn.is_closed() && *since + limits.idle_timeout > now
+            }
             ConnState::Idle { sender, since, .. } => {
                 !sender.is_closed() && *since + limits.idle_timeout > now
             }
@@ -1125,6 +1286,7 @@ impl Pool {
         let mut counts = PoolCounts::default();
         for c in self.conns.values() {
             match c.state {
+                ConnState::Ahead(_) => counts.ahead += 1,
                 ConnState::Idle { .. } => counts.idle += 1,
                 ConnState::InUse => counts.in_use += 1,
                 ConnState::Shared { .. } => counts.shared += 1,
@@ -1137,6 +1299,8 @@ impl Pool {
 /// How many connections a [`NativeFetcher`] keeps, by state ([`NativeFetcher::pool`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PoolCounts {
+    /// Connections opened (or being opened) ahead of a request that has not come yet.
+    pub ahead: usize,
     /// HTTP/1.1 connections waiting for their origin's next request.
     pub idle: usize,
     /// HTTP/1.1 connections carrying a request (or being opened).
@@ -1332,6 +1496,40 @@ impl Drop for Place<'_> {
     }
 }
 
+/// Opens a connection to `url`'s origin ahead of a request, into the pool (see
+/// [`Fetcher::connect_ahead`] and the module documentation).
+async fn connect_ahead(shared: &Shared, url: &str) -> Result<(), NotConnected> {
+    let limits = &shared.config.limits;
+    let target = Target::parse(url).map_err(NotConnected::Failed)?;
+    let open = PoolMove::OpenAhead(target.origin.clone());
+    let id = match pool_apply(&shared.pool, open, limits) {
+        PoolOutcome::Reserved(Some(id)) => id,
+        PoolOutcome::Refused(why) => return Err(why),
+        _ => return Err(NotConnected::PoolFull),
+    };
+    let place = Place {
+        shared,
+        id: Some(id),
+    };
+    let conn = connect(shared, &target, Purpose::Ahead(id))
+        .await
+        .map_err(NotConnected::Failed)?;
+    place.filled();
+    let since = Instant::now();
+    let opened = lock(&shared.pool).apply(PoolMove::Opened(id, conn), since, limits);
+    match opened {
+        PoolOutcome::Recheck(deadline) => {
+            let pool = Arc::downgrade(&shared.pool);
+            tokio::spawn(expire_later(pool, id, Some(since), deadline, *limits));
+            Ok(())
+        }
+        // The server closed it at once, or the site's data was cleared meanwhile.
+        _ => Err(NotConnected::Failed(FetchError(format!(
+            "`{target}`: the connection closed"
+        )))),
+    }
+}
+
 /// Whether `request` may be sent again after a kept connection failed it before any byte of
 /// its answer arrived: a `GET`, or a call its sender marked idempotent.
 fn repeatable(request: &Request) -> bool {
@@ -1340,7 +1538,8 @@ fn repeatable(request: &Request) -> bool {
 
 /// One request and its response head, and whether it went on a connection that was open
 /// already: on the origin's kept connection if there is one (and the request carries the
-/// origin's credentials), else on a new one.
+/// origin's credentials), on the one being opened ahead if that is under way, else on a new
+/// one.
 async fn exchange(
     shared: &Shared,
     target: &Target,
@@ -1352,8 +1551,17 @@ async fn exchange(
     // connection with anything: it is not the origin's own traffic.
     let pooled = request.credentials != Credentials::Omit;
     if pooled {
-        let checkout = PoolMove::Checkout(target.origin.clone());
-        let kept = pool_apply(&shared.pool, checkout, limits);
+        let checkout = || {
+            let checkout = PoolMove::Checkout(target.origin.clone());
+            pool_apply(&shared.pool, checkout, limits)
+        };
+        let mut kept = checkout();
+        if let PoolOutcome::Wait(mut opening) = kept {
+            // Resolves when its sender goes. Waited for once: if that connection failed, or
+            // another request took it, this one opens its own.
+            let _ = opening.changed().await;
+            kept = checkout();
+        }
         let failure = match kept {
             PoolOutcome::Kept(Kept::Http2 { id, mut sender }) => {
                 match send_h2(&mut sender, target, request, cookie, limits).await {
@@ -1403,7 +1611,7 @@ async fn exchange(
         NewConn::Http1 { sender, read } => {
             send_h1(shared, sender, read, id, target, request, cookie).await
         }
-        NewConn::Http2 { mut sender } => {
+        NewConn::Http2 { mut sender, .. } => {
             if let Some(id) = id {
                 let shares = PoolMove::Shared(id, sender.clone());
                 pool_apply(&shared.pool, shares, limits);
@@ -1609,8 +1817,8 @@ impl Drop for Lease {
     }
 }
 
-/// Waits until `deadline`, then asks the pool whether connection `id` (idle since `since`,
-/// or an HTTP/2 one) has been idle long enough to close; again at the later
+/// Waits until `deadline`, then asks the pool whether connection `id` (idle or opened ahead
+/// since `since`, or an HTTP/2 one) has been idle long enough to close; again at the later
 /// deadline the pool gives, until it closed or a request took it.
 async fn expire_later(
     pool: Weak<Mutex<Pool>>,
@@ -1750,6 +1958,9 @@ enum Purpose {
     /// A request without credentials: a connection of its own that resumes no TLS session and
     /// leaves none.
     Anonymous,
+    /// No request yet: nothing but the handshake is sent on it, and that says nothing the
+    /// origin left at an earlier visit.
+    Ahead(ConnId),
 }
 
 impl Purpose {
@@ -1757,6 +1968,7 @@ impl Purpose {
         match self {
             Purpose::Request(id) => id,
             Purpose::Anonymous => None,
+            Purpose::Ahead(id) => Some(id),
         }
     }
 }
@@ -1770,7 +1982,18 @@ enum NewConn {
     },
     Http2 {
         sender: H2Sender,
+        /// What holds back its first words until a request takes it, when it was opened ahead.
+        cork: Option<Arc<Cork>>,
     },
+}
+
+impl NewConn {
+    fn is_closed(&self) -> bool {
+        match self {
+            NewConn::Http1 { sender, .. } => sender.is_closed(),
+            NewConn::Http2 { sender, .. } => sender.is_closed(),
+        }
+    }
 }
 
 /// Opens a connection to `target`'s origin for `purpose`.
@@ -1811,9 +2034,10 @@ async fn connect(
         if tls.get_ref().1.alpn_protocol() != Some(b"h2") {
             return h1_handshake(shared, tls, target, id).await;
         }
+        let cork = matches!(purpose, Purpose::Ahead(_)).then(Arc::<Cork>::default);
         let (sender, connection) = http2::Builder::new(TokioExecutor::new())
             .max_header_list_size(u32::try_from(limits.max_header_bytes).unwrap_or(u32::MAX))
-            .handshake(TokioIo::new(tls))
+            .handshake(TokioIo::new(Corked::new(tls, cork.clone())))
             .await
             .map_err(|e| failed(target, "the HTTP/2 handshake failed", &e))?;
         let pool: Weak<Mutex<Pool>> = Arc::downgrade(&shared.pool);
@@ -1824,7 +2048,7 @@ async fn connect(
                 pool_apply(&pool, PoolMove::Closed(id), &limits);
             }
         });
-        Ok(NewConn::Http2 { sender })
+        Ok(NewConn::Http2 { sender, cork })
     };
     match tokio::time::timeout(limits.tls_timeout, handshake).await {
         Ok(result) => result,

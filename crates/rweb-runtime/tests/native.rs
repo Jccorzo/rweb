@@ -21,11 +21,11 @@ use rweb_protocol::cookie::SiteContext;
 use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::native::{NativeConfig, NativeFetcher, NativeLimits, TrustRoots};
 use rweb_runtime::transport::{
-    Body, Credentials, FetchError, Fetcher, Method, Request, Response, next_chunk,
+    Body, Credentials, FetchError, Fetcher, Method, NotConnected, Request, Response, next_chunk,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Semaphore, oneshot};
+use tokio::sync::{Notify, Semaphore, oneshot};
 
 // --- Certificates ---------------------------------------------------------------------------
 
@@ -1054,6 +1054,8 @@ struct LogServer {
     accepted: Arc<Semaphore>,
     /// One permit for each connection the server is done with.
     ended: Arc<Semaphore>,
+    /// Closes the open connections.
+    close: Arc<Notify>,
 }
 
 impl LogServer {
@@ -1068,11 +1070,13 @@ impl LogServer {
         let log = Arc::new(std::sync::Mutex::new(Vec::<Logged>::new()));
         let accepted = Arc::new(Semaphore::new(0));
         let ended = Arc::new(Semaphore::new(0));
+        let close = Arc::new(Notify::new());
         let server = Self {
             addr,
             log: log.clone(),
             accepted: accepted.clone(),
             ended: ended.clone(),
+            close: close.clone(),
         };
         let acceptor = tokio_rustls::TlsAcceptor::from(tls);
         tokio::spawn(async move {
@@ -1083,11 +1087,19 @@ impl LogServer {
                     log.len() - 1
                 };
                 accepted.add_permits(1);
-                let (acceptor, log, gate, ended) =
-                    (acceptor.clone(), log.clone(), gate.clone(), ended.clone());
+                let (acceptor, log, gate, ended, close) = (
+                    acceptor.clone(),
+                    log.clone(),
+                    gate.clone(),
+                    ended.clone(),
+                    close.clone(),
+                );
                 tokio::spawn(async move {
                     gate.acquire().await.unwrap().forget();
-                    Self::serve(acceptor, tcp, log, connection).await;
+                    tokio::select! {
+                        () = Self::serve(acceptor, tcp, log, connection) => {}
+                        () = close.notified() => {}
+                    }
                     ended.add_permits(1);
                 });
             }
@@ -1495,7 +1507,83 @@ async fn clearing_a_sites_data_closes_its_connections() {
             server.ended(1).await;
             assert_eq!(fetcher.pool(), Default::default());
 
-            assert_eq!(server.log().len(), 2);
+            // And one opened ahead.
+            fetcher.connect_ahead(&server.url("/")).await.unwrap();
+            clear(&fetcher, &server.url(""));
+            server.ended(1).await;
+            assert_eq!(fetcher.pool(), Default::default());
+            assert_eq!(server.log().len(), 3);
+        }
+    }
+}
+
+// --- Connections opened ahead ---------------------------------------------------------------
+
+/// Polls `fut` once: it is held at a gate, so it is not done.
+fn waits<F: Future>(fut: Pin<&mut F>) {
+    let mut cx = Context::from_waker(std::task::Waker::noop());
+    assert!(fut.poll(&mut cx).is_pending(), "it is held at a gate");
+}
+
+#[tokio::test]
+async fn a_connection_opened_ahead_carries_the_request_that_follows() {
+    let pki = pki();
+    for version in [&rustls::version::TLS13, &rustls::version::TLS12] {
+        for alpn in [&[b"h2".as_slice()][..], &[b"http/1.1".as_slice()][..]] {
+            let server = LogServer::start(only(&pki, alpn, version)).await;
+            let fetcher = trusting(&pki, lasting());
+            fetcher.connect_ahead(&server.url("/a")).await.unwrap();
+            assert_eq!(fetcher.pool().ahead, 1);
+            for path in ["/a", "/b"] {
+                let r = fetched(&fetcher, get(server.url(path))).await;
+                assert_eq!(r.reused, Some(true));
+                assert_eq!(fetcher.pool().ahead, 0);
+            }
+            let [connection] = &server.log()[..] else {
+                panic!("one connection, not {}", server.log().len());
+            };
+            assert_eq!(connection.handshake, FULL);
+            assert_eq!(connection.requests, ["/a", "/b"]);
+        }
+    }
+    // Over plain HTTP to loopback, where there is only TCP.
+    let server = kept_server(|_, _, s| kept_answer(&s.path)).await;
+    let fetcher = keeping(NativeLimits::DEFAULT);
+    let url = server.url("127.0.0.1", "/a");
+    fetcher.connect_ahead(&url).await.unwrap();
+    assert_eq!(fetched(&fetcher, get(url)).await.reused, Some(true));
+    assert_eq!(server.accepts(), 1);
+}
+
+#[tokio::test]
+async fn nothing_but_the_handshake_is_sent_ahead() {
+    let pki = pki();
+    for version in [&rustls::version::TLS13, &rustls::version::TLS12] {
+        for alpn in [&[b"h2".as_slice()][..], &[b"http/1.1".as_slice()][..]] {
+            let server = LogServer::start(only(&pki, alpn, version)).await;
+            // The user was there: the server left a cookie and a session.
+            let jar = CookieJar::default();
+            let from = rweb_protocol::cookie::CookieUrl::parse(&server.url("/")).unwrap();
+            jar.store(&from, "sid=secret").unwrap();
+            let fetcher = trusting(
+                &pki,
+                NativeLimits::DEFAULT.with_idle_timeout(Duration::from_millis(1)),
+            )
+            .with_cookies(jar);
+            fetched(&fetcher, get(server.url("/before"))).await;
+            server.ended(1).await;
+            assert!(fetcher.sessions().sessions > 0);
+
+            // No request takes the connection, so its end is the end of all it was sent.
+            fetcher.connect_ahead(&server.url("/ahead")).await.unwrap();
+            server.ended(1).await;
+            let ahead = &server.log()[1];
+            assert_eq!(ahead.inside, b"", "{version:?}");
+            assert!(ahead.requests.is_empty());
+            assert_eq!(ahead.handshake, FULL);
+            assert!(!ahead.offered().contains(&PRE_SHARED_KEY));
+            assert!(!ahead.offered().contains(&EARLY_DATA));
+            assert_eq!(fetcher.pool(), Default::default());
         }
     }
 }
@@ -1516,10 +1604,57 @@ async fn no_early_data_is_ever_offered() {
     ] {
         fetched(&fetcher, request).await;
     }
-    assert_eq!(server.handshakes(), [FULL, RESUMED, RESUMED, FULL]);
+    let fetcher = trusting(&pki, lasting());
+    fetcher.connect_ahead(&server.url("/e")).await.unwrap();
+    fetched(&fetcher, get(server.url("/e"))).await;
+    assert_eq!(server.handshakes(), [FULL, RESUMED, RESUMED, FULL, FULL]);
     for connection in server.log() {
         assert!(!connection.offered().contains(&EARLY_DATA));
     }
+}
+
+#[tokio::test]
+async fn a_request_waits_for_the_connection_being_opened_ahead() {
+    let pki = pki();
+    for alpn in [&[b"h2".as_slice()][..], &[b"http/1.1".as_slice()][..]] {
+        // The one handshake the gate lets through is the one opened ahead.
+        let gate = Arc::new(Semaphore::new(0));
+        let server = LogServer::gated(server_tls(&pki, alpn), gate.clone()).await;
+        let fetcher = trusting(&pki, lasting());
+        let mut ahead = fetcher.connect_ahead(&server.url("/"));
+        tokio::select! {
+            _ = &mut ahead => panic!("the handshake is held at the gate"),
+            () = server.accepted(1) => {}
+        }
+        let mut request = std::pin::pin!(fetched(&fetcher, get(server.url("/a"))));
+        waits(request.as_mut());
+        gate.add_permits(1);
+        let (opened, answer) = tokio::join!(ahead, request);
+        opened.unwrap();
+        assert_eq!(answer.reused, Some(true));
+        assert_eq!(server.log().len(), 1);
+        assert_eq!(server.log()[0].requests, ["/a"]);
+    }
+}
+
+#[tokio::test]
+async fn a_request_opens_its_own_connection_when_the_one_ahead_is_given_up() {
+    let pki = pki();
+    let gate = Arc::new(Semaphore::new(0));
+    let server = LogServer::gated(server_tls(&pki, &[b"h2"]), gate.clone()).await;
+    let fetcher = trusting(&pki, lasting());
+    let mut ahead = fetcher.connect_ahead(&server.url("/"));
+    tokio::select! {
+        _ = &mut ahead => panic!("the handshake is held at the gate"),
+        () = server.accepted(1) => {}
+    }
+    let mut request = std::pin::pin!(fetched(&fetcher, get(server.url("/a"))));
+    waits(request.as_mut());
+    drop(ahead);
+    assert_eq!(fetcher.pool(), Default::default());
+    gate.add_permits(2);
+    assert_eq!(request.await.reused, Some(false));
+    assert_eq!(server.log().len(), 2);
 }
 
 #[tokio::test]
@@ -1536,6 +1671,189 @@ async fn a_request_given_up_while_connecting_leaves_the_pool() {
     assert_eq!(fetcher.pool().in_use, 1);
     drop(request);
     assert_eq!(fetcher.pool(), Default::default());
+}
+
+#[tokio::test]
+async fn a_failed_connection_ahead_is_not_tried_again() {
+    // It takes each connection and closes it, before any handshake.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!(
+        "https://localhost:{}/",
+        listener.local_addr().unwrap().port()
+    );
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let counter = accepts.clone();
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            counter.fetch_add(1, Ordering::SeqCst);
+            drop(tcp);
+        }
+    });
+    let fetcher = trusting(&pki(), lasting());
+    let failed = fetcher.connect_ahead(&url).await.unwrap_err();
+    assert!(
+        matches!(&failed, NotConnected::Failed(e) if e.0.contains("TLS")),
+        "{failed}"
+    );
+    // It left the pool, and the request that follows makes the next attempt, its own.
+    assert_eq!(fetcher.pool(), Default::default());
+    assert_eq!(accepts.load(Ordering::SeqCst), 1);
+    assert!(fetcher.fetch(get(url)).await.is_err());
+    assert_eq!(accepts.load(Ordering::SeqCst), 2);
+    for url in [
+        "http://example.com/",
+        "file:///etc/passwd",
+        "",
+        "https://a b/",
+    ] {
+        let refused = fetcher.connect_ahead(url).await.unwrap_err();
+        assert!(
+            matches!(refused, NotConnected::Failed(_)),
+            "{url:?}: {refused}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_unused_connection_opened_ahead_closes_as_an_idle_one_does() {
+    let pki = pki();
+    for alpn in [&[b"h2".as_slice()][..], &[b"http/1.1".as_slice()][..]] {
+        let server = LogServer::start(server_tls(&pki, alpn)).await;
+        let fetcher = trusting(&pki, lasting());
+        fetcher.connect_ahead(&server.url("/")).await.unwrap();
+        pass(DAY - HOUR).await;
+        assert_eq!(fetcher.pool().ahead, 1);
+        pass(HOUR * 2).await;
+        server.ended(1).await;
+        assert_eq!(fetcher.pool(), Default::default());
+
+        // One a request took starts a new idle time with it.
+        fetcher.connect_ahead(&server.url("/")).await.unwrap();
+        pass(DAY - HOUR).await;
+        fetched(&fetcher, get(server.url("/a"))).await;
+        pass(HOUR * 2).await;
+        let r = fetched(&fetcher, get(server.url("/b"))).await;
+        assert_eq!(r.reused, Some(true));
+        assert_eq!(server.log().len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn a_connection_ahead_the_server_closes_leaves_the_pool() {
+    let pki = pki();
+    for alpn in [&[b"h2".as_slice()][..], &[b"http/1.1".as_slice()][..]] {
+        let server = LogServer::start(server_tls(&pki, alpn)).await;
+        let fetcher = trusting(&pki, lasting());
+        fetcher.connect_ahead(&server.url("/")).await.unwrap();
+        server.close.notify_waiters();
+        server.ended(1).await;
+        let gone = async {
+            while fetcher.pool().ahead > 0 {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(60), gone)
+            .await
+            .expect("the pool kept a closed connection");
+        let r = fetched(&fetcher, get(server.url("/a"))).await;
+        assert_eq!(r.reused, Some(false));
+    }
+}
+
+#[tokio::test]
+async fn connections_opened_ahead_are_bounded() {
+    let mut servers = Vec::new();
+    for _ in 0..4 {
+        servers.push(kept_server(|_, _, s| kept_answer(&s.path)).await);
+    }
+    let url = |n: usize| servers[n].url("127.0.0.1", "/");
+
+    // Unused at once: one that a request takes makes room for another.
+    let fetcher = keeping(NativeLimits::DEFAULT.with_max_ahead(2));
+    assert_eq!(fetcher.connect_ahead(&url(0)).await, Ok(()));
+    assert_eq!(fetcher.connect_ahead(&url(1)).await, Ok(()));
+    let connected = Err(NotConnected::Connected);
+    assert_eq!(fetcher.connect_ahead(&url(0)).await, connected);
+    assert_eq!(
+        fetcher.connect_ahead(&url(2)).await,
+        Err(NotConnected::Busy)
+    );
+    fetched(&fetcher, get(url(0))).await;
+    assert_eq!(fetcher.connect_ahead(&url(0)).await, connected);
+    assert_eq!(fetcher.connect_ahead(&url(2)).await, Ok(()));
+
+    // In a minute, used or not.
+    let fetcher = keeping(NativeLimits::DEFAULT.with_max_ahead_per_minute(2));
+    for n in 0..2 {
+        assert_eq!(fetcher.connect_ahead(&url(n)).await, Ok(()));
+        fetched(&fetcher, get(url(n))).await;
+    }
+    let too_many = Err(NotConnected::TooMany);
+    assert_eq!(fetcher.connect_ahead(&url(2)).await, too_many);
+    pass(Duration::from_secs(61)).await;
+    assert_eq!(fetcher.connect_ahead(&url(2)).await, Ok(()));
+
+    // Within the pool's own bounds.
+    let fetcher = keeping(NativeLimits::DEFAULT.with_max_connections(1));
+    fetched(&fetcher, get(url(0))).await;
+    let full = Err(NotConnected::PoolFull);
+    assert_eq!(fetcher.connect_ahead(&url(3)).await, full);
+    let fetcher = keeping(NativeLimits::DEFAULT.with_max_ahead(0));
+    assert_eq!(
+        fetcher.connect_ahead(&url(3)).await,
+        Err(NotConnected::Busy)
+    );
+
+    // What was refused was not opened: a server takes connections in the order they came, so
+    // when it has this one it has had every other.
+    for (n, connections) in [(0, 4), (1, 3), (2, 3), (3, 1)] {
+        fetched(&keeping(NativeLimits::DEFAULT), get(url(n))).await;
+        assert_eq!(servers[n].accepts(), connections, "{n}");
+    }
+}
+
+#[tokio::test]
+async fn a_request_without_credentials_never_takes_a_connection_opened_ahead() {
+    let pki = pki();
+    let server = LogServer::start(server_tls(&pki, &[b"h2"])).await;
+    let fetcher = trusting(&pki, lasting());
+    fetcher.connect_ahead(&server.url("/")).await.unwrap();
+    let r = fetched(&fetcher, anonymous(server.url("/a"))).await;
+    assert_eq!(r.reused, Some(false));
+    assert_eq!(fetcher.pool().ahead, 1);
+    let log = server.log();
+    assert_eq!((log.len(), log[0].requests.len()), (2, 0));
+}
+
+#[tokio::test]
+async fn a_runtime_told_not_to_connects_to_nothing_ahead() {
+    let server = kept_server(|_, _, s| kept_answer(&s.path)).await;
+    let url = server.url("127.0.0.1", "/");
+    let fetcher = keeping(NativeLimits::DEFAULT);
+    let runtime = rweb_runtime::Runtime::new(
+        std::rc::Rc::new(fetcher.clone()),
+        std::rc::Rc::new(rweb_runtime::DefaultEmbedder),
+        rweb_runtime::RuntimeLimits::DEFAULT,
+    );
+    assert!(runtime.connects_ahead(), "it is on by default");
+    runtime.set_connect_ahead(false);
+    assert_eq!(runtime.connect_ahead(&url).await, Err(NotConnected::Off));
+    assert_eq!(fetcher.pool(), Default::default());
+    // The one connection is the request's own.
+    assert_eq!(fetched(&fetcher, get(&url)).await.reused, Some(false));
+    assert_eq!(server.accepts(), 1);
+    // A fetcher without connections of its own opens none.
+    struct Web;
+    impl Fetcher for Web {
+        fn fetch(
+            &self,
+            _: Request,
+        ) -> rweb_runtime::transport::LocalFuture<Result<Response, FetchError>> {
+            unreachable!("nothing is fetched")
+        }
+    }
+    let web = Web.connect_ahead(&url).await;
+    assert_eq!(web, Err(NotConnected::Unsupported));
 }
 
 // --- Plain HTTP -----------------------------------------------------------------------------

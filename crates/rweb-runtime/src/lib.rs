@@ -101,6 +101,7 @@ impl Runtime {
                 kv: RefCell::new(HashMap::new()),
                 runs_guests: Cell::new(false),
                 fetch_ahead: Cell::new(true),
+                connect_ahead: Cell::new(true),
                 ahead: RefCell::new(ahead::AheadStore::default()),
                 clock: RefCell::new(None),
                 modules: RefCell::new(cache::kept::ModuleKeep::new()),
@@ -246,6 +247,37 @@ impl Runtime {
     /// Whether tabs fetch pages ahead of a navigation.
     pub fn fetch_ahead(&self) -> bool {
         self.shared.fetch_ahead.get()
+    }
+
+    /// The same runtime, with opening connections ahead of a navigation on or off
+    /// ([`Runtime::connect_ahead`]; on by default).
+    pub fn with_connect_ahead(self, on: bool) -> Self {
+        self.set_connect_ahead(on);
+        self
+    }
+
+    /// Turns connecting ahead on or off. One opened already is used, or closes unused, as it
+    /// would have been.
+    pub fn set_connect_ahead(&self, on: bool) {
+        self.shared.connect_ahead.set(on);
+    }
+
+    /// Whether connections are opened ahead of a navigation.
+    pub fn connects_ahead(&self) -> bool {
+        self.shared.connect_ahead.get()
+    }
+
+    /// Opens a connection to the origin of `url`, where the user may go next, with nothing but
+    /// its handshake sent on it (see [`Fetcher::connect_ahead`]). The embedder decides that
+    /// the user may go there; this only has the switch, and the fetcher its bounds.
+    pub fn connect_ahead(
+        &self,
+        url: &str,
+    ) -> transport::LocalFuture<Result<(), transport::NotConnected>> {
+        if !self.connects_ahead() {
+            return Box::pin(std::future::ready(Err(transport::NotConnected::Off)));
+        }
+        self.shared.fetcher.connect_ahead(url)
     }
 
     /// The bounds.

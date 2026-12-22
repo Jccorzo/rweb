@@ -205,11 +205,17 @@ pub(super) struct SessionStore(Arc<Mutex<Sessions>>);
 
 impl SessionStore {
     /// The origin's own part of the store, for one connection to it.
-    pub(super) fn resumption(&self, origin: &Origin, limits: &NativeLimits) -> Resumption {
+    pub(super) fn resumption(
+        &self,
+        origin: &Origin,
+        offers: Offers,
+        limits: &NativeLimits,
+    ) -> Resumption {
         Resumption::store(Arc::new(Partition {
             forgotten: self.lock().forgotten,
             store: self.clone(),
             origin: origin.clone(),
+            offers,
             limits: *limits,
         }))
     }
@@ -241,10 +247,21 @@ impl SessionStore {
     }
 }
 
+/// Whether a connection offers the origin the sessions kept for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Offers {
+    /// It does: it carries a request that says who the user is anyway.
+    Sessions,
+    /// It keeps what the server leaves but offers nothing: it is opened ahead of a request
+    /// the user may never make, and a session would say who they are.
+    Nothing,
+}
+
 /// One origin's part of the store, as rustls uses it for one connection.
 struct Partition {
     store: SessionStore,
     origin: Origin,
+    offers: Offers,
     /// The store's count when the connection was made.
     forgotten: u64,
     limits: NativeLimits,
@@ -288,6 +305,9 @@ impl ClientSessionStore for Partition {
     }
 
     fn tls12_session(&self, _: &ServerName<'_>) -> Option<Tls12ClientSessionValue> {
+        if self.offers == Offers::Nothing {
+            return None;
+        }
         match self.apply(SessionMove::ReadSession(&self.origin)) {
             Some(Held::Session(session)) => Some(session),
             _ => None,
@@ -303,6 +323,9 @@ impl ClientSessionStore for Partition {
     }
 
     fn take_tls13_ticket(&self, _: &ServerName<'static>) -> Option<Tls13ClientSessionValue> {
+        if self.offers == Offers::Nothing {
+            return None;
+        }
         match self.apply(SessionMove::TakeTicket(&self.origin)) {
             Some(Held::Ticket(ticket)) => Some(ticket),
             _ => None,
