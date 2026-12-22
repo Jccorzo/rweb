@@ -271,7 +271,9 @@ Connecting ahead), and resumes TLS sessions. What each costs and shows:
   connection, which tells the server that it is the same client, as a cookie does. It is
   therefore kept by origin (scheme, host and port), offered to that origin only, never
   by a request without credentials, and never on a connection opened ahead, which would
-  otherwise name the user to a server they may not go to. Two origins cannot learn from it that
+  otherwise name the user to a server they may not go to. What the server leaves on such a
+  connection is kept too, so a visit within the hour can tell it that this client had connected
+  before. Two origins cannot learn from it that
   they have the same user. It lives in memory only, for at most an hour, and goes with the
   site's cookies: clearing them in the jar forgets the host's sessions and closes its
   connections, and what a connection made before that still brings is not kept.

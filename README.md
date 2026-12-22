@@ -266,8 +266,8 @@ The document view's measurements (reported, never asserted) come from
 Page load timings (reported, never asserted) come from `tools/rweb-bench`. It starts the orders
 example (release build) and a TCP proxy on loopback that holds every chunk for half a chosen
 round-trip time in each direction, and a new connection's first request for one more round trip
-(the handshake a real network costs); it does not model bandwidth or loss, and the browsers load
-over plain HTTP. Through that
+(the handshake a real network costs); it does not model bandwidth or loss, and the browsers
+load over plain HTTP. Through that
 proxy it times the desktop browser's `--smoke` run, by the browser's own number (from submitting
 the URL to one frame laid out and painted) and by its own clock (from process launch to the
 smoke line), and, for reference, the same server's HTML in headless Chrome with a fresh profile:
@@ -278,8 +278,8 @@ after another in a running browser, several times at each round-trip time (0, 40
 default). It also times a click on the orders example's actions page to the drawn answer, as a
 guest and driven by the server (`--no-click` leaves it out), and, over TLS and without a browser,
 the time the browser's fetcher takes to get a page on a new connection, on one that resumes an
-earlier TLS session and on one opened ahead (`--no-connect` leaves it out). It prints Markdown tables of
-medians, minimums, maximums and every value, writes every run as JSON to a file you name, and
+earlier TLS session and on one opened ahead (`--no-connect` leaves it out). It prints Markdown
+tables of medians, minimums, maximums and every value, writes every run as JSON to a file you name, and
 writes nothing into the repository:
 
 ```sh
