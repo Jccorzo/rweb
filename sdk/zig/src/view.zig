@@ -27,6 +27,14 @@ pub const Limits = struct {
     max_options: u32 = 1024,
     /// The controls with a name in one form.
     max_form_controls: u32 = 1024,
+    /// The runs of text in one paragraph or heading.
+    max_runs: u32 = 1024,
+    /// One URL.
+    max_url_bytes: usize = 8 << 10,
+    /// The pixels of an image's width, and of its height.
+    max_image_side: u32 = 8192,
+    /// The images in the tree.
+    max_images: u32 = 256,
     max_tree_bytes: usize = 16 << 20,
     max_ops: u32 = 131_072,
     max_batch_bytes: usize = 16 << 20,
@@ -142,10 +150,30 @@ pub const ValueError = error{
     /// A string longer than `max_value_bytes`, or not UTF-8.
     ValueTooLong,
     InvalidUtf8,
+    /// A URL that is empty, holds a character that must be percent-encoded, has a scheme that is
+    /// not one of the vocabulary's, or starts with `//` (another host, with no scheme said).
+    BadUrl,
+    /// A URL longer than `max_url_bytes`.
+    UrlTooLong,
 };
 
+/// Whether `url` is one a page may lead to or load (`docs/VIEW.md`, section 15), exactly as it is.
+pub fn checkUrl(url: []const u8) error{BadUrl}!void {
+    if (url.len == 0) return error.BadUrl;
+    for (url) |c| {
+        if (!std.ascii.isAlphanumeric(c) and std.mem.indexOfScalar(u8, vocab.url_characters, c) == null) return error.BadUrl;
+    }
+    if (std.mem.startsWith(u8, url, "//")) return error.BadUrl;
+    const end = std.mem.indexOfAny(u8, url, "/?#") orelse url.len;
+    const colon = std.mem.indexOfScalar(u8, url[0..end], ':') orelse return;
+    for (vocab.url_schemes) |s| {
+        if (std.ascii.eqlIgnoreCase(s, url[0..colon])) return;
+    }
+    return error.BadUrl;
+}
+
 /// The bytes of `prop`'s value (`docs/VIEW.md`, section 2), into `buf` (at least 5 bytes)
-/// unless the value is a string or raw, whose bytes are returned as they are.
+/// unless the value is a string, a URL or raw, whose bytes are returned as they are.
 pub fn encodeValue(prop: vocab.Prop, buf: *[5]u8, limits: Limits) ValueError![]const u8 {
     switch (prop) {
         inline else => |v| {
@@ -154,6 +182,10 @@ pub fn encodeValue(prop: vocab.Prop, buf: *[5]u8, limits: Limits) ValueError![]c
                 if (v.len > limits.max_value_bytes) return error.ValueTooLong;
                 if (!std.unicode.utf8ValidateSlice(v)) return error.InvalidUtf8;
                 return v;
+            } else if (T == vocab.Url) {
+                if (v.text.len > limits.max_url_bytes) return error.UrlTooLong;
+                try checkUrl(v.text);
+                return v.text;
             } else if (T == bool) {
                 buf[0] = @intFromBool(v);
                 return buf[0..1];
@@ -199,6 +231,9 @@ pub const TreeError = error{
     /// An edit count over the user's edits this side has heard of: none, since the SDK reads no
     /// event of a control.
     EditsAhead,
+    /// A heading's level that is not 1 to 6, or an image's width or height that is 0 or over
+    /// `max_image_side`.
+    OutOfRange,
     OutOfMemory,
 } || ValueError;
 
@@ -208,8 +243,14 @@ pub const TreeCheck = error{
     TooDeep,
     TreeTooLarge,
     /// An option outside a select or radio group, or something else in one; a form in a form; a
-    /// button or control in a button, checkbox or switch.
+    /// button, control or link in a button, checkbox or switch; a run of text outside a paragraph
+    /// or heading, or something else in one; something the user acts on in a link.
     Misplaced,
+    /// A link without its `href`, a heading without its level, an image without its `src`, width
+    /// or height.
+    MissingProperty,
+    TooManyRuns,
+    TooManyImages,
     TooManyOptions,
     TooManyControls,
     /// Two controls of one form with one name.
@@ -231,17 +272,47 @@ const lists = [_]vocab.Element{ .radio_group, .select };
 /// The elements whose content is their label.
 const labels = [_]vocab.Element{ .button, .checkbox, .@"switch" };
 
+/// The elements that hold runs of text, and nothing else.
+const texts = [_]vocab.Element{ .paragraph, .heading };
+/// The elements that are runs of text and nothing else (a `text` is a run where runs go, and a
+/// text of its own anywhere else).
+const runs = [_]vocab.Element{ .strong, .emphasis, .code, .link };
+/// The elements that lead somewhere.
+const links = [_]vocab.Element{ .link, .link_box };
+/// The elements the user acts on, besides a clickable box: none may be in a link.
+const acted_on = controls ++ links ++ [_]vocab.Element{ .form, .button };
+
+/// The properties a node of the element `tag` must have.
+fn required(tag: u32) []const vocab.Property {
+    const element = std.enums.fromInt(vocab.Element, tag) orelse return &.{};
+    return switch (element) {
+        .heading => &.{.heading_level},
+        .link, .link_box => &.{.href},
+        .image => &.{ .src, .image_width, .image_height },
+        else => &.{},
+    };
+}
+
+/// Whether the count `p` is within the range its property has, if it has one.
+fn inRange(p: vocab.Prop, limits: Limits) bool {
+    return switch (p) {
+        .heading_level => |n| n >= 1 and n <= 6,
+        .image_width, .image_height => |n| n >= 1 and n <= limits.max_image_side,
+        else => true,
+    };
+}
+
 /// The tag of the fallback the element `tag` declares (0: none).
 fn fallbackTag(tag: u32) u32 {
     const element = std.enums.fromInt(vocab.Element, tag) orelse return 0;
     return if (element.fallback()) |f| @backingInt(f) else 0;
 }
 
-/// Whether the property `tag` holds a string.
+/// Whether the property `tag` holds a string (a URL is one).
 fn isString(tag: u32) bool {
     const info = @typeInfo(vocab.Prop).@"union";
     inline for (info.field_names, info.field_types) |name, T| {
-        if (T == []const u8 and @backingInt(@field(vocab.Property, name)) == tag) return true;
+        if ((T == []const u8 or T == vocab.Url) and @backingInt(@field(vocab.Property, name)) == tag) return true;
     }
     return false;
 }
@@ -333,6 +404,7 @@ pub const Tree = struct {
         for (props, 0..) |p, i| {
             const tag = @backingInt(std.meta.activeTag(p));
             if (p == .edits and p.edits != 0) return error.EditsAhead;
+            if (!inRange(p, t.limits)) return error.OutOfRange;
             for (props[0..i]) |q| {
                 if (@backingInt(std.meta.activeTag(q)) == tag) return error.PropertyTwice;
             }
@@ -493,11 +565,20 @@ pub const Tree = struct {
 
     /// What a reader checks of the whole tree after a batch (`docs/VIEW.md`, section 3): every
     /// node is reachable from the root (or the tree is empty), none is deeper than
-    /// `max_depth` levels, its text and string values fit `max_tree_bytes`, and forms, controls
-    /// and options are where they may be, each form's names different.
+    /// `max_depth` levels, its text and string values fit `max_tree_bytes`, forms, controls and
+    /// options are where they may be, each form's names different, and so are runs of text, links
+    /// and images, each with the properties it must have.
     pub fn check(t: *const Tree) TreeCheck!void {
         if (t.root == 0) return if (t.nodes.count() == 0) {} else error.Unattached;
-        const Item = struct { id: NodeId, level: u32, in_form: bool = false, in_label: bool = false, in_list: bool = false };
+        const Item = struct {
+            id: NodeId,
+            level: u32,
+            in_form: bool = false,
+            in_label: bool = false,
+            in_list: bool = false,
+            in_text: bool = false,
+            in_link: bool = false,
+        };
         var stack: std.ArrayList(Item) = .empty;
         defer stack.deinit(t.gpa);
         try stack.append(t.gpa, .{ .id = t.root, .level = 1 });
@@ -507,6 +588,7 @@ pub const Tree = struct {
         defer names.deinit(t.gpa);
         var reached: usize = 0;
         var strings: usize = 0;
+        var images: u32 = 0;
         while (stack.pop()) |item| {
             if (item.level > t.limits.max_depth) return error.TooDeep;
             const node = t.nodes.getPtr(item.id).?;
@@ -523,6 +605,24 @@ pub const Tree = struct {
             if (form and item.in_form) return error.Misplaced;
             if (item.in_label and (control or isOne(node.element, &.{.button}))) return error.Misplaced;
             if (list and node.children.items.len > t.limits.max_options) return error.TooManyOptions;
+            const text = isOne(node.element, &texts);
+            const run = isOne(node.element, &runs);
+            if (if (item.in_text) !run and !isOne(node.element, &.{.text}) else run) return error.Misplaced;
+            if (item.in_label and isOne(node.element, &links)) return error.Misplaced;
+            if (item.in_link) {
+                if (isOne(node.element, &acted_on)) return error.Misplaced;
+                if (isOne(node.element, &.{.box})) if (node.find(@backingInt(vocab.Property.clickable))) |at| {
+                    if (node.props.items[at].value[0] == 1) return error.Misplaced;
+                };
+            }
+            for (required(node.element)) |p| {
+                if (node.find(@backingInt(p)) == null) return error.MissingProperty;
+            }
+            if (text and node.children.items.len > t.limits.max_runs) return error.TooManyRuns;
+            if (isOne(node.element, &.{.image})) {
+                images += 1;
+                if (images > t.limits.max_images) return error.TooManyImages;
+            }
             if (form) names.clearRetainingCapacity();
             if (control and item.in_form) if (node.find(@backingInt(vocab.Property.name))) |at| {
                 if ((try names.getOrPut(t.gpa, node.props.items[at].value)).found_existing) return error.DuplicateName;
@@ -534,6 +634,8 @@ pub const Tree = struct {
                 .in_form = item.in_form or form,
                 .in_label = item.in_label or isOne(node.element, &labels),
                 .in_list = list,
+                .in_text = text,
+                .in_link = item.in_link or isOne(node.element, &.{.link_box}),
             });
         }
         if (reached != t.nodes.count()) return error.Unattached;
@@ -762,6 +864,83 @@ test "forms and options are checked as a reader checks them" {
     try t.append(root, other);
     try t.check();
     try t.append(b, a);
+    try testing.expectError(error.Misplaced, t.check());
+}
+
+test "a URL is relative or of a listed scheme, exactly as it is written" {
+    for ([_][]const u8{ "/orders/1", "orders/1?q=1#top", "#top", "/a:b", "https://shop.test/a%20b", "HTTPS://shop.test", "mailto:a@b.c" }) |good| {
+        try checkUrl(good);
+    }
+    for ([_][]const u8{ "", "javascript:alert(1)", "data:text/html,x", "file:///etc/passwd", ":x", "//evil.test/x", "java\tscript:x", " /a", "/\\evil.test", "/a\"b", "/\u{e9}" }) |bad| {
+        try testing.expectError(error.BadUrl, checkUrl(bad));
+    }
+}
+
+test "text, links and images are checked as a reader checks them" {
+    var t = Tree.init(testing.allocator, .{ .max_runs = 2, .max_images = 1, .max_url_bytes = 8, .max_image_side = 100 });
+    defer t.deinit();
+    const root = try t.create(.box);
+    try t.setRoot(root);
+    // A text is a run where runs go; the others are nowhere else.
+    const words = try t.create(.paragraph);
+    try t.append(root, words);
+    const plain = try t.create(.text);
+    try t.append(words, plain);
+    const link = try t.create(.link);
+    try t.append(words, link);
+    try testing.expectError(error.MissingProperty, t.check());
+    try testing.expectError(error.BadUrl, t.set(link, &.{.{ .href = .{ .text = "//a.test" } }}));
+    try testing.expectError(error.UrlTooLong, t.set(link, &.{.{ .href = .{ .text = "/12345678" } }}));
+    try t.set(link, &.{.{ .href = .{ .text = "/1234567" } }});
+    try t.check();
+    const strong = try t.create(.strong);
+    try t.append(words, strong);
+    try testing.expectError(error.TooManyRuns, t.check());
+    try t.append(root, strong);
+    try testing.expectError(error.Misplaced, t.check());
+    try t.remove(strong);
+    const box = try t.create(.box);
+    try t.remove(plain);
+    try t.append(words, box);
+    try testing.expectError(error.Misplaced, t.check());
+    // A heading has a level of 1 to 6.
+    const heading = try t.create(.heading);
+    try t.append(root, heading);
+    try t.append(root, box);
+    try testing.expectError(error.MissingProperty, t.check());
+    for ([_]u32{ 0, 7 }) |n| try testing.expectError(error.OutOfRange, t.set(heading, &.{.{ .heading_level = n }}));
+    try t.set(heading, &.{.{ .heading_level = 6 }});
+    try t.check();
+    // An image says where it is and how large, within the bounds.
+    const image = try t.create(.image);
+    try t.append(root, image);
+    try t.set(image, &.{ .{ .src = .{ .text = "/a.png" } }, .{ .image_width = 100 } });
+    try testing.expectError(error.MissingProperty, t.check());
+    for ([_]u32{ 0, 101 }) |n| try testing.expectError(error.OutOfRange, t.set(image, &.{.{ .image_height = n }}));
+    try t.set(image, &.{.{ .image_height = 1 }});
+    try t.check();
+    const second = try t.create(.image);
+    try t.append(root, second);
+    try t.set(second, &.{ .{ .src = .{ .text = "/a.png" } }, .{ .image_width = 1 }, .{ .image_height = 1 } });
+    try testing.expectError(error.TooManyImages, t.check());
+    try t.remove(second);
+    // Nothing the user acts on is in a link, and no link is in a label.
+    const card = try t.create(.link_box);
+    try t.append(root, card);
+    try t.set(card, &.{.{ .href = .{ .text = "/" } }});
+    try t.append(card, box);
+    try t.check();
+    try t.set(box, &.{.{ .clickable = true }});
+    try testing.expectError(error.Misplaced, t.check());
+    try t.set(box, &.{.{ .clickable = false }});
+    try t.append(box, words);
+    try testing.expectError(error.Misplaced, t.check());
+    try t.append(root, words);
+    const button = try t.create(.button);
+    try t.append(box, button);
+    try testing.expectError(error.Misplaced, t.check());
+    try t.append(root, button);
+    try t.append(button, words);
     try testing.expectError(error.Misplaced, t.check());
 }
 

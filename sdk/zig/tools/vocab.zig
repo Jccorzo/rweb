@@ -61,6 +61,15 @@ pub fn generate(gpa: std.mem.Allocator, json: []const u8) GenError![]const u8 {
     );
     try w.print("/// The vocabulary level these tables were generated from.\npub const level: u32 = {d};\n\n", .{try integer(try field(root, "level"))});
 
+    // URLs.
+    const urls = try object(try field(root, "urls"));
+    try w.writeAll("/// The schemes a URL that is not relative may have, in lower case.\npub const url_schemes = [_][]const u8{");
+    for (try array(try field(urls, "schemes")), 0..) |s, i| {
+        try w.print("{s}\"{f}\"", .{ if (i == 0) " " else ", ", std.zig.fmtString(try string(s)) });
+    }
+    try w.writeAll(" };\n\n/// The characters a URL holds as they are, besides ASCII letters and digits.\n");
+    try w.print("pub const url_characters = \"{f}\";\n\n", .{std.zig.fmtString(try string(try field(urls, "characters")))});
+
     // Operations.
     try w.writeAll("/// Operations: the record tags of a batch.\npub const Operation = enum(u32) {\n");
     for (try array(try field(root, "operations"))) |op| {
@@ -129,6 +138,8 @@ pub fn generate(gpa: std.mem.Allocator, json: []const u8) GenError![]const u8 {
         \\pub const Length = values.Length(Unit);
         \\/// A color.
         \\pub const Color = values.Color;
+        \\/// A URL, relative or of one of `url_schemes`.
+        \\pub const Url = values.Url;
         \\/// The bytes of a value of a type this SDK does not encode.
         \\pub const Raw = values.Raw;
         \\
@@ -166,6 +177,7 @@ fn zigType(gpa: std.mem.Allocator, ty: []const u8) GenError![]const u8 {
     if (std.mem.eql(u8, ty, "count")) return "u32";
     if (std.mem.eql(u8, ty, "length")) return "Length";
     if (std.mem.eql(u8, ty, "color")) return "Color";
+    if (std.mem.eql(u8, ty, "url")) return "Url";
     if (std.mem.startsWith(u8, ty, "enum:")) {
         return std.fmt.allocPrint(gpa, "{f}", .{typeName(ty["enum:".len..])});
     }

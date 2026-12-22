@@ -6,7 +6,13 @@ const values = @import("values.zig");
 const Capability = @import("caps.zig").Capability;
 
 /// The vocabulary level these tables were generated from.
-pub const level: u32 = 3;
+pub const level: u32 = 4;
+
+/// The schemes a URL that is not relative may have, in lower case.
+pub const url_schemes = [_][]const u8{ "http", "https", "mailto" };
+
+/// The characters a URL holds as they are, besides ASCII letters and digits.
+pub const url_characters = "-._~:/?#[]@!$&'()*+,;=%";
 
 /// Operations: the record tags of a batch.
 pub const Operation = enum(u32) {
@@ -116,6 +122,27 @@ pub const Element = enum(u32) {
     /// One choice of a select or radio group: its text is its label, its `value` what a change
     /// and a submit carry.
     option = 11,
+    /// A paragraph: its children are inline runs (`text`, `strong`, `emphasis`, `code`,
+    /// `link`), which flow and wrap as one text.
+    paragraph = 12,
+    /// A heading of the level its `heading_level` says; its children are inline runs, as a
+    /// paragraph's.
+    heading = 13,
+    /// A run of strong text in a paragraph or heading.
+    strong = 14,
+    /// A run of emphasized text in a paragraph or heading.
+    emphasis = 15,
+    /// A run of code in a paragraph or heading.
+    code = 16,
+    /// A run of text in a paragraph or heading that leads to its `href`: the browser follows
+    /// it, and the page is not asked.
+    link = 17,
+    /// The image at its `src`, in a box of its `image_width` and `image_height`; its text is
+    /// its alternative text (empty for a decoration).
+    image = 18,
+    /// A box that leads, as a whole, to its `href`: the browser follows it, and the page is not
+    /// asked.
+    link_box = 19,
 
     /// What a node of the element holds.
     pub fn content(e: Element) Content {
@@ -131,6 +158,14 @@ pub const Element = enum(u32) {
             .radio_group => .children,
             .select => .children,
             .option => .text,
+            .paragraph => .children,
+            .heading => .children,
+            .strong => .text,
+            .emphasis => .text,
+            .code => .text,
+            .link => .text,
+            .image => .text,
+            .link_box => .children,
         };
     }
 
@@ -149,6 +184,14 @@ pub const Element = enum(u32) {
             .radio_group => .box,
             .select => .box,
             .option => .text,
+            .paragraph => .box,
+            .heading => .box,
+            .strong => .text,
+            .emphasis => .text,
+            .code => .text,
+            .link => .text,
+            .image => .text,
+            .link_box => .box,
         };
     }
 };
@@ -247,6 +290,8 @@ pub const Report = enum(u32) {
 pub const Length = values.Length(Unit);
 /// A color.
 pub const Color = values.Color;
+/// A URL, relative or of one of `url_schemes`.
+pub const Url = values.Url;
 /// The bytes of a value of a type this SDK does not encode.
 pub const Raw = values.Raw;
 
@@ -326,6 +371,18 @@ pub const Property = enum(u32) {
     submits = 67,
     /// When a text input reports its value to the page (`submit` when absent).
     report = 69,
+    /// Where a `link` or `link_box` leads. Both must have one.
+    href = 71,
+    /// A heading's level, 1 to 6. Every heading must have one.
+    heading_level = 73,
+    /// Where an image's bytes are. Every image must have one.
+    src = 75,
+    /// An image's own width, in pixels: its box has it before the bytes arrive. Every image
+    /// must have one.
+    image_width = 77,
+    /// An image's own height, in pixels: its box has it before the bytes arrive. Every image
+    /// must have one.
+    image_height = 79,
 };
 
 /// A property with its value, typed as the vocabulary says.
@@ -365,6 +422,11 @@ pub const Prop = union(Property) {
     pending: bool,
     submits: bool,
     report: Report,
+    href: Url,
+    heading_level: u32,
+    src: Url,
+    image_width: u32,
+    image_height: u32,
 };
 
 /// Events: the record tags of an event sequence.
