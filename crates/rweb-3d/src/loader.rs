@@ -1385,6 +1385,93 @@ fn mesh_instances(root: &doc::Root, limits: &GltfLimits) -> Result<Vec<MeshInsta
 
 // --- Images ------------------------------------------------------------------------------------
 
+/// What an image's first bytes say it is: a format this loader reads, and a size within its
+/// limits. Read before anything is allocated for its pixels, so they can be charged first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageHead {
+    format: image::ImageFormat,
+    max: u32,
+    /// Width.
+    pub width: u32,
+    /// Height.
+    pub height: u32,
+}
+
+impl ImageHead {
+    fn reader(
+        bytes: &[u8],
+        format: image::ImageFormat,
+        max: u32,
+    ) -> image::ImageReader<std::io::Cursor<&[u8]>> {
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(max);
+        limits.max_image_height = Some(max);
+        // The decoder's own buffers: the RGBA8 result plus as much again for conversion.
+        limits.max_alloc = Some(u64::from(max) * u64::from(max) * 8);
+        let mut r = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+        r.limits(limits);
+        r
+    }
+
+    /// Reads it from `bytes`: a PNG or JPEG of at most [`GltfLimits::max_texture_dim`] pixels
+    /// on each side.
+    pub fn read(bytes: &[u8], limits: &GltfLimits) -> Result<Self, LoadError> {
+        use image::ImageFormat;
+        let format = image::guess_format(bytes)
+            .ok()
+            .filter(|f| matches!(f, ImageFormat::Png | ImageFormat::Jpeg))
+            .ok_or_else(|| LoadError::Unsupported("an image that is not PNG or JPEG".into()))?;
+        let max = limits.max_texture_dim;
+        let (width, height) = guarded(|| {
+            Self::reader(bytes, format, max)
+                .into_dimensions()
+                .map_err(|e| malformed(format!("image: {e}")))
+        })?;
+        if width == 0 || height == 0 || width > max || height > max {
+            return Err(limit(format!(
+                "a {width} × {height} image; at most {max} × {max}"
+            )));
+        }
+        Ok(Self {
+            format,
+            max,
+            width,
+            height,
+        })
+    }
+
+    /// The texture its pixels take, to charge an account with.
+    pub fn alloc(&self) -> GpuAlloc {
+        GpuAlloc::texture_2d(
+            TextureFormat::Rgba8Unorm,
+            self.width,
+            self.height,
+            TextureUse::Sampled,
+        )
+    }
+
+    /// Decodes `bytes`, which it was read from, to RGBA8. Needs no account, so it may run on
+    /// another thread than the one that charged it.
+    pub fn decode(&self, bytes: &[u8]) -> Result<Vec<u8>, LoadError> {
+        guarded(|| {
+            let img = Self::reader(bytes, self.format, self.max)
+                .decode()
+                .map_err(|e| malformed(format!("image: {e}")))?;
+            let rgba = img.into_rgba8();
+            if rgba.width() != self.width || rgba.height() != self.height {
+                return Err(malformed("an image whose size changed while decoding"));
+            }
+            Ok(rgba.into_raw())
+        })
+    }
+}
+
+/// Runs the image decoder, whose panics on a hostile input are errors.
+fn guarded<T>(f: impl FnOnce() -> Result<T, LoadError>) -> Result<T, LoadError> {
+    catch_unwind(AssertUnwindSafe(f))
+        .unwrap_or_else(|_| Err(malformed("the image decoder failed on this input")))
+}
+
 /// Decodes one image (PNG or JPEG) to RGBA8, bounded by `limits` and charged to `account`
 /// before its pixels are kept.
 pub fn decode_image(
@@ -1392,48 +1479,14 @@ pub fn decode_image(
     limits: &GltfLimits,
     account: &GpuAccount,
 ) -> Result<DecodedImage, LoadError> {
-    use image::{ImageFormat, ImageReader, Limits};
-    use std::io::Cursor;
-    let format = image::guess_format(bytes)
-        .ok()
-        .filter(|f| matches!(f, ImageFormat::Png | ImageFormat::Jpeg))
-        .ok_or_else(|| LoadError::Unsupported("an image that is not PNG or JPEG".into()))?;
-    let max = limits.max_texture_dim;
-    let mut reader_limits = Limits::default();
-    reader_limits.max_image_width = Some(max);
-    reader_limits.max_image_height = Some(max);
-    // The decoder's own buffers: the RGBA8 result plus as much again for conversion.
-    reader_limits.max_alloc = Some(u64::from(max) * u64::from(max) * 8);
-    let decoded = catch_unwind(AssertUnwindSafe(|| {
-        let mut r = ImageReader::with_format(Cursor::new(bytes), format);
-        r.limits(reader_limits.clone());
-        let (w, h) = r
-            .into_dimensions()
-            .map_err(|e| malformed(format!("image: {e}")))?;
-        if w == 0 || h == 0 || w > max || h > max {
-            return Err(limit(format!("a {w} × {h} image; at most {max} × {max}")));
-        }
-        let reserved = account.reserve(GpuAlloc::texture_2d(
-            TextureFormat::Rgba8Unorm,
-            w,
-            h,
-            TextureUse::Sampled,
-        ))?;
-        let mut r = ImageReader::with_format(Cursor::new(bytes), format);
-        r.limits(reader_limits.clone());
-        let img = r.decode().map_err(|e| malformed(format!("image: {e}")))?;
-        let rgba = img.into_rgba8();
-        if rgba.width() != w || rgba.height() != h {
-            return Err(malformed("an image whose size changed while decoding"));
-        }
-        Ok(DecodedImage {
-            width: w,
-            height: h,
-            rgba: rgba.into_raw(),
-            reserved,
-        })
-    }));
-    decoded.unwrap_or_else(|_| Err(malformed("the image decoder failed on this input")))
+    let head = ImageHead::read(bytes, limits)?;
+    let reserved = account.reserve(head.alloc())?;
+    Ok(DecodedImage {
+        width: head.width,
+        height: head.height,
+        rgba: head.decode(bytes)?,
+        reserved,
+    })
 }
 
 #[cfg(test)]

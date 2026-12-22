@@ -29,13 +29,23 @@ pub struct Limits {
     pub max_form_controls: usize,
     /// The most bytes of one submit event's payload.
     pub max_submit_bytes: usize,
+    /// The most inline runs a paragraph or heading may hold.
+    pub max_runs: usize,
+    /// The longest URL, in bytes.
+    pub max_url_bytes: usize,
+    /// The widest and the tallest an image may say it is, in pixels.
+    pub max_image_side: u32,
+    /// The most images in a whole tree.
+    pub max_images: usize,
 }
 
 impl Limits {
     /// The defaults: the browser's bounds on an interactive page today (128 levels, 20,000
     /// nodes), batches up to the protocol's frame cap (16 MiB), string bounds that fit them,
-    /// and bounds on forms: 64 KiB in a text input, 1,024 options in a list, 1,024 named
-    /// controls in a form, 1 MiB in a submit.
+    /// bounds on forms: 64 KiB in a text input, 1,024 options in a list, 1,024 named
+    /// controls in a form, 1 MiB in a submit; and bounds on text and images: 1,024 runs in a
+    /// paragraph, 8 KiB in a URL (as long as the browser follows), 8,192 pixels on an image's
+    /// side, 256 images.
     pub const DEFAULT: Self = Self {
         max_depth: 128,
         max_nodes: 20_000,
@@ -48,6 +58,10 @@ impl Limits {
         max_options: 1024,
         max_form_controls: 1024,
         max_submit_bytes: 1024 * 1024,
+        max_runs: 1024,
+        max_url_bytes: 8 * 1024,
+        max_image_side: 8192,
+        max_images: 256,
     };
 
     /// The size of a request that carries a page's events to a server (`docs/PROTOCOL.md`,

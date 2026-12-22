@@ -99,3 +99,16 @@ property report 69 enum:report
 event value 3 edits,string
 event change 5 edits,state
 event submit 7 fields
+element paragraph 12 children,fallback=box
+element heading 13 children,fallback=box
+element strong 14 text,fallback=text
+element emphasis 15 text,fallback=text
+element code 16 text,fallback=text
+element link 17 text,fallback=text
+element image 18 text,fallback=text
+element link_box 19 children,fallback=box
+property href 71 url
+property heading_level 73 count
+property src 75 url
+property image_width 77 count
+property image_height 79 count

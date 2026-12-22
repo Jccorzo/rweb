@@ -22,7 +22,8 @@ pub trait Mount {
     fn reset(&mut self);
 
     /// Creates a detached element `tag` (one of [`rweb_view::html::shape`]'s) for node `node`,
-    /// with [`rweb_view::html::NODE_ATTRIBUTE`] set to its id.
+    /// with [`rweb_view::html::NODE_ATTRIBUTE`] set to its id. It is the node's element from
+    /// now on, also where the node had another ([`Mount::remove`]d first).
     fn create_element(&mut self, node: rweb_view::NodeId, tag: &'static str);
 
     /// Gives node `node`'s element its lead element ([`rweb_view::html::LEAD_TAG`], its first

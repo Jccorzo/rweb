@@ -6,6 +6,7 @@
 
 import type { Tree, TreeNode } from "./tree.js";
 import { drawnElement, elementOfTag } from "./tree.js";
+import { safeUrl } from "./url.js";
 import { enumName, formatF32, type Value } from "./values.js";
 import { PROPERTIES, type PropName } from "./vocab.js";
 
@@ -15,6 +16,8 @@ export const TAG = "div";
 /** The tag of a text input's element, and of the one a checkbox, a switch and a radio option start with. It has no content and no end tag. */
 const INPUT = "input";
 const TEXTAREA = "textarea";
+/** The tag of an image's element. It has no content and no end tag. */
+const IMAGE = "img";
 
 /** The attribute holding an element's node id. */
 export const NODE_ATTRIBUTE = "data-rweb-node";
@@ -62,7 +65,7 @@ function word(node: TreeNode, name: PropName): string | undefined {
 
 function str(node: TreeNode, name: PropName): string | undefined {
   const v = prop(node, name);
-  return v?.type === "string" ? v.value : undefined;
+  return v?.type === "string" || v?.type === "url" ? v.value : undefined;
 }
 
 function count(node: TreeNode, name: PropName): number | undefined {
@@ -144,14 +147,14 @@ export interface Shape {
   readonly attributes: readonly Attribute[];
   /** The attributes of the `input` its element starts with, for a checkbox, a switch and a radio option. */
   readonly lead?: readonly Attribute[];
-  /** Whether its element holds its text (an input's is its `value`, a box has none). */
+  /** Whether its element holds its text (an input's is its `value`, an image's its `alt`, a box has none). */
   readonly text?: boolean;
 }
 
-/** What every control's element has: its class, style, author's id, role and label. */
-function common(node: TreeNode, cls: string, role?: string): Attribute[] {
+/** What every control's element has, and a text's, a link box's and an image's: its class, style (after `base`, what makes the platform's element look as the view format says), author's id, role and label. */
+function common(node: TreeNode, cls: string, role?: string, base = ""): Attribute[] {
   const out: Attribute[] = [["class", cls]];
-  const style = css(node);
+  const style = base + css(node);
   if (style.length > 0) out.push(["style", style]);
   const key = str(node, "key");
   if (key !== undefined) out.push(["data-rweb-id", key]);
@@ -267,6 +270,33 @@ export function shape(tree: Tree, id: number): Shape | undefined {
       };
     case "option":
       return option(tree, node);
+    case "paragraph":
+      return { tag: "p", attributes: common(node, "rweb-text", undefined, "margin:0;") };
+    case "heading":
+      return { tag: `h${count(node, "heading_level") ?? 1}`, attributes: common(node, "rweb-heading", undefined, "margin:0;") };
+    case "strong":
+    case "emphasis":
+    case "code":
+      return { tag: drawn === "emphasis" ? "em" : drawn, attributes: given("data-rweb-id", str(node, "key")), text: true };
+    case "link":
+      return {
+        tag: "a",
+        attributes: [["class", "rweb-link"], ...given("data-rweb-id", str(node, "key")), ...given("aria-label", str(node, "label")), ...given("href", str(node, "href"))],
+        text: true,
+      };
+    case "link_box":
+      return { tag: "a", attributes: [...common(node, "rweb-link-box", undefined, "display:block;color:inherit;text-decoration:none;"), ...given("href", str(node, "href"))] };
+    case "image":
+      return {
+        tag: IMAGE,
+        attributes: [
+          ...common(node, "rweb-image", undefined, "display:block;max-width:100%;object-fit:contain;"),
+          ...given("src", str(node, "src")),
+          ["alt", node.text ?? ""],
+          ...given("width", count(node, "image_width")?.toString()),
+          ...given("height", count(node, "image_height")?.toString()),
+        ],
+      };
     default: {
       const missing: NoHtml<typeof drawn> = drawn;
       throw new Error(`no HTML for element ${String(missing)}`);
@@ -291,7 +321,7 @@ export function treeHtml(tree: Tree): string {
     }
     out += startTag(s.tag, [[NODE_ATTRIBUTE, String(id)], ...s.attributes]);
     if (s.lead !== undefined) out += startTag(INPUT, s.lead);
-    if (s.tag === INPUT) continue;
+    if (s.tag === INPUT || s.tag === IMAGE) continue;
     if (s.text === true) {
       const text = node.text ?? "";
       // An HTML parser drops a line break right after `<textarea>`.
@@ -304,27 +334,6 @@ export function treeHtml(tree: Tree): string {
 }
 
 // ---- pages --------------------------------------------------------------------------------
-
-const SAFE_SCHEMES = ["http", "https", "mailto"];
-
-function urlChar(c: string): boolean {
-  return /^[A-Za-z0-9]$/.test(c) || "-._~:/?#[]@!$&'()*+,;=%".includes(c);
-}
-
-/** A URL that is safe to follow from a page (relative, `http:`, `https:` or `mailto:`), with control characters and white space removed and every other character a URL cannot hold percent-encoded; `undefined` for any other scheme. */
-export function safeUrl(url: string): string | undefined {
-  const cleaned = [...url].filter((c) => !/^[\p{Cc}\p{White_Space}]$/u.test(c)).join("");
-  const end = cleaned.search(/[/?#]/);
-  const head = end < 0 ? cleaned : cleaned.slice(0, end);
-  const colon = head.indexOf(":");
-  if (colon >= 0 && !SAFE_SCHEMES.includes(head.slice(0, colon).toLowerCase())) return undefined;
-  let out = "";
-  for (const c of cleaned) {
-    if (urlChar(c)) out += c;
-    else for (const b of new TextEncoder().encode(c)) out += `%${b.toString(16).toUpperCase().padStart(2, "0")}`;
-  }
-  return out;
-}
 
 /** What a page's HTML head and body are written from. */
 export interface HtmlPage {

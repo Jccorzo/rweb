@@ -101,10 +101,13 @@ test says so.
   `button`, `text_input`, `select`, ...; `switch_`, whose name JavaScript keeps) takes the
   vocabulary's properties by name; `px`, `color` and `rgba` make lengths and colors. A description is checked before anything is
   written, and an error names the node by its path (`/1/0`) and its key. The rules on forms
-  (names unique in a form, options only in lists, and so on) are among the checks.
+  (names unique in a form, options only in lists, and so on) and on text, links and images (runs
+  only in a paragraph or heading, which URLs a page may use, and so on) are among the checks.
 - **Encoding.** `snapshot(desc)` is the canonical first frame. A `Producer` keeps the tree a
   reader holds: `render(desc)` gives a snapshot the first time and a patch after that, the
   same patch the Rust producer writes, which a Rust reader applies.
+- **Links that need nothing.** `link` and `link_box` lead to their `href`, which the browser
+  follows: they work on these pages, though nothing here answers an event.
 - **Reading.** `Tree` applies snapshots and patches whole or not at all, with the reader's
   errors and byte offsets. `dump`, `parseOps` and `formatOp` are the text forms.
 - **HTML.** `treeHtml(tree)` is the tree's HTML (section 13 of the view format). `pageHtml`
@@ -131,7 +134,7 @@ and what it draws is all there is. The rweb browser shows it marked not interact
 **Not here yet:** calls to server functions (a handler is on the server and calls what it needs),
 and the browser's other commands: HTTP requests through it (`origin_get`, `cross_origin_get`), the
 clipboard and the file picker. An ordinary browser shows any page as HTML that does not respond
-to input: a form shows, and what is typed in it goes nowhere.
+to input: its links work; a form shows, and what is typed in it goes nowhere.
 
 ## Generated tables
 
@@ -154,7 +157,8 @@ What the tables cannot say is written by hand, and the compiler names what is mi
 - **A new property** needs nothing more, unless it changes the HTML: then `src/html.ts` changes
   too, and only the comparison with the Rust side notices when it does not.
 - **A new type of value**, or a new rule on where nodes may be, is code in `src/values.ts`,
-  `src/text.ts` and `src/tree.ts`.
+  `src/text.ts` and `src/tree.ts`. The schemes and characters a URL may have are
+  in the tables; `src/url.ts` is the rule that reads them.
 
 ## Checks
 

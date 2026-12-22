@@ -19,6 +19,7 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
 use proptest::prelude::*;
+use rweb_view::url::Url;
 use rweb_view::{
     Color, Desc, DescContent, Element, Length, Limits, NodeId, NodeKind, Op, Prop, PropEntry,
     Props, Tree, Value, parse_ops,
@@ -181,6 +182,12 @@ fn value(ty: &str, names: &[String], prop: Prop) -> BoxedStrategy<Value> {
         ])
         .prop_map(|s| Value::String(s.to_owned()))
         .boxed(),
+        "url" => url().prop_map(Value::Url).boxed(),
+        "count" if prop == Prop::HeadingLevel => (1u32..7).prop_map(Value::Count).boxed(),
+        "count" if matches!(prop, Prop::ImageWidth | Prop::ImageHeight) => (1..=Limits::DEFAULT
+            .max_image_side)
+            .prop_map(Value::Count)
+            .boxed(),
         // Integers of every length the encoding has.
         "count" => prop_oneof![
             any::<u32>(),
@@ -220,6 +227,18 @@ fn value(ty: &str, names: &[String], prop: Prop) -> BoxedStrategy<Value> {
                 .boxed()
         }
     }
+}
+
+fn url() -> impl Strategy<Value = Url> {
+    prop::sample::select(vec![
+        "/",
+        "a?b='1'&c=2#d",
+        "/caf%C3%A9",
+        "https://shop.test/x",
+        "HTTP://127.0.0.1:3000",
+        "mailto:a@b.test",
+    ])
+    .prop_map(|u| Url::new(u).expect("a URL"))
 }
 
 fn props() -> impl Strategy<Value = Props> {
@@ -331,6 +350,55 @@ fn form() -> impl Strategy<Value = Desc> {
         })
 }
 
+/// A paragraph or heading of runs, an image, or a card that is a link.
+fn written() -> impl Strategy<Value = Desc> {
+    let run = (
+        prop::sample::select(vec![
+            Element::Text,
+            Element::Strong,
+            Element::Emphasis,
+            Element::Code,
+            Element::Link,
+        ]),
+        props(),
+        url(),
+        words(),
+    )
+        .prop_map(|(e, mut p, href, t)| {
+            if e == Element::Link {
+                p.set_href(href);
+            }
+            made(e, p, DescContent::Text(t))
+        });
+    let block = (
+        any::<bool>(),
+        1u32..7,
+        props(),
+        prop::collection::vec(run, 0..6),
+    )
+        .prop_map(|(heading, level, mut p, runs)| {
+            if heading {
+                p.set_heading_level(level);
+                made(Element::Heading, p, DescContent::Children(runs))
+            } else {
+                made(Element::Paragraph, p, DescContent::Children(runs))
+            }
+        });
+    let image =
+        (props(), url(), 1u32..400, 1u32..400, words()).prop_map(|(mut p, src, w, h, t)| {
+            p.set_src(src);
+            p.set_image_width(w);
+            p.set_image_height(h);
+            made(Element::Image, p, DescContent::Text(t))
+        });
+    let plain = prop::sample::select(vec!["x", "a <b>"]).prop_map(Desc::text);
+    let card = (props(), url(), prop::collection::vec(plain, 0..3)).prop_map(|(mut p, u, c)| {
+        p.set_href(u);
+        made(Element::LinkBox, p, DescContent::Children(c))
+    });
+    prop_oneof![2 => block, 1 => image, 1 => card]
+}
+
 fn desc() -> impl Strategy<Value = Desc> {
     let text = (
         props(),
@@ -346,6 +414,7 @@ fn desc() -> impl Strategy<Value = Desc> {
         2 => props().prop_map(|p| Desc::boxed(p, Vec::new())),
         1 => control(),
         1 => form(),
+        2 => written(),
     ];
     let tree = leaf.prop_recursive(4, 40, 5, |inner| {
         (props(), prop::collection::vec(inner, 0..5)).prop_map(|(p, c)| Desc::boxed(p, c))

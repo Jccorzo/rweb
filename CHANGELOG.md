@@ -634,8 +634,37 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `rweb-bench --shell-check` checks it in headless Chrome, with every answer held, lost or
     replaced by the check.
 
+- Text, links and images in interactive pages, in the view format, both browsers, the server's HTML
+  and the SDKs:
+  - `rweb-view`, vocabulary level 4: the elements `paragraph`, `heading`, `strong`, `emphasis`,
+    `code`, `link`, `image` and `link_box`, each with a declared fallback; the properties `href`,
+    `heading_level`, `src`, `image_width` and `image_height`; the value type `url`; the limits
+    `max_runs`, `max_url_bytes`, `max_image_side` and `max_images`, with typed errors
+    (`docs/VIEW.md`, section 15);
+  - `rweb-view::url`: the one definition of the URLs a page or document may name, checked where a
+    batch is read; the schemes and characters are in `vocabulary.json`, so the TypeScript and Zig
+    packages have the same ones. A link is followed by the browser and is no event;
+  - `rweb-sdk`: `rweb::ui` builders `paragraph`, `heading`, `strong`, `emphasis`, `code`, `link`,
+    `image` and `link_box`;
+  - `rweb-flow`: `text::{StyledText, TextFlow}` and the element `gpui::TextView`, one text laid
+    out as a document's paragraph is; `DocumentFlow::{image_sources, set_images, has_image}`;
+  - `rweb-3d`: `loader::ImageHead`, an image file's size read and bounded before it is decoded;
+    `gpui::decode_for_window`; `glb::png`;
+  - `rweb-runtime`: `RuntimeLimits::max_image_bytes`;
+  - `apps/rweb-browser`: draws them; follows a page's links as a document's and fetches them ahead
+    by the same rules; loads a page's images from its own origin, bounded, each in the box the
+    page says;
+  - `apps/rweb-wasm-shell`: `<p>`, `<h1>` to `<h6>`, `<strong>`, `<em>`, `<code>`, `<a href>` and
+    `<img>`; `rweb-bench --shell-check` follows the links in Chrome, with scripts and without;
+  - `sdk/typescript`: a builder for each, also for pages with logic, the rules and limits, and the
+    same HTML; `/basket` in `examples/node-pages` has a heading and text with a link;
+  - `sdk/zig`: the elements and properties, with the rules and limits checked in the page's tree;
+  - `examples/orders`: a page about an order (`/orders/{id}/about`), with controls beside the text.
+
 ### Changed
 
+- `apps/rweb-browser`: a document's images are fetched and drawn; they were boxes with their
+  description. `rweb-runtime`: `transport::asset_url` takes paths as long as a navigation's.
 - `rweb-view`: `html::attrs` takes the tree and a node id; a producer sends the fallback a
   known element's vocabulary entry declares; the entries of an element in `vocabulary.json`
   and `assigned-tags.txt` can name a `fallback`.
@@ -809,6 +838,12 @@ Nothing is on crates.io; every crate has `publish = false`.
 
 ### Fixed
 
+- `rweb-runtime`: `TabHandle::resolve_link` read a relative link of a page a guest runs from `/`,
+  and `fetch_ahead` took a tab holding such a page for one that shows none.
+- `apps/rweb-browser`: a relative link of a page fetched ahead, followed before its load answered,
+  was read from the page it was followed from.
+- `rweb-view`: the text form took a `+` for a hex digit, in raw bytes (`x"+1"`) and in a string's
+  `\u{+41}`.
 - `apps/rweb-browser`: devtools' network list and byte count left out what a running page asked
   for itself (its server function calls, its fetches); they are now in it, by time, after the
   page's load.

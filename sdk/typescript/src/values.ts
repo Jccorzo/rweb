@@ -2,6 +2,8 @@
 // and the one form each takes in a tree, in bytes and in the text forms.
 
 import { ViewError, type ViewErrorCode } from "./errors.js";
+import type { Limits } from "./limits.js";
+import { safeUrl, urlProblem } from "./url.js";
 import { ENUMS, PROPERTIES, type EnumName, type EnumValueName, type PropName } from "./vocab.js";
 import { ByteReader, ByteWriter, utf8, utf8Length } from "./wire.js";
 
@@ -71,6 +73,7 @@ export type Value =
   | { readonly type: "length"; readonly unit: number; readonly value: number }
   | { readonly type: "color"; readonly rgba: number }
   | { readonly type: "string"; readonly value: string }
+  | { readonly type: "url"; readonly value: string }
   | { readonly type: "count"; readonly value: number }
   | { readonly type: "enum"; readonly enum: EnumName; readonly value: number };
 
@@ -79,6 +82,7 @@ export function sameValue(a: Value, b: Value): boolean {
   switch (a.type) {
     case "bool":
     case "string":
+    case "url":
     case "count":
       return b.type === a.type && b.value === a.value;
     case "length":
@@ -109,6 +113,15 @@ export function toValue(prop: PropName, given: unknown): Value {
       if (typeof given !== "string") throw wrong();
       if (!given.isWellFormed()) throw new ViewError("invalid_utf8", `property \`${prop}\` holds a lone surrogate, which UTF-8 cannot carry`);
       return { type: "string", value: given };
+    case "url": {
+      if (typeof given !== "string") throw wrong();
+      if (!given.isWellFormed()) throw new ViewError("invalid_utf8", `property \`${prop}\` holds a lone surrogate, which UTF-8 cannot carry`);
+      // As an author writes it: what a URL cannot hold is encoded or dropped first.
+      const url = safeUrl(given);
+      const why = urlProblem(url ?? given);
+      if (url === undefined || why !== undefined) throw new ViewError("bad_url", `property \`${prop}\` is not a URL it may be: ${why ?? "its scheme"}, not ${describe(given)}`);
+      return { type: "url", value: url };
+    }
     case "count":
       if (typeof given !== "number" || !Number.isInteger(given) || given < 0 || given > 0xffff_ffff) throw wrong();
       // `-0 + 0` is `0`.
@@ -168,7 +181,7 @@ export type Decoded = { readonly value: Value | undefined } | { readonly code: V
 const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 /** Reads the bytes `raw` of a value of property `prop` as `docs/VIEW.md` section 2 says. */
-export function decodeValue(prop: PropName, raw: Uint8Array, maxValueBytes: number): Decoded {
+export function decodeValue(prop: PropName, raw: Uint8Array, limits: Limits): Decoded {
   const p = PROPERTIES[prop] as { type: string; enum?: EnumName };
   const bad = (text: string, at = 0): Decoded => ({ code: "bad_value", text, at });
   switch (p.type) {
@@ -185,13 +198,18 @@ export function decodeValue(prop: PropName, raw: Uint8Array, maxValueBytes: numb
       const unit = raw[0]!;
       return { value: enumName("unit", unit) === undefined ? undefined : { type: "length", unit, value: v } };
     }
-    case "string": {
-      if (raw.length > maxValueBytes) return { code: "value_too_long", text: `${raw.length} bytes, over the limit of ${maxValueBytes}`, at: 0 };
+    case "string":
+    case "url": {
+      const [max, code] = p.type === "url" ? ([limits.maxUrlBytes, "url_too_long"] as const) : ([limits.maxValueBytes, "value_too_long"] as const);
+      if (raw.length > max) return { code, text: `${raw.length} bytes, over the limit of ${max}`, at: 0 };
+      let value;
       try {
-        return { value: { type: "string", value: strictUtf8.decode(raw) } };
+        value = strictUtf8.decode(raw);
       } catch {
         return { code: "invalid_utf8", text: "not UTF-8", at: 0 };
       }
+      const why = p.type === "url" ? urlProblem(value) : undefined;
+      return why === undefined ? { value: { type: p.type, value } } : { code: "bad_url", text: why, at: 0 };
     }
     case "count": {
       const n = decodeInteger(raw);
@@ -217,6 +235,7 @@ export function valueLength(v: Value): number {
     case "color":
       return 4;
     case "string":
+    case "url":
       return utf8Length(v.value);
     case "count":
     case "enum": {
@@ -244,6 +263,7 @@ export function writeValue(w: ByteWriter, v: Value): void {
       w.u8(v.rgba >>> 24).u8(v.rgba >>> 16).u8(v.rgba >>> 8).u8(v.rgba);
       return;
     case "string":
+    case "url":
       w.bytes(utf8(v.value));
       return;
     case "count":

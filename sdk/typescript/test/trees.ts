@@ -1,7 +1,9 @@
 // Trees for tests: the description of a retained tree, and random descriptions from a seed.
 
 import { element, type Desc, type Props } from "../src/build.js";
-import { box, button, checkbox, form, option, radio_group, select, switch_, text, text_area, text_input } from "../src/elements.js";
+import {
+  box, button, checkbox, code, emphasis, form, heading, image, link, link_box, option, paragraph, radio_group, select, strong, switch_, text, text_area, text_input,
+} from "../src/elements.js";
 import { elementOfTag, propOfTag, type Tree } from "../src/tree.js";
 import { enumName, length, rgba, type Value } from "../src/values.js";
 import { ENUMS, PROPERTIES, type EnumName, type PropName } from "../src/vocab.js";
@@ -11,6 +13,7 @@ export function given(v: Value): unknown {
   switch (v.type) {
     case "bool":
     case "string":
+    case "url":
     case "count":
       return v.value;
     case "length":
@@ -47,6 +50,7 @@ export function rng(seed: number): () => number {
   };
 }
 
+const URLS = ["/", "/a?b='1'&c=2#d", "https://shop.test/x", "mailto:a@b.test", "?q"];
 const WORDS = ["a", "b", "go", "list", "row", "é", "😀", "x\"y", "<&>", "", " ", "\n"];
 
 /** A random value for `prop`. */
@@ -64,7 +68,11 @@ function value(r: () => number, prop: PropName): unknown {
     }
     case "color":
       return rgba(Math.floor(r() * 256), Math.floor(r() * 256), Math.floor(r() * 256), pick([255, Math.floor(r() * 256)]));
+    case "url":
+      return pick(URLS);
     case "count":
+      if (prop === "heading_level") return 1 + Math.floor(r() * 6);
+      if (prop === "image_width" || prop === "image_height") return 1 + Math.floor(r() * 8192);
       return pick([0, 1, 127, 128, 300, 0xffff_ffff, Math.floor(r() * 1000)]);
     case "enum":
       return pick(Object.keys(ENUMS[p.enum!]));
@@ -104,6 +112,29 @@ function control(r: () => number, keys: string[], name: string): Desc {
   return kinds[Math.floor(r() * kinds.length)]!();
 }
 
+/** A random paragraph or heading, image, or card that is a link. */
+function written(r: () => number, keys: string[]): Desc {
+  const words = () => WORDS[Math.floor(r() * WORDS.length)]!;
+  const url = () => URLS[Math.floor(r() * URLS.length)]!;
+  const runs = () => {
+    const kinds = [text, strong, emphasis, code, (t: string, p: Props) => link(t, { ...p, href: url() })];
+    return Array.from({ length: Math.floor(r() * 5) }, () => kinds[Math.floor(r() * kinds.length)]!(words(), props(r, keys)));
+  };
+  const kinds = [
+    () => paragraph(props(r, keys), ...runs()),
+    () => heading({ ...props(r, keys), heading_level: 1 + Math.floor(r() * 6) }, ...runs()),
+    () => image(words(), { ...props(r, keys), src: url(), image_width: 1 + Math.floor(r() * 300), image_height: 40 }),
+    () => link_box({ ...props(r, keys), href: url() }, text(words())),
+  ];
+  return kinds[Math.floor(r() * kinds.length)]!();
+}
+
+/** The properties of `d` that its element or its place needs: they stay when the others change. */
+function kept(d: Desc): Props {
+  const { name, value, href, src, heading_level, image_width, image_height } = d.props;
+  return { name, value, href, src, heading_level, image_width, image_height };
+}
+
 /** A random form of controls, none of them inside another form. */
 function randomForm(r: () => number, keys: string[], controls: number): Desc {
   return form(props(r, keys), ...Array.from({ length: controls }, (_, i) => (r() < 0.3 ? box({}, control(r, keys, `c${i}`)) : control(r, keys, `c${i}`))));
@@ -119,6 +150,10 @@ export function randomDesc(r: () => number, budget = 30, depth = 5): Desc {
       const controls = Math.floor(r() * 4);
       left -= controls * 5;
       return randomForm(r, keys, controls);
+    }
+    if (left > 8 && r() < 0.15) {
+      left -= 5;
+      return written(r, keys);
     }
     if (d >= depth || left <= 0 || r() < 0.3) return text(WORDS[Math.floor(r() * WORDS.length)]!, props(r, keys));
     const kids: Desc[] = [];
@@ -138,13 +173,13 @@ export function randomDesc(r: () => number, budget = 30, depth = 5): Desc {
 export function mutate(r: () => number, desc: Desc): Desc {
   const go = (d: Desc): Desc => {
     if (typeof d.content === "string") {
-      const p = r() < 0.1 ? { ...props(r, ["k1", "k2"]), name: d.props.name } : d.props;
+      const p = r() < 0.1 ? { ...props(r, ["k1", "k2"]), ...kept(d) } : d.props;
       return element(d.element, p, r() < 0.2 ? `${d.content}!` : d.content);
     }
-    // What a list, a label or a form holds is its own: only its properties change, and in a form the order.
+    // What a list, a label, a text, a link or a form holds is its own: only its properties change, and in a form or a text the order.
     if (d.element !== "box") {
-      const kids = d.element === "form" && r() < 0.5 ? [...d.content].reverse() : d.content;
-      return element(d.element, r() < 0.3 ? { ...props(r, ["k1", "k2"]), name: d.props.name, value: d.props.value } : d.props, kids);
+      const kids = ["form", "paragraph", "heading"].includes(d.element) && r() < 0.5 ? [...d.content].reverse() : d.content;
+      return element(d.element, r() < 0.3 ? { ...props(r, ["k1", "k2"]), ...kept(d) } : d.props, kids);
     }
     let kids = d.content.map(go);
     if (r() < 0.3 && kids.length > 1) kids = [...kids].reverse();

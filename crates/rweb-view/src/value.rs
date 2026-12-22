@@ -4,6 +4,7 @@ use std::fmt;
 
 use crate::error::ErrorKind;
 use crate::limits::Limits;
+use crate::url::Url;
 use crate::vocab::{Prop, Unit, Value, ValueType};
 use crate::wire::{Reader, put_uleb};
 
@@ -190,6 +191,7 @@ impl Props {
             .iter()
             .map(|(_, v)| match v {
                 Value::String(s) => s.len(),
+                Value::Url(u) => u.as_str().len(),
                 _ => 0,
             })
             .sum()
@@ -238,6 +240,7 @@ pub(crate) fn put_value(out: &mut Vec<u8>, value: &Value) {
         }
         Value::Color(c) => out.extend_from_slice(&[c.r, c.g, c.b, c.a]),
         Value::String(s) => out.extend_from_slice(s.as_bytes()),
+        Value::Url(u) => out.extend_from_slice(u.as_str().as_bytes()),
         Value::Count(n) => put_uleb(out, *n),
         other => put_uleb(out, other.enum_code().unwrap_or(0)),
     }
@@ -250,6 +253,7 @@ pub(crate) fn value_len(value: &Value) -> usize {
         Value::Length(_) => 5,
         Value::Color(_) => 4,
         Value::String(s) => s.len(),
+        Value::Url(u) => u.as_str().len(),
         Value::Count(n) => crate::wire::uleb_len(*n),
         other => crate::wire::uleb_len(other.enum_code().unwrap_or(0)),
     }
@@ -315,6 +319,22 @@ pub(crate) fn read_value(
                     return Err(e);
                 }
             }
+        }
+        ValueType::Url => {
+            let bytes = payload.rest();
+            let refused = |kind| {
+                let mut e = payload.error(kind);
+                e.offset = start;
+                e
+            };
+            if bytes.len() > limits.max_url_bytes {
+                return Err(refused(ErrorKind::UrlTooLong {
+                    bytes: bytes.len(),
+                    limit: limits.max_url_bytes,
+                }));
+            }
+            let text = std::str::from_utf8(bytes).map_err(|_| refused(ErrorKind::InvalidUtf8))?;
+            Value::Url(Url::new(text).map_err(|why| refused(ErrorKind::BadUrl { prop, why }))?)
         }
         ValueType::Count => {
             let n = payload.uleb()?;
@@ -383,7 +403,7 @@ pub(crate) fn read_quoted(token: &str) -> Option<String> {
                             h => hex.push(h),
                         }
                     }
-                    out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+                    out.push(char::from_u32(hex_digits(&hex)?)?);
                 }
                 _ => return None,
             },
@@ -404,6 +424,14 @@ pub(crate) fn write_hex(out: &mut String, bytes: &[u8]) {
     out.push('"');
 }
 
+/// The number `digits` are in base 16: digits only, where the standard library also takes a sign.
+fn hex_digits(digits: &str) -> Option<u32> {
+    if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(digits, 16).ok()
+}
+
 /// Reads bytes written by [`write_hex`].
 pub(crate) fn read_hex(token: &str) -> Option<Vec<u8>> {
     let hex = token.strip_prefix("x\"")?.strip_suffix('"')?;
@@ -412,7 +440,7 @@ pub(crate) fn read_hex(token: &str) -> Option<Vec<u8>> {
     }
     (0..hex.len())
         .step_by(2)
-        .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
+        .map(|i| u8::try_from(hex_digits(hex.get(i..i + 2)?)?).ok())
         .collect()
 }
 
@@ -430,6 +458,7 @@ pub(crate) fn write_value(out: &mut String, value: &Value) {
             let _ = write!(out, "{c}");
         }
         Value::String(s) => write_quoted(out, s),
+        Value::Url(u) => write_quoted(out, u.as_str()),
         Value::Count(n) => {
             let _ = write!(out, "{n}");
         }
@@ -467,6 +496,7 @@ pub(crate) fn read_value_text(prop: Prop, token: &str) -> Option<Value> {
             Value::Color(Color::from_rgba(u32::from_str_radix(hex, 16).ok()?))
         }
         ValueType::String => Value::String(read_quoted(token)?),
+        ValueType::Url => Value::Url(Url::new(read_quoted(token)?).ok()?),
         ValueType::Count => {
             let n: u32 = token.parse().ok()?;
             // Only the canonical spelling: decimal digits, no sign, no leading zero.
@@ -494,6 +524,26 @@ mod tests {
         assert_eq!(zero, Length::whole_px(0));
         assert_eq!(Length::whole_px(8).to_string(), "8px");
         assert_eq!(Length::px(0.5).unwrap().to_string(), "0.5px");
+    }
+
+    #[test]
+    fn hex_in_the_text_form_is_digits_and_nothing_else() {
+        assert_eq!(read_hex("x\"0a1B\"").unwrap(), [0x0a, 0x1b]);
+        assert_eq!(read_hex("x\"\"").unwrap(), []);
+        for no in [
+            "x\"+1\"", "x\"-1\"", "x\" 1\"", "x\"0\"", "x\"0g\"", "x\"é\"",
+        ] {
+            assert_eq!(read_hex(no), None, "{no}");
+        }
+        assert_eq!(read_quoted("\"\\u{e9}\\u{1F600}\"").unwrap(), "é😀");
+        for no in ["+41", "-41", "", " 41", "4g", "d800", "110000", "100000041"] {
+            assert_eq!(read_quoted(&format!("\"\\u{{{no}}}\"")), None, "{no}");
+        }
+        let color = |t: &str| read_value_text(Prop::Background, t);
+        assert!(color("#0a1b2c3d").is_some());
+        for no in ["#+a1b2c3d", "#0A1B2C3D", "#0a1b2c"] {
+            assert_eq!(color(no), None, "{no}");
+        }
     }
 
     #[test]

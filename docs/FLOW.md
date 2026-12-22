@@ -204,7 +204,8 @@ cluster boundary (positions are snapped when made).
 - Find: `DocumentFlow::find`, `find_next`, `find_previous`, `clear_find` and the matching
   actions; each emits `DocumentFlowEvent::FindUpdated(FindSummary { matches, current })` for a
   find bar.
-- Images are never fetched by the view. Until the embedder calls `set_image(src, image)`, an
+- Images are never fetched by the view: `image_sources` says which the document shows, and
+  `set_images` gives it those the embedder has. Until it has one (`set_image(src, image)`), an
   image is a placeholder box of `theme.image_placeholder_height` with its description; after,
   it is painted at its size (scaled down to the column), and the block's height is updated
   under the anchoring rule.
@@ -212,6 +213,15 @@ cluster boundary (positions are snapped when made).
   and every color); `DocumentFlow::with_theme` and `set_theme`.
 - Accessibility: the element has the `Document` role, with one synthetic `Paragraph` node per
   visible block carrying its text.
+
+### One text outside a document
+
+A paragraph or heading of an interactive page is laid out by the same code, without a document:
+`text::StyledText` is one text made of runs (their style: plain, strong, emphasis, code, link),
+`text::TextFlow` shapes it, breaks its lines and says where each run is on them, keeping what it
+laid out, and the GPUI element `gpui::TextView` draws it with the size, font and colour of the
+text around it (`gpui::HEADING_SCALE` for a heading's level). An embedder lays elements over a
+run, one per line the run is on: the browser's links. There is no selection and no find in it.
 
 ## Known limits
 

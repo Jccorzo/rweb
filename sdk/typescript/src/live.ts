@@ -13,7 +13,7 @@ import { editsOf, Producer } from "./producer.js";
 import type { Capability } from "./protocol.js";
 import { batchRecord, ENDED, logRecord, readOutcome, readStored, requestRecord, type Command, type InputItem } from "./records.js";
 import type { PageContext } from "./site.js";
-import { controlOf, elementOfTag, type Tree, type TreeNode } from "./tree.js";
+import { controlOf, elementOfTag, takesClicks, type Tree, type TreeNode } from "./tree.js";
 import { COMMANDS, PROPERTIES, type PropName } from "./vocab.js";
 import { concat } from "./wire.js";
 
@@ -574,7 +574,7 @@ export class PageRun<S> {
     if (node === undefined) return false;
     switch (event.event) {
       case "click":
-        return flag(node, "clickable") && !(elementOfTag(node.kind.element) === "button" && isOff(node));
+        return takesClicks(node.kind) && flag(node, "clickable") && !(elementOfTag(node.kind.element) === "button" && isOff(node));
       case "value":
         return event.edits >= editsOf(node) && userMayGive(tree, node, { text: event.value });
       case "change":

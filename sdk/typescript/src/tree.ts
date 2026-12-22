@@ -8,6 +8,7 @@ import { DEFAULT_LIMITS, type Limits } from "./limits.js";
 import { opLength, opTag, payloadLength, skippable, type Op, type PropEntry } from "./ops.js";
 import { decodeValue, fitsProperty, valueLength, type Value } from "./values.js";
 import { ELEMENTS, PROPERTIES, type ElementName, type PropName } from "./vocab.js";
+import { urlProblem } from "./url.js";
 import { ulebLength, utf8Length } from "./wire.js";
 
 const ELEMENT_BY_TAG = new Map<number, ElementName>(
@@ -45,6 +46,38 @@ const TEXT_INPUTS: readonly number[] = [ELEMENTS.text_input.tag, ELEMENTS.text_a
 const LISTS: readonly number[] = [ELEMENTS.radio_group.tag, ELEMENTS.select.tag];
 /** The elements whose children are a label: no button or control may be in one. */
 const LABELS: readonly number[] = [ELEMENTS.button.tag, ELEMENTS.checkbox.tag, ELEMENTS.switch.tag];
+/** The elements that hold runs of text, and nothing else. */
+const TEXTS: readonly (ElementName | undefined)[] = ["paragraph", "heading"];
+/** The elements that are runs of text and can be nothing else (a `text` is a run where runs go, and a text of its own anywhere else). */
+const RUNS: readonly (ElementName | undefined)[] = ["strong", "emphasis", "code", "link"];
+/** The elements that lead somewhere. */
+const LINKS: readonly (ElementName | undefined)[] = ["link", "link_box"];
+/** The elements the user acts on, besides a clickable box: none may be in a link, whose whole box leads elsewhere. */
+const ACTED_ON: readonly (ElementName | undefined)[] = [
+  ...LINKS, "form", "button", "text_input", "text_area", "checkbox", "switch", "radio_group", "select",
+];
+/** The properties a node drawn as each of these must have. */
+const REQUIRED: { readonly [E in ElementName]?: readonly PropName[] } = {
+  heading: ["heading_level"],
+  link: ["href"],
+  link_box: ["href"],
+  image: ["src", "image_width", "image_height"],
+};
+const CLICKABLE = PROPERTIES.clickable.tag;
+
+/** The least and the most a count property may be, for those with a range. */
+function rangeOf(prop: PropName, limits: Limits): readonly [number, number] | undefined {
+  switch (prop) {
+    case "heading_level":
+      return [1, 6];
+    case "image_width":
+    case "image_height":
+      return [1, limits.maxImageSide];
+    default:
+      return undefined;
+  }
+}
+
 /** The elements a form's submit carries when they are named. */
 const CONTROLS: readonly number[] = [...TEXT_INPUTS, ELEMENTS.checkbox.tag, ELEMENTS.switch.tag, ...LISTS];
 const CHECKS: readonly number[] = [ELEMENTS.checkbox.tag, ELEMENTS.switch.tag];
@@ -58,6 +91,12 @@ export function controlOf(element: number): "text" | "check" | "choice" | undefi
 /** The element a node of `kind` is drawn as: its own when known, else its fallback when known; `undefined` means its children are drawn. */
 export function drawnElement(kind: NodeKind): ElementName | undefined {
   return elementOfTag(kind.element) ?? elementOfTag(kind.fallback);
+}
+
+/** Whether nodes of `kind` are clicked when they are `clickable`: a box or a button. Text and an image are not, and a link is followed by the browser, which tells its page nothing. */
+export function takesClicks(kind: NodeKind): boolean {
+  const e = drawnElement(kind);
+  return e === "box" || e === "button";
 }
 
 /** Whether nodes of `kind` hold text (else children). */
@@ -99,7 +138,7 @@ function copy(n: MutNode): MutNode {
 
 function stringBytes(n: MutNode): number {
   let b = n.text === undefined ? 0 : utf8Length(n.text);
-  for (const v of n.props.values()) if (v.type === "string") b += utf8Length(v.value);
+  for (const v of n.props.values()) if (v.type === "string" || v.type === "url") b += utf8Length(v.value);
   return b;
 }
 
@@ -128,6 +167,7 @@ export class Tree {
   private nodes = new Map<number, MutNode>();
   private rootId = 0;
   private bytes = 0;
+  private images = 0;
 
   /** The root's id; 0 for an empty tree. */
   get root(): number {
@@ -155,6 +195,7 @@ export class Tree {
     for (const [id, n] of this.nodes) t.nodes.set(id, copy(n));
     t.rootId = this.rootId;
     t.bytes = this.bytes;
+    t.images = this.images;
     return t;
   }
 
@@ -178,6 +219,7 @@ export class Tree {
     this.nodes = fresh.nodes;
     this.rootId = fresh.rootId;
     this.bytes = fresh.bytes;
+    this.images = fresh.images;
   }
 
   /** Applies the patch `ops`, checked as a reader checks it; on a refusal the tree is unchanged and the error says why. */
@@ -246,6 +288,12 @@ export class Tree {
   _addBytes(n: number): void {
     this.bytes += n;
   }
+
+  /** @internal How many of its nodes draw an image, after `n` more. */
+  _addImages(n: number): number {
+    this.images += n;
+    return this.images;
+  }
 }
 
 /** Appends the operations that make node `id` (not where it goes), as a snapshot writes them. */
@@ -262,6 +310,7 @@ class Batch {
   private readonly backup: Map<number, MutNode | undefined> | undefined;
   private readonly rootBefore: number;
   private readonly bytesBefore: number;
+  private readonly imagesBefore: number;
   /** Ids removed in this batch: they may not be created again. */
   private readonly gone = new Set<number>();
   /** Live nodes without a parent that are not the root. */
@@ -270,6 +319,8 @@ class Batch {
   private readonly placed: number[] = [];
   /** Nodes whose `name` the batch set: their forms get the check on names at the end. */
   private readonly named: number[] = [];
+  /** Nodes that lost a property, or whose `clickable` the batch set: they get the check on text and links at the end. */
+  private readonly changed: number[] = [];
   private readonly nodes: Map<number, MutNode>;
 
   constructor(
@@ -280,6 +331,7 @@ class Batch {
     this.backup = fresh ? undefined : new Map();
     this.rootBefore = tree.root;
     this.bytesBefore = tree.stringBytes;
+    this.imagesBefore = tree._addImages(0);
     this.nodes = tree._nodes();
   }
 
@@ -301,6 +353,7 @@ class Batch {
     }
     this.tree._setRoot(this.rootBefore);
     this.tree._addBytes(this.bytesBefore - this.tree.stringBytes);
+    this.tree._addImages(this.imagesBefore - this.tree._addImages(0));
   }
 
   op(op: Op): Refusal | undefined {
@@ -312,6 +365,7 @@ class Batch {
         this.touch(op.id);
         const kind = kindOf(op.element, op.fallback);
         const text = holdsText(kind);
+        if (drawnElement(kind) === "image") this.tree._addImages(1);
         this.nodes.set(op.id, { kind, props: new Map(), children: text ? undefined : [], text: text ? "" : undefined, parent: 0 });
         this.detached.add(op.id);
         return undefined;
@@ -329,6 +383,7 @@ class Batch {
         }
         const n = this.node(op.id);
         if (n instanceof Refusal) return n;
+        this.changed.push(op.id);
         this.touch(op.id);
         const node = this.nodes.get(op.id)!;
         const before = stringBytes(node);
@@ -394,9 +449,14 @@ class Batch {
         if (p.value.type === "string" && len > this.limits.maxValueBytes) {
           return new Refusal("value_too_long", `property \`${prop}\` is ${len} bytes, over the limit of ${this.limits.maxValueBytes}`, id, valueAt);
         }
+        if (p.value.type === "url") {
+          if (len > this.limits.maxUrlBytes) return new Refusal("url_too_long", `property \`${prop}\` is ${len} bytes, over the limit of ${this.limits.maxUrlBytes}`, id, valueAt);
+          const why = urlProblem(p.value.value);
+          if (why !== undefined) return new Refusal("bad_url", `property \`${prop}\` is not a URL it may be: ${why}`, id, valueAt);
+        }
         changes.push([p.tag, p.value]);
       } else {
-        const d = decodeValue(prop, p.raw, this.limits.maxValueBytes);
+        const d = decodeValue(prop, p.raw, this.limits);
         if ("code" in d) return new Refusal(d.code, `property \`${prop}\`: ${d.text}`, id, valueAt + d.at);
         // A value this reader cannot represent (a later vocabulary's) clears the property.
         changes.push([p.tag, d.value]);
@@ -405,7 +465,14 @@ class Batch {
     }
     const n = this.node(id);
     if (n instanceof Refusal) return n;
+    for (const [tag, v] of changes) {
+      const range = rangeOf(propOfTag(tag)!, this.limits);
+      if (range !== undefined && v?.type === "count" && (v.value < range[0] || v.value > range[1])) {
+        return new Refusal("out_of_range", `property \`${propOfTag(tag)}\` is ${v.value}, not ${range[0]} to ${range[1]}`, id);
+      }
+    }
     if (changes.some(([tag]) => tag === NAME)) this.named.push(id);
+    if (changes.some(([tag, v]) => tag === CLICKABLE || v === undefined)) this.changed.push(id);
     this.touch(id);
     const node = this.nodes.get(id)!;
     const before = stringBytes(node);
@@ -469,6 +536,7 @@ class Batch {
       if (node === undefined) continue;
       this.touch(x);
       this.nodes.delete(x);
+      if (drawnElement(node.kind) === "image") this.tree._addImages(-1);
       stack.push(...(node.children ?? []));
       this.tree._addBytes(-stringBytes(node));
       this.gone.add(x);
@@ -488,8 +556,10 @@ class Batch {
     if (this.tree.stringBytes > this.limits.maxTreeBytes) {
       return new Refusal("tree_too_large", `the tree holds ${this.tree.stringBytes} bytes of text and strings, over the limit of ${this.limits.maxTreeBytes}`);
     }
-    const forms = this.checkForms();
-    if (forms !== undefined) return forms;
+    const images = this.tree._addImages(0);
+    if (images > this.limits.maxImages) return new Refusal("too_many_images", `the tree has ${images} images, over the limit of ${this.limits.maxImages}`);
+    const refused = this.checkForms() ?? this.checkText();
+    if (refused !== undefined) return refused;
     if (this.placed.length === 0) return undefined;
     // Depth: every node the batch placed, and everything under it, each looked at once.
     const depthOf = (id: number) => {
@@ -575,6 +645,57 @@ class Batch {
           if (names.size > this.limits.maxFormControls) return new Refusal("too_many_controls", `form ${form} has more than ${this.limits.maxFormControls} named controls`, form);
         }
         for (let i = (n.children ?? []).length - 1; i >= 0; i--) stack.push(n.children![i]!);
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * The checks on text, links and images, for every part of the tree the batch placed and every
+   * node that lost a property: runs of text are in a paragraph or heading, which holds only runs,
+   * within the limit; a node has the properties its element must have; nothing the user acts on
+   * is in a link; and no link is in a button, checkbox or switch. An element this vocabulary does
+   * not have is taken for what is drawn instead.
+   */
+  private checkText(): Refusal | undefined {
+    const max = this.limits.maxRuns;
+    const tooMany = (id: number) => new Refusal("too_many_runs", `node ${id} has more than ${max} runs of text`, id);
+    const seen = new Set<number>();
+    const whole = this.placed.length > 0 && this.placed.length * this.limits.maxDepth >= this.nodes.size;
+    for (const top of whole ? [this.tree.root] : [...this.placed, ...this.changed]) {
+      if (seen.has(top) || !this.nodes.has(top)) continue;
+      // Up: what this part is in.
+      const parent = this.nodes.get(top)!.parent;
+      const inRuns = parent !== 0 && TEXTS.includes(drawnElement(this.nodes.get(parent)!.kind));
+      if (inRuns && this.nodes.get(parent)!.children!.length > max) return tooMany(parent);
+      let linked = false;
+      let labelled = false;
+      for (let up = parent; up !== 0; up = this.nodes.get(up)!.parent) {
+        const kind = this.nodes.get(up)!.kind;
+        if (drawnElement(kind) === "link_box") linked = true;
+        if (LABELS.includes(kind.element)) labelled = true;
+      }
+      // Down: everything in it, in order.
+      const stack: [number, boolean, boolean, boolean][] = [[top, inRuns, linked, labelled]];
+      while (stack.length > 0) {
+        const [id, run, inLink, inLabel] = stack.pop()!;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const n = this.nodes.get(id)!;
+        const element = drawnElement(n.kind);
+        const click = n.props.get(CLICKABLE);
+        const actedOn = ACTED_ON.includes(element) || (element === "box" && click?.type === "bool" && click.value);
+        const misplaced = run ? element !== "text" && !RUNS.includes(element) : RUNS.includes(element);
+        if (misplaced || (inLink && actedOn) || (inLabel && LINKS.includes(element))) {
+          return new Refusal("misplaced", `node ${id} is where its element may not be`, id);
+        }
+        for (const prop of (element === undefined ? undefined : REQUIRED[element]) ?? []) {
+          if (!n.props.has(PROPERTIES[prop].tag)) return new Refusal("missing_property", `node ${id} has no \`${prop}\`, which it must have`, id);
+        }
+        const kids = n.children ?? [];
+        const holds = TEXTS.includes(element);
+        if (holds && kids.length > max) return tooMany(id);
+        for (let i = kids.length - 1; i >= 0; i--) stack.push([kids[i]!, holds, inLink || element === "link_box", inLabel || LABELS.includes(n.kind.element)]);
       }
     }
     return undefined;

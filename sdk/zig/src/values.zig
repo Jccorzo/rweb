@@ -1,6 +1,6 @@
 //! The value types of properties (`docs/VIEW.md`, section 2, property records and values) that
-//! are not plain Zig types: a length, a color, and the bytes of a value of a type this SDK has
-//! no encoder for.
+//! are not plain Zig types: a length, a color, a URL, and the bytes of a value of a type this SDK
+//! has no encoder for.
 
 /// A length: a unit and a finite number that is not negative (nor negative zero).
 pub fn Length(comptime Unit: type) type {
@@ -21,6 +21,12 @@ pub const Color = struct {
     pub fn rgb(hex: u24) Color {
         return .{ .r = @truncate(hex >> 16), .g = @truncate(hex >> 8), .b = @truncate(hex) };
     }
+};
+
+/// A URL a page leads to or loads, exactly as it is written: relative, or of a scheme of the
+/// vocabulary's list, with every character a URL cannot hold percent-encoded (`view.checkUrl`).
+pub const Url = struct {
+    text: []const u8,
 };
 
 /// The bytes of a value whose type the vocabulary names but this SDK does not know, written

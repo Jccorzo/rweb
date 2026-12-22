@@ -56,6 +56,10 @@ struct Enum {
 #[derive(Clone, Debug)]
 struct Vocabulary {
     level: u32,
+    /// The schemes an absolute `url` value may have.
+    url_schemes: Vec<String>,
+    /// What a `url` value may hold besides ASCII letters and digits.
+    url_characters: String,
     operations: Vec<Entry>,
     elements: Vec<Entry>,
     enums: Vec<Enum>,
@@ -135,8 +139,16 @@ fn vocabulary() -> Vocabulary {
             }
         })
         .collect();
+    let urls = field(&root, "urls", "vocabulary");
     let v = Vocabulary {
         level: number(&root, "level", "vocabulary"),
+        url_schemes: field(urls, "schemes", "urls")
+            .as_array()
+            .expect("`urls.schemes` is a list")
+            .iter()
+            .map(|s| s.as_str().expect("a scheme is a string").to_owned())
+            .collect(),
+        url_characters: string(urls, "characters", "urls"),
         operations: entries(&root, "operations", "tag", Some("payload")),
         elements: entries(&root, "elements", "tag", Some("content")),
         enums,
@@ -177,6 +189,21 @@ fn unique(what: &str, items: &[&Entry], tag_zero_ok: bool) {
 }
 
 fn check_well_formed(v: &Vocabulary) {
+    assert!(
+        !v.url_schemes.is_empty()
+            && v.url_schemes
+                .iter()
+                .all(|s| s.bytes().all(|b| b.is_ascii_lowercase())),
+        "`urls.schemes` are lowercase names"
+    );
+    // A URL is written into HTML and handed to parsers as it is: nothing that ends a value,
+    // and nothing parsers remove or read as something else.
+    assert!(
+        v.url_characters
+            .bytes()
+            .all(|b| b.is_ascii_punctuation() && !b"\"<>\\^`{|}".contains(&b)),
+        "`urls.characters` are the punctuation a URL holds as it is"
+    );
     // Operations and commands are records of one stream: one tag space.
     let records: Vec<&Entry> = v.operations.iter().chain(&v.commands).collect();
     unique("operations and commands", &records, false);
@@ -273,7 +300,7 @@ fn check_well_formed(v: &Vocabulary) {
             None => assert!(
                 matches!(
                     p.ty.as_str(),
-                    "bool" | "length" | "color" | "string" | "count"
+                    "bool" | "length" | "color" | "string" | "count" | "url"
                 ),
                 "property `{}`: type `{}`",
                 p.name,
@@ -527,12 +554,26 @@ fn generate_rust(v: &Vocabulary) -> String {
          // vocabulary file and run `RWEB_VIEW_BLESS=1 cargo test -p rweb-view --test vocabulary`.\n\n\
          //! The vocabulary's tables, generated from `vocabulary.json`: record tags, elements,\n\
          //! properties, enumerated values and events. `docs/VIEW.md` describes each.\n\n\
+         use crate::url::Url;\n\
          use crate::value::{Color, Content, Length, Props};\n\n",
     );
     writeln!(
         out,
         "/// The vocabulary level this crate reads and writes.\npub const LEVEL: u32 = {};\n",
         v.level
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "/// The schemes an absolute URL in a page or document may have: the one list of them\n/// ([`crate::url`]).\npub const URL_SCHEMES: [&str; {}] = {:?};\n",
+        v.url_schemes.len(),
+        v.url_schemes
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "/// The characters a URL holds as they are, besides ASCII letters and digits.\npub const URL_CHARACTERS: &str = {:?};\n",
+        v.url_characters
     )
     .unwrap();
 
@@ -609,6 +650,7 @@ fn generate_rust(v: &Vocabulary) -> String {
             "color" => "Red, green, blue and alpha.".to_owned(),
             "string" => "UTF-8 text.".to_owned(),
             "count" => "A whole number, 0 to 2^32 - 1.".to_owned(),
+            "url" => "A URL a page may lead to or load ([`crate::url`]).".to_owned(),
             other => format!("A value of the `{}` enum.", &other[5..]),
         };
         doc_line(&mut out, "    ", &doc);
@@ -636,6 +678,7 @@ fn generate_rust(v: &Vocabulary) -> String {
             "color" => "Color".to_owned(),
             "string" => "String".to_owned(),
             "count" => "u32".to_owned(),
+            "url" => "Url".to_owned(),
             other => camel(&other[5..]),
         };
         doc_line(&mut out, "    ", &format!("A `{t}`."));
@@ -751,6 +794,12 @@ fn generate_rust(v: &Vocabulary) -> String {
                 "impl Into<String>".to_owned(),
                 "value.into()".to_owned(),
             ),
+            "url" => (
+                "Option<&Url>".into(),
+                "Some(v)".into(),
+                "Url".into(),
+                "value".into(),
+            ),
             "bool" => (
                 "Option<bool>".into(),
                 "Some(*v)".into(),
@@ -804,6 +853,14 @@ fn generate_docs(v: &Vocabulary) -> String {
     let mut out = String::new();
     writeln!(out, "{DOCS_BEGIN}\n").unwrap();
     writeln!(out, "Vocabulary level {}.\n", v.level).unwrap();
+    let schemes: Vec<String> = v.url_schemes.iter().map(|s| format!("`{s}`")).collect();
+    writeln!(
+        out,
+        "A `url` value holds ASCII letters, ASCII digits and `{}`, and no other character; one that names a scheme names {}.\n",
+        v.url_characters,
+        schemes.join(", ")
+    )
+    .unwrap();
     writeln!(out, "Operations (record tags of a batch):\n").unwrap();
     writeln!(
         out,

@@ -14,10 +14,11 @@ use std::collections::HashMap;
 use std::fmt;
 
 use rweb_view::style::{Budget, OverBudget, element_props};
+use rweb_view::url::{Url, UrlError};
 use rweb_view::vocab::Report as ViewReport;
 use rweb_view::{
-    ControlValue, Desc, DescContent, Element, Event, Limits, NodeId, NodeKind, ProduceError,
-    Produced, Producer, Props, Tree, decode_events,
+    Content, ControlValue, Desc, DescContent, Element, Event, Limits, NodeId, NodeKind,
+    ProduceError, Produced, Producer, Props, Tree, decode_events,
 };
 
 use crate::ui::{
@@ -60,11 +61,20 @@ fn element_of(kind: Kind) -> Element {
         Kind::RadioGroup => Element::RadioGroup,
         Kind::Select => Element::Select,
         Kind::Option => Element::Option,
+        Kind::Paragraph => Element::Paragraph,
+        Kind::Heading => Element::Heading,
+        Kind::Strong => Element::Strong,
+        Kind::Emphasis => Element::Emphasis,
+        Kind::Code => Element::Code,
+        Kind::Link => Element::Link,
+        Kind::Image => Element::Image,
+        Kind::LinkBox => Element::LinkBox,
     }
 }
 
-/// A control's properties on top of its box's: each set only where it says something.
-fn control_props(div: &Div, mut p: Props) -> Props {
+/// An element's own properties on top of its box's: each set only where it says something. A
+/// URL is written as [`Url::written`] says, or refused.
+fn own_props(div: &Div, mut p: Props) -> Result<Props, RenderError> {
     let c = div.control();
     let kind = div.element();
     if let Some(name) = &c.name {
@@ -102,21 +112,48 @@ fn control_props(div: &Div, mut p: Props) -> Props {
         Report::Done => p.set_report(ViewReport::Done),
         Report::Edit => p.set_report(ViewReport::Edit),
     }
-    p
+    if let Some(text) = &c.url {
+        let url = Url::written(text).map_err(|why| RenderError::Url {
+            url: text.chars().take(80).collect(),
+            why,
+        })?;
+        match kind {
+            Kind::Image => p.set_src(url),
+            _ => p.set_href(url),
+        }
+    }
+    if let Some(level) = c.level {
+        p.set_heading_level(level);
+    }
+    if let Some((width, height)) = c.size {
+        p.set_image_width(width);
+        p.set_image_height(height);
+    }
+    Ok(p)
 }
 
 /// The [`Desc`] of `root`, bounded by `limits` while it walks: no deeper than
 /// `limits.max_depth` levels (a text node counts as one) and no more than `limits.max_nodes`
-/// nodes.
-pub fn describe(root: &Div, limits: &Limits) -> Result<Desc, OverBudget> {
+/// nodes. A URL a page may not use is refused.
+pub fn describe(root: &Div, limits: &Limits) -> Result<Desc, RenderError> {
     let mut budget = Budget::new(limits);
     let mut handlers = Vec::new();
     describe_div(root, 1, &mut budget, &mut handlers)
 }
 
-/// A control whose content is text (a text input's value, an option's label): one node.
+/// An element whose content is text (a text input's value, an option's label, a run, an
+/// image's alternative text): one node.
 fn has_text(kind: Kind) -> bool {
-    matches!(kind, Kind::TextInput | Kind::TextArea | Kind::Option)
+    element_of(kind).content() == Content::Text
+}
+
+/// Whether a click handler on `kind` is one: text, an image and a link send no clicks.
+fn takes_clicks(kind: Kind) -> bool {
+    !(kind.holds_runs()
+        || matches!(
+            kind,
+            Kind::Strong | Kind::Emphasis | Kind::Code | Kind::Link | Kind::Image | Kind::LinkBox
+        ))
 }
 
 /// Recurses at most `limits.max_depth` calls deep: the budget refuses a deeper node first.
@@ -125,18 +162,18 @@ fn describe_div(
     depth: usize,
     budget: &mut Budget,
     handlers: &mut Vec<Option<Handlers>>,
-) -> Result<Desc, OverBudget> {
-    budget.node(depth)?;
+) -> Result<Desc, RenderError> {
+    budget.node(depth).map_err(RenderError::OverBudget)?;
     handlers.push(Handlers::of(div));
     let props = element_props(
         div.kind(),
         div.styles(),
         div.element_id(),
         div.label(),
-        div.handler().is_some(),
+        div.handler().is_some() && takes_clicks(div.element()),
     );
     if div.element() != Kind::Box {
-        let props = control_props(div, props);
+        let props = own_props(div, props)?;
         let kind = NodeKind::Known(element_of(div.element()));
         if has_text(div.element()) {
             return Ok(Desc {
@@ -167,11 +204,11 @@ fn describe_child(
     depth: usize,
     budget: &mut Budget,
     handlers: &mut Vec<Option<Handlers>>,
-) -> Result<Desc, OverBudget> {
+) -> Result<Desc, RenderError> {
     Ok(match c {
         AnyElement::Div(d) => describe_div(d, depth + 1, budget, handlers)?,
         AnyElement::Text(t) => {
-            budget.node(depth + 1)?;
+            budget.node(depth + 1).map_err(RenderError::OverBudget)?;
             handlers.push(None);
             Desc::text(t.clone())
         }
@@ -185,6 +222,13 @@ pub enum RenderError {
     OverBudget(OverBudget),
     /// The producer refused it.
     Produce(ProduceError),
+    /// A link or image has a URL a page may not use.
+    Url {
+        /// The URL as written (its first characters).
+        url: String,
+        /// What is wrong with it.
+        why: UrlError,
+    },
 }
 
 impl fmt::Display for RenderError {
@@ -192,6 +236,12 @@ impl fmt::Display for RenderError {
         match self {
             Self::OverBudget(e) => e.fmt(f),
             Self::Produce(e) => write!(f, "the page cannot be drawn: {e}"),
+            Self::Url { url, why } => {
+                write!(
+                    f,
+                    "the page cannot be drawn: its URL {url:?} is refused: {why}"
+                )
+            }
         }
     }
 }
@@ -253,8 +303,7 @@ impl NativeView {
     pub fn render(&mut self, root: &Div) -> Result<Produced, RenderError> {
         let mut budget = Budget::new(&self.limits);
         let mut handlers = Vec::new();
-        let desc =
-            describe_div(root, 1, &mut budget, &mut handlers).map_err(RenderError::OverBudget)?;
+        let desc = describe_div(root, 1, &mut budget, &mut handlers)?;
         let produced = self.producer.render(&desc).map_err(RenderError::Produce)?;
         self.handlers = self
             .producer
@@ -477,15 +526,84 @@ mod tests {
         }
         assert_eq!(
             describe(&d, &Limits::DEFAULT),
-            Err(OverBudget::TooDeep { limit: 128 })
+            Err(RenderError::OverBudget(OverBudget::TooDeep { limit: 128 }))
         );
         let mut v = NativeView::new(Limits::DEFAULT);
         assert!(matches!(v.render(&d), Err(RenderError::OverBudget(_))));
         let wide = div().children((0..20_001).map(|i| format!("{i}")));
         assert_eq!(
             describe(&wide, &Limits::DEFAULT),
-            Err(OverBudget::TooManyNodes { limit: 20_000 })
+            Err(RenderError::OverBudget(OverBudget::TooManyNodes {
+                limit: 20_000
+            }))
         );
+    }
+
+    #[test]
+    fn text_links_and_images_are_described_as_their_elements() {
+        use crate::ui::{code, emphasis, heading, image, link, link_box, paragraph, strong};
+        let page = v_flex()
+            .child(heading(2).child("Order ").child("7"))
+            .child(
+                paragraph()
+                    .id("about")
+                    .child("It is ")
+                    .child(strong("paid"))
+                    .child(emphasis(" and sent"))
+                    .child(code("A-7"))
+                    .child(link("/caf\u{e9}", "back")),
+            )
+            .child(image("/chair.png", 320, 200, "A chair"))
+            .child(
+                link_box("https://shop.test/")
+                    .on_click(|_, _, _| panic!("a link sends no click"))
+                    .p_2()
+                    .child("More"),
+            );
+        assert_eq!(
+            page.find("about").unwrap().text(),
+            "It is paid and sentA-7back"
+        );
+        let mut v = NativeView::new(Limits::DEFAULT);
+        v.render(&page).unwrap();
+        let padding: String = ["top", "right", "bottom", "left"]
+            .map(|s| format!(" padding_{s}=8px"))
+            .concat();
+        assert_eq!(
+            v.tree().dump(),
+            format!(
+                "1 box flow=column\n\
+                 \x20 2 heading fallback=box heading_level=2\n\
+                 \x20   3 text \"Order 7\"\n\
+                 \x20 4 paragraph fallback=box key=\"about\"\n\
+                 \x20   5 text \"It is \"\n\
+                 \x20   6 strong fallback=text \"paid\"\n\
+                 \x20   7 emphasis fallback=text \" and sent\"\n\
+                 \x20   8 code fallback=text \"A-7\"\n\
+                 \x20   9 link fallback=text href=\"/caf%C3%A9\" \"back\"\n\
+                 \x20 10 image fallback=text src=\"/chair.png\" image_width=320 image_height=200 \"A chair\"\n\
+                 \x20 11 link_box fallback=box{padding} href=\"https://shop.test/\"\n\
+                 \x20   12 text \"More\"\n"
+            )
+        );
+        // What a reader would refuse is an error of the render, which names it.
+        let with = |d: Div| NativeView::new(Limits::DEFAULT).render(&d).map(|_| ());
+        for bad in [
+            paragraph().child(link("java\tscript:alert(1)", "x")),
+            div().child(link_box("data:text/html,x")),
+            image("file:///etc/passwd", 1, 1, ""),
+        ] {
+            assert!(matches!(
+                with(bad),
+                Err(RenderError::Url {
+                    why: UrlError::Scheme,
+                    ..
+                })
+            ));
+        }
+        for bad in [heading(7), heading(0), div().child(strong("x"))] {
+            assert!(matches!(with(bad), Err(RenderError::Produce(_))));
+        }
     }
 
     fn order_form(name: &str, pending: bool, got: Rc<std::cell::RefCell<Vec<String>>>) -> Div {

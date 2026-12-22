@@ -33,7 +33,7 @@ use rweb::scene::Scene3dDesc;
 use crate::camera::{DragKind, OrbitInput};
 use crate::draw::PickHit;
 use crate::gpu::{GpuContext, ReadbackSurface, RenderError, Renderer, wgpu};
-use crate::loader::GltfLimits;
+use crate::loader::{GltfLimits, ImageHead, LoadError};
 use crate::loading::{FetchRequest, Generation};
 use crate::quota::GpuAccount;
 use crate::view::{DeviceState, ViewStatus, Viewport};
@@ -47,6 +47,24 @@ pub type FetchFuture = Pin<Box<dyn Future<Output = Result<Vec<u8>, String>>>>;
 pub trait ModelSource {
     /// Starts fetching `src`.
     fn fetch(&self, src: &str) -> FetchFuture;
+}
+
+/// Pixels as a window paints them: `width` × `height`, blue, green, red, alpha.
+fn painted(width: u32, height: u32, bgra: Vec<u8>) -> Option<Arc<RenderImage>> {
+    let buf = image::RgbaImage::from_raw(width, height, bgra)?;
+    Some(Arc::new(RenderImage::new([image::Frame::new(buf)])))
+}
+
+/// Decodes the image `bytes`, whose head is `head`, for a window to paint: the pictures of a
+/// page are read by the same bounded decoder as a model's textures. It holds nothing of the
+/// window, so it may run on another thread; the caller has charged [`ImageHead::alloc`].
+pub fn decode_for_window(head: &ImageHead, bytes: &[u8]) -> Result<Arc<RenderImage>, LoadError> {
+    let mut pixels = head.decode(bytes)?;
+    for [r, _, b, _] in pixels.as_chunks_mut::<4>().0 {
+        std::mem::swap(r, b);
+    }
+    painted(head.width, head.height, pixels)
+        .ok_or_else(|| LoadError::Malformed("an image without all its pixels".into()))
 }
 
 /// Options for a [`Scene3dView`].
@@ -276,11 +294,10 @@ impl Scene3dView {
                 Ok(()) => {
                     self.viewport.presented(frame.version);
                     let (w, h) = surface.size();
-                    if let Some(buf) = image::RgbaImage::from_raw(w, h, surface.pixels().to_vec()) {
-                        let img = Arc::new(RenderImage::new([image::Frame::new(buf)]));
-                        if let Some(old) = self.image.replace(img) {
-                            self.retired.push(old);
-                        }
+                    if let Some(img) = painted(w, h, surface.pixels().to_vec())
+                        && let Some(old) = self.image.replace(img)
+                    {
+                        self.retired.push(old);
                     }
                 }
                 Err(RenderError::Quota(e)) => self.viewport.targets_refused(size.0, size.1, e),

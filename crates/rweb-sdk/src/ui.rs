@@ -12,6 +12,10 @@
 //!   [`Div::on_change`], [`Div::on_submit`]). The browser owns what the user is typing: a
 //!   page's value is its answer, written only where the user has not changed it since
 //!   (`docs/VIEW.md`, section 14);
+//! - [`paragraph`] and [`heading`] hold text: strings and the runs [`strong`], [`emphasis`],
+//!   [`code`] and [`link`], which flow and wrap as one text; [`image`] shows an image, and
+//!   [`link_box`] is a box that leads somewhere as a whole. A link is declared, not handled:
+//!   the browser follows it, and no code of the page runs (`docs/VIEW.md`, section 15);
 //! - [`Window::use_keyed_state`] keeps an [`Entity`] per key across renders;
 //! - [`Entity::read`] and [`Entity::update`] reach its value; [`Context::notify`] asks for a
 //!   render;
@@ -389,13 +393,36 @@ pub enum Kind {
     Select,
     /// An option of a radio group or select.
     Option,
+    /// A paragraph.
+    Paragraph,
+    /// A heading.
+    Heading,
+    /// A run of strong text.
+    Strong,
+    /// A run of emphasized text.
+    Emphasis,
+    /// A run of code.
+    Code,
+    /// A run of text that is a link.
+    Link,
+    /// An image.
+    Image,
+    /// A box that is a link.
+    LinkBox,
 }
 
-/// A control's properties.
+impl Kind {
+    /// Whether its children are runs of one text.
+    pub(crate) fn holds_runs(self) -> bool {
+        matches!(self, Kind::Paragraph | Kind::Heading)
+    }
+}
+
+/// The properties of an element other than a box: a control's, a text's, an image's.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ControlProps {
     pub(crate) name: Option<String>,
-    /// A text input's text, or an option's label.
+    /// A text input's text, an option's label, a run's text or an image's alternative text.
     pub(crate) text: String,
     /// A list's chosen option, or an option's value.
     pub(crate) value: Option<String>,
@@ -408,6 +435,12 @@ pub(crate) struct ControlProps {
     pub(crate) pending: bool,
     pub(crate) submits: bool,
     pub(crate) report: Report,
+    /// Where a link leads, or an image's bytes are, as written.
+    pub(crate) url: Option<String>,
+    /// A heading's level.
+    pub(crate) level: Option<u32>,
+    /// An image's width and height, in pixels.
+    pub(crate) size: Option<(u32, u32)>,
 }
 
 /// A box: children, an id, a label, a click handler and styles; or a control, with its
@@ -529,6 +562,71 @@ pub fn select(chosen: Option<&str>) -> Div {
     d
 }
 
+/// A paragraph. Its children are strings and runs ([`strong`], [`emphasis`], [`code`],
+/// [`link`]), which flow and wrap as one text; nothing else may be inside it. The box's gap
+/// around it is the space before and after it.
+pub fn paragraph() -> Div {
+    control(Kind::Paragraph, "div")
+}
+
+/// A heading of `level` (1 to 6; a page with another one is not drawn). Its children are
+/// strings and runs, as a [`paragraph`]'s.
+pub fn heading(level: u32) -> Div {
+    let mut d = control(Kind::Heading, "div");
+    d.control.level = Some(level);
+    d
+}
+
+fn run(element: Kind, text: impl Into<String>) -> Div {
+    let mut d = control(element, "div");
+    d.control.text = text.into();
+    d
+}
+
+/// A run of strong text, in a [`paragraph`] or [`heading`].
+pub fn strong(text: impl Into<String>) -> Div {
+    run(Kind::Strong, text)
+}
+
+/// A run of emphasized text, in a [`paragraph`] or [`heading`].
+pub fn emphasis(text: impl Into<String>) -> Div {
+    run(Kind::Emphasis, text)
+}
+
+/// A run of code, in a [`paragraph`] or [`heading`].
+pub fn code(text: impl Into<String>) -> Div {
+    run(Kind::Code, text)
+}
+
+/// A run of text that leads to `href`, in a [`paragraph`] or [`heading`]. The browser follows
+/// it as it follows a document's link; no code of the page runs, and a click handler on it is
+/// never called. `href` is relative, or an `http`, `https` or `mailto` URL (what a URL cannot
+/// hold is encoded); a page with any other is not drawn.
+pub fn link(href: impl Into<String>, text: impl Into<String>) -> Div {
+    let mut d = run(Kind::Link, text);
+    d.control.url = Some(href.into());
+    d
+}
+
+/// A box that leads, as a whole, to `href`: a card. See [`link`]. Nothing the user acts on (a
+/// control, a button, another link, a box with a click handler) may be inside it.
+pub fn link_box(href: impl Into<String>) -> Div {
+    let mut d = control(Kind::LinkBox, "div");
+    d.control.url = Some(href.into());
+    d
+}
+
+/// The image at `src`, `width` by `height` pixels: its box has that size before its bytes
+/// arrive, and shows `alt`, the text that stands for it, if they do not. `alt` is empty for an
+/// image that only decorates. `src` is a URL as [`link`]'s; a browser loads it from the page's
+/// own origin.
+pub fn image(src: impl Into<String>, width: u32, height: u32, alt: impl Into<String>) -> Div {
+    let mut d = run(Kind::Image, alt);
+    d.control.url = Some(src.into());
+    d.control.size = Some((width, height));
+    d
+}
+
 macro_rules! styles {
     ($($name:ident),* $(,)?) => {
         $(
@@ -573,17 +671,29 @@ impl Div {
         self
     }
 
-    /// Adds a child.
+    /// Adds a child. Strings one after the other in a paragraph or heading are one run.
     pub fn child(mut self, child: impl IntoElement) -> Div {
-        self.children.push(child.into_any_element());
+        self.push(child.into_any_element());
         self
     }
 
-    /// Adds children.
+    /// Adds children, as [`Div::child`] does each.
     pub fn children<E: IntoElement>(mut self, children: impl IntoIterator<Item = E>) -> Div {
-        self.children
-            .extend(children.into_iter().map(IntoElement::into_any_element));
+        for c in children {
+            self.push(c.into_any_element());
+        }
         self
+    }
+
+    fn push(&mut self, child: AnyElement) {
+        if let AnyElement::Text(more) = &child
+            && self.element.holds_runs()
+            && let Some(AnyElement::Text(text)) = self.children.last_mut()
+        {
+            text.push_str(more);
+            return;
+        }
+        self.children.push(child);
     }
 
     /// Names the control within its form: what its submit calls it.
@@ -682,7 +792,7 @@ impl Div {
         self.element
     }
 
-    /// A text input's text, or an option's label.
+    /// A text input's text, an option's label, a run's text or an image's alternative text.
     pub fn value_text(&self) -> &str {
         &self.control.text
     }
@@ -777,8 +887,14 @@ impl Div {
         })
     }
 
-    /// Its text: its children's, joined.
+    /// Its text: its children's, joined; a run's own.
     pub fn text(&self) -> String {
+        if matches!(
+            self.element,
+            Kind::Strong | Kind::Emphasis | Kind::Code | Kind::Link
+        ) {
+            return self.control.text.clone();
+        }
         self.children
             .iter()
             .map(|c| match c {

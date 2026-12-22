@@ -110,6 +110,7 @@ fn typedProp(arena: std.mem.Allocator, name: []const u8, text: []const u8) !voca
             const v: T = switch (T) {
                 []const u8 => try unquote(arena, text),
                 bool => std.mem.eql(u8, text, "true"),
+                vocab.Url => .{ .text = try unquote(arena, text) },
                 u32 => try std.fmt.parseInt(u32, text, 10),
                 vocab.Length => blk: {
                     const unit_at = std.mem.indexOfAny(u8, text, "abcdefghijklmnopqrstuvwxyz").?;
@@ -247,7 +248,7 @@ fn writeValue(w: *std.Io.Writer, tag: u32, value: []const u8) !void {
         if (@backingInt(@field(vocab.Property, field_name)) == tag) {
             try w.print("{s}=", .{field_name});
             switch (T) {
-                []const u8 => try writeQuoted(w, value),
+                []const u8, vocab.Url => try writeQuoted(w, value),
                 bool => try w.writeAll(if (value[0] == 1) "true" else "false"),
                 u32 => {
                     var r = wire.Reader.init(value);
@@ -307,7 +308,7 @@ fn dump(arena: std.mem.Allocator, tree: *const view.Tree) ![]const []const u8 {
 
 // ---- the view vectors -----------------------------------------------------------------------
 
-const view_vectors = [_][]const u8{ "01-every-value.json", "02-patches.json", "03-unknowns.json", "04-refused.json", "07-controls.json" };
+const view_vectors = [_][]const u8{ "01-every-value.json", "02-patches.json", "03-unknowns.json", "04-refused.json", "07-controls.json", "10-text-and-links.json" };
 
 test "every operation's text is written as its bytes" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
@@ -388,27 +389,44 @@ test "a canonical step's tree encodes as exactly its bytes, and each patch leave
     try testing.expect(dumps >= 12);
 }
 
-test "the page's tree refuses each arrangement of controls the vector's reader refuses" {
+test "the page's tree refuses each arrangement of controls, text and links the vector's reader refuses" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const steps = (try load(arena, "07-controls.json")).object.get("steps").?.array.items;
-    var refused: usize = 0;
-    for (steps) |step| {
-        const e = step.object.get("error") orelse continue;
-        var tree = view.Tree.init(arena, .{});
-        for ([_]Value{ steps[0], step }) |s| {
-            for (s.object.get("records").?.array.items) |pair| try applyOp(arena, &tree, pair.array.items[0].string);
+    const codes = [_]struct { []const u8, view.TreeCheck }{
+        .{ "misplaced", error.Misplaced },
+        .{ "duplicate_name", error.DuplicateName },
+        .{ "missing_property", error.MissingProperty },
+    };
+    for ([_][]const u8{ "07-controls.json", "10-text-and-links.json" }) |file| {
+        const steps = (try load(arena, file)).object.get("steps").?.array.items;
+        var refused: usize = 0;
+        for (steps) |step| {
+            const e = step.object.get("error") orelse continue;
+            // Bytes no operation of the page's can make are a reader's test.
+            if (step.object.get("records") == null) continue;
+            const code = str(e, "code");
+            var tree = view.Tree.init(arena, .{});
+            for (steps[0].object.get("records").?.array.items) |pair| try applyOp(arena, &tree, pair.array.items[0].string);
+            const ops = step.object.get("records").?.array.items;
+            if (std.mem.eql(u8, code, "out_of_range")) {
+                // The page hears of this one where it sets the value.
+                try testing.expectError(error.OutOfRange, applyOp(arena, &tree, ops[0].array.items[0].string));
+                refused += 1;
+                continue;
+            }
+            for (ops) |pair| try applyOp(arena, &tree, pair.array.items[0].string);
+            const want = for (codes) |c| {
+                if (std.mem.eql(u8, code, c[0])) break c[1];
+            } else return error.UnknownCode;
+            testing.expectError(want, tree.check()) catch |err| {
+                std.debug.print("{s}\n", .{str(step, "name")});
+                return err;
+            };
+            refused += 1;
         }
-        const code = str(e, "code");
-        const want: view.TreeCheck = if (std.mem.eql(u8, code, "misplaced")) error.Misplaced else if (std.mem.eql(u8, code, "duplicate_name")) error.DuplicateName else return error.UnknownCode;
-        testing.expectError(want, tree.check()) catch |err| {
-            std.debug.print("{s}\n", .{str(step, "name")});
-            return err;
-        };
-        refused += 1;
+        try testing.expect(refused >= 5);
     }
-    try testing.expect(refused >= 5);
 }
 
 test "a control's event is one this SDK passes over, with its node" {

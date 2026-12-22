@@ -4,10 +4,18 @@
 //! The vocabulary's tables, generated from `vocabulary.json`: record tags, elements,
 //! properties, enumerated values and events. `docs/VIEW.md` describes each.
 
+use crate::url::Url;
 use crate::value::{Color, Content, Length, Props};
 
 /// The vocabulary level this crate reads and writes.
-pub const LEVEL: u32 = 3;
+pub const LEVEL: u32 = 4;
+
+/// The schemes an absolute URL in a page or document may have: the one list of them
+/// ([`crate::url`]).
+pub const URL_SCHEMES: [&str; 3] = ["http", "https", "mailto"];
+
+/// The characters a URL holds as they are, besides ASCII letters and digits.
+pub const URL_CHARACTERS: &str = "-._~:/?#[]@!$&'()*+,;=%";
 
 /// The record tags of a batch's operations.
 pub mod op {
@@ -127,11 +135,32 @@ pub enum Element {
     /// One choice of a select or radio group: its text is its label, its `value` what a change
     /// and a submit carry.
     Option,
+    /// A paragraph: its children are inline runs (`text`, `strong`, `emphasis`, `code`,
+    /// `link`), which flow and wrap as one text.
+    Paragraph,
+    /// A heading of the level its `heading_level` says; its children are inline runs, as a
+    /// paragraph's.
+    Heading,
+    /// A run of strong text in a paragraph or heading.
+    Strong,
+    /// A run of emphasized text in a paragraph or heading.
+    Emphasis,
+    /// A run of code in a paragraph or heading.
+    Code,
+    /// A run of text in a paragraph or heading that leads to its `href`: the browser follows
+    /// it, and the page is not asked.
+    Link,
+    /// The image at its `src`, in a box of its `image_width` and `image_height`; its text is
+    /// its alternative text (empty for a decoration).
+    Image,
+    /// A box that leads, as a whole, to its `href`: the browser follows it, and the page is not
+    /// asked.
+    LinkBox,
 }
 
 impl Element {
     /// Every one, in tag order.
-    pub const ALL: [Self; 11] = [Self::Box, Self::Text, Self::Form, Self::Button, Self::TextInput, Self::TextArea, Self::Checkbox, Self::Switch, Self::RadioGroup, Self::Select, Self::Option];
+    pub const ALL: [Self; 19] = [Self::Box, Self::Text, Self::Form, Self::Button, Self::TextInput, Self::TextArea, Self::Checkbox, Self::Switch, Self::RadioGroup, Self::Select, Self::Option, Self::Paragraph, Self::Heading, Self::Strong, Self::Emphasis, Self::Code, Self::Link, Self::Image, Self::LinkBox];
 
     /// Its tag.
     pub const fn tag(self) -> u32 {
@@ -147,6 +176,14 @@ impl Element {
             Self::RadioGroup => 9,
             Self::Select => 10,
             Self::Option => 11,
+            Self::Paragraph => 12,
+            Self::Heading => 13,
+            Self::Strong => 14,
+            Self::Emphasis => 15,
+            Self::Code => 16,
+            Self::Link => 17,
+            Self::Image => 18,
+            Self::LinkBox => 19,
         }
     }
 
@@ -164,6 +201,14 @@ impl Element {
             9 => Some(Self::RadioGroup),
             10 => Some(Self::Select),
             11 => Some(Self::Option),
+            12 => Some(Self::Paragraph),
+            13 => Some(Self::Heading),
+            14 => Some(Self::Strong),
+            15 => Some(Self::Emphasis),
+            16 => Some(Self::Code),
+            17 => Some(Self::Link),
+            18 => Some(Self::Image),
+            19 => Some(Self::LinkBox),
             _ => None,
         }
     }
@@ -182,6 +227,14 @@ impl Element {
             Self::RadioGroup => "radio_group",
             Self::Select => "select",
             Self::Option => "option",
+            Self::Paragraph => "paragraph",
+            Self::Heading => "heading",
+            Self::Strong => "strong",
+            Self::Emphasis => "emphasis",
+            Self::Code => "code",
+            Self::Link => "link",
+            Self::Image => "image",
+            Self::LinkBox => "link_box",
         }
     }
 
@@ -199,6 +252,14 @@ impl Element {
             "radio_group" => Some(Self::RadioGroup),
             "select" => Some(Self::Select),
             "option" => Some(Self::Option),
+            "paragraph" => Some(Self::Paragraph),
+            "heading" => Some(Self::Heading),
+            "strong" => Some(Self::Strong),
+            "emphasis" => Some(Self::Emphasis),
+            "code" => Some(Self::Code),
+            "link" => Some(Self::Link),
+            "image" => Some(Self::Image),
+            "link_box" => Some(Self::LinkBox),
             _ => None,
         }
     }
@@ -217,6 +278,14 @@ impl Element {
             Self::RadioGroup => 3,
             Self::Select => 3,
             Self::Option => 3,
+            Self::Paragraph => 4,
+            Self::Heading => 4,
+            Self::Strong => 4,
+            Self::Emphasis => 4,
+            Self::Code => 4,
+            Self::Link => 4,
+            Self::Image => 4,
+            Self::LinkBox => 4,
         }
     }
 
@@ -234,6 +303,14 @@ impl Element {
             Self::RadioGroup => Content::Children,
             Self::Select => Content::Children,
             Self::Option => Content::Text,
+            Self::Paragraph => Content::Children,
+            Self::Heading => Content::Children,
+            Self::Strong => Content::Text,
+            Self::Emphasis => Content::Text,
+            Self::Code => Content::Text,
+            Self::Link => Content::Text,
+            Self::Image => Content::Text,
+            Self::LinkBox => Content::Children,
         }
     }
 
@@ -252,6 +329,14 @@ impl Element {
             Self::RadioGroup => Some(Self::Box),
             Self::Select => Some(Self::Box),
             Self::Option => Some(Self::Text),
+            Self::Paragraph => Some(Self::Box),
+            Self::Heading => Some(Self::Box),
+            Self::Strong => Some(Self::Text),
+            Self::Emphasis => Some(Self::Text),
+            Self::Code => Some(Self::Text),
+            Self::Link => Some(Self::Text),
+            Self::Image => Some(Self::Text),
+            Self::LinkBox => Some(Self::Box),
         }
     }
 }
@@ -810,6 +895,8 @@ pub enum ValueType {
     Cursor,
     /// A value of the `report` enum.
     Report,
+    /// A URL a page may lead to or load ([`crate::url`]).
+    Url,
 }
 
 impl ValueType {
@@ -827,6 +914,7 @@ impl ValueType {
             Self::Justify => "enum:justify",
             Self::Cursor => "enum:cursor",
             Self::Report => "enum:report",
+            Self::Url => "url",
         }
     }
 }
@@ -856,6 +944,8 @@ pub enum Value {
     Cursor(Cursor),
     /// A `enum:report`.
     Report(Report),
+    /// A `url`.
+    Url(Url),
 }
 
 impl Value {
@@ -873,6 +963,7 @@ impl Value {
             Self::Justify(_) => ValueType::Justify,
             Self::Cursor(_) => ValueType::Cursor,
             Self::Report(_) => ValueType::Report,
+            Self::Url(_) => ValueType::Url,
         }
     }
 
@@ -1024,11 +1115,23 @@ pub enum Prop {
     Submits,
     /// When a text input reports its value to the page (`submit` when absent).
     Report,
+    /// Where a `link` or `link_box` leads. Both must have one.
+    Href,
+    /// A heading's level, 1 to 6. Every heading must have one.
+    HeadingLevel,
+    /// Where an image's bytes are. Every image must have one.
+    Src,
+    /// An image's own width, in pixels: its box has it before the bytes arrive. Every image
+    /// must have one.
+    ImageWidth,
+    /// An image's own height, in pixels: its box has it before the bytes arrive. Every image
+    /// must have one.
+    ImageHeight,
 }
 
 impl Prop {
     /// Every one, in tag order.
-    pub const ALL: [Self; 35] = [Self::Key, Self::Label, Self::Role, Self::Clickable, Self::Flow, Self::PaddingTop, Self::PaddingRight, Self::PaddingBottom, Self::PaddingLeft, Self::Gap, Self::Grow, Self::FullWidth, Self::FullHeight, Self::Align, Self::Justify, Self::TextSize, Self::Bold, Self::BorderWidth, Self::CornerRadius, Self::Cursor, Self::Background, Self::TextColor, Self::BorderColor, Self::Name, Self::Value, Self::Checked, Self::Edits, Self::Disabled, Self::ReadOnly, Self::Required, Self::Placeholder, Self::MaxLength, Self::Pending, Self::Submits, Self::Report];
+    pub const ALL: [Self; 40] = [Self::Key, Self::Label, Self::Role, Self::Clickable, Self::Flow, Self::PaddingTop, Self::PaddingRight, Self::PaddingBottom, Self::PaddingLeft, Self::Gap, Self::Grow, Self::FullWidth, Self::FullHeight, Self::Align, Self::Justify, Self::TextSize, Self::Bold, Self::BorderWidth, Self::CornerRadius, Self::Cursor, Self::Background, Self::TextColor, Self::BorderColor, Self::Name, Self::Value, Self::Checked, Self::Edits, Self::Disabled, Self::ReadOnly, Self::Required, Self::Placeholder, Self::MaxLength, Self::Pending, Self::Submits, Self::Report, Self::Href, Self::HeadingLevel, Self::Src, Self::ImageWidth, Self::ImageHeight];
 
     /// Its tag.
     pub const fn tag(self) -> u32 {
@@ -1068,6 +1171,11 @@ impl Prop {
             Self::Pending => 65,
             Self::Submits => 67,
             Self::Report => 69,
+            Self::Href => 71,
+            Self::HeadingLevel => 73,
+            Self::Src => 75,
+            Self::ImageWidth => 77,
+            Self::ImageHeight => 79,
         }
     }
 
@@ -1109,6 +1217,11 @@ impl Prop {
             65 => Some(Self::Pending),
             67 => Some(Self::Submits),
             69 => Some(Self::Report),
+            71 => Some(Self::Href),
+            73 => Some(Self::HeadingLevel),
+            75 => Some(Self::Src),
+            77 => Some(Self::ImageWidth),
+            79 => Some(Self::ImageHeight),
             _ => None,
         }
     }
@@ -1151,6 +1264,11 @@ impl Prop {
             Self::Pending => "pending",
             Self::Submits => "submits",
             Self::Report => "report",
+            Self::Href => "href",
+            Self::HeadingLevel => "heading_level",
+            Self::Src => "src",
+            Self::ImageWidth => "image_width",
+            Self::ImageHeight => "image_height",
         }
     }
 
@@ -1192,6 +1310,11 @@ impl Prop {
             "pending" => Some(Self::Pending),
             "submits" => Some(Self::Submits),
             "report" => Some(Self::Report),
+            "href" => Some(Self::Href),
+            "heading_level" => Some(Self::HeadingLevel),
+            "src" => Some(Self::Src),
+            "image_width" => Some(Self::ImageWidth),
+            "image_height" => Some(Self::ImageHeight),
             _ => None,
         }
     }
@@ -1234,6 +1357,11 @@ impl Prop {
             Self::Pending => 3,
             Self::Submits => 3,
             Self::Report => 3,
+            Self::Href => 4,
+            Self::HeadingLevel => 4,
+            Self::Src => 4,
+            Self::ImageWidth => 4,
+            Self::ImageHeight => 4,
         }
     }
 
@@ -1275,6 +1403,11 @@ impl Prop {
             Self::Pending => ValueType::Bool,
             Self::Submits => ValueType::Bool,
             Self::Report => ValueType::Report,
+            Self::Href => ValueType::Url,
+            Self::HeadingLevel => ValueType::Count,
+            Self::Src => ValueType::Url,
+            Self::ImageWidth => ValueType::Count,
+            Self::ImageHeight => ValueType::Count,
         }
     }
 }
@@ -1739,5 +1872,72 @@ impl Props {
     /// Sets `report`.
     pub fn set_report(&mut self, value: Report) {
         self.put(Prop::Report, Value::Report(value));
+    }
+
+    /// `href`: Where a `link` or `link_box` leads. Both must have one.
+    pub fn href(&self) -> Option<&Url> {
+        match self.get(Prop::Href) {
+            Some(Value::Url(v)) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// Sets `href`.
+    pub fn set_href(&mut self, value: Url) {
+        self.put(Prop::Href, Value::Url(value));
+    }
+
+    /// `heading_level`: A heading's level, 1 to 6. Every heading must have one.
+    pub fn heading_level(&self) -> Option<u32> {
+        match self.get(Prop::HeadingLevel) {
+            Some(Value::Count(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `heading_level`.
+    pub fn set_heading_level(&mut self, value: u32) {
+        self.put(Prop::HeadingLevel, Value::Count(value));
+    }
+
+    /// `src`: Where an image's bytes are. Every image must have one.
+    pub fn src(&self) -> Option<&Url> {
+        match self.get(Prop::Src) {
+            Some(Value::Url(v)) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// Sets `src`.
+    pub fn set_src(&mut self, value: Url) {
+        self.put(Prop::Src, Value::Url(value));
+    }
+
+    /// `image_width`: An image's own width, in pixels: its box has it before the bytes arrive.
+    /// Every image must have one.
+    pub fn image_width(&self) -> Option<u32> {
+        match self.get(Prop::ImageWidth) {
+            Some(Value::Count(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `image_width`.
+    pub fn set_image_width(&mut self, value: u32) {
+        self.put(Prop::ImageWidth, Value::Count(value));
+    }
+
+    /// `image_height`: An image's own height, in pixels: its box has it before the bytes
+    /// arrive. Every image must have one.
+    pub fn image_height(&self) -> Option<u32> {
+        match self.get(Prop::ImageHeight) {
+            Some(Value::Count(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `image_height`.
+    pub fn set_image_height(&mut self, value: u32) {
+        self.put(Prop::ImageHeight, Value::Count(value));
     }
 }

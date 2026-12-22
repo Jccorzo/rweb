@@ -46,7 +46,9 @@ the page's function returns, and a page past it gives up; a patch longer than a 
 goes as the whole tree instead. At the start and
 after a `resync` the SDK sends the tree whole, as the canonical snapshot. Properties are typed
 (`.{ .key = "count" }`, `.{ .gap = .{ .unit = .px, .value = 8 } }`); an unchanged value or text
-makes no operation.
+makes no operation. A URL (`.{ .href = .{ .text = "/orders/1" } }`) is given exactly as it is
+written, with what a URL cannot hold percent-encoded: anything else, or a scheme no page may use,
+is an error.
 
 Requests (`page.request(.{ .store_get = "count" })`) return their number; their answers come
 to `answer` once each, with the command they answer. A request needing a capability the page
@@ -128,6 +130,7 @@ It reads no event of a control. A page can draw forms and controls (`.form`, `.t
 a form's submit (`docs/VIEW.md`, section 14) are passed over, and only `click` reaches the page.
 So the page never hears of an edit: a value it writes to a control the user has changed is
 dropped by the reader, and an edit count (`.edits`) other than 0 is an error in the page.
+Links need no event: the browser follows a `.link` or `.link_box` by itself.
 
 It calls no server functions: a `call` request is written as the contract says (`Request.call`),
 but the function's schema hash comes in the page's input, which the rweb server writes as

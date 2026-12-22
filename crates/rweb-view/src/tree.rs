@@ -153,6 +153,8 @@ pub struct Tree {
     root: Option<NodeId>,
     /// Bytes of text and string values in all nodes.
     bytes: usize,
+    /// How many of the nodes draw an image.
+    images: usize,
 }
 
 impl Tree {
@@ -162,6 +164,7 @@ impl Tree {
             nodes: HashMap::new(),
             root: None,
             bytes: 0,
+            images: 0,
         }
     }
 
@@ -329,12 +332,14 @@ impl Tree {
             backup: (!fresh).then(HashMap::new),
             root_before: self.root,
             bytes_before: self.bytes,
+            images_before: self.images,
             tree: self,
             limits,
             gone: HashSet::new(),
             detached: BTreeSet::new(),
             placed: Vec::new(),
             named: Vec::new(),
+            changed: Vec::new(),
             removed: Vec::new(),
         };
         for (i, op) in ops.iter().enumerate() {
@@ -501,6 +506,7 @@ struct Batch<'t> {
     backup: Option<HashMap<NodeId, Option<Node>>>,
     root_before: Option<NodeId>,
     bytes_before: usize,
+    images_before: usize,
     /// Ids removed in this batch: they may not be created again.
     gone: HashSet<NodeId>,
     /// Live nodes without a parent that are not the root. Empty before the batch (every node
@@ -510,6 +516,9 @@ struct Batch<'t> {
     placed: Vec<NodeId>,
     /// Nodes whose `name` the batch set: their forms get the check on names at the end.
     named: Vec<NodeId>,
+    /// Nodes that lost a property, or whose `clickable` the batch set: they get the check on
+    /// text and links at the end.
+    changed: Vec<NodeId>,
     /// Every node the batch's `remove` operations took out, in the order taken.
     removed: Vec<NodeId>,
 }
@@ -542,6 +551,7 @@ impl Batch<'_> {
             backup,
             root_before,
             bytes_before,
+            images_before,
             ..
         } = self;
         for (id, old) in backup.into_iter().flatten() {
@@ -556,6 +566,7 @@ impl Batch<'_> {
         }
         tree.root = root_before;
         tree.bytes = bytes_before;
+        tree.images = images_before;
     }
 
     fn op(&mut self, op: &Op) -> Result<(), ErrorKind> {
@@ -575,9 +586,9 @@ impl Batch<'_> {
                     return Err(ErrorKind::IdReused(*id));
                 }
                 self.touch(*id);
-                self.tree
-                    .nodes
-                    .insert(*id, Node::new(NodeKind::from_tags(*element, *fallback)));
+                let kind = NodeKind::from_tags(*element, *fallback);
+                self.tree.images += usize::from(is_image(kind));
+                self.tree.nodes.insert(*id, Node::new(kind));
                 self.detached.insert(*id);
             }
             Op::Set { id, props } => {
@@ -602,6 +613,25 @@ impl Batch<'_> {
                                     limit: self.limits.max_value_bytes,
                                 });
                             }
+                            if let crate::vocab::Value::Url(u) = v
+                                && u.as_str().len() > self.limits.max_url_bytes
+                            {
+                                return Err(ErrorKind::UrlTooLong {
+                                    bytes: u.as_str().len(),
+                                    limit: self.limits.max_url_bytes,
+                                });
+                            }
+                            if let crate::vocab::Value::Count(n) = v
+                                && let Some((min, max)) = range(*prop, self.limits)
+                                && !(min..=max).contains(n)
+                            {
+                                return Err(ErrorKind::OutOfRange {
+                                    prop: *prop,
+                                    value: *n,
+                                    min,
+                                    max,
+                                });
+                            }
                         }
                         PropEntry::Raw { tag, .. } => {
                             if Prop::from_tag(*tag).is_none() && !skippable(*tag) {
@@ -615,6 +645,14 @@ impl Batch<'_> {
                     .any(|p| matches!(p, PropEntry::Value(Prop::Name, _)))
                 {
                     self.named.push(*id);
+                }
+                if props.iter().any(|p| {
+                    matches!(
+                        p,
+                        PropEntry::Raw { .. } | PropEntry::Value(Prop::Clickable, _)
+                    )
+                }) {
+                    self.changed.push(*id);
                 }
                 let node = self.node_mut(*id)?;
                 let before = node.props.string_bytes();
@@ -647,6 +685,7 @@ impl Batch<'_> {
                         return Err(ErrorKind::UnknownProperty { tag });
                     }
                 }
+                self.changed.push(*id);
                 let node = self.node_mut(*id)?;
                 let before = node.props.string_bytes();
                 for &tag in tags {
@@ -782,6 +821,7 @@ impl Batch<'_> {
             };
             stack.extend_from_slice(node.children());
             self.tree.bytes -= node.string_bytes();
+            self.tree.images -= usize::from(is_image(node.kind));
             self.gone.insert(n);
             self.removed.push(n);
             if let Some(backup) = &mut self.backup {
@@ -809,7 +849,14 @@ impl Batch<'_> {
                 limit: limits.max_tree_bytes,
             });
         }
+        if self.tree.images > limits.max_images {
+            return Err(ErrorKind::TooManyImages {
+                images: self.tree.images,
+                limit: limits.max_images,
+            });
+        }
         self.check_forms()?;
+        self.check_text()?;
         // Depth, for every subtree the batch put somewhere. When walking up from each of them
         // would cost as much as walking the whole tree (a snapshot), walk the whole tree.
         if self.placed.is_empty() {
@@ -868,6 +915,65 @@ impl Batch<'_> {
             }
         }
         Ok(())
+    }
+}
+
+/// Whether a node of `kind` draws an image.
+fn is_image(kind: NodeKind) -> bool {
+    kind.drawn() == Some(Element::Image)
+}
+
+/// The least and the most a count property may be, for those with a range.
+fn range(prop: Prop, limits: &Limits) -> Option<(u32, u32)> {
+    match prop {
+        Prop::HeadingLevel => Some((1, 6)),
+        Prop::ImageWidth | Prop::ImageHeight => Some((1, limits.max_image_side)),
+        _ => None,
+    }
+}
+
+/// The properties a node that draws `element` must have.
+fn required(element: Element) -> &'static [Prop] {
+    match element {
+        Element::Heading => &[Prop::HeadingLevel],
+        Element::Link | Element::LinkBox => &[Prop::Href],
+        Element::Image => &[Prop::Src, Prop::ImageWidth, Prop::ImageHeight],
+        _ => &[],
+    }
+}
+
+/// Whether `element` holds inline runs, and nothing else.
+fn holds_runs(element: Option<Element>) -> bool {
+    matches!(element, Some(Element::Paragraph | Element::Heading))
+}
+
+/// Whether `element` is an inline run that can be nothing else (a `text` is a run where runs
+/// go, and a text of its own anywhere else).
+fn is_run(element: Option<Element>) -> bool {
+    matches!(
+        element,
+        Some(Element::Strong | Element::Emphasis | Element::Code | Element::Link)
+    )
+}
+
+/// Whether the user acts on a node that draws `element`: nothing of the kind may be inside a
+/// link, whose whole box leads elsewhere.
+fn acted_on(element: Option<Element>, props: &Props) -> bool {
+    match element {
+        Some(Element::Box) => props.clickable() == Some(true),
+        Some(
+            Element::Link
+            | Element::LinkBox
+            | Element::Form
+            | Element::Button
+            | Element::TextInput
+            | Element::TextArea
+            | Element::Checkbox
+            | Element::Switch
+            | Element::RadioGroup
+            | Element::Select,
+        ) => true,
+        _ => false,
     }
 }
 
@@ -1023,6 +1129,96 @@ impl Batch<'_> {
         }
         for &form in &forms {
             check_form(tree, form, limits)?;
+        }
+        Ok(())
+    }
+}
+
+impl Batch<'_> {
+    /// The checks on text, links and images, for every part of the tree the batch placed and
+    /// every node that lost a property: inline runs are in a paragraph or heading, which
+    /// holds only runs, within [`Limits::max_runs`]; a node has the properties its element
+    /// must have ([`required`]); nothing the user acts on is inside a link; and no link is
+    /// inside a button, checkbox or switch. An element this reader does not know is taken for
+    /// what it draws instead. When the placed subtrees are most of the tree (a snapshot), the
+    /// whole tree is checked once. Iterative.
+    fn check_text(&self) -> Result<(), ErrorKind> {
+        let nodes = &self.tree.nodes;
+        let limits = self.limits;
+        let mut tops: Vec<NodeId> = Vec::new();
+        if self.placed.len().saturating_mul(limits.max_depth) >= nodes.len()
+            && !self.placed.is_empty()
+        {
+            tops.extend(self.tree.root);
+        } else {
+            tops.extend(self.placed.iter().chain(&self.changed).copied());
+        }
+        let mut seen: HashSet<NodeId> = HashSet::new();
+        for &top in &tops {
+            if seen.contains(&top) {
+                continue;
+            }
+            let Some(node) = nodes.get(&top) else {
+                continue;
+            };
+            // Up: what this part is in.
+            let mut parent = None;
+            let (mut in_link, mut in_label) = (false, false);
+            let mut cur = node.parent;
+            while let Some(id) = cur {
+                let Some(n) = nodes.get(&id) else { break };
+                if parent.is_none() {
+                    parent = Some(id);
+                    if holds_runs(n.kind.drawn()) && n.children().len() > limits.max_runs {
+                        return Err(ErrorKind::TooManyRuns {
+                            node: id,
+                            limit: limits.max_runs,
+                        });
+                    }
+                }
+                in_link |= n.kind.drawn() == Some(Element::LinkBox);
+                in_label |= is_label(n.kind);
+                cur = n.parent;
+            }
+            let in_runs = parent
+                .and_then(|p| nodes.get(&p))
+                .is_some_and(|p| holds_runs(p.kind.drawn()));
+            // Down: everything in it.
+            let mut stack = vec![(top, in_runs, in_link, in_label)];
+            while let Some((id, in_runs, in_link, in_label)) = stack.pop() {
+                let Some(n) = nodes.get(&id) else { continue };
+                if !seen.insert(id) {
+                    continue;
+                }
+                let element = n.kind.drawn();
+                let link = matches!(element, Some(Element::Link | Element::LinkBox));
+                if is_run(element) != in_runs && !(in_runs && element == Some(Element::Text))
+                    || in_link && acted_on(element, &n.props)
+                    || in_label && link
+                {
+                    return Err(ErrorKind::Misplaced(id));
+                }
+                for &prop in element.map_or(&[][..], required) {
+                    if n.props.get(prop).is_none() {
+                        return Err(ErrorKind::MissingProperty { node: id, prop });
+                    }
+                }
+                let holds = holds_runs(element);
+                if holds && n.children().len() > limits.max_runs {
+                    return Err(ErrorKind::TooManyRuns {
+                        node: id,
+                        limit: limits.max_runs,
+                    });
+                }
+                let in_link = in_link || element == Some(Element::LinkBox);
+                let in_label = in_label || is_label(n.kind);
+                stack.extend(
+                    n.children()
+                        .iter()
+                        .rev()
+                        .map(|c| (*c, holds, in_link, in_label)),
+                );
+            }
         }
         Ok(())
     }

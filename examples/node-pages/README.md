@@ -7,7 +7,7 @@ browser that has one open.
 
 | Page | What it shows |
 |---|---|
-| `/basket` | A counter; a list whose rows a click removes; a form that the page checks, with its error; a button that refuses who is not signed in (`src/basket.ts`) |
+| `/basket` | A heading and text with a link, which the browser follows; a counter; a list whose rows a click removes; a form that the page checks, with its error; a button that refuses who is not signed in (`src/basket.ts`) |
 | `/note` | A note kept in the browser's store for this origin, and a link that the page follows itself (`src/note.ts`) |
 | `/hello/{name}` | A page without logic: its first frame is all there is (`src/page.ts`) |
 
@@ -37,8 +37,8 @@ cargo run -p rweb-browser --features gpui -- localhost:8080/basket
   cookies), not how. Without the cookie the page ends, and says why.
 - **It keeps nothing.** A basket belongs to one open page. Loading the page again starts a new
   one, and so does a restart of the server.
-- **It does nothing in an ordinary browser.** There the pages are HTML that does not respond to
-  input.
+- **It does nothing in an ordinary browser** but show its pages and follow their links. There they
+  are HTML that does not respond to input.
 - **It is one process, over plain HTTP**, for this machine.
 
 `apps/rweb-browser/tests/node_driven.rs` drives `/basket` in the browser next to the same page

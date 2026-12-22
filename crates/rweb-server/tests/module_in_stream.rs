@@ -18,6 +18,7 @@ use tower::ServiceExt;
 
 const ACTIONS: &str = "/orders/{id}/actions";
 const DELIVERY: &str = "/orders/{id}/delivery";
+const ABOUT: &str = "/orders/{id}/about";
 const PAGE: &str = "/orders/1/actions";
 
 fn bundle() -> AppBundle {
@@ -53,7 +54,7 @@ fn module(padding: usize) -> GuestModule {
     let d = Description {
         contract: rweb_view::guest::CONTRACT,
         level: Some(rweb_view::vocab::LEVEL),
-        routes: vec![ACTIONS.to_owned(), DELIVERY.to_owned()],
+        routes: vec![ACTIONS.to_owned(), DELIVERY.to_owned(), ABOUT.to_owned()],
         build: app_build(),
     };
     let mut m = b"\0asm\x01\0\0\0".to_vec();

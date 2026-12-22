@@ -853,7 +853,7 @@ impl<S: Shaper> Flow<S> {
 }
 
 /// Rectangles (block coordinates) covering bytes `range` of a block's text.
-fn block_rects(layout: &BlockLayout, range: core::ops::Range<u32>) -> Vec<Rect> {
+pub(crate) fn block_rects(layout: &BlockLayout, range: core::ops::Range<u32>) -> Vec<Rect> {
     let mut out = Vec::new();
     for p in &layout.paras {
         if p.segment.is_none() {
@@ -891,7 +891,7 @@ fn block_rects(layout: &BlockLayout, range: core::ops::Range<u32>) -> Vec<Rect> 
     out
 }
 
-fn paint_para(
+pub(crate) fn paint_para(
     p: &ParaBox,
     cx: Lu,
     top: Lu,

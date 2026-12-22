@@ -1361,13 +1361,16 @@ pub fn options(tree: &Tree, node: NodeId) -> Vec<(NodeId, String)> {
         .unwrap_or_default()
 }
 
-/// Whether node `id` can take the focus: a control, a button or a clickable box, not
-/// disabled.
+/// Whether node `id` can take the focus: a control, a button, a link or a clickable box, not
+/// disabled (a link cannot be).
 pub fn focusable(tree: &Tree, id: NodeId) -> bool {
     let Some(n) = tree.get(id) else {
         return false;
     };
     let p = n.props();
+    if matches!(n.kind().drawn(), Some(Element::Link | Element::LinkBox)) {
+        return true;
+    }
     if p.disabled() == Some(true) {
         return false;
     }

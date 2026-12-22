@@ -6,11 +6,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { Desc } from "../src/build.js";
-import { box, button, checkbox, form, option, select, text, text_input } from "../src/elements.js";
+import { box, button, checkbox, form, heading, image, link, link_box, option, paragraph, select, strong, text, text_input } from "../src/elements.js";
 import { ManualClock } from "../src/clock.js";
 import { LoadError, Refusal, RequestError } from "../src/errors.js";
 import { livePage, type HandlerContext, type LivePage } from "../src/live.js";
 import { Site, type SiteOptions } from "../src/site.js";
+import { dump } from "../src/text.js";
 import { COMMANDS } from "../src/vocab.js";
 import { utf8 } from "../src/wire.js";
 import { Client, concatAnswer, decodeStream, direct, event, events, HOST, response, RESYNC, siteRequest } from "./client.js";
@@ -256,6 +257,41 @@ test("an event the view does not take as it is now is dropped, and nothing ends"
   assert.deepEqual(done, ["once"]);
   assert.equal(await c.post(events(event.value(id("short"), 1, "😀é"), event.change(id("check"), 1, true), event.change(id("size"), 1, { chosen: undefined }))), "quiet");
   assert.deepEqual(done, ["once", "short", "check", "size"]);
+});
+
+test("a link, an image and text are no nodes to click, whatever a client says", async () => {
+  const seen: string[] = [];
+  const click = (key: string) => (n: number) => {
+    seen.push(key);
+    return n + 1;
+  };
+  const keys = ["title", "words", "bold", "next", "dot", "card"];
+  const w = world(
+    livePage({
+      route: "/",
+      start: () => 1,
+      render: (n) =>
+        box(
+          { key: "all", clickable: true },
+          heading({ key: "title", heading_level: n, clickable: true }, text("Orders")),
+          paragraph({ key: "words", clickable: true }, text("See "), strong("the", { key: "bold", clickable: true }), link("next", { key: "next", href: `/orders?page=${n}`, clickable: true })),
+          image("A dot", { key: "dot", src: "/dot.png", image_width: 4, image_height: 3, clickable: true }),
+          link_box({ key: "card", href: "/", clickable: true }, text("Home")),
+        ),
+      on: { click: Object.fromEntries(["all", ...keys].map((k) => [k, click(k)])) },
+    }),
+  );
+  const c = await w.client().load("/");
+  assert.equal(await c.post(events(...keys.map((k) => event.click(c.id(k))))), "quiet");
+  assert.deepEqual(seen, []);
+  assert.deepEqual(c.batches, []);
+  // The box around them is one, and what it changes in them comes down as a patch.
+  assert.equal(await c.click("all"), "quiet");
+  assert.deepEqual(seen, ["all"]);
+  assert.deepEqual(c.batches, ["patch"]);
+  assert.match(dump(c.tree), /heading .*heading_level=2/);
+  assert.match(dump(c.tree), /href="\/orders\?page=2"/);
+  assert.deepEqual(w.logged, []);
 });
 
 test("an event names its node by the keys on the way to it, and only a page's own handlers are called", async () => {

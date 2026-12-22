@@ -14,10 +14,16 @@
 //! ([`PageFrame::shown`]) and sends [`Action::Activate`] or [`Action::Choose`]; a select is the
 //! list of its options.
 //!
+//! A paragraph or heading is one text of the document engine ([`TextView`]): its runs wrap as
+//! one flow. A link in it, or a box that is one, is the browser's: a click or Enter follows it
+//! as a document's link is followed (`BrowserWindow::follow_link`), the pointer resting on it
+//! fetches it ahead, and the page is sent nothing. An image has its box from its first frame,
+//! and shows in it its pixels or, when it cannot, the text that stands for it.
+//!
 //! What can be clicked can be reached with Tab, in tree order, and pressed with Enter or
 //! Space; disabled controls are skipped.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -30,12 +36,16 @@ use gpui_kit::component::radio::Radio;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, ElementId, Entity, FontWeight, Role, SharedString, StyleRefinement,
-    Subscription, TestSupportExt as _, Window, div, px, rgba,
+    AnyElement, Context, ElementId, Entity, FontWeight, ObjectFit, Role, SharedString,
+    StyleRefinement, Subscription, TestSupportExt as _, WeakEntity, Window, canvas, div, img, px,
+    rgba,
 };
-use rweb_view::{Action, ControlValue, Node, NodeId, Tree};
+use rweb_flow::flat::style as text_style;
+use rweb_flow::gpui::{TextView, TextViews};
+use rweb_view::{Action, ControlValue, Element, Node, NodeId, Tree};
 
-use crate::page::{BoxStyle, Draw, Flow, Justify, PageFrame, draw, text_under};
+use super::images::{Look, PageImages};
+use crate::page::{BoxStyle, Draw, Flow, Justify, PageFrame, draw, runs, text_under};
 
 use super::BrowserWindow;
 
@@ -229,20 +239,98 @@ fn text_field(n: &Node) -> Option<bool> {
     }
 }
 
-/// The GPUI element for `frame` of browser tab `tab`, its text inputs drawn with `inputs`'
-/// fields; what the user does goes to [`BrowserWindow::click_page`] or
-/// [`BrowserWindow::act_page`] with its node.
+/// Which links are in view: what may be fetched ahead at idle. For an interactive page, those
+/// the last frame drew in view, in its order, each once; a link counts when any of it is inside
+/// what clips the page. `None` while a document shows: its view knows its own. Cheap to clone:
+/// every clone is the same one.
+#[derive(Clone)]
+pub(super) struct LinksInView(Rc<RefCell<Option<Vec<String>>>>);
+
+impl Default for LinksInView {
+    fn default() -> Self {
+        Self(Rc::new(RefCell::new(Some(Vec::new()))))
+    }
+}
+
+impl LinksInView {
+    /// None: what shows has no links, or a frame is about to note its own.
+    pub(super) fn none(&self) {
+        *self.0.borrow_mut() = Some(Vec::new());
+    }
+
+    /// The document view's.
+    pub(super) fn document(&self) {
+        *self.0.borrow_mut() = None;
+    }
+
+    /// The first `max`; `None` when the document view is to be asked.
+    pub(super) fn first(&self, max: usize) -> Option<Vec<String>> {
+        let links = self.0.borrow();
+        Some(links.as_ref()?.iter().take(max).cloned().collect())
+    }
+
+    /// An element, as large as the one it is put in, that notes link `href` when it is in view.
+    fn note(&self, href: &str) -> impl IntoElement + use<> {
+        let (links, href) = (self.0.clone(), href.to_owned());
+        canvas(
+            move |bounds, window, _| {
+                let seen = bounds.intersect(&window.content_mask().bounds);
+                if seen.is_empty() {
+                    return;
+                }
+                if let Some(links) = links.borrow_mut().as_mut()
+                    && !links.contains(&href)
+                {
+                    links.push(href);
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+}
+
+/// The sources of the images in `tree`, in its order.
+pub(super) fn image_sources(tree: &Tree) -> Vec<&str> {
+    tree.walk()
+        .filter_map(|(_, n, _)| match draw(n) {
+            Draw::Image { src, .. } => Some(src),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What the window keeps for a page across its frames, which each frame draws with.
+#[derive(Clone, Copy)]
+pub(super) struct Drawn<'a> {
+    /// Its text inputs' fields.
+    pub(super) inputs: &'a PageInputs,
+    /// Its images.
+    pub(super) images: &'a PageImages,
+    /// What lays out its texts.
+    pub(super) texts: &'a TextViews,
+    /// Its links in view, which the frame notes.
+    pub(super) links: &'a LinksInView,
+}
+
+/// The GPUI element for `frame` of browser tab `tab`, drawn with `drawn`; what the user does
+/// with a control or a clickable box goes to [`BrowserWindow::click_page`] or
+/// [`BrowserWindow::act_page`] with its node, and a link is followed by the window.
 pub(super) fn element(
     frame: &PageFrame,
-    inputs: &PageInputs,
+    drawn: Drawn<'_>,
     tab: u64,
     cx: &Context<BrowserWindow>,
 ) -> AnyElement {
     let tree = frame.tree();
     let mut out = Vec::new();
+    drawn.links.none();
     let page = Page {
         frame,
-        inputs,
+        drawn,
         tab,
         cx,
     };
@@ -257,7 +345,7 @@ pub(super) fn element(
 
 struct Page<'a> {
     frame: &'a PageFrame,
-    inputs: &'a PageInputs,
+    drawn: Drawn<'a>,
     tab: u64,
     cx: &'a Context<'a, BrowserWindow>,
 }
@@ -275,6 +363,64 @@ impl Page<'_> {
             }
         };
         match draw(n) {
+            Draw::Runs(style, heading) => out.push(self.text(tree, n, id, &style, heading)),
+            Draw::Link { style, href } => {
+                let mut kids = Vec::with_capacity(n.children().len());
+                children(&mut kids);
+                let name = match n.props().label() {
+                    Some(label) => label.to_owned(),
+                    None => text_under(tree, id),
+                };
+                let d = styled(div(), &style)
+                    .relative()
+                    .id(element_id(n, id))
+                    .test_support()
+                    .tab_index(0)
+                    .focus_visible(focus_ring)
+                    .children(kids);
+                out.push(self.link(href, name).on(d).into_any_element());
+            }
+            Draw::Image {
+                style,
+                src,
+                size: (width, height),
+                alt,
+            } => {
+                let name = n.props().label().unwrap_or(alt);
+                let mut d = styled(div(), &style)
+                    .id(element_id(n, id))
+                    .test_support()
+                    .flex_none()
+                    .w(px(width as f32))
+                    .max_w_full()
+                    .h(px(height as f32))
+                    .overflow_hidden();
+                if !name.is_empty() {
+                    d = d
+                        .role(Role::Image)
+                        .aria_label(SharedString::from(name.to_owned()));
+                }
+                out.push(match self.drawn.images.look(src) {
+                    Look::Coming => d.into_any_element(),
+                    Look::Pixels(image) => d
+                        .child(
+                            img(image)
+                                .object_fit(ObjectFit::Contain)
+                                .size_full()
+                                .id("rweb-pixels")
+                                .test_support(),
+                        )
+                        .into_any_element(),
+                    Look::Alt => d
+                        .child(
+                            div()
+                                .id("rweb-alt")
+                                .test_support()
+                                .child(SharedString::from(alt.to_owned())),
+                        )
+                        .into_any_element(),
+                });
+            }
             Draw::Text(t) => out.push(
                 div()
                     .child(SharedString::from(t.to_owned()))
@@ -340,7 +486,8 @@ impl Page<'_> {
                         label.to_owned()
                     })
                 });
-                let field: AnyElement = match self.inputs.fields.get(&id).map(|held| &held.field) {
+                let held = self.drawn.inputs.fields.get(&id);
+                let field: AnyElement = match held.map(|held| &held.field) {
                     Some(Field::Line(s)) => match name {
                         Some(name) => Input::new(s).aria_label(name).into_any_element(),
                         None => Input::new(s).into_any_element(),
@@ -542,6 +689,126 @@ impl Page<'_> {
                     .into_any_element(),
             ),
         }
+    }
+}
+
+/// A link of a page: what makes an element it, wherever it is drawn. The window follows it, as
+/// it follows a document's; the page is told of nothing.
+struct Link {
+    window: WeakEntity<BrowserWindow>,
+    tab: u64,
+    href: Rc<str>,
+    name: SharedString,
+    links: LinksInView,
+}
+
+impl Link {
+    /// `d` as the link: followed with a click or Enter, noted while in view, and a link to
+    /// assistive technology.
+    fn on<E>(&self, d: E) -> E
+    where
+        E: StatefulInteractiveElement + ParentElement + Styled,
+    {
+        self.pointer(d)
+            .role(Role::Link)
+            .aria_label(self.name.clone())
+            .child(self.links.note(&self.href))
+    }
+
+    /// `d` as a part of the link under the pointer: a click follows it, and resting on it
+    /// fetches it ahead.
+    fn pointer<E>(&self, d: E) -> E
+    where
+        E: StatefulInteractiveElement + ParentElement + Styled,
+    {
+        let tab = self.tab;
+        let (window, href) = (self.window.clone(), self.href.clone());
+        let (hovered, rests_on) = (self.window.clone(), self.href.clone());
+        d.cursor_pointer()
+            .on_click(move |_, _, cx| {
+                // A clickable box around it is not clicked.
+                cx.stop_propagation();
+                let _ = window.update(cx, |w, cx| w.follow_link(tab, &href, cx));
+            })
+            .on_hover(move |over, _, cx| {
+                let _ = hovered.update(cx, |w, cx| {
+                    w.page_link_hovered(tab, &rests_on, *over, cx);
+                });
+            })
+    }
+}
+
+impl Page<'_> {
+    fn link(&self, href: &str, name: String) -> Link {
+        Link {
+            window: self.cx.weak_entity(),
+            tab: self.tab,
+            href: Rc::from(href),
+            name: SharedString::from(name),
+            links: self.drawn.links.clone(),
+        }
+    }
+
+    /// Paragraph or heading `id`: its runs as one text, with each link's box over its words.
+    fn text(
+        &self,
+        tree: &Tree,
+        n: &Node,
+        id: NodeId,
+        style: &BoxStyle,
+        heading: Option<u8>,
+    ) -> AnyElement {
+        let runs = runs(tree, id);
+        let mut view = TextView::new(
+            self.drawn.texts,
+            heading,
+            runs.iter().map(|r| {
+                let style = match r.kind {
+                    Some(Element::Strong) => text_style::STRONG,
+                    Some(Element::Emphasis) => text_style::EMPHASIS,
+                    Some(Element::Code) => text_style::CODE,
+                    Some(Element::Link) => text_style::LINK,
+                    _ => 0,
+                };
+                (r.text.as_str(), style)
+            }),
+        )
+        // A size of its own is the text's, whatever the level.
+        .sized(style.text_px.is_some());
+        for (i, r) in runs.iter().enumerate() {
+            let (Some(href), Some(link)) = (r.href, tree.get(r.node)) else {
+                continue;
+            };
+            let name = link.props().label().unwrap_or(&r.text).to_owned();
+            let (key, node) = (element_id(link, r.node), r.node);
+            let link = self.link(href, name);
+            view = view.over(i, move |part, size| {
+                let d = div().relative().w(size.width).h(size.height);
+                if part == 0 {
+                    let d = d.id(key.clone()).test_support();
+                    link.on(d.tab_index(0).focus_visible(focus_ring))
+                        .into_any_element()
+                } else {
+                    // The rest of a link on several lines: the pointer's, not another link.
+                    let part = SharedString::from(format!("rweb-link-{node}-{part}"));
+                    link.pointer(d.id(part).test_support()).into_any_element()
+                }
+            });
+        }
+        let name: String = runs.iter().map(|r| r.text.as_str()).collect();
+        let d = styled(div(), style)
+            .id(element_id(n, id))
+            .test_support()
+            .aria_label(match n.props().label() {
+                Some(label) => SharedString::from(label.to_owned()),
+                None => SharedString::from(name),
+            });
+        match heading {
+            Some(level) => d.role(Role::Heading).aria_level(usize::from(level)),
+            None => d.role(Role::Paragraph),
+        }
+        .child(view)
+        .into_any_element()
     }
 }
 

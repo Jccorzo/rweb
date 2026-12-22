@@ -8,9 +8,10 @@
 //! guests, so without a module the server does not start: it says so, and names the command
 //! that builds one. A module the server refuses stops it with the reason too.
 //!
-//! With `RWEB_SERVER_DRIVEN=1` the interactive pages (an order's actions, and its delivery form)
-//! are driven by the server instead: from the same source, their logic runs here and clients are
-//! sent no module for them, so none is needed (`docs/SERVER.md`, "Server-driven pages").
+//! With `RWEB_SERVER_DRIVEN=1` the interactive pages (an order's actions, its delivery form and
+//! the page about it) are driven by the server instead: from the same source, their logic runs
+//! here and clients are sent no module for them, so none is needed (`docs/SERVER.md`,
+//! "Server-driven pages").
 
 use std::path::PathBuf;
 

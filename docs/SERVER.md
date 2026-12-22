@@ -83,8 +83,8 @@ tool wrote into its target directory
 names (empty: none), and loads the wasm shell from `RWEB_SHELL_DIR` when it is set
 ([`WEB.md`](WEB.md)). Its interactive pages run as guests, so without a module it does not
 start: it says so, and names the command that builds one. With `RWEB_SERVER_DRIVEN=1` its
-interactive pages, an order's actions and its delivery form, run on the server instead
-(section 5): clients are sent no module, and the server needs none. It serves `Server::router` with the
+interactive pages (an order's actions, its delivery form and the page about it) run on the server
+instead (section 5): clients are sent no module, and the server needs none. It serves `Server::router` with the
 3D showroom's model files added (`rweb_example_orders::router`).
 
 ## 2. What the server is built from

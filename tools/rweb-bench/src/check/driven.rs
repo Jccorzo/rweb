@@ -18,15 +18,15 @@ use rweb_view::guest::{Input, decode_input, encode_batch};
 use rweb_view::{BatchKind, Event, Limits, NodeId, decode_events};
 
 use super::{
-    FORM, KEPT, Outcome, WAIT, click, cold_requests, expect, leb, outcome, outcome_text, text_of,
-    type_text, typed, wait_for,
+    ABOUT, FORM, KEPT, Outcome, WAIT, click, cold_requests, expect, follow, leb,
+    link_is_the_browser_s, outcome, outcome_text, text_of, type_text, typed, wait_for,
 };
 use crate::chrome::Chrome;
 use crate::error::{Error, Result};
 
 /// See the module: `__rwebDriven` counts and keeps what the shell does and holds what the next
 /// answers become (`fates`).
-const DRIVE: &str = r#"if (/\/(actions|delivery)$/.test(location.pathname)) {
+const DRIVE: &str = r#"if (/\/(actions|about|delivery)$/.test(location.pathname)) {
   window.__rwebKey = (key) => document.querySelector(`[data-rweb-id="${key}"]`);
   const d = (window.__rwebDriven = {
     opened: 0, workers: 0, modules: 0, sent: [], fates: [], timers: new Map(), held: null,
@@ -320,7 +320,7 @@ pub fn driven(c: &mut Chrome, base: &str) -> Vec<Outcome> {
     if !loaded_ok {
         return out;
     }
-    let checks: [(&'static str, Check); 10] = [
+    let checks: [(&'static str, Check); 11] = [
         (
             "its load asks for the HTML, the head's shell files and the page's stream, once \
              each: no module, and no worker",
@@ -375,6 +375,10 @@ pub fn driven(c: &mut Chrome, base: &str) -> Vec<Outcome> {
         (
             "leaving the page tells its server; going back to it makes it live again",
             left,
+        ),
+        (
+            "a link is the browser's: it is followed, and the page's server hears of no click",
+            links,
         ),
     ];
     for (name, check) in checks {
@@ -642,6 +646,14 @@ fn left(c: &mut Chrome, base: &str) -> Result<()> {
         return Err(Error::new("it goes on under the name it left"));
     }
     Ok(())
+}
+
+fn links(c: &mut Chrome, base: &str) -> Result<()> {
+    load(c, &format!("{base}{ABOUT}"), QUIET)?;
+    link_is_the_browser_s(c)?;
+    wait_for(c, QUIET)?;
+    exchange(c, &[("1", &["note"])])?;
+    follow(c, "handbook", super::DOCUMENT)
 }
 
 /// The form page a server drives, typed into before it is live and while an answer is on its

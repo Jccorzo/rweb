@@ -17,6 +17,11 @@
 //! browser owns ([`rweb_view::Controls`]): a frame carries it with the tree
 //! ([`PageFrame::shown`]).
 //!
+//! A paragraph or heading (section 15) is one text: its runs flow and wrap together
+//! ([`runs`]), with white space collapsed as HTML collapses it. A link says where it leads
+//! ([`Draw::Link`], [`Run::href`]): the browser follows it as it follows a document's, with
+//! nothing sent to the page. An image has its size before its bytes ([`Draw::Image`]).
+//!
 //! The tree enforces the bounds (depth, nodes, text and bytes), so a hostile page cannot
 //! exhaust the stack or the layout engine: a render past one never reaches the tree.
 
@@ -207,12 +212,85 @@ pub(crate) fn text_under(tree: &Tree, top: NodeId) -> String {
     out.join(" ")
 }
 
+/// One run of a paragraph or heading: a text in one style.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Run<'a> {
+    /// Its node.
+    pub node: NodeId,
+    /// Its text, white space collapsed.
+    pub text: String,
+    /// Strong, emphasized, code or a link; `None` for plain text (and for a run of a kind this
+    /// browser does not know, which is its text).
+    pub kind: Option<Element>,
+    /// Where a link leads.
+    pub href: Option<&'a str>,
+}
+
+/// The runs of paragraph or heading `id`, in order. White space is collapsed over the whole
+/// text, as HTML collapses it: any stretch of it is one space, and none is at the beginning.
+pub fn runs(tree: &Tree, id: NodeId) -> Vec<Run<'_>> {
+    let children = tree.get(id).map_or(&[][..], |n: &Node| n.children());
+    let mut after_space = true;
+    children
+        .iter()
+        .filter_map(|&node| {
+            let n = tree.get(node)?;
+            let mut text = String::with_capacity(n.text().map_or(0, str::len));
+            for c in n.text().unwrap_or("").chars() {
+                let space = matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{0C}');
+                if !(space && after_space) {
+                    text.push(if space { ' ' } else { c });
+                }
+                after_space = space;
+            }
+            Some(Run {
+                node,
+                text,
+                kind: match n.kind().drawn() {
+                    Some(Element::Text) | None => None,
+                    kind => kind,
+                },
+                href: link(n),
+            })
+        })
+        .collect()
+}
+
+/// Where `node` leads, when it is a link (a run of a text, or a box): the window follows it,
+/// and the page is told nothing of it.
+pub fn link(node: &Node) -> Option<&str> {
+    match node.kind().drawn() {
+        Some(Element::Link | Element::LinkBox) => node.props().href().map(|u| u.as_str()),
+        _ => None,
+    }
+}
+
 /// What a node draws.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Draw<'a> {
+    /// A paragraph (`None`) or a heading of a level (1 to 6): one text, of its [`runs`].
+    Runs(BoxStyle, Option<u8>),
+    /// A box that is a link, around its children.
+    Link {
+        /// Its box.
+        style: BoxStyle,
+        /// Where it leads.
+        href: &'a str,
+    },
+    /// An image.
+    Image {
+        /// Its box.
+        style: BoxStyle,
+        /// Where its bytes are.
+        src: &'a str,
+        /// Its width and height, in pixels, before its bytes are there.
+        size: (u32, u32),
+        /// The text that stands for it.
+        alt: &'a str,
+    },
     /// A box of this style around its children (a form is one too).
     Box(BoxStyle),
-    /// Text.
+    /// A plain text (or a run by itself, which a tree holds only in a paragraph).
     Text(&'a str),
     /// Nothing of its own: its children, in its place (an unknown element with no fallback
     /// this browser knows).
@@ -277,7 +355,24 @@ pub fn draw(node: &Node) -> Draw<'_> {
     let disabled = p.disabled() == Some(true);
     match node.kind().drawn() {
         Some(Element::Box | Element::Form) => Draw::Box(style()),
-        Some(Element::Text) => Draw::Text(node.text().unwrap_or("")),
+        Some(
+            Element::Text | Element::Strong | Element::Emphasis | Element::Code | Element::Link,
+        ) => Draw::Text(node.text().unwrap_or("")),
+        Some(Element::Paragraph) => Draw::Runs(style(), None),
+        Some(Element::Heading) => {
+            let level = p.heading_level().unwrap_or(1).clamp(1, 6);
+            Draw::Runs(style(), Some(level as u8))
+        }
+        Some(Element::LinkBox) => Draw::Link {
+            style: style(),
+            href: p.href().map_or("", |u| u.as_str()),
+        },
+        Some(Element::Image) => Draw::Image {
+            style: style(),
+            src: p.src().map_or("", |u| u.as_str()),
+            size: (p.image_width().unwrap_or(0), p.image_height().unwrap_or(0)),
+            alt: node.text().unwrap_or(""),
+        },
         Some(Element::Button) => Draw::Button {
             style: style(),
             disabled,
@@ -524,6 +619,67 @@ mod tests {
         assert_eq!(draw(node(1)), Draw::Box(expected));
         let f = PageFrame::new(Rc::new(t.clone()));
         assert_eq!(f.text(), "in a box in place as text");
+    }
+
+    const TEXT: &str = "create 1 box\nroot 1\n\
+        create 2 heading fallback=box\nset 2 gap=8px heading_level=3\ninsert 1 0 2\n\
+        create 3 text\ntext 3 \" Order\\n \\t7 \"\ninsert 2 0 3\n\
+        create 4 paragraph fallback=box\ninsert 1 1 4\n\
+        create 5 text\ntext 5 \"It is \"\ninsert 4 0 5\n\
+        create 6 strong fallback=text\ntext 6 \" paid\"\ninsert 4 1 6\n\
+        create 7 emphasis fallback=text\ntext 7 \"!\"\ninsert 4 2 7\n\
+        create 8 code fallback=text\ntext 8 \" A-7\"\ninsert 4 3 8\n\
+        create 9 link fallback=text\nset 9 href=\"/orders\"\ntext 9 \" all\\n\"\ninsert 4 4 9\n\
+        create 10 ?46 fallback=text\ntext 10 \" later\"\ninsert 4 5 10\n\
+        create 11 image fallback=text\n\
+        set 11 src=\"/chair.png\" image_width=320 image_height=200\ntext 11 \"A chair\"\ninsert 1 2 11\n\
+        create 12 link_box fallback=box\nset 12 padding_top=8px href=\"/orders/7\"\ninsert 1 3 12";
+
+    #[test]
+    fn a_text_is_its_runs_and_links_and_images_say_where_they_lead() {
+        let t = tree(TEXT);
+        let id = |id: u32| NodeId::new(id).unwrap();
+        let node = |n: u32| t.get(id(n)).unwrap();
+        assert_eq!(draw(node(4)), Draw::Runs(BoxStyle::default(), None));
+        let Draw::Runs(style, Some(3)) = draw(node(2)) else {
+            panic!("a heading")
+        };
+        assert_eq!(style.gap, 8.0);
+        // White space is collapsed over the whole text, across its runs.
+        let run = |node: u32, text: &str, kind, href| Run {
+            node: id(node),
+            text: text.to_owned(),
+            kind,
+            href,
+        };
+        assert_eq!(runs(&t, id(2)), [run(3, "Order 7 ", None, None)]);
+        assert_eq!(
+            runs(&t, id(4)),
+            [
+                run(5, "It is ", None, None),
+                run(6, "paid", Some(Element::Strong), None),
+                run(7, "!", Some(Element::Emphasis), None),
+                run(8, " A-7", Some(Element::Code), None),
+                run(9, " all ", Some(Element::Link), Some("/orders")),
+                run(10, "later", None, None),
+            ]
+        );
+        assert_eq!(
+            draw(node(11)),
+            Draw::Image {
+                style: BoxStyle::default(),
+                src: "/chair.png",
+                size: (320, 200),
+                alt: "A chair"
+            }
+        );
+        let Draw::Link { style, href } = draw(node(12)) else {
+            panic!("a link")
+        };
+        assert_eq!((style.padding[0], href), (8.0, "/orders/7"));
+        assert_eq!(draw(node(6)), Draw::Text(" paid"));
+        // None of them is a control: the page is told of nothing the user does with them.
+        assert!((1..=12).all(|n| !is_control(node(n).kind())));
     }
 
     const FORM: &str = "create 1 form fallback=box\nset 1 key=\"f\" gap=8px\nroot 1\n\

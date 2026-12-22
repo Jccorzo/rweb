@@ -20,6 +20,7 @@ use tower::ServiceExt;
 
 const ACTIONS: &str = "/orders/{id}/actions";
 const DELIVERY: &str = "/orders/{id}/delivery";
+const ABOUT: &str = "/orders/{id}/about";
 
 fn bundle() -> AppBundle {
     rweb_example_orders::bundle().unwrap()
@@ -40,7 +41,7 @@ fn module() -> GuestModule {
     let payload = Description {
         contract: rweb_view::guest::CONTRACT,
         level: Some(rweb_view::vocab::LEVEL),
-        routes: vec![ACTIONS.into(), DELIVERY.into()],
+        routes: vec![ACTIONS.into(), DELIVERY.into(), ABOUT.into()],
         build: app_build(),
     }
     .encode();

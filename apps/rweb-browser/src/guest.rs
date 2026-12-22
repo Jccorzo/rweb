@@ -28,7 +28,7 @@
 //!   any before Page ──Fail(offer)──▶ Failed   (the runtime tab cannot run the module)
 //!   any before it ran ──Fail(interrupted)──▶ Failed  (the user stopped the load)
 //!   any unbound ──Fail(load)──▶ Failed        (the load ended without the page: see below)
-//!   any unbound ──Bind(page)──▶ same          (the page was held: its key and path)
+//!   any unbound ──Bind(page)──▶ same          (the page was held: its key)
 //!   any ──begin──▶ (none)                     (a new navigation, a reload, close)
 //! ```
 //!
@@ -324,13 +324,8 @@ pub enum GuestMove {
     Verified(ModuleFrom),
     /// The engine compiled it.
     Compiled(Rc<dyn GuestModule>),
-    /// The runtime tab held the page the module is for: `page`, loaded from `path`.
-    Bind {
-        /// The page's key: its runtime tab and id.
-        page: (TabId, PageId),
-        /// Where it was loaded from.
-        path: String,
-    },
+    /// The runtime tab held the page the module is for: its key, its runtime tab and id.
+    Bind((TabId, PageId)),
     /// This guest page runs the compiled module.
     Start(Rc<GuestPage>),
     /// A step failed before the guest ran.
@@ -606,17 +601,12 @@ impl Advanced {
     }
 }
 
-/// The page a guest is for, once the runtime tab held it.
-struct Bound {
-    page: (TabId, PageId),
-    path: String,
-}
-
 /// The guest of one navigation: its module, the page once bound, and how it stands.
 struct Run {
     /// The module announced (`None`: the page came with none).
     module: Option<ModuleHash>,
-    bound: Option<Bound>,
+    /// The page it is for, once the runtime tab held it.
+    bound: Option<(TabId, PageId)>,
     run: GuestRun,
 }
 
@@ -753,7 +743,7 @@ impl GuestCell {
                     (GuestRun::Compiling(_), GuestMove::Compiled(_)) => true,
                     (GuestRun::Compiled(..), GuestMove::Start(_)) => r.bound.is_some(),
                     // Also a run that failed while it was prepared: the page shows why.
-                    (_, GuestMove::Bind { .. }) => r.bound.is_none(),
+                    (_, GuestMove::Bind(_)) => r.bound.is_none(),
                     (_, GuestMove::Fail { step, .. }) => match (&r.run, step) {
                         (_, GuestStep::Offer) => before_page,
                         (_, GuestStep::Interrupted) => before_page || not_started,
@@ -865,8 +855,8 @@ impl GuestCell {
                 };
                 GuestRun::Failed { step, reason }
             }
-            GuestMove::Bind { page, path } => {
-                run.bound = Some(Bound { page, path });
+            GuestMove::Bind(page) => {
+                run.bound = Some(page);
                 self.touch();
                 return Advanced::Done;
             }
@@ -1128,7 +1118,7 @@ impl GuestCell {
                 let made = controls.restarted(tree, &new);
                 let to = match (&first, &self.run) {
                     (First::Data(to, _), _) => Some(*to),
-                    (First::Frame(_), Some(run)) => run.bound.as_ref().map(|b| b.page.1),
+                    (First::Frame(_), Some(run)) => run.bound.map(|(_, page)| page),
                     _ => None,
                 };
                 self.continued = to.map(|to| Continued {
@@ -1335,9 +1325,7 @@ impl GuestCell {
 
     /// The run bound to page `page`.
     fn bound_to(&self, page: (TabId, PageId)) -> Option<&Run> {
-        self.run
-            .as_ref()
-            .filter(|r| r.bound.as_ref().is_some_and(|b| b.page == page))
+        self.run.as_ref().filter(|r| r.bound == Some(page))
     }
 
     /// How the guest of page `page` stands, if that page is the one this epoch's module is
@@ -1386,11 +1374,6 @@ impl GuestCell {
             GuestRun::Fetching(a) => Some(a),
             _ => None,
         }
-    }
-
-    /// The path the guest's page was loaded from.
-    pub fn path(&self, page: (TabId, PageId)) -> Option<&str> {
-        self.bound_to(page)?.bound.as_ref().map(|b| b.path.as_str())
     }
 
     /// The hash of the module page `page` announced.
@@ -1443,16 +1426,10 @@ impl GuestCell {
         )
     }
 
-    /// [`GuestCell::refuse`] for a page the runtime tab holds (`page`, loaded from `path`): the
-    /// failure is that page's, so its first frame shows, not interactive.
-    pub fn refuse_page(
-        &mut self,
-        epoch: u64,
-        page: (TabId, PageId),
-        path: String,
-        reason: String,
-    ) -> bool {
-        self.refuse(epoch, reason) && self.advance(epoch, GuestMove::Bind { page, path })
+    /// [`GuestCell::refuse`] for page `page`, which the runtime tab holds: the failure is that
+    /// page's, so its first frame shows, not interactive.
+    pub fn refuse_page(&mut self, epoch: u64, page: (TabId, PageId), reason: String) -> bool {
+        self.refuse(epoch, reason) && self.advance(epoch, GuestMove::Bind(page))
     }
 
     /// The load of epoch `epoch` ended without the page, for `reason` (what the tab's error
@@ -1489,8 +1466,8 @@ impl GuestCell {
     /// The user stopped the load of epoch `epoch` while its guest was on its way: it fails
     /// ([`GuestStep::Interrupted`]), bound to page `page` (the one the runtime tab holds) if it
     /// was not bound yet. A guest that runs goes on. Returns whether it applied.
-    pub fn interrupt(&mut self, epoch: u64, page: (TabId, PageId), path: String) -> bool {
-        self.advance(epoch, GuestMove::Bind { page, path });
+    pub fn interrupt(&mut self, epoch: u64, page: (TabId, PageId)) -> bool {
+        self.advance(epoch, GuestMove::Bind(page));
         self.advance(
             epoch,
             GuestMove::Fail {
@@ -1760,11 +1737,10 @@ impl GuestModule for ByServer {
 }
 
 /// Starts the guest of the page the runtime tab held, once [`prepare`] is over: binds the page
-/// (`key`, loaded from `info.path`) to the run of epoch `epoch`, makes the guest page from the
-/// compiled module (or, for a page driven by its server, from what its stream brought:
-/// `server`) and drives it until its start call returned (its first frame is there) or it
-/// stopped, which before it ran is a failure. The requests its start made are answered later,
-/// as the page's tasks.
+/// (`key`) to the run of epoch `epoch`, makes the guest page from the compiled module (or, for a
+/// page driven by its server, from what its stream brought: `server`) and drives it until its
+/// start call returned (its first frame is there) or it stopped, which before it ran is a
+/// failure. The requests its start made are answered later, as the page's tasks.
 pub(crate) async fn start(
     cell: Rc<RefCell<GuestCell>>,
     epoch: u64,
@@ -1777,11 +1753,7 @@ pub(crate) async fn start(
     if runtime.guest_engine().is_none() {
         return;
     }
-    let bind = GuestMove::Bind {
-        page: key,
-        path: info.path.clone(),
-    };
-    if !cell.borrow_mut().advance(epoch, bind) {
+    if !cell.borrow_mut().advance(epoch, GuestMove::Bind(key)) {
         return;
     }
     let Some(compiled) = cell.borrow().compiled(epoch) else {

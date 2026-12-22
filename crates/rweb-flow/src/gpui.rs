@@ -16,11 +16,18 @@
 //! - handle [`DocumentFlowEvent::LinkClicked`]: the view never navigates by itself;
 //! - read [`DocumentFlowEvent::LinkHovered`] and [`DocumentFlow::visible_links`] to learn
 //!   which links the reader may follow next;
-//! - fetch images themselves and hand the pixels over with [`DocumentFlow::set_image`].
+//! - fetch the images of [`DocumentFlow::image_sources`] themselves and hand the pixels over
+//!   with [`DocumentFlow::set_images`] (or one at a time, [`DocumentFlow::set_image`]).
 //!
 //! Dragging a selection past the top or bottom edge scrolls by
 //! [`autoscroll_delta`] once per frame while the pointer
 //! stays there; each frame requests the next, so the speed is per frame, not per timer.
+//!
+//! [`TextView`] shows one paragraph or heading outside a document (an interactive page's).
+
+mod text;
+
+pub use text::{HEADING_SCALE, TextView, TextViews};
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -316,6 +323,8 @@ pub struct DocumentFlow {
     /// The link under the pointer, as last sent in [`DocumentFlowEvent::LinkHovered`].
     hovered: Option<String>,
     images: HashMap<String, Arc<RenderImage>>,
+    /// The sources of the document's images, each once, in its order.
+    sources: Vec<String>,
     autoscroll: AutoscrollParams,
 }
 
@@ -344,6 +353,7 @@ impl DocumentFlow {
             drag: DragState::Idle,
             hovered: None,
             images: HashMap::new(),
+            sources: Vec::new(),
             autoscroll: AutoscrollParams::default(),
         }
     }
@@ -377,6 +387,7 @@ impl DocumentFlow {
             return update;
         }
         self.drag = DragState::Idle;
+        self.sources = self.flow.index().image_sources();
         if had_selection && self.flow.selection().range().is_none() {
             cx.emit(DocumentFlowEvent::SelectionChanged);
         }
@@ -403,6 +414,39 @@ impl DocumentFlow {
         );
         self.images.insert(src.to_owned(), image);
         cx.notify();
+    }
+
+    /// Where the document's images are, each once, in its order (for an embedder that loads
+    /// them).
+    pub fn image_sources(&self) -> &[String] {
+        &self.sources
+    }
+
+    /// Whether the pixels of image `src` are here.
+    pub fn has_image(&self, src: &str) -> bool {
+        self.images.contains_key(src)
+    }
+
+    /// The pixels the embedder has now, by source: each new one is supplied as
+    /// [`DocumentFlow::set_image`] supplies it, and the pixels of any other are let go (its
+    /// image is a placeholder again, of the size it had).
+    pub fn set_images<'a>(
+        &mut self,
+        images: impl IntoIterator<Item = (&'a str, &'a Arc<RenderImage>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut before = std::mem::take(&mut self.images);
+        for (src, image) in images {
+            match before.remove(src) {
+                Some(had) if had == *image => {
+                    self.images.insert(src.to_owned(), had);
+                }
+                _ => self.set_image(src, image.clone(), cx),
+            }
+        }
+        if !before.is_empty() {
+            cx.notify();
+        }
     }
 
     /// Searches for `query` and jumps to the first match from the top of the view.

@@ -25,7 +25,10 @@ use rweb::guest::{PageArgs, PageError};
 use rweb::meta::{
     AppManifest, BoxFuture, LoadError, Loaded, PageMeta, Rendered, RouteParams, Runs, Wants,
 };
-use rweb::ui::{App, Div, Window, button, div, form, h_flex, text_input, v_flex};
+use rweb::ui::{
+    App, Div, Window, button, div, form, h_flex, heading, link, paragraph, strong, text_input,
+    v_flex,
+};
 use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::guest::GuestPhase;
 use rweb_browser::net::ThreadedFetcher;
@@ -158,6 +161,16 @@ fn basket(_: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, PageEr
                         cx.notify();
                     });
                 }),
+        )
+        .child(heading(2).id("beside").child("Beside the basket"))
+        .child(
+            paragraph()
+                .id("about")
+                .child("It holds ")
+                .child(strong(shown.items.len().to_string()))
+                .child(" things. Keep ")
+                .child(link("/note", "a note").id("to-note"))
+                .child(" of what else to buy."),
         ))
 }
 

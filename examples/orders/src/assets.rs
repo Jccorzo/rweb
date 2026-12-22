@@ -1,24 +1,32 @@
-//! The showroom's models, generated when the server starts (no binary files in the
-//! repository, nothing downloaded): a parcel with a taped, textured top and a floor.
+//! The showroom's models and the order pages' picture, generated when the server starts (no
+//! binary files in the repository, nothing downloaded): a parcel with a taped, textured top, a
+//! floor, and the parcel's top as an image.
 
-use rweb_3d::glb::{GlbBuilder, MaterialSpec, cube};
+use crate::orders::PARCEL;
+use rweb_3d::glb::{GlbBuilder, MaterialSpec, cube, png};
 
-/// Every model the server serves, by path.
-pub fn models() -> Vec<(&'static str, Vec<u8>)> {
+/// Every file the server serves, by path, with its content type.
+pub fn files() -> Vec<(&'static str, &'static str, Vec<u8>)> {
+    const GLB: &str = "model/gltf-binary";
+    let (src, width, height) = PARCEL;
     vec![
-        ("/models/parcel.glb", parcel()),
-        ("/models/floor.glb", floor()),
+        ("/models/parcel.glb", GLB, parcel()),
+        ("/models/floor.glb", GLB, floor()),
+        (
+            src,
+            "image/png",
+            png(width, height, &cardboard(width, height)),
+        ),
     ]
 }
 
-/// A cardboard box with a strip of tape: a 64 × 64 texture.
-fn parcel() -> Vec<u8> {
-    let mut b = GlbBuilder::new();
-    let (w, h) = (64u32, 64u32);
+/// The pixels of cardboard with a strip of tape down its middle.
+fn cardboard(w: u32, h: u32) -> Vec<u8> {
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    let tape = (w * 7 / 16)..(w * 9 / 16);
     for y in 0..h {
         for x in 0..w {
-            let tape = (28..36).contains(&x);
+            let tape = tape.contains(&x);
             let grain = ((x * 7 + y * 13) % 11) as u8;
             let px = if tape {
                 [200, 190, 160, 255]
@@ -28,6 +36,14 @@ fn parcel() -> Vec<u8> {
             rgba.extend_from_slice(&px);
         }
     }
+    rgba
+}
+
+/// A cardboard box with a strip of tape: a 64 × 64 texture.
+fn parcel() -> Vec<u8> {
+    let mut b = GlbBuilder::new();
+    let (w, h) = (64u32, 64u32);
+    let rgba = cardboard(w, h);
     let image = b.image_png(w, h, &rgba);
     let material = b.material(MaterialSpec {
         roughness: 0.8,
@@ -59,20 +75,15 @@ fn floor() -> Vec<u8> {
     b.finish(&[node])
 }
 
-/// `router` with the models served at their paths (`model/gltf-binary`).
-pub fn with_models(router: axum::Router) -> axum::Router {
+/// `router` with the files served at their paths.
+pub fn with_files(router: axum::Router) -> axum::Router {
     let mut r = axum::Router::new();
-    for (path, bytes) in models() {
+    for (path, content_type, bytes) in files() {
         r = r.route(
             path,
             axum::routing::get(move || {
                 let bytes = bytes.clone();
-                async move {
-                    (
-                        [(axum::http::header::CONTENT_TYPE, "model/gltf-binary")],
-                        bytes,
-                    )
-                }
+                async move { ([(axum::http::header::CONTENT_TYPE, content_type)], bytes) }
             }),
         );
     }

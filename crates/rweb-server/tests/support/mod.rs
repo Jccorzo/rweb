@@ -11,10 +11,12 @@ use rweb_server::guest::GuestModule;
 use rweb_server::http::{Server, ServerConfig};
 use rweb_view::guest::section::{Description, NAME};
 
-/// The example's one interactive page.
+/// The orders example's page of actions.
 pub const ACTIONS: &str = "/orders/{id}/actions";
 /// The orders example's form page.
 pub const DELIVERY: &str = "/orders/{id}/delivery";
+/// The orders example's page of text and links.
+pub const ABOUT: &str = "/orders/{id}/about";
 
 /// A WebAssembly 1.0 preamble, then the `rweb.guest` section describing a module of the
 /// example's build that serves `routes`.
@@ -61,7 +63,9 @@ fn leb(out: &mut Vec<u8>, mut v: usize) {
 
 /// `config` with a module serving the interactive pages of `bundle`.
 pub fn with_guest(config: ServerConfig, bundle: &AppBundle) -> ServerConfig {
-    config.with_guest(GuestModule::from_bytes(describing(&[ACTIONS, DELIVERY]), bundle).unwrap())
+    config.with_guest(
+        GuestModule::from_bytes(describing(&[ACTIONS, DELIVERY, ABOUT]), bundle).unwrap(),
+    )
 }
 
 /// A server for `bundle` (the orders example, or one of its variants) with `config` and a

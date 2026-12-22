@@ -13,6 +13,9 @@
 //! user changed since lives in the element's properties (`value`, `checked`), which the replay
 //! does not touch. The shell sets those from the user's side of the controls
 //! ([`rweb_view::Controls`]) where a write applied ([`replay`]'s result).
+//!
+//! A link is an `a` with its `href`, and an image an `img` with its `src`: the browser follows
+//! the one and loads the other by itself, as in a page without the shell.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -49,12 +52,34 @@ fn create(mount: &mut dyn Mount, tree: &Tree, id: NodeId, shape: &Shape) {
     }
 }
 
+/// Puts a new element, of `shape`'s tag, in the place of node `id`'s: with its attributes, and
+/// around the DOM nodes of its children, which stay the same nodes.
+fn replace(mount: &mut dyn Mount, tree: &Tree, id: NodeId, shape: &Shape) {
+    let Some(node) = tree.get(id) else { return };
+    mount.remove(id);
+    create(mount, tree, id, shape);
+    for (i, c) in node.children().iter().enumerate() {
+        mount.insert(id, i + shape.offset(), *c);
+    }
+    match node.parent() {
+        Some(parent) => {
+            let siblings = tree.get(parent).map_or(&[][..], |p| p.children());
+            if let Some(i) = siblings.iter().position(|c| *c == id) {
+                mount.insert(parent, dom_index(tree, parent, i), id);
+            }
+        }
+        None => mount.set_root(id),
+    }
+}
+
 /// Replays `applied`, a batch `tree` accepted (and now shows), on `mount`: what changes in the
 /// DOM. A snapshot starts from an empty page area. Structure is replayed in order (create,
 /// insert, remove, root); a node created in the batch gets its final attributes, lead and text
 /// at once; a node that was there before gets only the attributes its changed properties
 /// affect, its lead's attributes when they may have changed, and its final text, once each. A
-/// single-line input's text is its `value` attribute. The removed nodes' ids are forgotten
+/// single-line input's text is its `value` attribute, an image's its `alt`. A node whose
+/// element is another one now (a heading's level changed) gets a new element around the same
+/// children. The removed nodes' ids are forgotten
 /// last.
 ///
 /// Returns the controls whose elements' live state the batch may have moved: those it wrote,
@@ -74,6 +99,7 @@ pub fn replay(
     let mut created = BTreeSet::new();
     let mut changed: BTreeMap<NodeId, BTreeSet<&'static str>> = BTreeMap::new();
     let mut texts = BTreeSet::new();
+    let mut retagged = BTreeSet::new();
     let mut touched: BTreeSet<NodeId> = applied.writes.iter().map(|(id, _)| *id).collect();
     for op in &applied.ops {
         match op {
@@ -93,6 +119,9 @@ pub fn replay(
                         PropEntry::Raw { tag, .. } => Prop::from_tag(*tag),
                     };
                     names.extend(prop.map_or(&[][..], html::affected));
+                    if prop.is_some_and(html::retags) {
+                        retagged.insert(*id);
+                    }
                 }
             }
             Op::Clear { id, tags } => {
@@ -142,13 +171,23 @@ pub fn replay(
         }
     }
     for id in &texts {
-        // A single-line input's text is an attribute.
-        if shape(tree, *id).is_some_and(|s| s.text == Some(TextAt::Value)) {
-            changed.entry(*id).or_default().insert("value");
+        // A single-line input's text is an attribute, and so is an image's.
+        let name = match shape(tree, *id).and_then(|s| s.text) {
+            Some(TextAt::Value) => "value",
+            Some(TextAt::Alt) => "alt",
+            Some(TextAt::Child) | None => continue,
+        };
+        changed.entry(*id).or_default().insert(name);
+    }
+    for id in &retagged {
+        if !created.contains(id)
+            && let Some(s) = shape(tree, *id)
+        {
+            replace(mount, tree, *id, &s);
         }
     }
     for (id, names) in changed {
-        if created.contains(&id) {
+        if created.contains(&id) || retagged.contains(&id) {
             continue;
         }
         let Some(s) = shape(tree, id) else {
@@ -249,7 +288,7 @@ impl DomNode {
             Self::Text(t) => html::text(out, t),
             Self::Element(e) => {
                 html::start_tag_named(out, e.tag, e.attrs.iter().map(|(n, v)| (*n, v.as_str())));
-                if e.tag == html::LEAD_TAG {
+                if html::is_void(e.tag) {
                     return;
                 }
                 for c in &e.children {
@@ -328,7 +367,7 @@ pub fn fill(mount: &mut dyn Mount, tree: &Tree, empty: &[NodeId]) {
 /// [`html::NODE_ATTRIBUTE`]; a control led by an `input` has that lead first (an element
 /// without a node id); then an element has exactly one child per child node, in order, or,
 /// for a node whose text is a child ([`TextAt::Child`]), that text (none when it is empty),
-/// or nothing, for a single-line input; each text node has exactly the node's text, and an
+/// or nothing, for a single-line input or an image; each text node has exactly the node's text, and an
 /// empty text no DOM node ([`Adoption::empty`]). `None` otherwise: adjacent texts the parser
 /// merged, a character it replaced (`\0`, `\r`), a node a script added or changed. Only the
 /// structure is read: the attributes are the server's, written from the same frame. Walked
@@ -360,7 +399,7 @@ pub fn adoption<D: DomRead>(dom: &D, main: &D::Node, tree: &Tree) -> Option<Adop
                 }
                 let children: Vec<D::Node> = children.collect();
                 match s.text {
-                    Some(TextAt::Value) => {
+                    Some(TextAt::Value | TextAt::Alt) => {
                         if !children.is_empty() {
                             return None;
                         }

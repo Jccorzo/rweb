@@ -5,10 +5,11 @@
 use std::collections::BTreeSet;
 
 use proptest::prelude::*;
+use rweb_view::url::Url;
 use rweb_view::vocab::{Align, Cursor, Flow, Justify, Report, Role, Unit};
 use rweb_view::{
-    BatchKind, Color, Desc, Element, ErrorKind, Length, Limits, NodeId, Op, Prop, PropEntry, Props,
-    Tree, Value, ValueType, decode, encode,
+    BatchKind, Color, Desc, DescContent, Element, ErrorKind, Length, Limits, NodeId, NodeKind, Op,
+    Prop, PropEntry, Props, Tree, Value, ValueType, decode, encode,
 };
 
 fn config() -> ProptestConfig {
@@ -30,6 +31,11 @@ fn length() -> impl Strategy<Value = Length> {
         (0.0f32..1e6).prop_map(|v| Length::px(v).unwrap()),
         Just(Length::px(f32::MAX).unwrap()),
     ]
+}
+
+fn url() -> impl Strategy<Value = Url> {
+    prop::sample::select(vec!["/", "/orders/1?a=b#c", "x", "https://shop.test/%20"])
+        .prop_map(|u| Url::new(u).unwrap())
 }
 
 fn value_of(ty: ValueType) -> BoxedStrategy<Value> {
@@ -59,6 +65,7 @@ fn value_of(ty: ValueType) -> BoxedStrategy<Value> {
             .prop_map(Value::Report)
             .boxed(),
         ValueType::Count => any::<u32>().prop_map(Value::Count).boxed(),
+        ValueType::Url => url().prop_map(Value::Url).boxed(),
     }
 }
 
@@ -183,6 +190,60 @@ fn props() -> impl Strategy<Value = Props> {
         })
 }
 
+fn known(element: Element, props: Props, content: DescContent) -> Desc {
+    Desc {
+        kind: NodeKind::Known(element),
+        props,
+        content,
+    }
+}
+
+/// A paragraph or heading and its runs.
+fn flowing() -> impl Strategy<Value = Desc> {
+    let run = (
+        prop::sample::select(vec![
+            Element::Text,
+            Element::Strong,
+            Element::Emphasis,
+            Element::Code,
+            Element::Link,
+        ]),
+        url(),
+        prop::sample::select(vec!["", "a ", "word"]),
+    )
+        .prop_map(|(e, to, text)| {
+            let mut p = Props::new();
+            if e == Element::Link {
+                p.set_href(to);
+            }
+            known(e, p, DescContent::Text(text.into()))
+        });
+    (
+        props(),
+        prop::option::of(1u32..=6),
+        prop::collection::vec(run, 0..5),
+    )
+        .prop_map(|(mut p, level, runs)| {
+            let element = match level {
+                Some(level) => {
+                    p.set_heading_level(level);
+                    Element::Heading
+                }
+                None => Element::Paragraph,
+            };
+            known(element, p, DescContent::Children(runs))
+        })
+}
+
+fn image() -> impl Strategy<Value = Desc> {
+    (props(), url(), 1u32..=8192).prop_map(|(mut p, src, side)| {
+        p.set_src(src);
+        p.set_image_width(side);
+        p.set_image_height(8193 - side);
+        known(Element::Image, p, DescContent::Text("a drawing".into()))
+    })
+}
+
 fn desc() -> impl Strategy<Value = Desc> {
     let text = (
         prop::option::of(prop::sample::select(vec!["a", "b", "t"])),
@@ -195,7 +256,16 @@ fn desc() -> impl Strategy<Value = Desc> {
             }
             d
         });
-    let leaf = prop_oneof![text, props().prop_map(|p| Desc::boxed(p, Vec::new()))];
+    let leaf = prop_oneof![
+        4 => text,
+        4 => props().prop_map(|p| Desc::boxed(p, Vec::new())),
+        1 => flowing(),
+        1 => image(),
+        1 => (props(), url(), image()).prop_map(|(mut p, to, inside)| {
+            p.set_href(to);
+            known(Element::LinkBox, p, DescContent::Children(vec![inside]))
+        }),
+    ];
     leaf.prop_recursive(4, 48, 6, |inner| {
         (props(), prop::collection::vec(inner, 0..6)).prop_map(|(p, c)| Desc::boxed(p, c))
     })
@@ -461,6 +531,14 @@ fn units_and_elements_cover_today_only() {
             Element::RadioGroup,
             Element::Select,
             Element::Option,
+            Element::Paragraph,
+            Element::Heading,
+            Element::Strong,
+            Element::Emphasis,
+            Element::Code,
+            Element::Link,
+            Element::Image,
+            Element::LinkBox,
         ]
     );
 }

@@ -1,0 +1,308 @@
+{
+  "about": "Every element and property of text, links and images, each element created with the fallback it declares, in the canonical order; then what a reader refuses: a run outside a paragraph, a box inside one, a link inside a link, a link inside a button, a heading's level out of range, an image without its height, a link that loses its URL, a URL with a scheme no page may use, one that hides it behind a tab, and one that names another host without a scheme. The last step shows the tree still takes patches.",
+  "steps": [
+    {
+      "name": "a page of text, links and an image",
+      "kind": "snapshot",
+      "canonical": true,
+      "records": [
+        ["create 1 box", "0203010100"],
+        ["set 1 flow=column gap=8px", "040b0109010213050000000041"],
+        ["root 1", "0e0101"],
+        ["create 2 heading fallback=box", "0203020d01"],
+        ["set 2 key=\"title\" heading_level=1", "040b0201057469746c65490101"],
+        ["insert 1 0 2", "0a03010002"],
+        ["create 3 text", "0203030200"],
+        ["text 3 \"Order 7\"", "0808034f726465722037"],
+        ["insert 2 0 3", "0a03020003"],
+        ["create 4 paragraph fallback=box", "0203040c01"],
+        ["set 4 text_size=14px", "0408041f050000006041"],
+        ["insert 1 1 4", "0a03010104"],
+        ["create 5 text", "0203050200"],
+        ["text 5 \"It is \"", "080705497420697320"],
+        ["insert 4 0 5", "0a03040005"],
+        ["create 6 strong fallback=text", "0203060e02"],
+        ["text 6 \"paid\"", "08050670616964"],
+        ["insert 4 1 6", "0a03040106"],
+        ["create 7 emphasis fallback=text", "0203070f02"],
+        ["text 7 \" and sent\"", "080a0720616e642073656e74"],
+        ["insert 4 2 7", "0a03040207"],
+        ["create 8 code fallback=text", "0203081002"],
+        ["text 8 \"A-7\"", "080408412d37"],
+        ["insert 4 3 8", "0a03040308"],
+        ["create 9 link fallback=text", "0203091102"],
+        ["set 9 label=\"All orders\" href=\"/orders?page=1\"", "041d09030a416c6c206f7264657273470e2f6f72646572733f706167653d31"],
+        ["text 9 \"back\"", "0805096261636b"],
+        ["insert 4 4 9", "0a03040409"],
+        ["create 10 image fallback=text", "02030a1202"],
+        ["set 10 corner_radius=4px src=\"/chair.png\" image_width=320 image_height=200", "041c0a250500000080404b0a2f63686169722e706e674d02c0024f02c801"],
+        ["text 10 \"A green chair\"", "080e0a4120677265656e206368616972"],
+        ["insert 1 2 10", "0a0301020a"],
+        ["create 11 link_box fallback=box", "02030b1301"],
+        ["set 11 padding_top=8px href=\"https://shop.test/chairs\"", "04220b0b050000000041471868747470733a2f2f73686f702e746573742f636861697273"],
+        ["insert 1 3 11", "0a0301030b"],
+        ["create 12 text", "02030c0200"],
+        ["text 12 \"More chairs\"", "080c0c4d6f726520636861697273"],
+        ["insert 11 0 12", "0a030b000c"]
+      ],
+      "dump": [
+        "1 box flow=column gap=8px",
+        "  2 heading fallback=box key=\"title\" heading_level=1",
+        "    3 text \"Order 7\"",
+        "  4 paragraph fallback=box text_size=14px",
+        "    5 text \"It is \"",
+        "    6 strong fallback=text \"paid\"",
+        "    7 emphasis fallback=text \" and sent\"",
+        "    8 code fallback=text \"A-7\"",
+        "    9 link fallback=text label=\"All orders\" href=\"/orders?page=1\" \"back\"",
+        "  10 image fallback=text corner_radius=4px src=\"/chair.png\" image_width=320 image_height=200 \"A green chair\"",
+        "  11 link_box fallback=box padding_top=8px href=\"https://shop.test/chairs\"",
+        "    12 text \"More chairs\""
+      ]
+    },
+    {
+      "name": "a run outside a paragraph",
+      "kind": "patch",
+      "records": [
+        ["create 20 strong fallback=text", "0203140e02"],
+        ["insert 1 0 20", "0a03010014"]
+      ],
+      "error": { "offset": 10, "code": "misplaced" },
+      "dump": [
+        "1 box flow=column gap=8px",
+        "  2 heading fallback=box key=\"title\" heading_level=1",
+        "    3 text \"Order 7\"",
+        "  4 paragraph fallback=box text_size=14px",
+        "    5 text \"It is \"",
+        "    6 strong fallback=text \"paid\"",
+        "    7 emphasis fallback=text \" and sent\"",
+        "    8 code fallback=text \"A-7\"",
+        "    9 link fallback=text label=\"All orders\" href=\"/orders?page=1\" \"back\"",
+        "  10 image fallback=text corner_radius=4px src=\"/chair.png\" image_width=320 image_height=200 \"A green chair\"",
+        "  11 link_box fallback=box padding_top=8px href=\"https://shop.test/chairs\"",
+        "    12 text \"More chairs\""
+      ]
+    },
+    {
+      "name": "a box inside a paragraph",
+      "kind": "patch",
+      "records": [
+        ["create 20 box", "0203140100"],
+        ["insert 4 0 20", "0a03040014"]
+      ],
+      "error": { "offset": 10, "code": "misplaced" },
+      "dump": [
+        "1 box flow=column gap=8px",
+        "  2 heading fallback=box key=\"title\" heading_level=1",
+        "    3 text \"Order 7\"",
+        "  4 paragraph fallback=box text_size=14px",
+        "    5 text \"It is \"",
+        "    6 strong fallback=text \"paid\"",
+        "    7 emphasis fallback=text \" and sent\"",
+        "    8 code fallback=text \"A-7\"",
+        "    9 link fallback=text label=\"All orders\" href=\"/orders?page=1\" \"back\"",
+        "  10 image fallback=text corner_radius=4px src=\"/chair.png\" image_width=320 image_height=200 \"A green chair\"",
+        "  11 link_box fallback=box padding_top=8px href=\"https://shop.test/chairs\"",
+        "    12 text \"More chairs\""
+      ]
+    },
+    {
+      "name": "a link inside a link",
+      "kind": "patch",
+      "records": [
+        ["insert 11 0 4", "0a030b0004"]
+      ],
+      "error": { "offset": 5, "code": "misplaced" },
+      "dump": [
+        "1 box flow=column gap=8px",
+        "  2 heading fallback=box key=\"title\" heading_level=1",
+        "    3 text \"Order 7\"",
+        "  4 paragraph fallback=box text_size=14px",
+        "    5 text \"It is \"",
+        "    6 strong fallback=text \"paid\"",
+        "    7 emphasis fallback=text \" and sent\"",
+        "    8 code fallback=text \"A-7\"",
+        "    9 link fallback=text label=\"All orders\" href=\"/orders?page=1\" \"back\"",
+        "  10 image fallback=text corner_radius=4px src=\"/chair.png\" image_width=320 image_height=200 \"A green chair\"",
+        "  11 link_box fallback=box padding_top=8px href=\"https://shop.test/chairs\"",
+        "    12 text \"More chairs\""
+      ]
+    },
+    {
+      "name": "a link inside a button",
+      "kind": "patch",
+      "records": [
+        ["create 20 button fallback=box", "0203140401"],
+        ["insert 1 0 20", "0a03010014"],
+        ["insert 20 0 11", "0a0314000b"]
+      ],
+      "error": { "offset": 15, "code": "misplaced" },
+      "dump": [
+        "1 box flow=column gap=8px",
+        "  2 heading fallback=box key=\"title\" heading_level=1",
+        "    3 text \"Order 7\"",
+        "  4 paragraph fallback=box text_size=14px",
+        "    5 text \"It is \"",
+        "    6 strong fallback=text \"paid\"",
+        "    7 emphasis fallback=text \" and sent\"",
+        "    8 code fallback=text \"A-7\"",
+        "    9 link fallback=text label=\"All orders\" href=\"/orders?page=1\" \"back\"",
+        "  10 image fallback=text corner_radius=4px src=\"/chair.png\" image_width=320 image_height=200 \"A green chair\"",
+        "  11 link_box fallback=box padding_top=8px href=\"https://shop.test/chairs\"",
+        "    12 text \"More chairs\""
+      ]
+    },
+    {
+      "name": "a heading of level seven",
+      "kind": "patch",
+      "records": [
+        ["set 2 heading_level=7", "040402490107"]
+      ],
+      "error": { "offset": 0, "code": "out_of_range" },
+      "dump": [
+        "1 box flow=column gap=8px",
+        "  2 heading fallback=box key=\"title\" heading_level=1",
+        "    3 text \"Order 7\"",
+        "  4 paragraph fallback=box text_size=14px",
+        "    5 text \"It is \"",
+        "    6 strong fallback=text \"paid\"",
+        "    7 emphasis fallback=text \" and sent\"",
+        "    8 code fallback=text \"A-7\"",
+        "    9 link fallback=text label=\"All orders\" href=\"/orders?page=1\" \"back\"",
+        "  10 image fallback=text corner_radius=4px src=\"/chair.png\" image_width=320 image_height=200 \"A green chair\"",
+        "  11 link_box fallback=box padding_top=8px href=\"https://shop.test/chairs\"",
+        "    12 text \"More chairs\""
+      ]
+    },
+    {
+      "name": "an image without its height",
+      "kind": "patch",
+      "records": [
+        ["create 20 image fallback=text", "0203141202"],
+        ["set 20 src=\"/a.png\" image_width=4", "040c144b062f612e706e674d0104"],
+        ["insert 1 0 20", "0a03010014"]
+      ],
+      "error": { "offset": 24, "code": "missing_property" },
+      "dump": [
+        "1 box flow=column gap=8px",
+        "  2 heading fallback=box key=\"title\" heading_level=1",
+        "    3 text \"Order 7\"",
+        "  4 paragraph fallback=box text_size=14px",
+        "    5 text \"It is \"",
+        "    6 strong fallback=text \"paid\"",
+        "    7 emphasis fallback=text \" and sent\"",
+        "    8 code fallback=text \"A-7\"",
+        "    9 link fallback=text label=\"All orders\" href=\"/orders?page=1\" \"back\"",
+        "  10 image fallback=text corner_radius=4px src=\"/chair.png\" image_width=320 image_height=200 \"A green chair\"",
+        "  11 link_box fallback=box padding_top=8px href=\"https://shop.test/chairs\"",
+        "    12 text \"More chairs\""
+      ]
+    },
+    {
+      "name": "a link that loses its URL",
+      "kind": "patch",
+      "records": [
+        ["clear 9 href", "06020947"]
+      ],
+      "error": { "offset": 4, "code": "missing_property" },
+      "dump": [
+        "1 box flow=column gap=8px",
+        "  2 heading fallback=box key=\"title\" heading_level=1",
+        "    3 text \"Order 7\"",
+        "  4 paragraph fallback=box text_size=14px",
+        "    5 text \"It is \"",
+        "    6 strong fallback=text \"paid\"",
+        "    7 emphasis fallback=text \" and sent\"",
+        "    8 code fallback=text \"A-7\"",
+        "    9 link fallback=text label=\"All orders\" href=\"/orders?page=1\" \"back\"",
+        "  10 image fallback=text corner_radius=4px src=\"/chair.png\" image_width=320 image_height=200 \"A green chair\"",
+        "  11 link_box fallback=box padding_top=8px href=\"https://shop.test/chairs\"",
+        "    12 text \"More chairs\""
+      ]
+    },
+    {
+      "name": "a URL with a scheme no page may use",
+      "kind": "patch",
+      "bytes": "040f09470c6a6176617363726970743a78",
+      "error": { "offset": 5, "code": "bad_url" },
+      "dump": [
+        "1 box flow=column gap=8px",
+        "  2 heading fallback=box key=\"title\" heading_level=1",
+        "    3 text \"Order 7\"",
+        "  4 paragraph fallback=box text_size=14px",
+        "    5 text \"It is \"",
+        "    6 strong fallback=text \"paid\"",
+        "    7 emphasis fallback=text \" and sent\"",
+        "    8 code fallback=text \"A-7\"",
+        "    9 link fallback=text label=\"All orders\" href=\"/orders?page=1\" \"back\"",
+        "  10 image fallback=text corner_radius=4px src=\"/chair.png\" image_width=320 image_height=200 \"A green chair\"",
+        "  11 link_box fallback=box padding_top=8px href=\"https://shop.test/chairs\"",
+        "    12 text \"More chairs\""
+      ]
+    },
+    {
+      "name": "a scheme behind a tab",
+      "kind": "patch",
+      "bytes": "041009470d6a617661097363726970743a78",
+      "error": { "offset": 5, "code": "bad_url" },
+      "dump": [
+        "1 box flow=column gap=8px",
+        "  2 heading fallback=box key=\"title\" heading_level=1",
+        "    3 text \"Order 7\"",
+        "  4 paragraph fallback=box text_size=14px",
+        "    5 text \"It is \"",
+        "    6 strong fallback=text \"paid\"",
+        "    7 emphasis fallback=text \" and sent\"",
+        "    8 code fallback=text \"A-7\"",
+        "    9 link fallback=text label=\"All orders\" href=\"/orders?page=1\" \"back\"",
+        "  10 image fallback=text corner_radius=4px src=\"/chair.png\" image_width=320 image_height=200 \"A green chair\"",
+        "  11 link_box fallback=box padding_top=8px href=\"https://shop.test/chairs\"",
+        "    12 text \"More chairs\""
+      ]
+    },
+    {
+      "name": "another host without a scheme",
+      "kind": "patch",
+      "bytes": "04150a4b122f2f6f746865722e746573742f612e706e67",
+      "error": { "offset": 5, "code": "bad_url" },
+      "dump": [
+        "1 box flow=column gap=8px",
+        "  2 heading fallback=box key=\"title\" heading_level=1",
+        "    3 text \"Order 7\"",
+        "  4 paragraph fallback=box text_size=14px",
+        "    5 text \"It is \"",
+        "    6 strong fallback=text \"paid\"",
+        "    7 emphasis fallback=text \" and sent\"",
+        "    8 code fallback=text \"A-7\"",
+        "    9 link fallback=text label=\"All orders\" href=\"/orders?page=1\" \"back\"",
+        "  10 image fallback=text corner_radius=4px src=\"/chair.png\" image_width=320 image_height=200 \"A green chair\"",
+        "  11 link_box fallback=box padding_top=8px href=\"https://shop.test/chairs\"",
+        "    12 text \"More chairs\""
+      ]
+    },
+    {
+      "name": "the tree still takes patches",
+      "kind": "patch",
+      "records": [
+        ["set 2 heading_level=3", "040402490103"],
+        ["set 9 href=\"?page=2#list\"", "040f09470c3f706167653d32236c697374"],
+        ["text 6 \"unpaid\"", "080706756e70616964"],
+        ["insert 4 0 9", "0a03040009"]
+      ],
+      "dump": [
+        "1 box flow=column gap=8px",
+        "  2 heading fallback=box key=\"title\" heading_level=3",
+        "    3 text \"Order 7\"",
+        "  4 paragraph fallback=box text_size=14px",
+        "    9 link fallback=text label=\"All orders\" href=\"?page=2#list\" \"back\"",
+        "    5 text \"It is \"",
+        "    6 strong fallback=text \"unpaid\"",
+        "    7 emphasis fallback=text \" and sent\"",
+        "    8 code fallback=text \"A-7\"",
+        "  10 image fallback=text corner_radius=4px src=\"/chair.png\" image_width=320 image_height=200 \"A green chair\"",
+        "  11 link_box fallback=box padding_top=8px href=\"https://shop.test/chairs\"",
+        "    12 text \"More chairs\""
+      ]
+    }
+  ]
+}

@@ -137,6 +137,84 @@ async fn the_form_page_s_html_is_the_real_form() {
     );
 }
 
+/// The page about an order is text, a picture and links as HTML has them, exactly what the shell
+/// builds from the page's first render: with no script it reads the same and its links lead
+/// where they say.
+#[tokio::test]
+async fn the_page_about_an_order_is_text_links_and_a_picture_with_no_script() {
+    let server = server();
+    let path = "/orders/1/about";
+    let page = html(&server, path).await;
+    let main = main_of(&page);
+    assert_eq!(main, rweb_view::html::tree(&guest_tree(path).await));
+    assert!(!page.contains("<script"), "{page}");
+    // Its text, with each run in its element, in one paragraph.
+    let words = &main[main.find("data-rweb-id=\"words\"").unwrap()..];
+    let words = &words[..words.find("</p>").unwrap()];
+    let mut text = String::new();
+    let mut rest = &words[words.find('>').unwrap() + 1..];
+    while let Some((before, after)) = rest.split_once('<') {
+        text.push_str(before);
+        let (tag, after) = after.split_once('>').unwrap();
+        if let Some(name) = tag.split(' ').next().filter(|t| !t.starts_with('/')) {
+            text.push_str(&format!("[{name}]"));
+        }
+        rest = after;
+    }
+    text.push_str(rest);
+    assert_eq!(
+        text,
+        "This order was packed by hand and is on its way to the river depot. \
+         [strong]Keep the box: a return is [em]free of charge while the label, [code]RW-0001, \
+         can be read. The [a]handbook on packing and returns says how, and [a]the carrier where \
+         it is now."
+    );
+    assert!(
+        main.contains("<h1 ") && main.contains(">Order #1</h1>"),
+        "{main}"
+    );
+    // The start tag that has `part`.
+    let tag = |part: &str| {
+        let at = main
+            .find(part)
+            .unwrap_or_else(|| panic!("no {part} in {main}"));
+        let from = main[..at].rfind('<').unwrap();
+        &main[from..from + main[from..].find('>').unwrap()]
+    };
+    for (id, href) in [
+        ("handbook", "/handbook"),
+        ("carrier", "https://carrier.example/"),
+        ("order", "/orders/1"),
+        ("card", "/orders/1/delivery"),
+    ] {
+        let a = tag(&format!("data-rweb-id=\"{id}\""));
+        assert!(a.starts_with("<a "), "{a}");
+        assert!(a.contains(&format!(" href=\"{href}\"")), "{a}");
+    }
+    let img = tag("data-rweb-id=\"picture\"");
+    for attr in [
+        "<img ",
+        " src=\"/images/parcel.png\"",
+        " alt=\"A cardboard parcel, taped along its middle\"",
+        " width=\"240\"",
+        " height=\"150\"",
+    ] {
+        assert!(img.contains(attr), "{attr}: {img}");
+    }
+    // The picture is served beside the page.
+    let req = Request::get("/images/parcel.png")
+        .body(Body::empty())
+        .unwrap();
+    let res = rweb_example_orders::router(&server)
+        .oneshot(req)
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["content-type"], "image/png");
+    let png = res.into_body().collect().await.unwrap().to_bytes();
+    assert!(png.starts_with(b"\x89PNG"));
+}
+
 fn actions_page() -> PageMeta {
     *rweb_example_orders::manifest()
         .pages()

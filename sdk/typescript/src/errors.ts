@@ -42,12 +42,21 @@ export type ViewErrorCode =
   | "bad_state"
   /** A submit event over the limit. */
   | "submit_too_large"
-  /** An option outside a select or radio group, anything else in one, a form in a form, or a button or control in a button, checkbox or switch. */
+  /** An option outside a select or radio group, anything else in one, a form in a form, a button, control or link in a button, checkbox or switch, a run of text outside a paragraph or heading, anything else in one, or something the user acts on in a link. */
   | "misplaced"
   | "too_many_options"
   | "too_many_controls"
   /** Two controls of one form with the same name. */
   | "duplicate_name"
+  /** A URL a page may not lead to or load. */
+  | "bad_url"
+  | "url_too_long"
+  /** A heading's level, or an image's width or height, outside its range. */
+  | "out_of_range"
+  /** A link without its `href`, a heading without its level, an image without its `src`, width or height. */
+  | "missing_property"
+  | "too_many_runs"
+  | "too_many_images"
   // A producer's own.
   /** A property or element name the vocabulary does not have. */
   | "unknown_name"

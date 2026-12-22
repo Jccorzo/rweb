@@ -7,44 +7,8 @@
 
 use super::{Alignment, DocBlock, Document, InlineSpan};
 
-/// URL schemes a link or image may use. Anything else (`javascript:`, `data:`, `vbscript:`,
-/// `file:` ...) is dropped.
-const SAFE_SCHEMES: &[&str] = &["http", "https", "mailto"];
-
-/// Characters a URL keeps as they are (RFC 3986's unreserved and reserved characters, and `%`).
-fn url_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || "-._~:/?#[]@!$&'()*+,;=%".contains(c)
-}
-
-/// A URL that is safe to follow from a page: relative, or `http:`, `https:` or `mailto:`.
-/// Control characters and whitespace are removed first (browsers ignore them inside a scheme, so
-/// `java\tscript:` is `javascript:`), and every character a URL cannot hold as is (quotes,
-/// `<`, `>`, `\`, non-ASCII ...) is percent-encoded. `None` for any other scheme.
-pub fn safe_url(url: &str) -> Option<String> {
-    let cleaned: String = url
-        .chars()
-        .filter(|c| !c.is_control() && !c.is_whitespace())
-        .collect();
-    let end = cleaned.find(['/', '?', '#']).unwrap_or(cleaned.len());
-    if let Some(colon) = cleaned[..end].find(':') {
-        let scheme = cleaned[..colon].to_ascii_lowercase();
-        if !SAFE_SCHEMES.contains(&scheme.as_str()) {
-            return None;
-        }
-    }
-    let mut out = String::with_capacity(cleaned.len());
-    for c in cleaned.chars() {
-        if url_char(c) {
-            out.push(c);
-        } else {
-            let mut buf = [0u8; 4];
-            for b in c.encode_utf8(&mut buf).bytes() {
-                out.push_str(&format!("%{b:02X}"));
-            }
-        }
-    }
-    Some(out)
-}
+/// The one definition of the URLs a document, or an interactive page, may lead to or load.
+pub use rweb_view::url::safe_url;
 
 /// Characters that mean something anywhere in Markdown text, escaped with a backslash wherever
 /// they appear. (`(`, `)` and `!` need no escape: a link or image needs an unescaped `]`.)

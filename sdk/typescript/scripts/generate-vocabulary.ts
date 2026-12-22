@@ -8,8 +8,8 @@
 // fails when either file is not what the vocabulary gives (a test does the same). Whatever the
 // file holds is taken: a new element, property, enumerated value, event or command needs
 // nothing but running this again. A new kind of value (a property type other than bool,
-// length, color, string, count and enum:<name>) or of content (other than children and text) needs
-// an encoder for it, so it is refused here with the entry named.
+// length, color, string, count, url and enum:<name>) or of content (other than children and text)
+// needs an encoder for it, so it is refused here with the entry named.
 
 import { readFileSync, writeFileSync, renameSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -21,7 +21,7 @@ export const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", 
 /** Where the vocabulary file is, from the package's root. */
 export const VOCABULARY = join(PACKAGE_ROOT, "..", "..", "crates", "rweb-view", "vocabulary.json");
 
-const VALUE_TYPES = ["bool", "length", "color", "string", "count"] as const;
+const VALUE_TYPES = ["bool", "length", "color", "string", "count", "url"] as const;
 const CONTENTS = ["children", "text"] as const;
 
 /** Words a function cannot be named in JavaScript: a builder of such an element gets `_`. */
@@ -42,6 +42,7 @@ interface Entry {
 
 interface Vocabulary {
   level: number;
+  urls: { schemes: string[]; characters: string };
   operations: (Entry & { tag: number; payload: string })[];
   elements: (Entry & { tag: number; content: string; fallback?: string })[];
   enums: (Entry & { values: (Entry & { value: number })[] })[];
@@ -101,6 +102,16 @@ function unique(names: string[], what: string): void {
 export function readVocabulary(text: string): Vocabulary {
   const v: unknown = JSON.parse(text);
   if (!isObject(v)) fail("not an object");
+  const urls = v["urls"];
+  if (!isObject(urls) || !Array.isArray(urls["schemes"])) fail("`urls` has no list of schemes");
+  const schemes = urls["schemes"].map((s) => {
+    const scheme = str(s, "a URL scheme");
+    if (!/^[a-z][a-z0-9+.-]*$/.test(scheme)) fail(`the URL scheme \`${scheme}\` is not one in lower case`);
+    return scheme;
+  });
+  unique(schemes, "URL scheme");
+  const characters = str(urls["characters"], "the characters of a URL");
+  if (!/^[!-~]*$/.test(characters) || /[A-Za-z0-9"<>\\^`{|}]/.test(characters)) fail("`urls` allows a character no URL holds as it is");
   const operations = list(v, "operations").map((e) => {
     const base = entry(e, "operations");
     return {
@@ -172,7 +183,7 @@ export function readVocabulary(text: string): Vocabulary {
   tags(properties, "property");
   tags(events, "event");
   for (const e of enums) unique(e.values.map((x) => String(x.value)), `value number of enum ${e.name}`);
-  return { level: u32(v["level"], "the level"), operations, elements, enums, properties, events, commands };
+  return { level: u32(v["level"], "the level"), urls: { schemes, characters }, operations, elements, enums, properties, events, commands };
 }
 
 /** `s` inside a `/** … *\/` comment. */
@@ -209,6 +220,11 @@ function vocabFile(v: Vocabulary): string {
   out += 'import type { Color, Length } from "./values.js";\n\n';
   out += doc("The vocabulary level of this table: what a page built with it needs at most.");
   out += `export const LEVEL = ${v.level};\n\n`;
+
+  out += doc("The schemes a URL that is not relative may have, in lower case.");
+  out += `export const URL_SCHEMES: readonly string[] = ${JSON.stringify(v.urls.schemes).replaceAll(",", ", ")};\n`;
+  out += doc("The characters a URL holds as they are, besides ASCII letters and digits.");
+  out += `export const URL_CHARACTERS = ${q(v.urls.characters)};\n\n`;
 
   out += doc("The operations: record tags of a batch.");
   out += "export const OPERATIONS = {\n";

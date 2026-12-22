@@ -1,4 +1,4 @@
-//! The interactive pages (`/orders/{id}/actions`, `/orders/{id}/delivery`) as guest pages (the
+//! The interactive pages (`/orders/{id}/actions` and the others) as guest pages (the
 //! example's client build compiled to WebAssembly, on the Wasmtime engine) against the
 //! example's server over loopback: every interactive page's first frame as the server renders it (a frame-only
 //! request) is, byte for byte, the guest's first snapshot.
@@ -59,6 +59,7 @@ async fn every_interactive_page_s_server_frame_is_its_guest_s_first_snapshot() {
             "/orders/{id}/delivery",
             ["/orders/1/delivery", "/orders/2/delivery"],
         ),
+        ("/orders/{id}/about", ["/orders/1/about", "/orders/2/about"]),
     ];
     let interactive: Vec<&str> = rweb_example_orders::manifest()
         .pages()

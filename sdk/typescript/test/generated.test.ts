@@ -10,7 +10,7 @@ import { test } from "node:test";
 import ts from "typescript";
 
 import { generate, readVocabulary, stale, VOCABULARY } from "../scripts/generate-vocabulary.js";
-import { ELEMENTS, ENUMS, EVENTS, LEVEL, PROPERTIES } from "../src/vocab.js";
+import { ELEMENTS, ENUMS, EVENTS, LEVEL, PROPERTIES, URL_CHARACTERS, URL_SCHEMES } from "../src/vocab.js";
 import { PACKAGE_ROOT } from "./paths.js";
 
 const text = fs.readFileSync(VOCABULARY, "utf8");
@@ -26,8 +26,10 @@ test("the tables hold every entry of the vocabulary file", () => {
     properties: { name: string; tag: number; type: string }[];
     enums: { name: string; values: { name: string; value: number }[] }[];
     events: { name: string; tag: number }[];
+    urls: { schemes: string[]; characters: string };
   };
   assert.equal(LEVEL, v.level);
+  assert.deepEqual({ schemes: URL_SCHEMES, characters: URL_CHARACTERS }, v.urls);
   assert.deepEqual(
     Object.entries(ELEMENTS).map(([n, e]) => [n, e.tag, "fallback" in e ? e.fallback : undefined]),
     v.elements.map((e) => [e.name, e.tag, e.fallback]),
@@ -111,6 +113,11 @@ test("the generator refuses what it cannot type, naming the entry", () => {
   refuses((v) => v.elements!.push({ name: "box", tag: 1005, level: 9, content: "children", doc: "" }), /box/);
   refuses((v) => v.properties!.push({ name: "Bad-Name", tag: 1055, level: 9, type: "bool", doc: "" }), /Bad-Name/);
   refuses((v) => v.properties!.push({ name: "huge", tag: 2 ** 32, level: 3, type: "bool", doc: "" }), /huge/);
+  // A URL's list may name no other shape of scheme, and no character that ends an attribute or is read as another.
+  const urls = (change: (u: { schemes: string[]; characters: string }) => void) => (v: Record<string, unknown>) => change(v.urls as { schemes: string[]; characters: string });
+  refuses(urls((u) => u.schemes.push("FTP")), /FTP/);
+  refuses(urls((u) => (u.characters += '"')), /character/);
+  refuses((v) => delete v.urls, /urls/);
   // A fallback an older reader cannot draw in its place: none of that name, or one that holds other content.
   refuses((v) => v.elements!.push({ name: "pic", tag: 1004, level: 9, content: "text", fallback: "photo", doc: "" }), /pic/);
   refuses((v) => v.elements!.push({ name: "pic", tag: 1004, level: 9, content: "text", fallback: "box", doc: "" }), /pic/);

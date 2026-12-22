@@ -794,7 +794,7 @@ impl BrowserTab {
     pub fn follow_link(&mut self, href: &str) -> Result<Nav, String> {
         let t = self.runtime_tab().ok_or("no page is open")?;
         let origin = t.context().origin.clone();
-        let target = t.resolve_link(href).map_err(|e| e.to_string())?;
+        let target = self.resolve(href)?;
         let ahead = match &target {
             NavTarget::Path(path) => t.take_ahead(path),
             NavTarget::External { .. } => None,
@@ -802,10 +802,34 @@ impl BrowserTab {
         self.link_out(Address::of_target(&origin, &target), ahead)
     }
 
+    /// Reads what the page shown names (a link, an image, where it asks to go) from where the
+    /// page is: the one place that says what a relative one is relative to.
+    fn resolve(&self, target: &str) -> Result<NavTarget, String> {
+        let t = self.runtime_tab().ok_or("no page is open")?;
+        let path = {
+            let tab = t.borrow();
+            let cell = self.guest.borrow();
+            // What shows before its load has it (its first frame, or what was fetched ahead)
+            // is of the page on its way; when that did not come, of the tab's address.
+            let early = cell.data_shown().is_some()
+                || cell.frame_shown().is_some()
+                || cell.frame_inert().is_some();
+            let path = if early {
+                let address = || self.address().map(|a| a.path.as_str());
+                tab.state().path().or_else(address)
+            } else {
+                tab.shown_path()
+            };
+            path.unwrap_or("/").to_owned()
+        };
+        rweb_runtime::nav::resolve(&t.context().origin, &path, target).map_err(|e| e.to_string())
+    }
+
     /// Starts fetching ahead the page a link of the page shown points to (`href`), for the
     /// user may follow it: see `rweb_runtime::ahead`. Never while the tab is hidden, and only
-    /// for a page the Rust engine shows; the runtime refuses the rest (another origin, the
-    /// page shown, a bound). The window polls the returned future.
+    /// for a page the Rust engine shows and has loaded ([`BrowserTab::is_settled`]); the
+    /// runtime refuses the rest (another origin, the page shown, a bound). The window polls
+    /// the returned future.
     pub fn fetch_ahead(
         &self,
         href: &str,
@@ -814,10 +838,20 @@ impl BrowserTab {
         if self.hidden {
             return Err(NotFetched::Hidden);
         }
-        let Some(t) = self.runtime_tab() else {
-            return Err(NotFetched::NotShowing);
-        };
-        t.fetch_ahead(href)
+        match self.runtime_tab() {
+            Some(t) if self.is_settled() => t.fetch_ahead(href),
+            _ => Err(NotFetched::NotShowing),
+        }
+    }
+
+    /// Where on the page's origin the image at `src` of the page shown is: read as a link of
+    /// the page is ([`BrowserTab::follow_link`]), and refused, with why, when it is on another
+    /// origin (a page reaches those only through capabilities).
+    pub fn image_path(&self, src: &str) -> Result<String, String> {
+        match self.resolve(src)? {
+            NavTarget::Path(path) => Ok(path),
+            NavTarget::External { origin, .. } => Err(format!("it is on another origin, {origin}")),
+        }
     }
 
     /// The user may follow a link of the page shown (`href`): what [`crate::ahead`] says is
@@ -829,9 +863,7 @@ impl BrowserTab {
         }
         let t = self.runtime_tab().ok_or(NotAhead::NotShowing)?;
         let origin = &t.context().origin;
-        let target = t
-            .resolve_link(href)
-            .map_err(|e| NotAhead::BadLink(e.to_string()))?;
+        let target = self.resolve(href).map_err(NotAhead::BadLink)?;
         let address = Address::of_target(origin, &target);
         if address.origin == *origin {
             let fetch = self.fetch_ahead(href);
@@ -857,17 +889,20 @@ impl BrowserTab {
         self.hidden
     }
 
-    /// Whether the tab shows a document the runtime has finished loading: its links in view
-    /// are the ones the window may fetch ahead at idle.
-    pub fn shows_document(&self) -> bool {
-        self.runtime_tab().is_some_and(|t| {
-            let instance = t.borrow();
-            matches!(instance.state(), TabState::Ready { .. })
-                && instance
-                    .current_page()
-                    .and_then(|p| instance.data_page(p))
-                    .is_some_and(|d| matches!(d.data, PageData::Document(_)))
-        })
+    /// Whether the page shown is all here: its data is, or its guest is no longer on its way.
+    /// Its links may be fetched ahead then.
+    pub fn is_settled(&self) -> bool {
+        let Some(t) = self.runtime_tab() else {
+            return false;
+        };
+        let tab = t.borrow();
+        match tab.state() {
+            TabState::Held { .. } => self
+                .guest_phase()
+                .or_else(|| self.guest_progress())
+                .is_some_and(|p| !p.pending()),
+            state => state.is_loaded(),
+        }
     }
 
     /// What the tab fetched ahead from the page shown, oldest first (for devtools).
@@ -878,13 +913,10 @@ impl BrowserTab {
     /// Navigates where the shown page's guest last asked to go since the last call, if it
     /// asked. Call it after every click and every batch of tasks.
     pub fn take_page_navigation(&mut self) -> Option<Nav> {
-        let t = self.runtime_tab()?;
-        let origin = t.context().origin.clone();
+        let origin = self.runtime_tab()?.context().origin.clone();
         let guest = self.guest_page()?;
         let request = guest.take_navigation_requests().pop()?;
-        let key = self.shown_key()?;
-        let path = self.guest.borrow().path(key)?.to_owned();
-        let target: NavTarget = rweb_runtime::nav::resolve(&origin, &path, &request.target).ok()?;
+        let target = self.resolve(&request.target).ok()?;
         self.link_out(Address::of_target(&origin, &target), None)
             .ok()
     }
@@ -986,17 +1018,15 @@ impl BrowserTab {
         let held = self.runtime_tab().and_then(|t| {
             let instance = t.borrow();
             match instance.state() {
-                TabState::Held { page, held, .. } => {
-                    Some(((t.context().tab, *page), held.path.clone()))
-                }
+                TabState::Held { page, .. } => Some((t.context().tab, *page)),
                 _ => None,
             }
         });
         match held {
-            Some((key, path)) => {
+            Some(key) => {
                 let mut cell = self.guest.borrow_mut();
                 let epoch = cell.epoch();
-                if cell.interrupt(epoch, key, path) {
+                if cell.interrupt(epoch, key) {
                     self.notice = Some(crate::guest::failure_notice(
                         GuestStep::Interrupted,
                         "the load was stopped",
@@ -1889,10 +1919,20 @@ impl BrowserTab {
     /// The node of the box with id `id` (`.id(..)`) in the page last drawn, the first in
     /// document order.
     pub fn page_node(&self, id: &str) -> Option<NodeId> {
+        self.page_element(id, |node, _| node)
+    }
+
+    /// Where the element with id `id` of the page last drawn leads, when it is a link:
+    /// following it is [`BrowserTab::follow_link`], and the page is not asked.
+    pub fn link(&self, id: &str) -> Option<String> {
+        self.page_element(id, |_, n| crate::page::link(n).map(str::to_owned))?
+    }
+
+    fn page_element<R>(&self, id: &str, read: impl Fn(NodeId, &rweb_view::Node) -> R) -> Option<R> {
         let find = |tree: &rweb_view::Tree| {
             tree.walk()
                 .find(|(_, n, _)| n.props().key() == Some(id))
-                .map(|(node, _, _)| node)
+                .map(|(node, n, _)| read(node, n))
         };
         let cell = self.guest.borrow();
         if let Some((_, tree)) = cell
@@ -2571,8 +2611,7 @@ async fn after_load(h: &TabHandle, cell: Rc<RefCell<GuestCell>>, epoch: u64, run
         // Nothing runs it: its first frame shows, not interactive, and the notice says so.
         HeldRuns::Nothing => {
             let reason = NoGuest::NotOffered.to_string();
-            cell.borrow_mut()
-                .refuse_page(epoch, (tab, page), held.path.clone(), reason);
+            cell.borrow_mut().refuse_page(epoch, (tab, page), reason);
             frame.await;
             return;
         }

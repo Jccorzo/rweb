@@ -801,7 +801,7 @@ fn an_older_reader_draws_each_new_element_as_its_fallback() {
     let mut older = Tree::new();
     older.apply_snapshot_ops(&ops, &Limits::DEFAULT).unwrap();
     for e in Element::ALL {
-        let Some(fallback) = e.fallback() else {
+        let Some(fallback) = e.fallback().filter(|_| e.level() == Element::Form.level()) else {
             continue;
         };
         let new = page

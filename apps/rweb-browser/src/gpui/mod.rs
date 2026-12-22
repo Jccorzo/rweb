@@ -55,6 +55,7 @@
 //! paste and select all on an HTML page go on to the menu's edit items, which AppKit sends to
 //! the web view. Keys without the command key (typing, arrows, escape) belong to the page.
 
+mod images;
 pub mod page;
 
 use std::collections::HashMap;
@@ -74,7 +75,7 @@ use gpui_kit::{
 use rweb_3d::gpui::{FetchFuture, ModelSource, Scene3dOptions, Scene3dView};
 use rweb_flow::fenwick::ScrollAlign;
 use rweb_flow::flow::FindSummary;
-use rweb_flow::gpui::{DocumentFlow, DocumentFlowEvent};
+use rweb_flow::gpui::{DocumentFlow, DocumentFlowEvent, TextViews};
 use rweb_flow::units::Lu;
 use rweb_runtime::caps::Answer;
 use rweb_runtime::cookies::CookieJar;
@@ -330,20 +331,43 @@ struct TabUi {
     scene: Option<(TabId, Entity<Scene3dView>)>,
     shown: Option<(TabId, PageId)>,
     nav: Option<Task<()>>,
-    /// The wait before acting ahead on the link the pointer rests on: replaced (so cancelled)
-    /// when the pointer moves to another link or off the links. What it started is not.
-    hover: Option<Task<()>>,
-    /// The wait before fetching ahead the links in view, once a document loaded: cancelled by
-    /// the next navigation.
+    /// The link the pointer rests on, and the wait before acting ahead on it: replaced (so
+    /// cancelled) when the pointer moves to another link or off the links. What it started is
+    /// not.
+    hover: Option<(String, Task<()>)>,
+    /// The wait before fetching ahead the links in view, once a page loaded: cancelled by the
+    /// next navigation.
     idle: Option<Task<()>>,
     /// The text fields of the interactive page shown.
     inputs: page::PageInputs,
+    /// The images of the page shown.
+    images: images::PageImages,
+    /// What lays out the texts of interactive pages.
+    texts: TextViews,
+    /// The links in view of the page shown, as last drawn.
+    links: page::LinksInView,
     _subscription: Subscription,
+}
+
+impl TabUi {
+    /// Forgets what belongs to a page: it was left, or none is shown.
+    fn page_left(&mut self) {
+        self.inputs.clear();
+        self.images.clear();
+    }
+
+    /// The tab shows no page of its own (a failure, a web view, nothing).
+    fn no_page(&mut self) {
+        self.scene = None;
+        self.shown = None;
+        self.links.none();
+        self.page_left();
+    }
 }
 
 /// How long the pointer rests on a link before the browser acts ahead on it.
 const HOVER_REST: Duration = Duration::from_millis(80);
-/// How long after a document loads its links in view are fetched ahead.
+/// How long after a page loads its links in view are fetched ahead.
 const IDLE_AFTER: Duration = Duration::from_millis(500);
 /// How many links in view are fetched ahead at idle, one after the other.
 const IDLE_LINKS: usize = 4;
@@ -708,6 +732,9 @@ impl BrowserWindow {
                     hover: None,
                     idle: None,
                     inputs: page::PageInputs::default(),
+                    images: images::PageImages::default(),
+                    texts: TextViews::new(window),
+                    links: page::LinksInView::default(),
                     _subscription: subscription,
                 },
             );
@@ -738,14 +765,15 @@ impl BrowserWindow {
         }))
     }
 
-    /// The pointer of tab `id`'s document came to rest on `href` (or left the links): after
+    /// The pointer came to rest on link `href` of tab `id`'s page (or left the links): after
     /// [`HOVER_REST`] still there, the user may follow it.
     fn link_hovered(&mut self, id: u64, href: Option<String>, cx: &mut Context<Self>) {
         let Some(ui) = self.ui.get_mut(&id) else {
             return;
         };
         ui.hover = href.map(|href| {
-            cx.spawn(async move |this, cx| {
+            let target = href.clone();
+            let wait = cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(HOVER_REST).await;
                 // Once started, it runs to its end whatever the pointer does.
                 let link = |w: &mut Self, cx: &mut Context<Self>| {
@@ -755,8 +783,25 @@ impl BrowserWindow {
                 if let Ok(Some(ahead)) = this.update(cx, link) {
                     ahead.detach();
                 }
-            })
+            });
+            (target, wait)
         });
+    }
+
+    /// The pointer came over link `href` of tab `id`'s interactive page, or left it. Each of
+    /// the page's links says so by itself, so one the pointer left may say it after the next
+    /// one: only the link the pointer rests on ends its wait.
+    fn page_link_hovered(&mut self, id: u64, href: &str, over: bool, cx: &mut Context<Self>) {
+        if over {
+            self.link_hovered(id, Some(href.to_owned()), cx);
+        } else if self
+            .ui
+            .get(&id)
+            .and_then(|ui| ui.hover.as_ref())
+            .is_some_and(|(at, _)| at == href)
+        {
+            self.link_hovered(id, None, cx);
+        }
     }
 
     /// Starts fetching ahead the answer of tab `id`'s link `href`, if the runtime agrees (see
@@ -772,7 +817,7 @@ impl BrowserWindow {
         Some(task)
     }
 
-    /// Tab `id`'s navigation ended: once it shows a document, after [`IDLE_AFTER`] the first
+    /// Tab `id`'s navigation ended: once it shows a page, after [`IDLE_AFTER`] the first
     /// [`IDLE_LINKS`] links in view are fetched ahead, one after the other.
     fn schedule_idle(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(ui) = self.ui.get_mut(&id) else {
@@ -783,10 +828,14 @@ impl BrowserWindow {
             let links = this
                 .update(cx, |w, cx| {
                     let tab = w.tabs.all().get(w.tabs.index_of(id)?)?;
-                    if tab.is_hidden() || !tab.shows_document() {
+                    if tab.is_hidden() || !tab.is_settled() {
                         return None;
                     }
-                    Some(w.ui.get(&id)?.document.read(cx).visible_links(IDLE_LINKS))
+                    let ui = w.ui.get(&id)?;
+                    Some(match ui.links.first(IDLE_LINKS) {
+                        Some(links) => links,
+                        None => ui.document.read(cx).visible_links(IDLE_LINKS),
+                    })
                 })
                 .ok()
                 .flatten()
@@ -851,18 +900,23 @@ impl BrowserWindow {
         cx.notify();
     }
 
-    /// Follows a link of the active tab's document (what clicking it does).
+    /// Follows a link of the active tab's page (what clicking it does).
     pub fn click_link(&mut self, href: &str, cx: &mut Context<Self>) {
         let id = self.active_id();
         self.follow_link(id, href, cx);
     }
 
-    /// Clicks the element with id `element` of the active tab's interactive page.
+    /// Clicks the element with id `element` of the active tab's interactive page: a link is
+    /// followed, anything else is the page's.
     pub fn click_active_page(&mut self, element: &str, cx: &mut Context<Self>) {
         let id = self.active_id();
         let Some(index) = self.tabs.index_of(id) else {
             return;
         };
+        if let Some(href) = self.tabs.active().link(element) {
+            self.follow_link(id, &href, cx);
+            return;
+        }
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
@@ -1607,22 +1661,16 @@ impl BrowserWindow {
                 return blank_page().into_any_element();
             }
             PageView::Error(e) => {
-                ui.scene = None;
-                ui.shown = None;
-                ui.inputs.clear();
+                ui.no_page();
                 let (title, retry) = crate::tab::error_heading(&e);
                 return error_page(title, &e.to_string(), retry, cx).into_any_element();
             }
             PageView::Crashed(reason) => {
-                ui.scene = None;
-                ui.shown = None;
-                ui.inputs.clear();
+                ui.no_page();
                 return error_page("The page crashed", &reason, true, cx).into_any_element();
             }
             PageView::Blocked { url, reason } => {
-                ui.scene = None;
-                ui.shown = None;
-                ui.inputs.clear();
+                ui.no_page();
                 let title = format!("{url} was not shown");
                 return error_page(&title, &reason.to_string(), false, cx).into_any_element();
             }
@@ -1632,9 +1680,7 @@ impl BrowserWindow {
                 loading,
                 ..
             } => {
-                ui.scene = None;
-                ui.shown = None;
-                ui.inputs.clear();
+                ui.no_page();
                 return web_placeholder(&url, title.as_deref(), loading).into_any_element();
             }
             PageView::Page {
@@ -1658,9 +1704,17 @@ impl BrowserWindow {
             ui.inputs.follow(moved);
         }
         ui.shown = shown;
+        if new_page {
+            ui.page_left();
+        }
         if !matches!(output, PageOutput::Scene(_)) {
             // Its models and frames go with the view.
             ui.scene = None;
+        }
+        match output {
+            PageOutput::Document(_) => ui.links.document(),
+            // An element's frame notes its own; a scene has none.
+            PageOutput::Scene(_) | PageOutput::Element(_) => ui.links.none(),
         }
         let body = match output {
             PageOutput::Document(doc) => {
@@ -1679,6 +1733,13 @@ impl BrowserWindow {
                         }
                     }
                 });
+                let all = document.read(cx).image_sources();
+                let over = all.len().saturating_sub(images::MAX_IMAGES);
+                let sources = all[..all.len() - over].to_vec();
+                let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
+                ui.images
+                    .sync(&sources, over, id, self.tabs.active(), window, cx);
+                document.update(cx, |d, cx| d.set_images(ui.images.shown(), cx));
                 document.into_any_element()
             }
             PageOutput::Scene(desc) => {
@@ -1704,13 +1765,20 @@ impl BrowserWindow {
                 scene.into_any_element()
             }
             PageOutput::Element(frame) => {
-                if new_page {
-                    ui.inputs.clear();
-                }
                 ui.inputs.sync(&frame, id, window, cx);
+                let sources = page::image_sources(frame.tree());
+                // Its tree holds no more than may load.
+                ui.images
+                    .sync(&sources, 0, id, self.tabs.active(), window, cx);
+                let drawn = page::Drawn {
+                    inputs: &ui.inputs,
+                    images: &ui.images,
+                    texts: &ui.texts,
+                    links: &ui.links,
+                };
                 div()
                     .p(px(8.))
-                    .child(page::element(&frame, &ui.inputs, id, cx))
+                    .child(page::element(&frame, drawn, id, cx))
                     .into_any_element()
             }
         };
@@ -2173,6 +2241,9 @@ impl BrowserWindow {
         ]);
         stats.extend(s.first_frame_line());
         stats.extend(s.ahead_lines());
+        if let Some(ui) = self.ui.get(&self.active_id()) {
+            stats.extend(ui.images.failures());
+        }
         let mut diagnostics: Vec<String> = s.error.iter().cloned().collect();
         diagnostics.extend(s.diagnostics.iter().map(|d| d.to_string()));
         let lines = |id: &'static str, label: &'static str, items: Vec<String>| {

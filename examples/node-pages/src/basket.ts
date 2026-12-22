@@ -2,7 +2,7 @@
 // checks, and an action not everybody may take. Its state is plain data; every handler takes it
 // and gives the next one, and `render` draws whatever it is given.
 
-import { box, button, form, livePage, px, Refusal, text, text_input } from "../../../sdk/typescript/dist/src/index.js";
+import { box, button, form, heading, link, livePage, paragraph, px, Refusal, strong, text, text_input } from "../../../sdk/typescript/dist/src/index.js";
 
 interface Item {
   readonly id: number;
@@ -56,6 +56,16 @@ export const basket = livePage<Basket>({
         button({ key: "add-item", submits: true }, text("Add")),
       ),
       button({ key: "empty", ...clicked }, text("Empty the basket")),
+      heading({ key: "beside", heading_level: 2 }, text("Beside the basket")),
+      // The browser follows the link: no handler, and nothing is sent here.
+      paragraph(
+        { key: "about" },
+        text("It holds "),
+        strong(String(items.length)),
+        text(" things. Keep "),
+        link("a note", { key: "to-note", href: "/note" }),
+        text(" of what else to buy."),
+      ),
     ),
   on: {
     click: {
