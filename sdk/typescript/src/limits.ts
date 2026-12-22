@@ -11,6 +11,12 @@ export interface Limits {
   readonly maxTextBytes: number;
   /** Bytes of one string value. */
   readonly maxValueBytes: number;
+  /** Bytes of the text of one text input. */
+  readonly maxInputBytes: number;
+  /** Options of one select or radio group. */
+  readonly maxOptions: number;
+  /** Controls with a name in one form. */
+  readonly maxFormControls: number;
   /** Bytes of all text and string values in the tree. */
   readonly maxTreeBytes: number;
   /** Records in one batch. */
@@ -25,6 +31,9 @@ export const DEFAULT_LIMITS: Limits = Object.freeze({
   maxNodes: 20_000,
   maxTextBytes: 1 << 20,
   maxValueBytes: 16 << 10,
+  maxInputBytes: 64 << 10,
+  maxOptions: 1024,
+  maxFormControls: 1024,
   maxTreeBytes: 16 << 20,
   maxOps: 131_072,
   maxBatchBytes: 16 << 20,

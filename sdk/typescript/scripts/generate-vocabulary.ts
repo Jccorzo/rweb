@@ -8,7 +8,7 @@
 // fails when either file is not what the vocabulary gives (a test does the same). Whatever the
 // file holds is taken: a new element, property, enumerated value, event or command needs
 // nothing but running this again. A new kind of value (a property type other than bool,
-// length, color, string and enum:<name>) or of content (other than children and text) needs
+// length, color, string, count and enum:<name>) or of content (other than children and text) needs
 // an encoder for it, so it is refused here with the entry named.
 
 import { readFileSync, writeFileSync, renameSync } from "node:fs";
@@ -21,7 +21,7 @@ export const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", 
 /** Where the vocabulary file is, from the package's root. */
 export const VOCABULARY = join(PACKAGE_ROOT, "..", "..", "crates", "rweb-view", "vocabulary.json");
 
-const VALUE_TYPES = ["bool", "length", "color", "string"] as const;
+const VALUE_TYPES = ["bool", "length", "color", "string", "count"] as const;
 const CONTENTS = ["children", "text"] as const;
 
 /** Words a function cannot be named in JavaScript: a builder of such an element gets `_`. */
@@ -43,7 +43,7 @@ interface Entry {
 interface Vocabulary {
   level: number;
   operations: (Entry & { tag: number; payload: string })[];
-  elements: (Entry & { tag: number; content: string })[];
+  elements: (Entry & { tag: number; content: string; fallback?: string })[];
   enums: (Entry & { values: (Entry & { value: number })[] })[];
   properties: (Entry & { tag: number; type: string })[];
   events: (Entry & { tag: number; payload: string })[];
@@ -115,8 +115,17 @@ export function readVocabulary(text: string): Vocabulary {
     if (!(CONTENTS as readonly string[]).includes(content)) {
       fail(`element \`${base.name}\` holds \`${content}\`, which this package cannot build`);
     }
-    return { ...base, tag: u32(e["tag"], `the tag of element \`${base.name}\``), content };
+    const fallback = e["fallback"] === undefined ? {} : { fallback: str(e["fallback"], `the fallback of element \`${base.name}\``) };
+    return { ...base, tag: u32(e["tag"], `the tag of element \`${base.name}\``), content, ...fallback };
   });
+  for (const e of elements) {
+    // What an older reader draws instead holds what the element holds, and is an element of its own.
+    if (!("fallback" in e)) continue;
+    const f = elements.find((x) => x.name === e.fallback);
+    if (f === undefined || "fallback" in f || f.content !== e.content) {
+      fail(`element \`${e.name}\` has the fallback \`${e.fallback}\`, which is not an element without a fallback that holds ${e.content}`);
+    }
+  }
   const enums = list(v, "enums").map((e) => ({
     ...entry(e, "enums"),
     values: list(e, "values").map((x) => {
@@ -188,6 +197,8 @@ function tsType(type: string): string {
       return "Length";
     case "color":
       return "Color";
+    case "count":
+      return "number";
     default:
       return "string";
   }
@@ -206,9 +217,12 @@ function vocabFile(v: Vocabulary): string {
   out += doc("The name of an operation.");
   out += "export type OperationName = keyof typeof OPERATIONS;\n\n";
 
-  out += doc("The elements: what a node is.");
+  out += doc("The elements: what a node is, and for some, the element a reader that does not know them draws instead.");
   out += "export const ELEMENTS = {\n";
-  for (const e of v.elements) out += doc(e.doc, "  ") + `  ${e.name}: { tag: ${e.tag}, level: ${e.level}, content: ${q(e.content)} },\n`;
+  for (const e of v.elements) {
+    const fallback = e.fallback === undefined ? "" : `, fallback: ${q(e.fallback)}`;
+    out += doc(e.doc, "  ") + `  ${e.name}: { tag: ${e.tag}, level: ${e.level}, content: ${q(e.content)}${fallback} },\n`;
+  }
   out += "} as const;\n\n";
   out += doc("The name of an element.");
   out += "export type ElementName = keyof typeof ELEMENTS;\n\n";

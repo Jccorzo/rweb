@@ -71,6 +71,7 @@ export type Value =
   | { readonly type: "length"; readonly unit: number; readonly value: number }
   | { readonly type: "color"; readonly rgba: number }
   | { readonly type: "string"; readonly value: string }
+  | { readonly type: "count"; readonly value: number }
   | { readonly type: "enum"; readonly enum: EnumName; readonly value: number };
 
 /** Whether two values are the same value. */
@@ -78,6 +79,7 @@ export function sameValue(a: Value, b: Value): boolean {
   switch (a.type) {
     case "bool":
     case "string":
+    case "count":
       return b.type === a.type && b.value === a.value;
     case "length":
       return b.type === "length" && b.unit === a.unit && Object.is(b.value, a.value);
@@ -107,6 +109,10 @@ export function toValue(prop: PropName, given: unknown): Value {
       if (typeof given !== "string") throw wrong();
       if (!given.isWellFormed()) throw new ViewError("invalid_utf8", `property \`${prop}\` holds a lone surrogate, which UTF-8 cannot carry`);
       return { type: "string", value: given };
+    case "count":
+      if (typeof given !== "number" || !Number.isInteger(given) || given < 0 || given > 0xffff_ffff) throw wrong();
+      // `-0 + 0` is `0`.
+      return { type: "count", value: given + 0 };
     case "length": {
       if (typeof given !== "object" || given === null) throw wrong();
       const l = length((given as Length).value, (given as Length).unit);
@@ -134,6 +140,25 @@ function describe(v: unknown): string {
   if (typeof v === "string") return JSON.stringify(v.length > 40 ? `${v.slice(0, 40)}…` : v);
   if (typeof v === "object" && v !== null) return "an object of another shape";
   return String(v);
+}
+
+/** Reads a value that is one integer and nothing more: it, or a refusal and where in the value it is. */
+function decodeInteger(raw: Uint8Array): number | { readonly code: ViewErrorCode; readonly text: string; readonly at: number } {
+  let n = 0;
+  let i = 0;
+  for (;;) {
+    if (i >= raw.length) return { code: "unexpected_end", text: "the integer ends early", at: i };
+    const b = raw[i]!;
+    if (i === 4 && b > 0x0f) return { code: "integer_too_large", text: "past 32 bits", at: 0 };
+    n += (b & 0x7f) * 2 ** (7 * i);
+    i += 1;
+    if ((b & 0x80) === 0) {
+      if (b === 0 && i > 1) return { code: "overlong_integer", text: "a longer form than it needs", at: 0 };
+      break;
+    }
+  }
+  if (i < raw.length) return { code: "trailing_bytes", text: "bytes after the integer", at: i };
+  return n;
 }
 
 /** Whether `v` is a value property `prop` may hold (its type, and for an enum one it has). */
@@ -174,21 +199,13 @@ export function decodeValue(prop: PropName, raw: Uint8Array, maxValueBytes: numb
         return { code: "invalid_utf8", text: "not UTF-8", at: 0 };
       }
     }
+    case "count": {
+      const n = decodeInteger(raw);
+      return typeof n === "number" ? { value: { type: "count", value: n } } : n;
+    }
     case "enum": {
-      let n = 0;
-      let i = 0;
-      for (;;) {
-        if (i >= raw.length) return { code: "unexpected_end", text: "the integer ends early", at: i };
-        const b = raw[i]!;
-        if (i === 4 && b > 0x0f) return { code: "integer_too_large", text: "past 32 bits", at: 0 };
-        n += (b & 0x7f) * 2 ** (7 * i);
-        i += 1;
-        if ((b & 0x80) === 0) {
-          if (b === 0 && i > 1) return { code: "overlong_integer", text: "a longer form than it needs", at: 0 };
-          break;
-        }
-      }
-      if (i < raw.length) return { code: "trailing_bytes", text: "bytes after the integer", at: i };
+      const n = decodeInteger(raw);
+      if (typeof n !== "number") return n;
       return { value: enumName(p.enum!, n) === undefined ? undefined : { type: "enum", enum: p.enum!, value: n } };
     }
     default:
@@ -207,6 +224,7 @@ export function valueLength(v: Value): number {
       return 4;
     case "string":
       return utf8Length(v.value);
+    case "count":
     case "enum": {
       let n = v.value;
       let len = 1;
@@ -234,6 +252,7 @@ export function writeValue(w: ByteWriter, v: Value): void {
     case "string":
       w.bytes(utf8(v.value));
       return;
+    case "count":
     case "enum":
       w.uleb(v.value);
       return;

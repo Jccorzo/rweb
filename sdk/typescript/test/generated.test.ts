@@ -18,15 +18,15 @@ test("the committed tables are what the vocabulary file gives", () => {
 test("the tables hold every entry of the vocabulary file", () => {
   const v = JSON.parse(text) as {
     level: number;
-    elements: { name: string; tag: number }[];
+    elements: { name: string; tag: number; fallback?: string }[];
     properties: { name: string; tag: number; type: string }[];
     enums: { name: string; values: { name: string; value: number }[] }[];
     events: { name: string; tag: number }[];
   };
   assert.equal(LEVEL, v.level);
   assert.deepEqual(
-    Object.entries(ELEMENTS).map(([n, e]) => [n, e.tag]),
-    v.elements.map((e) => [e.name, e.tag]),
+    Object.entries(ELEMENTS).map(([n, e]) => [n, e.tag, "fallback" in e ? e.fallback : undefined]),
+    v.elements.map((e) => [e.name, e.tag, e.fallback]),
   );
   assert.deepEqual(
     Object.entries(PROPERTIES).map(([n, p]) => [n, p.tag, p.type === "enum" ? `enum:${(p as { enum: string }).enum}` : p.type]),
@@ -54,31 +54,36 @@ function changed(change: (v: Record<string, unknown[]>) => void): string {
 test("entries appended to the file appear in the tables", () => {
   const files = generate(
     changed((v) => {
-      v.elements!.push({ name: "field", tag: 3, level: 3, content: "text", doc: "A field." });
-      v.properties!.push({ name: "placeholder", tag: 47, level: 3, type: "string", doc: "Shown when empty." });
-      v.enums!.push({ name: "kind", level: 3, doc: "A kind.", values: [{ name: "plain", value: 0, level: 3, doc: "Plain." }] });
-      v.properties!.push({ name: "kind", tag: 49, level: 3, type: "enum:kind", doc: "Its kind." });
-      v.events!.push({ name: "input", tag: 3, level: 3, payload: "string", doc: "Typed." });
+      v.elements!.push({ name: "field", tag: 1003, level: 9, content: "text", fallback: "text", doc: "A field." });
+      v.properties!.push({ name: "hint", tag: 1047, level: 9, type: "string", doc: "Shown when empty." });
+      v.properties!.push({ name: "rows", tag: 1051, level: 9, type: "count", doc: "How many." });
+      v.enums!.push({ name: "kind", level: 9, doc: "A kind.", values: [{ name: "plain", value: 0, level: 9, doc: "Plain." }] });
+      v.properties!.push({ name: "kind", tag: 1049, level: 9, type: "enum:kind", doc: "Its kind." });
+      v.events!.push({ name: "drop", tag: 1003, level: 9, payload: "string", doc: "Typed." });
     }),
   );
   const vocab = files.get("src/vocab.ts")!;
   const elements = files.get("src/elements.ts")!;
-  assert.match(vocab, /field: \{ tag: 3, level: 3, content: "text" \}/);
-  assert.match(vocab, /placeholder: \{ tag: 47, level: 3, type: "string" \}/);
-  assert.match(vocab, /kind: \{ tag: 49, level: 3, type: "enum", enum: "kind" \}/);
-  assert.match(vocab, /input: \{ tag: 3, level: 3/);
-  assert.match(vocab, /placeholder: string;/);
+  assert.match(vocab, /field: \{ tag: 1003, level: 9, content: "text", fallback: "text" \}/);
+  assert.match(vocab, /hint: \{ tag: 1047, level: 9, type: "string" \}/);
+  assert.match(vocab, /kind: \{ tag: 1049, level: 9, type: "enum", enum: "kind" \}/);
+  assert.match(vocab, /drop: \{ tag: 1003, level: 9/);
+  assert.match(vocab, /hint: string;/);
+  assert.match(vocab, /rows: number;/);
   assert.match(elements, /export function field\(text: string, props: Props = \{\}\): Desc/);
 });
 
 test("the generator refuses what it cannot type, naming the entry", () => {
   const refuses = (change: (v: Record<string, unknown[]>) => void, pattern: RegExp) =>
     assert.throws(() => readVocabulary(changed(change)), pattern);
-  refuses((v) => v.properties!.push({ name: "size", tag: 51, level: 3, type: "number", doc: "" }), /size/);
-  refuses((v) => v.properties!.push({ name: "mood", tag: 53, level: 3, type: "enum:mood", doc: "" }), /mood/);
-  refuses((v) => v.elements!.push({ name: "pic", tag: 4, level: 3, content: "pixels", doc: "" }), /pic/);
-  refuses((v) => v.elements!.push({ name: "box", tag: 5, level: 3, content: "children", doc: "" }), /box/);
-  refuses((v) => v.properties!.push({ name: "Bad-Name", tag: 55, level: 3, type: "bool", doc: "" }), /Bad-Name/);
+  refuses((v) => v.properties!.push({ name: "size", tag: 1051, level: 9, type: "number", doc: "" }), /size/);
+  refuses((v) => v.properties!.push({ name: "mood", tag: 1053, level: 9, type: "enum:mood", doc: "" }), /mood/);
+  refuses((v) => v.elements!.push({ name: "pic", tag: 1004, level: 9, content: "pixels", doc: "" }), /pic/);
+  refuses((v) => v.elements!.push({ name: "box", tag: 1005, level: 9, content: "children", doc: "" }), /box/);
+  refuses((v) => v.properties!.push({ name: "Bad-Name", tag: 1055, level: 9, type: "bool", doc: "" }), /Bad-Name/);
   refuses((v) => v.properties!.push({ name: "huge", tag: 2 ** 32, level: 3, type: "bool", doc: "" }), /huge/);
+  // A fallback an older reader cannot draw in its place: none of that name, or one that holds other content.
+  refuses((v) => v.elements!.push({ name: "pic", tag: 1004, level: 9, content: "text", fallback: "photo", doc: "" }), /pic/);
+  refuses((v) => v.elements!.push({ name: "pic", tag: 1004, level: 9, content: "text", fallback: "box", doc: "" }), /pic/);
   refuses((v) => v.properties!.push({ name: "twin", tag: 1, level: 3, type: "bool", doc: "" }), /property tag `1`/);
 });

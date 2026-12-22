@@ -23,9 +23,11 @@ await serve(new Site([hello]), 8080);
 
 ## What it offers
 
-- **Building a tree.** `box` and `text` take the vocabulary's properties by name; `px`,
-  `color` and `rgba` make lengths and colors. A description is checked before anything is
-  written, and an error names the node by its path (`/1/0`) and its key.
+- **Building a tree.** One function per element of the vocabulary (`box`, `text`, `form`,
+  `button`, `text_input`, `select`, ...; `switch_`, whose name JavaScript keeps) takes the
+  vocabulary's properties by name; `px`, `color` and `rgba` make lengths and colors. A description is checked before anything is
+  written, and an error names the node by its path (`/1/0`) and its key. The rules on forms
+  (names unique in a form, options only in lists, and so on) are among the checks.
 - **Encoding.** `snapshot(desc)` is the canonical first frame. A `Producer` keeps the tree a
   reader holds: `render(desc)` gives a snapshot the first time and a patch after that, the
   same patch the Rust producer writes, which a Rust reader applies.
@@ -46,7 +48,9 @@ await serve(new Site([hello]), 8080);
   Node's `http` module.
 
 Not here yet: events, the page token, a server-driven exchange, request bodies. An ordinary
-browser shows such a page as HTML that does not respond to input. The rweb browser does not
+browser shows such a page as HTML that does not respond to input: a form shows, and what is
+typed in it goes nowhere. A producer here has seen no edit, so what it writes to a control's
+value carries no edit count (section 14 of the view format). The rweb browser does not
 open it yet (it says the page cannot run here): it runs an interactive page only from a guest
 module, and these pages come without one.
 
@@ -61,8 +65,11 @@ npm run generate          # writes the tables
 npm run check-generated   # fails when they are stale (a test checks this too)
 ```
 
-A new element makes `src/html.ts` fail to compile until its HTML is written. A new property
-only needs the tables generated again.
+A new element makes `src/html.ts` fail to compile until its HTML is written, from section 13 of
+the view format. A new property only needs the tables generated again, unless it changes the
+HTML: then `src/html.ts` changes too, and only the comparison with the Rust side notices when it
+does not. A new type of value, or a new rule on where nodes may be, is written by hand
+(`src/values.ts`, `src/text.ts`, `src/tree.ts`).
 
 ## Checks
 

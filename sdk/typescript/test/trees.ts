@@ -1,7 +1,7 @@
 // Trees for tests: the description of a retained tree, and random descriptions from a seed.
 
-import type { Desc, Props } from "../src/build.js";
-import { box, text } from "../src/elements.js";
+import { element, type Desc, type Props } from "../src/build.js";
+import { box, button, checkbox, form, option, radio_group, select, switch_, text, text_area, text_input } from "../src/elements.js";
 import { elementOfTag, propOfTag, type Tree } from "../src/tree.js";
 import { enumName, length, rgba, type Value } from "../src/values.js";
 import { ENUMS, PROPERTIES, type EnumName, type PropName } from "../src/vocab.js";
@@ -11,6 +11,7 @@ export function given(v: Value): unknown {
   switch (v.type) {
     case "bool":
     case "string":
+    case "count":
       return v.value;
     case "length":
       return length(v.value, enumName("unit", v.unit) as keyof typeof ENUMS.unit);
@@ -25,11 +26,11 @@ export function given(v: Value): unknown {
 export function descOf(tree: Tree): Desc {
   const of = (id: number): Desc => {
     const node = tree.get(id)!;
-    const element = elementOfTag(node.kind.element);
-    if (element === undefined) throw new Error(`node ${id} is of an unknown element`);
+    const name = elementOfTag(node.kind.element);
+    if (name === undefined) throw new Error(`node ${id} is of an unknown element`);
     const props: Record<string, unknown> = {};
     for (const [tag, v] of node.props) props[propOfTag(tag)!] = given(v);
-    return element === "text" ? text(node.text ?? "", props as Props) : box(props as Props, ...(node.children ?? []).map(of));
+    return element(name, props as Props, node.children === undefined ? (node.text ?? "") : node.children.map(of));
   };
   return of(tree.root);
 }
@@ -63,6 +64,8 @@ function value(r: () => number, prop: PropName): unknown {
     }
     case "color":
       return rgba(Math.floor(r() * 256), Math.floor(r() * 256), Math.floor(r() * 256), pick([255, Math.floor(r() * 256)]));
+    case "count":
+      return pick([0, 1, 127, 128, 300, 0xffff_ffff, Math.floor(r() * 1000)]);
     case "enum":
       return pick(Object.keys(ENUMS[p.enum!]));
     default:
@@ -77,10 +80,33 @@ function props(r: () => number, keys: string[]): Props {
   const n = Math.floor(r() * 4);
   for (let i = 0; i < n; i++) {
     const name = names[Math.floor(r() * names.length)]!;
-    if (name !== "key") out[name] = value(r, name);
+    // A control's name is its own (`control` below); the edit count is the producer's to write.
+    if (name !== "key" && name !== "name" && name !== "edits") out[name] = value(r, name);
   }
   if (r() < 0.4) out.key = keys[Math.floor(r() * keys.length)]!;
   return out as Props;
+}
+
+/** A random control, button or list, with a name of its own: a list with its options. */
+function control(r: () => number, keys: string[], name: string): Desc {
+  const p = { ...props(r, keys), name };
+  const words = () => WORDS[Math.floor(r() * WORDS.length)]!;
+  const options = () => Array.from({ length: Math.floor(r() * 4) }, (_, i) => option(words(), { ...props(r, keys), value: `v${i}` }));
+  const kinds = [
+    () => text_input(words(), p),
+    () => text_area(words(), p),
+    () => checkbox(p, text(words())),
+    () => switch_(p, box({}, text(words()))),
+    () => button(p, text(words())),
+    () => radio_group({ ...p, value: `v${Math.floor(r() * 4)}` }, ...options()),
+    () => select({ ...p, value: `v${Math.floor(r() * 4)}` }, ...options()),
+  ];
+  return kinds[Math.floor(r() * kinds.length)]!();
+}
+
+/** A random form of controls, none of them inside another form. */
+function randomForm(r: () => number, keys: string[], controls: number): Desc {
+  return form(props(r, keys), ...Array.from({ length: controls }, (_, i) => (r() < 0.3 ? box({}, control(r, keys, `c${i}`)) : control(r, keys, `c${i}`))));
 }
 
 /** A random description of at most `budget` nodes and `depth` levels. */
@@ -89,6 +115,11 @@ export function randomDesc(r: () => number, budget = 30, depth = 5): Desc {
   let left = budget;
   const make = (d: number): Desc => {
     left -= 1;
+    if (left > 8 && r() < 0.1) {
+      const controls = Math.floor(r() * 4);
+      left -= controls * 5;
+      return randomForm(r, keys, controls);
+    }
     if (d >= depth || left <= 0 || r() < 0.3) return text(WORDS[Math.floor(r() * WORDS.length)]!, props(r, keys));
     const kids: Desc[] = [];
     const n = Math.floor(r() * 5);
@@ -107,7 +138,13 @@ export function randomDesc(r: () => number, budget = 30, depth = 5): Desc {
 export function mutate(r: () => number, desc: Desc): Desc {
   const go = (d: Desc): Desc => {
     if (typeof d.content === "string") {
-      return r() < 0.2 ? text(d.content + "!", d.props) : r() < 0.1 ? text(d.content, props(r, ["k1", "k2"])) : d;
+      const p = r() < 0.1 ? { ...props(r, ["k1", "k2"]), name: d.props.name } : d.props;
+      return element(d.element, p, r() < 0.2 ? `${d.content}!` : d.content);
+    }
+    // What a list, a label or a form holds is its own: only its properties change, and in a form the order.
+    if (d.element !== "box") {
+      const kids = d.element === "form" && r() < 0.5 ? [...d.content].reverse() : d.content;
+      return element(d.element, r() < 0.3 ? { ...props(r, ["k1", "k2"]), name: d.props.name, value: d.props.value } : d.props, kids);
     }
     let kids = d.content.map(go);
     if (r() < 0.3 && kids.length > 1) kids = [...kids].reverse();

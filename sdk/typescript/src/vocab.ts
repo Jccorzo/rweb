@@ -4,7 +4,7 @@
 import type { Color, Length } from "./values.js";
 
 /** The vocabulary level of this table: what a page built with it needs at most. */
-export const LEVEL = 2;
+export const LEVEL = 3;
 
 /** The operations: record tags of a batch. */
 export const OPERATIONS = {
@@ -27,12 +27,30 @@ export const OPERATIONS = {
 /** The name of an operation. */
 export type OperationName = keyof typeof OPERATIONS;
 
-/** The elements: what a node is. */
+/** The elements: what a node is, and for some, the element a reader that does not know them draws instead. */
 export const ELEMENTS = {
   /** A box: lays out its children in its flow. */
   box: { tag: 1, level: 1, content: "children" },
   /** A string, drawn as text (never markup). */
   text: { tag: 2, level: 1, content: "text" },
+  /** A form: groups the controls under it; a submitting button in it, or Enter in one of its single-line inputs, sends its submit event. */
+  form: { tag: 3, level: 3, content: "children", fallback: "box" },
+  /** A button around its label: sends a click when clickable, or its form's submit when it submits; neither while disabled or pending. */
+  button: { tag: 4, level: 3, content: "children", fallback: "box" },
+  /** A single-line text input; its text is the value the producer writes (rule of ownership: docs/VIEW.md, section 14). */
+  text_input: { tag: 5, level: 3, content: "text", fallback: "text" },
+  /** A multi-line text input; its text is the value the producer writes. */
+  text_area: { tag: 6, level: 3, content: "text", fallback: "text" },
+  /** A checkbox with its label (the children); its state is `checked`. */
+  checkbox: { tag: 7, level: 3, content: "children", fallback: "box" },
+  /** An on and off switch with its label (the children); its state is `checked`. */
+  switch: { tag: 8, level: 3, content: "children", fallback: "box" },
+  /** A group of radio choices: its children are options, its state the `value` of the one chosen. */
+  radio_group: { tag: 9, level: 3, content: "children", fallback: "box" },
+  /** A choice of one option out of a list: its children are options, its state the `value` of the one chosen. */
+  select: { tag: 10, level: 3, content: "children", fallback: "box" },
+  /** One choice of a select or radio group: its text is its label, its `value` what a change and a submit carry. */
+  option: { tag: 11, level: 3, content: "text", fallback: "text" },
 } as const;
 
 /** The name of an element. */
@@ -77,6 +95,22 @@ export const ENUMS = {
     button: { value: 0, level: 1 },
     /** A message that needs attention, such as a failure shown in place. */
     alert: { value: 1, level: 1 },
+    /** A text input, single-line or multi-line. */
+    textbox: { value: 2, level: 3 },
+    /** A checkbox. */
+    checkbox: { value: 3, level: 3 },
+    /** An on and off switch. */
+    switch: { value: 4, level: 3 },
+    /** A group of radio choices. */
+    radiogroup: { value: 5, level: 3 },
+    /** One radio choice. */
+    radio: { value: 6, level: 3 },
+    /** A select: one choice out of a list. */
+    combobox: { value: 7, level: 3 },
+    /** One choice of a select. */
+    option: { value: 8, level: 3 },
+    /** A form. */
+    form: { value: 9, level: 3 },
   },
   /** How the host answered a command, in a guest's response record. */
   outcome: {
@@ -92,6 +126,15 @@ export const ENUMS = {
     stale: { value: 4, level: 2 },
     /** The server answered with an error status: the body is the status (an integer), then a message (UTF-8). */
     status: { value: 5, level: 2 },
+  },
+  /** When a text input reports its value to the page. */
+  report: {
+    /** Only in its form's submit (the default). */
+    submit: { value: 0, level: 3 },
+    /** When the user is done with it: the focus leaves it, or Enter in a single-line input, after an edit. */
+    done: { value: 1, level: 3 },
+    /** After every edit. */
+    edit: { value: 2, level: 3 },
   },
 } as const;
 
@@ -148,6 +191,30 @@ export const PROPERTIES = {
   text_color: { tag: 43, level: 1, type: "color" },
   /** The border color. */
   border_color: { tag: 45, level: 1, type: "color" },
+  /** A control's name, unique among the controls of its form: what its field in a submit is called. */
+  name: { tag: 47, level: 3, type: "string" },
+  /** A select's or radio group's chosen option (that option's `value`), as the producer writes it; an option's value. */
+  value: { tag: 49, level: 3, type: "string" },
+  /** A checkbox's or switch's state, as the producer writes it (off when absent). */
+  checked: { tag: 51, level: 3, type: "bool" },
+  /** The edit count of the control the producer last saw (0 when absent): its writes to the control's value are based on it. */
+  edits: { tag: 53, level: 3, type: "count" },
+  /** A control or button the user cannot use or focus. */
+  disabled: { tag: 55, level: 3, type: "bool" },
+  /** A text input the user can focus and select in but not edit. */
+  read_only: { tag: 57, level: 3, type: "bool" },
+  /** A control the user is told must be filled in (shown; the page decides what a submit without it means). */
+  required: { tag: 59, level: 3, type: "bool" },
+  /** The hint a text input shows while it is empty. */
+  placeholder: { tag: 61, level: 3, type: "string" },
+  /** The most characters (Unicode scalar values) the user can give a text input. */
+  max_length: { tag: 63, level: 3, type: "count" },
+  /** A button shown busy: it sends nothing until the producer clears it. */
+  pending: { tag: 65, level: 3, type: "bool" },
+  /** A button that submits its form instead of sending a click. */
+  submits: { tag: 67, level: 3, type: "bool" },
+  /** When a text input reports its value to the page (`submit` when absent). */
+  report: { tag: 69, level: 3, type: "enum", enum: "report" },
 } as const;
 
 /** The name of a property. */
@@ -201,12 +268,42 @@ export interface PropValues {
   text_color: Color;
   /** The border color. */
   border_color: Color;
+  /** A control's name, unique among the controls of its form: what its field in a submit is called. */
+  name: string;
+  /** A select's or radio group's chosen option (that option's `value`), as the producer writes it; an option's value. */
+  value: string;
+  /** A checkbox's or switch's state, as the producer writes it (off when absent). */
+  checked: boolean;
+  /** The edit count of the control the producer last saw (0 when absent): its writes to the control's value are based on it. */
+  edits: number;
+  /** A control or button the user cannot use or focus. */
+  disabled: boolean;
+  /** A text input the user can focus and select in but not edit. */
+  read_only: boolean;
+  /** A control the user is told must be filled in (shown; the page decides what a submit without it means). */
+  required: boolean;
+  /** The hint a text input shows while it is empty. */
+  placeholder: string;
+  /** The most characters (Unicode scalar values) the user can give a text input. */
+  max_length: number;
+  /** A button shown busy: it sends nothing until the producer clears it. */
+  pending: boolean;
+  /** A button that submits its form instead of sending a click. */
+  submits: boolean;
+  /** When a text input reports its value to the page (`submit` when absent). */
+  report: EnumValueName<"report">;
 }
 
 /** The events: record tags of an event sequence, which readers send back. */
 export const EVENTS = {
   /** The node was clicked or activated. */
   click: { tag: 1, level: 1, payload: "none" },
+  /** A text input's value as its report mode says: the input's edit count (an integer), then the value (the rest). */
+  value: { tag: 3, level: 3, payload: "edits string" },
+  /** The user changed a checkbox, switch, radio group or select: its edit count (an integer), then its new state (docs/VIEW.md, section 14). */
+  change: { tag: 5, level: 3, payload: "edits state" },
+  /** The user submitted a form: how many named controls it has, then each in tree order: its node id, its name (a string), its edit count and its state. */
+  submit: { tag: 7, level: 3, payload: "fields" },
 } as const;
 
 /** The name of an event. */

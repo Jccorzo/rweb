@@ -8,12 +8,14 @@
 import { ViewError } from "./errors.js";
 import { DEFAULT_LIMITS, type Limits } from "./limits.js";
 import { encodeOps, type Op } from "./ops.js";
-import { pushNodeOps, Tree, type NodeKind, type TreeNode } from "./tree.js";
+import { kindOf, pushNodeOps, Tree, type NodeKind, type TreeNode } from "./tree.js";
 import { sameValue, toValue, type Value } from "./values.js";
 import { ELEMENTS, PROPERTIES, type PropName } from "./vocab.js";
 import type { Desc, Props } from "./build.js";
 
 const KEY = PROPERTIES.key.tag;
+/** The count a control's writes are based on: the producer's to keep, never a description's. This one takes no events, so it has seen no edit and writes none. */
+const EDITS = PROPERTIES.edits.tag;
 
 /** Whether a batch builds a tree from empty or changes the last one (said by whatever carries it, never by its bytes). */
 export type BatchKind = "snapshot" | "patch";
@@ -74,9 +76,10 @@ function check(desc: Desc, limits: Limits): Spec {
         throw err instanceof ViewError ? err.at(where) : err;
       }
     }
+    props.delete(EDITS);
     const k = props.get(KEY);
     return {
-      kind: { element: e.tag, fallback: 0 },
+      kind: kindOf(e.tag, 0),
       props,
       key: k?.type === "string" ? k.value : undefined,
       children: text ? undefined : [],

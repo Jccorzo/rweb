@@ -50,6 +50,7 @@ export function quote(s: string): string {
 export function formatValue(v: Value): string {
   switch (v.type) {
     case "bool":
+    case "count":
       return String(v.value);
     case "length":
       return `${formatF32(v.value)}${enumName("unit", v.unit) ?? "?"}`;
@@ -219,6 +220,10 @@ function readValue(prop: PropName, token: string): Value | undefined {
     case "string": {
       const s = unquote(token);
       return s === undefined ? undefined : { type: "string", value: s };
+    }
+    case "count": {
+      const n = decimal(token);
+      return n === undefined ? undefined : { type: "count", value: n };
     }
     case "color":
       return /^#[0-9a-f]{8}$/.test(token) ? { type: "color", rgba: parseInt(token.slice(1), 16) >>> 0 } : undefined;

@@ -495,6 +495,7 @@ Nothing is on crates.io; every crate has `publish = false`.
     methods, selection and clipboard, focus by keyboard, and the same takeover;
   - `apps/rweb-wasm-shell`: the browser's own `<input>`, `<textarea>`, `<select>`, `<button>`
     and `<form>`; `rweb-bench --shell-check` types in and submits a form in Chrome;
+  - `sdk/typescript`: a builder for each, the form rules and limits, and the same HTML;
   - `examples/orders`: a delivery form (`/orders/{id}/delivery`) that a server function checks
     and saves.
 - A guest module carries the identity of the app build it belongs to, and the server refuses a

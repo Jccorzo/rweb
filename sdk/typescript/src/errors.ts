@@ -36,6 +36,14 @@ export type ViewErrorCode =
   | "unattached"
   | "too_many_nodes"
   | "tree_too_large"
+  /** A text input's text over the limit. */
+  | "input_too_long"
+  /** An option outside a select or radio group, anything else in one, a form in a form, or a button or control in a button, checkbox or switch. */
+  | "misplaced"
+  | "too_many_options"
+  | "too_many_controls"
+  /** Two controls of one form with the same name. */
+  | "duplicate_name"
   // A producer's own.
   /** A property or element name the vocabulary does not have. */
   | "unknown_name"

@@ -27,11 +27,27 @@ export function propOfTag(tag: number): PropName | undefined {
   return PROP_BY_TAG.get(tag);
 }
 
-/** What a node is: its element tag, and the fallback its producer declared for a reader that does not know the element (0 for none; a known element has none). */
+/** What a node is: its element tag, and the element a reader that does not know it draws instead (0 for none): the vocabulary's for a known element, what its producer declared for one this vocabulary does not have. */
 export interface NodeKind {
   readonly element: number;
   readonly fallback: number;
 }
+
+/** The kind of a node created with these tags: a known element's fallback is the vocabulary's, whatever the create says. */
+export function kindOf(element: number, fallback: number): NodeKind {
+  const known = elementOfTag(element);
+  if (known === undefined) return { element, fallback };
+  const e: { readonly tag: number; readonly fallback?: ElementName } = ELEMENTS[known];
+  return { element, fallback: e.fallback === undefined ? 0 : ELEMENTS[e.fallback].tag };
+}
+
+const TEXT_INPUTS: readonly number[] = [ELEMENTS.text_input.tag, ELEMENTS.text_area.tag];
+const LISTS: readonly number[] = [ELEMENTS.radio_group.tag, ELEMENTS.select.tag];
+/** The elements whose children are a label: no button or control may be in one. */
+const LABELS: readonly number[] = [ELEMENTS.button.tag, ELEMENTS.checkbox.tag, ELEMENTS.switch.tag];
+/** The elements a form's submit carries when they are named. */
+const CONTROLS: readonly number[] = [...TEXT_INPUTS, ELEMENTS.checkbox.tag, ELEMENTS.switch.tag, ...LISTS];
+const NAME = PROPERTIES.name.tag;
 
 /** The element a node of `kind` is drawn as: its own when known, else its fallback when known; `undefined` means its children are drawn. */
 export function drawnElement(kind: NodeKind): ElementName | undefined {
@@ -246,6 +262,8 @@ class Batch {
   private readonly detached = new Set<number>();
   /** Nodes inserted or made root: their subtrees get the depth check at the end. */
   private readonly placed: number[] = [];
+  /** Nodes whose `name` the batch set: their forms get the check on names at the end. */
+  private readonly named: number[] = [];
   private readonly nodes: Map<number, MutNode>;
 
   constructor(
@@ -286,7 +304,7 @@ class Batch {
         if (this.nodes.has(op.id)) return new Refusal("id_in_use", `node ${op.id} exists`, op.id);
         if (this.gone.has(op.id)) return new Refusal("id_reused", `node ${op.id} was removed in this batch`, op.id);
         this.touch(op.id);
-        const kind: NodeKind = elementOfTag(op.element) !== undefined ? { element: op.element, fallback: 0 } : { element: op.element, fallback: op.fallback };
+        const kind = kindOf(op.element, op.fallback);
         const text = holdsText(kind);
         this.nodes.set(op.id, { kind, props: new Map(), children: text ? undefined : [], text: text ? "" : undefined, parent: 0 });
         this.detached.add(op.id);
@@ -321,6 +339,9 @@ class Batch {
         const n = this.node(op.id);
         if (n instanceof Refusal) return n;
         if (n.text === undefined) return new Refusal("not_text", `node ${op.id} holds no text`, op.id);
+        if (TEXT_INPUTS.includes(n.kind.element) && len > this.limits.maxInputBytes) {
+          return new Refusal("input_too_long", `the text input's text is ${len} bytes, over the limit of ${this.limits.maxInputBytes}`, op.id);
+        }
         this.touch(op.id);
         const node = this.nodes.get(op.id)!;
         this.tree._addBytes(len - utf8Length(node.text!));
@@ -378,6 +399,7 @@ class Batch {
     }
     const n = this.node(id);
     if (n instanceof Refusal) return n;
+    if (changes.some(([tag]) => tag === NAME)) this.named.push(id);
     this.touch(id);
     const node = this.nodes.get(id)!;
     const before = stringBytes(node);
@@ -460,6 +482,8 @@ class Batch {
     if (this.tree.stringBytes > this.limits.maxTreeBytes) {
       return new Refusal("tree_too_large", `the tree holds ${this.tree.stringBytes} bytes of text and strings, over the limit of ${this.limits.maxTreeBytes}`);
     }
+    const forms = this.checkForms();
+    if (forms !== undefined) return forms;
     if (this.placed.length === 0) return undefined;
     // Depth: every node the batch placed, and everything under it, each looked at once.
     const depthOf = (id: number) => {
@@ -480,6 +504,71 @@ class Batch {
         if (d > this.limits.maxDepth) return new Refusal("too_deep", `node ${x} is deeper than ${this.limits.maxDepth} levels`, x);
         seen.add(x);
         for (const c of this.nodes.get(x)?.children ?? []) if (!seen.has(c)) stack.push([c, d + 1]);
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * The checks on forms and option lists, for every part of the tree the batch placed or
+   * renamed: each option is in a select or radio group and each child of one is an option,
+   * within the limit; no form is in a form and no button or control in a button, checkbox or
+   * switch; and each form's named controls have different names, within the limit.
+   */
+  private checkForms(): Refusal | undefined {
+    const forms = new Set<number>();
+    const lists = new Set<number>();
+    const seen = new Set<number>();
+    const misplaced = (id: number) => new Refusal("misplaced", `node ${id} is where its element may not be`, id);
+    // Placed near the whole tree (a snapshot): the whole tree, from the root, in one walk.
+    const whole = this.placed.length * this.limits.maxDepth >= this.nodes.size;
+    for (const top of whole ? [this.tree.root] : [...this.placed, ...this.named]) {
+      if (seen.has(top) || !this.nodes.has(top)) continue;
+      // Up: the form, the list and the label this part is in.
+      let labelled = false;
+      let parent = this.nodes.get(top)!.parent;
+      for (let up = parent; up !== 0; up = this.nodes.get(up)!.parent) {
+        const kind = this.nodes.get(up)!.kind.element;
+        if (kind === ELEMENTS.form.tag) forms.add(up);
+        if (up === parent && LISTS.includes(kind)) lists.add(up);
+        if (LABELS.includes(kind)) labelled = true;
+      }
+      // Down: everything in it, each node with whether it is in a label.
+      const stack: [number, boolean][] = [[top, labelled]];
+      while (stack.length > 0) {
+        const [id, inLabel] = stack.pop()!;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const n = this.nodes.get(id)!;
+        const kind = n.kind.element;
+        if (kind === ELEMENTS.form.tag) forms.add(id);
+        if (LISTS.includes(kind)) lists.add(id);
+        parent = n.parent;
+        if (kind === ELEMENTS.option.tag && !(parent !== 0 && LISTS.includes(this.nodes.get(parent)!.kind.element))) return misplaced(id);
+        if (inLabel && (kind === ELEMENTS.button.tag || CONTROLS.includes(kind))) return misplaced(id);
+        for (const c of n.children ?? []) stack.push([c, inLabel || LABELS.includes(kind)]);
+      }
+    }
+    for (const list of lists) {
+      const kids = this.nodes.get(list)!.children!;
+      const other = kids.find((c) => this.nodes.get(c)!.kind.element !== ELEMENTS.option.tag);
+      if (other !== undefined) return misplaced(other);
+      if (kids.length > this.limits.maxOptions) return new Refusal("too_many_options", `node ${list} has more than ${this.limits.maxOptions} options`, list);
+    }
+    for (const form of forms) {
+      const names = new Set<string>();
+      const stack = [...this.nodes.get(form)!.children!].reverse();
+      while (stack.length > 0) {
+        const id = stack.pop()!;
+        const n = this.nodes.get(id)!;
+        if (n.kind.element === ELEMENTS.form.tag) return misplaced(id);
+        const name = CONTROLS.includes(n.kind.element) ? n.props.get(NAME) : undefined;
+        if (name?.type === "string") {
+          if (names.has(name.value)) return new Refusal("duplicate_name", `node ${id} has the name of another control of form ${form}`, id);
+          names.add(name.value);
+          if (names.size > this.limits.maxFormControls) return new Refusal("too_many_controls", `form ${form} has more than ${this.limits.maxFormControls} named controls`, form);
+        }
+        for (let i = (n.children ?? []).length - 1; i >= 0; i--) stack.push(n.children![i]!);
       }
     }
     return undefined;

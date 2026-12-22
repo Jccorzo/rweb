@@ -5,12 +5,16 @@
 // elements and attributes the wasm shell builds, and every value is escaped for its position.
 
 import type { Tree, TreeNode } from "./tree.js";
-import { drawnElement } from "./tree.js";
+import { drawnElement, elementOfTag } from "./tree.js";
 import { enumName, formatF32, type Value } from "./values.js";
 import { PROPERTIES, type PropName } from "./vocab.js";
 
-/** The tag of every element. */
+/** The tag of a box's element. */
 export const TAG = "div";
+
+/** The tag of a text input's element, and of the one a checkbox, a switch and a radio option start with. It has no content and no end tag. */
+const INPUT = "input";
+const TEXTAREA = "textarea";
 
 /** The attribute holding an element's node id. */
 export const NODE_ATTRIBUTE = "data-rweb-node";
@@ -61,6 +65,11 @@ function str(node: TreeNode, name: PropName): string | undefined {
   return v?.type === "string" ? v.value : undefined;
 }
 
+function count(node: TreeNode, name: PropName): number | undefined {
+  const v = prop(node, name);
+  return v?.type === "count" ? v.value : undefined;
+}
+
 function len(node: TreeNode, name: PropName): number | undefined {
   const v = prop(node, name);
   return v?.type === "length" ? v.value : undefined;
@@ -70,7 +79,7 @@ function hexColor(rgba: number): string {
   return (rgba & 0xff) === 0xff ? `#${(rgba >>> 8).toString(16).padStart(6, "0")}` : `#${rgba.toString(16).padStart(8, "0")}`;
 }
 
-/** The inline style of a box: one declaration group per property, in tag order, in pixels. */
+/** The inline style of a box or a control: one declaration group per property, in tag order, in pixels. */
 export function css(node: TreeNode): string {
   let out = "";
   const px = (name: string, v: number) => {
@@ -125,21 +134,90 @@ export function css(node: TreeNode): string {
   return out;
 }
 
-/** The attributes of the element for `node`, in order (`undefined` for a node that is text). Its node id is not among them. */
-export function attributes(node: TreeNode): [string, string][] | undefined {
+/** An attribute: its name and value, or `true` for a boolean attribute, written as its name alone. */
+export type Attribute = readonly [string, string | true];
+
+/** What a node is in HTML. */
+export interface Shape {
+  readonly tag: string;
+  /** Its attributes, in order. Its node id is not among them. */
+  readonly attributes: readonly Attribute[];
+  /** The attributes of the `input` its element starts with, for a checkbox, a switch and a radio option. */
+  readonly lead?: readonly Attribute[];
+  /** Whether its element holds its text (an input's is its `value`, a box has none). */
+  readonly text?: boolean;
+}
+
+/** What every control's element has: its class, style, author's id, role and label. */
+function common(node: TreeNode, cls: string, role?: string): Attribute[] {
+  const out: Attribute[] = [["class", cls]];
+  const style = css(node);
+  if (style.length > 0) out.push(["style", style]);
+  const key = str(node, "key");
+  if (key !== undefined) out.push(["data-rweb-id", key]);
+  const r = word(node, "role") ?? role;
+  if (r !== undefined) out.push(["role", r]);
+  const label = str(node, "label");
+  if (label !== undefined) out.push(["aria-label", label]);
+  return out;
+}
+
+/** The attribute `name` with `value`, when there is one. */
+function given(name: string, value: string | undefined): Attribute[] {
+  return value === undefined ? [] : [[name, value]];
+}
+
+/** The boolean attribute `name`, when `on`. */
+function when(name: string, on: boolean): Attribute[] {
+  return on ? [[name, true]] : [];
+}
+
+/** A text input's placeholder and the bounds on what the user types. */
+function bounds(node: TreeNode): Attribute[] {
+  return [
+    ...given("placeholder", str(node, "placeholder")),
+    ...given("maxlength", count(node, "max_length")?.toString()),
+    ...when("required", flag(node, "required")),
+    ...when("readonly", flag(node, "read_only")),
+    ...when("disabled", flag(node, "disabled")),
+  ];
+}
+
+/** An option: an `option` of a select, else a radio button in its label. */
+function option(tree: Tree, node: TreeNode): Shape {
+  const parent = node.parent === 0 ? undefined : tree.get(node.parent);
+  const kind = parent === undefined ? undefined : elementOfTag(parent.kind.element);
+  const list = kind === "select" || kind === "radio_group" ? parent : undefined;
+  const value = str(node, "value") ?? "";
+  const chosen = list !== undefined && str(list, "value") === value;
+  const disabled = when("disabled", flag(node, "disabled") || (list !== undefined && flag(list, "disabled")));
+  if (kind === "select") {
+    return { tag: "option", attributes: [...common(node, "rweb-option"), ["value", value], ...disabled, ...when("selected", chosen)], text: true };
+  }
+  const lead: Attribute[] = [["type", "radio"], ["name", `rweb-${node.parent}`], ["value", value], ...disabled, ...when("checked", chosen)];
+  return { tag: "label", attributes: common(node, "rweb-option"), lead, text: true };
+}
+
+/** What node `id` of `tree` is in HTML (`undefined` for a node that is text, or not in the tree). */
+export function shape(tree: Tree, id: number): Shape | undefined {
+  const node = tree.get(id);
+  if (node === undefined) return undefined;
   const drawn = drawnElement(node.kind);
   switch (drawn) {
     case "text":
       return undefined;
     case undefined:
-      return [
-        ["class", "rweb-unknown"],
-        ["style", "display:contents;"],
-      ];
+      return {
+        tag: TAG,
+        attributes: [
+          ["class", "rweb-unknown"],
+          ["style", "display:contents;"],
+        ],
+      };
     case "box": {
       const clickable = flag(node, "clickable");
       const role = word(node, "role") ?? (clickable ? "button" : undefined);
-      const out: [string, string][] = [["class", role === "alert" ? "rweb-error" : "rweb-box"]];
+      const out: Attribute[] = [["class", role === "alert" ? "rweb-error" : "rweb-box"]];
       const style = css(node);
       if (style.length > 0) out.push(["style", style]);
       const key = str(node, "key");
@@ -148,8 +226,44 @@ export function attributes(node: TreeNode): [string, string][] | undefined {
       if (clickable) out.push(["tabindex", "0"]);
       const label = str(node, "label");
       if (label !== undefined) out.push(["aria-label", label]);
-      return out;
+      return { tag: TAG, attributes: out };
     }
+    case "form":
+      return { tag: "form", attributes: [...common(node, "rweb-form", "form"), ["method", "dialog"]] };
+    case "button": {
+      const pending = flag(node, "pending");
+      const type: Attribute = ["type", flag(node, "submits") ? "submit" : "button"];
+      const busy = pending ? "true" : undefined;
+      return { tag: "button", attributes: [...common(node, "rweb-button"), type, ...when("disabled", flag(node, "disabled") || pending), ...given("aria-busy", busy)] };
+    }
+    case "text_input":
+      return {
+        tag: INPUT,
+        attributes: [...common(node, "rweb-input"), ["type", "text"], ...given("name", str(node, "name")), ["value", node.text ?? ""], ...bounds(node)],
+      };
+    case "text_area":
+      return { tag: TEXTAREA, attributes: [...common(node, "rweb-textarea"), ...given("name", str(node, "name")), ...bounds(node)], text: true };
+    case "checkbox":
+    case "switch": {
+      const lead: Attribute[] = [
+        ["type", "checkbox"],
+        ...given("role", drawn === "switch" ? "switch" : undefined),
+        ...given("name", str(node, "name")),
+        ...when("required", flag(node, "required")),
+        ...when("disabled", flag(node, "disabled")),
+        ...when("checked", flag(node, "checked")),
+      ];
+      return { tag: "label", attributes: common(node, drawn === "switch" ? "rweb-switch" : "rweb-check"), lead };
+    }
+    case "radio_group":
+      return { tag: TAG, attributes: common(node, "rweb-radios", "radiogroup") };
+    case "select":
+      return {
+        tag: "select",
+        attributes: [...common(node, "rweb-select"), ...given("name", str(node, "name")), ...when("required", flag(node, "required")), ...when("disabled", flag(node, "disabled"))],
+      };
+    case "option":
+      return option(tree, node);
     default: {
       // An element added to the vocabulary needs its HTML here, as `docs/VIEW.md` gives it.
       const unhandled: never = drawn;
@@ -158,26 +272,32 @@ export function attributes(node: TreeNode): [string, string][] | undefined {
   }
 }
 
+function startTag(tag: string, attributes: readonly Attribute[]): string {
+  return `<${tag}${attributes.map(([name, value]) => (value === true ? ` ${name}` : ` ${name}="${escapeAttribute(value)}"`)).join("")}>`;
+}
+
 /** The HTML of `tree`: its root's element (or text) and everything under it. Empty for an empty tree. Written without recursion. */
 export function treeHtml(tree: Tree): string {
   let out = "";
-  const open: number[] = [];
+  const open: [number, string][] = [];
   for (const [id, node, depth] of tree.walk()) {
-    while (open.length > 0 && open[open.length - 1]! >= depth) {
-      open.pop();
-      out += `</${TAG}>`;
-    }
-    const attrs = attributes(node);
-    if (attrs === undefined) {
+    while (open.length > 0 && open[open.length - 1]![0] >= depth) out += `</${open.pop()![1]}>`;
+    const s = shape(tree, id);
+    if (s === undefined) {
       out += escapeText(node.text ?? "");
-    } else {
-      out += `<${TAG} ${NODE_ATTRIBUTE}="${id}"`;
-      for (const [name, value] of attrs) out += ` ${name}="${escapeAttribute(value)}"`;
-      out += ">";
-      open.push(depth);
+      continue;
     }
+    out += startTag(s.tag, [[NODE_ATTRIBUTE, String(id)], ...s.attributes]);
+    if (s.lead !== undefined) out += startTag(INPUT, s.lead);
+    if (s.tag === INPUT) continue;
+    if (s.text === true) {
+      const text = node.text ?? "";
+      // An HTML parser drops a line break right after `<textarea>`.
+      out += (s.tag === TEXTAREA && text.startsWith("\n") ? "\n" : "") + escapeText(text);
+    }
+    open.push([depth, s.tag]);
   }
-  for (let i = 0; i < open.length; i++) out += `</${TAG}>`;
+  while (open.length > 0) out += `</${open.pop()![1]}>`;
   return out;
 }
 
