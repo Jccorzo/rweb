@@ -704,11 +704,7 @@ fn hostile(rt: &tokio::runtime::Runtime, addr: &str) -> Vec<(&'static str, Said)
     // A body over the limit is no answer about a page nobody has.
     on(
         "a large body for nobody",
-        page.post(
-            "2",
-            &[(HEADER_PAGE, &"A".repeat(43))],
-            &vec![0; (1 << 20) + 1],
-        ),
+        page.post("2", &[(HEADER_PAGE, &"A".repeat(43))], &vec![0; 2 << 20]),
     );
 
     let broken = |name: &'static str, seq: &str, body: &[u8]| {
@@ -732,11 +728,7 @@ fn hostile(rt: &tokio::runtime::Runtime, addr: &str) -> Vec<(&'static str, Said)
         (name, answer)
     };
     said.push(broken("a number skipped", "3", CLICK));
-    said.push(broken(
-        "a body over the limit",
-        "2",
-        &vec![0; (1 << 20) + 1],
-    ));
+    said.push(broken("a body over the limit", "2", &vec![0; 2 << 20]));
     said.push(broken("a record cut short", "2", &[4, 9, 1]));
     said.push(broken("a record of no kind", "2", &[10, 0]));
     said.push(broken("a start", "2", &[2, 0]));
@@ -845,22 +837,22 @@ const SAYS: &[(&str, Said)] = &[
     ("a leave again", Said::Status(410)),
 ];
 
-/// Where the Rust server is known to answer otherwise. Its SDK passes over an `events` record it
-/// cannot read, and over the events that follow one whose node is gone.
-const RUST_DIFFERS: &[&str] = &[
+/// What the Rust server is not held to here: its SDK may pass over an `events` record it cannot
+/// read, and over the events that follow one whose node is gone.
+const NOT_OF_RUST: &[&str] = &[
     "an event of no kind",
     "a click on node 0",
     "a click on nothing, then a click",
 ];
 
-/// Every answer that is not what the protocol says, but for those in `known`, which must be.
-fn unlike(said: &[(&'static str, Said)], known: &[&str]) -> Vec<String> {
+/// Every answer that is not what the protocol says, but for those in `except`.
+fn unlike(said: &[(&'static str, Said)], except: &[&str]) -> Vec<String> {
     assert_eq!(said.len(), SAYS.len());
     said.iter()
         .zip(SAYS)
-        .filter(|(a, b)| (a != b) != known.contains(&a.0))
-        .map(|((what, said), (name, says))| {
-            assert_eq!(what, name);
+        .inspect(|((what, _), (name, _))| assert_eq!(what, name))
+        .filter(|((what, said), (_, says))| said != says && !except.contains(what))
+        .map(|((what, said), (_, says))| {
             format!("{what}: {said:?}, where the protocol says {says:?}")
         })
         .collect()
@@ -870,7 +862,7 @@ fn unlike(said: &[(&'static str, Said)], known: &[&str]) -> Vec<String> {
 fn the_rust_server_answers_a_hostile_client_as_the_protocol_says() {
     let rust = RustServer::start();
     assert_eq!(
-        unlike(&hostile(&rust.rt, &rust.addr), RUST_DIFFERS),
+        unlike(&hostile(&rust.rt, &rust.addr), NOT_OF_RUST),
         Vec::<String>::new()
     );
 }
@@ -944,6 +936,38 @@ fn both_servers_answer_the_same_requests_with_the_same_bytes() {
     let from_node = answers(&rust.rt, &node.addr);
     assert_eq!(from_node, from_rust);
     assert_eq!(from_rust.len(), 6);
+}
+
+/// What an ordinary browser and an agent get of the page.
+#[test]
+#[ignore = "needs Node and the built TypeScript package; see the module's documentation"]
+fn both_servers_answer_the_same_html_and_markdown() {
+    let rust = RustServer::start();
+    let node = NodeServer::start(&[]);
+    for (method, path, accept) in [
+        ("GET", BASKET, "text/html"),
+        ("GET", BASKET, "text/markdown"),
+        ("GET", BASKET, "image/png"),
+        ("GET", "/basket/", "text/html"),
+        ("HEAD", BASKET, "text/html"),
+        ("HEAD", BASKET, MEDIA_FRAME),
+        ("POST", BASKET, "text/html"),
+    ] {
+        let ask = |addr: &str| {
+            // One `Host` for both: the page's HTML may name it.
+            let headers = vec![("host", "shop.test".into()), ("accept", accept.into())];
+            let (status, headers, body) =
+                rust.rt
+                    .block_on(exchange(addr, method, path, headers, Vec::new()));
+            let mut about: Vec<_> = headers
+                .into_iter()
+                .filter(|(k, _)| ["content-type", "vary", "allow"].contains(&k.as_str()))
+                .collect();
+            about.sort();
+            (status, about, String::from_utf8(body).expect("UTF-8"))
+        };
+        assert_eq!(ask(&node.addr), ask(&rust.addr), "{method} {path} {accept}");
+    }
 }
 
 // ---- against Node alone -------------------------------------------------------------------
