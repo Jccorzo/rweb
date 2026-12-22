@@ -75,8 +75,8 @@
 //! until a request takes the connection), and no TLS session is offered, for a session names
 //! the user as a cookie does. The connection is an entry of the pool from its start: a request
 //! that comes while it opens waits for it, and opens its own if it fails; one that no request
-//! takes closes after the idle timeout. It is never tried again. At most
-//! [`max_ahead`](NativeLimits::max_ahead) wait at once, at most
+//! takes closes after the idle timeout. One that failed is not tried again: an origin gets at
+//! most one in a minute. At most [`max_ahead`](NativeLimits::max_ahead) wait at once, at most
 //! [`max_ahead_per_minute`](NativeLimits::max_ahead_per_minute) are opened in a minute, and
 //! only within the pool's own bounds ([`NotConnected`] says what refused one).
 //!
@@ -1004,11 +1004,13 @@ struct Pooled {
 struct Pool {
     conns: BTreeMap<ConnId, Pooled>,
     next_id: ConnId,
-    /// When the connections opened ahead within the last minute were started, oldest first.
-    ahead: VecDeque<Instant>,
+    /// The connections opened ahead within the last minute, whatever became of them: when each
+    /// was started, oldest first, and to where.
+    ahead: VecDeque<(Instant, Origin)>,
 }
 
-/// What [`NativeLimits::max_ahead_per_minute`] counts over.
+/// What [`NativeLimits::max_ahead_per_minute`] counts over, and how long no other connection is
+/// opened ahead to the same origin.
 const MINUTE: Duration = Duration::from_secs(60);
 
 /// A move of the pool.
@@ -1019,7 +1021,7 @@ enum PoolMove<'a> {
     /// waits for it. Expired and closed entries go first.
     Checkout(Origin),
     /// The user may go to `origin`: a connection to it is opened ahead, unless it has one a
-    /// request could take, or a bound says no.
+    /// request could take, had one lately, or a bound says no.
     OpenAhead(Origin),
     /// The connection `id` opened ahead is open.
     Opened(ConnId, NewConn),
@@ -1150,7 +1152,7 @@ impl Pool {
                 while self
                     .ahead
                     .front()
-                    .is_some_and(|at| now.duration_since(*at) >= MINUTE)
+                    .is_some_and(|(at, _)| now.duration_since(*at) >= MINUTE)
                 {
                     self.ahead.pop_front();
                 }
@@ -1165,6 +1167,8 @@ impl Pool {
                     .count();
                 let refused = if connected {
                     Some(NotConnected::Connected)
+                } else if self.ahead.iter().any(|(_, to)| *to == origin) {
+                    Some(NotConnected::TooSoon)
                 } else if unused >= limits.max_ahead {
                     Some(NotConnected::Busy)
                 } else if self.ahead.len() >= limits.max_ahead_per_minute {
@@ -1177,7 +1181,7 @@ impl Pool {
                 if let Some(why) = refused {
                     return PoolOutcome::Refused(why);
                 }
-                self.ahead.push_back(now);
+                self.ahead.push_back((now, origin.clone()));
                 let (end, _) = watch::channel(());
                 let id = self.insert(origin, ConnState::Ahead(Ahead::Opening(end)));
                 PoolOutcome::Reserved(Some(id))

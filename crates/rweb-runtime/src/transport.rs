@@ -184,6 +184,9 @@ pub enum NotConnected {
     Unsupported,
     /// The origin has a connection a request could take, or one is being opened ahead.
     Connected,
+    /// The origin had one opened ahead within the last minute, which failed or closed: it is
+    /// not tried again so soon.
+    TooSoon,
     /// As many as allowed were opened ahead and wait for a request.
     Busy,
     /// As many as allowed were opened ahead within the last minute.
@@ -200,6 +203,7 @@ impl fmt::Display for NotConnected {
             Self::Off => "connecting ahead is off",
             Self::Unsupported => "the fetcher opens no connections of its own",
             Self::Connected => "the origin has a connection already",
+            Self::TooSoon => "the origin was connected to ahead within a minute",
             Self::Busy => "too many connections opened ahead wait for a request",
             Self::TooMany => "too many connections were opened ahead within a minute",
             Self::PoolFull => "too many connections are open",

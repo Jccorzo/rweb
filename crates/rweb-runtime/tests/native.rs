@@ -1695,11 +1695,18 @@ async fn a_failed_connection_ahead_is_not_tried_again() {
         matches!(&failed, NotConnected::Failed(e) if e.0.contains("TLS")),
         "{failed}"
     );
-    // It left the pool, and the request that follows makes the next attempt, its own.
+    // It left the pool, and the user still pointing there makes no other attempt.
     assert_eq!(fetcher.pool(), Default::default());
-    assert_eq!(accepts.load(Ordering::SeqCst), 1);
-    assert!(fetcher.fetch(get(url)).await.is_err());
+    let soon = Err(NotConnected::TooSoon);
+    assert_eq!(fetcher.connect_ahead(&url).await, soon);
+    // The request that follows makes the next one, its own.
+    assert!(fetcher.fetch(get(&url)).await.is_err());
     assert_eq!(accepts.load(Ordering::SeqCst), 2);
+    assert_eq!(fetcher.connect_ahead(&url).await, soon);
+    pass(Duration::from_secs(61)).await;
+    let failed = fetcher.connect_ahead(&url).await.unwrap_err();
+    assert!(matches!(failed, NotConnected::Failed(_)), "{failed}");
+    assert_eq!(accepts.load(Ordering::SeqCst), 3);
     for url in [
         "http://example.com/",
         "file:///etc/passwd",
