@@ -47,11 +47,18 @@ pub enum Case {
     /// rweb: an interactive page loaded cold, then one click on it, answered by a server
     /// function.
     Click,
+    /// rweb's fetcher over TLS: a page's request on a new connection.
+    NewConnection,
+    /// rweb's fetcher over TLS: the same on a new connection that resumes the session of an
+    /// earlier one.
+    ResumedConnection,
+    /// rweb's fetcher over TLS: the same on a connection opened ahead of it.
+    ConnectionAhead,
 }
 
 impl Case {
     /// Every case, in report order.
-    pub const ALL: [Case; 7] = [
+    pub const ALL: [Case; 10] = [
         Case::Cold,
         Case::WarmSameProcess,
         Case::WarmNewProcess,
@@ -59,6 +66,9 @@ impl Case {
         Case::LinkNavigation,
         Case::LinkNavigationAhead,
         Case::Click,
+        Case::NewConnection,
+        Case::ResumedConnection,
+        Case::ConnectionAhead,
     ];
 
     /// Its key in JSON.
@@ -71,6 +81,9 @@ impl Case {
             Self::LinkNavigation => "link_navigation",
             Self::LinkNavigationAhead => "link_navigation_ahead",
             Self::Click => "click",
+            Self::NewConnection => "new_connection",
+            Self::ResumedConnection => "resumed_connection",
+            Self::ConnectionAhead => "connection_ahead",
         }
     }
 
@@ -84,6 +97,9 @@ impl Case {
             Self::LinkNavigation => "Link navigation",
             Self::LinkNavigationAhead => "Link navigation, fetched ahead",
             Self::Click => "A click on an interactive page",
+            Self::NewConnection => "Over TLS, a new connection",
+            Self::ResumedConnection => "Over TLS, a resumed connection",
+            Self::ConnectionAhead => "Over TLS, a connection opened ahead",
         }
     }
 
@@ -121,6 +137,18 @@ impl Case {
                  once the page has nothing left to do. The page runs as its guest module, or \
                  is driven by its server where the row says so."
             }
+            Self::NewConnection => {
+                "rweb's fetcher only, no browser: the page requested over TLS 1.3 from a \
+                 fetcher that has no connection and no session."
+            }
+            Self::ResumedConnection => {
+                "The same on a new connection that resumes the TLS session of an earlier one, \
+                 closed by then. The earlier one's bytes and connection count with this line."
+            }
+            Self::ConnectionAhead => {
+                "The same on a connection opened ahead (name, TCP and TLS). The clock starts at \
+                 the request; the connection's bytes count with this line."
+            }
         }
     }
 }
@@ -136,6 +164,8 @@ pub enum Metric {
     FirstFrame,
     /// rweb: the milliseconds its smoke line prints from its click to the drawn answer.
     Click,
+    /// rweb's fetcher: from the request to the answer's last byte.
+    Answer,
     /// Chrome: process launch to first contentful paint (this tool's launch time against
     /// the page's `timeOrigin` plus its FCP, on the system clock).
     LaunchToFcp,
@@ -160,6 +190,7 @@ impl Metric {
             Self::Printed => "printed_ms",
             Self::FirstFrame => "first_frame_ms",
             Self::Click => "click_ms",
+            Self::Answer => "answer_ms",
             Self::LaunchToFcp => "launch_to_fcp_ms",
             Self::ResponseStart => "response_start_ms",
             Self::Fcp => "fcp_ms",
@@ -176,6 +207,7 @@ impl Metric {
             Self::Printed => "printed",
             Self::FirstFrame => "first frame",
             Self::Click => "click to drawn answer",
+            Self::Answer => "request to last byte",
             Self::LaunchToFcp => "launch to FCP",
             Self::ResponseStart => "response start",
             Self::Fcp => "FCP",

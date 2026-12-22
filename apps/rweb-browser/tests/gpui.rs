@@ -1670,6 +1670,79 @@ async fn following_a_link_fetched_ahead_draws_it_before_its_load_answers(cx: &mu
     assert_eq!(server.requests_to("/b"), 2);
 }
 
+/// The scripted server's fetcher, writing down the origins the window connects to ahead.
+#[derive(Clone, Default)]
+struct Connects {
+    server: scripted::Server,
+    ahead: Rc<RefCell<Vec<String>>>,
+}
+
+impl Fetcher for Connects {
+    fn fetch(
+        &self,
+        request: rweb_runtime::transport::Request,
+    ) -> LocalFuture<Result<rweb_runtime::transport::Response, rweb_runtime::transport::FetchError>>
+    {
+        self.server.fetch(request)
+    }
+
+    fn connect_ahead(
+        &self,
+        url: &str,
+    ) -> LocalFuture<Result<(), rweb_runtime::transport::NotConnected>> {
+        self.ahead.borrow_mut().push(url.to_owned());
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[gpui_kit::test]
+async fn resting_on_a_link_elsewhere_and_typing_a_known_address_connect_ahead(
+    cx: &mut TestAppContext,
+) {
+    let net = Connects::default();
+    net.server.answer_url(
+        "http://localhost:4000/a",
+        scripted::Answer::frames(&doc_bytes("/a", "A")),
+    );
+    let h = open(cx, Rc::new(net.clone()));
+    h.update(cx, |w, cx| w.submit("localhost:4000/a", cx));
+    h.ready(cx).await;
+    let hover = |cx: &mut TestAppContext, href: Option<&str>| {
+        let href = href.map(str::to_owned);
+        let document = h.update(cx, |w, _| w.document_view().cloned().unwrap());
+        document.update(cx, |_, cx| cx.emit(DocumentFlowEvent::LinkHovered { href }));
+        // The window's wait starts (its timer is set when its task first runs).
+        cx.run_until_parked();
+    };
+    let rest = |cx: &mut TestAppContext| {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+    };
+
+    // The pointer passes over a link, then rests on it.
+    hover(cx, Some("https://other.example/x"));
+    hover(cx, None);
+    rest(cx);
+    assert!(net.ahead.borrow().is_empty(), "it only passed over");
+    hover(cx, Some("https://other.example/x"));
+    assert!(net.ahead.borrow().is_empty(), "nothing before the rest");
+    rest(cx);
+    assert_eq!(net.ahead.take(), ["https://other.example"]);
+
+    // Focusing the URL bar says nothing of where the user goes; typing an address does, once
+    // it is one the user was at.
+    h.frame(cx, |w, cx| w.press("secondary-l", cx));
+    h.frame(cx, |w, cx| w.press("secondary-a", cx));
+    assert!(net.ahead.borrow().is_empty(), "nothing is typed yet");
+    h.types(cx, "localhost:400");
+    assert!(net.ahead.borrow().is_empty(), "no page of it was shown");
+    h.types(cx, "0");
+    assert_eq!(net.ahead.take(), ["http://localhost:4000"]);
+    let typed = h.update(cx, |w, _| w.active().typing().clone());
+    let text = "localhost:4000".to_owned();
+    assert_eq!(typed, rweb_browser::urlbar::Typing::Text { text });
+}
+
 #[gpui_kit::test]
 async fn a_page_driven_by_its_server_end_to_end(cx: &mut TestAppContext) {
     let (_server, origin, clock) = serve_driving();

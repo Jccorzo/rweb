@@ -118,6 +118,7 @@ use rweb_webview::{
 };
 
 use crate::address::Address;
+use crate::ahead::{Ahead, NotAhead};
 use crate::embedder::BrowserEmbedder;
 use crate::guest::{
     First, FrameMove, FramePhase, GuestCell, GuestMove, GuestPhase, GuestStep, HeldShow, TakenBy,
@@ -489,7 +490,7 @@ pub struct BrowserTab {
     /// Whether this navigation's page was loaded again because its server no longer had it
     /// (cleared by every other navigation): it is not loaded again for that a second time.
     restarted: bool,
-    /// Whether the tab is hidden: it fetches nothing ahead then.
+    /// Whether the tab is hidden: it does nothing ahead then.
     hidden: bool,
 }
 
@@ -797,8 +798,34 @@ impl BrowserTab {
         t.fetch_ahead(href)
     }
 
+    /// The user may follow a link of the page shown (`href`): what [`crate::ahead`] says is
+    /// done ahead of it is started. Never while the tab is hidden, and to another origin only
+    /// where following it would go in this browser.
+    pub(crate) fn may_follow(&self, href: &str) -> Result<Ahead, NotAhead> {
+        if self.hidden {
+            return Err(NotAhead::Hidden);
+        }
+        let t = self.runtime_tab().ok_or(NotAhead::NotShowing)?;
+        let origin = &t.context().origin;
+        let target = t
+            .resolve_link(href)
+            .map_err(|e| NotAhead::BadLink(e.to_string()))?;
+        let address = Address::of_target(origin, &target);
+        if address.origin == *origin {
+            let fetch = self.fetch_ahead(href);
+            return fetch.map(Ahead::Page).map_err(NotAhead::NotFetched);
+        }
+        match self.decide_link(&address.url()) {
+            Decision::RustEngine { .. } | Decision::ShowInWebSurface => {
+                let opening = self.runtime.connect_ahead(&address.origin);
+                Ok(Ahead::Connection(opening))
+            }
+            Decision::OpenExternally | Decision::Blocked(_) => Err(NotAhead::NotAllowed),
+        }
+    }
+
     /// Says whether the tab is hidden (another tab is in front, or its window is): a hidden
-    /// tab fetches nothing ahead.
+    /// tab does nothing ahead.
     pub fn set_hidden(&mut self, hidden: bool) {
         self.hidden = hidden;
     }
@@ -840,6 +867,16 @@ impl BrowserTab {
             .ok()
     }
 
+    /// The policy's decision on a link of the page shown to `url`, on another origin.
+    fn decide_link(&self, url: &str) -> Decision {
+        let from = self.current_url().unwrap_or_default();
+        self.web.profile().decide(&FallbackRequest {
+            url,
+            kind: RequestKind::LinkOut,
+            initiator: Initiator::Page(&from),
+        })
+    }
+
     /// A navigation the shown Rust page started, to `address`: the policy decides the
     /// engine and the cookie context when it leaves the page's origin. `ahead` is the link's
     /// answer fetched ahead, if the runtime held one.
@@ -852,11 +889,7 @@ impl BrowserTab {
             SiteContext::SameSite
         } else {
             let url = address.url();
-            match self.web.profile().decide(&FallbackRequest {
-                url: &url,
-                kind: RequestKind::LinkOut,
-                initiator: Initiator::Page(&from),
-            }) {
+            match self.decide_link(&url) {
                 Decision::RustEngine { site } => site,
                 // Never for a link (it is the answer that decides on a web surface).
                 Decision::ShowInWebSurface => SiteContext::CrossSiteNavigation,

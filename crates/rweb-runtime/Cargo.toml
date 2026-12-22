@@ -41,7 +41,8 @@ hyper = { workspace = true, features = ["client", "http1", "http2"], optional = 
 hyper-util = { workspace = true, features = ["tokio"], optional = true }
 http-body-util = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
-tokio = { workspace = true, features = ["net", "rt", "time"], optional = true }
+# - tokio's `sync`: the wait for a connection being opened ahead.
+tokio = { workspace = true, features = ["net", "rt", "sync", "time"], optional = true }
 rustls = { workspace = true, optional = true }
 tokio-rustls = { workspace = true, optional = true }
 rustls-platform-verifier = { workspace = true, optional = true }

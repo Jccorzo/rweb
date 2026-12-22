@@ -7091,8 +7091,13 @@ name = "rweb-bench"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "rcgen",
+ "rweb-protocol",
+ "rweb-runtime",
  "rweb-view",
  "serde_json",
+ "tokio",
+ "tokio-rustls",
  "tungstenite",
 ]
 

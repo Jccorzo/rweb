@@ -426,6 +426,23 @@ Nothing is on crates.io; every crate has `publish = false`.
     draws it at once and the load takes over (`guest::FrameMove::Hold`,
     `FramePhase::Ahead`, `TakenBy::Load`); `--no-fetch-ahead`, `--smoke-links`; devtools list
     what is held. `tools/rweb-bench` times link navigation with and without fetching ahead.
+- TLS sessions resumed per origin, and connections opened ahead of a navigation:
+  - `rweb-runtime`, feature `native`: what a server leaves for resumption is kept in memory by
+    origin, never used or left by a request without credentials, and bounded
+    (`NativeLimits::max_sessions_per_origin`, `max_sessions`, `max_session_bytes`,
+    `session_lifetime`); no early data. `NativeFetcher::sessions` counts it, and
+    `NativeFetcher::clear_origin` and `clear` forget it and close the pooled connections, as
+    `CookieJar::clear_origin` and `clear` do in the fetchers that apply the jar.
+  - `rweb-runtime`: `Runtime::connect_ahead` and `Fetcher::connect_ahead` open a connection
+    (name, TCP, TLS) that the next request to the origin takes or waits for; `NotConnected`
+    says why one was not opened; `Runtime::with_connect_ahead` / `set_connect_ahead`,
+    `NativeLimits::max_ahead`, `max_ahead_per_minute`.
+  - `apps/rweb-browser`: `Tabs::may_go` (module `ahead`) is the one place that decides what is
+    done ahead of a navigation: a link of another origin the pointer rests on, or a typed
+    address on an origin already shown, gets a connection. `--no-connect-ahead`; devtools say
+    when it is off.
+  - `tools/rweb-bench` times a request over TLS on a new, a resumed and an already open
+    connection (`--connect`, `--no-connect`).
 - A first visit's guest module travels in the page's own stream, so the page is interactive
   without a request of its own for the module:
   - `rweb-protocol`: `HEADER_GUESTS` (`X-Rweb-Guests`) and `HeldGuests` (hash prefixes of the
@@ -760,6 +777,9 @@ Nothing is on crates.io; every crate has `publish = false`.
   `transport::rpc_exchange` takes whether the call is idempotent. `apps/rweb-browser`:
   `guest::FrameMove::TakeOver` carries a `guest::First`; `cli::Command::{Window, Smoke}` carry
   `fetch_ahead` (and `Smoke` the `SmokeLoads`), and `BrowserWindow::smoke` takes them.
+- `rweb-runtime`: the native fetcher's TLS sessions are kept by origin and not by server name
+  alone, so two ports of a host share none. `apps/rweb-browser`:
+  `cli::Command::{Window, Smoke}` carry `connect_ahead`, and `devtools::Snapshot` has it.
 - `rweb-server`: an interactive page with no first frame (one declared without a body, for a
   guest written in another language) loads the wasm shell like any interactive page; the
   boot data then has no `frame`.
@@ -811,3 +831,7 @@ Nothing is on crates.io; every crate has `publish = false`.
   load reported back, was lost, and going back to it showed its top.
 - `rweb-server`: a route value with a percent escape of a sign and one digit (`%+f`) was taken
   for a byte; it is a bad escape, answered `400`.
+- `rweb-runtime`, feature `native`: a request given up while its connection was being opened
+  kept its place in the pool, which then held one connection fewer until the fetcher ended.
+- `rweb-runtime`, feature `native`: a request without credentials resumed the TLS session of one
+  with credentials, which told the server they came from the same client.

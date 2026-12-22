@@ -237,7 +237,8 @@ origin, within bounds (per origin, in all, and an idle timeout): a kept connecti
 carries credentialed requests to the origin it was opened to, a request without credentials
 always gets one of its own, and a request is sent a second time only when no byte of its answer
 came and it was never sent or is repeatable (a `GET`, or a server function marked idempotent),
-so a non-repeatable call is never made twice by the fetcher.
+so a non-repeatable call is never made twice by the fetcher. It resumes TLS sessions, and may
+open a connection before a request needs it: see Connecting ahead and TLS sessions below.
 
 ## Fetching ahead
 
@@ -245,8 +246,9 @@ The browser fetches a page before the user follows a link to it (`docs/BROWSER.m
 ahead). Plainly, what that costs and shows:
 
 - **Who is contacted.** Only the origin of the page shown, for a page it links to. Never
-  another origin, never a module or a server function, so no third party learns that the user
-  looked at a link, and nothing with a side effect is asked for beyond the page's loader.
+  another origin, never a module or a server function, so nothing with a side effect is asked
+  for beyond the page's loader. Another origin a link leads to gets a connection at most, with
+  no request on it (below).
 - **What the site learns.** That the pointer rested on a link (or that a link was in view
   half a second after the page loaded), even if the user never follows it: the request
   arrives with the cookies a navigation by that link would carry, marked
@@ -261,6 +263,46 @@ ahead). Plainly, what that costs and shows:
   leaves the page it came from. A tab behind another fetches nothing ahead.
 - **Turning it off.** `--no-fetch-ahead` (and `Runtime::with_fetch_ahead(false)` for an
   embedder); devtools list what the tab holds, or say it is off.
+
+## Connecting ahead and TLS sessions
+
+The browser opens a connection to another origin before the user goes there (`docs/BROWSER.md`,
+Connecting ahead), and resumes TLS sessions. What each costs and shows:
+
+- **What goes ahead.** The name lookup, the TCP connection and the TLS handshake. No request,
+  no cookie, no capability, nothing of HTTP, and nothing that says which page the user may open
+  or which page they are on.
+- **Who learns of it.** The server of a link the pointer rested on, or of an address being
+  typed, sees a connection from the user's network address even if the user never goes there; so
+  does whoever resolves the name, and whoever watches the network, which sees the server's name
+  in the handshake. The operating system's certificate check may ask the certificate's issuer
+  whether it was revoked, as for any connection. The page with the link learns nothing: it is
+  not told that a connection was opened, nor how that went.
+- **When it is not done.** For an address typed whose origin no tab of the window has shown, for
+  a link the policy does not let go there in this browser, from a tab behind another, for a link
+  that is only in view, and past the bounds (at most 4 waiting, 12 in a minute, one in a minute
+  to an origin). So showing links is not enough for a page to make the browser connect: the
+  pointer has to rest on one, though a page can put one where the pointer is likely to be.
+- **Turning it off.** `--no-connect-ahead` (and `Runtime::with_connect_ahead(false)` for an
+  embedder); devtools say when it is off.
+- **What a TLS session is.** A server gives the client a ticket to present at its next
+  connection, which tells the server that it is the same client, as a cookie does. It is
+  therefore kept by origin (scheme, host and port), offered to that origin only, never
+  by a request without credentials, and never on a connection opened ahead, which would
+  otherwise name the user to a server they may not go to. What the server leaves on such a
+  connection is kept too, so a visit within the hour can tell it that this client had connected
+  before. Two origins cannot learn from it that
+  they have the same user. It lives in memory only, for at most an hour, and goes with the
+  site's cookies: clearing them in the jar forgets the host's sessions and closes its
+  connections, and what a connection made before that still brings is not kept.
+- **What resuming skips.** A resumed handshake does not check the server's certificate again; it
+  rests on the check made when the session began. A certificate revoked, or a root distrusted,
+  since then is noticed at the next full handshake, an hour after the last at most: what a
+  resumed connection is given counts from the same check, so resuming does not put it off.
+- **No early data.** TLS 1.3 lets a client that resumes send its first request with the
+  handshake's first message. That request can be recorded and sent again by someone on the
+  network, and the server may act on it each time, so rweb never sends any and never says it
+  could.
 
 ## Cookies
 
@@ -453,6 +495,13 @@ check that nothing the page wrote becomes markup.
   that `b.co.uk` then receives. Cookies are not separated by port or scheme, as RFC 6265 says:
   two loopback servers on different ports share `localhost`'s cookies. Domain names are not
   converted from Unicode (a non-ASCII `Domain` is refused).
+- **Linking a user's connections to one server by watching the network**: a TLS 1.2 session is
+  resumed with an identifier or ticket sent in the clear, and more than once, so whoever watches
+  the network can tell that two connections come from the same client, even from two places. A
+  TLS 1.3 ticket is offered once.
+- **Connections to the user's own machine or network**: a link may name any host, and resting
+  the pointer on it opens a connection there, as following it would, without a request. The page
+  is not told how it went.
 - **Platforms not tested**: the native fetcher, the disk cache and the browser are tested on
   macOS only; Linux, Windows and Android are not verified.
 - **The web shell** inherits the hosting browser's security model; it adds the guest contract's

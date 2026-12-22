@@ -10,8 +10,12 @@
 //! The tokio channels wake whichever executor polls them, so the UI thread needs no tokio of
 //! its own.
 //!
+//! A connection to open ahead ([`Fetcher::connect_ahead`]) crosses the same channel, and how it
+//! went comes back through a one-shot one.
+//!
 //! Dropping the response future before the head arrives, or the body before it ends, cancels
-//! the request on the network thread. Dropping the [`ThreadedFetcher`] (every clone) ends the
+//! the request on the network thread, and dropping the future of a connection being opened
+//! gives that up. Dropping the [`ThreadedFetcher`] (every clone) ends the
 //! thread once the requests in flight are cancelled or done.
 //!
 //! The native fetcher applies the browser profile's cookie jar ([`CookieJar`]) there, at every
@@ -27,7 +31,9 @@ use std::task::{Context, Poll};
 use futures_core::Stream;
 use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::native::{NativeConfig, NativeFetcher};
-use rweb_runtime::transport::{Body, FetchError, Fetcher, LocalFuture, Request, Response};
+use rweb_runtime::transport::{
+    Body, FetchError, Fetcher, LocalFuture, NotConnected, Request, Response,
+};
 use tokio::sync::{mpsc, oneshot};
 
 /// How many body chunks may wait between the network thread and the page.
@@ -43,9 +49,18 @@ struct Head {
     body: mpsc::Receiver<Chunk>,
 }
 
-struct Job {
-    request: Request,
-    head: oneshot::Sender<Result<Head, FetchError>>,
+/// What the network thread is asked to do, and where what came of it goes.
+enum Job {
+    /// Make a request.
+    Fetch {
+        request: Request,
+        head: oneshot::Sender<Result<Head, FetchError>>,
+    },
+    /// Open a connection to a URL's origin ahead of a request.
+    Connect {
+        url: String,
+        opened: oneshot::Sender<Result<(), NotConnected>>,
+    },
 }
 
 /// A [`Fetcher`] running another on a network thread. See the module documentation. Clones
@@ -57,9 +72,10 @@ pub struct ThreadedFetcher {
 
 impl std::fmt::Debug for Job {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Job")
-            .field("url", &self.request.url)
-            .finish()
+        match self {
+            Self::Fetch { request, .. } => f.debug_tuple("Fetch").field(&request.url).finish(),
+            Self::Connect { url, .. } => f.debug_tuple("Connect").field(url).finish(),
+        }
     }
 }
 
@@ -93,7 +109,17 @@ impl ThreadedFetcher {
 }
 
 async fn run(fetcher: Rc<dyn Fetcher>, job: Job) {
-    let Job { request, mut head } = job;
+    let (request, mut head) = match job {
+        Job::Fetch { request, head } => (request, head),
+        Job::Connect { url, mut opened } => {
+            let result = tokio::select! {
+                r = fetcher.connect_ahead(&url) => r,
+                () = opened.closed() => return,
+            };
+            let _ = opened.send(result);
+            return;
+        }
+    };
     let response = tokio::select! {
         r = fetcher.fetch(request) => r,
         () = head.closed() => return,
@@ -143,7 +169,7 @@ impl Stream for ChannelBody {
 impl Fetcher for ThreadedFetcher {
     fn fetch(&self, request: Request) -> LocalFuture<Result<Response, FetchError>> {
         let (tx, rx) = oneshot::channel();
-        let queued = self.jobs.send(Job { request, head: tx });
+        let queued = self.jobs.send(Job::Fetch { request, head: tx });
         Box::pin(async move {
             if queued.is_err() {
                 return Err(FetchError("the network thread has stopped".into()));
@@ -159,6 +185,19 @@ impl Fetcher for ThreadedFetcher {
                 headers: head.headers,
                 body,
             })
+        })
+    }
+
+    fn connect_ahead(&self, url: &str) -> LocalFuture<Result<(), NotConnected>> {
+        let (tx, rx) = oneshot::channel();
+        let queued = self.jobs.send(Job::Connect {
+            url: url.to_owned(),
+            opened: tx,
+        });
+        Box::pin(async move {
+            let stopped = || NotConnected::Failed(FetchError("the network thread stopped".into()));
+            queued.map_err(|_| stopped())?;
+            rx.await.map_err(|_| stopped())?
         })
     }
 }
@@ -233,6 +272,24 @@ mod tests {
                 })
             })
         }
+
+        /// Opens to `/a`; gives up otherwise only when told to, which the drop counts.
+        fn connect_ahead(&self, url: &str) -> LocalFuture<Result<(), NotConnected>> {
+            struct GivenUp(Arc<AtomicUsize>);
+            impl Drop for GivenUp {
+                fn drop(&mut self) {
+                    self.0.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            if url.ends_with("/a") {
+                return Box::pin(async { Ok(()) });
+            }
+            let given_up = GivenUp(self.produced.clone());
+            Box::pin(async move {
+                let _given_up = given_up;
+                std::future::pending().await
+            })
+        }
     }
 
     fn futures_stream(
@@ -287,6 +344,29 @@ mod tests {
         );
         let err = block_on(f.fetch(get("http://127.0.0.1:1/fail"))).unwrap_err();
         assert_eq!(err.0, "refused");
+    }
+
+    #[test]
+    fn a_connection_to_open_ahead_crosses_the_thread() {
+        let given_up = Arc::new(AtomicUsize::new(0));
+        let count = given_up.clone();
+        let f = ThreadedFetcher::spawn(move || {
+            Rc::new(Echo {
+                chunks: 0,
+                produced: count,
+            })
+        })
+        .unwrap();
+        assert_eq!(block_on(f.connect_ahead("https://h/a")), Ok(()));
+        // Dropped while it opens, it is given up there: the one that follows is answered by
+        // the same thread, after it.
+        drop(f.connect_ahead("https://h/b"));
+        assert_eq!(block_on(f.connect_ahead("https://h/a")), Ok(()));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while given_up.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline, "deadlock guard: not given up");
+            block_on(f.connect_ahead("https://h/a")).unwrap();
+        }
     }
 
     #[test]

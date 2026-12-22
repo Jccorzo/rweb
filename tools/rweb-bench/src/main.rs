@@ -9,6 +9,7 @@
 mod cdp;
 mod check;
 mod chrome;
+mod connect;
 mod error;
 mod matrix;
 mod process;
@@ -55,6 +56,9 @@ Options:
   --click PATH KEY      the page clicked, and its node's key (default
                         /orders/1/actions refresh)
   --no-click            leave the click out
+  --connect PATH        the page requested over TLS on each kind of connection (default
+                        /orders/1)
+  --no-connect          leave those requests out
   --server FILE         the example server binary
                         (default target/release/rweb-example-orders)
   --server-addr ADDR    use a server already listening at ADDR instead (the click case
@@ -72,8 +76,9 @@ Options:
 
 The proxy (127.0.0.1, an ephemeral port) holds every chunk half the round-trip time in its
 direction, and a new connection's first byte upstream one whole round trip more (the TCP
-handshake a real network would cost). Bandwidth, loss and TLS are not modelled. It counts
-connections and bytes per load. For an rweb process that loads two URLs, the counts are
+handshake a real network would cost). Bandwidth and loss are not modelled, and the browsers
+load over plain HTTP: only the connection cases have TLS. It counts connections and bytes
+per load. For an rweb process that loads two URLs, the counts are
 cut when this tool reads the first line, so a connection the browser opens for its second
 URL right after printing that line may be counted with the first; the times are not
 affected.
@@ -93,6 +98,12 @@ Cases, each for every page at every round-trip time:
                      server function (--smoke-click): against the example as it is (the
                      page runs as its guest module) and against a second one this tool
                      starts, whose server drives the page
+  over TLS, a new connection, a resumed one, one opened ahead
+                     rweb's fetcher only, in this process, against the example behind TLS
+                     1.3 (a certificate this tool makes; the browser itself trusts only what
+                     the system does): one page requested with nothing to go by, on a new
+                     connection that resumes an earlier one's session, and on a connection
+                     opened ahead (--connect)
 
 What each clock covers:
   rweb launch to line  this tool's clock, from starting the browser process to reading
@@ -104,6 +115,9 @@ What each clock covers:
   rweb click to drawn answer
                        the browser's own number: from the click to the frame drawn once
                        the page has nothing left to do
+  rweb request to last byte
+                       from handing the fetcher the request to the end of the answer (the
+                       connection cases): nothing is decoded or drawn
   Chrome launch to FCP this tool's launch time against the page's timeOrigin plus its
                        first contentful paint, on the system clock (cold runs)
   Chrome response start, FCP, LCP, DCL
@@ -171,6 +185,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> std::result::Result<Option<A
     let mut pages = Vec::new();
     let mut nav = Some(("/orders".to_owned(), "/orders/1".to_owned()));
     let mut click = Some(("/orders/1/actions".to_owned(), "refresh".to_owned()));
+    let mut connect = Some("/orders/1".to_owned());
     let mut server_bin = PathBuf::from("target/release/rweb-example-orders");
     let mut server_addr = None;
     let mut shell_dir = None;
@@ -223,6 +238,14 @@ fn parse(args: impl IntoIterator<Item = String>) -> std::result::Result<Option<A
                 click = Some((page, key));
             }
             "--no-click" => click = None,
+            "--connect" => {
+                let page = value("--connect")?;
+                if !page.starts_with('/') {
+                    return Err(format!("--connect is a path starting with /, not `{page}`"));
+                }
+                connect = Some(page);
+            }
+            "--no-connect" => connect = None,
             "--server" => server_bin = PathBuf::from(value("--server")?),
             "--server-addr" => {
                 let a = value("--server-addr")?;
@@ -283,6 +306,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> std::result::Result<Option<A
             pages,
             nav,
             click,
+            connect,
             rweb,
             chrome,
             guard: Duration::from_secs(guard),
@@ -407,6 +431,7 @@ fn bench(mut args: Args) -> Result<()> {
             "pages": s.pages,
             "navigation": s.nav.as_ref().map(|(a, b)| json!([a, b])),
             "click": s.click.as_ref().map(|(page, key)| json!([page, key])),
+            "connect": s.connect,
             "rweb_browser": path(&s.rweb),
             "chrome": path(&s.chrome),
             "shell": matches!(&args.server, ServerChoice::Start { shell_dir: Some(_), .. }),
@@ -450,6 +475,7 @@ mod tests {
             a.settings.click,
             Some(("/orders/1/actions".to_owned(), "refresh".to_owned()))
         );
+        assert_eq!(a.settings.connect.as_deref(), Some("/orders/1"));
         assert!(a.settings.rweb.is_some() && a.settings.chrome.is_some());
         assert!(matches!(
             a.server,
@@ -475,6 +501,7 @@ mod tests {
             "/handbook",
             "--no-nav",
             "--no-click",
+            "--no-connect",
             "--no-chrome",
             "--server-addr",
             "127.0.0.1:3000",
@@ -486,6 +513,7 @@ mod tests {
         assert_eq!(a.settings.pages, ["/handbook"]);
         assert_eq!(a.settings.nav, None);
         assert_eq!(a.settings.click, None);
+        assert_eq!(a.settings.connect, None);
         assert!(a.settings.chrome.is_none());
         // There is no switch to run pages interpreted.
         assert!(args(&["--json", "o", "--interpreted"]).is_err());
@@ -520,6 +548,10 @@ mod tests {
             (&["--json", "o", "--page", "orders"][..], "starting with /"),
             (&["--json", "o", "--nav", "/a"][..], "--nav needs a value"),
             (&["--json", "o", "--click", "a", "k"][..], "--click takes"),
+            (
+                &["--json", "o", "--connect", "a"][..],
+                "--connect is a path",
+            ),
             (
                 &["--json", "o", "--server-addr", "10.0.0.1:80"][..],
                 "loopback",

@@ -480,6 +480,9 @@ an error value naming the URL:
 | idle time between body chunks | 60 s |
 | connections kept open: per origin / in all | 6 / 32 |
 | how long an unused connection stays open | 30 s |
+| connections opened ahead: waiting for a request at once / opened in a minute / to one origin in a minute | 4 / 12 / 1 |
+| TLS sessions kept: per origin / in all / their bytes / the largest one | 4 / 256 / 1 MiB / 32 KiB |
+| how long a TLS session is kept, from the full handshake it goes back to | 1 h |
 
 It speaks HTTPS (rustls on aws-lc-rs, TLS 1.2 and 1.3, post-quantum key exchange first; ALPN
 `h2` then `http/1.1`) and keeps connections open per origin: one HTTP/2 connection that carries
@@ -490,7 +493,19 @@ fails on a kept connection before any byte of its answer came is sent once more 
 connection when nothing of it was sent or it is repeatable (a `GET`, or a request marked
 `Request::idempotent`); never after a timeout or a partial answer. `NativeFetcher::pool`
 counts the connections, and each `Response::reused` says whether it came on a kept one (the
-transfer log shows it). The module documentation of `native` has the states. Certificates are
+transfer log shows it). The module documentation of `native` has the states.
+
+What a server leaves for resuming a TLS session is kept in memory, each origin's apart, so a
+later connection to that origin resumes the session instead of negotiating in full. The origin
+(scheme, host and port) is the connection pool's own key. A request without credentials neither
+offers a session nor leaves one, and nothing is ever sent as early data. The store is one list
+with one place that reads and changes it (`native/sessions.rs`): past a bound the oldest entry
+goes first, and one over its lifetime is gone the next time the store is used.
+`NativeFetcher::sessions` counts what is kept. `NativeFetcher::clear_origin` and `clear` forget
+sessions and close the pooled connections; clearing a cookie jar does the same in every fetcher
+that applies it (see Cookies below).
+
+Certificates are
 checked by the operating system's verifier and trust store (`TrustRoots::Platform`);
 `TrustRoots::PlatformAnd` adds roots and `TrustRoots::Only` replaces them. Plain `http://` is
 allowed only to `localhost`, `127.0.0.0/8` and `[::1]`; any other scheme or host is refused
@@ -515,7 +530,9 @@ records in memory (nothing is written to disk) behind a lock, so clones share it
 threads, and reads one injected clock (`CookieClock`, seconds since the Unix epoch) at every
 access: an expiry is evaluated when the jar is read, and what has expired is removed then. A
 cookie with the same name, domain field and path replaces the stored one (keeping its creation
-time); an expired one deletes it. `CookieJar::clear` and `clear_origin` remove cookies;
+time); an expired one deletes it. `CookieJar::clear` and `clear_origin` remove cookies, and
+with them the TLS sessions and pooled connections the native fetchers applying the jar keep for
+the same hosts;
 `cookies_for_host` lists them without counting as a use.
 
 | Cookie limit | Default |
@@ -627,6 +644,28 @@ held bounds the oldest held answer goes first; past the in-flight bounds a fetch
 target fetched lately is not fetched again before the refetch interval.
 
 `TabHandle::ahead()` lists a tab's targets and their states, for devtools.
+
+## Connecting ahead
+
+An embedder that sees where the user may go next can have a connection opened before the request
+that needs it: `Runtime::connect_ahead(url)`, which asks the fetcher
+(`Fetcher::connect_ahead`; a fetcher that does not implement it answers `Unsupported`). The
+runtime does not decide that the user may go there: the embedder does, with its own policy, and
+the desktop browser has one function for it (`BROWSER.md`, Connecting ahead). It is on by
+default; `Runtime::with_connect_ahead(false)` and `set_connect_ahead` turn it off, which leaves
+the connections already open to their expiry.
+
+The native fetcher resolves the name, connects and makes the TLS handshake, and sends nothing
+else: no request, no cookie, no capability, and not even what HTTP/2 says unasked, which is
+held back until a request takes the connection. It offers no TLS session either, because a
+session names the user to its server as a cookie does; what the server leaves is kept as usual.
+
+The connection is an entry of the pool from the start. A request to the origin that comes while
+it opens waits for it, and opens its own if that fails; one that comes later takes it. If none
+comes, it closes after the pool's idle timeout. `NotConnected` says why none was opened: the
+switch is off, the origin has a connection a request could take, it had one opened ahead within
+the last minute (a failure is not tried again before that), a bound was reached, or the
+connection failed.
 
 ## Devtools support
 
