@@ -2,7 +2,9 @@
 //! build tool), the example's server offering it on a loopback port with an app that can be
 //! swapped while it runs, a runtime over a fetcher, and the next version of the app, whose
 //! `Order` gained a field and whose module was built again (so every server function's schema
-//! hash moved on, and the new version's server answers a call of the old module `stale`).
+//! hash moved on, and the new version's server answers a call of the old module `stale`); and
+//! where an interactive page's logic runs, so one test body runs it as a guest and driven by
+//! its server.
 //!
 //! `client.rs` includes it as `mod support;`, and the server crate's end-to-end gate
 //! (`crates/rweb-server/tests/e2e_fullstack_negotiation.rs`) by path.
@@ -17,8 +19,13 @@ use rweb::meta::{AppManifest, BoxFuture, HandlerError, RpcHandlerFn, ServerFnMet
 use rweb::rpc::DecodeLimits;
 use rweb_example_orders::models::{Order, OrderLine, OrderStatus};
 use rweb_example_orders::orders;
-use rweb_runtime::guest::{GuestPage, GuestPageInfo, GuestState, ModuleHash, VerifiedModule};
-use rweb_runtime::transport::Fetcher;
+use rweb_runtime::guest::{
+    GuestEngine, GuestModule, GuestPage, GuestPageInfo, GuestState, ModuleHash, StopReason,
+    VerifiedModule,
+};
+use rweb_runtime::server_page::ServerPageStart;
+use rweb_runtime::tab::{HeldRuns, TabState};
+use rweb_runtime::transport::{Fetcher, LocalFuture, TransferEvent};
 use rweb_runtime::{DefaultEmbedder, Runtime, RuntimeLimits};
 use rweb_server::AppBundle;
 use rweb_server::http::{Server, ServerConfig};
@@ -65,7 +72,12 @@ impl Running {
 
     /// Serves `server` from the next request on.
     pub fn swap(&self, server: Server) {
-        *self.current.lock().unwrap() = rweb_example_orders::router(&server);
+        self.swap_router(rweb_example_orders::router(&server));
+    }
+
+    /// Answers with `router` from the next request on.
+    pub fn swap_router(&self, router: axum::Router) {
+        *self.current.lock().unwrap() = router;
     }
 }
 
@@ -115,6 +127,28 @@ pub fn server_with(config: ServerConfig) -> Server {
     let bundle = rweb_example_orders::bundle().unwrap();
     let config = with_module(config, &bundle);
     Server::new(bundle, config).unwrap()
+}
+
+/// Where the logic of the example's interactive pages runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum On {
+    /// In the client, as its guest module.
+    Guest,
+    /// On its server, its events sent up.
+    Server,
+}
+
+impl On {
+    /// Both, for a test body that runs once on each.
+    pub const BOTH: [On; 2] = [On::Guest, On::Server];
+
+    /// `config` with the example's interactive pages run there.
+    pub fn config(self, config: ServerConfig) -> ServerConfig {
+        match self {
+            On::Guest => config,
+            On::Server => rweb_example_orders::driven_by_server(config),
+        }
+    }
 }
 
 /// A runtime over `fetcher` with the default embedder and limits, as the browser makes it:
@@ -174,6 +208,76 @@ pub async fn order_guest(rt: &Runtime, origin: &str, route: &str, id: u64) -> Gu
     page.settle().await;
     assert_eq!(page.state(), GuestState::Idle, "{:?}", page.banner());
     page
+}
+
+/// An engine for a client that runs guests, which a page driven by its server never asks.
+pub struct Untouched;
+
+impl GuestEngine for Untouched {
+    fn compile(&self, _: VerifiedModule) -> LocalFuture<Result<Rc<dyn GuestModule>, StopReason>> {
+        panic!("a module was compiled for a page driven by its server")
+    }
+}
+
+/// Loads the interactive page `route` of order `id` in a tab, as the browser does, and opens
+/// it as its stream says: driven by its server. Also what the tab's load transferred.
+pub async fn server_driven(
+    rt: &Runtime,
+    origin: &str,
+    route: &str,
+    id: u64,
+) -> (GuestPage, Vec<TransferEvent>) {
+    let t = rt.open_tab(origin).unwrap();
+    t.navigate(&route.replace("{id}", &id.to_string())).await;
+    let log = t.context().stats.log();
+    let page = open(rt, origin, t.borrow().state());
+    page.settle().await;
+    (page, log)
+}
+
+/// The page a tab in `state` holds, driven by its server.
+fn open(rt: &Runtime, origin: &str, state: &TabState) -> GuestPage {
+    let TabState::Held { held, .. } = state else {
+        panic!("not held: {state:?}")
+    };
+    let HeldRuns::Server(server) = &held.runs else {
+        panic!("not driven by its server: {:?}", held.runs)
+    };
+    rt.open_server_page(
+        origin,
+        GuestPageInfo {
+            route: held.header.target.clone(),
+            path: held.path.clone(),
+            params: held.route.clone(),
+            capabilities: held.header.capabilities.iter().collect(),
+            input: Vec::new(),
+        },
+        ServerPageStart {
+            token: server.token.clone(),
+            frame: held.frame.as_ref().unwrap().bytes.to_vec(),
+            busy: server.busy,
+        },
+    )
+    .unwrap()
+}
+
+/// The interactive page `route` of order `id`, over `fetcher` from a server at `origin` whose
+/// pages' logic runs `on`: started and settled.
+pub async fn page_on(
+    on: On,
+    fetcher: Rc<dyn Fetcher>,
+    origin: &str,
+    route: &str,
+    id: u64,
+) -> GuestPage {
+    let rt = runtime(fetcher);
+    match on {
+        On::Guest => order_guest(&rt, origin, route, id).await,
+        On::Server => {
+            let rt = rt.with_guest_engine(Rc::new(Untouched));
+            server_driven(&rt, origin, route, id).await.0
+        }
+    }
 }
 
 /// Clicks `node` of `page` and waits until the guest has nothing left to do.

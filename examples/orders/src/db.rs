@@ -1,7 +1,7 @@
 //! The order store, standing in for a database: server-only (its module is
 //! `#[cfg(feature = "ssr")]`, so its file never enters the client build).
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::models::{Delivery, Order, OrderLine, OrderStatus, OrderSummary};
 
@@ -13,8 +13,21 @@ pub const DATABASE_URL: &str = "postgres://orders:pw_9f3Kq1z@db.internal:5432/or
 /// them in memory, created on first use.
 static ORDERS: Mutex<Vec<Order>> = Mutex::new(Vec::new());
 
+/// An order's delivery details, as its row keeps them.
+#[derive(Debug, Default)]
+pub struct DeliveryRow {
+    /// The details last saved.
+    pub details: Option<Delivery>,
+    /// How many times they were saved.
+    pub saves: u32,
+}
+
+/// A row and its lock: who writes it holds it, and a save waits for whoever does, as it would
+/// for another transaction.
+pub type LockedRow = Arc<tokio::sync::Mutex<DeliveryRow>>;
+
 /// Delivery details, by order.
-static DELIVERIES: Mutex<Vec<(u64, Delivery)>> = Mutex::new(Vec::new());
+static DELIVERIES: Mutex<Vec<(u64, LockedRow)>> = Mutex::new(Vec::new());
 
 /// Signed receipts, by order.
 static RECEIPTS: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
@@ -111,9 +124,25 @@ pub fn record_receipt(id: u64, signature: String) {
         .push((id, signature));
 }
 
+/// The row of order `id`'s delivery.
+pub fn delivery_row(id: u64) -> LockedRow {
+    let mut all = DELIVERIES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((_, row)) = all.iter().find(|(o, _)| *o == id) {
+        return row.clone();
+    }
+    let row = LockedRow::default();
+    all.push((id, row.clone()));
+    row
+}
+
 /// Keeps an open order's delivery details, replacing any before. The guard is in the write:
-/// the order is checked under the orders' lock, held while the details are kept.
-pub fn save_delivery(id: u64, delivery: Delivery) -> Result<Delivery, String> {
+/// with the row held, the order is checked under the orders' lock, held while the details are
+/// kept.
+pub async fn save_delivery(id: u64, delivery: Delivery) -> Result<Delivery, String> {
+    let row = delivery_row(id);
+    let mut row = row.lock().await;
     with_orders(|orders| {
         let order = orders
             .iter()
@@ -122,11 +151,8 @@ pub fn save_delivery(id: u64, delivery: Delivery) -> Result<Delivery, String> {
         if order.status != OrderStatus::Open {
             return Err(format!("order {id} is not open"));
         }
-        let mut all = DELIVERIES
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        all.retain(|(o, _)| *o != id);
-        all.push((id, delivery.clone()));
+        row.details = Some(delivery.clone());
+        row.saves += 1;
         Ok(delivery)
     })
 }

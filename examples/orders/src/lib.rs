@@ -16,7 +16,7 @@ pub mod showroom;
 pub mod assets;
 
 #[cfg(feature = "ssr")]
-mod db;
+pub mod db;
 
 /// Every page and server function the server serves.
 #[cfg(feature = "ssr")]
@@ -38,6 +38,21 @@ pub fn manifest() -> rweb::meta::AppManifest {
 #[cfg(feature = "ssr")]
 pub fn router(server: &rweb_server::http::Server) -> axum::Router {
     assets::with_models(server.router())
+}
+
+/// The routes of the app's interactive pages.
+#[cfg(feature = "ssr")]
+pub const INTERACTIVE: [&str; 2] = ["/orders/{id}/actions", "/orders/{id}/delivery"];
+
+/// `config` with the app's interactive pages driven by the server: from the same source, their
+/// logic runs there, and clients are sent no module for them.
+#[cfg(feature = "ssr")]
+pub fn driven_by_server(
+    config: rweb_server::http::ServerConfig,
+) -> rweb_server::http::ServerConfig {
+    INTERACTIVE.iter().fold(config, |config, route| {
+        config.with_page_runs(*route, rweb::meta::Runs::Server)
+    })
 }
 
 /// The app: this binary's pages and server functions, checked.

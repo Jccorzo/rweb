@@ -45,6 +45,7 @@ pub async fn save_delivery(id: u64, delivery: Delivery) -> Result<DeliveryAnswer
         return Ok(DeliveryAnswer::Problems(problems));
     }
     db::save_delivery(id, delivery)
+        .await
         .map(DeliveryAnswer::Saved)
         .map_err(|message| RpcError::Server {
             status: 409,

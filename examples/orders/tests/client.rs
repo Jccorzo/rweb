@@ -6,6 +6,8 @@
 //! natively, and its models load; the actions page compiled natively and run as its guest
 //! produce the same trees.
 
+// Only part of it is used here; the rest serves the other client tests.
+#[allow(dead_code)]
 mod support;
 
 use std::rc::Rc;
@@ -25,8 +27,8 @@ use rweb_runtime::{TabHandle, View};
 use rweb_server::http::{Server, ServerConfig};
 use rweb_view::{Action, BatchKind, ControlValue, Limits};
 use support::{
-    Running, actions_guest, guest_click, guest_text, keyed, load_order_v2, order_guest, runtime,
-    server, v2_server, with_module,
+    On, Running, actions_guest, guest_click, guest_text, keyed, load_order_v2, page_on, runtime,
+    server, server_with, v2_server, with_module,
 };
 
 /// The example's order store is one per process, and these tests run at once: a test that
@@ -189,9 +191,16 @@ async fn the_guest_calls_its_server_functions_from_click_handlers() {
 
 #[tokio::test]
 async fn the_delivery_form_is_typed_in_checked_by_the_server_and_saved() {
-    let running = Running::start(server()).await;
-    let rt = runtime(Rc::new(NativeFetcher::default()));
-    let page = order_guest(&rt, &running.origin(), "/orders/{id}/delivery", 1).await;
+    for on in On::BOTH {
+        fills_and_saves(on).await;
+    }
+}
+
+/// The delivery form filled in and saved, its logic running `on`.
+async fn fills_and_saves(on: On) {
+    let running = Running::start(server_with(on.config(ServerConfig::default()))).await;
+    let network = Rc::new(NativeFetcher::default());
+    let page = page_on(on, network, &running.origin(), "/orders/{id}/delivery", 1).await;
     let tree = page.tree();
     let at = |key: &str| keyed(&tree, key);
     let driver = page.driver();
