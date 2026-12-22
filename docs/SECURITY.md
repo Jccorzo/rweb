@@ -92,8 +92,12 @@ ordinary browser (below, and [`WEB.md`](WEB.md)).
   Its neighbours, other guests and the browser keep running (tested with hostile modules in
   `crates/rweb-guest/tests/hostile.rs`).
 - **What it cannot do to the view.** A batch goes through the `ViewReader` checks: the
-  format's limits, a patch only on top of the frame it follows. A refused patch keeps the last
-  good frame and the guest is asked for a snapshot; a refused snapshot stops it.
+  format's limits, a patch only on top of the frame it follows. A list may say it has a million
+  rows: nothing is allocated or counted by what it says, only by the rows it holds and those that
+  were drawn, and the number and its rows' indices are checked where the batch is read. A page
+  does not learn where it is scrolled to and cannot scroll itself; one with a long list learns
+  which rows of it the browser needs, so about where the user is in it. A refused patch keeps the
+  last good frame and the guest is asked for a snapshot; a refused snapshot stops it.
 - **The server's first frame.** A frame the server sends ahead of the guest
   (`FIRST_FRAME_ZSTD`) is applied as a snapshot under the same view format limits before it is
   drawn; one that fails is not drawn. It carries no code and no authority: clicks on it only
@@ -195,9 +199,9 @@ what says that it was is a mark in the tab's session storage, which such a scrip
 that the page is loaded again once more, as the script could do by itself. The mark says whether the
 user had entered anything, never what: none of it is written to the browser's storage.
 
-**What it learns** that a guest's server would not: every click, when it is made, and the answers
-to the page's requests, such as what a granted clipboard read or a picked file holds. A guest
-could send all of it to its origin too.
+**What it learns** that a guest's server would not: every click, when it is made, about where in a
+long list the user is, and the answers to the page's requests, such as what a granted clipboard
+read or a picked file holds. A guest could send all of it to its origin too.
 
 **Two servers follow these rules**: the Rust one, and the TypeScript one for Node
 (`sdk/typescript`), which has its own table, bounds and checks

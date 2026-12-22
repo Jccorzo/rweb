@@ -128,6 +128,10 @@ more. A server that takes less ends the page of a user who did nothing wrong.
 
 ## 6. Easy to get wrong
 
+- **A long list's `viewport`** says which rows the user is about to see (`VIEW.md`, section 16).
+  Bound it by the list as it is now, not as it was when the browser asked. Answer it by holding
+  those rows at the next render, each with a `key`, and never by holding all of them: the reader
+  refuses more than `max_list_rows`.
 - **The origin check** compares `Origin` with the request's own `Host`. Behind a proxy that
   rewrites `Host` every click is refused: have it pass the browser's on.
 - **An answer comes in parts.** Send each output when the page makes it. A proxy or a middleware

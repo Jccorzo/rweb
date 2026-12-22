@@ -702,10 +702,10 @@ error. The request carries the page's cookies as a same-site request does.
 
 The client sends at most one request at a time. What the user does meanwhile waits in the page's
 bounded queue and goes up together in the next request, in order. A newer value of a text input
-takes the place of the one that waits, and when 64 records wait (by default) a click, a change or
-a submit does nothing (`docs/VIEW.md`, section 14). A client may put each event in an `events`
-record of its own, or several in one: they mean the same. The first request is number 1, and each
-new one is one more.
+takes the place of the one that waits, as the rows a long list needs do, and when 64 records wait
+(by default) a click, a change or a submit does nothing (`docs/VIEW.md`, section 14). A client may
+put each event in an `events` record of its own, or several in one: they mean the same. The first
+request is number 1, and each new one is one more.
 
 A request's body is at most 1,048,640 bytes: one `submit` of the largest size
 (`max_submit_bytes`, `docs/VIEW.md`, section 4) and 64 bytes for the records around it. A server

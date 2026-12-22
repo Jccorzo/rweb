@@ -62,7 +62,8 @@ pub fn order_actions(id: u64, window: &mut Window, cx: &mut App) -> Div {
 `examples/orders` is a complete app: a list page and a page per order with loaders, an
 interactive page that calls server functions from click handlers, a delivery form
 (`/orders/{id}/delivery`) that a server function checks and saves, a page about an order
-(`/orders/{id}/about`) with text, links and a picture beside its controls, a 25,000-word handbook
+(`/orders/{id}/about`) with text, links and a picture beside its controls, an archive
+(`/archive`) of 12,000 orders as one long list that holds the rows in view, a 25,000-word handbook
 (`/handbook`) for the document view, a 3D showroom (`/showroom`) whose models the server
 generates at start, three server functions (one idempotent), shared types, a
 server-only store and secrets that never reach clients. Its interactive pages run as its guest
@@ -90,7 +91,8 @@ cargo build -p rweb-wasm-shell --target wasm32-unknown-unknown --profile shell
 cargo run -p rweb-shell-build -- \
     target/wasm32-unknown-unknown/shell/rweb_wasm_shell.wasm target/rweb-shell
 RWEB_SHELL_DIR=target/rweb-shell cargo run -p rweb-example-orders
-# then open http://127.0.0.1:3000/orders/1/actions, .../orders/1/delivery or .../orders/1/about
+# then open http://127.0.0.1:3000/orders/1/actions, .../orders/1/delivery, .../orders/1/about
+# or http://127.0.0.1:3000/archive
 ```
 
 Its end-to-end tests run a real server on a loopback port. `tests/e2e.rs` checks the wire with

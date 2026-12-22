@@ -409,7 +409,8 @@ document's are, whether the page runs as a guest or on its server.
   module. A relative link, or image, is read from the page's own path (of a page fetched ahead, from
   where it is, not from where it was followed). Tab reaches links with the page's controls, in its
   order. A `mailto:` link leads nowhere, as in a document.
-- **In view** (for fetching ahead) are the links whose text or box is inside the page area.
+- **In view** (for fetching ahead) are the links whose text or box is inside the page area, and
+  inside every scroll container around them.
 - **Images.** An image comes from the page's own origin, with the cookies of any request to it, and
   one on another origin is not asked for. It is at most 8 MiB (`RuntimeLimits::max_image_bytes`)
   and PNG or JPEG, at most 4096 pixels on a side, read by the decoder a model's textures are read
@@ -537,8 +538,33 @@ browser's (`rweb_browser::scroll::Scrolls`): the page is not told, and cannot as
   where the view is while there is more than it shows; it cannot be dragged.
 - **The focus.** What gets the focus with the keyboard is brought into view, by the least it takes;
   so is a text field typed in after it was scrolled away. What the pointer pressed stays under it.
+- **Scroll containers** (`docs/VIEW.md`, section 16) scroll what is in them, up and down or from
+  side to side. The wheel moves the innermost one under the pointer that scrolls its way and is
+  not at its end, so at its end the next turn moves what is around it. The keys above do the same
+  from what has the focus outwards; they move only what scrolls up and down. A container that
+  holds more than it shows, and nothing that takes the focus, takes it itself, so it can be
+  reached and scrolled with the keyboard. The focus is brought into view in every container around
+  it. Where a container is scrolled to is not kept in the history.
 - **History.** The place is kept when the page is left, and restored when the user goes back or
-  forward to it, in its history entry, as a document's is. Any other visit begins at the top.
+  forward to it, in its history entry, as a document's is. Any other visit begins at the top. In a
+  page with long lists the place is a row and not a number of pixels.
+
+**Long lists** (`docs/VIEW.md`, section 16) are drawn as they say: each row at its place, with
+empty room for those that are not there, and the page is asked for rows when one within the height
+of the view above or below it is missing. At most one question goes out per frame drawn. A list
+that holds what is needed asks for nothing, however far it is scrolled within that.
+
+- **The place** is a row, and how far into it the view begins (`scroll::Scrolls`), and the offset
+  is worked out from it in the layout of each frame, with the real heights of the rows drawn. So
+  nothing moves when rows above the view come, go, or turn out higher than they were thought to
+  be. The end of a list whose last rows were never drawn is where they were thought to end: after
+  End, once they are there, it may be a little further.
+- **While rows are on their way** the user goes on scrolling, over empty room if they outrun them.
+  No row is drawn where another belongs.
+- **A page that does not run** (its server's first frame while its module is on its way, one that
+  could not start, one that stopped) has its lists as the rows they hold, and what they say of the
+  others: how many there are, and the link to them.
+- **The focus** leaves with a row that is taken out while it has it.
 
 ### HTML pages
 
