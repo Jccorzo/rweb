@@ -20,8 +20,8 @@ use std::sync::OnceLock;
 
 use proptest::prelude::*;
 use rweb_view::{
-    Color, Desc, DescContent, Length, Limits, NodeId, Op, Prop, PropEntry, Props, Tree, Value,
-    parse_ops,
+    Color, Desc, DescContent, Element, Length, Limits, NodeId, NodeKind, Op, Prop, PropEntry,
+    Props, Tree, Value, parse_ops,
 };
 use serde_json::{Value as Json, json};
 
@@ -181,6 +181,13 @@ fn value(ty: &str, names: &[String], prop: Prop) -> BoxedStrategy<Value> {
         ])
         .prop_map(|s| Value::String(s.to_owned()))
         .boxed(),
+        // Integers of every length the encoding has.
+        "count" => prop_oneof![
+            any::<u32>(),
+            prop::sample::select(vec![0u32, 1, 127, 128, 16_383, 16_384, u32::MAX]),
+        ]
+        .prop_map(Value::Count)
+        .boxed(),
         "color" => any::<u32>()
             .prop_map(|c| Value::Color(Color::from_rgba(c)))
             .boxed(),
@@ -229,7 +236,9 @@ fn props() -> impl Strategy<Value = Props> {
         .prop_map(|(entries, key)| {
             let mut p = Props::new();
             for (prop, v) in entries {
-                if prop != Prop::Key {
+                // A control's name is given by its form (`form`), where names differ; its edit
+                // count is the producer's to write, never a description's.
+                if !matches!(prop, Prop::Key | Prop::Name | Prop::Edits) {
                     p.set(prop, v).expect("a value of its type");
                 }
             }
@@ -237,6 +246,88 @@ fn props() -> impl Strategy<Value = Props> {
                 p.set_key(k);
             }
             p
+        })
+}
+
+fn made(element: Element, props: Props, content: DescContent) -> Desc {
+    Desc {
+        kind: NodeKind::Known(element),
+        props,
+        content,
+    }
+}
+
+fn words() -> impl Strategy<Value = String> {
+    prop::sample::select(vec!["", "x", "héllo", "<b>&\"</b>", "\nline", "a\nb"])
+        .prop_map(str::to_owned)
+}
+
+/// A control, a button or a list with its options, without a name: lists choose one of their
+/// options, or none of them.
+fn control() -> impl Strategy<Value = Desc> {
+    let text = (
+        prop::sample::select(vec![Element::TextInput, Element::TextArea]),
+        props(),
+        words(),
+    )
+        .prop_map(|(e, p, t)| made(e, p, DescContent::Text(t)));
+    let label = (
+        prop::sample::select(vec![Element::Checkbox, Element::Switch, Element::Button]),
+        props(),
+        props(),
+        words(),
+    )
+        .prop_map(|(e, p, inner, t)| {
+            let label = Desc::boxed(inner, vec![Desc::text(t)]);
+            made(e, p, DescContent::Children(vec![label]))
+        });
+    let list = (
+        prop::sample::select(vec![Element::Select, Element::RadioGroup]),
+        props(),
+        prop::collection::vec((props(), words()), 0..4),
+        prop::option::of(0usize..5),
+    )
+        .prop_map(|(e, mut p, options, chosen)| {
+            if let Some(i) = chosen {
+                p.set_value(format!("v{i}"));
+            }
+            let options = options
+                .into_iter()
+                .enumerate()
+                .map(|(i, (mut p, t))| {
+                    if i > 0 {
+                        p.set_value(format!("v{i}"));
+                    }
+                    made(Element::Option, p, DescContent::Text(t))
+                })
+                .collect();
+            made(e, p, DescContent::Children(options))
+        });
+    prop_oneof![text, label, list]
+}
+
+/// A form of controls, some with a name (each its own) and some in a box.
+fn form() -> impl Strategy<Value = Desc> {
+    (
+        props(),
+        prop::collection::vec((control(), any::<bool>(), any::<bool>()), 0..5),
+    )
+        .prop_map(|(p, controls)| {
+            let controls = controls
+                .into_iter()
+                .enumerate()
+                .map(|(i, (mut c, named, boxed))| {
+                    if named {
+                        c.props.set_name(format!("c{i}"));
+                    }
+                    if boxed {
+                        Desc::boxed(Props::new(), vec![c])
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+            made(Element::Form, p, DescContent::Children(controls))
         })
 }
 
@@ -250,7 +341,12 @@ fn desc() -> impl Strategy<Value = Desc> {
             d.props = p;
             d
         });
-    let leaf = prop_oneof![text, props().prop_map(|p| Desc::boxed(p, Vec::new()))];
+    let leaf = prop_oneof![
+        4 => text,
+        2 => props().prop_map(|p| Desc::boxed(p, Vec::new())),
+        1 => control(),
+        1 => form(),
+    ];
     let tree = leaf.prop_recursive(4, 40, 5, |inner| {
         (props(), prop::collection::vec(inner, 0..5)).prop_map(|(p, c)| Desc::boxed(p, c))
     });

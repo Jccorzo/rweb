@@ -1,6 +1,7 @@
 //! The producer side: a whole tree described each render, without ids, turned into the batch
 //! that changes the last render into it.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
@@ -358,7 +359,11 @@ fn create(
             DescContent::Text(t) => Some(t.as_str()),
             DescContent::Children(_) => None,
         };
-        push_node_ops(ops, id, d.kind, &d.props, text);
+        let mut props = Cow::Borrowed(&d.props);
+        if props.edits().is_some() {
+            props.to_mut().remove(Prop::Edits);
+        }
+        push_node_ops(ops, id, d.kind, &props, text);
         ops.push(match at {
             Attach::Root => Op::Root { id },
             Attach::Under(parent, index) => Op::Insert {

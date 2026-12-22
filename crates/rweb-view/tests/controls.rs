@@ -176,6 +176,28 @@ fn edit(page: &mut Page, key: &str, text: &str) -> Vec<Event> {
 }
 
 #[test]
+fn a_description_s_edit_count_is_never_written() {
+    let described = |edits: u32| {
+        texted(
+            Element::TextInput,
+            &[(Prop::Edits, Value::Count(edits))],
+            "a",
+        )
+    };
+    let mut producer = Producer::new(Limits::DEFAULT);
+    let lines = |ops: &[Op]| ops.iter().map(Op::to_string).collect::<Vec<_>>();
+    assert_eq!(
+        lines(&producer.render(&described(3)).unwrap().ops),
+        [
+            "create 1 text_input fallback=text",
+            "text 1 \"a\"",
+            "root 1"
+        ]
+    );
+    assert!(producer.render(&described(4)).unwrap().ops.is_empty());
+}
+
+#[test]
 fn creating_a_control_sets_its_value_with_no_edits() {
     let page = Page::new(&form("Ada", Report::Submit, false, Vec::new()));
     assert_eq!(page.text("name"), "Ada");
