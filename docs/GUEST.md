@@ -14,8 +14,8 @@ the code disagree, that is a bug in one of them.
 
 **Where things stand.** The contract, the host, the native engine and the SDK's guest side
 exist and are tested end to end against a loopback server. Every interactive page runs as a
-guest: a server whose app has an interactive page that no module it was given serves does not
-start, and says which pages and the command that builds a module. A server given an app's
+guest, unless it is declared to run on its server: a server whose app has another interactive page
+that no module it was given serves does not start, and says which pages and the command that builds a module. A server given an app's
 module at startup announces it in the frame stream of each page the module serves and serves its bytes
 by hash (`docs/PROTOCOL.md`, the `GUEST_MODULE` and `GUEST_INPUT` frames); to a client that
 says it lacks the module, it sends the module's bytes in the page's own stream, as its last
@@ -33,6 +33,13 @@ Words used below: a **record** is the view format's `tag, length, payload`; an *
 the view format's unsigned LEB128 (at most five bytes, one accepted encoding;
 `docs/VIEW.md`, section 2). A **string** is an integer length, then that many bytes of UTF-8.
 Where a field is "the rest", it runs to the end of the payload.
+
+**Who speaks the records.** The records of sections 2 to 4 do not depend on WebAssembly. A guest
+speaks them across its exports and import (section 1). A server that keeps a page's logic to
+itself speaks the same ones over HTTP: the input records of a call are the body of a request, its
+output is what the answer carries (`docs/PROTOCOL.md`, section 11). Such a page has no module, and
+sections 1, 6 (the engine's limits) and 10 do not apply to it; everything a host checks of an
+output, and the lifecycle of section 5, do.
 
 ## 1. The module
 
@@ -255,6 +262,7 @@ Every way a guest ends:
 | refused snapshot | the reader refused a snapshot (a patch it refuses asks for a snapshot instead) |
 | guest failed | `rweb_start` or `rweb_input` returned a value other than 0 |
 | engine | the engine failed for a reason of its own |
+| server ended, server refused, server gone, server silent | a page driven by its server only: the server ended it, refused the user, no longer has it, or stopped answering (`docs/PROTOCOL.md`, section 11) |
 | abandoned | what drove the guest was dropped in the middle of a step |
 | ended | the page was closed |
 

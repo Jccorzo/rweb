@@ -94,6 +94,17 @@ The options set the HTML fallback policy for the process (see [`WEBVIEW.md`](WEB
 The policy is checked before the window opens; a bad one prints what is wrong and the usage,
 and exits with status 2.
 
+`--smoke-click KEY` makes a smoke run go on past each page's first frame: once the page runs, it
+clicks the element of key `KEY` (a widget id of the page), waits until what the page drew in
+answer is on a drawn frame and nothing of the page is under way, and adds ` click MS` to the
+line, the time from the click to that frame. A page without such an element, or one that stops,
+fails the run:
+
+```sh
+cargo run -p rweb-browser --features gpui -- --smoke-click refresh \
+  --smoke http://127.0.0.1:3000/orders/1/actions
+```
+
 `--no-fetch-ahead` turns fetching ahead off for the process (see
 [Fetching ahead](#fetching-ahead)). `--smoke-links` makes a smoke run follow each URL after the
 first as a link of the page shown, instead of typing it; with fetching ahead on, the link's
@@ -307,6 +318,35 @@ older than its server's; load the page again to update it.`) and nothing reloads
 The rule and its words are the host core's (`rweb_host::guest::stale_step`, `OUTDATED`), which
 the browser follows in `BrowserTab::reload_if_stale` and the wasm shell follows too.
 
+## Server-driven pages
+
+An interactive page may keep its logic on its server (`PROTOCOL.md`, section 11). Its stream
+brings a first frame and a token, and no module: the browser fetches, compiles and runs nothing
+for it. The tab goes through the same states as for a guest, with nothing between announced and
+compiled, and the page starts when the runtime holds it; from then on clicks go up to the server
+and what it draws comes down. Prompts, pills, the console, links and the checks on what the page
+draws and asks for are a guest page's.
+
+- **While an answer is on its way** the tab shows as loading and the URL bar says so. Clicks made
+  meanwhile wait (at most 64) and go up together in the next request, in order.
+- **The connection failed**, or the answer did not end in time (30 seconds): the request is sent
+  once more, and the server sees to it that it counts once. If that fails too, the page stops: its
+  last frame stays with a banner saying why, and clicks do nothing.
+- **The server refused** the user (signed out since, say), or ended the page: the same, with the
+  server's message.
+- **The server no longer has the page** (it was left alone for too long, or the server
+  restarted): the tab loads it again, once per navigation, and the notice line says `This page was
+  started again: its server no longer had it.` What was typed or chosen in the page is lost. If
+  that page is gone too, it stays as it is, not interactive, and the notice line says so (`This
+  page's server does not keep it live; it does not respond to input. Load it again later.`);
+  nothing reloads by itself.
+- **Leaving** (another page, a closed tab) tells the server, without waiting for it. Closing the
+  window does not: the server drops the page when it was idle for long enough. Back and forward
+  load the page again, as for a guest.
+
+To see one, run the orders example with `RWEB_SERVER_DRIVEN=1`: its actions page then runs on the
+server, from the same source.
+
 ## Chrome
 
 From the top of the window:
@@ -448,8 +488,9 @@ and grants the page nothing:
 - **Page and resources.** What produces the page: `page: drawn from the server's data (no
   code)`, `page: guest module <hash> (running; module in the stream)` (or how far it came, and
   where the module came from: in the stream, from memory, from disk, fetched), `page: guest
-  module <hash> (failed: it could not be fetched: …)` when it did not run, or `page: none (the
-  server offered no guest module for it)`; the tab's memory against the soft and hard limits;
+  module <hash> (failed: it could not be fetched: …)` when it did not run, `page: driven by its
+  server (running)` for one whose logic stays there, or `page: none (the server offered no guest
+  module for it)`; the tab's memory against the soft and hard limits;
   GPU memory for the tab and its origin against the origin's budget; bytes received; which
   engine shows the page (`rust` or `web`), the HTML fallback policy's mode, and how many
   origins are known to serve rweb frames; the server's first frame and how it stands; and the
@@ -460,7 +501,8 @@ and grants the page nothing:
 - **Network.** Each request, its answer (status, and whether it came on a connection kept open
   from an earlier request: `reused connection` or `new connection`) and each frame received,
   with its time since the load began and its size on the wire, and where each guest module
-  came from. Pages fetched ahead are not here: the first section lists them.
+  came from. For a page driven by its server, each exchange, with the bytes that went up and
+  came down (never its token). Pages fetched ahead are not here: the first section lists them.
 - **Cookies.** The cookies that go to the page's host: name, host-only or `Domain`, path,
   `Secure`, `HttpOnly`, `SameSite` and expiry, and the value unless the cookie is `HttpOnly`.
 - **Diagnostics.** The current error and the page's recent diagnostics.

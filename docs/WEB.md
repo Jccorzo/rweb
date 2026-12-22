@@ -30,6 +30,7 @@ route the guest module serves. Everything else loads no script at all:
 |---|---|
 | Interactive, with a guest module for its route | The first frame in `<main>`; the head preloads the guest module and the shell; the shell takes the page over. |
 | Interactive, no guest module | Not served by the reference server, which does not start while an interactive page has no module. Another server's such page is the first frame, with no script; its buttons do nothing. |
+| Interactive, driven by its server | The first frame in `<main>`, with no script; its buttons do nothing. The shell does not send a page's events up (`docs/PROTOCOL.md`, section 11). |
 | Document | The document, no script. |
 | 3D scene | The server's HTML, no script (the shell does not draw scenes). |
 | Error page | The server's HTML, no script. |

@@ -5,8 +5,9 @@
 document or scene page comes as its data, which the tab keeps and an embedder draws. An
 interactive page comes as a guest module (`docs/GUEST.md`): the tab holds the module's
 announcement, the page's first frame and its input for the embedder, which runs the guest, and
-the runtime carries out the guest's requests. The only code a client runs is WebAssembly; the
-runtime runs no page code of its own.
+the runtime carries out the guest's requests. An interactive page driven by its server comes
+with no module: its events go up and what it draws comes down (Server-driven pages, below). The
+only code a client runs is WebAssembly; the runtime runs no page code of its own.
 
 The core has no threads, clocks or executor, and builds for `wasm32-unknown-unknown`.
 Everything outside the computation comes in through small traits:
@@ -44,7 +45,7 @@ one feature is `native` (the native fetcher and the cookie jar, not for wasm32).
    navigation's stream announced (until a newer navigation begins), so an embedder whose load
    failed can end what it began for that module, whether or not it saw the announcement.
 2. `ROUTE_HEADER` (section 4.4): the route pattern and the capability mask, nothing else. A
-   stream whose route header comes without a module announced fails with
+   stream that announced no module and ends without a `SERVER_PAGE` (below) fails with
    `TabError::NoGuest(NoGuest::NotOffered)`: the server has no module for the page, and no
    client can run it. In a runtime without a guest engine, a route header after the
    announcement fails the load with `TabError::NoGuest(NoGuest::NoEngine)`.
@@ -63,6 +64,11 @@ one feature is `native` (the native fetcher and the cookie jar, not for wasm32).
 5. `GUEST_BYTES_ZSTD`, only when the announcement says the module's bytes follow
    (`GuestBytes::Stream`): the tab goes on reading the stream after it held the page, for this
    last frame.
+
+A page **driven by its server** (section 4.10) is the route header, the first frame, then
+`SERVER_PAGE`. The tab holds it when that frame came, as it holds a page whose input came:
+`HeldPage::runs` (`HeldRuns`) says which of the two it is, a module with its input or the
+server's token, and never both.
 
 Where those bytes stand is one record of the navigation that brought them, moved in one place
 (`TabInstance::move_bytes`): not promised, expected, arrived, handed out once
@@ -234,6 +240,48 @@ never starts, and one that started keeps its turn until its thread ends. A call 
 hands back what the guest wrote before the failure (`CallFailed`), so its log lines are not
 lost.
 
+## Server-driven pages
+
+`server_page` runs the pages whose logic stays on their server (`docs/PROTOCOL.md`, section 11).
+Such a page is a `GuestPage` whose instance is remote: the same driver, the same check of every
+output, the same reader, grants, requests, states and notices. `Runtime::open_server_page(origin,
+info, start)` makes it, in a tab context of its own; its start call gives back the first frame the
+stream brought, and each later call is one events request, whose answer reaches the driver output
+by output (`GuestInstance::more`), so a batch is drawn as it arrives. `GuestPage::revision` moves
+on with each, for an embedder to repaint on. No engine takes part, and no module is fetched.
+
+The exchange is one state, moved in one place (`Remote::set`):
+
+| State | On | Goes to |
+|---|---|---|
+| idle | the driver has input, or the last answer ended `busy` | answering (the next number, first try) |
+| answering | an `output` record | answering; the driver checks and shows it |
+| answering | `end` | idle |
+| answering, first try | the connection failed, a `5xx`, the answer cut short or past its time | answering (the same number and body, second try) |
+| answering, second try | the same | over (`StopReason::ServerSilent`) |
+| answering | `410` | over (`ServerGone`) |
+| answering | `403`, or `ended` with kind `refused` | over (`ServerRefused`) |
+| answering | another `ended` | over (`ServerEnded`) |
+| answering | another status or media type | over (`ServerSilent`) |
+| answering | records that do not decode, or more outputs than the bound | over (`MalformedOutput`) |
+
+An output that breaks the contract stops the page as any guest's does, with the same reasons
+(`Ungranted`, `MalformedOutput` and the rest).
+
+An instance that is over is never called again. A page stopped or closed while an answer is on
+its way drops it: the driver's generation guard is the one a guest's late answer meets.
+
+What an embedder does for these pages:
+
+- **A timer.** The runtime has no clock, so `Runtime::set_timer` gives it one; with it an answer,
+  counted from sending the request to its last record, is bounded by `server_answer_time`. Without
+  it only the fetcher's own timeouts apply.
+- **`ServerGone`.** The rule of a stale module: `rweb_host::guest::stale_step` says whether to
+  load the page again (once per navigation, with the notice `STARTED_AGAIN`) or to leave it as
+  it is (`NOT_LIVE`).
+- **Leaving.** A page that goes while its server still has it queues a leave;
+  `Runtime::take_departures` gives those futures to run (at most 16 wait), best effort.
+
 ## Modules held and on disk
 
 - **Modules held.** `cache::kept::ModuleKeep` is the one home of the module bytes a runtime
@@ -375,6 +423,8 @@ limit hit is an error value or a diagnostic; the tab and the runtime stay usable
 | tab memory, soft / hard (`MemoryLimits::DEFAULT`) | 48 MiB / 96 MiB |
 | a guest page (`GuestLimits::DEFAULT`): module size, time per call, memory, output per call, requests per call and in flight, queued events | 16 MiB, 1 s, 64 MiB, 16 MiB + 64 KiB, 64, 64, 64 (`docs/GUEST.md`, section 6) |
 | a guest call's input | twice the server function response bound plus 1 MiB |
+| an answer of a server that drives its page: its time, from sending the request (`RuntimeLimits::server_answer_time`, with a timer set) / its outputs (`max_answer_outputs`) / each output | 30 s / 64 / a guest call's output bound |
+| leaves waiting for the embedder (`server_page::MAX_DEPARTURES`) | 16 |
 | a guest call's log lines | 64, each cut at 4096 bytes |
 | modules held in memory, across every origin | 16 and 32 MiB |
 | module bytes on disk, across every origin (`GuestLimits::max_stored_module_bytes`) | 128 MiB |

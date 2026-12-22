@@ -124,7 +124,8 @@ not have, or names a document or scene page.
 `Server::new(bundle, config)` returns `StartError::UnservedPages` when an interactive page of
 the app has no module serving it (none given, or one whose routes leave it out): such a page
 runs only as a guest. The error names those routes and the command that builds a module
-(`GUEST_BUILD_COMMAND`). An app with no interactive page needs no module.
+(`GUEST_BUILD_COMMAND`). An app with no interactive page needs no module, nor does one whose
+interactive pages are all driven by the server (section 5, "Server-driven pages").
 
 That is everything checked at startup. Nothing checks that the module was built from the same
 version of the app as the server binary: the server knows the module only by its bytes, its
@@ -201,7 +202,8 @@ short plain-text body (`the server function changed; load the page again`), the 
 (`rpc_body_limit`, 1 MiB by default), the argument decode limits (`DecodeLimits::DEFAULT`), the
 public origin, the zstd level of frames compressed per request (`zstd_level`, 3 by default), the
 wasm shell's files, the guest module, the answer to fetches ahead and the bound on the module in
-a page's stream. Its only other state is what it computes once at startup (the module and the
+a page's stream, and where pages run with the bounds of those that run here. Its other state is
+the table of pages it drives (below), what it computes once at startup (the module and the
 shell's files compressed) and what requests record: per route, how the last first frame or page
 data went; two counters of fetches ahead; a counter of streams that carried the module.
 `Server::router` is an axum router with one handler; `Server::serve` serves HTTP/1.1 and HTTP/2
@@ -209,7 +211,8 @@ data went; two counters of fetches ahead; a counter of streams that carried the 
 finishing open responses.
 
 The handler classifies the path: `/_rweb/rpc/<name>` is a server function, `/_rweb/shell/...` a
-file of the wasm shell, `/_rweb/guest/<hash>` the guest module, any other path under `/_rweb/`
+file of the wasm shell, `/_rweb/guest/<hash>` the guest module, `/_rweb/page` the events of the
+pages it drives, any other path under `/_rweb/`
 (and `/_rweb` itself) `404`, and anything else a page.
 
 ### Pages
@@ -235,13 +238,14 @@ no reader is told something the others are not.
 |---|---|---|
 | `X-Rweb-Mode: frame` | any | frame-only: the route header and the page's frame |
 | full (`full`, or no header) | document or 3D | page data: the route header and the page's value |
-| full | interactive | the full stream: the module, the route header, the first frame, the input, and the module's bytes when the client lacks them |
+| full | interactive, driven by the server | the route header, the first frame and the page's token |
+| full | interactive, run as a guest | the full stream: the module, the route header, the first frame, the input, and the module's bytes when the client lacks them |
 
 `X-Rweb-Mode: code`, or any other value, is a `400`. `HEAD` gets the status and headers of a
 `GET` and runs no loader. A client that goes away aborts the loader. Every stream is protocol
 major 2.
 
-**The full stream** of an interactive page (`docs/PROTOCOL.md`, sections 4.3 and 4.7). The loader
+**The full stream** of an interactive page that runs as a guest (`docs/PROTOCOL.md`, sections 4.3 and 4.7). The loader
 starts first; while it runs, the stream header, the `GUEST_MODULE` frame (the module's hash,
 size, contract and vocabulary levels) and the `ROUTE_HEADER` (`{target, capabilities}`: the
 route pattern and the page's capability mask) are sent. When the loader finishes come the
@@ -249,8 +253,8 @@ page's `FIRST_FRAME_ZSTD` (when it renders) and the `GUEST_INPUT` frame: a postc
 `PageInput { props, schemas }`, the loader's props and the schema hash of each server function.
 A loader that fails or panics sends its `SERVER_ERROR` after the route header and nothing else.
 If the input cannot be sent, the stream ends with a `SERVER_ERROR` (`500`) in its place, and
-the module's bytes are not sent. `Server::new` makes sure every interactive page has a module
-serving it, so every full stream announces one.
+the module's bytes are not sent. `Server::new` makes sure every such page has a module
+serving it, so every such stream announces one.
 
 **The module in the stream.** At startup the server compresses the module once (zstd level 19,
 `GUEST_MODULE_ZSTD_LEVEL`) and holds both forms. A full load from a client that lists the
@@ -303,6 +307,95 @@ them all with `ServerConfig::with_fetch_ahead(FetchAhead::Decline)`: such a requ
 (plain text, `Cache-Control: no-store`) before its loader runs, and the browser drops it
 quietly. `Server::fetch_ahead()` counts the requests served and declined. The marker on any
 other request, or with another value, is a `400`.
+
+### Server-driven pages
+
+An interactive page may keep its logic on the server (`docs/PROTOCOL.md`, section 11). The
+page's source is the same either way; what changes is where it runs. The page says so, or the
+server's configuration does, which wins:
+
+```rust
+#[page("/orders/{id}/actions", runs = server)]
+pub fn order_actions(id: u64, window: &mut Window, cx: &mut App) -> Div { /* ... */ }
+
+let config = ServerConfig::default().with_page_runs("/orders/{id}/actions", Runs::Server);
+```
+
+`runs = guest` is the default. `Server::runs(route)` says where a page runs. `with_page_runs`
+for a route the app does not have, or for a document or scene page, changes nothing.
+
+A full load of such a page runs its loader, then starts an instance of the page: the SDK's
+guest side (`rweb::guest::GuestRuntime`), compiled natively, with the start record a guest gets.
+The stream is the route header, the instance's first frame and its token; no module is
+announced, and the page's HTML loads no shell. The page's events come up to `POST /_rweb/page`,
+and what it draws goes down as the answer. A frame-only request makes no instance.
+
+**Server functions run in place.** A `#[server]` function called by such a page is an ordinary
+call in the same process: no HTTP, no schema hash. The page's other requests (the store,
+navigation, the clipboard, a file, HTTP) go down to the client, which carries them out by its own
+grants.
+
+**One thread.** Every instance lives in one table on one thread of its own, because a page's
+code is not `Send`. A page or server function that blocks instead of awaiting holds up every page
+the server drives, so work that blocks belongs on a blocking pool. Work spawned with
+`tokio::spawn` from a server function runs on that thread's runtime.
+
+**An instance's life:**
+
+| State | Leaves it when | For |
+|---|---|---|
+| idle | an events request is applied, or a retry of the last | handling |
+| idle | it was idle for `idle_expiry` (seen when a request finds it, and by a sweep every `sweep_every`) | ended |
+| idle | a new page needs its place and it is the oldest idle one | ended |
+| handling | nothing of the page runs, or `answer_bound` passed, or the client gave the answer up | idle |
+| any | the page's code fails or panics; a loader or function refuses the user; a request breaks the exchange; its output is over a bound; the client leaves | ended |
+
+An ended instance is gone, and its token with it: a request for it is answered `410`. Time in
+the table is one clock (`PageClock`): the system's, or in tests one the test turns
+(`ManualClock`, with `ServerConfig::with_page_clock`).
+
+**Bounds** (`PageLimits`, set with `ServerConfig::with_page_limits`):
+
+| Limit | Default | Over it |
+|---|---|---|
+| `max_instances` | 1,024 | the oldest idle page ends; with none idle, the new page is refused (`503`) |
+| `idle_expiry` | 10 minutes | the page ends |
+| `sweep_every` | 30 seconds | |
+| `answer_bound` | 3 seconds | the answer ends saying the work goes on |
+| `max_body_bytes` | 1 MiB | the page ends |
+| `max_queued_bytes` | 4 MiB | output kept while no answer is open: the page ends |
+| `max_answer_outputs` | 64 | the answer ends; the rest goes with the next |
+| `max_requests_per_output` | 64 | also the most requests waiting for the client at once: the page ends |
+
+What a page keeps in its own state is not measured: the number of pages times what one of them
+holds is the app's to know, and `max_instances` the way to bound it. `Server::live_pages()`
+counts them.
+
+**Who is asking.** `rweb::request::current()` gives a loader or a server function the request it
+runs for: its headers and cookies. For a page the server drives that is the events request being
+handled, not the load, so a check made there is made again for every click. A function refuses
+the user with `rweb::request::refuse(message)`; the page then ends, and says the message. The
+same call from a loader, or from a function called over HTTP, makes the answer a `403`.
+
+```rust
+#[server]
+pub async fn cancel_order(id: u64) -> Result<Order, OrderError> {
+    let session = rweb::request::cookie("session");
+    if !may_cancel(session.as_deref(), id).await {
+        rweb::request::refuse("sign in to cancel orders");
+        return Err(OrderError::NotAllowed);
+    }
+    // ...
+}
+```
+
+**Restarts and several servers.** Instances live in one process's memory. A restart ends them
+all, and a client then loads its page again, once. Behind a load balancer, a page's events must
+reach the server that loaded it (sticky sessions).
+
+Out of scope: a server that pushes without an event (what changes on the server shows at the
+page's next request), and running such a page in an ordinary browser, where it is its HTML first
+frame, not interactive.
 
 ### HTML and Markdown
 

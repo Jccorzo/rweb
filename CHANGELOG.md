@@ -473,6 +473,31 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `tools/rweb-bench`: Chrome's "interactive" clock (the shell's mark) and `--shell-check`,
     the shell in headless Chrome against the example server and a guest that loops forever,
     with a cold load's requests from Chrome's network log and the keyboard path.
+- Server-driven pages: an interactive page may keep its logic on its server
+  (`docs/PROTOCOL.md`, section 11). The browser gets its first frame as data and no module,
+  sends the page's events up, and applies the batches the server answers with, in the guest
+  contract's records.
+  - `rweb-protocol`: the `SERVER_PAGE` frame (`0x46`), `server_page` (the path, the headers, the
+    token); `rweb-view`: `guest::answer`, the records of an answer;
+  - `rweb-macros` and `rweb-sdk`: `#[page(.., runs = guest | server)]`, `meta::Runs`, and
+    `rweb::request`: the request a loader or a server function runs for (its headers and
+    cookies) and `refuse`, answered `403`; `GuestRuntime::{with_pages, set_waker, busy}`;
+  - `rweb-server`: `POST /_rweb/page` and the table of the pages it drives, bounded
+    (`PageLimits`), with idle expiry on an injected clock; `ServerConfig::with_page_runs`
+    overrides where a page runs; the missing-module check at startup is for guest-run pages
+    only; a new dependency, `getrandom`, for the tokens;
+  - `rweb-host`: `GuestInstance::{more, pending}` for an instance that answers in parts,
+    `GuestDriver::{start, revision}`, and the stop reasons and notices of a page whose server
+    ended, refused, lost or stopped answering it;
+  - `rweb-runtime`: `server_page`, such a page as a `GuestPage` with a remote instance;
+    `Runtime::{open_server_page, set_timer, take_departures}`;
+    `RuntimeLimits::{server_answer_time, max_answer_outputs}`; `HeldPage::runs`;
+  - `apps/rweb-browser` runs them: loading while an answer is on its way, one reload per
+    navigation when the server no longer has the page, and what devtools say of them;
+  - the orders example runs its actions page either way (`RWEB_SERVER_DRIVEN=1`).
+- `apps/rweb-browser`: `--smoke-click KEY` clicks an element of each page of a smoke run and times
+  the click to the drawn answer; `tools/rweb-bench` times it for the actions page as a guest and
+  driven by its server.
 
 ### Changed
 
