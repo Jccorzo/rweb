@@ -14,6 +14,7 @@
 #[path = "../../../examples/orders/tests/support/mod.rs"]
 mod support;
 
+use std::cell::Cell;
 use std::future::Future;
 use std::path::Path;
 use std::rc::Rc;
@@ -38,8 +39,8 @@ use rweb_runtime::tab::TabState;
 use rweb_runtime::transport::LocalFuture;
 use rweb_server::guest::GuestModule;
 use rweb_server::http::{Server, ServerConfig};
-use rweb_view::NodeId;
 use rweb_view::guest::section::Description;
+use rweb_view::{Action, NodeId};
 use tower::ServiceExt;
 
 const ACTIONS: &str = "/orders/1/actions";
@@ -1140,6 +1141,56 @@ fn a_disclosure_needs_nothing_of_the_page_s_code_and_works_after_it_stopped() {
     drop(t.click("more").unwrap());
     assert!(hidden(&mut t));
     assert!(t.click("go").is_err());
+}
+
+#[test]
+fn a_text_input_s_quiet_time_is_counted_by_the_runtime_s_clock() {
+    // A text input (2) that reports each edit once the user paused. The guest logs each time it
+    // is told anything.
+    let batch = rweb_view::encode(
+        &rweb_view::parse_ops(
+            "create 1 box\nroot 1\n\
+             create 2 text_input fallback=text\n\
+             set 2 key=\"find\" report=edit quiet_time=300\ninsert 1 0 2",
+        )
+        .unwrap(),
+    );
+    let mut record = vec![0x02];
+    leb(&mut record, batch.len());
+    record.extend_from_slice(&batch);
+    let module = hand_module_showing(
+        &record,
+        "(call $page) (i32.const 0)",
+        "(call $logs) (i32.const 0)",
+    );
+    let served = Served::start(offering(&support::server(), module));
+    let now = Rc::new(Cell::new(Duration::ZERO));
+    let clock = now.clone();
+    let runtime = runtime()
+        .with_guest_engine(Rc::new(WasmtimeEngine::new().unwrap()))
+        .with_clock(Rc::new(move || clock.get()));
+    let mut t = BrowserTab::new(Rc::new(runtime));
+    open(&mut t, &served, ACTIONS);
+    assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
+    let node = element(&mut t).0.find("find").unwrap().node();
+    let told = |t: &BrowserTab| !Snapshot::of(t).console_lines().is_empty();
+    drop(t.act(Action::Focus(node)).unwrap());
+    for (at, text) in [(0, "a"), (200, "ab")] {
+        now.set(Duration::from_millis(at));
+        let text = text.to_owned();
+        drop(t.act(Action::Edit { node, text }).unwrap());
+        assert!(!t.has_tasks(), "{at}");
+        assert_eq!(t.next_report(), Some(Duration::from_millis(300)), "{at}");
+    }
+    now.set(Duration::from_millis(499));
+    assert!(t.report_due().is_none());
+    assert_eq!(t.next_report(), Some(Duration::from_millis(1)));
+    now.set(Duration::from_millis(500));
+    let tasks = t.report_due().expect("the report is due");
+    assert_eq!(t.next_report(), None);
+    assert!(finish(&mut t, tasks).is_none());
+    assert!(told(&t));
+    assert!(t.report_due().is_none());
 }
 
 // ---- closed or navigated while the module is fetched or compiled ----------------------------

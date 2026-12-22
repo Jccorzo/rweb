@@ -129,6 +129,9 @@ fn own_props(div: &Div, mut p: Props) -> Result<Props, RenderError> {
         p.set_image_width(width);
         p.set_image_height(height);
     }
+    if let Some(ms) = c.quiet_time {
+        p.set_quiet_time(ms);
+    }
     Ok(p)
 }
 

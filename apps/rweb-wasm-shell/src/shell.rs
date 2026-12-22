@@ -61,6 +61,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, VecDeque};
 use std::future::Future;
 use std::rc::{Rc, Weak};
+use std::task::Poll;
+use std::time::Duration;
 
 use rweb_host::guest::{
     Begun, GuestDriver, GuestHost, GuestLimits, GuestModule, GuestPageInfo, GuestSetup, ModuleHash,
@@ -356,6 +358,8 @@ struct Inner {
     drawn: Cell<bool>,
     /// The nodes the mount shows as some disclosure's ([`show_disclosures`]).
     disclosed: RefCell<BTreeSet<NodeId>>,
+    /// The timer of the report that waits runs (or was handed out to run).
+    timing: Cell<bool>,
 }
 
 impl Inner {
@@ -436,6 +440,10 @@ impl GuestHost for Host {
         inner.sync.borrow_mut().extend(synced);
         inner.drawn.set(true);
     }
+
+    fn now(&self) -> Option<Duration> {
+        self.0.upgrade()?.platform.now()
+    }
 }
 
 /// Clears the driving mark on every outcome of a drive loop.
@@ -444,6 +452,15 @@ struct Driving(Rc<Inner>);
 impl Drop for Driving {
     fn drop(&mut self) {
         self.0.driving.set(false);
+    }
+}
+
+/// Clears the timer's mark when it is over, whatever became of it.
+struct Timing(Rc<Inner>);
+
+impl Drop for Timing {
+    fn drop(&mut self) {
+        self.0.timing.set(false);
     }
 }
 
@@ -473,6 +490,7 @@ impl Shell {
                 rebuilt: Cell::new(false),
                 drawn: Cell::new(false),
                 disclosed: RefCell::new(BTreeSet::new()),
+                timing: Cell::new(false),
             }),
         }
     }
@@ -638,7 +656,7 @@ impl Shell {
     /// waits as clicks do). An action the page's rules refuse (a value over its bounds, a
     /// disabled or read-only control) or that finds too many events waiting for the guest puts
     /// the element's live state back to what the control shows. Returns the work that runs the guest until it has nothing to do, when none runs
-    /// yet.
+    /// yet, and the timer of a report that waits for its input's quiet time ([`report_in_time`]).
     pub fn act(&self, action: Action) -> Option<LocalFuture<()>> {
         let inner = &self.inner;
         let toggles = matches!(action, Action::Toggle(n) if self.is_disclosure(n));
@@ -690,16 +708,21 @@ impl Shell {
             return None;
         }
         let driver = driver?;
+        let report = report_in_time(inner, &driver);
         if waiting || inner.driving.get() || !driver.has_work() {
-            return None;
+            return report;
         }
         let guard = Driving(inner.clone());
         inner.driving.set(true);
         let inner = inner.clone();
-        Some(Box::pin(async move {
+        let drive = Box::pin(async move {
             drive(&inner, &driver).await;
             drop(guard);
-        }))
+        });
+        Some(match report {
+            Some(report) => both(drive, report),
+            None => drive,
+        })
     }
 
     /// Calls `f` with the tree shown: the driver's, or the frame's before it exists.
@@ -982,6 +1005,55 @@ async fn drive(inner: &Rc<Inner>, driver: &Rc<GuestDriver>) {
             return;
         }
     }
+}
+
+/// The work that sends the report that waits for its text input's quiet time, once it is due
+/// ([`GuestDriver::next_report`]); `None` when none waits, or when a timer already runs for it.
+/// There is one timer: each time it passes it asks again how long is left, since the user may have
+/// typed on, and the driver alone says what is due.
+fn report_in_time(inner: &Rc<Inner>, driver: &Rc<GuestDriver>) -> Option<LocalFuture<()>> {
+    if inner.timing.get() || driver.next_report().is_none() {
+        return None;
+    }
+    let guard = Timing(inner.clone());
+    inner.timing.set(true);
+    let (inner, driver) = (inner.clone(), driver.clone());
+    Some(Box::pin(async move {
+        while let Some(left) = driver.next_report().filter(|left| !left.is_zero()) {
+            let Some(passed) = inner.platform.server().after(left) else {
+                return;
+            };
+            passed.await;
+        }
+        // What the user types from here on has a timer of its own.
+        drop(guard);
+        if !driver.tick() || inner.driving.get() || inner.state.borrow().is_final() {
+            return;
+        }
+        let guard = Driving(inner.clone());
+        inner.driving.set(true);
+        drive(&inner, &driver).await;
+        drop(guard);
+    }))
+}
+
+/// `a` and `b`, each going on as it can, to the end of both.
+fn both(a: LocalFuture<()>, b: LocalFuture<()>) -> LocalFuture<()> {
+    let mut left = [Some(a), Some(b)];
+    Box::pin(std::future::poll_fn(move |cx| {
+        for work in &mut left {
+            if work
+                .as_mut()
+                .is_some_and(|w| w.as_mut().poll(cx).is_ready())
+            {
+                *work = None;
+            }
+        }
+        match left {
+            [None, None] => Poll::Ready(()),
+            _ => Poll::Pending,
+        }
+    }))
 }
 
 /// Hands the guest the clicks the takeover delivered, and sets the live state of the controls

@@ -1,5 +1,5 @@
 {
-  "about": "What a page declares and the browser carries out (docs/VIEW.md, section 16), in the canonical order; then what a reader refuses: an opacity past a hundred percent, and a disclosure that toggles no node, text, itself, what is around it, one of two nodes with the key, or what another toggles. Then the same page as a reader sees it that does not know the level: the same bytes with each of the level's elements and properties under a tag no level has; the last step shows the tree still takes patches.",
+  "about": "What a page declares and the browser carries out (docs/VIEW.md, section 16), in the canonical order; then what a reader refuses: an opacity past a hundred percent, and a disclosure that toggles no node, text, itself, what is around it, one of two nodes with the key, or what another toggles, and a quiet time over its bound. Then the same page as a reader sees it that does not know the level: the same bytes with each of the level's elements and properties under a tag no level has; the last step shows the tree still takes patches.",
   "steps": [
     {
       "name": "a page that declares them",
@@ -26,7 +26,10 @@
         ["insert 1 2 6", "0a03010206"],
         ["create 7 text", "0203070200"],
         ["text 7 \"By road\"", "080807427920726f6164"],
-        ["insert 6 0 7", "0a03060007"]
+        ["insert 6 0 7", "0a03060007"],
+        ["create 8 text_input fallback=text", "0203080502"],
+        ["set 8 name=\"find\" report=edit quiet_time=300", "040e082f0466696e644501027302ac02"],
+        ["insert 1 3 8", "0a03010308"]
       ],
       "dump": [
         "1 box key=\"page\" flow=column gap=8px",
@@ -35,7 +38,8 @@
         "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
         "    5 text \"More\"",
         "  6 box key=\"more\"",
-        "    7 text \"By road\""
+        "    7 text \"By road\"",
+        "  8 text_input fallback=text name=\"find\" report=edit quiet_time=300 \"\""
       ]
     },
     {
@@ -52,7 +56,8 @@
         "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
         "    5 text \"More\"",
         "  6 box key=\"more\"",
-        "    7 text \"By road\""
+        "    7 text \"By road\"",
+        "  8 text_input fallback=text name=\"find\" report=edit quiet_time=300 \"\""
       ]
     },
     {
@@ -69,7 +74,8 @@
         "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
         "    5 text \"More\"",
         "  6 box key=\"more\"",
-        "    7 text \"By road\""
+        "    7 text \"By road\"",
+        "  8 text_input fallback=text name=\"find\" report=edit quiet_time=300 \"\""
       ]
     },
     {
@@ -86,7 +92,8 @@
         "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
         "    5 text \"More\"",
         "  6 box key=\"more\"",
-        "    7 text \"By road\""
+        "    7 text \"By road\"",
+        "  8 text_input fallback=text name=\"find\" report=edit quiet_time=300 \"\""
       ]
     },
     {
@@ -104,7 +111,8 @@
         "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
         "    5 text \"More\"",
         "  6 box key=\"more\"",
-        "    7 text \"By road\""
+        "    7 text \"By road\"",
+        "  8 text_input fallback=text name=\"find\" report=edit quiet_time=300 \"\""
       ]
     },
     {
@@ -122,7 +130,8 @@
         "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
         "    5 text \"More\"",
         "  6 box key=\"more\"",
-        "    7 text \"By road\""
+        "    7 text \"By road\"",
+        "  8 text_input fallback=text name=\"find\" report=edit quiet_time=300 \"\""
       ]
     },
     {
@@ -139,7 +148,8 @@
         "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
         "    5 text \"More\"",
         "  6 box key=\"more\"",
-        "    7 text \"By road\""
+        "    7 text \"By road\"",
+        "  8 text_input fallback=text name=\"find\" report=edit quiet_time=300 \"\""
       ]
     },
     {
@@ -156,7 +166,8 @@
         "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
         "    5 text \"More\"",
         "  6 box key=\"more\"",
-        "    7 text \"By road\""
+        "    7 text \"By road\"",
+        "  8 text_input fallback=text name=\"find\" report=edit quiet_time=300 \"\""
       ]
     },
     {
@@ -175,7 +186,8 @@
         "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
         "    5 text \"More\"",
         "  6 box key=\"more\"",
-        "    7 text \"By road\""
+        "    7 text \"By road\"",
+        "  8 text_input fallback=text name=\"find\" report=edit quiet_time=300 \"\""
       ]
     },
     {
@@ -192,7 +204,8 @@
         "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
         "    5 text \"More\"",
         "  6 box key=\"more\"",
-        "    7 text \"By road\""
+        "    7 text \"By road\"",
+        "  8 text_input fallback=text name=\"find\" report=edit quiet_time=300 \"\""
       ]
     },
     {
@@ -209,7 +222,26 @@
         "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
         "    5 text \"More\"",
         "  6 box key=\"more\"",
-        "    7 text \"By road\""
+        "    7 text \"By road\"",
+        "  8 text_input fallback=text name=\"find\" report=edit quiet_time=300 \"\""
+      ]
+    },
+    {
+      "name": "a quiet time over its bound",
+      "kind": "patch",
+      "records": [
+        ["set 8 quiet_time=10001", "0405087302914e"]
+      ],
+      "error": { "offset": 0, "code": "out_of_range" },
+      "dump": [
+        "1 box key=\"page\" flow=column gap=8px",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=90 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0",
+        "    3 text \"Send\"",
+        "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
+        "    5 text \"More\"",
+        "  6 box key=\"more\"",
+        "    7 text \"By road\"",
+        "  8 text_input fallback=text name=\"find\" report=edit quiet_time=300 \"\""
       ]
     },
     {
@@ -225,7 +257,25 @@
         "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
         "    5 text \"More\"",
         "  6 box key=\"more\"",
-        "    7 text \"By road\""
+        "    7 text \"By road\"",
+        "  8 text_input fallback=text name=\"find\" report=edit quiet_time=300 \"\""
+      ]
+    },
+    {
+      "name": "the longest quiet time",
+      "kind": "patch",
+      "records": [
+        ["set 8 quiet_time=10000", "0405087302904e"]
+      ],
+      "dump": [
+        "1 box key=\"page\" flow=column gap=8px",
+        "  2 button fallback=box key=\"send\" clickable=true text_color=#333333ff hover_background=#eeeeeeff hover_text_color=#000000ff hover_border_color=#aaaaaaff hover_opacity=100 pressed_background=#ccccccff pressed_text_color=#111111ff pressed_border_color=#999999ff pressed_opacity=80 focus_background=#ddddffff focus_text_color=#0000ffff focus_border_color=#0000ffff focus_opacity=95 disabled_background=#f8f8f8ff disabled_text_color=#99999980 disabled_border_color=#dddddd00 disabled_opacity=0",
+        "    3 text \"Send\"",
+        "  4 disclosure fallback=box checked=true report=edit toggles=\"more\"",
+        "    5 text \"More\"",
+        "  6 box key=\"more\"",
+        "    7 text \"By road\"",
+        "  8 text_input fallback=text name=\"find\" report=edit quiet_time=10000 \"\""
       ]
     },
     {
@@ -252,7 +302,10 @@
         ["insert 1 2 6", "0a03010206"],
         ["create 7 text", "0203070200"],
         ["text 7 \"By road\"", "080807427920726f6164"],
-        ["insert 6 0 7", "0a03060007"]
+        ["insert 6 0 7", "0a03060007"],
+        ["create 8 text_input fallback=text", "0203080502"],
+        ["set 8 name=\"find\" report=edit ?1115=x\"ac02\"", "040f082f0466696e64450102db0802ac02"],
+        ["insert 1 3 8", "0a03010308"]
       ],
       "dump": [
         "1 box key=\"page\" flow=column gap=8px",
@@ -261,7 +314,8 @@
         "  4 ?1020 fallback=box checked=true report=edit",
         "    5 text \"More\"",
         "  6 box key=\"more\"",
-        "    7 text \"By road\""
+        "    7 text \"By road\"",
+        "  8 text_input fallback=text name=\"find\" report=edit \"\""
       ]
     },
     {
@@ -277,7 +331,8 @@
         "  4 ?1020 fallback=box checked=true report=edit",
         "    5 text \"More\"",
         "  6 box key=\"more\"",
-        "    7 text \"By road\""
+        "    7 text \"By road\"",
+        "  8 text_input fallback=text name=\"find\" report=edit \"\""
       ]
     }
   ]

@@ -6,7 +6,7 @@ import {
 } from "../src/elements.js";
 import { elementOfTag, propOfTag, type Tree } from "../src/tree.js";
 import { enumName, length, rgba, type Value } from "../src/values.js";
-import { ENUMS, PROPERTIES, type EnumName, type PropName } from "../src/vocab.js";
+import { ENUMS, MAX_QUIET_TIME, PROPERTIES, type EnumName, type PropName } from "../src/vocab.js";
 
 /** What an author gives for value `v`. */
 export function given(v: Value): unknown {
@@ -73,6 +73,7 @@ function value(r: () => number, prop: PropName): unknown {
     case "count":
       if (prop === "heading_level") return 1 + Math.floor(r() * 6);
       if (prop.endsWith("_opacity")) return Math.floor(r() * 101);
+      if (prop === "quiet_time") return Math.floor(r() * (MAX_QUIET_TIME + 1));
       if (prop === "image_width" || prop === "image_height") return 1 + Math.floor(r() * 8192);
       return pick([0, 1, 127, 128, 300, 0xffff_ffff, Math.floor(r() * 1000)]);
     case "enum":

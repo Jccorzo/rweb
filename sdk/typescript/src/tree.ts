@@ -7,7 +7,7 @@ import { ViewError, type ViewErrorCode } from "./errors.js";
 import { DEFAULT_LIMITS, type Limits } from "./limits.js";
 import { opLength, opTag, payloadLength, skippable, type Op, type PropEntry } from "./ops.js";
 import { decodeValue, fitsProperty, valueLength, type Value } from "./values.js";
-import { ELEMENTS, PROPERTIES, STATES, STATE_STYLES, type ElementName, type PropName } from "./vocab.js";
+import { ELEMENTS, MAX_QUIET_TIME, PROPERTIES, STATES, STATE_STYLES, type ElementName, type PropName } from "./vocab.js";
 import { urlProblem } from "./url.js";
 import { ulebLength, utf8Length } from "./wire.js";
 
@@ -79,6 +79,8 @@ function rangeOf(prop: PropName, limits: Limits): readonly [number, number] | un
     case "focus_opacity":
     case "disabled_opacity":
       return [0, 100];
+    case "quiet_time":
+      return [0, MAX_QUIET_TIME];
     default:
       return undefined;
   }

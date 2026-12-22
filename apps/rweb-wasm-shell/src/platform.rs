@@ -4,6 +4,7 @@
 //! Wasmtime and the example's server.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use rweb_host::LocalFuture;
 use rweb_host::guest::{GuestModule, MAX_TABLE_ELEMENTS, MAX_TABLES, StopReason, check_interface};
@@ -94,6 +95,13 @@ pub trait Platform {
 
     /// A line for the developer's console.
     fn log(&self, line: &str);
+
+    /// The time now, by a clock that never goes back, since a start of its own; `None`, the
+    /// default, without one: a text input with a quiet time then reports each edit. A platform
+    /// with a clock has a timer ([`ServerLink::after`]).
+    fn now(&self) -> Option<Duration> {
+        None
+    }
 }
 
 /// Checks the module `bytes` the platform compiled before anything of it runs, as the native

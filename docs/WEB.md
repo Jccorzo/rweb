@@ -412,6 +412,11 @@ is not one of the page's clicks: it does not wait for the guest or the server, n
 the events that wait, and works before the page runs and after it stopped. The page is told of it
 when the disclosure's `report` asks, as of a checkbox's change.
 
+**The quiet time** of a text input is the shell's: nothing of it is in the DOM or the HTML. Its
+clock is `performance.now()`, and there is one timer, asked for when the first edit waits and again
+for what is left when the user typed on meanwhile. What is due is decided where it is for every
+reader (`rweb_view::Controls`), and goes to the guest or up to the server as any `value` does.
+
 ## Content Security Policy
 
 The shell adds no policy. A site that sets one needs, for the shell:
@@ -455,7 +460,9 @@ does not show; that a composition is left alone; and that a refused change goes 
 opens and closes before the guest runs, while it runs and after it stopped, with nothing sent; that
 one that reports tells the guest, and a write based on that applies; that what is hidden is set
 again on an element built anew and taken off one no longer toggled; and that a full queue does not
-stop it. For text,
+stop it. For a quiet time, with a clock turned by hand: that typing has one timer and is one report
+once the user paused, that a report that is due does not wait for a call under way, and that a page
+left, or one that goes elsewhere, is told of none. For text,
 links and images: that the example's page about an order is the same elements in the HTML, in the
 DOM (taken over, and built from nothing) and in the tree, and that a change to one is made on the
 same nodes, a heading's level included. For a page

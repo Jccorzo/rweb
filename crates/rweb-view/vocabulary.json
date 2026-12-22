@@ -1,5 +1,5 @@
 {
-  "about": "The vocabulary of the rweb view format: every record tag, element, property, enumerated value, event and command. docs/VIEW.md describes the format. The Rust tables (src/vocab.rs) and the vocabulary section of docs/VIEW.md are generated from this file; assigned-tags.txt records every tag ever assigned, and a tag is never reused or retyped. A record tag (operation, property, event, command) is skippable when its lowest bit is 1. Commands are the requests a guest page makes (docs/GUEST.md); a host that does not know a command answers it as unsupported, so every command tag is odd. `urls` is the one list of what a `url` value may be: the schemes an absolute one may have, and the characters besides ASCII letters and digits it may hold. `behaviours` holds the lists of what a page declares and the browser carries out by itself (docs/VIEW.md, section 16): `states` are the states a node's look may differ in, in the order they are laid over each other, and `state_styles` the style properties each may set, one property `<state>_<style>` for each pair.",
+  "about": "The vocabulary of the rweb view format: every record tag, element, property, enumerated value, event and command. docs/VIEW.md describes the format. The Rust tables (src/vocab.rs) and the vocabulary section of docs/VIEW.md are generated from this file; assigned-tags.txt records every tag ever assigned, and a tag is never reused or retyped. A record tag (operation, property, event, command) is skippable when its lowest bit is 1. Commands are the requests a guest page makes (docs/GUEST.md); a host that does not know a command answers it as unsupported, so every command tag is odd. `urls` is the one list of what a `url` value may be: the schemes an absolute one may have, and the characters besides ASCII letters and digits it may hold. `behaviours` holds the lists of what a page declares and the browser carries out by itself (docs/VIEW.md, section 16): `states` are the states a node's look may differ in, in the order they are laid over each other, and `state_styles` the style properties each may set, one property `<state>_<style>` for each pair; `max_quiet_time` is the longest `quiet_time`, in milliseconds.",
   "level": 5,
   "urls": {
     "schemes": ["http", "https", "mailto"],
@@ -12,7 +12,8 @@
       { "name": "pressed", "doc": "The pointer is pressed on it." },
       { "name": "disabled", "doc": "The user cannot use it: it is disabled, or a button that is pending. No other state applies then." }
     ],
-    "state_styles": ["background", "text_color", "border_color", "opacity"]
+    "state_styles": ["background", "text_color", "border_color", "opacity"],
+    "max_quiet_time": 10000
   },
   "operations": [
     { "name": "create", "tag": 2, "level": 1, "payload": "id element fallback",
@@ -239,7 +240,9 @@
     { "name": "disabled_opacity", "tag": 111, "level": 5, "type": "count",
       "doc": "How opaque the node and all in it are, 0 to 100 percent, while the node is disabled, or a pending button." },
     { "name": "toggles", "tag": 113, "level": 5, "type": "string",
-      "doc": "The `key` of the node a disclosure shows and hides. Every disclosure must have one, and it names one node of the page that is not the disclosure itself, nor around it, nor another disclosure's." }
+      "doc": "The `key` of the node a disclosure shows and hides. Every disclosure must have one, and it names one node of the page that is not the disclosure itself, nor around it, nor another disclosure's." },
+    { "name": "quiet_time", "tag": 115, "level": 5, "type": "count",
+      "doc": "How long, in milliseconds, the user must not have typed before a text input with `report` `edit` reports what they typed (at once when absent). At most `max_quiet_time`." }
   ],
   "events": [
     { "name": "click", "tag": 1, "level": 1, "payload": "none",

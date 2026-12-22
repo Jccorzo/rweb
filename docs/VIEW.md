@@ -180,7 +180,8 @@ operation's record):
   removed) before the batch ends.
 - `set`, `clear`: the node exists (`no_such_node`). Known properties are set or cleared;
   skippable unknown ones are ignored. A URL is at most `max_url_bytes` (`url_too_long`); a
-  `heading_level` is 1 to 6, and an `image_width` or `image_height` 1 to `max_image_side`
+  `heading_level` is 1 to 6, an `image_width` or `image_height` 1 to `max_image_side`, an opacity
+  of a state 0 to 100, and a `quiet_time` at most the vocabulary's bound (section 12)
   (`out_of_range`).
 - `text`: the node holds text (`not_text`); the text is at most `max_text_bytes`, and at most
   `max_input_bytes` on a text input (`input_too_long`).
@@ -616,6 +617,7 @@ Properties (a reader that does not know a property may skip it when its tag is o
 | 109 | `disabled_border_color` | `color` | 5 | The border color while the node is disabled, or a pending button. |
 | 111 | `disabled_opacity` | `count` | 5 | How opaque the node and all in it are, 0 to 100 percent, while the node is disabled, or a pending button. |
 | 113 | `toggles` | `string` | 5 | The `key` of the node a disclosure shows and hides. Every disclosure must have one, and it names one node of the page that is not the disclosure itself, nor around it, nor another disclosure's. |
+| 115 | `quiet_time` | `count` | 5 | How long, in milliseconds, the user must not have typed before a text input with `report` `edit` reports what they typed (at once when absent). At most `max_quiet_time`. |
 
 Enumerated values:
 
@@ -666,6 +668,8 @@ States a node's look may differ in (section 16), each with a property `<state>_<
 | `hover` | The pointer is over it. |
 | `pressed` | The pointer is pressed on it. |
 | `disabled` | The user cannot use it: it is disabled, or a button that is pending. No other state applies then. |
+
+The longest `quiet_time` (section 16) is 10000 milliseconds.
 
 <!-- end of vocabulary -->
 
@@ -848,7 +852,7 @@ carries; a radio group's chooses none.
 
 | The user | Sent | Unless |
 |---|---|---|
-| edits a text input | a `value` when its `report` is `edit` | it is disabled or read-only, the text is longer than `max_length` characters or `max_input_bytes`, or holds a line break in a single-line input: refused, with the text as it was |
+| edits a text input | a `value` when its `report` is `edit`, after its `quiet_time` if it has one (section 16) | it is disabled or read-only, the text is longer than `max_length` characters or `max_input_bytes`, or holds a line break in a single-line input: refused, with the text as it was |
 | leaves a text input, or presses Enter in a single-line one | a `value` when its `report` is `done` and it changed since the last one | |
 | presses Enter in a single-line input | then its form's `submit` | the form has no submitting button that is neither disabled nor pending |
 | flips a checkbox or switch, or chooses another option | a `change` | it is disabled |
@@ -1034,3 +1038,35 @@ the page takes no part.
 
 A reader that does not know a disclosure draws its label in a box and shows what it toggles. The
 HTML without the shell does the same, with a button that does nothing.
+
+### Quiet time
+
+A text input that reports each edit (`report` `edit`) may declare a `quiet_time` in milliseconds:
+its `value` is then sent when the user has not typed for that long, once, with the text and the
+count it has by then. A page that searches as the user types asks once for each pause and not once
+for each letter.
+
+- **It is sent at once** when the user is done with the input: it loses the focus (to another node,
+  or because it was hidden), or they press Enter in it.
+- **It comes before what the user does next.** Anything else the page hears of (a click, a `change`,
+  a `submit`) sends the report that waits first, so the page hears what happened in the order it
+  happened, and a `submit` never carries a text the page was not told of. What the page does not hear
+  of leaves it waiting.
+- **While an input method composes** in the input nothing is due: the user is typing.
+- **When it is due is worked out from the last edit whenever it is asked**, with what the tree says
+  then: a page that takes the quiet time away, or disables the input, has the report due at once; one
+  that changes `report` has none due.
+- **Only the input the user is in waits**, so at most one report does. A reader that has no clock,
+  and one whose page's code has not started, holds nothing back for it: the first reports each edit,
+  the second one report when the code starts.
+- **It comes before the queue** of section 14, not in place of it. A report that is due goes into the
+  queue as any `value` does: while the page is busy it takes the place of an older one of the same
+  input there. So a slow page with a quiet time still gets one report, the newest, and the quiet time
+  is not counted again.
+
+On an input that reports another way, and on any other element, a `quiet_time` does nothing. A
+reader that does not know it reports each edit.
+
+`Controls::tick` takes the reader's time and returns the report that is due, and
+`Controls::next_report` says when one will be: neither the controls nor anything under them reads a
+clock.

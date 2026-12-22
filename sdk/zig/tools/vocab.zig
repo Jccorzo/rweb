@@ -183,6 +183,7 @@ fn behaviours(w: *std.Io.Writer, root: std.json.ObjectMap) GenError!void {
         for (styles) |style| try w.print("    .{s}_{s},\n", .{ try name(s), try string(style) });
     }
     try w.writeAll("};\n\n");
+    try w.print("/// The longest `quiet_time` a text input may ask for, in milliseconds.\npub const max_quiet_time: u32 = {d};\n\n", .{try integer(try field(b, "max_quiet_time"))});
 }
 
 /// The Zig type of a property of vocabulary type `ty`.

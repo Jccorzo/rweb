@@ -77,6 +77,8 @@ struct Behaviours {
     states: Vec<(String, String)>,
     /// The style properties each state may set.
     state_styles: Vec<String>,
+    /// The longest quiet time of a text input, in milliseconds.
+    max_quiet_time: u32,
 }
 
 fn behaviours(root: &Json) -> Behaviours {
@@ -90,6 +92,7 @@ fn behaviours(root: &Json) -> Behaviours {
             .map(|s| (string(s, "name", what), string(s, "doc", what)))
             .collect(),
         state_styles: strings(b, "state_styles", what),
+        max_quiet_time: number(b, "max_quiet_time", what),
     }
 }
 
@@ -697,6 +700,15 @@ fn state_enum(out: &mut String, b: &Behaviours) {
     writeln!(out, "            _ => None,\n        }}\n    }}\n}}\n").unwrap();
 }
 
+fn behaviour_bounds(out: &mut String, b: &Behaviours) {
+    writeln!(
+        out,
+        "/// The longest `quiet_time` a text input may ask for, in milliseconds (`docs/VIEW.md`, section\n/// 16).\npub const MAX_QUIET_TIME: u32 = {};\n",
+        b.max_quiet_time
+    )
+    .unwrap();
+}
+
 fn generate_rust(v: &Vocabulary) -> String {
     let mut out = String::new();
     out.push_str(
@@ -776,6 +788,7 @@ fn generate_rust(v: &Vocabulary) -> String {
     }
 
     state_enum(&mut out, &v.behaviours);
+    behaviour_bounds(&mut out, &v.behaviours);
 
     // The value types properties use, in first use.
     let mut types: Vec<String> = vec![
@@ -1161,6 +1174,12 @@ fn docs_behaviours(out: &mut String, b: &Behaviours) {
     for (s, doc) in &b.states {
         writeln!(out, "| `{s}` | {} |", md(doc)).unwrap();
     }
+    writeln!(
+        out,
+        "\nThe longest `quiet_time` (section 16) is {} milliseconds.",
+        b.max_quiet_time
+    )
+    .unwrap();
 }
 
 // ---- the assigned tags ----------------------------------------------------------------------

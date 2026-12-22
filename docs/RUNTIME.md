@@ -287,6 +287,10 @@ What an embedder does for these pages:
 - **A timer.** The runtime has no clock, so `Runtime::set_timer` gives it one; with it an answer,
   counted from sending the request to its last record, is bounded by `server_answer_time`. Without
   it only the fetcher's own timeouts apply.
+- **A clock**, for these pages and for a guest's: a text input's quiet time (`docs/VIEW.md`,
+  section 16) is counted by `Runtime::with_clock`. `GuestDriver::next_report` says how long is left
+  of the report that waits, and `GuestDriver::tick`, called when it passed, queues it. Without a
+  clock such an input reports each edit.
 - **`ServerGone`.** The rule of a stale module: `rweb_host::guest::stale_step` says whether to
   load the page again (once per navigation, with the notice `STARTED_AGAIN`) or to leave it as
   it is (`NOT_LIVE`). Before it loads the page again it keeps the last frame and its controls;

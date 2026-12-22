@@ -56,6 +56,7 @@ interface Vocabulary {
 interface Behaviours {
   states: { name: string; doc: string }[];
   styles: string[];
+  maxQuietTime: number;
 }
 
 class VocabularyError extends Error {}
@@ -126,7 +127,7 @@ function readBehaviours(v: unknown, properties: readonly { name: string }[]): Be
       if (!properties.some((p) => p.name === `${s.name}_${style}`)) fail(`state \`${s.name}\` has no property \`${s.name}_${style}\``);
     }
   }
-  return { states, styles };
+  return { states, styles, maxQuietTime: u32(v["max_quiet_time"], "`max_quiet_time`") };
 }
 
 /** Reads and checks the vocabulary file's text. */
@@ -324,6 +325,8 @@ function behavioursTables(b: Behaviours): string {
   out += `export const STATES = ${JSON.stringify(b.states.map((s) => s.name)).replaceAll(",", ", ")} as const;\n`;
   out += doc("The style properties each state may set, each by a property `<state>_<style>`.");
   out += `export const STATE_STYLES = ${JSON.stringify(b.styles).replaceAll(",", ", ")} as const;\n`;
+  out += doc("The longest `quiet_time` a text input may ask for, in milliseconds.");
+  out += `export const MAX_QUIET_TIME = ${b.maxQuietTime};\n`;
   return out;
 }
 

@@ -20,7 +20,7 @@ use std::sync::OnceLock;
 
 use proptest::prelude::*;
 use rweb_view::url::Url;
-use rweb_view::vocab::State;
+use rweb_view::vocab::{MAX_QUIET_TIME, State};
 use rweb_view::{
     Color, Desc, DescContent, Element, Length, Limits, NodeId, NodeKind, Op, Prop, PropEntry,
     Props, Tree, Value, parse_ops,
@@ -197,6 +197,7 @@ fn value(ty: &str, names: &[String], prop: Prop) -> BoxedStrategy<Value> {
         "count" if State::ALL.iter().any(|s| s.opacity() == prop) => {
             (0u32..=100).prop_map(Value::Count).boxed()
         }
+        "count" if prop == Prop::QuietTime => (0..=MAX_QUIET_TIME).prop_map(Value::Count).boxed(),
         // Integers of every length the encoding has.
         "count" => prop_oneof![
             any::<u32>(),

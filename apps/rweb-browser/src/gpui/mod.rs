@@ -338,6 +338,9 @@ struct TabUi {
     /// The wait before fetching ahead the links in view, once a page loaded: cancelled by the
     /// next navigation.
     idle: Option<Task<()>>,
+    /// The wait until the report of a text input of the page is due, while one waits for its
+    /// quiet time: replaced (so cancelled) whenever what is left may have changed.
+    report: Option<Task<()>>,
     /// The text fields of the interactive page shown.
     inputs: page::PageInputs,
     /// The images of the page shown.
@@ -352,6 +355,7 @@ struct TabUi {
 impl TabUi {
     /// Forgets what belongs to a page: it was left, or none is shown.
     fn page_left(&mut self) {
+        self.report = None;
         self.inputs.clear();
         self.images.clear();
     }
@@ -731,6 +735,7 @@ impl BrowserWindow {
                     nav: None,
                     hover: None,
                     idle: None,
+                    report: None,
                     inputs: page::PageInputs::default(),
                     images: images::PageImages::default(),
                     texts: TextViews::new(window),
@@ -1122,7 +1127,31 @@ impl BrowserWindow {
             self.before_leaving(id, cx);
             self.run_nav(id, nav, cx);
         }
+        self.await_report(id, cx);
         cx.notify();
+    }
+
+    /// Has the report that waits for its quiet time in the page of tab `id` sent once it is due.
+    /// Called after everything that can change when that is: what the user does, and what the
+    /// page draws. The tab alone knows what is due.
+    fn await_report(&mut self, id: u64, cx: &mut Context<Self>) {
+        let tab = self.tabs.index_of(id).and_then(|i| self.tabs.all().get(i));
+        let left = tab.and_then(BrowserTab::next_report);
+        let Some(ui) = self.ui.get_mut(&id) else {
+            return;
+        };
+        ui.report = left.map(|left| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(left).await;
+                let _ = this.update(cx, |w, cx| {
+                    let tab = w.tabs.index_of(id).and_then(|i| w.tabs.all().get(i));
+                    if let Some(tasks) = tab.and_then(BrowserTab::report_due) {
+                        w.run_tasks(id, tasks, cx);
+                    }
+                    w.await_report(id, cx);
+                });
+            })
+        });
     }
 
     fn run_tasks(&mut self, id: u64, tasks: Tasks, cx: &mut Context<Self>) {
@@ -1186,6 +1215,7 @@ impl BrowserWindow {
             self.before_leaving(id, cx);
             self.run_nav(id, nav, cx);
         }
+        self.await_report(id, cx);
         self.check_smoke_click(cx);
         cx.notify();
     }

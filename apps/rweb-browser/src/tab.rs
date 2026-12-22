@@ -99,6 +99,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use rweb::data::PageData;
 use rweb_flow::fenwick::ScrollAnchor;
@@ -2206,6 +2207,19 @@ impl BrowserTab {
             tab: None,
             future: Box::pin(async { Ok(Vec::new()) }),
         }
+    }
+
+    /// How long from now the report that waits for its text input's quiet time is due
+    /// ([`GuestDriver::next_report`](rweb_runtime::guest::GuestDriver::next_report)); `None`
+    /// when none waits. The window has a timer for it, and calls [`BrowserTab::report_due`] when
+    /// it passes.
+    pub fn next_report(&self) -> Option<Duration> {
+        self.guest_page()?.driver().next_report()
+    }
+
+    /// Hands the page the report that waited, if it is due, and returns the tasks that wakes.
+    pub fn report_due(&self) -> Option<Tasks> {
+        self.guest_page()?.driver().tick().then(|| self.tasks())
     }
 
     /// A batch of tasks of runtime tab `tab` ended with `result`: their diagnostics are kept

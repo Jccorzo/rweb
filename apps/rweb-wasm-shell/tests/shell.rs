@@ -857,6 +857,8 @@ struct TestPlatform {
     link: Rc<TestLink>,
     /// The browser keeps no session marks.
     unmarkable: Cell<bool>,
+    /// What its clock says, once the test sets it.
+    now: Cell<Option<Duration>>,
 }
 
 impl TestPlatform {
@@ -864,6 +866,7 @@ impl TestPlatform {
         Rc::new(Self {
             link: TestLink::new(router.clone()),
             unmarkable: Cell::new(false),
+            now: Cell::new(None),
             router,
             engine: Rc::new(WasmtimeEngine::new().unwrap()),
             modules: RefCell::new(HashMap::new()),
@@ -1014,6 +1017,10 @@ impl Platform for TestPlatform {
 
     fn log(&self, line: &str) {
         self.logs.borrow_mut().push(line.to_owned());
+    }
+
+    fn now(&self) -> Option<Duration> {
+        self.now.get()
     }
 }
 
@@ -1737,7 +1744,8 @@ struct TestLink {
     router: RefCell<axum::Router>,
     fates: RefCell<VecDeque<Fate>>,
     sent: RefCell<Vec<Sent>>,
-    timers: RefCell<Vec<tokio::sync::oneshot::Sender<()>>>,
+    /// Those handed out, each with how long it is.
+    timers: RefCell<Vec<(Duration, tokio::sync::oneshot::Sender<()>)>>,
     /// The leaves on their way.
     leaving: RefCell<Vec<tokio::task::JoinHandle<()>>>,
 }
@@ -1766,7 +1774,7 @@ impl TestLink {
 
     /// The timers handed out pass.
     fn time_passes(&self) {
-        for timer in self.timers.borrow_mut().drain(..) {
+        for (_, timer) in self.timers.borrow_mut().drain(..) {
             let _ = timer.send(());
         }
     }
@@ -1910,9 +1918,9 @@ impl ServerLink for TestLink {
         })
     }
 
-    fn after(&self, _: Duration) -> Option<LocalFuture<()>> {
+    fn after(&self, time: Duration) -> Option<LocalFuture<()>> {
         let (passes, passed) = tokio::sync::oneshot::channel();
-        self.timers.borrow_mut().push(passes);
+        self.timers.borrow_mut().push((time, passes));
         Some(Box::pin(async move {
             if passed.await.is_err() {
                 std::future::pending::<()>().await;
@@ -3682,5 +3690,169 @@ fn a_disclosure_does_not_wait_for_room_in_the_guest_s_queue() {
             held.await;
             assert_eq!(!s.hides("panel"), moves, "{report:?}");
         }
+    });
+}
+
+// ---- the quiet time of a text input ---------------------------------------------------------
+
+/// A page of an input `find` (2) that reports each edit once the user paused for `quiet`
+/// milliseconds, and a clickable box `act` (3).
+fn paused(quiet: u32) -> Vec<Desc> {
+    vec![
+        keyed(
+            Element::TextInput,
+            "find",
+            vec![
+                (Prop::Report, Value::Report(Report::Edit)),
+                (Prop::QuietTime, Value::Count(quiet)),
+            ],
+            DescContent::Text(String::new()),
+        ),
+        keyed(
+            Element::Box,
+            "act",
+            vec![(Prop::Clickable, Value::Bool(true))],
+            DescContent::Children(vec![]),
+        ),
+    ]
+}
+
+impl Setup {
+    /// The clock says `ms`.
+    fn at(&self, ms: u64) {
+        self.platform.now.set(Some(Duration::from_millis(ms)));
+    }
+
+    /// How long each timer that runs was asked for, in milliseconds.
+    fn timers(&self) -> Vec<u128> {
+        let timers = self.platform.link.timers.borrow();
+        let run = timers.iter().filter(|(_, timer)| !timer.is_closed());
+        run.map(|(time, _)| time.as_millis()).collect()
+    }
+
+    /// How often the guest was called.
+    fn calls(&self) -> u64 {
+        self.shell.driver().unwrap().calls()
+    }
+}
+
+#[test]
+fn typing_has_one_timer_and_the_guest_hears_of_it_once_the_user_paused() {
+    run(async {
+        let s = form_page(paused(300), "set 2 label=\"heard\"").await;
+        s.at(1000);
+        assert!(s.shell.act(Action::Focus(s.id("find"))).is_none());
+        let timer = s.types("find", "a").expect("a timer");
+        let timer = tokio::task::spawn_local(timer);
+        until("it runs", || s.timers() == [300]).await;
+        s.at(1200);
+        assert!(s.types("find", "ab").is_none(), "it runs already");
+        // It passes: the user typed since, so it goes on for what is left.
+        s.at(1300);
+        s.platform.link.time_passes();
+        until("it goes on", || s.timers() == [200]).await;
+        assert_eq!(s.calls(), 1, "the start");
+        s.at(1500);
+        s.platform.link.time_passes();
+        timer.await.unwrap();
+        assert_eq!(s.calls(), 2);
+        assert_eq!(s.attr("find", "aria-label").as_deref(), Some("heard"));
+        // What is typed next has a timer of its own, and leaving the input needs none.
+        let timer = s.types("find", "abc").expect("a timer");
+        let timer = tokio::task::spawn_local(timer);
+        until("it runs", || s.timers() == [300]).await;
+        work(s.shell.act(Action::Blur)).await;
+        assert_eq!(s.calls(), 3);
+        s.at(1800);
+        s.platform.link.time_passes();
+        timer.await.unwrap();
+        assert_eq!((s.calls(), s.timers()), (3, vec![]));
+    });
+}
+
+#[test]
+fn a_report_that_is_due_does_not_wait_for_the_guest_that_is_busy_with_another() {
+    run(async {
+        let s = form_page(paused(300), "set 2 label=\"heard\"").await;
+        s.at(0);
+        assert!(s.shell.act(Action::Focus(s.id("find"))).is_none());
+        // Never asked for: the page's next edit finds the first one overdue.
+        drop(s.types("find", "a").expect("a timer"));
+        s.at(400);
+        let all = s.types("find", "ab").expect("the guest runs, and a timer");
+        let all = tokio::task::spawn_local(all);
+        until("the first was sent", || s.calls() == 2).await;
+        assert_eq!(s.timers(), [300]);
+        s.at(700);
+        s.platform.link.time_passes();
+        all.await.unwrap();
+        assert_eq!(s.calls(), 3);
+    });
+}
+
+/// A page of an input `name` that waits for a quiet time, run by its server.
+fn pausing_page(_: &PageArgs, _: &mut Window, _: &mut App) -> Result<Div, PageError> {
+    Ok(div().child(
+        text_input(String::new())
+            .id("name")
+            .report(rweb::prelude::Report::Edit)
+            .quiet_time(Duration::from_millis(300))
+            .on_input(|_, _, _| {}),
+    ))
+}
+
+#[test]
+fn a_page_left_while_its_timer_runs_sends_nothing() {
+    run(async {
+        let tab = Tab::at(PATH, pausing_page);
+        let s = tab.live().await;
+        s.at(0);
+        assert!(s.shell.act(Action::Focus(s.id("name"))).is_none());
+        let timer = s.types("name", "A").expect("a timer");
+        let timer = tokio::task::spawn_local(timer);
+        until("it runs", || s.timers() == [300]).await;
+        s.shell.hide();
+        s.at(300);
+        tab.link().time_passes();
+        timer.await.unwrap();
+        assert_eq!(tab.link().exchange(), []);
+    });
+}
+
+#[test]
+fn a_page_that_goes_elsewhere_is_told_of_no_report_after() {
+    run(async {
+        let s = setup(ok_guest(), PATH).await;
+        let start = Producer::new(Limits::DEFAULT)
+            .render(&Desc::boxed(Props::new(), paused(300)))
+            .unwrap()
+            .encode();
+        let mut out = Vec::new();
+        encode_batch(&mut out, BatchKind::Snapshot, &start);
+        let go = Command::Navigate {
+            target: "/orders/2".into(),
+        };
+        // It asks once: the answer is an input too.
+        let once = "(if (i32.load (i32.const 0)) (then (return (i32.const 0))))
+                    (i32.store (i32.const 0) (i32.const 1))";
+        let asks = with_request(Vec::new(), 1, go);
+        let module = hostile("", &out, once, &asks, MEMORY);
+        let boot = boot_with(&s, &[Capability::Navigator], &module);
+        s.shell.boot(Some(&boot), PATH).unwrap().await;
+        s.at(0);
+        let (find, act) = (NodeId::new(2).unwrap(), NodeId::new(3).unwrap());
+        assert!(s.shell.act(Action::Focus(find)).is_none());
+        let clicked = s.shell.click(act).expect("the guest runs");
+        let text = "a".to_owned();
+        let timer = s.shell.act(Action::Edit { node: find, text });
+        let timer = tokio::task::spawn_local(timer.expect("a timer"));
+        until("it runs", || s.timers() == [300]).await;
+        clicked.await;
+        assert_eq!(s.shell.state(), ShellState::Leaving("/orders/2".into()));
+        let calls = s.calls();
+        s.at(300);
+        s.platform.link.time_passes();
+        timer.await.unwrap();
+        assert_eq!(s.calls(), calls);
     });
 }

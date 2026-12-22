@@ -282,6 +282,8 @@ export const PROPERTIES = {
   disabled_opacity: { tag: 111, level: 5, type: "count" },
   /** The `key` of the node a disclosure shows and hides. Every disclosure must have one, and it names one node of the page that is not the disclosure itself, nor around it, nor another disclosure's. */
   toggles: { tag: 113, level: 5, type: "string" },
+  /** How long, in milliseconds, the user must not have typed before a text input with `report` `edit` reports what they typed (at once when absent). At most `max_quiet_time`. */
+  quiet_time: { tag: 115, level: 5, type: "count" },
 } as const;
 
 /** The name of a property. */
@@ -403,6 +405,8 @@ export interface PropValues {
   disabled_opacity: number;
   /** The `key` of the node a disclosure shows and hides. Every disclosure must have one, and it names one node of the page that is not the disclosure itself, nor around it, nor another disclosure's. */
   toggles: string;
+  /** How long, in milliseconds, the user must not have typed before a text input with `report` `edit` reports what they typed (at once when absent). At most `max_quiet_time`. */
+  quiet_time: number;
 }
 
 /** The events: record tags of an event sequence, which readers send back. */
@@ -448,3 +452,5 @@ export const COMMANDS = {
 export const STATES = ["focus", "hover", "pressed", "disabled"] as const;
 /** The style properties each state may set, each by a property `<state>_<style>`. */
 export const STATE_STYLES = ["background", "text_color", "border_color", "opacity"] as const;
+/** The longest `quiet_time` a text input may ask for, in milliseconds. */
+export const MAX_QUIET_TIME = 10000;

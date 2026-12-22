@@ -318,7 +318,7 @@ insert 1 2 300
         },
         Source {
             file: "11-behaviours.json",
-            about: "What a page declares and the browser carries out (docs/VIEW.md, section 16), in the canonical order; then what a reader refuses: an opacity past a hundred percent, and a disclosure that toggles no node, text, itself, what is around it, one of two nodes with the key, or what another toggles. Then the same page as a reader sees it that does not know the level: the same bytes with each of the level's elements and properties under a tag no level has; the last step shows the tree still takes patches.",
+            about: "What a page declares and the browser carries out (docs/VIEW.md, section 16), in the canonical order; then what a reader refuses: an opacity past a hundred percent, and a disclosure that toggles no node, text, itself, what is around it, one of two nodes with the key, or what another toggles, and a quiet time over its bound. Then the same page as a reader sees it that does not know the level: the same bytes with each of the level's elements and properties under a tag no level has; the last step shows the tree still takes patches.",
             steps: vec![
                 Step {
                     name: "a page that declares them",
@@ -342,7 +342,9 @@ insert 1 2 300
                 ),
                 patch("a disclosure in a button", "insert 2 0 4"),
                 patch("a disclosure without a node", "clear 4 toggles"),
+                patch("a quiet time over its bound", "set 8 quiet_time=10001"),
                 patch("a hundred percent", "set 2 hover_opacity=100"),
+                patch("the longest quiet time", "set 8 quiet_time=10000"),
                 Step {
                     name: "the page for a reader that does not know the level",
                     snapshot: true,
@@ -377,6 +379,9 @@ insert 1 2 6
 create 7 text
 text 7 "By road"
 insert 6 0 7
+create 8 text_input fallback=text
+set 8 name="find" report=edit quiet_time=300
+insert 1 3 8
 "#;
 
 const BEHAVIOURS_UNKNOWN: &str = r#"
@@ -401,6 +406,9 @@ insert 1 2 6
 create 7 text
 text 7 "By road"
 insert 6 0 7
+create 8 text_input fallback=text
+set 8 name="find" report=edit ?1115=x"ac02"
+insert 1 3 8
 "#;
 
 const TEXT: &str = r#"

@@ -1,8 +1,10 @@
 //! What a page declares and the browser carries out (`docs/VIEW.md`, section 16): what a tree
 //! accepts of it, and what a reader makes of it. One test per rule: each fails without its code.
 
+use std::time::Duration;
+
 use rweb_view::behaviour::{StateStyle, ToggleError, unusable};
-use rweb_view::vocab::State;
+use rweb_view::vocab::{MAX_QUIET_TIME, State};
 use rweb_view::{
     Action, BatchKind, Color, ControlError, ControlValue, Controls, Element, Error, ErrorKind,
     Event, Focus, Limits, NodeId, NodeKind, Op, Phase, Prop, PropEntry, Props, Tree, Write, encode,
@@ -631,6 +633,283 @@ fn a_disclosure_is_a_button_and_its_html_hides_nothing() {
     );
 }
 
+// ---- the quiet time of a text input ---------------------------------------------------------
+
+/// A form of a text input that waits for a quiet time (2), one that does not (3), a button (4), a
+/// disabled one (5), one that submits (6), a checkbox (7), and an open disclosure (8) of a box (9)
+/// with another input that waits (10).
+const TYPED: &str = r#"
+create 1 form fallback=box
+set 1 key="search"
+root 1
+create 2 text_input fallback=text
+set 2 name="q" report=edit quiet_time=300
+insert 1 0 2
+create 3 text_input fallback=text
+set 3 name="r" report=edit
+insert 1 1 3
+create 4 button fallback=box
+set 4 clickable=true
+insert 1 2 4
+create 5 button fallback=box
+set 5 clickable=true disabled=true
+insert 1 3 5
+create 6 button fallback=box
+set 6 submits=true
+insert 1 4 6
+create 7 checkbox fallback=box
+insert 1 5 7
+create 8 disclosure fallback=box
+set 8 checked=true toggles="more"
+insert 1 6 8
+create 9 box
+set 9 key="more"
+insert 1 7 9
+create 10 text_input fallback=text
+set 10 report=edit quiet_time=300
+insert 9 0 10
+"#;
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+impl Page {
+    /// The reader's clock says `at`, in milliseconds: the text reported then.
+    fn tick(&mut self, at: u64) -> Vec<(u32, u32, String)> {
+        let events = self.controls.tick(&self.tree, ms(at));
+        events.into_iter().map(value).collect()
+    }
+
+    /// The user types `text` in input `n`.
+    fn types(&mut self, n: u32, text: &str) -> Vec<(u32, u32, String)> {
+        let text = text.to_owned();
+        let events = self.act(Action::Edit { node: id(n), text }).unwrap();
+        events.into_iter().map(value).collect()
+    }
+
+    fn next(&self) -> Option<Duration> {
+        self.controls.next_report(&self.tree)
+    }
+
+    /// The page, at time 0, the user having typed `"ab"` in input `n`, which waits.
+    fn typed_in(n: u32) -> Self {
+        let mut p = Self::of(TYPED);
+        assert_eq!(p.tick(0), []);
+        p.act(Action::Focus(id(n))).unwrap();
+        assert_eq!(p.types(n, "ab"), []);
+        p
+    }
+}
+
+/// A value report's node, count and text.
+fn value(event: Event) -> (u32, u32, String) {
+    match event {
+        Event::Value { node, edits, value } => (node.get(), edits, value),
+        other => panic!("no report of a value: {other:?}"),
+    }
+}
+
+fn typed(n: u32, edits: u32, text: &str) -> (u32, u32, String) {
+    (n, edits, text.to_owned())
+}
+
+#[test]
+fn a_report_waits_until_the_user_has_not_typed_for_the_quiet_time_and_goes_once() {
+    let mut p = Page::typed_in(2);
+    assert_eq!(p.next(), Some(ms(300)));
+    assert_eq!(p.tick(299), []);
+    // Typing again starts it again.
+    assert_eq!(p.types(2, "abc"), []);
+    assert_eq!(p.next(), Some(ms(599)));
+    assert_eq!(p.tick(598), []);
+    // A clock that goes back is the one it was.
+    assert_eq!(p.tick(10), []);
+    assert_eq!(p.types(2, "abcd"), []);
+    assert_eq!(p.next(), Some(ms(898)));
+    assert_eq!(p.tick(898), [typed(2, 3, "abcd")]);
+    assert_eq!(p.next(), None);
+    assert_eq!(p.tick(5000), []);
+    assert_eq!(p.act(Action::Blur), Ok(vec![]));
+}
+
+#[test]
+fn what_the_page_hears_next_comes_after_the_report_that_waits() {
+    let reported = Event::Value {
+        node: id(2),
+        edits: 1,
+        value: "ab".into(),
+    };
+    for (action, kind) in [
+        (Action::Blur, None),
+        (Action::Focus(id(3)), None),
+        (Action::Enter(id(2)), Some("submit")),
+        (Action::Activate(id(6)), Some("submit")),
+        (Action::Activate(id(4)), Some("click")),
+        (Action::Toggle(id(7)), Some("change")),
+    ] {
+        let mut p = Page::typed_in(2);
+        let events = p.act(action.clone()).unwrap();
+        assert_eq!(events[0], reported, "{action:?}");
+        let rest: Vec<&str> = events[1..]
+            .iter()
+            .map(|e| match e {
+                Event::Submit { .. } => "submit",
+                Event::Click { .. } => "click",
+                Event::Change { .. } => "change",
+                _ => "another",
+            })
+            .collect();
+        assert_eq!(rest, Vec::from_iter(kind), "{action:?}");
+        // It went: nothing waits, and nothing goes twice.
+        assert_eq!(p.next(), None, "{action:?}");
+        assert_eq!(p.tick(1000), [], "{action:?}");
+    }
+    // Enter where no button submits is still the end of typing.
+    let mut p = Page::typed_in(2);
+    p.patch("remove 6").unwrap();
+    assert_eq!(p.act(Action::Enter(id(2))), Ok(vec![reported]));
+}
+
+#[test]
+fn what_the_page_does_not_hear_leaves_the_report_waiting() {
+    let mut p = Page::typed_in(2);
+    // Opened and closed without the page, and what the page refuses.
+    assert_eq!(p.act(Action::Toggle(id(8))), Ok(vec![]));
+    let disabled = p.act(Action::Activate(id(5)));
+    assert_eq!(disabled, Err(ControlError::Disabled(id(5))));
+    assert_eq!(p.act(Action::Focus(id(2))), Ok(vec![]));
+    assert_eq!(p.next(), Some(ms(300)));
+    // A disclosure that hides the input ends the typing in it.
+    let mut p = Page::typed_in(10);
+    let events = p.act(Action::Toggle(id(8))).unwrap();
+    assert_eq!(
+        Vec::from_iter(events.into_iter().map(value)),
+        [typed(10, 1, "ab")]
+    );
+    assert_eq!(p.next(), None);
+}
+
+#[test]
+fn nothing_is_reported_while_an_input_method_composes() {
+    let mut p = Page::typed_in(2);
+    let compose = |active| Action::Compose {
+        node: id(2),
+        active,
+    };
+    p.act(compose(true)).unwrap();
+    assert_eq!(p.next(), None);
+    assert_eq!(p.tick(400), []);
+    // It ended without a text: what waited is due.
+    p.act(compose(false)).unwrap();
+    assert_eq!(p.tick(400), [typed(2, 1, "ab")]);
+}
+
+#[test]
+fn a_report_that_waits_follows_what_the_page_declares_now() {
+    // The quiet time is gone, or the input can no longer have the focus: nobody waits for it.
+    for change in [
+        "clear 2 quiet_time",
+        "set 2 disabled=true",
+        "set 2 quiet_time=0",
+    ] {
+        let mut p = Page::typed_in(2);
+        p.patch(change).unwrap();
+        assert_eq!(p.next(), Some(ms(0)), "{change}");
+        assert_eq!(p.tick(1), [typed(2, 1, "ab")], "{change}");
+    }
+    // Typing on then is one report, the newest.
+    let mut p = Page::typed_in(2);
+    p.patch("clear 2 quiet_time").unwrap();
+    assert_eq!(p.types(2, "abc"), [typed(2, 2, "abc")]);
+    // Another input under the same id is one nobody typed in.
+    let mut p = Page::typed_in(2);
+    p.apply(
+        BatchKind::Snapshot,
+        "create 2 text_area fallback=text\nset 2 report=edit quiet_time=300\nroot 2",
+    )
+    .unwrap();
+    assert_eq!(p.next(), None);
+    // A longer one counts from the same edit.
+    let mut p = Page::typed_in(2);
+    p.patch("set 2 quiet_time=1000").unwrap();
+    assert_eq!(p.next(), Some(ms(1000)));
+    // It reports another way, or is gone.
+    for (change, on_blur) in [
+        ("set 2 report=done", vec![typed(2, 1, "ab")]),
+        ("clear 2 report", vec![]),
+        ("remove 2", vec![]),
+    ] {
+        let mut p = Page::typed_in(2);
+        p.patch(change).unwrap();
+        assert_eq!(p.next(), None, "{change}");
+        assert_eq!(p.tick(1000), [], "{change}");
+        let left = p.act(Action::Blur).unwrap();
+        assert_eq!(
+            Vec::from_iter(left.into_iter().map(value)),
+            on_blur,
+            "{change}"
+        );
+        assert_eq!(p.next(), None, "{change}");
+    }
+    // What the page writes meanwhile saw none of it, and is dropped.
+    let mut p = Page::typed_in(2);
+    assert_eq!(p.patch("text 2 \"page\"").unwrap(), [(id(2), Write::Stale)]);
+    assert_eq!(p.tick(300), [typed(2, 1, "ab")]);
+}
+
+#[test]
+fn an_input_nobody_waits_for_reports_at_once() {
+    // No quiet time, not the one the user is in, and a reader that never said what time it is.
+    let mut p = Page::of(TYPED);
+    p.tick(0);
+    p.act(Action::Focus(id(3))).unwrap();
+    assert_eq!(p.types(3, "a"), [typed(3, 1, "a")]);
+    assert_eq!(p.types(2, "a"), [typed(2, 1, "a")]);
+    let mut p = Page::of(TYPED);
+    p.act(Action::Focus(id(2))).unwrap();
+    assert_eq!(p.types(2, "a"), [typed(2, 1, "a")]);
+}
+
+#[test]
+fn what_was_typed_before_the_page_runs_does_not_wait() {
+    let mut p = Page::with(TYPED, Controls::waiting());
+    p.tick(0);
+    p.act(Action::Focus(id(2))).unwrap();
+    assert_eq!(p.types(2, "a"), []);
+    assert_eq!(p.next(), None);
+    let due = p.controls.takeover(&p.tree);
+    assert_eq!(
+        Vec::from_iter(due.into_iter().map(value)),
+        [typed(2, 1, "a")]
+    );
+    // From then on it does; and a page that is gone is told nothing, the one after it all.
+    assert_eq!(p.types(2, "ab"), []);
+    p.controls = p.controls.clone().without_page();
+    assert_eq!((p.next(), p.tick(1000)), (None, vec![]));
+    let due = p.controls.takeover(&p.tree);
+    assert_eq!(
+        Vec::from_iter(due.into_iter().map(value)),
+        [typed(2, 2, "ab")]
+    );
+}
+
+#[test]
+fn a_quiet_time_is_bounded() {
+    let mut t = page(TYPED);
+    let max = MAX_QUIET_TIME;
+    patch(&mut t, &format!("set 2 quiet_time={max}"), &Limits::DEFAULT).unwrap();
+    assert_eq!(
+        refused(&mut t, &format!("set 2 quiet_time={}", max + 1)),
+        ErrorKind::OutOfRange {
+            prop: Prop::QuietTime,
+            value: max + 1,
+            min: 0,
+            max
+        }
+    );
+}
+
 // ---- a reader of an earlier level -----------------------------------------------------------
 
 /// The operations that build `tree`, as a reader of a level before the behaviours reads them:
@@ -717,4 +996,19 @@ fn a_reader_that_does_not_know_a_disclosure_shows_its_label_and_what_it_toggles(
          <button data-rweb-node=\"11\" class=\"rweb-button\" type=\"button\"></button></div>"
     );
     assert_eq!(older.toggles().count(), 0);
+}
+
+#[test]
+fn a_reader_that_does_not_know_a_quiet_time_reports_each_edit() {
+    let mut p = Page::typed_in(2);
+    p.tree = as_older(&p.tree);
+    p.controls = Controls::new();
+    let snapshot = p.tree.snapshot();
+    let mut tree = Tree::new();
+    p.controls
+        .apply(&mut tree, BatchKind::Snapshot, &snapshot, &Limits::DEFAULT)
+        .unwrap();
+    p.tick(0);
+    p.act(Action::Focus(id(2))).unwrap();
+    assert_eq!(p.types(2, "a"), [typed(2, 1, "a")]);
 }

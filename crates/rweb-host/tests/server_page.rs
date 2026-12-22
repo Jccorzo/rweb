@@ -33,7 +33,7 @@ use rweb_protocol::{Capability, FrameLimits};
 use rweb_view::guest::answer::{AnswerRecord, ended};
 use rweb_view::guest::{Command, Input, Logs, Output, Request, Response, decode_input};
 use rweb_view::vocab::Outcome;
-use rweb_view::{BatchKind, NodeId, encode, parse_ops};
+use rweb_view::{Action, BatchKind, Event, Limits, NodeId, decode_events, encode, parse_ops};
 
 const TOKEN: &str = "a-token-of-the-test";
 const QUIET: AnswerRecord = AnswerRecord::End { busy: false };
@@ -1024,4 +1024,199 @@ fn a_page_opened_and_never_driven_can_still_be_left() {
     page.leave();
     assert!(live.link.left.borrow().is_empty());
     assert_eq!(live.stopped(), StopReason::ServerGone);
+}
+
+// ---- a text input's quiet time --------------------------------------------------------------
+
+/// The page's host with a clock the test turns by hand.
+#[derive(Default)]
+struct Clocked {
+    host: Host,
+    now: Cell<Duration>,
+}
+
+impl GuestHost for Clocked {
+    fn begin(&self, request: Request) -> Begun {
+        self.host.begin(request)
+    }
+
+    fn log(&self, _: Logs) {}
+
+    fn now(&self) -> Option<Duration> {
+        Some(self.now.get())
+    }
+}
+
+/// A started page of a text input that reports each edit once the user paused (2), and a button
+/// (3); its host has a clock, and `limits` bound its queue.
+struct Typed {
+    link: Rc<Link>,
+    host: Rc<Clocked>,
+    driver: Rc<GuestDriver>,
+}
+
+const TYPED: &str = "create 1 box\ncreate 2 text_input fallback=text\n\
+                     set 2 report=edit quiet_time=300\ninsert 1 0 2\n\
+                     create 3 button fallback=box\nset 3 clickable=true\ninsert 1 1 3\nroot 1";
+
+impl Typed {
+    fn open(limits: GuestLimits) -> Self {
+        let link = Rc::new(Link::default());
+        let start = ServerPageStart {
+            frame: ops(TYPED),
+            ..page_start(false)
+        };
+        let module = remote_module(link.clone(), start, ServerPageLimits::of(&limits));
+        let host = Rc::new(Clocked::default());
+        let setup = GuestSetup {
+            page: PageId(1),
+            origin: "http://site.test".into(),
+            info: GuestPageInfo::default(),
+            granted: Vec::new(),
+            limits,
+            max_input_bytes: 1 << 20,
+        };
+        let driver = Rc::new(GuestDriver::compiled(module, setup, host.clone()));
+        run(driver.start());
+        assert_eq!(driver.act(Action::Focus(node(2))), Ok(true));
+        Self { link, host, driver }
+    }
+
+    fn at(&self, ms: u64) {
+        self.host.now.set(Duration::from_millis(ms));
+    }
+
+    fn types(&self, text: &str) {
+        let text = text.to_owned();
+        let edit = Action::Edit {
+            node: node(2),
+            text,
+        };
+        assert_eq!(self.driver.act(edit), Ok(true));
+    }
+
+    /// The next request is answered with what the returned pipe is fed.
+    fn answer(&self) -> Pipe {
+        let pipe = Pipe::default();
+        let answer = Script::Answer(200, Some(MEDIA_OUTPUT), pipe.clone());
+        self.link.script.borrow_mut().push_back(answer);
+        pipe
+    }
+
+    fn answer_with(&self, records: &[AnswerRecord]) {
+        let pipe = self.answer();
+        pipe.push(&bytes_of(records));
+        pipe.close();
+    }
+
+    /// The events each request carried.
+    fn events(&self) -> Vec<Vec<Event>> {
+        let sent = self.link.sent.borrow();
+        sent.iter()
+            .map(|r| {
+                let input = decode_input(&r.body).unwrap();
+                input
+                    .iter()
+                    .flat_map(|i| match i {
+                        Input::Events(bytes) => decode_events(bytes, &Limits::DEFAULT).unwrap(),
+                        _ => Vec::new(),
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+}
+
+fn value(edits: u32, text: &str) -> Event {
+    Event::Value {
+        node: node(2),
+        edits,
+        value: text.to_owned(),
+    }
+}
+
+#[test]
+fn typing_sends_one_report_once_the_user_paused() {
+    let page = Typed::open(GuestLimits::DEFAULT);
+    page.types("a");
+    page.at(200);
+    page.types("ab");
+    assert!(!page.driver.has_work());
+    assert_eq!(page.driver.next_report(), Some(Duration::from_millis(300)));
+    page.at(499);
+    assert_eq!(page.driver.next_report(), Some(Duration::from_millis(1)));
+    assert!(!page.driver.tick());
+    page.at(700);
+    assert_eq!(page.driver.next_report(), Some(Duration::ZERO));
+    assert!(page.driver.tick());
+    assert_eq!(page.driver.next_report(), None);
+    page.answer_with(&[QUIET]);
+    run(page.driver.settle());
+    assert_eq!(page.events(), [vec![value(2, "ab")]]);
+}
+
+#[test]
+fn a_report_that_is_due_goes_before_what_the_user_does_next() {
+    let page = Typed::open(GuestLimits::DEFAULT);
+    page.types("a");
+    // Nobody called `tick`: the next action does.
+    page.at(400);
+    page.types("ab");
+    assert!(page.driver.click(node(3)));
+    page.answer_with(&[QUIET]);
+    run(page.driver.settle());
+    // The queue holds one value of an input, the newest; the click is after it.
+    let click = Event::Click { node: node(3) };
+    assert_eq!(page.events(), [vec![value(2, "ab"), click]]);
+}
+
+#[test]
+fn a_report_that_is_due_while_the_page_is_busy_takes_the_older_one_s_place_and_finds_room() {
+    let page = Typed::open(GuestLimits {
+        max_queued_events: 1,
+        ..GuestLimits::DEFAULT
+    });
+    let first = page.answer();
+    assert!(page.driver.click(node(3)));
+    let driver = page.driver.clone();
+    let mut work: Work = Box::pin(async move { driver.settle().await });
+    assert!(poll_once(&mut work).is_none());
+    // The one place is taken; what is typed still finds room.
+    assert!(page.driver.click(node(3)));
+    for (at, text) in [(0, "a"), (300, "ab"), (600, "abc")] {
+        page.at(at);
+        page.types(text);
+        page.at(at + 300);
+        assert!(page.driver.tick(), "{text}");
+    }
+    page.answer_with(&[QUIET]);
+    first.push(&bytes_of(&[QUIET]));
+    assert!(poll_once(&mut work).is_some());
+    let click = Event::Click { node: node(3) };
+    let expected = [vec![click.clone()], vec![click, value(3, "abc")]];
+    assert_eq!(page.events(), expected);
+}
+
+#[test]
+fn what_the_page_draws_can_make_the_report_due() {
+    let page = Typed::open(GuestLimits::DEFAULT);
+    let first = page.answer();
+    assert!(page.driver.click(node(3)));
+    page.types("a");
+    let batch = (BatchKind::Patch, ops("clear 2 quiet_time"));
+    first.push(&bytes_of(&[output(batch, Vec::new()), QUIET]));
+    page.answer_with(&[QUIET]);
+    run(page.driver.settle());
+    let click = Event::Click { node: node(3) };
+    assert_eq!(page.events(), [vec![click], vec![value(1, "a")]]);
+}
+
+#[test]
+fn a_page_that_stopped_has_no_report_due() {
+    let page = Typed::open(GuestLimits::DEFAULT);
+    page.types("a");
+    assert!(page.driver.stop(StopReason::Ended));
+    page.at(400);
+    assert_eq!(page.driver.next_report(), None);
+    assert!(!page.driver.tick());
 }

@@ -998,6 +998,7 @@ fn range(prop: Prop, limits: &Limits) -> Option<(u32, u32)> {
         Prop::HoverOpacity | Prop::PressedOpacity | Prop::FocusOpacity | Prop::DisabledOpacity => {
             Some((0, 100))
         }
+        Prop::QuietTime => Some((0, crate::vocab::MAX_QUIET_TIME)),
         _ => None,
     }
 }

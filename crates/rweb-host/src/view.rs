@@ -4,6 +4,7 @@
 //! (a batch's encoding), whoever produced them: a guest or a server.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use rweb_view::{Action, Applied, BatchKind, ControlError, Controls, Event, Limits, Tree};
 
@@ -115,6 +116,16 @@ impl ViewReader {
     /// events to send the page.
     pub fn act(&mut self, action: Action) -> Result<Vec<Event>, ControlError> {
         self.controls.act(&self.tree, action, &self.limits)
+    }
+
+    /// The reader's clock says `now` ([`Controls::tick`]): returns the report that is due.
+    pub fn tick(&mut self, now: Duration) -> Vec<Event> {
+        self.controls.tick(&self.tree, now)
+    }
+
+    /// When the report that waits is due, on the same clock ([`Controls::next_report`]).
+    pub fn next_report(&self) -> Option<Duration> {
+        self.controls.next_report(&self.tree)
     }
 
     /// The page's logic takes over the frame shown ([`Controls::takeover`]): returns the

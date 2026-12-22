@@ -785,6 +785,14 @@ pub trait GuestHost {
     fn drawn(&self, tree: &Tree, applied: &Applied, kind: BatchKind) {
         let _ = (tree, applied, kind);
     }
+
+    /// The time now, by the embedder's clock (since a start of its own): what the quiet time of
+    /// a text input is counted by (`docs/VIEW.md`, section 16). `None`, the default, without a
+    /// clock: such an input then reports each edit. As [`GuestHost::drawn`], it must not call the
+    /// driver.
+    fn now(&self) -> Option<Duration> {
+        None
+    }
 }
 
 // ---- the page -------------------------------------------------------------------------------
@@ -1137,7 +1145,11 @@ impl GuestDriver {
     /// ([`GuestLimits::max_queued_events`]), a click, a toggle, a choice or Enter does nothing
     /// (`false`), so the page never misses a change the user sees; typing goes on, and so does
     /// opening and closing what the page does not hear of ([`reports_change`]).
+    ///
+    /// A report that waits for its input's quiet time and is due goes first
+    /// ([`GuestDriver::tick`]).
     pub fn act(&self, action: Action) -> Result<bool, ControlError> {
+        self.tick();
         let typing = matches!(
             action,
             Action::Edit { .. } | Action::Focus(_) | Action::Blur | Action::Compose { .. }
@@ -1172,6 +1184,44 @@ impl GuestDriver {
         inner.queue.push(events);
         inner.wake();
         Ok(true)
+    }
+
+    /// Queues the report that waited for its text input's quiet time, if it is due by the
+    /// embedder's clock ([`GuestHost::now`]); like any typing, it finds room in a full queue.
+    /// Returns whether it queued one: there is then [work](GuestDriver::has_work). An embedder
+    /// with a timer calls it once [`GuestDriver::next_report`] has passed.
+    pub fn tick(&self) -> bool {
+        let mut inner = self.inner.borrow_mut();
+        let queued = self.queue_due(&mut inner);
+        if queued {
+            inner.wake();
+        }
+        queued
+    }
+
+    /// [`GuestDriver::tick`], while the driver works.
+    fn queue_due(&self, inner: &mut Inner) -> bool {
+        let Some(now) = self.host.now() else {
+            return false;
+        };
+        let events = inner.reader.tick(now);
+        if events.is_empty() || inner.state.stopped().is_some() {
+            return false;
+        }
+        inner.queue.push(events);
+        true
+    }
+
+    /// How long from now the report that waits for its text input's quiet time is due: zero when
+    /// it is overdue, `None` when none waits. It changes with what the user does
+    /// ([`GuestDriver::act`]) and with what the page draws.
+    pub fn next_report(&self) -> Option<Duration> {
+        let inner = self.inner.borrow();
+        if inner.state.stopped().is_some() {
+            return None;
+        }
+        let due = inner.reader.next_report()?;
+        Some(due.saturating_sub(self.host.now()?))
     }
 
     /// Sets the limits the guest's later batches are applied with (by default the view
@@ -1526,6 +1576,8 @@ impl GuestDriver {
                     if inner.reader.controls().phase() == Phase::Waiting {
                         self.take_over(&mut inner);
                     }
+                    // What it drew may leave nothing to wait for.
+                    self.queue_due(&mut inner);
                 }
                 Shown::Kept { error, .. } | Shown::Failed { error, .. }
                     if kind == BatchKind::Snapshot =>

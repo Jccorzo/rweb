@@ -20,6 +20,7 @@
 use std::fmt;
 use std::num::NonZeroU32;
 use std::rc::Rc;
+use std::time::Duration;
 
 use rweb_protocol::Capability;
 use rweb_view::NodeId;
@@ -173,6 +174,10 @@ struct RuntimeHost {
 }
 
 impl GuestHost for RuntimeHost {
+    fn now(&self) -> Option<Duration> {
+        self.ctx.shared.now()
+    }
+
     fn begin(&self, request: Request) -> Begun {
         let number = request.number;
         let tab = &self.ctx;

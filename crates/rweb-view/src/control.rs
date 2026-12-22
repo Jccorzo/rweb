@@ -25,9 +25,17 @@
 //! What the user does reaches the controls as an [`Action`] ([`Controls::act`]), which
 //! returns the events to send: a value report as the input's `report` mode says, a change,
 //! a submit with every named control's state.
+//!
+//! An input that reports at each edit may ask for a **quiet time** (`docs/VIEW.md`, section 16):
+//! its report then waits until the user has not typed for that long. The controls have no clock:
+//! the reader says what time it is ([`Controls::tick`], which returns the report once it is due)
+//! and asks when to say it next ([`Controls::next_report`]). When a report is due is worked out
+//! from the time of the last edit whenever it is asked, never kept. A report that waits goes
+//! before anything else the user does that the page hears of, and with the focus.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::time::Duration;
 
 use crate::error::{Error, ErrorKind};
 use crate::event::Event;
@@ -517,6 +525,20 @@ pub struct Controls {
     controls: BTreeMap<NodeId, Control>,
     focus: Focus,
     phase: Phase,
+    /// The reader's time when it last said it; `None` when it never did, and then no report
+    /// waits.
+    now: Option<Duration>,
+    /// The report that waits for its input's quiet time: at most one, the input's the user types
+    /// in.
+    waits: Option<Waits>,
+}
+
+/// A text input's report that waits until the user has not typed for the input's quiet time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Waits {
+    node: NodeId,
+    /// When the last edit was.
+    since: Duration,
 }
 
 /// The state a producer gives node `id` of `tree`, a control of `kind`: its text, `checked`
@@ -592,6 +614,7 @@ impl Controls {
     pub fn clear(&mut self) {
         *self = Self {
             phase: self.phase,
+            now: self.now,
             ..Self::default()
         };
     }
@@ -602,6 +625,7 @@ impl Controls {
     pub fn without_page(self) -> Self {
         Self {
             phase: Phase::Waiting,
+            waits: None,
             ..self
         }
     }
@@ -920,6 +944,12 @@ impl Controls {
                 }
             }
         }
+        // A report waits only for a control that is there and has something to report.
+        self.waits = self.waits.filter(|w| {
+            self.controls
+                .get(&w.node)
+                .is_some_and(|c| c.edits > c.reported)
+        });
         // The focus leaves a node that went, or that cannot have it any more.
         if let Some(f) = self.focus.node()
             && !self.can_focus(tree, f)
@@ -1040,7 +1070,33 @@ impl Controls {
         Ok(Vec::new())
     }
 
+    /// [`Controls::act`] while a page runs: carries the action out, and before anything the page
+    /// hears of it, sends the report that waits. So the page hears what the user did in the order
+    /// they did it, and Enter, or leaving the input, sends the report at once.
     fn act_running(
+        &mut self,
+        tree: &Tree,
+        action: Action,
+        limits: &Limits,
+    ) -> Result<Vec<Event>, ControlError> {
+        let waited = self.waits.filter(|w| {
+            // Another edit of the same input: the wait starts again.
+            !matches!(&action, Action::Edit { node, .. } if *node == w.node)
+                && report_of(tree, w.node) == Report::Edit
+        });
+        let report = waited.and_then(|w| self.report_as_it_stands(w.node));
+        let done = matches!((&action, waited), (Action::Enter(n), Some(w)) if *n == w.node);
+        let mut events = self.carry_out(tree, action, limits)?;
+        if let (Some(w), Some(report)) = (waited, report)
+            && (done || !events.is_empty() || self.focus.node() != Some(w.node))
+        {
+            self.told(w.node);
+            events.insert(0, report);
+        }
+        Ok(events)
+    }
+
+    fn carry_out(
         &mut self,
         tree: &Tree,
         action: Action,
@@ -1144,15 +1200,75 @@ impl Controls {
             .checked_add(1)
             .ok_or(ControlError::TooManyEdits(node))?;
         c.value = ControlValue::Text(text);
-        if report == Report::Edit {
-            c.reported = c.edits;
-            return Ok(vec![Event::Value {
-                node,
-                edits: c.edits,
-                value: c.value.text().unwrap_or("").to_owned(),
-            }]);
+        if report != Report::Edit {
+            return Ok(Vec::new());
         }
-        Ok(Vec::new())
+        // Only the input the user is in waits: nothing would say that they are done with another.
+        if let Some(since) = self.now
+            && self.phase == Phase::Running
+            && self.focus.node() == Some(node)
+            && !quiet_time(tree, node).is_zero()
+        {
+            self.waits = Some(Waits { node, since });
+            return Ok(Vec::new());
+        }
+        Ok(self.report(node).into_iter().collect())
+    }
+
+    /// The reader's clock says `now` (the time since a start of its own; it never goes back).
+    /// Returns the report that waited for its quiet time, once it is due. The reader calls this
+    /// before each [`Controls::act`], and at [`Controls::next_report`].
+    pub fn tick(&mut self, tree: &Tree, now: Duration) -> Vec<Event> {
+        let now = self.now.map_or(now, |before| before.max(now));
+        self.now = Some(now);
+        match (self.waits, self.next_report(tree)) {
+            (Some(w), Some(due)) if due <= now => self.report(w.node).into_iter().collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// When the report that waits is due, on the reader's clock; `None` when none waits. What
+    /// `tree` says now counts: a page that took the quiet time away has the report due at once,
+    /// as has an input that lost the focus to what the page drew. None is due while an input
+    /// method composes in the input: the user is typing.
+    pub fn next_report(&self, tree: &Tree) -> Option<Duration> {
+        let w = self.waits?;
+        if report_of(tree, w.node) != Report::Edit || self.focus == Focus::Composing(w.node) {
+            return None;
+        }
+        Some(if self.focus.node() == Some(w.node) {
+            w.since.saturating_add(quiet_time(tree, w.node))
+        } else {
+            w.since
+        })
+    }
+
+    /// The report of text input `node` as it stands, counted as sent.
+    fn report(&mut self, node: NodeId) -> Option<Event> {
+        let event = self.report_as_it_stands(node)?;
+        self.told(node);
+        Some(event)
+    }
+
+    /// The report of text input `node` as it stands, if the page was not told of all of it.
+    fn report_as_it_stands(&self, node: NodeId) -> Option<Event> {
+        let c = self.controls.get(&node)?;
+        (c.edits > c.reported).then(|| Event::Value {
+            node,
+            edits: c.edits,
+            value: c.value.text().unwrap_or("").to_owned(),
+        })
+    }
+
+    /// The page is told of control `node` as it stands: the one place that counts it, and that
+    /// ends the wait of its report.
+    fn told(&mut self, node: NodeId) {
+        if let Some(c) = self.controls.get_mut(&node) {
+            c.reported = c.edits;
+        }
+        if self.waits.is_some_and(|w| w.node == node) {
+            self.waits = None;
+        }
     }
 
     /// The value report due when the user is done with the focused input, if its mode asks
@@ -1168,16 +1284,8 @@ impl Controls {
         if report_of(tree, node) != Report::Done {
             return None;
         }
-        let c = self.controls.get_mut(&node)?;
-        if !c.kind.is_text() || c.edits <= c.reported {
-            return None;
-        }
-        c.reported = c.edits;
-        Some(Event::Value {
-            node,
-            edits: c.edits,
-            value: c.value.text().unwrap_or("").to_owned(),
-        })
+        self.controls.get(&node).filter(|c| c.kind.is_text())?;
+        self.report(node)
     }
 
     fn enter(
@@ -1223,12 +1331,12 @@ impl Controls {
         c.value = ControlValue::Checked(!c.value.checked().unwrap_or(false));
         let mut events = Vec::new();
         if told {
-            c.reported = c.edits;
             events.push(Event::Change {
                 node,
                 edits: c.edits,
                 value: c.value.clone(),
             });
+            self.told(node);
         }
         // What was hidden cannot keep the focus: the user is done with an input in it.
         if let Some(f) = self.focus.node()
@@ -1274,12 +1382,13 @@ impl Controls {
             .checked_add(1)
             .ok_or(ControlError::TooManyEdits(node))?;
         c.value = ControlValue::Chosen(Some(value));
-        c.reported = c.edits;
-        Ok(vec![Event::Change {
+        let change = Event::Change {
             node,
             edits: c.edits,
             value: c.value.clone(),
-        }])
+        };
+        self.told(node);
+        Ok(vec![change])
     }
 
     fn activate(
@@ -1361,9 +1470,7 @@ impl Controls {
     fn sent(&mut self, submit: &Event) {
         if let Event::Submit { fields, .. } = submit {
             for f in fields {
-                if let Some(c) = self.controls.get_mut(&f.node) {
-                    c.reported = c.edits;
-                }
+                self.told(f.node);
             }
         }
     }
@@ -1377,7 +1484,7 @@ impl Controls {
         let mut events = Vec::new();
         for (id, _, _) in tree.walk() {
             let shown = self.shown(tree, id);
-            let Some(c) = self.controls.get_mut(&id) else {
+            let Some(c) = self.controls.get(&id) else {
                 continue;
             };
             if c.edits <= c.reported {
@@ -1399,10 +1506,17 @@ impl Controls {
                     value: shown.unwrap_or_else(|| c.value.clone()),
                 });
             }
-            c.reported = c.edits;
+            self.told(id);
         }
         events
     }
+}
+
+/// How long the user must not have typed before text input `id` reports an edit: its
+/// `quiet_time`, none when it has none.
+fn quiet_time(tree: &Tree, id: NodeId) -> Duration {
+    let ms = tree.get(id).and_then(|n| n.props().quiet_time());
+    Duration::from_millis(u64::from(ms.unwrap_or(0)))
 }
 
 /// The `report` mode of node `id` (`submit` when it has none).

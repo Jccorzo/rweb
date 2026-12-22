@@ -313,6 +313,7 @@ fn inRange(p: vocab.Prop, limits: Limits) bool {
         .heading_level => |n| n >= 1 and n <= 6,
         .image_width, .image_height => |n| n >= 1 and n <= limits.max_image_side,
         .hover_opacity, .pressed_opacity, .focus_opacity, .disabled_opacity => |n| n <= 100,
+        .quiet_time => |n| n <= vocab.max_quiet_time,
         else => true,
     };
 }
@@ -1014,6 +1015,7 @@ test "what a page declares of a look in a state is bounded as a reader bounds it
     try testing.expectError(error.OutOfRange, t.set(root, &.{.{ .hover_opacity = 101 }}));
     try t.set(root, &.{ .{ .hover_opacity = 100 }, .{ .pressed_background = vocab.Color.rgb(0xcccccc) } });
     try t.check();
+    try testing.expectError(error.OutOfRange, t.set(root, &.{.{ .quiet_time = vocab.max_quiet_time + 1 }}));
     try t.set(root, &.{.{ .disabled_opacity = 0 }});
     try testing.expectError(error.TooManyStateStyles, t.check());
     try t.clear(root, &.{.hover_opacity});

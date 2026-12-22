@@ -963,6 +963,10 @@ impl State {
     }
 }
 
+/// The longest `quiet_time` a text input may ask for, in milliseconds (`docs/VIEW.md`, section
+/// 16).
+pub const MAX_QUIET_TIME: u32 = 10000;
+
 /// The type of a property's value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ValueType {
@@ -1261,11 +1265,14 @@ pub enum Prop {
     /// it names one node of the page that is not the disclosure itself, nor around it, nor
     /// another disclosure's.
     Toggles,
+    /// How long, in milliseconds, the user must not have typed before a text input with
+    /// `report` `edit` reports what they typed (at once when absent). At most `max_quiet_time`.
+    QuietTime,
 }
 
 impl Prop {
     /// Every one, in tag order.
-    pub const ALL: [Self; 57] = [Self::Key, Self::Label, Self::Role, Self::Clickable, Self::Flow, Self::PaddingTop, Self::PaddingRight, Self::PaddingBottom, Self::PaddingLeft, Self::Gap, Self::Grow, Self::FullWidth, Self::FullHeight, Self::Align, Self::Justify, Self::TextSize, Self::Bold, Self::BorderWidth, Self::CornerRadius, Self::Cursor, Self::Background, Self::TextColor, Self::BorderColor, Self::Name, Self::Value, Self::Checked, Self::Edits, Self::Disabled, Self::ReadOnly, Self::Required, Self::Placeholder, Self::MaxLength, Self::Pending, Self::Submits, Self::Report, Self::Href, Self::HeadingLevel, Self::Src, Self::ImageWidth, Self::ImageHeight, Self::HoverBackground, Self::HoverTextColor, Self::HoverBorderColor, Self::HoverOpacity, Self::PressedBackground, Self::PressedTextColor, Self::PressedBorderColor, Self::PressedOpacity, Self::FocusBackground, Self::FocusTextColor, Self::FocusBorderColor, Self::FocusOpacity, Self::DisabledBackground, Self::DisabledTextColor, Self::DisabledBorderColor, Self::DisabledOpacity, Self::Toggles];
+    pub const ALL: [Self; 58] = [Self::Key, Self::Label, Self::Role, Self::Clickable, Self::Flow, Self::PaddingTop, Self::PaddingRight, Self::PaddingBottom, Self::PaddingLeft, Self::Gap, Self::Grow, Self::FullWidth, Self::FullHeight, Self::Align, Self::Justify, Self::TextSize, Self::Bold, Self::BorderWidth, Self::CornerRadius, Self::Cursor, Self::Background, Self::TextColor, Self::BorderColor, Self::Name, Self::Value, Self::Checked, Self::Edits, Self::Disabled, Self::ReadOnly, Self::Required, Self::Placeholder, Self::MaxLength, Self::Pending, Self::Submits, Self::Report, Self::Href, Self::HeadingLevel, Self::Src, Self::ImageWidth, Self::ImageHeight, Self::HoverBackground, Self::HoverTextColor, Self::HoverBorderColor, Self::HoverOpacity, Self::PressedBackground, Self::PressedTextColor, Self::PressedBorderColor, Self::PressedOpacity, Self::FocusBackground, Self::FocusTextColor, Self::FocusBorderColor, Self::FocusOpacity, Self::DisabledBackground, Self::DisabledTextColor, Self::DisabledBorderColor, Self::DisabledOpacity, Self::Toggles, Self::QuietTime];
 
     /// Its tag.
     pub const fn tag(self) -> u32 {
@@ -1327,6 +1334,7 @@ impl Prop {
             Self::DisabledBorderColor => 109,
             Self::DisabledOpacity => 111,
             Self::Toggles => 113,
+            Self::QuietTime => 115,
         }
     }
 
@@ -1390,6 +1398,7 @@ impl Prop {
             109 => Some(Self::DisabledBorderColor),
             111 => Some(Self::DisabledOpacity),
             113 => Some(Self::Toggles),
+            115 => Some(Self::QuietTime),
             _ => None,
         }
     }
@@ -1454,6 +1463,7 @@ impl Prop {
             Self::DisabledBorderColor => "disabled_border_color",
             Self::DisabledOpacity => "disabled_opacity",
             Self::Toggles => "toggles",
+            Self::QuietTime => "quiet_time",
         }
     }
 
@@ -1517,6 +1527,7 @@ impl Prop {
             "disabled_border_color" => Some(Self::DisabledBorderColor),
             "disabled_opacity" => Some(Self::DisabledOpacity),
             "toggles" => Some(Self::Toggles),
+            "quiet_time" => Some(Self::QuietTime),
             _ => None,
         }
     }
@@ -1581,6 +1592,7 @@ impl Prop {
             Self::DisabledBorderColor => 5,
             Self::DisabledOpacity => 5,
             Self::Toggles => 5,
+            Self::QuietTime => 5,
         }
     }
 
@@ -1644,6 +1656,7 @@ impl Prop {
             Self::DisabledBorderColor => ValueType::Color,
             Self::DisabledOpacity => ValueType::Count,
             Self::Toggles => ValueType::String,
+            Self::QuietTime => ValueType::Count,
         }
     }
 }
@@ -2409,5 +2422,20 @@ impl Props {
     /// Sets `toggles`.
     pub fn set_toggles(&mut self, value: impl Into<String>) {
         self.put(Prop::Toggles, Value::String(value.into()));
+    }
+
+    /// `quiet_time`: How long, in milliseconds, the user must not have typed before a text
+    /// input with `report` `edit` reports what they typed (at once when absent). At most
+    /// `max_quiet_time`.
+    pub fn quiet_time(&self) -> Option<u32> {
+        match self.get(Prop::QuietTime) {
+            Some(Value::Count(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `quiet_time`.
+    pub fn set_quiet_time(&mut self, value: u32) {
+        self.put(Prop::QuietTime, Value::Count(value));
     }
 }

@@ -35,6 +35,9 @@ pub const state_styles = [_]Property{
     .disabled_opacity,
 };
 
+/// The longest `quiet_time` a text input may ask for, in milliseconds.
+pub const max_quiet_time: u32 = 10000;
+
 /// Operations: the record tags of a batch.
 pub const Operation = enum(u32) {
     /// Creates a detached node: its id, its element tag and a fallback element tag (0 for
@@ -451,6 +454,9 @@ pub const Property = enum(u32) {
     /// it names one node of the page that is not the disclosure itself, nor around it, nor
     /// another disclosure's.
     toggles = 113,
+    /// How long, in milliseconds, the user must not have typed before a text input with
+    /// `report` `edit` reports what they typed (at once when absent). At most `max_quiet_time`.
+    quiet_time = 115,
 };
 
 /// A property with its value, typed as the vocabulary says.
@@ -512,6 +518,7 @@ pub const Prop = union(Property) {
     disabled_border_color: Color,
     disabled_opacity: u32,
     toggles: []const u8,
+    quiet_time: u32,
 };
 
 /// Events: the record tags of an event sequence.

@@ -33,6 +33,7 @@ use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::Pin;
 use std::rc::Rc;
+use std::time::Duration;
 
 use crate::scene::Color;
 
@@ -441,6 +442,8 @@ pub(crate) struct ControlProps {
     pub(crate) level: Option<u32>,
     /// An image's width and height, in pixels.
     pub(crate) size: Option<(u32, u32)>,
+    /// A text input's quiet time, in milliseconds.
+    pub(crate) quiet_time: Option<u32>,
 }
 
 /// A box: children, an id, a label, a click handler and styles; or a control, with its
@@ -757,6 +760,15 @@ impl Div {
     /// When the text input reports what the user typed to [`Div::on_input`].
     pub fn report(mut self, report: Report) -> Div {
         self.control.report = report;
+        self
+    }
+
+    /// A text input that reports each edit ([`Report::Edit`]) reports once the user has not typed
+    /// for `time`, and at once when they leave the input, press Enter or submit: the browser
+    /// waits, not the page. At most [`rweb_view::vocab::MAX_QUIET_TIME`] milliseconds; a page
+    /// with a longer one is not drawn.
+    pub fn quiet_time(mut self, time: Duration) -> Div {
+        self.control.quiet_time = Some(u32::try_from(time.as_millis()).unwrap_or(u32::MAX));
         self
     }
 

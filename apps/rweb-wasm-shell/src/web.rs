@@ -326,6 +326,11 @@ impl Platform for WebPlatform {
     fn log(&self, line: &str) {
         web_sys::console::log_1(&JsValue::from_str(&format!("rweb: {line}")));
     }
+
+    fn now(&self) -> Option<Duration> {
+        let since_start = self.window.performance()?.now();
+        Duration::try_from_secs_f64(since_start / 1000.0).ok()
+    }
 }
 
 /// `request` with `fetch`, its body read in chunks up to `max_body`.
