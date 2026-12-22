@@ -402,9 +402,12 @@ newest of each input once; `Report::Edit` asks for a round trip per answer while
 `Report::Done` for one when they leave the input, and the default for none before the submit. A
 submit carries every value at that moment, is applied once, and a retry of its request runs no
 server function again. Two quick clicks on a button that is not `pending` yet are two submits: the
-handler checks the page's own state, as the example's delivery form does. While a server function
-runs, what the page drew before it (its button `pending`) goes down at once if the function
-waits; one that returns without waiting gives one frame, its result.
+handler checks the page's own state, as the example's delivery form does. Once the page has drawn
+its button `pending` or disabled, a click or submit that still comes runs nothing, and what a
+client says of a control is held against the page's own view before a handler hears it
+(`docs/PROTOCOL.md`, section 11.8). While a server function runs, what the page drew before it
+(its button `pending`) goes down at once if the function waits; one that returns without waiting
+gives one frame, its result.
 
 **One thread.** Every instance lives in one table on one thread of its own, because a page's
 code is not `Send`. A page or server function that blocks instead of awaiting holds up every page
@@ -418,10 +421,13 @@ the server drives, so work that blocks belongs on a blocking pool. Work spawned 
 | idle | an events request is applied, or a retry of the last | handling |
 | idle | it was idle for `idle_expiry` (seen when a request finds it, and by a sweep every `sweep_every`) | ended |
 | idle | a new page needs its place and it is the oldest idle one | ended |
+| idle | the stream of its load was given up before the bytes that name the page were sent, or while it started: nobody has it | ended |
 | handling | nothing of the page runs, or `answer_bound` passed, or the client gave the answer up | idle |
 | any | the page's code fails or panics; a loader or function refuses the user; a request breaks the exchange; its output is over a bound; the client leaves | ended |
 
-An ended instance is gone, and its token with it: a request for it is answered `410`. Time in
+An ended instance is gone, and its token with it: a request for it is answered `410`. When a page's
+own code fails, its client is told only `the page failed on its server`; what failed goes to the
+log (`tracing`, an error with the page's route). Time in
 the table is one clock (`PageClock`): the system's, or in tests one the test turns
 (`ManualClock`, with `ServerConfig::with_page_clock`).
 

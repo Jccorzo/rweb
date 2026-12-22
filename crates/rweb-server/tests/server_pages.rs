@@ -5,6 +5,8 @@
 //! bound, authority on every request (no token, another site or another origin get nothing; a
 //! function refusing the user later ends the page), and a body over its limit.
 
+use std::sync::Mutex;
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use axum::body::Body;
@@ -26,6 +28,7 @@ use rweb_server::pages::{ManualClock, PageLimits};
 use rweb_view::guest::answer::{AnswerLimits, AnswerReader, AnswerRecord, ended};
 use rweb_view::guest::{Input, decode_output, encode_input};
 use rweb_view::{BatchKind, ControlValue, Event, Field, Limits, NodeId, Tree, encode_events};
+use tokio::sync::mpsc::UnboundedSender;
 use tower::ServiceExt;
 
 const ACTIONS: &str = "/orders/{id}/actions";
@@ -253,6 +256,32 @@ async fn a_page_that_runs_on_the_server_streams_its_frame_and_token_and_no_modul
 }
 
 #[tokio::test]
+async fn no_cache_keeps_the_stream_that_carries_a_token() {
+    let server = server_with(bundle(), config());
+    let kept = async |method: &str, path: &str, mode: RequestMode| {
+        let req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::ACCEPT, MEDIA_FRAME)
+            .header(header::HOST, HOST)
+            .header(HEADER_MODE, mode.as_str());
+        let res = server.router().oneshot(req.body(Body::empty()).unwrap());
+        let res = res.await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        res.headers().get(header::CACHE_CONTROL).cloned()
+    };
+    let no_store = Some("no-store".parse().unwrap());
+    // A `HEAD` says what the `GET` would.
+    for method in ["GET", "HEAD"] {
+        let page = "/orders/1/actions";
+        assert_eq!(kept(method, page, RequestMode::Full).await, no_store);
+        // Its frame alone, and a page of data, carry no token.
+        assert_eq!(kept(method, page, RequestMode::FrameOnly).await, None);
+        assert_eq!(kept(method, "/orders/1", RequestMode::Full).await, None);
+    }
+}
+
+#[tokio::test]
 async fn without_the_override_the_page_still_needs_its_module() {
     let Err(e) = Server::new(bundle(), ServerConfig::default()) else {
         panic!("a guest page without its module")
@@ -411,6 +440,30 @@ async fn an_events_request_without_its_token_or_from_another_site_gets_nothing()
 }
 
 #[tokio::test]
+async fn a_header_sent_twice_is_not_one() {
+    let server = server_with(bundle(), config());
+    let mut page = load(&server, "/orders/1/actions").await;
+    let body = click(&page.tree, "refresh");
+    for (name, status) in [
+        (HEADER_PAGE, 403),
+        ("origin", 403),
+        ("host", 403),
+        ("sec-fetch-site", 403),
+        (HEADER_SEQ, 400),
+        ("content-type", 415),
+    ] {
+        let mut req = events_request(Some(&page.token), 1).header("sec-fetch-site", "same-origin");
+        let headers = req.headers_mut().unwrap();
+        let value = headers[name].clone();
+        headers.append(name, value);
+        let answer = send(&server, req.body(Body::from(body.clone())).unwrap()).await;
+        assert_eq!(answer.status, status, "{name}");
+    }
+    let answer = events(&server, &page.token, 1, body).await;
+    assert_eq!(answer.apply(&mut page.tree), [BatchKind::Patch]);
+}
+
+#[tokio::test]
 async fn the_table_is_bounded_and_the_oldest_idle_page_goes_first() {
     let limits = PageLimits::DEFAULT.with_max_instances(2);
     // Who has been idle longest is told by the clock, which moves on between the steps.
@@ -502,6 +555,53 @@ async fn leaving_ends_the_page() {
         send(&server, leave(&page.token)).await.status.as_u16(),
         STATUS_UNKNOWN_PAGE
     );
+}
+
+/// A server none of whose pages it drives knows no token, and says so as any other: a client
+/// that asks after a page of the server's last run loads it again.
+#[tokio::test]
+async fn a_server_that_drives_no_page_checks_a_request_and_knows_no_token() {
+    let mut manifest = rweb::meta::AppManifest::new();
+    for page in rweb_example_orders::manifest().pages() {
+        if page.data.is_some() {
+            manifest = manifest.page(*page);
+        }
+    }
+    let limits = PageLimits::DEFAULT.with_max_body_bytes(64);
+    let server = server_with(
+        AppBundle::new(manifest).unwrap(),
+        ServerConfig::default().with_page_limits(limits),
+    );
+    let token = "A".repeat(43);
+    let request = |name: &str, value: Option<&str>, body: Body| {
+        let mut req = events_request(Some(&token), 1);
+        let headers = req.headers_mut().unwrap();
+        let name: header::HeaderName = name.parse().unwrap();
+        match value {
+            Some(v) => headers.insert(name, v.parse().unwrap()),
+            None => headers.remove(name),
+        };
+        req.body(body).unwrap()
+    };
+    for (name, value, status) in [
+        (HEADER_PAGE, None, 403),
+        ("origin", Some("http://evil.test"), 403),
+        (HEADER_LEAVE, Some("yes"), 400),
+        (HEADER_SEQ, None, 400),
+        ("content-type", Some("text/plain"), 415),
+        (HEADER_LEAVE, Some("1"), 410),
+        ("cookie", Some("session=ok"), 410),
+    ] {
+        let answer = send(&server, request(name, value, Body::empty())).await;
+        assert_eq!(answer.status, status, "{name}: {value:?}");
+    }
+    let cut = request("cookie", None, Body::new(CutShort(Some(vec![4]))));
+    assert_eq!(send(&server, cut).await.status, 400);
+    let large = request("cookie", None, Body::from(vec![0; 65]));
+    assert_eq!(send(&server, large).await.status, 410);
+    let get = Request::get(PAGE_PATH).body(Body::empty()).unwrap();
+    assert_eq!(send(&server, get).await.status, 405);
+    assert_eq!(server.live_pages().await, 0);
 }
 
 #[tokio::test]
@@ -605,7 +705,8 @@ fn guarded_page(_: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, 
             form()
                 .id("form")
                 .on_submit(move |_, _, cx| call_guarded(submit.clone(), cx))
-                .child(text_input("").id("name").name("name")),
+                .child(text_input("").id("name").name("name"))
+                .child(button().submit().child("Send")),
         )
         .child(
             div()
@@ -757,8 +858,120 @@ async fn an_answer_ends_at_its_time_bound_while_work_goes_on() {
     assert_eq!(server.live_pages().await, 1);
 }
 
+/// The server's log: the lines of every test here.
+static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+struct Log;
+
+impl tracing::Subscriber for Log {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut line = String::new();
+        event.record(
+            &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                line.push_str(&format!("{field}={value:?} "));
+            },
+        );
+        LOG.lock().unwrap().push(line);
+    }
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// Has the server's log kept from here on: the first test to ask sets it up, and any other waits
+/// until it has.
+fn keep_the_log() {
+    static KEPT: std::sync::Once = std::sync::Once::new();
+    KEPT.call_once(|| tracing::subscriber::set_global_default(Log).unwrap());
+}
+
+/// Whether a line of the server's log holds `text`.
+fn logged(text: &str) -> bool {
+    LOG.lock().unwrap().iter().any(|l| l.contains(text))
+}
+
+/// A tree no page may draw, naming what only its server should know.
+fn undrawn(n: u32) -> Div {
+    let url = format!("javascript:db.internal/{n}");
+    v_flex().child(paragraph().child(link(&url, "Read on")))
+}
+
+fn undrawn_at_its_start(_: &PageArgs, _: &mut Window, _: &mut App) -> Result<Div, PageError> {
+    Ok(undrawn(1))
+}
+
+fn undrawn_once_clicked(_: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, PageError> {
+    let state = window.use_keyed_state("clicked", cx, |_, _| false);
+    if *state.read(cx) {
+        return Ok(undrawn(2));
+    }
+    Ok(div().id("click").child("Click").on_click(move |_, _, cx| {
+        state.update(cx, |clicked, cx| {
+            *clicked = true;
+            cx.notify();
+        });
+    }))
+}
+
+#[tokio::test]
+async fn a_client_hears_that_a_page_failed_and_the_log_hears_why() {
+    keep_the_log();
+    const FAILED: &str = "the page failed on its server";
+    let actions = *rweb_example_orders::manifest()
+        .pages()
+        .iter()
+        .find(|p| p.function == "order_actions")
+        .unwrap();
+    let server = |page| {
+        let bundle = bundle().with_page(PageMeta {
+            first_frame: Some(page),
+            ..actions
+        });
+        server_with(bundle, config())
+    };
+
+    // While it starts: in place of its first frame.
+    let req = Request::get("/orders/1/actions")
+        .header(header::ACCEPT, MEDIA_FRAME)
+        .header(header::HOST, HOST)
+        .body(Body::empty())
+        .unwrap();
+    let frames = frames_of(&server(undrawn_at_its_start), req).await;
+    let [Frame::RouteHeader(_), Frame::ServerError(e)] = &frames[..] else {
+        panic!("{frames:?}")
+    };
+    assert_eq!((e.status, e.message.as_str()), (500, FAILED));
+    assert!(logged("db.internal/1"));
+
+    // While it handles an event: in the answer.
+    let server = server(undrawn_once_clicked);
+    let page = load(&server, "/orders/1/actions").await;
+    let answer = events(&server, &page.token, 1, click(&page.tree, "click")).await;
+    let failed = AnswerRecord::Ended {
+        kind: ended::FAILED,
+        message: FAILED.into(),
+    };
+    assert_eq!(answer.records, [failed]);
+    assert!(logged("db.internal/2"));
+    assert_eq!(server.live_pages().await, 0);
+}
+
 #[tokio::test]
 async fn a_page_that_panics_ends_alone_and_says_nothing_of_why() {
+    keep_the_log();
     let server = server_with(guarded_bundle(), config());
     let bad = load(&server, "/orders/1/actions").await;
     let good = load(&server, "/orders/1/actions").await;
@@ -767,11 +980,106 @@ async fn a_page_that_panics_ends_alone_and_says_nothing_of_why() {
         panic!("{:?}", answer.records)
     };
     assert_eq!(*kind, ended::FAILED);
-    assert!(!message.contains("db.internal"), "{message}");
+    assert_eq!(message, "the page failed on its server");
+    assert!(logged("the page panicked at db.internal"));
     // The other page, on the same thread, goes on.
     let answer = events(&server, &good.token, 1, encode_input(&[Input::Resync])).await;
     assert_eq!(answer.last(), &AnswerRecord::End { busy: false });
     assert_eq!(server.live_pages().await, 1);
+}
+
+/// The stream of the page at `path`, not read yet.
+async fn stream(server: &Server, path: &str) -> Body {
+    let req = Request::get(path)
+        .header(header::ACCEPT, MEDIA_FRAME)
+        .header(header::HOST, HOST)
+        .body(Body::empty())
+        .unwrap();
+    server.router().oneshot(req).await.unwrap().into_body()
+}
+
+/// Reads the page's stream `body` up to the frame that names its instance, not to its end.
+async fn named(body: &mut Body) -> String {
+    let mut dec = FrameDecoder::new(FrameLimits::DEFAULT);
+    loop {
+        let part = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        let mut input = &part[..];
+        while let Some(f) = dec.feed(&mut input).unwrap() {
+            if let Frame::ServerPage(ServerPage { token, .. }) = f {
+                return token.as_str().to_owned();
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_page_is_its_client_s_once_the_frame_that_names_it_was_taken() {
+    let server = server_with(bundle(), config());
+    let mut body = stream(&server, "/orders/1/actions").await;
+    // Nothing comes after that frame, so a client may stop reading there.
+    let token = named(&mut body).await;
+    drop(body);
+    assert_eq!(server.live_pages().await, 1);
+    let answer = events(&server, &token, 1, Vec::new()).await;
+    assert_eq!(answer.last(), &AnswerRecord::End { busy: false });
+}
+
+/// Where [`slow_page`] waits while it starts: it says that it is there, then waits to go on.
+static STARTING: Mutex<Option<(UnboundedSender<()>, Receiver<()>)>> = Mutex::new(None);
+
+fn slow_page(args: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, PageError> {
+    let gate = STARTING.lock().unwrap().take();
+    if let Some((there, go_on)) = gate {
+        there.send(()).unwrap();
+        go_on.recv().unwrap();
+    }
+    guarded_page(args, window, cx)
+}
+
+#[tokio::test]
+async fn a_page_whose_client_left_before_its_name_was_sent_is_not_kept() {
+    let actions = *rweb_example_orders::manifest()
+        .pages()
+        .iter()
+        .find(|p| p.function == "order_actions")
+        .unwrap();
+    let bundle = bundle().with_page(PageMeta {
+        first_frame: Some(slow_page),
+        ..actions
+    });
+    let server = server_with(bundle, config());
+    // Gone while the page starts, or when it has started and nothing of it was sent.
+    for started_first in [false, true] {
+        let (there, mut started) = tokio::sync::mpsc::unbounded_channel();
+        let (go_on, gate) = std::sync::mpsc::channel();
+        *STARTING.lock().unwrap() = Some((there, gate));
+        let mut body = stream(&server, "/orders/1/actions").await;
+        // Read for as long as there is something, until the page starts.
+        loop {
+            tokio::select! {
+                biased;
+                _ = started.recv() => break,
+                part = body.frame() => assert!(part.unwrap().is_ok()),
+            }
+        }
+        if started_first {
+            go_on.send(()).unwrap();
+            // The table does one thing after another: this one after the page started.
+            assert_eq!(server.live_pages().await, 1);
+            drop(body);
+        } else {
+            drop(body);
+            go_on.send(()).unwrap();
+        }
+        // The load is dropped by this test's own runtime, once it gets a turn: each look gives it
+        // one, and is a round trip through the table.
+        let mut looks = 0;
+        while server.live_pages().await != 0 {
+            looks += 1;
+            assert!(looks < 1_000, "kept; started first: {started_first}");
+            tokio::task::yield_now().await;
+        }
+    }
 }
 
 /// A body whose connection breaks after its first bytes.

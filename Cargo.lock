@@ -7126,6 +7126,7 @@ dependencies = [
  "rweb-view",
  "rweb-webview",
  "serde",
+ "serde_json",
  "tokio",
  "tower",
  "wat",

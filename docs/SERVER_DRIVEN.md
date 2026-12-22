@@ -73,6 +73,7 @@ Give it one state and one place that moves it:
 | idle | the next request, or the last one again | handling |
 | idle | it was idle for too long, seen by the request that finds it or by a sweep | ended |
 | idle | a new page needs its place, and no other was idle for longer | ended |
+| idle | the stream of its load was given up before it named the page, so nobody has it | ended |
 | handling | nothing of the page runs, or the answer was open for as long as it may be, or holds as many outputs as it may | idle |
 | handling | another request comes: the client gave this answer up | handling, with a new answer |
 | handling | the connection is gone | idle |
@@ -122,9 +123,11 @@ and never the token.
 | An answer the connection lost | the retry gets a snapshot | the next output is a snapshot, whatever request brings it |
 | Work while the client is away | goes on; its output waits, within a bound | the same |
 
-Bounds are each server's own. The body's has a lower end: the largest event a browser sends is a
-form of `max_submit_bytes` (`VIEW.md`, section 4), and the records around it need up to 64 bytes
-more. A server that takes less ends the page of a user who did nothing wrong.
+Bounds are each server's own. Two have a lower end (`PROTOCOL.md`, section 11.2). The largest event
+a browser sends is a form of `max_submit_bytes` (`VIEW.md`, section 4), and the records around it
+need up to 64 bytes more; and one request may hold 2,048 events. A server that takes less ends the
+page of a user who did nothing wrong. The Rust server has no bound on events but the view format's
+(`max_ops` in one record); the TypeScript one stops at 2,048 unless it is told another number.
 
 ## 6. Easy to get wrong
 
@@ -151,10 +154,30 @@ more. A server that takes less ends the page of a user who did nothing wrong.
 
 ## 7. Checking one
 
-Run the conformance vectors in both directions. Then open the page in the desktop browser. For
-the rest, `apps/rweb-browser/tests/node_driven.rs` starts a server as a process and speaks HTTP
-to it: its table of requests no browser sends, with what the protocol says to each, holds for
-any server whose page has the nodes of the example (`examples/node-pages/src/basket.ts`).
+Run the conformance vectors in both directions. Then the exchanges:
+`crates/rweb-protocol/vectors/server-driven.json` holds requests, byte for byte, and what a server
+answers to each. Some are what a browser sends, most are what none does. It is data, for a test in
+any language:
+
+1. Write the page it describes (`page`: what it shows, what its handlers do, the ids of its
+   nodes), and start the server on a port.
+2. Take one exchange at a time, each as a new client. Send the requests of its `steps` as they are
+   written, over HTTP/1.1, each when the answer before it is over. The first loads the page;
+   `{token}` in the others is the token that its `SERVER_PAGE` frame named.
+3. Hold each answer against its `status`, `headers` and `records`, and the client's tree (the first
+   frame, then every batch, in order) against `shows` and `lacks`.
+
+The file's `about` says what each part means. It covers the numbers of requests, an answer that is
+lost, a body cut short, each check of section 4 failed alone and with another, origins and hosts,
+bodies over the limit or that do not decode, events the page does not take, a form, a user who is
+refused, and the leave. It leaves out what one request after the other on one page cannot show: an
+answer that stays open (`busy`, a request that comes meanwhile), what a page asks of the browser,
+time (a page that expires), the table's bound, a load given up before its end, and a page whose
+code fails. Its page has no control but a text input: a `value`, a `change` and the other controls
+are left out too. Check those with pages of your own and a clock the test sets.
+
+`apps/rweb-browser/tests/node_driven.rs` runs the file against both servers here, and takes a
+browser tab through the same page. Last, open the page in the desktop browser.
 
 ## 8. What this is not
 

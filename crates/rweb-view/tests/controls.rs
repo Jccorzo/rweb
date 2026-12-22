@@ -1,7 +1,7 @@
 //! Who owns a control's value (`docs/VIEW.md`, section 14): the user's state against the
 //! producer's writes, decided in one place ([`Controls`]), and what the user's actions send.
 
-use rweb_view::control::{focus_order, submitter};
+use rweb_view::control::{focus_order, submitter, taken};
 use rweb_view::vocab::Report;
 use rweb_view::{
     Action, BatchKind, ControlError, ControlValue, Controls, Desc, DescContent, Element, ErrorKind,
@@ -1138,4 +1138,212 @@ fn the_user_goes_on_while_a_page_is_started_again() {
     let (mut page, _, _) = restart(page, numbered(1, order()));
     let events = page.controls.takeover(&page.tree);
     assert!(matches!(&events[..], [Event::Value { edits: 2, value, .. }] if value == "ab"));
+}
+
+/// The tree of a page with one of everything a late or false event can name.
+fn takes_all_kinds() -> Tree {
+    let on = Value::Bool(true);
+    let key = |k: &str| (Prop::Key, s(k));
+    let click = (Prop::Clickable, on.clone());
+    let send = (Prop::Submits, on.clone());
+    let off = (Prop::Disabled, on.clone());
+    let busy = (Prop::Pending, on.clone());
+    let button = |props: &[(Prop, Value)]| el(Element::Button, props, vec![Desc::text("Go")]);
+    let input = |props: &[(Prop, Value)], text: &str| texted(Element::TextInput, props, text);
+    let named = |n: &str| (Prop::Name, s(n));
+    let page = el(
+        Element::Box,
+        &[key("all")],
+        vec![
+            button(&[key("go"), click.clone()]),
+            button(&[key("off"), click.clone(), off.clone()]),
+            button(&[key("busy"), click.clone(), busy.clone()]),
+            el(Element::Box, &[key("box"), click], vec![Desc::text("x")]),
+            input(&[key("ro"), (Prop::ReadOnly, on.clone())], ""),
+            input(&[key("dead"), off.clone()], ""),
+            el(
+                Element::Form,
+                &[key("shut")],
+                vec![
+                    button(&[send.clone(), off.clone()]),
+                    button(&[send.clone(), busy]),
+                ],
+            ),
+            el(
+                Element::Form,
+                &[key("form")],
+                vec![
+                    input(
+                        &[
+                            key("name"),
+                            named("name"),
+                            (Prop::MaxLength, Value::Count(3)),
+                        ],
+                        "Ada",
+                    ),
+                    input(&[key("unnamed")], ""),
+                    texted(Element::TextArea, &[key("note"), named("note")], "a\nb"),
+                    el(
+                        Element::Checkbox,
+                        &[key("gift"), named("gift"), (Prop::Checked, on)],
+                        vec![],
+                    ),
+                    el(
+                        Element::Select,
+                        &[key("size"), named("size"), (Prop::Value, s("s"))],
+                        vec![
+                            texted(Element::Option, &[(Prop::Value, s("s"))], "S"),
+                            texted(Element::Option, &[(Prop::Value, s("l")), off], "L"),
+                            texted(Element::Option, &[], "None"),
+                        ],
+                    ),
+                    button(&[send]),
+                ],
+            ),
+        ],
+    );
+    let mut p = Producer::new(Limits::DEFAULT);
+    p.render(&page).unwrap();
+    // The page heard of two edits of the name.
+    let name = node_of(p.tree(), "name");
+    p.saw(name, 2, &ControlValue::Text("Ada".to_owned()))
+        .unwrap();
+    p.tree().clone()
+}
+
+fn node_of(tree: &Tree, key: &str) -> NodeId {
+    tree.walk()
+        .find(|(_, n, _)| n.props().key() == Some(key))
+        .map(|(id, _, _)| id)
+        .unwrap()
+}
+
+fn text(t: &str) -> ControlValue {
+    ControlValue::Text(t.to_owned())
+}
+
+#[test]
+fn a_page_takes_only_what_the_user_can_do_to_it_now() {
+    let tree = takes_all_kinds();
+    let id = |k: &str| node_of(&tree, k);
+    let click = |k: &str| Event::Click { node: id(k) };
+    let value = |k: &str, edits: u32, t: &str| Event::Value {
+        node: id(k),
+        edits,
+        value: t.to_owned(),
+    };
+    let change = |k: &str, value: ControlValue| Event::Change {
+        node: id(k),
+        edits: 1,
+        value,
+    };
+    let submit = |k: &str| Event::Submit {
+        node: id(k),
+        fields: vec![],
+    };
+    for event in [
+        click("go"),
+        click("box"),
+        value("name", 3, "Bo"),
+        // The count last heard of, with another text: the page wrote over it, the user kept it.
+        value("name", 2, "Bo"),
+        // Characters, not bytes.
+        value("name", 3, "\u{e9}\u{e9}\u{e9}"),
+        value("note", 1, "two\nlines"),
+        change("gift", ControlValue::Checked(false)),
+        change("size", chosen("s")),
+        change("size", chosen("")),
+        change("size", ControlValue::Chosen(None)),
+    ] {
+        assert_eq!(taken(&tree, event.clone()), Some(event));
+    }
+    for event in [
+        Event::Click {
+            node: NodeId::new(999).unwrap(),
+        },
+        click("all"),
+        click("off"),
+        click("busy"),
+        click("name"),
+        value("ro", 1, "x"),
+        value("dead", 1, "x"),
+        value("name", 1, "Bo"),
+        value("name", 3, "four"),
+        value("name", 3, "a\n"),
+        value("name", 3, "a\r"),
+        value("gift", 1, "x"),
+        value("box", 1, "x"),
+        change("gift", text("x")),
+        change("gift", chosen("s")),
+        change("note", text("x")),
+        change("size", ControlValue::Checked(true)),
+        change("size", chosen("l")),
+        change("size", chosen("xl")),
+        submit("shut"),
+        submit("all"),
+        Event::Unknown {
+            tag: 99,
+            node: id("go"),
+            payload: vec![],
+        },
+    ] {
+        assert_eq!(taken(&tree, event.clone()), None, "{event:?}");
+    }
+}
+
+#[test]
+fn a_submit_is_taken_with_every_named_control_the_form_has_and_no_other() {
+    let tree = takes_all_kinds();
+    let id = |k: &str| node_of(&tree, k);
+    let field = |k: &str, name: &str, edits: u32, value: ControlValue| Field {
+        node: id(k),
+        name: name.to_owned(),
+        edits,
+        value,
+    };
+    let take = |fields: Vec<Field>| {
+        let form = id("form");
+        match taken(&tree, Event::Submit { node: form, fields }) {
+            Some(Event::Submit { node, fields }) if node == form => fields,
+            other => panic!("{other:?}"),
+        }
+    };
+    let held = [
+        field("name", "name", 2, text("Ada")),
+        field("note", "note", 0, text("a\nb")),
+        field("gift", "gift", 0, ControlValue::Checked(true)),
+        field("size", "size", 0, chosen("s")),
+    ];
+    // What a reader sends, in the order of the tree whatever its own is.
+    let sent = [
+        field("name", "name", 2, text("Bo")),
+        field("note", "note", 4, text("")),
+        field("gift", "gift", 1, ControlValue::Checked(false)),
+        // Chosen before the page disabled it: a submit says what the control shows.
+        field("size", "size", 1, chosen("l")),
+    ];
+    assert_eq!(take(sent.to_vec()), sent);
+    assert_eq!(take(sent.iter().rev().cloned().collect()), sent);
+    // Nothing it says: what the page has.
+    assert_eq!(take(vec![]), held);
+    // An older count, what a control cannot be in, a name of its own, a control with no name,
+    // one of no form and no control at all.
+    assert_eq!(
+        take(vec![
+            field("name", "name", 1, text("Bo")),
+            field("note", "note", 1, ControlValue::Checked(true)),
+            field("gift", "admin", 1, ControlValue::Checked(false)),
+            field("size", "size", 1, chosen("xl")),
+            field("unnamed", "admin", 1, text("yes")),
+            field("ro", "ro", 1, text("yes")),
+            field("go", "go", 1, text("yes")),
+        ]),
+        [
+            held[0].clone(),
+            held[1].clone(),
+            field("gift", "gift", 1, ControlValue::Checked(false)),
+            held[3].clone(),
+        ]
+    );
+    assert_eq!(take(vec![field("name", "name", 3, text("four"))]), held);
 }
