@@ -54,6 +54,11 @@
 //! before the web view does, so they work while a web view has the keyboard focus. Cut, copy,
 //! paste and select all on an HTML page go on to the menu's edit items, which AppKit sends to
 //! the web view. Keys without the command key (typing, arrows, escape) belong to the page.
+//!
+//! The shortcuts are bound from the one list of keys a page may not bind
+//! ([`rweb_view::vocab::RESERVED_KEYS`]), so an interactive page's own keys (`docs/VIEW.md`,
+//! section 16) are never one of them. A page's key counts only while the page has the focus, and
+//! does what a click on its node does.
 
 mod images;
 pub mod page;
@@ -69,8 +74,9 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, ClipboardItem, Context, Entity, FocusHandle, FontWeight,
-    KeyBinding, KeyBindingContextPredicate, Keystroke, Menu, MenuItem, OsAction, PathPromptOptions,
-    SharedString, Subscription, Task, TestSupportExt as _, Window, actions, canvas, div, px, rgba,
+    KeyBinding, KeyBindingContextPredicate, KeyDownEvent, Keystroke, Menu, MenuItem, OsAction,
+    PathPromptOptions, SharedString, Subscription, Task, TestSupportExt as _, Window, actions,
+    canvas, div, px, rgba,
 };
 use rweb_3d::gpui::{FetchFuture, ModelSource, Scene3dOptions, Scene3dView};
 use rweb_flow::fenwick::ScrollAlign;
@@ -81,6 +87,7 @@ use rweb_runtime::caps::Answer;
 use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{PageId, Runtime, TabContext, TabId};
+use rweb_view::behaviour::{self, KeyOwner};
 use rweb_webview::surface::SurfaceBounds;
 
 use crate::ahead::MayGo;
@@ -223,37 +230,70 @@ pub const KEY_CONTEXT: &str = "Browser";
 pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
     rweb_flow::gpui::init(cx);
-    let bindings: [(&str, Box<dyn gpui_kit::Action>); 16] = [
-        ("secondary-t", Box::new(NewTab)),
-        ("secondary-w", Box::new(CloseTab)),
-        ("secondary-r", Box::new(Reload)),
-        ("secondary-.", Box::new(Stop)),
-        ("secondary-[", Box::new(Back)),
-        ("secondary-]", Box::new(Forward)),
-        ("alt-left", Box::new(Back)),
-        ("alt-right", Box::new(Forward)),
-        ("secondary-l", Box::new(FocusUrl)),
-        ("secondary-f", Box::new(Find)),
-        ("secondary-alt-i", Box::new(ToggleDevtools)),
-        ("secondary-c", Box::new(CopySelection)),
-        ("secondary-x", Box::new(Cut)),
-        ("secondary-v", Box::new(Paste)),
-        ("secondary-a", Box::new(SelectAll)),
-        ("escape", Box::new(Dismiss)),
-    ];
     let context = KeyBindingContextPredicate::parse(KEY_CONTEXT)
         .ok()
         .map(Rc::new);
-    let bindings: Vec<KeyBinding> = bindings
-        .into_iter()
-        .filter_map(|(keys, action)| {
-            KeyBinding::load(keys, action, context.clone(), false, None, cx).ok()
+    let bindings: Vec<KeyBinding> = rweb_view::vocab::RESERVED_KEYS
+        .iter()
+        .filter(|(_, owner)| *owner == KeyOwner::Browser)
+        .filter_map(|(keys, _)| {
+            let action = shortcut(keys)?;
+            // Quitting is the application's, whatever window is open.
+            let context = context.clone().filter(|_| *keys != QUIT);
+            KeyBinding::load(keys, action, context, false, None, cx).ok()
         })
-        .chain(KeyBinding::load("secondary-q", Box::new(Quit), None, false, None, cx).ok())
         .collect();
     cx.bind_keys(bindings);
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.set_menus(menus());
+}
+
+const QUIT: &str = "secondary-q";
+
+/// What the browser's shortcut `keys` does (`None` for a key that is none of them).
+pub fn shortcut(keys: &str) -> Option<Box<dyn gpui_kit::Action>> {
+    Some(match keys {
+        "secondary-t" => Box::new(NewTab),
+        "secondary-w" => Box::new(CloseTab),
+        "secondary-r" => Box::new(Reload),
+        "secondary-." => Box::new(Stop),
+        "secondary-[" | "alt-left" => Box::new(Back),
+        "secondary-]" | "alt-right" => Box::new(Forward),
+        "secondary-l" => Box::new(FocusUrl),
+        "secondary-f" => Box::new(Find),
+        "secondary-alt-i" => Box::new(ToggleDevtools),
+        "secondary-c" => Box::new(CopySelection),
+        "secondary-x" => Box::new(Cut),
+        "secondary-v" => Box::new(Paste),
+        "secondary-a" => Box::new(SelectAll),
+        "escape" => Box::new(Dismiss),
+        QUIT => Box::new(Quit),
+        _ => return None,
+    })
+}
+
+/// The key pressed as the view format names one: a letter or a named key is itself, and any
+/// other key the character it types.
+fn stroke<'a>(k: &'a Keystroke, cx: &App) -> behaviour::Keystroke<'a> {
+    let m = &k.modifiers;
+    let secondary = m.secondary(cx);
+    let typed = k.key_char.as_deref().filter(|c| {
+        c.chars()
+            .all(|c| !c.is_alphanumeric() || c.is_ascii_digit())
+    });
+    behaviour::Keystroke {
+        key: match typed {
+            Some(c) if k.key.chars().count() == 1 => c,
+            _ => &k.key,
+        },
+        secondary,
+        shift: m.shift,
+        // Control on macOS and the platform's key elsewhere are no `secondary`.
+        other: m.alt
+            || m.function
+            || (m.control && m.platform)
+            || m.control != m.platform && !secondary,
+    }
 }
 
 /// How the window picks files for a page's `FilePickerRead` (tests use a fake).
@@ -1038,6 +1078,31 @@ impl BrowserWindow {
         self.after_page_click(id, index, clicked, cx);
     }
 
+    /// A key pressed in the window: when the page has the focus and bound it, its node is
+    /// activated as a click activates it, and the key goes no further. One held down does so
+    /// once.
+    fn page_key(&mut self, event: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
+        // The page has the keys while the focus is in it, or nowhere: not while it is in a field
+        // or a button of the browser's, or what the browser shows lies over the page.
+        let on_page = self.page_focus.contains_focused(window, cx) || self.focus.is_focused(window);
+        if !on_page || self.engine_info {
+            return;
+        }
+        let id = self.active_id();
+        let tab = self.tabs.active_mut();
+        let Some(node) = tab.shortcut(&stroke(&event.keystroke, cx)) else {
+            return;
+        };
+        cx.stop_propagation();
+        if event.is_held {
+            return;
+        }
+        match tab.link_at(node) {
+            Some(href) => self.follow_link(id, &href, cx),
+            None => self.click_page(id, node, cx),
+        }
+    }
+
     /// What the user did with a control of the page of tab `id` (an edit, the focus, a
     /// choice): carried out by the tab, the one path every input of the page area takes
     /// ([`BrowserTab::act`]).
@@ -1072,6 +1137,20 @@ impl BrowserWindow {
         };
         let action = match ev {
             InputEvent::Change => Action::Edit { node, text },
+            // The page bound it: `page_key` has it.
+            InputEvent::PressEnter { secondary, shift }
+                if self.tabs.get_mut(index).is_some_and(|tab| {
+                    let enter = behaviour::Keystroke {
+                        key: "enter",
+                        secondary: *secondary,
+                        shift: *shift,
+                        other: false,
+                    };
+                    tab.shortcut(&enter).is_some()
+                }) =>
+            {
+                return;
+            }
             InputEvent::PressEnter { .. } if single_line => Action::Enter(node),
             InputEvent::PressEnter { .. } => return,
             InputEvent::Focus => Action::Focus(node),
@@ -2498,6 +2577,9 @@ impl Render for BrowserWindow {
             // A click anywhere the window draws is a click outside every web view (AppKit
             // gives clicks on a web view to the web view): the keyboard focus comes back.
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.release_native_focus()))
+            .capture_key_down(cx.listener(|this, event, window, cx| {
+                this.page_key(event, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
                 if this.engine_info {
                     this.set_engine_info(false, cx);

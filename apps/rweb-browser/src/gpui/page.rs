@@ -47,7 +47,7 @@ use gpui_kit::{
 };
 use rweb_flow::flat::style as text_style;
 use rweb_flow::gpui::{TextView, TextViews};
-use rweb_view::behaviour::StateStyle;
+use rweb_view::behaviour::{Shortcut, StateStyle};
 use rweb_view::{Action, ControlValue, Element, Node, NodeId, Tree};
 
 use super::images::{Look, PageImages};
@@ -418,7 +418,7 @@ impl Page<'_> {
                     focus: true,
                     ..Own::default()
                 };
-                let d = in_states(d, &looks, own);
+                let d = in_states(keyed(d, n), &looks, own);
                 out.push(self.link(href, name).on(d).into_any_element());
             }
             Draw::Image {
@@ -812,6 +812,7 @@ impl Page<'_> {
         if let Some(label) = n.props().label() {
             d = d.aria_label(SharedString::from(label.to_owned()));
         }
+        let d = keyed(d, n);
         let looks = StateLooks::of(n);
         let own = Own {
             focus: true,
@@ -974,6 +975,20 @@ fn lay_if<E: Styled>(d: E, holds: bool, s: &StateStyle) -> E {
     if holds { lay(d, s) } else { d }
 }
 
+/// `d`, which the user activates, saying the key that does it to assistive technology.
+fn keyed<E: StatefulInteractiveElement>(d: E, n: &Node) -> E {
+    let key = n.props().shortcut().and_then(|s| Shortcut::parse(s).ok());
+    let secondary = if cfg!(target_os = "macos") {
+        "Meta"
+    } else {
+        "Control"
+    };
+    match key {
+        Some(key) => d.aria_keyshortcuts(SharedString::from(key.aria(secondary))),
+        None => d,
+    }
+}
+
 /// The GPUI id of node `id`'s element: its author's id, or its node.
 fn element_id(n: &Node, id: NodeId) -> ElementId {
     match n.props().key() {
@@ -1070,7 +1085,7 @@ fn page_box(
     };
     d = in_states(d, looks, own);
     if clickable {
-        d = d
+        d = keyed(d, n)
             .tab_index(0)
             .on_click(cx.listener(move |this, _, _, cx| this.click_page(tab, id, cx)));
     }

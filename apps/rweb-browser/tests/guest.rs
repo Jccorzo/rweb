@@ -39,6 +39,7 @@ use rweb_runtime::tab::TabState;
 use rweb_runtime::transport::LocalFuture;
 use rweb_server::guest::GuestModule;
 use rweb_server::http::{Server, ServerConfig};
+use rweb_view::behaviour::Keystroke;
 use rweb_view::guest::section::Description;
 use rweb_view::{Action, NodeId};
 use tower::ServiceExt;
@@ -1191,6 +1192,54 @@ fn a_text_input_s_quiet_time_is_counted_by_the_runtime_s_clock() {
     assert!(finish(&mut t, tasks).is_none());
     assert!(told(&t));
     assert!(t.report_due().is_none());
+}
+
+#[test]
+fn a_key_names_a_node_of_the_page_shown_and_of_nothing_else() {
+    // A button (2) and a card that leads elsewhere (3).
+    let batch = rweb_view::encode(
+        &rweb_view::parse_ops(
+            "create 1 box\nroot 1\n\
+             create 2 button fallback=box\nset 2 key=\"go\" clickable=true shortcut=\"g\"\ninsert 1 0 2\n\
+             create 3 link_box fallback=box\nset 3 href=\"/orders\" shortcut=\"secondary-enter\"\ninsert 1 1 3",
+        )
+        .unwrap(),
+    );
+    let mut record = vec![0x02];
+    leb(&mut record, batch.len());
+    record.extend_from_slice(&batch);
+    let module = hand_module_showing(&record, "(call $page) (i32.const 0)", "(unreachable)");
+    let served = Served::start(offering(&support::server(), module));
+    let mut t = tab();
+    let g = Keystroke {
+        key: "g",
+        ..Keystroke::default()
+    };
+    let enter = Keystroke {
+        key: "enter",
+        secondary: true,
+        ..Keystroke::default()
+    };
+    assert_eq!(t.shortcut(&g), None);
+    open(&mut t, &served, ACTIONS);
+    assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
+    let go = t.shortcut(&g).unwrap();
+    assert_eq!(t.page_node("go"), Some(go));
+    assert_eq!(t.link_at(go), None);
+    let card = t.shortcut(&enter).unwrap();
+    assert_eq!(t.link_at(card).as_deref(), Some("/orders"));
+    // What it leads to is a document, whose browser has no key of the page's.
+    let nav = t.follow_link("/orders").unwrap();
+    drive(&mut t, Some(nav));
+    assert!(matches!(
+        t.render(),
+        PageView::Page {
+            output: PageOutput::Document(_),
+            ..
+        }
+    ));
+    assert_eq!(t.shortcut(&g), None);
+    assert_eq!(t.shortcut(&enter), None);
 }
 
 // ---- closed or navigated while the module is fetched or compiled ----------------------------

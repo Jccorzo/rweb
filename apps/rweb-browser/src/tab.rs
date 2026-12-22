@@ -112,6 +112,7 @@ use rweb_runtime::nav::{NavTarget, parse_url};
 use rweb_runtime::tab::{HeldRuns, NoGuest, TabError, TabState, View};
 use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{Diagnostic, PageId, Runtime, TabContext, TabHandle, TabId};
+use rweb_view::behaviour::Keystroke;
 use rweb_view::{Action, ControlKind, ControlValue, NodeId, Tree};
 use rweb_webview::surface::{Frame, NavigationRequest, SurfaceEvent};
 use rweb_webview::{
@@ -1927,6 +1928,27 @@ impl BrowserTab {
     /// following it is [`BrowserTab::follow_link`], and the page is not asked.
     pub fn link(&self, id: &str) -> Option<String> {
         self.page_element(id, |_, n| crate::page::link(n).map(str::to_owned))?
+    }
+
+    /// Where node `node` of the page last drawn leads, when it is a link.
+    pub fn link_at(&self, node: NodeId) -> Option<String> {
+        let tree = self.drawn_tree()?;
+        tree.get(node)
+            .and_then(crate::page::link)
+            .map(str::to_owned)
+    }
+
+    /// The node of the page shown that key `stroke` activates now, if the page bound it
+    /// ([`rweb_view::Controls::shortcut`]). What activates it is what a click on it does:
+    /// [`BrowserTab::follow_link`] for a link, or [`BrowserTab::click_node`].
+    pub fn shortcut(&mut self, stroke: &Keystroke<'_>) -> Option<NodeId> {
+        match self.render() {
+            PageView::Page {
+                output: PageOutput::Element(frame),
+                ..
+            } => frame.controls().shortcut(frame.tree(), stroke),
+            _ => None,
+        }
     }
 
     fn page_element<R>(&self, id: &str, read: impl Fn(NodeId, &rweb_view::Node) -> R) -> Option<R> {

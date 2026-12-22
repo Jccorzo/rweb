@@ -369,7 +369,14 @@ place, `rweb_view::Controls`, and everything the window draws of a control is re
   nothing is enforced. Enter submits from a single-line input and adds a line in one
   of several lines.
 - **Buttons** show hover, pressed, disabled and busy (while the page says the button is
-  pending). A disabled or busy one takes no click.
+  pending). A disabled or busy one takes no click. What a page declares for a state (`VIEW.md`,
+  section 16) is laid over what it is drawn with, by the window's own hover, pressed and focus.
+- **Disclosures** are buttons that say whether they are expanded. What a closed one hides is not
+  laid out, takes no focus and is not told to assistive technology. One works before the page's
+  guest runs and after it stopped.
+- **A quiet time** is counted by the window: one timer, for the input that waits.
+- **Keys** a page binds are looked at before the window's own controls see them, while the focus is in
+  the page or nowhere. A key on a link follows it.
 - **Checkboxes, switches and radio groups** change on a click on the mark or its label. A
   **select** is drawn as the list of its options, all visible.
 - **Keyboard.** Tab and Shift+Tab go through the controls and clickable boxes in the page's
@@ -387,7 +394,8 @@ What is weaker than the platform's own fields:
   browser takes a refused edit back.
 - **Accessibility.** Controls give their role, name and state. A radio group is a series of
   separate stops for Tab, without arrow keys, and so is a select, which has no pop-up and no
-  typing to find an option. Which message on the page belongs to which input is not told.
+  typing to find an option. Which message on the page belongs to which input is not told. The key
+  of a checkbox or switch is not told either; a button's, a link's and a box's is.
 - **Not there.** Autofill, saved passwords, password, number and date inputs, and choosing a
   file.
 
@@ -650,6 +658,11 @@ line, within the tab's console bound.
 | `secondary-x`, `secondary-v`, `secondary-a` | Cut, paste, select all, in a web page (macOS) |
 | `secondary-q` | Quit (macOS) |
 | `escape` | Leave the URL bar, close find, or close the engine popover |
+
+They are bound from the vocabulary's list of keys no page may bind (`docs/VIEW.md`, section 12), so a
+page that names one of them for itself is refused when it is read. The keys an interactive page may
+bind (section 16 there) count while the focus is in the page or nowhere in the window, not while it is in
+the URL bar, in find or on a button of the browser's.
 
 ## Storage
 
