@@ -317,12 +317,29 @@ pub trait GuestModule {
 
 /// A running instance. The host never makes two calls at once and never calls an instance
 /// again after a call ended in an error.
+///
+/// An instance that runs elsewhere (a page driven by its server) may answer one call in
+/// parts: the call's first output, then each further one from [`GuestInstance::more`], each
+/// checked and shown as it arrives; and it may have output waiting for a call of its own
+/// ([`GuestInstance::pending`]). A WebAssembly instance does neither.
 pub trait GuestInstance {
     /// Copies `input` into a buffer from `rweb_alloc`, calls `export` with it, and returns its
     /// result and what it handed to `rweb.output`. An error says why the instance cannot go on
     /// (its time ran out, its memory limit was hit, it trapped, its output was too large), with
     /// what the guest handed over before it.
     fn call(&self, export: Export, input: Vec<u8>) -> LocalFuture<Result<CallOutput, CallFailed>>;
+
+    /// The next part of the call that just gave its output (`None`: the call is over). Asked
+    /// for until it says `None`, or the guest stopped.
+    fn more(&self) -> LocalFuture<Option<Result<CallOutput, CallFailed>>> {
+        Box::pin(std::future::ready(None))
+    }
+
+    /// Whether the instance has output waiting for a call even without input: the driver
+    /// calls it then (with whatever input is queued, or none).
+    fn pending(&self) -> bool {
+        false
+    }
 }
 
 // ---- limits ---------------------------------------------------------------------------------
@@ -440,6 +457,17 @@ pub enum StopReason {
     Abandoned,
     /// The page was closed.
     Ended,
+    /// The server that runs the page ended it (why, as the server said).
+    ServerEnded(String),
+    /// The server that runs the page refused the user: a loader or a server function said no
+    /// (its message).
+    ServerRefused(String),
+    /// The server that runs the page no longer has it (it expired, was evicted, or the server
+    /// restarted).
+    ServerGone,
+    /// The server that runs the page stopped answering, or answered out of the protocol
+    /// (why).
+    ServerSilent(String),
 }
 
 impl fmt::Display for StopReason {
@@ -480,6 +508,10 @@ impl fmt::Display for StopReason {
             Self::Engine(m) => write!(f, "the engine failed: {m}"),
             Self::Abandoned => f.write_str("the page was left in the middle of a call"),
             Self::Ended => f.write_str("the page was closed"),
+            Self::ServerEnded(m) => write!(f, "the page's server ended it: {m}"),
+            Self::ServerRefused(m) => write!(f, "the page's server refused: {m}"),
+            Self::ServerGone => f.write_str("the page's server no longer has this page"),
+            Self::ServerSilent(m) => write!(f, "the page's server stopped answering: {m}"),
         }
     }
 }
@@ -612,6 +644,11 @@ pub fn reload_mark(module: Option<ModuleHash>) -> String {
 /// The step for a new `stale` answer: [`StaleStep::Reload`] when the embedder marked the page's
 /// [`reload_mark`] just now, for the first time; [`StaleStep::Outdated`] when it was marked
 /// already.
+///
+/// It is also the rule for a page whose server no longer has it ([`StopReason::ServerGone`]):
+/// the first time in a navigation, the page is loaded again (a fresh first frame replaces it,
+/// with [`STARTED_AGAIN`]); the second, it stays at its frame, not interactive, with
+/// [`NOT_LIVE`], and nothing reloads by itself.
 pub fn stale_step(first_mark: bool) -> StaleStep {
     if first_mark {
         StaleStep::Reload
@@ -619,6 +656,15 @@ pub fn stale_step(first_mark: bool) -> StaleStep {
         StaleStep::Outdated
     }
 }
+
+/// The notice of a page driven by its server that was loaded again because the server no
+/// longer had it.
+pub const STARTED_AGAIN: &str = "This page was started again: its server no longer had it.";
+
+/// The notice of a page driven by its server whose server did not have it even after it was
+/// loaded again: it stays as it is, not interactive.
+pub const NOT_LIVE: &str =
+    "This page's server does not keep it live; it does not respond to input. Load it again later.";
 
 // ---- the host -------------------------------------------------------------------------------
 
@@ -726,6 +772,8 @@ struct Inner {
     stale: u32,
     /// Its start call returned: it ran (set by [`Inner::apply`] only).
     started: bool,
+    /// Bumped when its state moves or a batch of it shows: what a window watches to repaint.
+    revision: u64,
 }
 
 impl Inner {
@@ -740,6 +788,9 @@ impl Inner {
             self.started = true;
         }
         self.state = next;
+        if moved == Moved::Yes {
+            self.revision += 1;
+        }
         if moved == Moved::Yes && stopping {
             self.generation += 1;
             self.instance = None;
@@ -874,6 +925,7 @@ impl GuestDriver {
                 calls: 0,
                 stale: 0,
                 started: false,
+                revision: 0,
             })),
             host,
             page,
@@ -936,13 +988,23 @@ impl GuestDriver {
         self.inner.borrow().started
     }
 
+    /// Moves on whenever what a window shows of the page may have changed: a batch was drawn,
+    /// or its state moved. A window that drives [`GuestDriver::settle`] repaints when it does,
+    /// without waiting for the settling to end (a page driven by its server is answered in
+    /// parts, over the network).
+    pub fn revision(&self) -> u64 {
+        self.inner.borrow().revision
+    }
+
     /// Whether it has work and nobody drives it: input is queued or requests wait for their
     /// answers, and no [`GuestDriver::settle`] runs. Its embedder then calls `settle`.
     pub fn has_work(&self) -> bool {
         let inner = self.inner.borrow();
         !inner.driving
             && inner.state.stopped().is_none()
-            && (!inner.queue.is_empty() || !inner.in_flight.is_empty())
+            && (!inner.queue.is_empty()
+                || !inner.in_flight.is_empty()
+                || inner.instance.as_ref().is_some_and(|i| i.pending()))
     }
 
     /// How many of its server function calls were answered `stale`: the server's schema of the
@@ -991,6 +1053,16 @@ impl GuestDriver {
     /// request is waiting, or the guest stopped. A second call while one is driving resolves
     /// at once.
     pub async fn settle(&self) {
+        self.drive(false).await;
+    }
+
+    /// As [`GuestDriver::settle`], only until its start call returned (or it stopped): the
+    /// input it has by then waits for the next [`GuestDriver::settle`].
+    pub async fn start(&self) {
+        self.drive(true).await;
+    }
+
+    async fn drive(&self, only_start: bool) {
         {
             let mut inner = self.inner.borrow_mut();
             if inner.driving {
@@ -1002,9 +1074,10 @@ impl GuestDriver {
         loop {
             let (state, has_input, has_flights) = {
                 let inner = self.inner.borrow();
+                let pending = inner.instance.as_ref().is_some_and(|i| i.pending());
                 (
                     inner.state.clone(),
-                    !inner.queue.is_empty(),
+                    !inner.queue.is_empty() || pending,
                     !inner.in_flight.is_empty(),
                 )
             };
@@ -1013,6 +1086,7 @@ impl GuestDriver {
                 // Compiled is also a state `boot` passes through, but then this loop waits in
                 // `boot`: here it is a page made from a compiled module, not started yet.
                 GuestState::Verified | GuestState::Compiled => self.boot().await,
+                _ if only_start => return,
                 GuestState::Idle if has_input => self.deliver().await,
                 GuestState::Idle if has_flights => self.wait_for_answers().await,
                 // Nothing to do (or a state only `boot` and `deliver` pass through).
@@ -1066,8 +1140,37 @@ impl GuestDriver {
             encode_input(&[Input::Start(start)])
         };
         let out = self.logged(instance.call(Export::Start, input).await);
-        if let Some(out) = self.resume(generation, out) {
-            self.take_output(out);
+        self.take_call(generation, &instance, out).await;
+    }
+
+    /// Takes the output of a call begun in `generation`, part by part when the instance
+    /// answers in parts ([`GuestInstance::more`]): each part is checked and shown as it
+    /// arrives, and the call returns after the last.
+    async fn take_call(
+        &self,
+        generation: u64,
+        instance: &Rc<dyn GuestInstance>,
+        first: Result<CallOutput, StopReason>,
+    ) {
+        let Some(out) = self.resume(generation, first) else {
+            return;
+        };
+        if !self.take_output(out) {
+            return;
+        }
+        loop {
+            let Some(part) = instance.more().await else {
+                break;
+            };
+            let Some(out) = self.resume(generation, self.logged(part)) else {
+                return;
+            };
+            if !self.take_output(out) {
+                return;
+            }
+        }
+        if self.inner.borrow().generation == generation {
+            self.inner.borrow_mut().apply(GuestEvent::Returned);
         }
     }
 
@@ -1100,9 +1203,7 @@ impl GuestDriver {
             (inner.generation, instance, encode_input(&records))
         };
         let out = self.logged(instance.call(Export::Input, input).await);
-        if let Some(out) = self.resume(generation, out) {
-            self.take_output(out);
-        }
+        self.take_call(generation, &instance, out).await;
     }
 
     /// Takes what a step of work begun in `generation` brought back: dropped if the guest
@@ -1121,16 +1222,17 @@ impl GuestDriver {
         }
     }
 
-    /// Checks a call's output against the contract and the limits, then shows its batch and
-    /// begins its requests. Anything wrong stops the guest before any of it takes effect.
-    fn take_output(&self, out: CallOutput) {
+    /// Checks a call's output (or one part of it) against the contract and the limits, then
+    /// shows its batch and begins its requests. Anything wrong stops the guest before any of
+    /// it takes effect. Returns whether the guest goes on.
+    fn take_output(&self, out: CallOutput) -> bool {
         let checked = self.check_output(out);
         let mut inner = self.inner.borrow_mut();
         let output = match checked {
             Ok(o) => o,
             Err(reason) => {
                 inner.apply(GuestEvent::Stop(reason));
-                return;
+                return false;
             }
         };
         // The batch.
@@ -1151,6 +1253,7 @@ impl GuestDriver {
             inner.snapshot_due = false;
             match inner.reader.show(self.page, Ok(&batch)) {
                 Shown::Drawn(applied) => {
+                    inner.revision += 1;
                     inner.view_error = None;
                     self.host.drawn(inner.reader.tree(), &applied, kind);
                 }
@@ -1158,7 +1261,7 @@ impl GuestDriver {
                     if kind == BatchKind::Snapshot =>
                 {
                     inner.apply(GuestEvent::Stop(StopReason::RefusedSnapshot(error.message)));
-                    return;
+                    return false;
                 }
                 Shown::Kept { error, .. } | Shown::Failed { error, .. } => {
                     // The tree no longer follows the guest: it must send a whole snapshot.
@@ -1183,7 +1286,7 @@ impl GuestDriver {
                 Begun::Now(answer) => inner.queue.push_back(Input::Response(answer)),
             }
         }
-        inner.apply(GuestEvent::Returned);
+        true
     }
 
     /// The output of a call, if it keeps the contract: the guest did not give up, it is
