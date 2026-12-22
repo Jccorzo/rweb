@@ -283,7 +283,9 @@ Performance Timeline, and process launch to first contentful paint. Each page is
 again in the same process, again in a second process on the same cache or profile, and one page
 after another in a running browser, several times at each round-trip time (0, 40 and 100 ms by
 default). It also times a click on the orders example's actions page, and a submit of its delivery
-form, to the drawn answer, as a guest and driven by the server (`--no-click` leaves them out), and,
+form, to the drawn answer, as a guest and driven by the server (`--no-click` leaves them out); with
+the wasm shell (`--shell-dir`) in Chrome too, to the changed DOM, with the load of each page clicked
+driven by the server; and,
 over TLS and without a browser,
 the time the browser's fetcher takes to get a page on a new connection, on one that resumes an
 earlier TLS session and on one opened ahead (`--no-connect` leaves it out). It prints Markdown

@@ -95,11 +95,12 @@ Cases, each for every page at every round-trip time:
                      rweb only: the same, the link's answer fetched ahead first, as a
                      pointer resting on it has it (--smoke-links); the clock starts at
                      the follow
-  click              rweb only: the page loaded cold, then one click on it that calls a
-                     server function (--smoke-click), from a handler of the click or of
-                     the submit it makes: against the example as it is (the page runs as
-                     its guest module) and against a second one this tool starts, whose
-                     server drives the page
+  click              the page loaded cold, then one click on it that calls a server
+                     function (rweb: --smoke-click), from a handler of the click or of the
+                     submit it makes: against the example as it is (the page runs as its
+                     guest module) and against a second one this tool starts, whose server
+                     drives the page. In Chrome only with --shell-dir; the loads of the pages
+                     clicked are then timed against the second one too
   over TLS, a new connection, a resumed one, one opened ahead
                      rweb's fetcher only, in this process, against the example behind TLS
                      1.3 (a certificate this tool makes; the browser itself trusts only what
@@ -132,7 +133,11 @@ own debugging port, the rweb window's size and a device scale factor of 2. The r
 browser opens its window briefly for each run. Nothing but loopback is used. On a page that
 loads the wasm shell, Chrome's runs also have the shell's own clock:
   Chrome interactive   the shell's `rweb-interactive` mark, from navigation start: the
-                       guest drew its first frame onto the page and takes clicks
+                       guest drew its first frame onto the page and takes clicks (on a page
+                       its server drives: its stream is in, and the page takes clicks)
+  Chrome click to patched DOM
+                       from the click's own time to the last change of the page's DOM, by the
+                       page's clock; nothing changed for a while after it
 
 --shell-check runs the wasm shell in headless Chrome (a fresh temporary profile) against
 the example server it starts with --shell-dir, and prints one line per check:
@@ -416,13 +421,21 @@ fn bench(mut args: Args) -> Result<()> {
     };
     // The same example, driving its interactive pages itself.
     let driving = match &args.server {
-        ServerChoice::Start { binary, .. }
-            if !args.settings.clicks.is_empty() && args.settings.rweb.is_some() =>
+        ServerChoice::Start { binary, shell_dir }
+            if !args.settings.clicks.is_empty()
+                && (args.settings.rweb.is_some() || shell_dir.is_some()) =>
         {
-            Some(Server::start_driving(binary, None)?)
+            Some(Server::start_driving(binary, shell_dir.as_deref())?)
         }
         _ => None,
     };
+    let shell = matches!(
+        &args.server,
+        ServerChoice::Start {
+            shell_dir: Some(_),
+            ..
+        }
+    );
     let started = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
@@ -431,6 +444,7 @@ fn bench(mut args: Args) -> Result<()> {
     let servers = matrix::Servers {
         main: server.addr(),
         driving: driving.as_ref().map(Server::addr),
+        shell,
     };
     let outcome = matrix::run(&args.settings, servers, &tmp, &mut |what| {
         eprintln!("{what}");
@@ -452,7 +466,7 @@ fn bench(mut args: Args) -> Result<()> {
             "connect": s.connect,
             "rweb_browser": path(&s.rweb),
             "chrome": path(&s.chrome),
-            "shell": matches!(&args.server, ServerChoice::Start { shell_dir: Some(_), .. }),
+            "shell": shell,
             "chrome_poll_ms": chrome::POLL.as_millis() as u64,
         },
         "samples": outcome.samples.iter().map(report::Sample::json).collect::<Vec<Value>>(),

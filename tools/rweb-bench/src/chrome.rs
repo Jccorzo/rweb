@@ -30,6 +30,9 @@ const PAINT_WAIT: Duration = Duration::from_secs(2);
 /// How long to wait, after the load, for the wasm shell's `rweb-interactive` mark on a page
 /// that loads the shell (it fetches and compiles the shell and the guest after the load).
 const INTERACTIVE_WAIT: Duration = Duration::from_secs(20);
+/// How long a page's DOM stays as it is, a few round trips aside, before the answer to a click
+/// is taken to be all in.
+const CLICK_QUIET: Duration = Duration::from_millis(300);
 /// The window size (the rweb browser's window).
 const WINDOW: &str = "--window-size=1100,800";
 /// The device scale factor (a Retina display, as the rweb browser's window has on a Mac).
@@ -97,6 +100,29 @@ const TIMING_SCRIPT: &str = r#"(() => {
     interactive: i ? i.startTime : null,
   });
 })()"#;
+
+/// Before a click on the node `key`: notes when the click comes and every change of the page's
+/// DOM after it, scrolls the node into view, and answers its middle.
+fn click_script(key: &str) -> String {
+    format!(
+        r#"(() => {{
+  const w = (window.__rwebClick = {{ at: null, changed: null }});
+  window.addEventListener('click', (e) => {{ w.at = e.timeStamp; }}, {{ capture: true, once: true }});
+  new MutationObserver(() => {{ if (w.at !== null) w.changed = performance.now(); }})
+    .observe(document.querySelector('main'),
+      {{ subtree: true, childList: true, characterData: true, attributes: true }});
+  const e = document.querySelector('[data-rweb-id=' + CSS.escape({}) + ']');
+  if (e === null) return null;
+  e.scrollIntoView({{ block: 'nearest', behavior: 'instant' }});
+  const r = e.getBoundingClientRect();
+  return [r.x + r.width / 2, r.y + r.height / 2];
+}})()"#,
+        json!(key)
+    )
+}
+
+/// What came of it so far: when the click came, when the DOM changed last, and now.
+const CLICKED: &str = "[__rwebClick.at, __rwebClick.changed, performance.now()]";
 
 impl Timing {
     /// Reads the script's JSON answer.
@@ -337,6 +363,41 @@ impl Chrome {
             }
         }
         Ok(best)
+    }
+
+    /// Clicks the node `key` of the page with the mouse, on a page a round trip of `rtt` from
+    /// its server: how long after the click the page's DOM changed last, once it has stayed as
+    /// it is for [`CLICK_QUIET`] and three round trips.
+    pub fn click_to_dom(&mut self, key: &str, rtt: Duration, guard: Duration) -> Result<Duration> {
+        let deadline = Instant::now() + guard;
+        let at = self.evaluate(&click_script(key), deadline)?;
+        let (Some(x), Some(y)) = (at[0].as_f64(), at[1].as_f64()) else {
+            return Err(Error::new(format!("the page has no node `{key}`")));
+        };
+        for kind in ["mousePressed", "mouseReleased"] {
+            self.call(
+                "Input.dispatchMouseEvent",
+                json!({ "type": kind, "x": x, "y": y, "button": "left", "clickCount": 1 }),
+                deadline,
+            )?;
+        }
+        let quiet = (CLICK_QUIET + 3 * rtt).as_secs_f64() * 1000.0;
+        loop {
+            let v = self.evaluate(CLICKED, deadline)?;
+            if let (Some(at), Some(changed), Some(now)) =
+                (v[0].as_f64(), v[1].as_f64(), v[2].as_f64())
+                && now - changed >= quiet
+            {
+                return Ok(Duration::from_secs_f64((changed - at).max(0.0) / 1000.0));
+            }
+            if Instant::now() >= deadline {
+                return Err(Error::new(format!(
+                    "a click on `{key}` changed nothing within {}s (saw {v})",
+                    guard.as_secs()
+                )));
+            }
+            std::thread::sleep(POLL);
+        }
     }
 
     /// Navigates the page to `url`.
