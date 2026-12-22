@@ -27,7 +27,7 @@ use crate::error::{Error, Result};
 
 /// See the module: `__rwebDriven` counts and keeps what the shell does and holds what the next
 /// answers become (`fates`).
-const DRIVE: &str = r#"if (/\/(actions|about|delivery)$/.test(location.pathname)) {
+const DRIVE: &str = r#"if (/\/(actions|about|delivery|archive)$/.test(location.pathname)) {
   window.__rwebKey = (key) => document.querySelector(`[data-rweb-id="${key}"]`);
   const d = (window.__rwebDriven = {
     opened: 0, workers: 0, modules: 0, sent: [], fates: [], timers: new Map(), held: null,
@@ -163,6 +163,11 @@ fn sent(c: &mut Chrome) -> Result<Vec<Sent>> {
     Ok(all)
 }
 
+/// How many events requests the page made so far.
+pub(super) fn requests(c: &mut Chrome) -> Result<usize> {
+    Ok(sent(c)?.len())
+}
+
 /// Fails unless the page's events requests so far are `expected` (their numbers, and what they
 /// asked for), all under one name.
 fn exchange(c: &mut Chrome, expected: &[(&str, &[&str])]) -> Result<()> {
@@ -184,7 +189,7 @@ fn exchange(c: &mut Chrome, expected: &[(&str, &[&str])]) -> Result<()> {
 
 /// The page is live and nothing of its exchange is on its way: each request has its time bound
 /// from when it is made until its answer is in.
-const QUIET: &str = "performance.getEntriesByName('rweb-interactive').length > 0 \
+pub(super) const QUIET: &str = "performance.getEntriesByName('rweb-interactive').length > 0 \
                      && __rwebDriven.timers.size === 0";
 
 /// When the document shown now was started, which tells it from every other.
@@ -220,7 +225,7 @@ fn live(c: &mut Chrome, base: &str, id: u32) -> Result<()> {
 }
 
 /// Loads `url` and waits until `ready` is true in it.
-fn load(c: &mut Chrome, url: &str, ready: &str) -> Result<()> {
+pub(super) fn load(c: &mut Chrome, url: &str, ready: &str) -> Result<()> {
     let before = document(c)?;
     c.navigate(url)?;
     next_document(c, before, ready)
@@ -296,7 +301,7 @@ fn name(c: &mut Chrome) -> Result<String> {
 }
 
 /// Puts [`DRIVE`] into every document from now on.
-fn scripted(c: &mut Chrome) -> Result<()> {
+pub(super) fn scripted(c: &mut Chrome) -> Result<()> {
     let script = json!({ "source": DRIVE });
     c.call(
         "Page.addScriptToEvaluateOnNewDocument",

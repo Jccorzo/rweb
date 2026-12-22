@@ -8,9 +8,11 @@
 
 use rweb_view::{ControlKind, ControlValue, Tree};
 
+use crate::lists::Layout;
+
 /// What the shell shows. Until [`Mount::adopt`] or a replayed snapshot, the server's HTML is
-/// the page.
-pub trait Mount {
+/// the page. What a list measures in it and leaves room for is its [`Layout`].
+pub trait Mount: Layout {
     /// Takes over the DOM the server wrote for `tree` in the page's content area: binds every
     /// node id of `tree` to the DOM node already there for it ([`crate::dom::adoption`] decides),
     /// and makes the empty texts HTML cannot carry ([`crate::dom::fill`]); nothing else changes.

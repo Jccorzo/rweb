@@ -10,6 +10,7 @@
 //! first frame, whose guest was written in Zig against the guest contract alone.
 
 mod driven;
+mod list;
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -123,6 +124,7 @@ pub fn run(
         let mut page = open(chrome, tmp, guard)?;
         outcomes.extend(example(&mut page, &base, guard));
         outcomes.extend(about(&mut page, &base, guard));
+        outcomes.extend(list::list(&mut page, &base));
         page.close();
     }
     {
@@ -140,6 +142,7 @@ pub fn run(
         let mut page = open(chrome, tmp, guard)?;
         outcomes.push(plain_form(&mut page, &base, guard));
         outcomes.push(plain_about(&mut page, &base, guard));
+        outcomes.push(list::plain(&mut page, &base));
         page.close();
     }
     {
@@ -147,6 +150,9 @@ pub fn run(
         let base = format!("http://{}", server.addr());
         let mut page = open(chrome, tmp, guard)?;
         outcomes.extend(driven::driven(&mut page, &base));
+        page.close();
+        let mut page = open(chrome, tmp, guard)?;
+        outcomes.extend(list::driven(&mut page, &base));
         page.close();
     }
     {
@@ -1173,6 +1179,7 @@ mod tests {
             "/orders/{id}/actions",
             "/orders/{id}/delivery",
             "/orders/{id}/about",
+            ARCHIVE,
         ] {
             assert!(
                 m.windows(route.len()).any(|w| w == route.as_bytes()),

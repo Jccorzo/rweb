@@ -147,6 +147,21 @@ const worker = preloaded
   ? new Worker(URL.createObjectURL(new Blob([WORKER_SOURCE], { type: "text/javascript" })))
   : undefined;
 
+// What shows of a long list may have moved: the shell looks at it once before the browser draws
+// next, however much moved (`look` is also what the shell asks for a look with).
+let looking = false;
+const look = () => {
+  if (looking) return;
+  looking = true;
+  requestAnimationFrame(() => {
+    looking = false;
+    if (page) page.look();
+  });
+};
+addEventListener("scroll", look, { capture: true, passive: true });
+addEventListener("load", look, true);
+addEventListener("resize", look);
+
 // The page is left, or shown again as it was when it was left.
 addEventListener("pagehide", () => page && page.hide());
 addEventListener("pageshow", (event) => event.persisted && page && page.show());
@@ -155,7 +170,7 @@ init({ module_or_path: new URL("./rweb_wasm_shell_bg.wasm", import.meta.url) })
   .then(() => {
     start = () => {
       start = null;
-      page = boot(worker, compile, early, dropped);
+      page = boot(worker, compile, look, early, dropped);
       deliver = (node) => page.click(node);
     };
     if (!composing) start();

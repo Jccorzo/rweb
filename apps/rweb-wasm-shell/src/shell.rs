@@ -73,6 +73,7 @@ use rweb_view::{
 use crate::boot::{BootData, BootError, BootRuns};
 use crate::commands::{self, Effects, MAX_RESPONSE_BYTES, Store};
 use crate::dom::replay;
+use crate::lists::Lists;
 use crate::mount::Mount;
 use crate::platform::Platform;
 
@@ -346,6 +347,8 @@ struct Inner {
     sync: RefCell<Vec<NodeId>>,
     /// The page's elements were built again: the focus they had is gone.
     rebuilt: Cell<bool>,
+    /// The page's long lists, once it was taken over.
+    lists: RefCell<Lists>,
 }
 
 impl Inner {
@@ -401,6 +404,7 @@ impl GuestHost for Host {
             return;
         };
         let waiting = matches!(*inner.state.borrow(), ShellState::Waiting(_));
+        inner.lists.borrow_mut().before(&**inner.mount.borrow());
         let synced = if waiting && kind == BatchKind::Snapshot {
             let synced = match inner.apply(ShellEvent::FirstSnapshot(tree.snapshot())) {
                 Moved::Deliver(clicks) => {
@@ -423,6 +427,10 @@ impl GuestHost for Host {
         } else {
             Vec::new()
         };
+        if matches!(*inner.state.borrow(), ShellState::Running(_)) {
+            let mut lists = inner.lists.borrow_mut();
+            lists.after(tree, &mut **inner.mount.borrow_mut());
+        }
         inner.sync.borrow_mut().extend(synced);
     }
 }
@@ -460,6 +468,7 @@ impl Shell {
                 frame: RefCell::new(None),
                 sync: RefCell::new(Vec::new()),
                 rebuilt: Cell::new(false),
+                lists: RefCell::new(Lists::default()),
             }),
         }
     }
@@ -596,19 +605,51 @@ impl Shell {
         match inner.apply(ShellEvent::Click(node)) {
             Moved::Forward(node) => {
                 let driver = inner.driver.borrow().clone()?;
-                if !driver.click(node) || inner.driving.get() {
+                if !driver.click(node) {
                     return None;
                 }
-                let guard = Driving(inner.clone());
-                inner.driving.set(true);
-                let inner = inner.clone();
-                Some(Box::pin(async move {
-                    drive(&inner, &driver).await;
-                    drop(guard);
-                }))
+                self.run(driver)
             }
             _ => None,
         }
+    }
+
+    /// The browser is about to draw, and what shows may have moved (the user scrolled, a
+    /// picture came): the page is asked for the rows its long lists need ([`crate::lists`]).
+    /// Returns the work that runs the guest until it has nothing to do, when none runs yet.
+    pub fn look(&self) -> Option<LocalFuture<()>> {
+        let inner = &self.inner;
+        if !matches!(*inner.state.borrow(), ShellState::Running(_)) {
+            return None;
+        }
+        let driver = inner.driver.borrow().clone()?;
+        let tree = driver.tree();
+        let mut asked = false;
+        inner
+            .lists
+            .borrow_mut()
+            .look(&tree, &mut **inner.mount.borrow_mut(), &mut |list, rows| {
+                asked = driver.viewport(list, rows);
+                asked
+            });
+        if !asked {
+            return None;
+        }
+        self.run(driver)
+    }
+
+    /// The work that runs the guest until it has nothing to do; `None` when some runs already.
+    fn run(&self, driver: Rc<GuestDriver>) -> Option<LocalFuture<()>> {
+        if self.inner.driving.get() {
+            return None;
+        }
+        let guard = Driving(self.inner.clone());
+        self.inner.driving.set(true);
+        let inner = self.inner.clone();
+        Some(Box::pin(async move {
+            drive(&inner, &driver).await;
+            drop(guard);
+        }))
     }
 }
 
@@ -666,16 +707,10 @@ impl Shell {
             return None;
         }
         let driver = driver?;
-        if waiting || inner.driving.get() || !driver.has_work() {
+        if waiting || !driver.has_work() {
             return None;
         }
-        let guard = Driving(inner.clone());
-        inner.driving.set(true);
-        let inner = inner.clone();
-        Some(Box::pin(async move {
-            drive(&inner, &driver).await;
-            drop(guard);
-        }))
+        self.run(driver)
     }
 
     /// Calls `f` with the tree shown: the driver's, or the frame's before it exists.
@@ -982,6 +1017,8 @@ fn after(inner: &Inner, driver: &GuestDriver) {
             return;
         }
         if inner.apply(ShellEvent::Stop(reason.clone())) == Moved::Yes {
+            let mut lists = inner.lists.borrow_mut();
+            lists.stop(&driver.tree(), &mut **inner.mount.borrow_mut());
             show_stopped(inner);
         }
         return;

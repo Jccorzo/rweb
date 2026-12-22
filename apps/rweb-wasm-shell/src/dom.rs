@@ -33,6 +33,11 @@ fn is_list(kind: NodeKind) -> bool {
     matches!(kind, NodeKind::Known(Element::RadioGroup | Element::Select))
 }
 
+/// Whether node `id` is a `list`, whose rows say how many rows it has in all.
+fn holds_rows(tree: &Tree, id: NodeId) -> bool {
+    tree.get(id).and_then(|n| n.kind().drawn()) == Some(Element::List)
+}
+
 /// The DOM index of view child `index` of `parent`: after its lead element, if it has one.
 fn dom_index(tree: &Tree, parent: NodeId, index: usize) -> usize {
     index + shape(tree, parent).map_or(0, |s| s.offset())
@@ -100,6 +105,7 @@ pub fn replay(
     let mut changed: BTreeMap<NodeId, BTreeSet<&'static str>> = BTreeMap::new();
     let mut texts = BTreeSet::new();
     let mut retagged = BTreeSet::new();
+    let mut counted = BTreeSet::new();
     let mut touched: BTreeSet<NodeId> = applied.writes.iter().map(|(id, _)| *id).collect();
     for op in &applied.ops {
         match op {
@@ -122,12 +128,19 @@ pub fn replay(
                     if prop.is_some_and(html::retags) {
                         retagged.insert(*id);
                     }
+                    if prop == Some(Prop::TotalRows) {
+                        counted.insert(*id);
+                    }
                 }
             }
             Op::Clear { id, tags } => {
                 let names = changed.entry(*id).or_default();
                 for tag in tags {
-                    names.extend(Prop::from_tag(*tag).map_or(&[][..], html::affected));
+                    let prop = Prop::from_tag(*tag);
+                    names.extend(prop.map_or(&[][..], html::affected));
+                    if prop == Some(Prop::TotalRows) {
+                        counted.insert(*id);
+                    }
                 }
             }
             Op::Text { id, .. } => {
@@ -141,6 +154,9 @@ pub fn replay(
                 mount.insert(*parent, dom_index(tree, *parent, *index as usize), *child);
                 // An option's lead names its group: it may have moved to another.
                 changed.entry(*child).or_default().insert("name");
+                if holds_rows(tree, *parent) {
+                    changed.entry(*child).or_default().insert("aria-setsize");
+                }
                 if tree.get(*parent).is_some_and(|n| is_list(n.kind())) {
                     touched.insert(*parent);
                 }
@@ -148,6 +164,11 @@ pub fn replay(
             Op::Remove { id } => mount.remove(*id),
             Op::Root { id } => mount.set_root(*id),
             Op::Unknown { .. } => {}
+        }
+    }
+    for list in counted.iter().filter(|id| holds_rows(tree, **id)) {
+        for row in tree.get(*list).map_or(&[][..], |n| n.children()) {
+            changed.entry(*row).or_default().insert("aria-setsize");
         }
     }
     // A list's options show its value and its `disabled`.

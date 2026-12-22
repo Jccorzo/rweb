@@ -16,8 +16,8 @@ cargo run -p rweb-shell-build -- \
     target/wasm32-unknown-unknown/shell/rweb_wasm_shell.wasm target/rweb-shell
 RWEB_SHELL_DIR=target/rweb-shell cargo run -p rweb-example-orders
 # then open http://127.0.0.1:3000/orders/1/actions, /orders/1/delivery (a form),
-# or /orders/1/about (text, links and a picture)
-# with RWEB_SERVER_DRIVEN=1 too, all three run on the server: no module goes out for them
+# /orders/1/about (text, links and a picture) or /archive (a long list)
+# with RWEB_SERVER_DRIVEN=1 too, all four run on the server: no module goes out for them
 ```
 
 In a server of your own: `ServerConfig::default().with_shell(ShellAssets::from_dir(dir)?)` and
@@ -334,6 +334,26 @@ off. The shell takes no part in it: it listens for no click on a link, prevents 
 page of none, also when the link is inside a box with a click handler. An `href` was checked where the batch was read, so the
 shell checks nothing again.
 
+**Scrolling** is the platform's: a scroll container is a `<div>` with `overflow`, which the
+browser scrolls with the wheel, touch and the keyboard, and at its end goes on with what is around
+it. The shell takes no part in it, tells the page nothing, and it works with scripts off.
+
+**Long lists** (`docs/VIEW.md`, section 16) are a `<div role="list">` with, for each row the page
+holds, a `<div role="listitem">`. Once the shell has the page (`src/lists.rs`), it:
+
+- leaves room for the rows that are not there, as margins of the rows that are and as padding
+  below the last, and takes what the list says of them (its `list_rest`) out of sight;
+- looks at where each list is once before a frame is drawn, when something was scrolled, resized,
+  loaded or changed (`Shell::look`, which the loader calls), and asks the page for the rows it
+  needs, by the same rule as the rweb browser;
+- keeps the row at the top of the view where it is when rows above it come, go or turn out higher.
+  For that the browser's own scroll anchoring is off (`overflow-anchor:none`) in what a list
+  scrolls in.
+
+Before the shell is in, with scripts off, and when the page stopped, a list is the rows it holds
+with no room left for others, and then says how many there are in all and where they are. Going
+back to such a page is a new load: where it is scrolled to then is up to the browser.
+
 **Images** are the platform's too: the browser loads an `<img src>` by itself, from wherever the
 page says, unlike the rweb browser (`docs/BROWSER.md`). Its box has the size the page says from the
 first paint, and keeps it when the image does not come; the `alt` text shows in it as the browser
@@ -432,20 +452,23 @@ nothing and the pending button does not submit; that a late write, or one to the
 does not show; that a composition is left alone; and that a refused change goes back. For text,
 links and images: that the example's page about an order is the same elements in the HTML, in the
 DOM (taken over, and built from nothing) and in the tree, and that a change to one is made on the
-same nodes, a heading's level included. For a page
-driven by its server, against the example's server in the same process with every answer in the
-test's hand: that nothing is redrawn, compiled or fetched beside the exchange; that clicks made
-before it is live, or while an answer is held, go up in order, once each; that a lost answer's
-click is not applied twice; that a page the server lost is loaded again once and says so, and
-stays when it is lost again; that hostile streams and answers, one that never ends among them,
-end at the last good frame; that a page left, live or not yet, is not kept on the server and
-takes nothing that was on its way; that what is typed while an answer is held stays as typed and
-goes up once, in its first report's place; that no request is over the size every server takes,
-the rest going with the next, in order; and that a form started again says that what was
-entered is gone, when there was something. The shell's state and the DOM
-model have unit tests; the rules both clients share are tested in
-`crates/rweb-host/tests/server_page.rs`. The server's side is tested in `crates/rweb-server/tests/guest_module.rs`
-and `examples/orders/tests/shell.rs`.
+same nodes, a heading's level included. For long lists, with a guest and driven by the example's
+server by one test body: that the page of the archive is taken over as it is, with room for the
+rows that are not there; that scrolling asks for the rows of the place once, keeps those that stay
+as the same nodes, and keeps the row at the top where it is; and that of the places passed while
+an answer is held only the last is asked for. For a page driven by its server, against the
+example's server in the same process with every answer in the test's hand: that nothing is
+redrawn, compiled or fetched beside the exchange; that clicks made before it is live, or while an
+answer is held, go up in order, once each; that a lost answer's click is not applied twice; that a
+page the server lost is loaded again once and says so, and stays when it is lost again; that
+hostile streams and answers, one that never ends among them, end at the last good frame; that a
+page left, live or not yet, is not kept on the server and takes nothing that was on its way; that
+what is typed while an answer is held stays as typed and goes up once, in its first report's
+place; that no request is over the size every server takes, the rest going with the next, in
+order; and that a form started again says that what was entered is gone, when there was something.
+The shell's state and the DOM model have unit tests; the rules both clients share are tested in
+`crates/rweb-host/tests/server_page.rs`. The server's side is tested in
+`crates/rweb-server/tests/guest_module.rs` and `examples/orders/tests/shell.rs`.
 
 The browser glue is checked in headless Chrome: `cargo run --release -p rweb-bench --
 --shell-check --shell-dir target/rweb-shell` (after building the example server, the guest and
@@ -476,7 +499,12 @@ server it checks that text typed before the page is live, and while the check ho
 as typed with the caret after it, and goes up once; that Enter submits once, the server's answer
 says what is missing, and the form filled in while another answer is held saves; and that the
 form started again is empty, says that what was entered is gone, sends nothing by itself, and
-works. Then it runs the Zig
+works. Of the long list, run by its guest and by its server, it checks that it is taken over as the
+server wrote it with room for the rows that are not there; that, scrolled, it draws the rows of the
+place while what is seen moves by what was scrolled and no more; that End and Home show its last row
+and its first; that a link in a row drawn since is followed; that, scrolled on while an answer is
+held, it shows empty room and asks once more, for the last place; and that without scripts it says
+that it is not all there and leads to the rest. Then it runs the Zig
 guest example's server
 (`examples/zig-guest`, `cargo build --release -p rweb-example-zig-guest`; `--zig-server` names
 another binary): its page has no first frame in its HTML, the guest draws it, counts and resets
@@ -492,6 +520,9 @@ Chrome; other browsers are not checked by any tool here.
   browser.
 - A page driven by its server shows nothing the server did not draw for an event of the page.
 - The store lasts as long as the page, not across loads.
+- A long list does not come back to the row it was left at when the user goes back to its page,
+  unless the browser keeps the page itself: the rows are not there yet when the browser restores
+  the place.
 - Links and history are full page loads, on interactive pages as on documents, and nothing is
   fetched ahead (the rweb browser does).
 - `cross-origin get`, the clipboard and the file picker are `unsupported` (they would need a

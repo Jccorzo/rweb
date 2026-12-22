@@ -21,6 +21,7 @@ use http_body_util::BodyExt;
 use rweb::guest::{PageArgs, PageError};
 use rweb::meta::{PageMeta, Runs};
 use rweb::prelude::*;
+use rweb_example_orders::archive::{ARCHIVED, Archived, FIRST_ROWS, ROW_HEIGHT};
 use rweb_guest::WasmtimeEngine;
 use rweb_host::LocalFuture;
 use rweb_host::guest::{
@@ -38,17 +39,18 @@ use rweb_server::http::{Server, ServerConfig};
 use rweb_server::shell::ShellAssets;
 use rweb_view::guest::answer::{AnswerRecord, ended};
 use rweb_view::guest::{Command, Request, encode_batch, encode_request};
+use rweb_view::list::UNITS;
 use rweb_view::vocab::Report;
 use rweb_view::{
-    Action, BatchKind, ControlValue, Desc, DescContent, Element, Limits, NodeId, NodeKind,
-    Producer, Prop, Props, Tree, Value, html,
+    Action, BatchKind, ControlValue, Desc, DescContent, Element, Event, Limits, NodeId, NodeKind,
+    Producer, Prop, Props, Tree, Value, decode_events, html,
 };
 use rweb_wasm_shell::dom::{DomItem, DomRead, adoption, fill};
 use rweb_wasm_shell::platform::check_module;
 use rweb_wasm_shell::shell::{NOT_LIVE, STARTED_AGAIN, STARTED_AGAIN_EMPTY};
 use rweb_wasm_shell::{
-    BootGuest, Kept, Method, Mount, Platform, Shell, ShellState, Stopped, Takeover, Waiting,
-    WebRequest, WebResponse,
+    BootGuest, Kept, Layout, Method, Mount, Platform, Shell, ShellState, Stopped, Takeover,
+    Waiting, WebRequest, WebResponse,
 };
 use tower::ServiceExt;
 
@@ -140,6 +142,7 @@ fn hostile(start: &str, start_out: &[u8], input: &str, input_out: &[u8], memory:
             ACTIONS.to_owned(),
             "/orders/{id}/delivery".to_owned(),
             "/orders/{id}/about".to_owned(),
+            ARCHIVE.to_owned(),
         ],
         build: orders_build(),
     }
@@ -281,6 +284,68 @@ struct Doc {
     notice: Option<String>,
     live: HashMap<usize, String>,
     focus: Option<NodeId>,
+    laid: Laid,
+}
+
+/// How the DOM is laid out, as far as a long list asks: one below the top of the page, whose
+/// rows are as high as they have paragraphs, in a window the user scrolls.
+#[derive(Debug, Default)]
+struct Laid {
+    /// The room above each row, and below a list's last.
+    room: HashMap<NodeId, i64>,
+    /// What does not show.
+    hidden: HashSet<NodeId>,
+    /// How far the window is scrolled.
+    scrolled: i64,
+    /// How often the shell asked to look before the next frame.
+    looks: usize,
+}
+
+/// Where the list begins below the top of the page, and how high the window is.
+const LIST_TOP: i64 = 100 * UNITS;
+const WINDOW: i64 = 600 * UNITS;
+
+impl Layout for Recorded {
+    fn height(&self, node: NodeId) -> Option<i64> {
+        let d = self.0.borrow();
+        let paragraphs = d.nodes[*d.bound.get(&node)?].children.len() as i64;
+        Some((i64::from(ROW_HEIGHT) + 24 * (paragraphs - 1)) * UNITS)
+    }
+
+    fn scrolled(&self, _: Option<NodeId>) -> i64 {
+        self.0.borrow().laid.scrolled
+    }
+
+    fn seen(&self, list: NodeId, _: Option<NodeId>) -> Option<(i64, i64)> {
+        let d = self.0.borrow();
+        d.bound.get(&list)?;
+        let top = d.laid.scrolled - LIST_TOP;
+        Some((top, top + WINDOW))
+    }
+
+    fn set_room(&mut self, list: NodeId, rows: &[(NodeId, i64)], after: i64) {
+        let laid = &mut self.0.borrow_mut().laid;
+        laid.room = rows.iter().copied().chain([(list, after)]).collect();
+    }
+
+    fn show_rest(&mut self, node: NodeId, shown: bool) {
+        let laid = &mut self.0.borrow_mut().laid;
+        if shown {
+            laid.hidden.remove(&node);
+        } else {
+            laid.hidden.insert(node);
+        }
+    }
+
+    fn keep_place(&mut self, _: Option<NodeId>) {}
+
+    fn scroll_by(&mut self, _: Option<NodeId>, by: i64) {
+        self.0.borrow_mut().laid.scrolled += by;
+    }
+
+    fn look_soon(&mut self) {
+        self.0.borrow_mut().laid.looks += 1;
+    }
 }
 
 impl Doc {
@@ -300,6 +365,7 @@ impl Doc {
             notice: None,
             live: HashMap::new(),
             focus: None,
+            laid: Laid::default(),
         };
         let mut open = vec![0usize];
         let mut rest = html;
@@ -459,6 +525,7 @@ impl Doc {
             notice: None,
             live: HashMap::new(),
             focus: None,
+            laid: Laid::default(),
         }
         .html()
     }
@@ -1664,7 +1731,8 @@ fn driving_server(draw: Draw) -> Server {
         .with_shell(shell_files())
         .with_page_runs(ACTIONS, Runs::Server)
         .with_page_runs("/orders/{id}/delivery", Runs::Server)
-        .with_page_runs("/orders/{id}/about", Runs::Server);
+        .with_page_runs("/orders/{id}/about", Runs::Server)
+        .with_page_runs(ARCHIVE, Runs::Server);
     Server::new(bundle, config).unwrap()
 }
 
@@ -1750,6 +1818,20 @@ impl TestLink {
         sent.iter()
             .filter(|r| r.method == Method::Post && r.header(HEADER_LEAVE).is_some() == leaves)
             .cloned()
+            .collect()
+    }
+
+    /// The events of the last events request.
+    fn told(&self) -> Vec<Event> {
+        let posts = self.posts(false);
+        let last = posts.last().expect("an events request");
+        let input = rweb_view::guest::decode_input(&last.body).unwrap();
+        let events = input.iter().filter_map(|i| match i {
+            rweb_view::guest::Input::Events(e) => Some(e),
+            _ => None,
+        });
+        events
+            .flat_map(|e| decode_events(e, &Limits::DEFAULT).unwrap())
             .collect()
     }
 
@@ -2618,6 +2700,165 @@ impl Setup {
             "the DOM is what the tree is written as"
         );
     }
+}
+
+// ---- long lists -----------------------------------------------------------------------------
+
+const ARCHIVE: &str = "/archive";
+
+impl Setup {
+    /// The rows the archive's list holds, in the DOM: which of how many each says it is.
+    fn rows(&self) -> Vec<(u32, u32)> {
+        let d = self.doc.borrow();
+        let of = |n: usize, name| d.attr(n, name)?.parse::<u32>().ok();
+        let rows = d.nodes[d.element("orders")].children.iter();
+        rows.filter_map(|n| Some((of(*n, "aria-posinset")?, of(*n, "aria-setsize")?)))
+            .collect()
+    }
+
+    /// Where row `row` (counted from 0) begins below the top of the window, by the rows and
+    /// the room above it.
+    fn row_at(&self, row: u32) -> i64 {
+        let mount = Recorded(self.doc.clone());
+        let d = self.doc.borrow();
+        let mut at = LIST_TOP - d.laid.scrolled;
+        for n in &d.nodes[d.element("orders")].children {
+            let id = d.node_id(*n);
+            at += d.laid.room[&id];
+            if d.attr(*n, "aria-posinset") == Some(&(row + 1).to_string()) {
+                return at;
+            }
+            at += mount.height(id).unwrap();
+        }
+        panic!("row {row} is not there");
+    }
+
+    /// How high row `row` is.
+    fn height(&self, row: u32) -> i64 {
+        let key = format!("row-{}", Archived::at(row).number);
+        Recorded(self.doc.clone()).height(self.id(&key)).unwrap()
+    }
+
+    /// How high the rows `rows` are together.
+    fn heights(&self, rows: std::ops::Range<u32>) -> i64 {
+        rows.map(|row| self.height(row)).sum()
+    }
+
+    /// The user scrolls so that `y` pixels of the page are above the window.
+    fn scrolls_to(&self, y: i64) {
+        self.doc.borrow_mut().laid.scrolled = y * UNITS;
+    }
+}
+
+/// The archive's page as its HTML has it, and then live: `s` is live now.
+fn the_archive_is_live(s: &Setup) {
+    for part in [
+        "role=\"list\"",
+        "role=\"listitem\"",
+        "aria-setsize=\"12000\" aria-posinset=\"1\"",
+        "href=\"/archive/12000\"",
+        "12000 in all. Not all of them are shown here.",
+        "href=\"/archive/pages/1\"",
+    ] {
+        assert!(s.page.main.contains(part), "{part} in {}", s.page.main);
+    }
+    assert_eq!(s.rows().len(), FIRST_ROWS as usize);
+    // The page leaves room for the others, and no longer says that they are missing.
+    let d = s.doc.borrow();
+    let list = d.node_id(d.element("orders"));
+    let others = i64::from(ARCHIVED - FIRST_ROWS) * i64::from(ROW_HEIGHT);
+    assert_eq!(d.laid.room[&list], others * UNITS);
+    assert_eq!(d.laid.hidden.len(), 1);
+    assert!(d.laid.looks > 0, "what shows is looked at");
+}
+
+/// The user scrolls the archive, whoever runs the page: `s` is live, and `looks` has the shell
+/// look at what shows, until it has nothing to do.
+async fn scroll_the_archive(s: &Setup) {
+    the_archive_is_live(s);
+    let end = s.doc.borrow().element("end");
+    // At the top the first rows are enough for a while.
+    s.scrolls_to(300);
+    assert!(s.shell.look().is_none());
+    // Far down nothing is there: the page is asked once, and draws the rows of the place.
+    // (The first rows are known to be higher than they were thought to be.)
+    let higher = (0..FIRST_ROWS).filter(|r| Archived::at(*r).returned);
+    s.scrolls_to(100 + 6_000 * i64::from(ROW_HEIGHT) + 24 * higher.count() as i64);
+    assert!(!s.rows().iter().any(|(row, _)| *row > FIRST_ROWS));
+    let asked = s.shell.look().expect("the page is asked");
+    assert!(s.shell.look().is_none(), "once");
+    asked.await;
+    let rows = s.rows();
+    let (first, last) = (rows[0], rows[rows.len() - 1]);
+    assert!(first.0 < 6_001 && last.0 > 6_020, "{first:?} to {last:?}");
+    assert!(rows.iter().all(|(_, of)| *of == ARCHIVED));
+    assert!(rows.len() < 120, "{} rows", rows.len());
+    assert!(s.shell.look().is_none(), "it holds what is needed");
+    // Rows above the window turned out higher than they were thought to be: what is at its top
+    // is still there.
+    assert_eq!(s.row_at(6_000), 0);
+    // On a little: rows that stay are the same elements, and nothing moves.
+    let kept = s.doc.borrow().element("row-5990");
+    s.doc.borrow_mut().laid.scrolled += 900 * UNITS;
+    let (row, before) = (6_030, s.row_at(6_030));
+    work(s.shell.look()).await;
+    assert_ne!(s.rows()[0], first);
+    assert_eq!(s.row_at(row), before);
+    assert_eq!(s.doc.borrow().element("row-5990"), kept);
+    // What is below the list was never touched.
+    assert_eq!(s.doc.borrow().element("end"), end);
+    s.agrees();
+}
+
+#[test]
+fn a_long_list_draws_the_rows_the_user_scrolls_to_in_a_guest() {
+    run(async {
+        let s = setup(example_guest(), ARCHIVE).await;
+        s.boot().await;
+        assert_eq!(s.doc.borrow().changes(), [], "nothing was built or changed");
+        scroll_the_archive(&s).await;
+    });
+}
+
+#[test]
+fn a_long_list_draws_the_rows_the_user_scrolls_to_from_its_server() {
+    run(async {
+        let tab = Tab::at(ARCHIVE, counting_page);
+        let s = tab.live().await;
+        scroll_the_archive(&s).await;
+        let before = tab.link().exchange().len();
+
+        // While an answer is on its way the user goes on: of the places passed only the last
+        // is asked for next, and what the first answer brings moves nothing.
+        let answer = tab.link().hold();
+        s.scrolls_to(100_000);
+        let asked = s.shell.look().expect("the page is asked");
+        let asked = tokio::task::spawn_local(asked);
+        until("it went up", || tab.link().exchange().len() == before + 1).await;
+        for y in [200_000, 300_000, 400_000] {
+            s.scrolls_to(y);
+            assert!(s.shell.look().is_none(), "one request at a time");
+        }
+        // The row at the top of the window, in the room below the rows held, none of which was
+        // measured yet; and how much of it is above the window.
+        let last = s.rows().last().unwrap().0 - 1;
+        let height = i64::from(ROW_HEIGHT) * UNITS;
+        let below = -s.row_at(last) - s.height(last);
+        let (row, above) = (last + 1 + (below / height) as u32, below % height);
+        answer.send(()).unwrap();
+        asked.await.unwrap();
+        let sent = tab.link().exchange();
+        assert_eq!(sent.len(), before + 2);
+        let told = tab.link().told();
+        assert!(
+            matches!(&told[..], [Event::Viewport { rows, .. }]
+                if (rows.first..=rows.last).contains(&row)),
+            "{told:?}"
+        );
+        assert_eq!(s.row_at(row), -above);
+        assert_eq!(s.row_at(row + 15), s.row_at(row) + s.heights(row..row + 15));
+        s.agrees();
+    });
 }
 
 // ---- text, links and images -----------------------------------------------------------------
