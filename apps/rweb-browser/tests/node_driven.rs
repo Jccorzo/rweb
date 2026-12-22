@@ -45,12 +45,15 @@ use rweb_runtime::native::{NativeConfig, NativeFetcher};
 use rweb_runtime::transport::{FetchError, Fetcher, LocalFuture, Request, Response};
 use rweb_server::AppBundle;
 use rweb_server::http::{Server, ServerConfig};
+use rweb_server::pages::PageLimits;
 use rweb_view::control::Action;
 use rweb_view::guest::answer::{AnswerLimits, AnswerReader, AnswerRecord, ended};
-use rweb_view::{ControlValue, Event, Field, NodeId, encode_events};
+use rweb_view::{ControlValue, Event, Field, Limits, NodeId, encode_events};
 
 const BASKET: &str = "/basket";
 const REFUSED: &str = "Sign in to empty the basket.";
+/// The largest events request either server takes: the largest submit, and room for its records.
+const BODY_LIMIT: usize = Limits::DEFAULT.max_submit_bytes + 64;
 
 // ---- the page, with the Rust SDK ----------------------------------------------------------
 
@@ -199,7 +202,9 @@ impl RustServer {
             line: line!(),
         }))
         .expect("the app builds");
-        let server = Server::new(bundle, ServerConfig::default()).expect("the server starts");
+        let limits = PageLimits::DEFAULT.with_max_body_bytes(BODY_LIMIT);
+        let config = ServerConfig::default().with_page_limits(limits);
+        let server = Server::new(bundle, config).expect("the server starts");
         let listener = rt
             .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
             .expect("a loopback port");
@@ -656,6 +661,9 @@ const CLICK: &[u8] = &[4, 3, 1, 1, 4];
 fn hostile(rt: &tokio::runtime::Runtime, addr: &str) -> Vec<(&'static str, Said)> {
     let page = ByHand::load(rt, addr);
     let mut said = Vec::new();
+    // One byte over: a server has read all of it when it knows, so it closes no connection on a
+    // client that still writes, which could lose the answer.
+    let too_large = vec![0; BODY_LIMIT + 1];
     assert_eq!(page.post("1", &[], CLICK), ONE);
     let other = [("host", "other.test"), ("origin", "http://other.test")];
     let mut on = |what, answer| said.push((what, answer));
@@ -704,7 +712,7 @@ fn hostile(rt: &tokio::runtime::Runtime, addr: &str) -> Vec<(&'static str, Said)
     // A body over the limit is no answer about a page nobody has.
     on(
         "a large body for nobody",
-        page.post("2", &[(HEADER_PAGE, &"A".repeat(43))], &vec![0; 2 << 20]),
+        page.post("2", &[(HEADER_PAGE, &"A".repeat(43))], &too_large),
     );
 
     let broken = |name: &'static str, seq: &str, body: &[u8]| {
@@ -728,7 +736,7 @@ fn hostile(rt: &tokio::runtime::Runtime, addr: &str) -> Vec<(&'static str, Said)
         (name, answer)
     };
     said.push(broken("a number skipped", "3", CLICK));
-    said.push(broken("a body over the limit", "2", &vec![0; 2 << 20]));
+    said.push(broken("a body over the limit", "2", &too_large));
     said.push(broken("a record cut short", "2", &[4, 9, 1]));
     said.push(broken("a record of no kind", "2", &[10, 0]));
     said.push(broken("a start", "2", &[2, 0]));
