@@ -27,7 +27,13 @@
 //! contract level, the view vocabulary level and the pages' routes, which the server reads
 //! when it loads the module.
 //!
-//! [`GuestRuntime`] is plain Rust and runs natively too, which is how its tests drive it.
+//! [`GuestRuntime`] is plain Rust and runs natively too, which is how its tests drive it, and
+//! how a server runs a page whose logic stays on the server (`docs/SERVER.md`, "Server-driven
+//! pages"): the same start record, executor and render, many runtimes on one thread. What a
+//! call makes (its requests, its server function transport) belongs to the runtime only while
+//! the call runs; a runtime given a waker ([`GuestRuntime::set_waker`]) wakes it when a task
+//! is woken from outside a call, and says whether any task is still working
+//! ([`GuestRuntime::busy`]).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -347,6 +353,8 @@ impl Future for Answer {
             Some(r) => Poll::Ready(r),
             None => {
                 s.waker = Some(cx.waker().clone());
+                // The task polled now waits for its host.
+                WAITS_ON_HOST.with(|w| w.set(true));
                 Poll::Pending
             }
         }
@@ -355,6 +363,32 @@ impl Future for Answer {
 
 thread_local! {
     static REQUESTS: RefCell<Option<Rc<Requests>>> = const { RefCell::new(None) };
+    /// Set while a task is polled when it waits for an answer from its host.
+    static WAITS_ON_HOST: Cell<bool> = const { Cell::new(false) };
+}
+
+/// What a runtime installs on its thread for the length of one call: its requests and its
+/// server function transport. Dropped at the end of the call (whatever its outcome), it puts
+/// back what was there, so many runtimes share a thread.
+struct Installed {
+    requests: Option<Rc<Requests>>,
+    rpc: Option<Rc<dyn RpcTransport>>,
+}
+
+impl Installed {
+    fn new(requests: Rc<Requests>, rpc: Rc<dyn RpcTransport>) -> Self {
+        Self {
+            requests: REQUESTS.with(|r| r.replace(Some(requests))),
+            rpc: crate::rpc::__runtime_only_set_transport(Some(rpc)),
+        }
+    }
+}
+
+impl Drop for Installed {
+    fn drop(&mut self) {
+        REQUESTS.with(|r| *r.borrow_mut() = self.requests.take());
+        crate::rpc::__runtime_only_set_transport(self.rpc.take());
+    }
 }
 
 /// Makes a request of the running guest's host, and waits for its answer. Outside a guest
@@ -423,18 +457,30 @@ impl RpcTransport for GuestRpc {
 
 // ---- the executor ---------------------------------------------------------------------------
 
-/// A task's wake mark.
-struct Mark(AtomicBool);
+/// A task's wake mark, and the runtime's waker it also wakes (if it was given one).
+struct Mark {
+    woken: AtomicBool,
+    outer: Option<Waker>,
+}
 
 impl Wake for Mark {
     fn wake(self: Arc<Self>) {
-        self.0.store(true, Ordering::Relaxed);
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.woken.store(true, Ordering::Relaxed);
+        if let Some(w) = &self.outer {
+            w.wake_by_ref();
+        }
     }
 }
 
 struct Running {
     future: LocalTask,
     mark: Arc<Mark>,
+    /// Its last poll left it waiting for an answer from its host (not for work of its own).
+    waits_on_host: bool,
 }
 
 // ---- the runtime ----------------------------------------------------------------------------
@@ -447,13 +493,16 @@ struct Page {
     app: App,
     tasks: Vec<Running>,
     requests: Rc<Requests>,
+    rpc: Rc<dyn RpcTransport>,
+    outer: Option<Waker>,
 }
 
 /// A guest's pages and the one that runs: see the module documentation.
 pub struct GuestRuntime {
-    pages: &'static [GuestPageDef],
+    pages: Vec<GuestPageDef>,
     page: Option<Page>,
     limits: Limits,
+    outer: Option<Waker>,
 }
 
 impl fmt::Debug for GuestRuntime {
@@ -468,16 +517,44 @@ impl fmt::Debug for GuestRuntime {
 impl GuestRuntime {
     /// A runtime exposing `pages`.
     pub fn new(pages: &'static [GuestPageDef]) -> Self {
+        Self::with_pages(pages.to_vec())
+    }
+
+    /// A runtime exposing `pages` (a server makes one per server-driven page).
+    pub fn with_pages(pages: Vec<GuestPageDef>) -> Self {
         Self {
             pages,
             page: None,
             limits: Limits::DEFAULT,
+            outer: None,
         }
+    }
+
+    /// Wakes `waker` whenever one of the page's tasks is woken (from outside a call too: a
+    /// timer, a socket), so whoever drives the runtime calls [`GuestRuntime::input`] to run
+    /// it. Applies to tasks spawned from now on; set it before [`GuestRuntime::start`].
+    pub fn set_waker(&mut self, waker: Waker) {
+        if let Some(page) = &mut self.page {
+            page.outer = Some(waker.clone());
+        }
+        self.outer = Some(waker);
     }
 
     /// Tasks alive (waiting for an answer, or woken).
     pub fn live_tasks(&self) -> usize {
         self.page.as_ref().map_or(0, |p| p.tasks.len())
+    }
+
+    /// Whether a task is still working on its own: woken and not run yet, or waiting for
+    /// something other than an answer from the host (a server function's own work, when the
+    /// runtime runs natively). `false` when every task waits for the host or none is alive:
+    /// nothing changes until input comes.
+    pub fn busy(&self) -> bool {
+        self.page.as_ref().is_some_and(|p| {
+            p.tasks
+                .iter()
+                .any(|t| !t.waits_on_host || t.mark.woken.load(Ordering::Relaxed))
+        })
     }
 
     /// The `rweb_start` call: starts the page the start record in `input` names, renders it
@@ -517,9 +594,7 @@ impl GuestRuntime {
         let rpc: Rc<dyn RpcTransport> = Rc::new(GuestRpc {
             schemas: page_input.schemas.into_iter().collect(),
         });
-        crate::rpc::__runtime_only_set_transport(Some(rpc));
         let requests = Rc::new(Requests::default());
-        REQUESTS.with(|r| *r.borrow_mut() = Some(requests.clone()));
         self.page = Some(Page {
             args: PageArgs {
                 origin: start.origin.clone().unwrap_or_default(),
@@ -540,6 +615,8 @@ impl GuestRuntime {
             app: App::new(),
             tasks: Vec::new(),
             requests,
+            rpc,
+            outer: self.outer.clone(),
         });
         self.turn(true)
     }
@@ -549,6 +626,8 @@ impl GuestRuntime {
     pub fn input(&mut self, input: &[u8]) -> Result<Vec<u8>, GuestFault> {
         let records = decode_input(input).map_err(|e| GuestFault::BadInput(e.to_string()))?;
         let page = self.page.as_mut().ok_or(GuestFault::OutOfOrder)?;
+        // Click handlers make requests and calls too.
+        let _installed = Installed::new(page.requests.clone(), page.rpc.clone());
         let mut resync = false;
         for record in records {
             match record {
@@ -574,6 +653,7 @@ impl GuestRuntime {
     /// the call's output, with the requests made.
     fn turn(&mut self, render: bool) -> Result<Vec<u8>, GuestFault> {
         let page = self.page.as_mut().ok_or(GuestFault::OutOfOrder)?;
+        let _installed = Installed::new(page.requests.clone(), page.rpc.clone());
         page.drive();
         let mut batch = None;
         let mut renders = 0;
@@ -616,22 +696,28 @@ impl Page {
             for future in spawned {
                 self.tasks.push(Running {
                     future,
-                    mark: Arc::new(Mark(AtomicBool::new(true))),
+                    mark: Arc::new(Mark {
+                        woken: AtomicBool::new(true),
+                        outer: self.outer.clone(),
+                    }),
+                    waits_on_host: false,
                 });
             }
             let mut stepped = false;
             let mut i = 0;
             while i < self.tasks.len() {
-                if !self.tasks[i].mark.0.swap(false, Ordering::Relaxed) {
+                if !self.tasks[i].mark.woken.swap(false, Ordering::Relaxed) {
                     i += 1;
                     continue;
                 }
                 stepped = true;
                 let waker = Waker::from(self.tasks[i].mark.clone());
                 let mut cx = Context::from_waker(&waker);
+                WAITS_ON_HOST.with(|w| w.set(false));
                 if self.tasks[i].future.as_mut().poll(&mut cx).is_ready() {
                     self.tasks.swap_remove(i);
                 } else {
+                    self.tasks[i].waits_on_host = WAITS_ON_HOST.with(|w| w.get());
                     i += 1;
                 }
             }

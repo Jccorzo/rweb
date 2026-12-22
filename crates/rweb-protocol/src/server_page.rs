@@ -47,6 +47,18 @@ pub const STATUS_OLD_SEQ: u16 = 409;
 /// The largest sequence number; a page that would need a larger one ends.
 pub const MAX_SEQ: u64 = u32::MAX as u64;
 
+/// Where an interactive page's logic runs (`#[page(.., runs = ..)]`, or the server's
+/// configuration for its route).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Runs {
+    /// In the browser, as the app's guest module (the default).
+    #[default]
+    Guest,
+    /// On the server: the browser gets the first frame, sends the page's events up and draws
+    /// what the server answers.
+    Server,
+}
+
 /// The name of a page's instance on its server: opaque to the client, which sends it back
 /// as it came. Between 1 and [`PageToken::MAX_LEN`] ASCII letters, digits, `-` and `_` (so
 /// it is a valid header value as it is). A server makes it from at least 128 bits of the

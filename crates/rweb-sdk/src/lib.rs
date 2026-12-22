@@ -62,7 +62,9 @@
 //! - [`view`]: a natively compiled interactive page as the view format, clicked by node id;
 //! - [`guest`]: an app's client build as a WebAssembly guest page (`docs/GUEST.md`);
 //! - [`rpc`]: how client code calls server functions;
-//! - [`meta`]: what the server build knows about pages and server functions.
+//! - [`meta`]: what the server build knows about pages and server functions;
+//! - [`request`]: on the server, the request a loader or server function runs for, and how it
+//!   refuses the user.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -76,6 +78,7 @@ pub mod doc;
 pub mod guest;
 mod limited;
 pub mod meta;
+pub mod request;
 pub mod rpc;
 pub mod scene;
 pub mod ui;

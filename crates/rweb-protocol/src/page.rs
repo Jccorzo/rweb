@@ -25,15 +25,20 @@ use syn::parse::{Parse, ParseStream};
 use crate::caps::{Capability, CapabilityMask};
 use crate::http::DataKind;
 use crate::route::RoutePattern;
+pub use crate::server_page::Runs;
 
-/// The arguments of `#[page(..)]`: a route literal and an optional `loader = path`, as the
-/// macro reads them.
+/// The arguments of `#[page(..)]`: a route literal, an optional `loader = path` and an
+/// optional `runs = guest | server`, as the macro reads them.
 #[derive(Clone, Debug)]
 pub struct PageArgs {
     /// The route, as written.
     pub route: syn::LitStr,
     /// The loader's path, if any.
     pub loader: Option<syn::Path>,
+    /// Where an interactive page's logic runs: `runs = server` keeps it on the server (a
+    /// server-driven page); the default, and `runs = guest`, runs it as a guest in the
+    /// browser.
+    pub runs: Runs,
 }
 
 impl Parse for PageArgs {
@@ -50,16 +55,38 @@ impl Parse for PageArgs {
             )
         })?;
         let mut loader = None;
+        let mut runs = None;
         while !input.is_empty() {
             input.parse::<syn::Token![,]>()?;
             if input.is_empty() {
                 break;
             }
             let key: syn::Ident = input.call(syn::Ident::parse_any)?;
+            if key == "runs" {
+                if runs.is_some() {
+                    return Err(syn::Error::new(key.span(), "`runs` is given twice"));
+                }
+                input.parse::<syn::Token![=]>()?;
+                let place: syn::Ident = input.call(syn::Ident::parse_any)?;
+                runs = Some(match place.to_string().as_str() {
+                    "guest" => Runs::Guest,
+                    "server" => Runs::Server,
+                    _ => {
+                        return Err(syn::Error::new(
+                            place.span(),
+                            "a page runs on `guest` (the default) or `server`",
+                        ));
+                    }
+                });
+                continue;
+            }
             if key != "loader" {
                 return Err(syn::Error::new(
                     key.span(),
-                    format!("unknown page option `{key}`; the only option is `loader = path`"),
+                    format!(
+                        "unknown page option `{key}`; the options are `loader = path` and \
+                         `runs = guest | server`"
+                    ),
                 ));
             }
             if loader.is_some() {
@@ -68,7 +95,11 @@ impl Parse for PageArgs {
             input.parse::<syn::Token![=]>()?;
             loader = Some(input.parse::<syn::Path>()?);
         }
-        Ok(Self { route, loader })
+        Ok(Self {
+            route,
+            loader,
+            runs: runs.unwrap_or_default(),
+        })
     }
 }
 

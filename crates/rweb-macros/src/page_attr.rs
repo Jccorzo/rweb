@@ -43,6 +43,10 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
     let route_str = route.as_str();
     let caps = signature.capabilities.bits();
     let has_loader = args.loader.is_some();
+    let runs = match args.runs {
+        page::Runs::Guest => quote!(::rweb::meta::Runs::Guest),
+        page::Runs::Server => quote!(::rweb::meta::Runs::Server),
+    };
 
     let props = match &args.loader {
         None => quote!(let __rweb_props = ();),
@@ -181,6 +185,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
             data: #data,
             load: #load_ident,
             first_frame: #first_frame,
+            runs: #runs,
             file: ::core::file!(),
             line: #line,
         };
