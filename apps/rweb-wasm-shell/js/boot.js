@@ -6,9 +6,9 @@
 //
 // Before the shell's module is in, it starts the guest's worker, starts compiling the guest
 // module the head preloads, and keeps the first clicks on the page's buttons; then it hands all
-// of that to the shell, and every later click. Everything it loads the head already asked for:
-// the worker's source is written into this file when the shell is built, so starting the
-// worker costs no request.
+// of that to the shell, and every later click and what the user does with the page's controls.
+// Everything it loads the head already asked for: the worker's source is written into this
+// file when the shell is built, so starting the worker costs no request.
 import init, { boot } from "./rweb_wasm_shell.js";
 
 performance.mark("rweb-loader");
@@ -22,12 +22,32 @@ const early = [];
 let dropped = 0;
 let deliver = (node) => (early.length < MAX_EARLY_CLICKS ? early.push(node) : dropped++);
 
-// The node id of the button an event happened in, if it is one of the page's.
-const button = (event) => {
+// The element of the page's an event happened in, matching `selector`.
+const within = (event, selector) => {
   const target = event.target instanceof Element ? event.target : null;
-  const found = target && target.closest("[data-rweb-node][role=button]");
-  return found && main.contains(found) ? found.getAttribute("data-rweb-node") : null;
+  const found = target && target.closest(selector);
+  return found && main.contains(found) ? found : null;
 };
+// The node id of the button an event happened in, if it is one of the page's: a box with a
+// click handler, or a `<button>`.
+const button = (event) => {
+  const found = within(event, "[data-rweb-node][role=button], button[data-rweb-node]");
+  return found ? found.getAttribute("data-rweb-node") : null;
+};
+// The node id of the element of the page an event happened in.
+const node = (event) => {
+  const found = within(event, "[data-rweb-node]");
+  return found ? found.getAttribute("data-rweb-node") : null;
+};
+// What the user does with the page's controls before the shell is in is not kept here: the
+// elements hold it (what was typed, checked, chosen, focused), and the shell reads it from
+// them when it takes the page over. Only an input method's uncommitted text is no value yet: the
+// shell starts once it is committed or gone (`start`).
+let page = null;
+let composing = false;
+let start = null;
+const textual = (t) =>
+  t instanceof HTMLTextAreaElement || (t instanceof HTMLInputElement && t.type === "text");
 if (main) {
   main.addEventListener("click", (event) => {
     const node = button(event);
@@ -37,10 +57,64 @@ if (main) {
     }
   });
   main.addEventListener("keydown", (event) => {
-    const node = (event.key === "Enter" || event.key === " ") && !event.repeat && button(event);
-    if (node) {
+    const t = event.target;
+    if (event.key === "Enter" && t instanceof HTMLInputElement && t.type === "text") {
+      // Enter in a single-line input: never the form's own submit; the shell decides.
       event.preventDefault();
-      deliver(node);
+      const n = node(event);
+      if (n === null || event.isComposing || event.repeat) return;
+      if (page) page.enter(n);
+      else {
+        // Before the shell is in, Enter is a click on the form's submitting button.
+        const submit = t.form && t.form.querySelector("button[type=submit][data-rweb-node]");
+        if (submit && !submit.disabled) deliver(submit.getAttribute("data-rweb-node"));
+      }
+      return;
+    }
+    // A `<button>` clicks itself on Enter and space.
+    if (t instanceof HTMLButtonElement) return;
+    const n = (event.key === "Enter" || event.key === " ") && !event.repeat && button(event);
+    if (n) {
+      event.preventDefault();
+      deliver(n);
+    }
+  });
+  // Without the shell (or with it) a form never submits by itself.
+  main.addEventListener("submit", (event) => event.preventDefault());
+  main.addEventListener("input", (event) => {
+    const n = node(event);
+    if (page && n !== null && textual(event.target)) page.input(n, event.target.value);
+  });
+  main.addEventListener("change", (event) => {
+    const t = event.target;
+    const n = node(event);
+    if (!page || n === null) return;
+    if (t instanceof HTMLInputElement && t.type === "checkbox") page.checked(n, t.checked);
+    else if (t instanceof HTMLInputElement && t.type === "radio" && t.checked)
+      page.choose(n, t.value);
+    else if (t instanceof HTMLSelectElement) page.choose(n, t.value);
+  });
+  main.addEventListener("focusin", (event) => {
+    const n = node(event);
+    if (page && n !== null) page.focus(n);
+  });
+  main.addEventListener("focusout", (event) => {
+    const next = event.relatedTarget;
+    if (page && !(next instanceof Element && main.contains(next))) page.blur();
+  });
+  main.addEventListener("compositionstart", (event) => {
+    composing = true;
+    const n = node(event);
+    if (page && n !== null && textual(event.target)) page.compose(n, true);
+  });
+  main.addEventListener("compositionend", (event) => {
+    composing = false;
+    if (start) return start();
+    const n = node(event);
+    if (page && n !== null && textual(event.target)) {
+      page.compose(n, false);
+      // The committed text, whether or not an input event follows.
+      page.input(n, event.target.value);
     }
   });
 }
@@ -70,8 +144,12 @@ const worker = new Worker(
 
 init({ module_or_path: new URL("./rweb_wasm_shell_bg.wasm", import.meta.url) })
   .then(() => {
-    const page = boot(worker, compile, early, dropped);
-    deliver = (node) => page.click(node);
+    start = () => {
+      start = null;
+      page = boot(worker, compile, early, dropped);
+      deliver = (node) => page.click(node);
+    };
+    if (!composing) start();
   })
   .catch((error) => {
     worker.terminate();

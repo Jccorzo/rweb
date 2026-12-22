@@ -3,46 +3,86 @@
 //! its nodes ([`adoption`]).
 //!
 //! What a node is in the DOM (its element, attributes and style) is not defined here but in
-//! [`rweb_view::html`], which a server also writes a page's first frame as HTML from, so the
-//! server's HTML and the shell's DOM are the same elements. The shell owns the replay: a
-//! snapshot builds the elements, a patch changes only what it touched, and the mount gives
-//! every element [`html::NODE_ATTRIBUTE`], its node id, which clicks carry back.
+//! [`rweb_view::html`] ([`html::shape`]), which a server also writes a page's first frame as
+//! HTML from, so the server's HTML and the shell's DOM are the same elements. The shell owns
+//! the replay: a snapshot builds the elements, a patch changes only what it touched, and the
+//! mount gives every element [`html::NODE_ATTRIBUTE`], its node id, which events carry back.
+//!
+//! A control's element is the platform's own (`input`, `textarea`, `select`, `button`,
+//! `form`, a `label` led by an `input`): its attributes are what the page wrote, and what the
+//! user changed since lives in the element's properties (`value`, `checked`), which the replay
+//! does not touch. The shell sets those from the user's side of the controls
+//! ([`rweb_view::Controls`]) where a write applied ([`replay`]'s result).
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rweb_view::html;
-use rweb_view::vocab::Prop;
-use rweb_view::{Applied, Node, NodeId, Op, PropEntry, Tree};
+use rweb_view::html::{self, Shape, TextAt};
+use rweb_view::vocab::{Element, Prop};
+use rweb_view::{Applied, NodeId, NodeKind, Op, PropEntry, Tree};
 
 use crate::mount::Mount;
 
-pub use rweb_view::html::{ATTRIBUTES, attrs, css};
+pub use rweb_view::html::{ATTRIBUTES, LEAD_ATTRIBUTES, attrs, css, shape};
+
+/// Whether a node of `kind` holds options: a change to its `value` or `disabled` changes its
+/// options' attributes.
+fn is_list(kind: NodeKind) -> bool {
+    matches!(kind, NodeKind::Known(Element::RadioGroup | Element::Select))
+}
+
+/// The DOM index of view child `index` of `parent`: after its lead element, if it has one.
+fn dom_index(tree: &Tree, parent: NodeId, index: usize) -> usize {
+    index + shape(tree, parent).map_or(0, |s| s.offset())
+}
+
+/// Writes every attribute of `shape` on `id`'s element, and its lead's, as a node created now.
+fn create(mount: &mut dyn Mount, tree: &Tree, id: NodeId, shape: &Shape) {
+    mount.create_element(id, shape.tag);
+    for (name, value) in &shape.attrs {
+        mount.set_attribute(id, name, value);
+    }
+    if let Some(lead) = &shape.lead {
+        mount.set_lead(id, lead);
+    }
+    if shape.text == Some(TextAt::Child) {
+        mount.set_text(id, tree.get(id).and_then(|n| n.text()).unwrap_or(""));
+    }
+}
 
 /// Replays `applied`, a batch `tree` accepted (and now shows), on `mount`: what changes in the
 /// DOM. A snapshot starts from an empty page area. Structure is replayed in order (create,
-/// insert, remove, root); a node created in the batch gets its final attributes and text at
-/// once; a node that was there before gets only the attributes its changed properties affect,
-/// and its final text, once each. The removed nodes' ids are forgotten last.
-pub fn replay(mount: &mut dyn Mount, tree: &Tree, applied: &Applied, snapshot: bool) {
+/// insert, remove, root); a node created in the batch gets its final attributes, lead and text
+/// at once; a node that was there before gets only the attributes its changed properties
+/// affect, its lead's attributes when they may have changed, and its final text, once each. A
+/// single-line input's text is its `value` attribute. The removed nodes' ids are forgotten
+/// last.
+///
+/// Returns the controls whose elements' live state the batch may have moved: those it wrote,
+/// whatever became of the write (a browser selects an option whose `selected` attribute
+/// appears, also for a write that came too late), and the lists that got options; for a
+/// snapshot replayed from scratch, every control. The caller sets it from the one place that
+/// says what a control shows ([`rweb_view::Controls::shown`]).
+pub fn replay(
+    mount: &mut dyn Mount,
+    tree: &Tree,
+    applied: &Applied,
+    snapshot: bool,
+) -> Vec<NodeId> {
     if snapshot {
         mount.reset();
     }
     let mut created = BTreeSet::new();
     let mut changed: BTreeMap<NodeId, BTreeSet<&'static str>> = BTreeMap::new();
     let mut texts = BTreeSet::new();
+    let mut touched: BTreeSet<NodeId> = applied.writes.iter().map(|(id, _)| *id).collect();
     for op in &applied.ops {
         match op {
             Op::Create { id, .. } => {
                 let Some(node) = tree.get(*id) else { continue };
                 created.insert(*id);
-                match attrs(node) {
+                match shape(tree, *id) {
                     None => mount.create_text(*id, node.text().unwrap_or("")),
-                    Some(attrs) => {
-                        mount.create_element(*id);
-                        for (name, value) in attrs {
-                            mount.set_attribute(*id, name, &value);
-                        }
-                    }
+                    Some(s) => create(mount, tree, *id, &s),
                 }
             }
             Op::Set { id, props } => {
@@ -68,37 +108,88 @@ pub fn replay(mount: &mut dyn Mount, tree: &Tree, applied: &Applied, snapshot: b
                 parent,
                 index,
                 child,
-            } => mount.insert(*parent, *index as usize, *child),
+            } => {
+                mount.insert(*parent, dom_index(tree, *parent, *index as usize), *child);
+                // An option's lead names its group: it may have moved to another.
+                changed.entry(*child).or_default().insert("name");
+                if tree.get(*parent).is_some_and(|n| is_list(n.kind())) {
+                    touched.insert(*parent);
+                }
+            }
             Op::Remove { id } => mount.remove(*id),
             Op::Root { id } => mount.set_root(*id),
             Op::Unknown { .. } => {}
+        }
+    }
+    // A list's options show its value and its `disabled`.
+    let lists: Vec<NodeId> = changed
+        .iter()
+        .filter(|(id, names)| {
+            tree.get(**id).is_some_and(|n| is_list(n.kind()))
+                && names
+                    .iter()
+                    .any(|n| ["value", "selected", "disabled"].contains(n))
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    for list in lists {
+        let options = tree.get(list).map_or(&[][..], |n| n.children());
+        for o in options {
+            changed
+                .entry(*o)
+                .or_default()
+                .extend(["selected", "disabled", "checked"]);
+        }
+    }
+    for id in &texts {
+        // A single-line input's text is an attribute.
+        if shape(tree, *id).is_some_and(|s| s.text == Some(TextAt::Value)) {
+            changed.entry(*id).or_default().insert("value");
         }
     }
     for (id, names) in changed {
         if created.contains(&id) {
             continue;
         }
-        let Some(attrs) = tree.get(id).and_then(attrs) else {
+        let Some(s) = shape(tree, id) else {
             continue;
         };
         for name in ATTRIBUTES.iter().filter(|n| names.contains(*n)) {
-            match attrs.iter().find(|(n, _)| n == name) {
+            match s.attrs.iter().find(|(n, _)| n == name) {
                 Some((_, value)) => mount.set_attribute(id, name, value),
                 None => mount.remove_attribute(id, name),
             }
+        }
+        if let Some(lead) = &s.lead
+            && LEAD_ATTRIBUTES.iter().any(|n| names.contains(n))
+        {
+            mount.set_lead(id, lead);
         }
     }
     for id in texts {
         if created.contains(&id) {
             continue;
         }
-        if let Some(t) = tree.get(id).and_then(Node::text) {
-            mount.set_text(id, t);
+        let Some(node) = tree.get(id) else { continue };
+        match shape(tree, id) {
+            None => mount.set_text(id, node.text().unwrap_or("")),
+            Some(s) if s.text == Some(TextAt::Child) => {
+                mount.set_text(id, node.text().unwrap_or(""))
+            }
+            Some(_) => {}
         }
     }
     if !applied.removed.is_empty() {
         mount.forget(&applied.removed);
     }
+    if snapshot {
+        return tree
+            .walk()
+            .filter(|(_, n, _)| rweb_view::ControlKind::of(n.kind()).is_some())
+            .map(|(id, _, _)| id)
+            .collect();
+    }
+    touched.into_iter().collect()
 }
 
 /// A DOM node, as plain data, as a test mount may hold it.
@@ -113,7 +204,7 @@ pub enum DomNode {
 /// An element, as plain data.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DomElement {
-    /// Its tag: always [`html::TAG`].
+    /// Its tag.
     pub tag: &'static str,
     /// Its attributes, in the order they were set.
     pub attrs: Vec<(&'static str, String)>,
@@ -157,11 +248,14 @@ impl DomNode {
         match self {
             Self::Text(t) => html::text(out, t),
             Self::Element(e) => {
-                html::start_tag(out, e.attrs.iter().map(|(n, v)| (*n, v.as_str())));
+                html::start_tag_named(out, e.tag, e.attrs.iter().map(|(n, v)| (*n, v.as_str())));
+                if e.tag == html::LEAD_TAG {
+                    return;
+                }
                 for c in &e.children {
                     c.write_html(out);
                 }
-                html::end_tag(out);
+                html::end_tag_named(out, e.tag);
             }
         }
     }
@@ -202,19 +296,44 @@ pub trait DomRead {
     fn item(&self, node: &Self::Node) -> DomItem;
 }
 
+/// The server's DOM of a frame, node by node ([`adoption`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Adoption<N> {
+    /// The DOM node each view node has.
+    pub bound: Vec<(NodeId, N)>,
+    /// The empty texts, which HTML has no way to write: in no DOM an HTML parser builds. In the
+    /// order [`fill`] inserts them.
+    pub empty: Vec<NodeId>,
+}
+
+/// Creates the empty texts an [`Adoption`] found missing, each at its place, once `mount` holds
+/// the rest: they show nothing, and later writes find them.
+pub fn fill(mount: &mut dyn Mount, tree: &Tree, empty: &[NodeId]) {
+    for id in empty {
+        let Some(parent) = tree.get(*id).and_then(|n| n.parent()) else {
+            continue;
+        };
+        let children = tree.get(parent).map_or(&[][..], |p| p.children());
+        let Some(index) = children.iter().position(|c| c == id) else {
+            continue;
+        };
+        mount.create_text(*id, "");
+        mount.insert(parent, dom_index(tree, parent, index), *id);
+    }
+}
+
 /// The DOM node for each node of `tree` under `main` (the page's content area), if the DOM there
 /// is exactly what [`html::tree`] writes for `tree` as an HTML parser builds it: `main` holds
 /// the root's node and nothing else but white space; each element has the node's id in
-/// [`html::NODE_ATTRIBUTE`] and exactly one child per child node, in order; each text node has
-/// exactly the node's text. `None` otherwise: adjacent texts the parser merged, an empty text it
-/// dropped, a character it replaced (`\0`, `\r`), a node a script added or changed. Only the
+/// [`html::NODE_ATTRIBUTE`]; a control led by an `input` has that lead first (an element
+/// without a node id); then an element has exactly one child per child node, in order, or,
+/// for a node whose text is a child ([`TextAt::Child`]), that text (none when it is empty),
+/// or nothing, for a single-line input; each text node has exactly the node's text, and an
+/// empty text no DOM node ([`Adoption::empty`]). `None` otherwise: adjacent texts the parser
+/// merged, a character it replaced (`\0`, `\r`), a node a script added or changed. Only the
 /// structure is read: the attributes are the server's, written from the same frame. Walked
 /// without recursion.
-pub fn adoption<D: DomRead>(
-    dom: &D,
-    main: &D::Node,
-    tree: &Tree,
-) -> Option<Vec<(NodeId, D::Node)>> {
+pub fn adoption<D: DomRead>(dom: &D, main: &D::Node, tree: &Tree) -> Option<Adoption<D::Node>> {
     let root = tree.root()?;
     let mut top = dom
         .children(main)
@@ -227,26 +346,60 @@ pub fn adoption<D: DomRead>(
     if top.next().is_some() {
         return None;
     }
-    let mut out = Vec::new();
+    let mut bound = Vec::new();
+    let mut empty = Vec::new();
     let mut stack = vec![(root, first)];
     while let Some((id, node)) = stack.pop() {
         let view = tree.get(id)?;
-        match (attrs(view), dom.item(&node)) {
+        match (shape(tree, id), dom.item(&node)) {
             (None, DomItem::Text(t)) if Some(t.as_str()) == view.text() => {}
-            (Some(_), DomItem::Element(Some(attr))) if attr == id.to_string() => {
-                let children = dom.children(&node);
-                if children.len() != view.children().len() {
+            (Some(s), DomItem::Element(Some(attr))) if attr == id.to_string() => {
+                let mut children = dom.children(&node).into_iter();
+                if s.lead.is_some() && dom.item(&children.next()?) != DomItem::Element(None) {
                     return None;
                 }
-                for (child, dom_child) in view.children().iter().zip(children).rev() {
-                    stack.push((*child, dom_child));
+                let children: Vec<D::Node> = children.collect();
+                match s.text {
+                    Some(TextAt::Value) => {
+                        if !children.is_empty() {
+                            return None;
+                        }
+                    }
+                    Some(TextAt::Child) => {
+                        let text = view.text().unwrap_or("");
+                        let ok = match children.as_slice() {
+                            [] => text.is_empty(),
+                            [one] => {
+                                dom.item(one) == DomItem::Text(text.to_owned()) && !text.is_empty()
+                            }
+                            _ => false,
+                        };
+                        if !ok {
+                            return None;
+                        }
+                    }
+                    None => {
+                        let mut written = Vec::with_capacity(children.len());
+                        for c in view.children() {
+                            let n = tree.get(*c)?;
+                            if shape(tree, *c).is_none() && n.text() == Some("") {
+                                empty.push(*c);
+                            } else {
+                                written.push(*c);
+                            }
+                        }
+                        if children.len() != written.len() {
+                            return None;
+                        }
+                        stack.extend(written.into_iter().zip(children).rev());
+                    }
                 }
             }
             _ => return None,
         }
-        out.push((id, node));
+        bound.push((id, node));
     }
-    Some(out)
+    Some(Adoption { bound, empty })
 }
 
 #[cfg(test)]
@@ -381,7 +534,7 @@ mod tests {
         p.render(&rweb_view::Desc::boxed(props, vec![])).unwrap();
         t.apply_snapshot_ops(&p.tree().snapshot_ops(), &rweb_view::Limits::DEFAULT)
             .unwrap();
-        attrs(t.get(t.root().unwrap()).unwrap()).unwrap()
+        attrs(&t, t.root().unwrap()).unwrap()
     }
 
     #[test]

@@ -25,8 +25,12 @@ use rweb_server::guest::GuestModule;
 use rweb_server::http::{Server, ServerConfig};
 use rweb_server::shell::ShellAssets;
 use rweb_view::guest::{Command, Request, encode_batch, encode_request};
-use rweb_view::{BatchKind, Desc, Limits, NodeId, Producer, Props, Tree, html};
-use rweb_wasm_shell::dom::{DomItem, DomRead, adoption};
+use rweb_view::vocab::Report;
+use rweb_view::{
+    Action, BatchKind, ControlValue, Desc, DescContent, Element, Limits, NodeId, NodeKind,
+    Producer, Prop, Props, Tree, Value, html,
+};
+use rweb_wasm_shell::dom::{DomItem, DomRead, adoption, fill};
 use rweb_wasm_shell::platform::check_module;
 use rweb_wasm_shell::{
     BootGuest, Kept, Method, Mount, Platform, Shell, ShellState, Stopped, Takeover, Waiting,
@@ -82,7 +86,8 @@ fn wat_bytes(bytes: &[u8]) -> String {
 
 /// A guest written as text: its start call hands over `start_out` after running `start`, its
 /// input call hands over `input_out` after running `input`; `memory` is its memory
-/// declaration. Its module ends with the self-description the server reads (the actions page).
+/// declaration. Its module ends with the self-description the server reads (the example's
+/// interactive pages).
 fn hostile(start: &str, start_out: &[u8], input: &str, input_out: &[u8], memory: &str) -> Vec<u8> {
     let wat = format!(
         r#"(module
@@ -108,7 +113,7 @@ fn hostile(start: &str, start_out: &[u8], input: &str, input_out: &[u8], memory:
     let description = rweb_view::guest::section::Description {
         contract: rweb_view::guest::CONTRACT,
         level: Some(rweb_view::vocab::LEVEL),
-        routes: vec![ACTIONS.to_owned()],
+        routes: vec![ACTIONS.to_owned(), "/orders/{id}/delivery".to_owned()],
     }
     .encode();
     let name = rweb_view::guest::section::NAME;
@@ -207,6 +212,8 @@ enum Call {
     SetAttribute(u32, &'static str),
     RemoveAttribute(u32, &'static str),
     SetText(u32, String),
+    SetLead(u32),
+    SetValue(u32, ControlValue),
     Insert(u32, usize, u32),
     Remove(u32),
     SetRoot(u32),
@@ -215,9 +222,15 @@ enum Call {
 
 #[derive(Clone, Debug)]
 enum Kind {
-    Element(Vec<(String, String)>),
+    /// An element: its tag and attributes.
+    Element(String, Vec<(String, String)>),
     Text(String),
 }
+
+/// The tags `rweb_view::html` writes.
+const TAGS: [&str; 8] = [
+    "div", "form", "button", "input", "textarea", "select", "option", "label",
+];
 
 #[derive(Clone, Debug)]
 struct DNode {
@@ -226,13 +239,17 @@ struct DNode {
     parent: Option<usize>,
 }
 
-/// A DOM: an arena whose index is each node's identity; node 0 is `<main>`.
+/// A DOM: an arena whose index is each node's identity; node 0 is `<main>`. `live` is the
+/// elements' live state (`value`, `checked`), which the user changes and the shell sets; an
+/// element without one shows its attributes' (its default).
 #[derive(Debug)]
 struct Doc {
     nodes: Vec<DNode>,
     bound: HashMap<NodeId, usize>,
     calls: Vec<Call>,
     notice: Option<String>,
+    live: HashMap<usize, String>,
+    focus: Option<NodeId>,
 }
 
 impl Doc {
@@ -243,40 +260,53 @@ impl Doc {
     fn parse(html: &str) -> Self {
         let mut doc = Doc {
             nodes: vec![DNode {
-                kind: Kind::Element(Vec::new()),
+                kind: Kind::Element("main".to_owned(), Vec::new()),
                 children: Vec::new(),
                 parent: None,
             }],
             bound: HashMap::new(),
             calls: Vec::new(),
             notice: None,
+            live: HashMap::new(),
+            focus: None,
         };
         let mut open = vec![0usize];
         let mut rest = html;
+        // The parser drops a line break right after `<textarea>`.
+        let mut after_textarea = false;
         while !rest.is_empty() {
-            if let Some(after) = rest.strip_prefix("</div>") {
+            if let Some(tag) = TAGS.iter().find(|t| rest.starts_with(&format!("</{t}>"))) {
                 open.pop();
-                rest = after;
-            } else if let Some(after) = rest.strip_prefix("<div") {
+                rest = &rest[tag.len() + 3..];
+                after_textarea = false;
+            } else if let Some(tag) = TAGS.iter().find(|t| {
+                rest.strip_prefix('<')
+                    .and_then(|r| r.strip_prefix(**t))
+                    .is_some_and(|r| r.starts_with([' ', '>']))
+            }) {
+                let after = &rest[tag.len() + 1..];
                 let end = after.find('>').unwrap();
-                let mut attrs = Vec::new();
-                let mut a = &after[..end];
-                while let Some(eq) = a.find("=\"") {
-                    let name = a[..eq].trim().to_owned();
-                    let close = a[eq + 2..].find('"').unwrap();
-                    attrs.push((name, unescape(&a[eq + 2..eq + 2 + close])));
-                    a = &a[eq + 2 + close + 1..];
+                let id = doc.push(
+                    Kind::Element((*tag).to_owned(), parse_attrs(&after[..end])),
+                    *open.last().unwrap(),
+                );
+                if *tag != "input" {
+                    open.push(id);
                 }
-                let id = doc.push(Kind::Element(attrs), *open.last().unwrap());
-                open.push(id);
+                after_textarea = *tag == "textarea";
                 rest = &after[end + 1..];
             } else {
                 let end = rest.find('<').unwrap_or(rest.len());
-                let text = unescape(&rest[..end])
+                let mut text = unescape(&rest[..end])
                     .replace("\r\n", "\n")
                     .replace('\r', "\n")
                     .replace('\0', "\u{FFFD}");
-                doc.push(Kind::Text(text), *open.last().unwrap());
+                if std::mem::take(&mut after_textarea) && text.starts_with('\n') {
+                    text.remove(0);
+                }
+                if !text.is_empty() {
+                    doc.push(Kind::Text(text), *open.last().unwrap());
+                }
                 rest = &rest[end..];
             }
         }
@@ -312,31 +342,108 @@ impl Doc {
     fn write(&self, n: usize, out: &mut String) {
         match &self.nodes[n].kind {
             Kind::Text(t) => html::text(out, t),
-            Kind::Element(attrs) => {
-                html::start_tag(out, attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+            Kind::Element(tag, attrs) => {
+                html::start_tag_named(
+                    out,
+                    tag,
+                    attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+                );
+                if tag == "input" {
+                    return;
+                }
+                if tag == "textarea"
+                    && let Some(c) = self.nodes[n].children.first()
+                    && matches!(&self.nodes[*c].kind, Kind::Text(t) if t.starts_with('\n'))
+                {
+                    out.push('\n');
+                }
                 for c in &self.nodes[n].children {
                     self.write(*c, out);
                 }
-                html::end_tag(out);
+                html::end_tag_named(out, tag);
             }
         }
     }
 
-    /// The identity of the element whose `data-rweb-id` is `key`.
+    /// Attribute `name` of element `n`.
+    fn attr(&self, n: usize, name: &str) -> Option<&str> {
+        match &self.nodes[n].kind {
+            Kind::Element(_, a) => a.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str()),
+            Kind::Text(_) => None,
+        }
+    }
+
+    fn tag(&self, n: usize) -> &str {
+        match &self.nodes[n].kind {
+            Kind::Element(t, _) => t,
+            Kind::Text(_) => "",
+        }
+    }
+
+    /// The lead of element `n` (its first child, an `input` without a node id).
+    fn lead(&self, n: usize) -> Option<usize> {
+        let first = *self.nodes[n].children.first()?;
+        (self.tag(first) == "input" && self.attr(first, html::NODE_ATTRIBUTE).is_none())
+            .then_some(first)
+    }
+
+    /// The live `value` of element `n`: what the user typed, or its default.
+    fn live_value(&self, n: usize) -> String {
+        if let Some(v) = self.live.get(&n) {
+            return v.clone();
+        }
+        match self.tag(n) {
+            "textarea" => self.text(n),
+            _ => self.attr(n, "value").unwrap_or("").to_owned(),
+        }
+    }
+
+    /// The live `checked` of input `n`.
+    fn live_checked(&self, n: usize) -> bool {
+        match self.live.get(&n) {
+            Some(v) => v == "true",
+            None => self.attr(n, "checked").is_some(),
+        }
+    }
+
+    /// The user types `text` into the element of `key` (its live value; no attribute).
+    fn type_into(&mut self, key: &str, text: &str) -> NodeId {
+        let n = self.element(key);
+        self.live.insert(n, text.to_owned());
+        self.node_id(n)
+    }
+
+    /// Its HTML with each element's attributes sorted: what it is, however it was built.
+    fn normal(&self) -> String {
+        let mut nodes = self.nodes.clone();
+        for n in &mut nodes {
+            if let Kind::Element(_, attrs) = &mut n.kind {
+                attrs.sort();
+            }
+        }
+        Doc {
+            nodes,
+            bound: HashMap::new(),
+            calls: Vec::new(),
+            notice: None,
+            live: HashMap::new(),
+            focus: None,
+        }
+        .html()
+    }
+
+    /// The identity of the element in the page whose `data-rweb-id` is `key`.
     fn element(&self, key: &str) -> usize {
-        self.nodes
-            .iter()
-            .position(|n| match &n.kind {
-                Kind::Element(a) => a.iter().any(|(k, v)| k == "data-rweb-id" && v == key),
-                Kind::Text(_) => false,
-            })
+        self.attached()
+            .into_iter()
+            .find(|n| self.attr(*n, "data-rweb-id") == Some(key))
             .unwrap_or_else(|| panic!("no `{key}` in {}", self.html()))
     }
 
     /// Its node id.
     fn node_id(&self, n: usize) -> NodeId {
         match &self.nodes[n].kind {
-            Kind::Element(a) => a
+            Kind::Element(_, a) => a
                 .iter()
                 .find(|(k, _)| k == html::NODE_ATTRIBUTE)
                 .and_then(|(_, v)| v.parse().ok())
@@ -350,7 +457,7 @@ impl Doc {
     fn text(&self, n: usize) -> String {
         match &self.nodes[n].kind {
             Kind::Text(t) => t.clone(),
-            Kind::Element(_) => self.nodes[n]
+            Kind::Element(..) => self.nodes[n]
                 .children
                 .iter()
                 .map(|c| self.text(*c))
@@ -369,13 +476,34 @@ impl Doc {
         out
     }
 
-    /// The calls that changed the DOM (not adoption or the notice).
+    /// The calls that changed the DOM's nodes (not adoption, the notice or live state).
     fn changes(&self) -> Vec<Call> {
         self.calls
             .iter()
-            .filter(|c| !matches!(c, Call::Adopt(_) | Call::Notice(_)))
+            .filter(|c| !matches!(c, Call::Adopt(_) | Call::Notice(_) | Call::SetValue(..)))
             .cloned()
             .collect()
+    }
+}
+
+/// The attributes of a start tag, as written: `name="value"` or a boolean `name`.
+fn parse_attrs(mut a: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    loop {
+        a = a.trim_start();
+        if a.is_empty() {
+            return out;
+        }
+        let end = a.find([' ', '=']).unwrap_or(a.len());
+        let name = a[..end].to_owned();
+        a = &a[end..];
+        if let Some(rest) = a.strip_prefix("=\"") {
+            let close = rest.find('"').unwrap();
+            out.push((name, unescape(&rest[..close])));
+            a = &rest[close + 1..];
+        } else {
+            out.push((name, String::new()));
+        }
     }
 }
 
@@ -398,7 +526,7 @@ impl DomRead for Doc {
     fn item(&self, node: &usize) -> DomItem {
         match &self.nodes[*node].kind {
             Kind::Text(t) => DomItem::Text(t.clone()),
-            Kind::Element(a) => DomItem::Element(
+            Kind::Element(_, a) => DomItem::Element(
                 a.iter()
                     .find(|(k, _)| k == html::NODE_ATTRIBUTE)
                     .map(|(_, v)| v.clone()),
@@ -415,11 +543,12 @@ impl Mount for Recorded {
         let mut d = self.0.borrow_mut();
         let found = adoption(&*d, &0, tree);
         let adopted = found.is_some();
-        if let Some(pairs) = found {
-            d.bound = pairs.into_iter().collect();
-        }
         d.calls.push(Call::Adopt(adopted));
-        adopted
+        let Some(found) = found else { return false };
+        d.bound = found.bound.into_iter().collect();
+        drop(d);
+        fill(self, tree, &found.empty);
+        true
     }
 
     fn reset(&mut self) {
@@ -431,16 +560,108 @@ impl Mount for Recorded {
         d.calls.push(Call::Reset);
     }
 
-    fn create_element(&mut self, node: NodeId) {
+    fn create_element(&mut self, node: NodeId, tag: &'static str) {
         let mut d = self.0.borrow_mut();
         let id = d.nodes.len();
         d.nodes.push(DNode {
-            kind: Kind::Element(vec![(html::NODE_ATTRIBUTE.to_owned(), node.to_string())]),
+            kind: Kind::Element(
+                tag.to_owned(),
+                vec![(html::NODE_ATTRIBUTE.to_owned(), node.to_string())],
+            ),
             children: Vec::new(),
             parent: None,
         });
         d.bound.insert(node, id);
         d.calls.push(Call::Create(node.get()));
+    }
+
+    fn set_lead(&mut self, node: NodeId, attrs: &[(&'static str, String)]) {
+        let mut d = self.0.borrow_mut();
+        let n = d.bound[&node];
+        let lead = match d.lead(n) {
+            Some(l) => l,
+            None => {
+                let l = d.nodes.len();
+                d.nodes.push(DNode {
+                    kind: Kind::Element("input".to_owned(), Vec::new()),
+                    children: Vec::new(),
+                    parent: Some(n),
+                });
+                d.nodes[n].children.insert(0, l);
+                l
+            }
+        };
+        d.nodes[lead].kind = Kind::Element(
+            "input".to_owned(),
+            attrs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), v.clone()))
+                .collect(),
+        );
+        d.calls.push(Call::SetLead(node.get()));
+    }
+
+    fn set_value(&mut self, node: NodeId, value: &ControlValue) {
+        let mut d = self.0.borrow_mut();
+        let n = d.bound[&node];
+        match value {
+            ControlValue::Text(t) => {
+                d.live.insert(n, t.clone());
+            }
+            ControlValue::Checked(c) => {
+                if let Some(l) = d.lead(n) {
+                    d.live.insert(l, c.to_string());
+                }
+            }
+            ControlValue::Chosen(chosen) => {
+                if d.tag(n) == "select" {
+                    d.live.insert(n, chosen.clone().unwrap_or_default());
+                } else {
+                    for o in d.nodes[n].children.clone() {
+                        if let Some(l) = d.lead(o) {
+                            let on = chosen.as_deref() == d.attr(l, "value");
+                            d.live.insert(l, on.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        d.calls.push(Call::SetValue(node.get(), value.clone()));
+    }
+
+    fn value(&self, node: NodeId, kind: rweb_view::ControlKind) -> Option<ControlValue> {
+        use rweb_view::ControlKind;
+        let d = self.0.borrow();
+        let n = *d.bound.get(&node)?;
+        Some(match kind {
+            ControlKind::TextInput | ControlKind::TextArea => ControlValue::Text(d.live_value(n)),
+            ControlKind::Checkbox | ControlKind::Switch => {
+                ControlValue::Checked(d.live_checked(d.lead(n)?))
+            }
+            ControlKind::Select => {
+                let v = d.live.get(&n).cloned().or_else(|| {
+                    let options = &d.nodes[n].children;
+                    options
+                        .iter()
+                        .find(|o| d.attr(**o, "selected").is_some())
+                        .or(options.first())
+                        .and_then(|o| d.attr(*o, "value").map(str::to_owned))
+                });
+                ControlValue::Chosen(v.filter(|v| !v.is_empty()))
+            }
+            ControlKind::RadioGroup => ControlValue::Chosen(
+                d.nodes[n]
+                    .children
+                    .iter()
+                    .filter_map(|o| d.lead(*o))
+                    .find(|l| d.live_checked(*l))
+                    .and_then(|l| d.attr(l, "value").map(str::to_owned)),
+            ),
+        })
+    }
+
+    fn focused(&self) -> Option<NodeId> {
+        self.0.borrow().focus
     }
 
     fn create_text(&mut self, node: NodeId, text: &str) {
@@ -458,11 +679,18 @@ impl Mount for Recorded {
     fn set_attribute(&mut self, node: NodeId, name: &'static str, value: &str) {
         let mut d = self.0.borrow_mut();
         let n = d.bound[&node];
-        if let Kind::Element(attrs) = &mut d.nodes[n].kind {
+        if let Kind::Element(_, attrs) = &mut d.nodes[n].kind {
             match attrs.iter_mut().find(|(k, _)| k == name) {
                 Some(a) => a.1 = value.to_owned(),
                 None => attrs.push((name.to_owned(), value.to_owned())),
             }
+        }
+        if name == "selected"
+            && let (Some(select), Some(v)) = (d.nodes[n].parent, d.attr(n, "value"))
+        {
+            // As in a browser, an option nobody picked is selected with its attribute.
+            let v = v.to_owned();
+            d.live.insert(select, v);
         }
         d.calls.push(Call::SetAttribute(node.get(), name));
     }
@@ -470,7 +698,7 @@ impl Mount for Recorded {
     fn remove_attribute(&mut self, node: NodeId, name: &'static str) {
         let mut d = self.0.borrow_mut();
         let n = d.bound[&node];
-        if let Kind::Element(attrs) = &mut d.nodes[n].kind {
+        if let Kind::Element(_, attrs) = &mut d.nodes[n].kind {
             attrs.retain(|(k, _)| k != name);
         }
         d.calls.push(Call::RemoveAttribute(node.get(), name));
@@ -479,7 +707,26 @@ impl Mount for Recorded {
     fn set_text(&mut self, node: NodeId, text: &str) {
         let mut d = self.0.borrow_mut();
         let n = d.bound[&node];
-        d.nodes[n].kind = Kind::Text(text.to_owned());
+        match &d.nodes[n].kind {
+            Kind::Text(_) => d.nodes[n].kind = Kind::Text(text.to_owned()),
+            Kind::Element(..) => {
+                // The element's text child, after its lead: an empty text is none (as the
+                // parser builds it).
+                let last = d.nodes[n]
+                    .children
+                    .last()
+                    .copied()
+                    .filter(|c| matches!(d.nodes[*c].kind, Kind::Text(_)));
+                match (last, text.is_empty()) {
+                    (Some(t), false) => d.nodes[t].kind = Kind::Text(text.to_owned()),
+                    (Some(t), true) => d.detach(t),
+                    (None, false) => {
+                        d.push(Kind::Text(text.to_owned()), n);
+                    }
+                    (None, true) => {}
+                }
+            }
+        }
         d.calls.push(Call::SetText(node.get(), text.to_owned()));
     }
 
@@ -541,6 +788,8 @@ struct TestPlatform {
     reloads: Cell<usize>,
     marks: RefCell<HashSet<String>>,
     interactive: Cell<usize>,
+    /// Holds each request to a path until the test lets it go.
+    gates: RefCell<HashMap<String, tokio::sync::oneshot::Receiver<()>>>,
 }
 
 impl TestPlatform {
@@ -556,7 +805,15 @@ impl TestPlatform {
             reloads: Cell::new(0),
             marks: RefCell::new(HashSet::new()),
             interactive: Cell::new(0),
+            gates: RefCell::new(HashMap::new()),
         })
+    }
+
+    /// The next request to `path` waits until the sender is used.
+    fn hold(&self, path: &str) -> tokio::sync::oneshot::Sender<()> {
+        let (open, gate) = tokio::sync::oneshot::channel();
+        self.gates.borrow_mut().insert(path.to_owned(), gate);
+        open
     }
 
     fn calls_to(&self, path: &str) -> usize {
@@ -611,7 +868,11 @@ impl Platform for TestPlatform {
             .borrow_mut()
             .push((request.method, request.path.clone()));
         let router = self.router.clone();
+        let gate = self.gates.borrow_mut().remove(&request.path);
         Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.await.expect("the test opens the gate");
+            }
             let mut req = axum::http::Request::builder()
                 .method(match request.method {
                     Method::Get => "GET",
@@ -864,10 +1125,10 @@ fn a_dom_that_is_not_the_frame_is_built_again_from_it() {
 }
 
 #[test]
-fn texts_the_parser_merges_or_drops_are_not_adopted() {
+fn texts_the_parser_merges_or_changes_are_not_adopted() {
     for children in [
         vec![Desc::text("a"), Desc::text("b")],
-        vec![Desc::text(""), Desc::text("b")],
+        vec![Desc::text("a"), Desc::text(""), Desc::text("b")],
         vec![Desc::text("a\rb")],
         vec![Desc::text("nul \0")],
     ] {
@@ -888,6 +1149,7 @@ fn texts_the_parser_merges_or_drops_are_not_adopted() {
             Desc::text("a <b> & \"c\""),
             Desc::boxed(Props::new(), vec![]),
             Desc::text("d"),
+            Desc::text(""),
         ],
     ))
     .unwrap();
@@ -895,8 +1157,18 @@ fn texts_the_parser_merges_or_drops_are_not_adopted() {
     tree.apply_snapshot_ops(&p.tree().snapshot_ops(), &Limits::DEFAULT)
         .unwrap();
     let doc = Doc::parse(&format!("\n{}\n", html::tree(&tree)));
-    let pairs = adoption(&doc, &0, &tree).unwrap();
-    assert_eq!(pairs.len(), 4);
+    let found = adoption(&doc, &0, &tree).unwrap();
+    assert_eq!(found.bound.len(), 4);
+    // An empty text is in no parser's DOM: it is named, and made at its place.
+    assert_eq!(found.empty.len(), 1);
+    let doc = Rc::new(RefCell::new(doc));
+    assert!(Recorded(doc.clone()).adopt(&tree));
+    let d = doc.borrow();
+    let last = *d.nodes[d.bound[&tree.root().unwrap()]]
+        .children
+        .last()
+        .unwrap();
+    assert!(matches!(&d.nodes[last].kind, Kind::Text(t) if t.is_empty()));
 }
 
 // ---- the boot data --------------------------------------------------------------------------
@@ -1280,5 +1552,571 @@ fn a_stale_answer_loads_the_page_again_once() {
                 );
             }
         }
+    });
+}
+
+// ---- controls -------------------------------------------------------------------------------
+
+const FORM: &str = "/orders/1/delivery";
+const SAVE: &str = "/_rweb/rpc/orders/save_delivery";
+
+impl Setup {
+    fn id(&self, key: &str) -> NodeId {
+        let d = self.doc.borrow();
+        d.node_id(d.element(key))
+    }
+
+    /// The live value of the text input `key`: what the user sees in it.
+    fn value(&self, key: &str) -> String {
+        let d = self.doc.borrow();
+        d.live_value(d.element(key))
+    }
+
+    fn act(&self, action: Action) -> Option<LocalFuture<()>> {
+        self.shell.act(action)
+    }
+
+    /// The user's typing: the element holds `text`, and the shell hears of it.
+    fn types(&self, key: &str, text: &str) -> Option<LocalFuture<()>> {
+        let node = self.doc.borrow_mut().type_into(key, text);
+        self.act(Action::Edit {
+            node,
+            text: text.to_owned(),
+        })
+    }
+
+    /// What the guest last wrote for text input `key`.
+    fn written(&self, key: &str) -> String {
+        let tree = self.shell.driver().unwrap().tree();
+        tree.get(self.id(key)).unwrap().text().unwrap().to_owned()
+    }
+
+    fn agrees(&self) {
+        let tree = self.shell.driver().unwrap().tree();
+        assert_eq!(
+            self.doc.borrow().normal().trim(),
+            Doc::parse(&html::tree(&tree)).normal(),
+            "the DOM is what the tree is written as"
+        );
+    }
+}
+
+/// Runs what the shell handed out, if it did.
+async fn work(w: Option<LocalFuture<()>>) {
+    if let Some(w) = w {
+        w.await;
+    }
+}
+
+#[test]
+fn a_form_page_is_the_platform_s_form_in_the_html_the_dom_and_the_tree() {
+    run(async {
+        let s = setup(example_guest(), FORM).await;
+        for part in [
+            "<form ",
+            "method=\"dialog\"",
+            "<input ",
+            "type=\"text\"",
+            "<textarea ",
+            "type=\"checkbox\"",
+            "type=\"radio\"",
+            "<button ",
+            "type=\"submit\"",
+        ] {
+            assert!(s.page.main.contains(part), "{part} in {}", s.page.main);
+        }
+        assert!(!s.page.main.contains("action="), "{}", s.page.main);
+        let attached = s.doc.borrow().attached();
+        s.shell.boot(s.page.boot.as_deref(), FORM).unwrap().await;
+        assert!(
+            matches!(
+                s.shell.state(),
+                ShellState::Running(Takeover::Matched { .. })
+            ),
+            "{:?}",
+            s.shell.state()
+        );
+        {
+            let d = s.doc.borrow();
+            // Nothing was built or changed, but for the empty text HTML cannot carry.
+            let outcome = d.node_id(d.element("outcome"));
+            match d.changes().as_slice() {
+                [Call::Create(t), Call::Insert(parent, 0, child)] => {
+                    assert_eq!((*parent, child), (outcome.get(), t));
+                }
+                other => panic!("{other:?}"),
+            }
+            let now = d.attached();
+            assert!(attached.iter().all(|n| now.contains(n)), "the same nodes");
+            assert_eq!(now.len(), attached.len() + 1);
+            assert_eq!(d.html(), s.page.main);
+        }
+        assert_eq!(
+            s.page.main.trim(),
+            html::tree(&s.shell.driver().unwrap().tree()),
+            "the server's HTML is the guest's tree"
+        );
+        let attached = s.doc.borrow().attached();
+        // Built from nothing, the DOM is the same elements.
+        let tree = s.shell.driver().unwrap().tree();
+        let empty = Rc::new(RefCell::new(Doc::parse("")));
+        let mut fresh = Tree::new();
+        let applied = fresh
+            .apply_snapshot(&tree.snapshot(), &Limits::DEFAULT)
+            .unwrap();
+        rweb_wasm_shell::dom::replay(&mut Recorded(empty.clone()), &fresh, &applied, true);
+        assert_eq!(empty.borrow().html(), s.page.main.trim());
+        // A change of a list's value reaches its options, in place.
+        let window = s.id("window");
+        work(s.act(Action::Choose {
+            node: window,
+            value: "evening".to_owned(),
+        }))
+        .await;
+        assert_eq!(s.doc.borrow().attached(), attached);
+        assert!(s.doc.borrow().html().contains(" checked"));
+        s.agrees();
+    });
+}
+
+#[test]
+fn what_the_user_did_before_the_guest_ran_is_kept_and_reported_once() {
+    run(async {
+        let s = setup(example_guest(), FORM).await;
+        // Before the shell starts, the elements hold it.
+        let recipient = s.doc.borrow_mut().type_into("recipient", "Ada");
+        s.doc.borrow_mut().type_into("note", "ring twice");
+        s.doc.borrow_mut().focus = Some(recipient);
+        let boot = s.shell.boot(s.page.boot.as_deref(), FORM).unwrap();
+        assert_eq!(
+            s.shell.shown(recipient),
+            Some(ControlValue::Text("Ada".to_owned()))
+        );
+        // Before the guest runs, the shell does.
+        assert!(s.types("recipient", "Ada L").is_none(), "it waits");
+        let gift = s.id("gift");
+        assert!(s.act(Action::Toggle(gift)).is_none(), "it waits");
+        boot.await;
+        assert_eq!(
+            s.value("recipient"),
+            "Ada L",
+            "the guest's frame wrote nothing over it"
+        );
+        assert_eq!(s.value("note"), "ring twice");
+        let driver = s.shell.driver().unwrap();
+        assert_eq!(
+            driver.shown(recipient),
+            Some(ControlValue::Text("Ada L".to_owned()))
+        );
+        assert_eq!(driver.edits(recipient), Some(2));
+        // The guest heard of the recipient and the checkbox, not of the note (its form's
+        // submit carries it), in one call after its start.
+        assert_eq!(s.written("recipient"), "Ada L");
+        assert_eq!(driver.shown(gift), Some(ControlValue::Checked(true)));
+        let tree = driver.tree();
+        assert_eq!(tree.get(gift).unwrap().props().checked(), Some(true));
+        assert_eq!(s.written("note"), "");
+        assert_eq!(driver.calls(), 2);
+        // Once: leaving the field tells the guest nothing it does not know.
+        work(s.act(Action::Blur)).await;
+        assert_eq!(driver.calls(), 2);
+        assert!(!driver.has_work());
+    });
+}
+
+#[test]
+fn a_submit_before_the_guest_runs_waits_and_carries_what_is_typed_by_then() {
+    run(async {
+        let s = setup(example_guest(), FORM).await;
+        let boot = s.shell.boot(s.page.boot.as_deref(), FORM).unwrap();
+        s.types("recipient", "Ada");
+        // Enter is a click on the form's button.
+        assert!(s.act(Action::Enter(s.id("recipient"))).is_none());
+        match s.shell.state() {
+            ShellState::Waiting(w) => assert_eq!(w.clicks, [s.id("save")]),
+            other => panic!("{other:?}"),
+        }
+        boot.await;
+        assert_eq!(s.platform.calls_to(SAVE), 1);
+        let d = s.doc.borrow();
+        assert_eq!(d.text(d.element("outcome")), "Choose a delivery window.");
+    });
+}
+
+#[test]
+fn typing_while_the_server_s_answer_is_held_loses_nothing_and_the_button_is_busy() {
+    run(async {
+        let s = setup(example_guest(), FORM).await;
+        s.shell.boot(s.page.boot.as_deref(), FORM).unwrap().await;
+        let (recipient, save) = (s.id("recipient"), s.id("save"));
+        work(s.act(Action::Focus(recipient))).await;
+        work(s.types("recipient", "A")).await;
+        let answer = s.platform.hold(SAVE);
+        let drive = s.act(Action::Enter(recipient)).expect("the guest runs");
+        let drive = tokio::task::spawn_local(drive);
+        // Until the guest asked the server, and drew that it did.
+        while s.platform.calls_to(SAVE) == 0 {
+            tokio::task::yield_now().await;
+        }
+        let busy = |s: &Setup| {
+            let d = s.doc.borrow();
+            let b = d.element("save");
+            (
+                d.attr(b, "disabled").is_some(),
+                d.attr(b, "aria-busy").is_some(),
+            )
+        };
+        assert_eq!(busy(&s), (true, true));
+        s.agrees();
+        // A pending button does not submit, by a click or by Enter.
+        assert!(s.shell.click(save).is_none());
+        assert!(s.act(Action::Enter(recipient)).is_none());
+        // The user goes on typing while the answer is held.
+        let mut text = "A".to_owned();
+        for c in "da Lovelace".chars() {
+            text.push(c);
+            s.types("recipient", &text);
+            assert_eq!(s.value("recipient"), text);
+        }
+        answer.send(()).unwrap();
+        drive.await.unwrap();
+        assert_eq!(s.platform.calls_to(SAVE), 1);
+        assert_eq!(busy(&s), (false, false));
+        {
+            let d = s.doc.borrow();
+            assert_eq!(d.text(d.element("outcome")), "Choose a delivery window.");
+        }
+        assert_eq!(s.value("recipient"), "Ada Lovelace");
+        assert_eq!(
+            s.shell.shown(recipient),
+            Some(ControlValue::Text("Ada Lovelace".to_owned()))
+        );
+        // Leaving the field reports all of it, and the page's answer is the same text.
+        work(s.act(Action::Blur)).await;
+        assert_eq!(s.written("recipient"), "Ada Lovelace");
+        assert_eq!(s.value("recipient"), "Ada Lovelace");
+        s.agrees();
+    });
+}
+
+/// The page of a guest that draws a form of `children` and answers every input with the patch
+/// `ops` (the form is node 1, its children and theirs follow, depth first), its first frame
+/// written by the server and taken over.
+async fn form_page(children: Vec<Desc>, ops: &str) -> Setup {
+    let s = form_setup(children.clone(), children, ops).await;
+    s.shell.boot(s.page.boot.as_deref(), PATH).unwrap().await;
+    assert!(
+        matches!(
+            s.shell.state(),
+            ShellState::Running(Takeover::Matched { .. })
+        ),
+        "{:?}",
+        s.shell.state()
+    );
+    s
+}
+
+/// [`form_page`] before its shell starts, with `server`'s children in the server's frame and
+/// `guest`'s in the guest's.
+async fn form_setup(server: Vec<Desc>, guest: Vec<Desc>, ops: &str) -> Setup {
+    let frame = |children| {
+        Producer::new(Limits::DEFAULT)
+            .render(&Desc {
+                kind: NodeKind::Known(Element::Form),
+                props: Props::new(),
+                content: DescContent::Children(children),
+            })
+            .unwrap()
+            .encode()
+    };
+    let mut start = Vec::new();
+    encode_batch(&mut start, BatchKind::Snapshot, &frame(guest));
+    let ops = rweb_view::parse_ops(ops).unwrap();
+    let mut late = Vec::new();
+    encode_batch(&mut late, BatchKind::Patch, &rweb_view::encode(&ops));
+    let mut s = setup(hostile("", &start, "", &late, MEMORY), PATH).await;
+    // The example's server draws another frame for this page: this one in its place.
+    let frame = frame(server);
+    let mut tree = Tree::new();
+    tree.apply_snapshot(&frame, &Limits::DEFAULT).unwrap();
+    let mut boot: serde_json::Value = serde_json::from_str(s.page.boot.as_ref().unwrap()).unwrap();
+    boot["frame"] = rweb_protocol::base64::encode(&frame).into();
+    s.page.boot = Some(boot.to_string());
+    s.page.main = html::tree(&tree);
+    *s.doc.borrow_mut() = Doc::parse(&s.page.main);
+    s
+}
+
+/// A node of `kind` with key `key` and `more` properties.
+fn keyed(kind: Element, key: &str, more: Vec<(Prop, Value)>, content: DescContent) -> Desc {
+    let mut props = Props::new();
+    for (p, v) in [vec![(Prop::Key, Value::String(key.to_owned()))], more].concat() {
+        props.set(p, v).unwrap();
+    }
+    Desc {
+        kind: NodeKind::Known(kind),
+        props,
+        content,
+    }
+}
+
+/// The page of a guest that shows a text input that reports each edit, and a text; and that
+/// answers every input with what its first report leads to: the input's text `A!`, based on `edits` edits,
+/// and the text `heard`.
+async fn late_page(edits: u32) -> Setup {
+    form_page(
+        vec![
+            keyed(
+                Element::TextInput,
+                "name",
+                vec![(Prop::Report, Value::Report(Report::Edit))],
+                DescContent::Text(String::new()),
+            ),
+            keyed(
+                Element::Box,
+                "heard",
+                vec![(Prop::Clickable, Value::Bool(true))],
+                DescContent::Children(vec![Desc::text("-")]),
+            ),
+        ],
+        &if edits == 0 {
+            "text 2 \"A!\"\ntext 4 \"heard\"".to_owned()
+        } else {
+            format!("text 2 \"A!\"\nset 2 edits={edits}\ntext 4 \"heard\"")
+        },
+    )
+    .await
+}
+
+#[test]
+fn a_write_that_arrives_late_or_while_the_input_has_the_focus_is_dropped() {
+    run(async {
+        let heard = |s: &Setup| {
+            let d = s.doc.borrow();
+            d.text(d.element("heard"))
+        };
+        // Late: the user typed again before the guest's answer to the first edit, and left.
+        let s = late_page(1).await;
+        let name = s.id("name");
+        work(s.act(Action::Focus(name))).await;
+        let answer = s.types("name", "A").expect("the guest runs");
+        assert!(s.types("name", "Ab").is_none(), "the answer is on its way");
+        assert!(s.act(Action::Blur).is_none());
+        answer.await;
+        assert_eq!(heard(&s), "heard", "the rest of the batch applies");
+        assert_eq!(s.value("name"), "Ab");
+        assert_eq!(
+            s.shell.shown(name),
+            Some(ControlValue::Text("Ab".to_owned()))
+        );
+
+        // In time, but the user is in the input.
+        let s = late_page(1).await;
+        work(s.act(Action::Focus(s.id("name")))).await;
+        work(s.types("name", "A")).await;
+        assert_eq!(heard(&s), "heard");
+        assert_eq!(s.value("name"), "A");
+
+        // In time and nobody in it: the write is the input's.
+        let s = late_page(1).await;
+        work(s.types("name", "A")).await;
+        assert_eq!(heard(&s), "heard");
+        assert_eq!(s.value("name"), "A!");
+
+        // The user is in the input and has typed nothing yet: what the page writes there, for
+        // another reason, does not show either, though the element's attribute has it.
+        let s = late_page(0).await;
+        work(s.act(Action::Focus(s.id("name")))).await;
+        work(s.shell.click(s.id("heard"))).await;
+        assert_eq!(heard(&s), "heard");
+        assert_eq!(s.written("name"), "A!");
+        assert_eq!(
+            s.shell.shown(s.id("name")),
+            Some(ControlValue::Text(String::new()))
+        );
+        assert_eq!(s.value("name"), "");
+    });
+}
+
+#[test]
+fn a_late_write_to_a_list_does_not_move_the_user_s_choice() {
+    run(async {
+        let option = |v: &str| {
+            keyed(
+                Element::Option,
+                v,
+                vec![(Prop::Value, Value::String(v.to_owned()))],
+                DescContent::Text(v.to_owned()),
+            )
+        };
+        for kind in [Element::Select, Element::RadioGroup] {
+            let s = form_page(
+                vec![keyed(
+                    kind,
+                    "size",
+                    vec![],
+                    DescContent::Children(vec![option("s"), option("m"), option("l")]),
+                )],
+                "set 2 value=\"l\" edits=1",
+            )
+            .await;
+            let size = s.id("size");
+            let control = rweb_view::ControlKind::of(NodeKind::Known(kind)).unwrap();
+            let live = || Recorded(s.doc.clone()).value(size, control);
+            let chosen = |v: &str| Some(ControlValue::Chosen(Some(v.to_owned())));
+            let choose = |v: &str| {
+                // The element holds it first, as in a browser.
+                Recorded(s.doc.clone()).set_value(size, &chosen(v).unwrap());
+                s.act(Action::Choose {
+                    node: size,
+                    value: v.to_owned(),
+                })
+            };
+            let answer = choose("m").expect("the guest runs");
+            assert!(choose("s").is_none(), "the answer is on its way");
+            answer.await;
+            assert!(!s.shell.state().is_final(), "{:?}", s.shell.state());
+            s.agrees();
+            assert_eq!(s.shell.shown(size), chosen("s"), "{kind:?}");
+            assert_eq!(live(), chosen("s"), "{kind:?}");
+        }
+    });
+}
+
+#[test]
+fn a_composition_is_not_reported_and_what_the_rules_refuse_goes_back() {
+    run(async {
+        let s = late_page(1).await;
+        let name = s.id("name");
+        let driver = s.shell.driver().unwrap();
+        work(s.act(Action::Focus(name))).await;
+        s.act(Action::Compose {
+            node: name,
+            active: true,
+        });
+        assert!(s.types("name", "か").is_none());
+        assert_eq!((driver.edits(name), driver.calls()), (Some(0), 1));
+        s.act(Action::Compose {
+            node: name,
+            active: false,
+        });
+        work(s.types("name", "か")).await;
+        assert_eq!((driver.edits(name), driver.calls()), (Some(1), 2));
+        assert_eq!(s.value("name"), "か");
+
+        // A write that arrives while one is composed leaves its text alone.
+        let s = late_page(0).await;
+        let name = s.id("name");
+        work(s.act(Action::Focus(name))).await;
+        s.act(Action::Compose {
+            node: name,
+            active: true,
+        });
+        s.types("name", "か");
+        work(s.shell.click(s.id("heard"))).await;
+        assert_eq!(s.written("name"), "A!");
+        assert_eq!(s.value("name"), "か");
+
+        // Longer than the page allows (the browser's own `maxlength` does not bind a script).
+        let s = setup(example_guest(), FORM).await;
+        s.shell.boot(s.page.boot.as_deref(), FORM).unwrap().await;
+        work(s.types("recipient", "Ada")).await;
+        work(s.types("recipient", &"x".repeat(81))).await;
+        assert_eq!(s.value("recipient"), "Ada");
+    });
+}
+
+#[test]
+fn a_change_the_guest_s_full_queue_cannot_take_goes_back() {
+    run(async {
+        let s = setup(example_guest(), FORM).await;
+        s.shell.boot(s.page.boot.as_deref(), FORM).unwrap().await;
+        let gift = s.id("gift");
+        let checked = || Recorded(s.doc.clone()).value(gift, rweb_view::ControlKind::Checkbox);
+        // The element holds it first, as in a browser.
+        let toggle = |on: bool| {
+            Recorded(s.doc.clone()).set_value(gift, &ControlValue::Checked(on));
+            s.act(Action::Toggle(gift))
+        };
+        // The guest does not run while its work is held here.
+        let held = toggle(true).expect("the guest runs");
+        let mut on = true;
+        for _ in 0..rweb_host::guest::GuestLimits::DEFAULT.max_queued_events {
+            on = !on;
+            assert!(toggle(on).is_none());
+        }
+        let shown = s.shell.shown(gift);
+        assert_eq!(
+            shown,
+            Some(ControlValue::Checked(!on)),
+            "the last one did nothing"
+        );
+        assert_eq!(checked(), shown);
+        held.await;
+        assert_eq!(s.shell.shown(gift), shown);
+        assert_eq!(checked(), shown);
+        let tree = s.shell.driver().unwrap().tree();
+        assert_eq!(tree.get(gift).unwrap().props().checked(), Some(!on));
+    });
+}
+
+#[test]
+fn another_first_frame_keeps_what_was_typed_in_a_control_it_keeps() {
+    run(async {
+        let input = |key: &str, text: &str| {
+            keyed(
+                Element::TextInput,
+                key,
+                vec![],
+                DescContent::Text(text.to_owned()),
+            )
+        };
+        let s = form_setup(
+            vec![input("name", ""), input("city", "")],
+            vec![input("name", "new"), input("city", "Lima")],
+            "text 3 \"Lima\"",
+        )
+        .await;
+        let name = s.doc.borrow_mut().type_into("name", "Ada");
+        s.doc.borrow_mut().focus = Some(name);
+        s.shell.boot(s.page.boot.as_deref(), PATH).unwrap().await;
+        assert!(
+            matches!(
+                s.shell.state(),
+                ShellState::Running(Takeover::Replaced { .. })
+            ),
+            "{:?}",
+            s.shell.state()
+        );
+        assert_eq!(s.value("name"), "Ada", "typed: the user's");
+        assert_eq!(s.value("city"), "Lima", "untouched: the page's");
+        assert_eq!(s.shell.driver().unwrap().focus().node(), None);
+    });
+}
+
+#[test]
+fn a_form_filled_in_is_saved_by_its_button() {
+    run(async {
+        let s = setup(example_guest(), FORM).await;
+        s.shell.boot(s.page.boot.as_deref(), FORM).unwrap().await;
+        work(s.act(Action::Focus(s.id("recipient")))).await;
+        work(s.types("recipient", "Ada")).await;
+        work(s.act(Action::Choose {
+            node: s.id("window"),
+            value: "morning".to_owned(),
+        }))
+        .await;
+        work(s.act(Action::Toggle(s.id("gift")))).await;
+        work(s.act(Action::Focus(s.id("note")))).await;
+        work(s.types("note", "Ring twice.\nThanks.")).await;
+        work(s.act(Action::Focus(s.id("save")))).await;
+        work(s.shell.click(s.id("save"))).await;
+        assert_eq!(s.platform.calls_to(SAVE), 1);
+        {
+            let d = s.doc.borrow();
+            assert_eq!(d.text(d.element("outcome")), "Saved.");
+        }
+        assert_eq!(s.value("note"), "Ring twice.\nThanks.");
+        s.agrees();
     });
 }

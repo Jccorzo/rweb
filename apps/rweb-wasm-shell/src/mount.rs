@@ -6,24 +6,29 @@
 //! across batches. The first frame is not built but taken over ([`Mount::adopt`]): the server
 //! wrote it into the HTML, and the mount binds each node id to the DOM node already there.
 
-use rweb_view::Tree;
+use rweb_view::{ControlKind, ControlValue, Tree};
 
 /// What the shell shows. Until [`Mount::adopt`] or a replayed snapshot, the server's HTML is
 /// the page.
 pub trait Mount {
     /// Takes over the DOM the server wrote for `tree` in the page's content area: binds every
-    /// node id of `tree` to the DOM node already there for it, changing nothing
-    /// ([`crate::dom::adoption`] decides). Returns `false`, binding nothing, when the DOM is not
-    /// what `tree` is written as (texts the HTML parser merged or dropped, a node a script
-    /// changed).
+    /// node id of `tree` to the DOM node already there for it ([`crate::dom::adoption`] decides),
+    /// and makes the empty texts HTML cannot carry ([`crate::dom::fill`]); nothing else changes.
+    /// Returns `false`, binding nothing, when the DOM is not what `tree` is written as (texts
+    /// the HTML parser merged, a node a script changed).
     fn adopt(&mut self, tree: &Tree) -> bool;
 
     /// Forgets every node and empties the page's content area: a whole frame follows.
     fn reset(&mut self);
 
-    /// Creates a detached element ([`rweb_view::html::TAG`]) for node `node`, with
-    /// [`rweb_view::html::NODE_ATTRIBUTE`] set to its id.
-    fn create_element(&mut self, node: rweb_view::NodeId);
+    /// Creates a detached element `tag` (one of [`rweb_view::html::shape`]'s) for node `node`,
+    /// with [`rweb_view::html::NODE_ATTRIBUTE`] set to its id.
+    fn create_element(&mut self, node: rweb_view::NodeId, tag: &'static str);
+
+    /// Gives node `node`'s element its lead element ([`rweb_view::html::LEAD_TAG`], its first
+    /// child, with no node id), made if it has none, with exactly `attrs` (in
+    /// [`rweb_view::html::LEAD_ATTRIBUTES`] order).
+    fn set_lead(&mut self, node: rweb_view::NodeId, attrs: &[(&'static str, String)]);
 
     /// Creates a detached text node for node `node`.
     fn create_text(&mut self, node: rweb_view::NodeId, text: &str);
@@ -34,8 +39,22 @@ pub trait Mount {
     /// Removes attribute `name` of node `node`'s element.
     fn remove_attribute(&mut self, node: rweb_view::NodeId, name: &'static str);
 
-    /// Sets the text of node `node`'s text node.
+    /// Sets the text of node `node`'s text node, or of the text inside node `node`'s element
+    /// (after its lead, made if it has none): a multi-line input's or an option's text.
     fn set_text(&mut self, node: rweb_view::NodeId, text: &str);
+
+    /// Sets the live state of control `node`'s element, the one the user sees and changes:
+    /// a text input's `value`, a checkbox's or switch's lead's `checked`, a select's `value`,
+    /// the `checked` of each radio choice of a group. Never its attributes.
+    fn set_value(&mut self, node: rweb_view::NodeId, value: &ControlValue);
+
+    /// The live state of control `node`'s element, as [`Mount::set_value`] sets it: what the
+    /// user typed or chose there (before the shell started, too). `None` when the node has no
+    /// such element.
+    fn value(&self, node: rweb_view::NodeId, kind: ControlKind) -> Option<ControlValue>;
+
+    /// The node whose element has the keyboard focus, if one of the page's has it.
+    fn focused(&self) -> Option<rweb_view::NodeId>;
 
     /// Takes node `child` out of its parent, if it has one, then inserts it among `parent`'s
     /// children before the one at `index` (at the end when `index` is their count).

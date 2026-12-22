@@ -31,6 +31,7 @@ web-sys = { workspace = true, features = [
     "Document",
     "Element",
     "Headers",
+    "HtmlCollection",
     "Location",
     "MessageEvent",
     "Node",

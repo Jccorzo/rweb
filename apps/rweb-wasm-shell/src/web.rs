@@ -5,7 +5,10 @@
 //! `boot.js` starts it: it creates the worker, starts compiling the module the page's head
 //! preloads (`WebAssembly.compileStreaming`, which reads the bytes as they arrive), listens for
 //! clicks on `<main>` and keeps the first ones, instantiates this module, then calls [`boot`]
-//! and hands every later click to [`Page::click`].
+//! and hands every later click to [`Page::click`], and what the user does with the page's
+//! controls to [`Page::input`], [`Page::focus`], [`Page::blur`], [`Page::compose`],
+//! [`Page::enter`], [`Page::checked`] and [`Page::choose`]. A form's submit event never
+//! submits anything (the loader prevents it): a submit is a click on its button, or Enter.
 //!
 //! The worker (`js/worker.js`, written into the loader) holds one instance of the guest and
 //! runs one call at a time (see `docs/WEB.md` for its messages). Each call (and the
@@ -33,14 +36,14 @@ use rweb_host::guest::{
     CallFailed, CallOutput, Export, GuestInstance, GuestModule, InstanceLimits, StopReason,
 };
 use rweb_host::module::Interface;
-use rweb_view::{NodeId, Tree, html};
+use rweb_view::{Action, ControlKind, ControlValue, NodeId, Tree, html};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Document, Element, MessageEvent, Node, Window, Worker};
 
 use crate::boot::BootGuest;
-use crate::dom::{DomItem, DomRead, adoption};
+use crate::dom::{DomItem, DomRead, adoption, fill};
 use crate::mount::Mount;
 use crate::platform::{Method, Platform, WebRequest, WebResponse, check_module};
 use crate::shell::Shell;
@@ -51,15 +54,80 @@ pub struct Page {
     shell: Rc<Shell>,
 }
 
+/// The node id an event carries ([`html::NODE_ATTRIBUTE`]).
+fn node_id(node: &str) -> Option<NodeId> {
+    node.parse().ok().and_then(NodeId::new)
+}
+
 #[wasm_bindgen]
 impl Page {
     /// The user clicked the button whose [`html::NODE_ATTRIBUTE`] is `node`.
     pub fn click(&self, node: &str) {
-        let Some(node) = node.parse().ok().and_then(NodeId::new) else {
+        let Some(node) = node_id(node) else {
             return;
         };
         if let Some(work) = self.shell.click(node) {
             wasm_bindgen_futures::spawn_local(work);
+        }
+    }
+
+    fn act(&self, action: Action) {
+        if let Some(work) = self.shell.act(action) {
+            wasm_bindgen_futures::spawn_local(work);
+        }
+    }
+
+    /// The text of the text input `node` is now `text` (an `input` event).
+    pub fn input(&self, node: &str, text: String) {
+        if let Some(node) = node_id(node) {
+            self.act(Action::Edit { node, text });
+        }
+    }
+
+    /// The focus moved to the element of `node` (a `focusin`).
+    pub fn focus(&self, node: &str) {
+        if let Some(node) = node_id(node) {
+            self.act(Action::Focus(self.shell.focus_node(node)));
+        }
+    }
+
+    /// The focus left the page's elements (a `focusout` to nothing of the page).
+    pub fn blur(&self) {
+        self.act(Action::Blur);
+    }
+
+    /// An input method began (`active`) or ended composing in text input `node`.
+    pub fn compose(&self, node: &str, active: bool) {
+        if let Some(node) = node_id(node) {
+            self.act(Action::Compose { node, active });
+        }
+    }
+
+    /// Enter in single-line input `node` (not while composing).
+    pub fn enter(&self, node: &str) {
+        if let Some(node) = node_id(node) {
+            self.act(Action::Enter(node));
+        }
+    }
+
+    /// The checkbox or switch `node` is now `checked` (a `change`).
+    pub fn checked(&self, node: &str, checked: bool) {
+        let Some((node, _)) = node_id(node).and_then(|n| self.shell.control_of(n)) else {
+            return;
+        };
+        if self.shell.shown(node) != Some(ControlValue::Checked(checked)) {
+            self.act(Action::Toggle(node));
+        }
+    }
+
+    /// The user chose `value` in the select `node`, or in the radio group of choice `node`
+    /// (a `change`).
+    pub fn choose(&self, node: &str, value: String) {
+        let Some((node, kind)) = node_id(node).and_then(|n| self.shell.control_of(n)) else {
+            return;
+        };
+        if kind.is_list() {
+            self.act(Action::Choose { node, value });
         }
     }
 }
@@ -627,6 +695,23 @@ impl DomMount {
     fn element(&self, node: NodeId) -> Option<&Element> {
         self.nodes.get(&node)?.dyn_ref::<Element>()
     }
+
+    /// The lead element of `el` (its first child, an `input` without a node id).
+    fn lead(el: &Element) -> Option<Element> {
+        let first = el.first_element_child()?;
+        (first.tag_name().eq_ignore_ascii_case(html::LEAD_TAG)
+            && !first.has_attribute(html::NODE_ATTRIBUTE))
+        .then_some(first)
+    }
+}
+
+/// Property `name` of `o`, set to `value`.
+fn set_prop(o: &JsValue, name: &str, value: &JsValue) {
+    let _ = Reflect::set(o, &name.into(), value);
+}
+
+fn get_prop(o: &JsValue, name: &str) -> JsValue {
+    Reflect::get(o, &name.into()).unwrap_or(JsValue::UNDEFINED)
 }
 
 /// The DOM, read for [`adoption`].
@@ -655,8 +740,9 @@ impl DomRead for Dom {
 impl Mount for DomMount {
     fn adopt(&mut self, tree: &Tree) -> bool {
         match adoption(&Dom, &self.root.clone().into(), tree) {
-            Some(pairs) => {
-                self.nodes = pairs.into_iter().collect();
+            Some(found) => {
+                self.nodes = found.bound.into_iter().collect();
+                fill(self, tree, &found.empty);
                 true
             }
             None => false,
@@ -668,11 +754,99 @@ impl Mount for DomMount {
         self.root.set_text_content(None);
     }
 
-    fn create_element(&mut self, node: NodeId) {
-        if let Ok(el) = self.document.create_element(html::TAG) {
+    fn create_element(&mut self, node: NodeId, tag: &'static str) {
+        if let Ok(el) = self.document.create_element(tag) {
             let _ = el.set_attribute(html::NODE_ATTRIBUTE, &node.to_string());
             self.nodes.insert(node, el.into());
         }
+    }
+
+    fn set_lead(&mut self, node: NodeId, attrs: &[(&'static str, String)]) {
+        let Some(el) = self.element(node).cloned() else {
+            return;
+        };
+        let lead = match Self::lead(&el) {
+            Some(l) => l,
+            None => {
+                let Ok(l) = self.document.create_element(html::LEAD_TAG) else {
+                    return;
+                };
+                let _ = el.insert_before(&l, el.first_child().as_ref());
+                l
+            }
+        };
+        for name in html::LEAD_ATTRIBUTES {
+            match attrs.iter().find(|(n, _)| *n == name) {
+                Some((_, v)) => {
+                    let _ = lead.set_attribute(name, v);
+                }
+                None => {
+                    let _ = lead.remove_attribute(name);
+                }
+            }
+        }
+    }
+
+    fn set_value(&mut self, node: NodeId, value: &ControlValue) {
+        let Some(el) = self.element(node).cloned() else {
+            return;
+        };
+        match value {
+            ControlValue::Text(t) => set_prop(&el, "value", &t.as_str().into()),
+            ControlValue::Checked(c) => {
+                if let Some(lead) = Self::lead(&el) {
+                    set_prop(&lead, "checked", &(*c).into());
+                }
+            }
+            ControlValue::Chosen(chosen) => {
+                if el.tag_name().eq_ignore_ascii_case("select") {
+                    set_prop(&el, "value", &chosen.as_deref().unwrap_or("").into());
+                    return;
+                }
+                let list = el.children();
+                for i in 0..list.length() {
+                    if let Some(lead) = list.item(i).and_then(|o| Self::lead(&o)) {
+                        let on = chosen.as_deref() == lead.get_attribute("value").as_deref();
+                        set_prop(&lead, "checked", &on.into());
+                    }
+                }
+            }
+        }
+    }
+
+    fn value(&self, node: NodeId, kind: ControlKind) -> Option<ControlValue> {
+        let el = self.element(node)?;
+        Some(match kind {
+            ControlKind::TextInput | ControlKind::TextArea => {
+                ControlValue::Text(get_prop(el, "value").as_string()?)
+            }
+            ControlKind::Checkbox | ControlKind::Switch => {
+                let lead = Self::lead(el)?;
+                ControlValue::Checked(get_prop(&lead, "checked").as_bool()?)
+            }
+            ControlKind::Select => {
+                ControlValue::Chosen(get_prop(el, "value").as_string().filter(|v| !v.is_empty()))
+            }
+            ControlKind::RadioGroup => {
+                let list = el.children();
+                let chosen = (0..list.length())
+                    .filter_map(|i| list.item(i).and_then(|o| Self::lead(&o)))
+                    .find(|l| get_prop(l, "checked").as_bool() == Some(true))
+                    .and_then(|l| l.get_attribute("value"));
+                ControlValue::Chosen(chosen)
+            }
+        })
+    }
+
+    fn focused(&self) -> Option<NodeId> {
+        let active = self.document.active_element()?;
+        if !self.root.contains(Some(&active)) {
+            return None;
+        }
+        let found = active
+            .closest(&format!("[{}]", html::NODE_ATTRIBUTE))
+            .ok()??;
+        node_id(&found.get_attribute(html::NODE_ATTRIBUTE)?)
     }
 
     fn create_text(&mut self, node: NodeId, text: &str) {
@@ -693,8 +867,21 @@ impl Mount for DomMount {
     }
 
     fn set_text(&mut self, node: NodeId, text: &str) {
-        if let Some(n) = self.nodes.get(&node) {
+        let Some(n) = self.nodes.get(&node) else {
+            return;
+        };
+        let Some(el) = n.dyn_ref::<Element>() else {
             n.set_text_content(Some(text));
+            return;
+        };
+        // An element's text: its text child after the lead, made if it has none.
+        let last = el.last_child().filter(|c| c.node_type() == Node::TEXT_NODE);
+        match last {
+            Some(t) => t.set_text_content(Some(text)),
+            None => {
+                let t = self.document.create_text_node(text);
+                let _ = el.append_child(&t);
+            }
         }
     }
 

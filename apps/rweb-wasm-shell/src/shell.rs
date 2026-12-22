@@ -23,6 +23,15 @@
 //! The guest runs in a [`GuestDriver`] (the same lifecycle, limits and checks as on the client
 //! runtime); its requests are carried out by [`crate::commands`], its batches replayed on the
 //! [`Mount`] ([`crate::dom::replay`]).
+//!
+//! What the user does with the page's controls ([`Shell::act`]) goes through one path, the
+//! user's side of the controls ([`rweb_view::Controls`]): the driver's once it has one, the
+//! shell's own for the frame before. The user can type into the server's frame before the guest
+//! runs (and before the shell starts: the shell reads what the DOM holds when it takes the
+//! frame over); that state is handed to the driver ([`GuestDriver::adopt_frame`]), so the
+//! guest's first frame does not overwrite it and the guest hears of it once. A submit before the
+//! takeover is a click on the form's submitting button, and waits as clicks do. The shell never
+//! moves the focus.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -35,8 +44,11 @@ use rweb_host::guest::{
 };
 use rweb_host::{LocalFuture, PageId};
 use rweb_protocol::Capability;
+use rweb_view::control::submitter;
 use rweb_view::guest::{Logs, Request, log};
-use rweb_view::{Applied, BatchKind, Limits, NodeId, Tree};
+use rweb_view::{
+    Action, Applied, BatchKind, ControlKind, ControlValue, Controls, Limits, NodeId, NodeKind, Tree,
+};
 
 use crate::boot::{BootData, BootError};
 use crate::commands::{self, Effects, MAX_RESPONSE_BYTES, Store};
@@ -265,6 +277,14 @@ struct Inner {
     outdated: Cell<bool>,
     /// A drive loop runs (or was handed out to run).
     driving: Cell<bool>,
+    /// The frame shown before the driver exists, and the user's side of its controls; handed
+    /// to the driver when it is made.
+    frame: RefCell<Option<(Tree, Controls)>>,
+    /// Controls a batch touched (all of them when the page was built again): their elements'
+    /// live state is set to what they show ([`Controls::shown`]) once the driver is free.
+    sync: RefCell<Vec<NodeId>>,
+    /// The page's elements were built again: the focus they had is gone.
+    rebuilt: Cell<bool>,
 }
 
 impl Inner {
@@ -320,20 +340,29 @@ impl GuestHost for Host {
             return;
         };
         let waiting = matches!(*inner.state.borrow(), ShellState::Waiting(_));
-        if waiting && kind == BatchKind::Snapshot {
-            match inner.apply(ShellEvent::FirstSnapshot(tree.snapshot())) {
-                Moved::Deliver(clicks) => inner.deliver.borrow_mut().extend(clicks),
-                _ => replay(&mut **inner.mount.borrow_mut(), tree, applied, true),
-            }
+        let synced = if waiting && kind == BatchKind::Snapshot {
+            let synced = match inner.apply(ShellEvent::FirstSnapshot(tree.snapshot())) {
+                Moved::Deliver(clicks) => {
+                    inner.deliver.borrow_mut().extend(clicks);
+                    Vec::new()
+                }
+                _ => {
+                    inner.rebuilt.set(true);
+                    replay(&mut **inner.mount.borrow_mut(), tree, applied, true)
+                }
+            };
             inner.platform.interactive();
+            synced
         } else if matches!(*inner.state.borrow(), ShellState::Running(_)) {
-            replay(
-                &mut **inner.mount.borrow_mut(),
-                tree,
-                applied,
-                kind == BatchKind::Snapshot,
-            );
-        }
+            let snapshot = kind == BatchKind::Snapshot;
+            if snapshot {
+                inner.rebuilt.set(true);
+            }
+            replay(&mut **inner.mount.borrow_mut(), tree, applied, snapshot)
+        } else {
+            Vec::new()
+        };
+        inner.sync.borrow_mut().extend(synced);
     }
 }
 
@@ -367,6 +396,9 @@ impl Shell {
                 stale_seen: Cell::new(0),
                 outdated: Cell::new(false),
                 driving: Cell::new(false),
+                frame: RefCell::new(None),
+                sync: RefCell::new(Vec::new()),
+                rebuilt: Cell::new(false),
             }),
         }
     }
@@ -432,6 +464,20 @@ impl Shell {
                 adopted
             }
         };
+        if let Some(tree) = &frame {
+            let mut mount = inner.mount.borrow_mut();
+            let (tree, controls) = frame_controls(tree, adopted, &**mount);
+            // From here on every control's element shows the state it is given, also when it is
+            // the one it had: an element nobody touched yet would show what a later batch
+            // writes to its attributes, whether or not the write is the control's.
+            for (id, _, _) in tree.walk() {
+                if let Some(v) = controls.shown(&tree, id) {
+                    mount.set_value(id, &v);
+                }
+            }
+            drop(mount);
+            *inner.frame.borrow_mut() = Some((tree, controls));
+        }
         inner.apply(ShellEvent::Wait {
             frame: frame.as_ref().map(Tree::snapshot),
             adopted,
@@ -478,6 +524,9 @@ impl Shell {
             }
             let host: Rc<dyn GuestHost> = Rc::new(Host(Rc::downgrade(&inner)));
             let driver = Rc::new(GuestDriver::compiled(module, setup, host));
+            if let Some((tree, controls)) = inner.frame.borrow_mut().take() {
+                driver.adopt_frame(Rc::new(tree), controls);
+            }
             *inner.driver.borrow_mut() = Some(driver.clone());
             drive(&inner, &driver).await;
             drop(guard);
@@ -516,6 +565,191 @@ impl Shell {
     }
 }
 
+impl Shell {
+    /// What the user did with the page's controls: typed, moved the focus, composed, pressed
+    /// Enter, toggled or chose. It goes through the user's side of the controls: the driver's,
+    /// or before it exists the shell's own for the frame shown. Before the takeover, nothing is
+    /// sent, and Enter in an input whose form a button submits is a click on that button (it
+    /// waits as clicks do). An action the page's rules refuse (a value over its bounds, a
+    /// disabled or read-only control) or that finds too many events waiting for the guest puts
+    /// the element's live state back to what the control shows. Returns the work that runs the guest until it has nothing to do, when none runs
+    /// yet.
+    pub fn act(&self, action: Action) -> Option<LocalFuture<()>> {
+        let inner = &self.inner;
+        let waiting = match &*inner.state.borrow() {
+            ShellState::Waiting(_) => true,
+            ShellState::Running(_) => false,
+            _ => return None,
+        };
+        if waiting && let Action::Enter(node) | Action::Activate(node) = &action {
+            let target = match &action {
+                Action::Enter(_) => self.with_tree(|t| submitter(t, *node)).flatten(),
+                _ => Some(*node),
+            };
+            // The report Enter makes when done is the takeover's; the submit is a click.
+            if let Some(target) = target {
+                return self.click(target);
+            }
+            return None;
+        }
+        let changed = changed_node(&action);
+        let driver = inner.driver.borrow().clone();
+        let outcome = match &driver {
+            Some(d) => d.act(action),
+            None => match &mut *inner.frame.borrow_mut() {
+                Some((tree, controls)) => {
+                    controls.act(tree, action, &Limits::DEFAULT).map(|_| true)
+                }
+                None => Ok(true),
+            },
+        };
+        let taken = match outcome {
+            Ok(taken) => taken,
+            Err(e) => {
+                inner
+                    .platform
+                    .log(&format!("the page did not take that: {e}"));
+                false
+            }
+        };
+        if !taken {
+            if let Some(node) = changed {
+                self.restore(node);
+            }
+            return None;
+        }
+        let driver = driver?;
+        if waiting || inner.driving.get() || !driver.has_work() {
+            return None;
+        }
+        let guard = Driving(inner.clone());
+        inner.driving.set(true);
+        let inner = inner.clone();
+        Some(Box::pin(async move {
+            drive(&inner, &driver).await;
+            drop(guard);
+        }))
+    }
+
+    /// Calls `f` with the tree shown: the driver's, or the frame's before it exists.
+    fn with_tree<R>(&self, f: impl FnOnce(&Tree) -> R) -> Option<R> {
+        if let Some(d) = self.inner.driver.borrow().as_ref() {
+            return Some(f(&d.tree()));
+        }
+        self.inner.frame.borrow().as_ref().map(|(t, _)| f(t))
+    }
+
+    /// Puts control `node`'s live state back to what it shows, after the user's change was
+    /// not taken.
+    fn restore(&self, node: NodeId) {
+        if let Some(v) = self.shown(node) {
+            self.inner.mount.borrow_mut().set_value(node, &v);
+        }
+    }
+
+    /// What control `node` shows (the user's side of the controls), for tests and the glue.
+    pub fn shown(&self, node: NodeId) -> Option<ControlValue> {
+        match self.inner.driver.borrow().as_ref() {
+            Some(d) => d.shown(node),
+            None => self
+                .inner
+                .frame
+                .borrow()
+                .as_ref()
+                .and_then(|(t, c)| c.shown(t, node)),
+        }
+    }
+
+    /// The node that takes the focus when node `node`'s element gets it: the node, or for a
+    /// radio choice its group.
+    pub fn focus_node(&self, node: NodeId) -> NodeId {
+        self.with_tree(|t| focus_node(t, node)).unwrap_or(node)
+    }
+
+    /// The control a change of node `node`'s element is about: the node, or for a radio
+    /// choice (an option) its group; `None` for anything else.
+    pub fn control_of(&self, node: NodeId) -> Option<(NodeId, ControlKind)> {
+        self.with_tree(|t| {
+            let n = t.get(node)?;
+            if n.kind() == NodeKind::Known(rweb_view::Element::Option) {
+                let group = n.parent()?;
+                return ControlKind::of(t.get(group)?.kind()).map(|k| (group, k));
+            }
+            ControlKind::of(n.kind()).map(|k| (node, k))
+        })
+        .flatten()
+    }
+}
+
+/// The control whose live state an action changed in the DOM before it got here: a text the
+/// user typed, a box they flipped, an option they chose.
+fn changed_node(action: &Action) -> Option<NodeId> {
+    match action {
+        Action::Edit { node, .. } | Action::Toggle(node) | Action::Choose { node, .. } => {
+            Some(*node)
+        }
+        _ => None,
+    }
+}
+
+/// The node that takes the focus for an element of node `node`: a radio choice's is its
+/// group's.
+fn focus_node(tree: &Tree, node: NodeId) -> NodeId {
+    let Some(n) = tree.get(node) else { return node };
+    match (n.kind(), n.parent()) {
+        (NodeKind::Known(rweb_view::Element::Option), Some(group)) => group,
+        _ => node,
+    }
+}
+
+/// The frame shown before the guest runs, and the user's side of its controls: what the DOM
+/// holds when the shell takes it over (`adopted`: the server's elements, which the user may
+/// have typed into, toggled, chosen in or focused before the shell started), as edits nothing
+/// was told of yet ([`Controls::waiting`]).
+fn frame_controls(frame: &Tree, adopted: bool, mount: &dyn Mount) -> (Tree, Controls) {
+    let mut tree = Tree::new();
+    let mut controls = Controls::waiting();
+    if controls
+        .apply(
+            &mut tree,
+            BatchKind::Snapshot,
+            &frame.snapshot(),
+            &Limits::DEFAULT,
+        )
+        .is_err()
+    {
+        return (Tree::new(), Controls::waiting());
+    }
+    if !adopted {
+        return (tree, controls);
+    }
+    let found: Vec<(NodeId, ControlKind)> = tree
+        .walk()
+        .filter_map(|(id, n, _)| ControlKind::of(n.kind()).map(|k| (id, k)))
+        .collect();
+    for (id, kind) in found {
+        let (Some(live), Some(shown)) = (mount.value(id, kind), controls.shown(&tree, id)) else {
+            continue;
+        };
+        if live == shown {
+            continue;
+        }
+        let action = match live {
+            ControlValue::Text(text) => Action::Edit { node: id, text },
+            ControlValue::Checked(_) => Action::Toggle(id),
+            ControlValue::Chosen(Some(value)) => Action::Choose { node: id, value },
+            ControlValue::Chosen(None) => continue,
+        };
+        // What the page's rules refuse stays the server's.
+        let _ = controls.act(&tree, action, &Limits::DEFAULT);
+    }
+    if let Some(focused) = mount.focused() {
+        let node = focus_node(&tree, focused);
+        let _ = controls.act(&tree, Action::Focus(node), &Limits::DEFAULT);
+    }
+    (tree, controls)
+}
+
 /// Runs the guest until it has nothing to do: settles it, handing it the clicks the takeover
 /// delivered as soon as the driver is free; then carries out what it left (a stop, a stale
 /// answer, a navigation) and shows its notice.
@@ -538,11 +772,33 @@ async fn drive(inner: &Rc<Inner>, driver: &Rc<GuestDriver>) {
     }
 }
 
-/// Hands the guest the clicks the takeover delivered.
+/// Hands the guest the clicks the takeover delivered, and sets the live state of the controls
+/// the guest's batches touched to what they show, whether a write was theirs or came too late;
+/// never a focused text input's: what the user is typing there stays theirs.
 fn hand_over(inner: &Inner, driver: &GuestDriver) {
     let clicks = std::mem::take(&mut *inner.deliver.borrow_mut());
     for node in clicks {
         driver.click(node);
+    }
+    if inner.rebuilt.replace(false) && driver.focus().node().is_some() {
+        // The elements were built again: the one that had the focus is gone.
+        let _ = driver.act(Action::Blur);
+    }
+    let sync = std::mem::take(&mut *inner.sync.borrow_mut());
+    let focused = driver.focus().node();
+    let mut mount = inner.mount.borrow_mut();
+    let tree = driver.tree();
+    for node in sync {
+        let text = tree
+            .get(node)
+            .and_then(|n| ControlKind::of(n.kind()))
+            .is_some_and(ControlKind::is_text);
+        if text && Some(node) == focused {
+            continue;
+        }
+        if let Some(v) = driver.shown(node) {
+            mount.set_value(node, &v);
+        }
     }
 }
 
