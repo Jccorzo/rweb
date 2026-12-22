@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { box, px, text } from "../src/elements.js";
+import { box, checkbox, option, px, select, text, text_input } from "../src/elements.js";
 import { ViewError } from "../src/errors.js";
 import { DEFAULT_LIMITS } from "../src/limits.js";
 import { encodeOps } from "../src/ops.js";
@@ -175,4 +175,45 @@ test("values are checked where they are made", () => {
   // A lone surrogate has no UTF-8: refused when the tree is produced.
   refuses(() => new Producer().render(box({}, text("\ud800"))), "invalid_utf8", "/0");
   refuses(() => new Producer().render(box({ label: "\udc00" })), "invalid_utf8", "/");
+});
+
+test("what the user did with a control goes into the tree, and the page's next write says so", () => {
+  const p = new Producer();
+  const form = (name: string, gift: boolean, size: string | undefined) =>
+    box({}, text_input(name, { name: "name" }), checkbox({ name: "gift", checked: gift }), select({ name: "size", value: size }, option("S", { value: "s" }), option("L", { value: "l" })));
+  const reader = new Tree();
+  reader.applySnapshot(p.render(form("", false, undefined)).ops);
+  const render = (...d: Parameters<typeof form>) => {
+    const out = p.render(form(...d));
+    reader.applyPatch(out.ops);
+    assert.equal(dump(reader), dump(p.tree));
+    return out.ops.map(formatOp);
+  };
+  assert.ok(p.saw(2, 2, { text: "ab" }));
+  assert.ok(p.saw(3, 1, true));
+  assert.ok(p.saw(4, 1, { chosen: "l" }));
+  // The page keeps what the user did: only the counts and values taken go down.
+  assert.deepEqual(render("ab", true, "l"), ["set 2 edits=2", 'text 2 "ab"', "set 3 checked=true edits=1", 'set 4 value="l" edits=1']);
+  assert.deepEqual(render("ab", true, "l"), []);
+  // It writes something else, based on the count it has heard of.
+  assert.ok(p.saw(2, 3, { text: "abc" }));
+  assert.deepEqual(render("ABC", true, "l"), ["set 2 edits=3", 'text 2 "abc"', 'text 2 "ABC"']);
+  // A report that is not newer, of another kind of state, or about no control, changes nothing.
+  assert.ok(!p.saw(2, 3, { text: "older" }));
+  assert.ok(!p.saw(2, 9, true));
+  assert.ok(!p.saw(3, 9, { text: "x" }));
+  assert.ok(!p.saw(4, 9, false));
+  assert.ok(!p.saw(1, 9, { text: "x" }));
+  assert.ok(!p.saw(99, 9, { text: "x" }));
+  assert.deepEqual(render("ABC", true, "l"), []);
+  // None chosen any more.
+  assert.ok(p.saw(4, 2, { chosen: undefined }));
+  assert.deepEqual(render("ABC", true, undefined), ["set 4 edits=2", "clear 4 value"]);
+  // A snapshot carries the counts.
+  p.saw(3, 2, false);
+  p.resync();
+  const whole = p.render(form("ABC", false, undefined));
+  assert.equal(whole.kind, "snapshot");
+  assert.ok(whole.ops.map(formatOp).includes('set 2 name="name" edits=3'), whole.ops.map(formatOp).join("; "));
+  assert.deepEqual(p.render(form("ABC", false, undefined)).ops, []);
 });

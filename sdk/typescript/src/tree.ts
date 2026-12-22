@@ -47,7 +47,13 @@ const LISTS: readonly number[] = [ELEMENTS.radio_group.tag, ELEMENTS.select.tag]
 const LABELS: readonly number[] = [ELEMENTS.button.tag, ELEMENTS.checkbox.tag, ELEMENTS.switch.tag];
 /** The elements a form's submit carries when they are named. */
 const CONTROLS: readonly number[] = [...TEXT_INPUTS, ELEMENTS.checkbox.tag, ELEMENTS.switch.tag, ...LISTS];
+const CHECKS: readonly number[] = [ELEMENTS.checkbox.tag, ELEMENTS.switch.tag];
 const NAME = PROPERTIES.name.tag;
+
+/** What the user changes in a node of element tag `element`: its text, whether it is on, or which of its options is chosen; `undefined` for one that is no control. */
+export function controlOf(element: number): "text" | "check" | "choice" | undefined {
+  return TEXT_INPUTS.includes(element) ? "text" : CHECKS.includes(element) ? "check" : LISTS.includes(element) ? "choice" : undefined;
+}
 
 /** The element a node of `kind` is drawn as: its own when known, else its fallback when known; `undefined` means its children are drawn. */
 export function drawnElement(kind: NodeKind): ElementName | undefined {
