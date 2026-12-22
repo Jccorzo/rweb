@@ -32,7 +32,6 @@ rweb-view.workspace = true
 # The guest host's core: a guest page's identity, lifecycle, limits and driver, and the view
 # reader and diagnostic type it shares with the wasm shell.
 rweb-host.workspace = true
-ruzstd.workspace = true
 futures-core.workspace = true
 rweb-3d.workspace = true
 # Partition names of the module store (a key derivation of the origin).
