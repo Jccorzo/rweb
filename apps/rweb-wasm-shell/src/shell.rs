@@ -50,9 +50,15 @@
 //! guest's first frame does not overwrite it and the guest hears of it once. A submit before the
 //! takeover is a click on the form's submitting button, and waits as clicks do. The shell never
 //! moves the focus.
+//!
+//! A disclosure needs nothing of the page: from when the frame is taken over, a click on it opens
+//! or closes what it toggles at once, before the page's code runs and after it stopped, too. Which
+//! elements are hidden follows from the user's side of the controls
+//! ([`rweb_view::Controls::hidden`]), set on the mount after each such click and each batch
+//! ([`show_disclosures`]).
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::future::Future;
 use std::rc::{Rc, Weak};
 
@@ -346,6 +352,10 @@ struct Inner {
     sync: RefCell<Vec<NodeId>>,
     /// The page's elements were built again: the focus they had is gone.
     rebuilt: Cell<bool>,
+    /// A batch was shown since what the disclosures hide was set on the mount.
+    drawn: Cell<bool>,
+    /// The nodes the mount shows as some disclosure's ([`show_disclosures`]).
+    disclosed: RefCell<BTreeSet<NodeId>>,
 }
 
 impl Inner {
@@ -424,6 +434,7 @@ impl GuestHost for Host {
             Vec::new()
         };
         inner.sync.borrow_mut().extend(synced);
+        inner.drawn.set(true);
     }
 }
 
@@ -460,6 +471,8 @@ impl Shell {
                 frame: RefCell::new(None),
                 sync: RefCell::new(Vec::new()),
                 rebuilt: Cell::new(false),
+                drawn: Cell::new(false),
+                disclosed: RefCell::new(BTreeSet::new()),
             }),
         }
     }
@@ -538,6 +551,7 @@ impl Shell {
                 }
             }
             drop(mount);
+            show_disclosures(inner, &tree, &controls);
             *inner.frame.borrow_mut() = Some((tree, controls));
         }
         inner.apply(ShellEvent::Wait {
@@ -589,10 +603,14 @@ impl Shell {
     }
 
     /// The user clicked node `node` of the page (a button's [`rweb_view::html::NODE_ATTRIBUTE`]).
-    /// Before the guest took the page over the click waits; after, it goes to the guest.
+    /// Before the guest took the page over the click waits; after, it goes to the guest. One on a
+    /// disclosure is no click of the guest's: it opens or closes what it toggles at once.
     /// Returns the work that runs the guest until it has nothing to do, when none runs yet.
     pub fn click(&self, node: NodeId) -> Option<LocalFuture<()>> {
         let inner = &self.inner;
+        if self.is_disclosure(node) {
+            return self.act(Action::Toggle(node));
+        }
         match inner.apply(ShellEvent::Click(node)) {
             Moved::Forward(node) => {
                 let driver = inner.driver.borrow().clone()?;
@@ -623,9 +641,12 @@ impl Shell {
     /// yet.
     pub fn act(&self, action: Action) -> Option<LocalFuture<()>> {
         let inner = &self.inner;
+        let toggles = matches!(action, Action::Toggle(n) if self.is_disclosure(n));
         let waiting = match &*inner.state.borrow() {
             ShellState::Waiting(_) => true,
             ShellState::Running(_) => false,
+            // Its last frame stays, and what it hides stays the user's to open.
+            ShellState::Stopped(_) if toggles => false,
             _ => return None,
         };
         if waiting && let Action::Enter(node) | Action::Activate(node) = &action {
@@ -659,6 +680,9 @@ impl Shell {
                 false
             }
         };
+        if toggles {
+            self.show_disclosures();
+        }
         if !taken {
             if let Some(node) = changed {
                 self.restore(node);
@@ -684,6 +708,25 @@ impl Shell {
             return Some(f(&d.tree()));
         }
         self.inner.frame.borrow().as_ref().map(|(t, _)| f(t))
+    }
+
+    /// Whether node `node` of the page shown is a disclosure.
+    fn is_disclosure(&self, node: NodeId) -> bool {
+        self.control_of(node)
+            .is_some_and(|(n, k)| n == node && k == ControlKind::Disclosure)
+    }
+
+    /// [`show_disclosures`] for the page as it stands.
+    fn show_disclosures(&self) {
+        let driver = self.inner.driver.borrow().clone();
+        match driver {
+            Some(d) => show_disclosures(&self.inner, &d.tree(), &d.controls()),
+            None => {
+                if let Some((tree, controls)) = &*self.inner.frame.borrow() {
+                    show_disclosures(&self.inner, tree, controls);
+                }
+            }
+        }
     }
 
     /// Puts control `node`'s live state back to what it shows, after the user's change was
@@ -955,8 +998,11 @@ fn hand_over(inner: &Inner, driver: &GuestDriver) {
     }
     let sync = std::mem::take(&mut *inner.sync.borrow_mut());
     let focused = driver.focus().node();
-    let mut mount = inner.mount.borrow_mut();
     let tree = driver.tree();
+    if inner.drawn.replace(false) {
+        show_disclosures(inner, &tree, &driver.controls());
+    }
+    let mut mount = inner.mount.borrow_mut();
     for node in sync {
         let text = tree
             .get(node)
@@ -968,6 +1014,27 @@ fn hand_over(inner: &Inner, driver: &GuestDriver) {
         if let Some(v) = driver.shown(node) {
             mount.set_value(node, &v);
         }
+    }
+}
+
+/// Sets on the mount what each disclosure of `tree`, the page shown, says and hides, as `controls`
+/// have it, and shows again what none toggles any more. All of them each time: an element built
+/// again has nothing of it.
+fn show_disclosures(inner: &Inner, tree: &Tree, controls: &Controls) {
+    let mut mount = inner.mount.borrow_mut();
+    let hidden = controls.hidden(tree);
+    let now: BTreeSet<NodeId> = tree.toggles().map(|(_, target)| target).collect();
+    for gone in inner
+        .disclosed
+        .replace(now)
+        .difference(&*inner.disclosed.borrow())
+    {
+        if tree.get(*gone).is_some() {
+            mount.clear_disclosed(*gone);
+        }
+    }
+    for (node, target) in tree.toggles() {
+        mount.set_disclosed(node, target, !hidden.contains(&target));
     }
 }
 

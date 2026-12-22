@@ -54,6 +54,15 @@ pub trait Mount {
     /// such element.
     fn value(&self, node: rweb_view::NodeId, kind: ControlKind) -> Option<ControlValue>;
 
+    /// Shows how disclosure `node` stands: its element says whether node `target`'s is shown
+    /// (`aria-expanded`) and that it controls it (`aria-controls`, with an `id` on that one), and
+    /// `target`'s element is `hidden` unless `open`. Live state, as [`Mount::set_value`]'s: none of
+    /// these is an attribute the page or its HTML writes.
+    fn set_disclosed(&mut self, node: rweb_view::NodeId, target: rweb_view::NodeId, open: bool);
+
+    /// Shows node `target`, if it is still there: no disclosure toggles it any more.
+    fn clear_disclosed(&mut self, target: rweb_view::NodeId);
+
     /// The node whose element has the keyboard focus, if one of the page's has it.
     fn focused(&self) -> Option<rweb_view::NodeId>;
 

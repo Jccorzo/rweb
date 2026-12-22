@@ -35,6 +35,7 @@ use std::task::{Poll, Waker};
 use std::time::Duration;
 
 use rweb_protocol::Capability;
+use rweb_view::control::reports_change;
 use rweb_view::guest::{
     self as contract, Command, Input, Logs, Output, Request, Response, Start, decode_output,
     encode_input,
@@ -1134,7 +1135,8 @@ impl GuestDriver {
     ///
     /// Returns whether what it sends reaches the guest. When too many events are waiting
     /// ([`GuestLimits::max_queued_events`]), a click, a toggle, a choice or Enter does nothing
-    /// (`false`), so the page never misses a change the user sees; typing goes on.
+    /// (`false`), so the page never misses a change the user sees; typing goes on, and so does
+    /// opening and closing what the page does not hear of ([`reports_change`]).
     pub fn act(&self, action: Action) -> Result<bool, ControlError> {
         let typing = matches!(
             action,
@@ -1142,6 +1144,10 @@ impl GuestDriver {
         );
         let events = {
             let mut inner = self.inner.borrow_mut();
+            let typing = typing
+                || matches!(action, Action::Toggle(n) | Action::Activate(n)
+                    if is_disclosure(inner.reader.tree(), n)
+                        && !reports_change(inner.reader.tree(), n));
             let full = inner.queue.events() >= self.limits.max_queued_events
                 || inner.waiting_actions.len() >= self.limits.max_queued_events;
             if full && !typing {
@@ -1654,6 +1660,12 @@ impl Drop for GuestDriver {
     fn drop(&mut self) {
         self.stop(StopReason::Ended);
     }
+}
+
+/// Whether node `node` of `tree` is a disclosure.
+fn is_disclosure(tree: &Tree, node: NodeId) -> bool {
+    tree.get(node)
+        .is_some_and(|n| ControlKind::of(n.kind()) == Some(ControlKind::Disclosure))
 }
 
 /// The capability a command needs, if any (`call`, a call of the page's own server

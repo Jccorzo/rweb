@@ -67,7 +67,8 @@ fn node_id(node: &str) -> Option<NodeId> {
 
 #[wasm_bindgen]
 impl Page {
-    /// The user clicked the button whose [`html::NODE_ATTRIBUTE`] is `node`.
+    /// The user clicked the button whose [`html::NODE_ATTRIBUTE`] is `node`: a page's button or
+    /// box, or a disclosure.
     pub fn click(&self, node: &str) {
         let Some(node) = node_id(node) else {
             return;
@@ -1086,6 +1087,23 @@ impl Mount for DomMount {
                 ControlValue::Chosen(chosen)
             }
         })
+    }
+
+    fn set_disclosed(&mut self, node: NodeId, target: NodeId, open: bool) {
+        let id = format!("rweb-node-{target}");
+        self.set_attribute(node, "aria-expanded", if open { "true" } else { "false" });
+        self.set_attribute(node, "aria-controls", &id);
+        self.set_attribute(target, "id", &id);
+        if open {
+            self.remove_attribute(target, "hidden");
+        } else {
+            self.set_attribute(target, "hidden", "");
+        }
+    }
+
+    fn clear_disclosed(&mut self, target: NodeId) {
+        self.remove_attribute(target, "hidden");
+        self.remove_attribute(target, "id");
     }
 
     fn focused(&self) -> Option<NodeId> {

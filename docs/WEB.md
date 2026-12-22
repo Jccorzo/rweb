@@ -102,7 +102,7 @@ contract's (`rweb_host::guest::GuestState`), moved by the same driver the rweb b
 | What happens | What the page shows |
 |---|---|
 | No boot data, or boot data that does not check | The server's HTML, untouched. |
-| The module cannot be fetched, compiled or does not keep the contract's interface | The server's HTML, with a notice ("This page could not start: …"). Its buttons do nothing. |
+| The module cannot be fetched, compiled or does not keep the contract's interface | The server's HTML, with a notice ("This page could not start: …"). Its buttons do nothing, but for disclosures ("Behaviours in the DOM" below). |
 | The guest stops before its first snapshot (time, memory, a trap, bad output) | The same. |
 | The guest stops later | Its last good frame, with a notice ("This page stopped: …"). |
 | A patch the view reader refuses | The last good frame, with the reader's banner; the guest is asked for a snapshot. |
@@ -110,7 +110,8 @@ contract's (`rweb_host::guest::GuestState`), moved by the same driver the rweb b
 | The guest asks to navigate | A full page load of the target once the call that asked returns. |
 
 A notice is a `<div class="rweb-notice" role="status">` put before `<main>`. The classes are
-there for the site's own CSS; the shell adds no stylesheet.
+there for the site's own CSS. The shell adds no stylesheet: the one a page with a view tree needs
+(`docs/VIEW.md`, section 13) is in the server's HTML, a few rules that are the same for every page.
 
 ## A page driven by its server
 
@@ -391,6 +392,26 @@ element keeps what the user did in it, as after any snapshot, and the guest is t
 `method="dialog"` on a form in no dialog sends nothing and leaves the page where it is. An
 action that works without scripts is a later step.
 
+## Behaviours in the DOM
+
+What a page declares and the browser carries out by itself (`docs/VIEW.md`, section 16) is, where
+the platform has it, the platform's.
+
+**State styles** are CSS. The server writes what a node declares as custom properties in its
+`style`, the shell sets the same when a batch changes them, and the style sheet in the page's head
+applies them for `:hover`, `:focus-visible`, `:active` and `:disabled`. They work before the shell is in,
+without it and with scripts off, and no script runs for them.
+
+**Disclosures.** A disclosure is a `<button class="rweb-disclosure" type="button">`. The server's HTML
+says nothing of what it hides, so without the shell all of it is in sight. When the shell takes the
+frame over it sets, on each disclosure, `aria-expanded` and `aria-controls`, on what it toggles the
+`id` that one names, and `hidden` where the disclosure is closed: a page that starts with something
+closed shows it until then. These are live state, as a control's `value` is: from one function,
+`rweb_view::Controls::hidden`, after each click on a disclosure and after each batch. A click on one
+is not one of the page's clicks: it does not wait for the guest or the server, needs no room among
+the events that wait, and works before the page runs and after it stopped. The page is told of it
+when the disclosure's `report` asks, as of a checkbox's change.
+
 ## Content Security Policy
 
 The shell adds no policy. A site that sets one needs, for the shell:
@@ -402,7 +423,8 @@ The shell adds no policy. A site that sets one needs, for the shell:
 | `worker-src blob:` | the guest's worker starts from a `blob:` URL of the loader's own text | not needed |
 
 Of any page, with or without the shell: its images need `img-src` to name where they come from
-(`'self'` for the site's own), and its boxes' inline styles need `style-src 'unsafe-inline'`.
+(`'self'` for the site's own), and its boxes' inline styles and the style sheet in its head need
+`style-src 'unsafe-inline'`.
 
 ## `unsafe` and the generated glue
 
@@ -429,7 +451,11 @@ server's HTML, the DOM and the tree of the example's form page agree, taken over
 nothing and after changes; that what was typed before the shell and before the guest is kept and
 reported once; that a submit made then waits; that typing while a server's answer is held loses
 nothing and the pending button does not submit; that a late write, or one to the input in use,
-does not show; that a composition is left alone; and that a refused change goes back. For text,
+does not show; that a composition is left alone; and that a refused change goes back. For disclosures: that one
+opens and closes before the guest runs, while it runs and after it stopped, with nothing sent; that
+one that reports tells the guest, and a write based on that applies; that what is hidden is set
+again on an element built anew and taken off one no longer toggled; and that a full queue does not
+stop it. For text,
 links and images: that the example's page about an order is the same elements in the HTML, in the
 DOM (taken over, and built from nothing) and in the tree, and that a change to one is made on the
 same nodes, a heading's level included. For a page

@@ -244,6 +244,7 @@ enum Call {
     SetText(u32, String),
     SetLead(u32),
     SetValue(u32, ControlValue),
+    Disclosed(u32, u32, bool),
     Insert(u32, usize, u32),
     Remove(u32),
     SetRoot(u32),
@@ -437,6 +438,16 @@ impl Doc {
         }
     }
 
+    /// Sets attribute `name` of node `node`'s element, which no HTML of the page has, or takes
+    /// it off.
+    fn set_live(&mut self, node: NodeId, name: &str, value: Option<&str>) {
+        let n = self.bound[&node];
+        if let Kind::Element(_, attrs) = &mut self.nodes[n].kind {
+            attrs.retain(|(k, _)| k != name);
+            attrs.extend(value.map(|v| (name.to_owned(), v.to_owned())));
+        }
+    }
+
     /// The user types `text` into the element of `key` (its live value; no attribute).
     fn type_into(&mut self, key: &str, text: &str) -> NodeId {
         let n = self.element(key);
@@ -509,11 +520,13 @@ impl Doc {
 
     /// The calls that changed the DOM's nodes (not adoption, the notice or live state).
     fn changes(&self) -> Vec<Call> {
-        self.calls
-            .iter()
-            .filter(|c| !matches!(c, Call::Adopt(_) | Call::Notice(_) | Call::SetValue(..)))
-            .cloned()
-            .collect()
+        let live = |c: &&Call| {
+            matches!(
+                c,
+                Call::Adopt(_) | Call::Notice(_) | Call::SetValue(..) | Call::Disclosed(..)
+            )
+        };
+        self.calls.iter().filter(|c| !live(c)).cloned().collect()
     }
 }
 
@@ -690,6 +703,24 @@ impl Mount for Recorded {
                     .and_then(|l| d.attr(l, "value").map(str::to_owned)),
             ),
         })
+    }
+
+    fn set_disclosed(&mut self, node: NodeId, target: NodeId, open: bool) {
+        let id = format!("rweb-node-{target}");
+        let expanded = if open { "true" } else { "false" };
+        let mut d = self.0.borrow_mut();
+        d.set_live(node, "aria-expanded", Some(expanded));
+        d.set_live(node, "aria-controls", Some(&id));
+        d.set_live(target, "id", Some(&id));
+        d.set_live(target, "hidden", (!open).then_some(""));
+        d.calls
+            .push(Call::Disclosed(node.get(), target.get(), open));
+    }
+
+    fn clear_disclosed(&mut self, target: NodeId) {
+        let mut d = self.0.borrow_mut();
+        d.set_live(target, "id", None);
+        d.set_live(target, "hidden", None);
     }
 
     fn focused(&self) -> Option<NodeId> {
@@ -3494,5 +3525,162 @@ fn a_form_filled_in_is_saved_by_its_button() {
         }
         assert_eq!(s.value("note"), "Ring twice.\nThanks.");
         s.agrees();
+    });
+}
+
+// ---- disclosures ----------------------------------------------------------------------------
+
+/// A page of a disclosure `toggle` (2, closed), the heading `panel` (4) it toggles, a box `other`
+/// (6) with `more` in it, and a clickable box `act` (8). `report` is the disclosure's.
+fn disclosed(report: Report) -> Vec<Desc> {
+    let boxed = |key: &str, more: Vec<(Prop, Value)>, text: &str| {
+        keyed(
+            Element::Box,
+            key,
+            more,
+            DescContent::Children(vec![Desc::text(text)]),
+        )
+    };
+    vec![
+        keyed(
+            Element::Disclosure,
+            "toggle",
+            vec![
+                (Prop::Report, Value::Report(report)),
+                (Prop::Toggles, Value::String("panel".to_owned())),
+            ],
+            DescContent::Children(vec![Desc::text("Details")]),
+        ),
+        keyed(
+            Element::Heading,
+            "panel",
+            vec![(Prop::HeadingLevel, Value::Count(2))],
+            DescContent::Children(vec![Desc::text("Sent")]),
+        ),
+        boxed("other", vec![], "By road"),
+        boxed("act", vec![(Prop::Clickable, Value::Bool(true))], "Act"),
+    ]
+}
+
+impl Setup {
+    /// Attribute `name` of the element of `key`.
+    fn attr(&self, key: &str, name: &str) -> Option<String> {
+        let d = self.doc.borrow();
+        d.attr(d.element(key), name).map(str::to_owned)
+    }
+
+    /// Whether the element of `key` is hidden.
+    fn hides(&self, key: &str) -> bool {
+        self.attr(key, "hidden").is_some()
+    }
+}
+
+#[test]
+fn a_disclosure_needs_no_page_before_it_runs_while_it_runs_or_after_it_stopped() {
+    run(async {
+        let children = disclosed(Report::Submit);
+        // What answers a click is a patch no reader takes, twice: the guest is stopped.
+        let s = form_setup(children.clone(), children, "remove 99").await;
+        // Without the shell all of it is in sight, and nothing says it could be hidden.
+        assert!(!s.hides("panel"));
+        assert_eq!(s.attr("toggle", "aria-expanded"), None);
+        let boot = s.shell.boot(s.page.boot.as_deref(), PATH).unwrap();
+        assert!(s.hides("panel"));
+        assert_eq!(s.attr("toggle", "aria-expanded").as_deref(), Some("false"));
+        assert_eq!(s.attr("toggle", "aria-controls"), s.attr("panel", "id"));
+        let toggle = s.id("toggle");
+        let click = |open: bool| {
+            assert!(s.shell.click(toggle).is_none(), "nothing for the guest");
+            assert_eq!(s.hides("panel"), !open);
+            assert_eq!(
+                s.attr("toggle", "aria-expanded"),
+                Some(open.to_string()),
+                "{open}"
+            );
+        };
+        // The guest is not there yet, and the click is not one that waits for it.
+        click(true);
+        assert!(matches!(s.shell.state(), ShellState::Waiting(w) if w.clicks.is_empty()));
+        boot.await;
+        assert!(
+            matches!(
+                s.shell.state(),
+                ShellState::Running(Takeover::Matched { delivered: 0, .. })
+            ),
+            "{:?}",
+            s.shell.state()
+        );
+        // What the guest wrote (closed) is older than what the user did.
+        assert!(!s.hides("panel"));
+        click(false);
+        click(true);
+        assert_eq!(s.shell.driver().unwrap().calls(), 1, "the start");
+        work(s.shell.click(s.id("act"))).await;
+        assert!(matches!(s.shell.state(), ShellState::Stopped(_)));
+        click(false);
+        click(true);
+    });
+}
+
+#[test]
+fn a_disclosure_that_reports_tells_the_page_each_change() {
+    run(async {
+        let s = form_page(
+            disclosed(Report::Edit),
+            "set 2 checked=false edits=1\ntext 7 \"heard\"",
+        )
+        .await;
+        let calls = || s.shell.driver().unwrap().calls();
+        let click = s.shell.click(s.id("toggle"));
+        assert!(!s.hides("panel"), "at once");
+        work(click).await;
+        assert_eq!(calls(), 2);
+        // The page closed it, having heard of the user's change.
+        assert!(s.hides("panel"));
+        assert_eq!(s.attr("toggle", "aria-expanded").as_deref(), Some("false"));
+    });
+}
+
+#[test]
+fn what_is_hidden_is_set_again_after_each_batch() {
+    run(async {
+        // The hidden heading gets another element.
+        let s = form_page(disclosed(Report::Submit), "set 4 heading_level=3").await;
+        work(s.shell.click(s.id("act"))).await;
+        {
+            let d = s.doc.borrow();
+            assert_eq!(d.tag(d.element("panel")), "h3");
+        }
+        assert!(s.hides("panel"));
+        assert_eq!(s.attr("toggle", "aria-controls"), s.attr("panel", "id"));
+        // Another node is the one it toggles.
+        let s = form_page(
+            disclosed(Report::Submit),
+            "set 2 toggles=\"other\"\nset 7 key=\"text\"",
+        )
+        .await;
+        work(s.shell.click(s.id("act"))).await;
+        assert!(!s.hides("panel"));
+        assert_eq!(s.attr("panel", "id"), None);
+        assert!(s.hides("other"));
+        assert_eq!(s.attr("toggle", "aria-controls"), s.attr("other", "id"));
+    });
+}
+
+#[test]
+fn a_disclosure_does_not_wait_for_room_in_the_guest_s_queue() {
+    run(async {
+        for (report, moves) in [(Report::Submit, true), (Report::Edit, false)] {
+            let s = form_page(disclosed(report), "text 7 \"heard\"").await;
+            // The guest does not run while its work is held here.
+            let held = s.shell.click(s.id("act")).expect("the guest runs");
+            for _ in 0..GuestLimits::DEFAULT.max_queued_events {
+                assert!(s.shell.click(s.id("act")).is_none());
+            }
+            assert!(s.shell.click(s.id("toggle")).is_none());
+            assert_eq!(!s.hides("panel"), moves, "{report:?}");
+            held.await;
+            assert_eq!(!s.hides("panel"), moves, "{report:?}");
+        }
     });
 }
