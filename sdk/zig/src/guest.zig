@@ -523,11 +523,13 @@ pub fn Driver(comptime App: type) type {
         /// patch, if anything changed), then its requests.
         fn finish(d: *Self, whole: bool) CallResult {
             const tree = &d.page.tree;
-            if (!tree.attached()) return d.giveUp("the page left a node outside its tree");
+            tree.check() catch |e| return d.giveUpWith("the page's tree", e);
             d.out.raw(d.page.logs.bytes.items) catch return d.giveUp("out of memory");
-            if (whole) {
+            // A patch longer than a reader takes goes as the whole tree instead.
+            if (whole or !tree.patch.within(tree.limits)) {
                 d.snap.clear();
                 tree.snapshot(&d.snap) catch return d.giveUp("out of memory");
+                if (!d.snap.within(tree.limits)) return d.giveUp("the page's tree is larger than a batch");
                 d.out.record(output_tags.snapshot, d.snap.bytes()) catch return d.giveUp("out of memory");
             } else if (tree.pendingPatch().len > 0) {
                 d.out.record(output_tags.patch, tree.pendingPatch()) catch return d.giveUp("out of memory");

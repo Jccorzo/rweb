@@ -40,7 +40,10 @@ The page keeps a **retained tree** (`page.tree`) and changes it in place: `creat
 `clear`, `setText`, `insert` (also a move), `append`, `remove`, `setRoot`. Each change is
 checked the way a reader checks it (`docs/VIEW.md`, section 3) and recorded as one operation,
 so a call's patch is exactly the page's moves and removes, nothing is rebuilt, and a change a
-reader would refuse is an error in the page, never a batch the host refuses. At the start and
+reader would refuse is an error in the page, never a batch the host refuses. What a reader
+checks of the whole tree (every node attached, its depth, its strings' bytes) is checked once
+the page's function returns, and a page past it gives up; a patch longer than a batch may be
+goes as the whole tree instead. At the start and
 after a `resync` the SDK sends the tree whole, as the canonical snapshot. Properties are typed
 (`.{ .key = "count" }`, `.{ .gap = .{ .unit = .px, .value = 8 } }`); an unchanged value or text
 makes no operation.

@@ -21,11 +21,16 @@ pub const Limits = struct {
     max_nodes: u32 = 20_000,
     max_text_bytes: usize = 1 << 20,
     max_value_bytes: usize = 16 << 10,
+    max_tree_bytes: usize = 16 << 20,
+    max_ops: u32 = 131_072,
+    max_batch_bytes: usize = 16 << 20,
 };
 
 /// Writes a batch's operations as records.
 pub const Batch = struct {
     w: wire.Writer,
+    /// The records written.
+    ops: u32 = 0,
 
     pub fn init(gpa: std.mem.Allocator) Batch {
         return .{ .w = .init(gpa) };
@@ -41,6 +46,17 @@ pub const Batch = struct {
 
     pub fn clear(b: *Batch) void {
         b.w.clear();
+        b.ops = 0;
+    }
+
+    /// Whether a reader takes a batch of this many records and bytes.
+    pub fn within(b: *const Batch, limits: Limits) bool {
+        return b.ops <= limits.max_ops and b.bytes().len <= limits.max_batch_bytes;
+    }
+
+    fn close(b: *Batch, o: wire.Writer.Open) !void {
+        try b.w.close(o);
+        b.ops += 1;
     }
 
     /// `create id element fallback`, the element and fallback as tags (0: no fallback).
@@ -49,7 +65,7 @@ pub const Batch = struct {
         try b.w.integer(id);
         try b.w.integer(element);
         try b.w.integer(fallback);
-        try b.w.close(o);
+        try b.close(o);
     }
 
     /// `set id props...`: each property is a record of its tag and its value's bytes, in the
@@ -58,7 +74,7 @@ pub const Batch = struct {
         const o = try b.w.open(@backingInt(vocab.Operation.set));
         try b.w.integer(id);
         for (props) |p| try b.w.record(p.tag, p.value);
-        try b.w.close(o);
+        try b.close(o);
     }
 
     /// `clear id tags...`.
@@ -66,7 +82,7 @@ pub const Batch = struct {
         const o = try b.w.open(@backingInt(vocab.Operation.clear));
         try b.w.integer(id);
         for (tags) |t| try b.w.integer(t);
-        try b.w.close(o);
+        try b.close(o);
     }
 
     /// `text id "..."`.
@@ -74,7 +90,7 @@ pub const Batch = struct {
         const o = try b.w.open(@backingInt(vocab.Operation.text));
         try b.w.integer(id);
         try b.w.raw(s);
-        try b.w.close(o);
+        try b.close(o);
     }
 
     /// `insert parent index child`.
@@ -83,26 +99,27 @@ pub const Batch = struct {
         try b.w.integer(parent);
         try b.w.integer(index);
         try b.w.integer(child);
-        try b.w.close(o);
+        try b.close(o);
     }
 
     /// `remove id`.
     pub fn remove(b: *Batch, id: NodeId) !void {
         const o = try b.w.open(@backingInt(vocab.Operation.remove));
         try b.w.integer(id);
-        try b.w.close(o);
+        try b.close(o);
     }
 
     /// `root id`.
     pub fn root(b: *Batch, id: NodeId) !void {
         const o = try b.w.open(@backingInt(vocab.Operation.root));
         try b.w.integer(id);
-        try b.w.close(o);
+        try b.close(o);
     }
 
     /// A record of any tag (one this vocabulary does not have, say).
     pub fn record(b: *Batch, tag: u32, payload: []const u8) !void {
         try b.w.record(tag, payload);
+        b.ops += 1;
     }
 };
 
@@ -171,6 +188,18 @@ pub const TreeError = error{
     PropertyTwice,
     OutOfMemory,
 } || ValueError;
+
+/// What `Tree.check` finds wrong with a whole tree.
+pub const TreeCheck = error{ Unattached, TooDeep, TreeTooLarge, OutOfMemory };
+
+/// Whether the property `tag` holds a string.
+fn isString(tag: u32) bool {
+    const info = @typeInfo(vocab.Prop).@"union";
+    inline for (info.field_names, info.field_types) |name, T| {
+        if (T == []const u8 and @backingInt(@field(vocab.Property, name)) == tag) return true;
+    }
+    return false;
+}
 
 const Prop = struct {
     tag: u32,
@@ -415,19 +444,29 @@ pub const Tree = struct {
         return node.children.items;
     }
 
-    /// Whether every node is reachable from the root (or the tree is empty), as a reader
-    /// requires after every batch.
-    pub fn attached(t: *const Tree) bool {
-        if (t.root == 0) return t.nodes.count() == 0;
-        var reached: usize = 0;
-        var stack: std.ArrayList(NodeId) = .empty;
+    /// What a reader checks of the whole tree after a batch (`docs/VIEW.md`, section 3): every
+    /// node is reachable from the root (or the tree is empty), none is deeper than
+    /// `max_depth` levels, and its text and string values fit `max_tree_bytes`.
+    pub fn check(t: *const Tree) TreeCheck!void {
+        if (t.root == 0) return if (t.nodes.count() == 0) {} else error.Unattached;
+        const Item = struct { id: NodeId, level: u32 };
+        var stack: std.ArrayList(Item) = .empty;
         defer stack.deinit(t.gpa);
-        stack.append(t.gpa, t.root) catch return false;
-        while (stack.pop()) |id| {
+        try stack.append(t.gpa, .{ .id = t.root, .level = 1 });
+        var reached: usize = 0;
+        var strings: usize = 0;
+        while (stack.pop()) |item| {
+            if (item.level > t.limits.max_depth) return error.TooDeep;
+            const node = t.nodes.getPtr(item.id).?;
             reached += 1;
-            stack.appendSlice(t.gpa, t.nodes.getPtr(id).?.children.items) catch return false;
+            strings += node.text.items.len;
+            for (node.props.items) |p| {
+                if (isString(p.tag)) strings += p.value.len;
+            }
+            if (strings > t.limits.max_tree_bytes) return error.TreeTooLarge;
+            for (node.children.items) |c| try stack.append(t.gpa, .{ .id = c, .level = item.level + 1 });
         }
-        return reached == t.nodes.count();
+        if (reached != t.nodes.count()) return error.Unattached;
     }
 
     /// The pending patch's bytes; `takePatch` forgets them.
@@ -519,7 +558,7 @@ test "a change the reader would refuse leaves the tree and the patch as they wer
     try testing.expectError(error.BadValue, t.set(root, &.{.{ .gap = .{ .unit = .px, .value = -0.0 } }}));
     try testing.expectError(error.PropertyTwice, t.set(root, &.{ .{ .bold = true }, .{ .bold = false } }));
     try testing.expectEqual(before, t.pendingPatch().len);
-    try testing.expect(t.attached());
+    try t.check();
 }
 
 test "a node under its own descendant is a cycle" {
@@ -571,4 +610,30 @@ test "a node limit is a refusal, not a batch the reader refuses" {
     _ = try t.create(.box);
     _ = try t.create(.box);
     try testing.expectError(error.TooManyNodes, t.create(.box));
+}
+
+test "a whole tree is checked as a reader checks it" {
+    var t = Tree.init(testing.allocator, .{ .max_depth = 3, .max_tree_bytes = 8 });
+    defer t.deinit();
+    try t.check();
+    const root = try t.create(.box);
+    try testing.expectError(error.Unattached, t.check());
+    try t.setRoot(root);
+    const a = try t.create(.box);
+    try testing.expectError(error.Unattached, t.check());
+    try t.append(root, a);
+    const label = try t.create(.text);
+    try t.append(a, label);
+    // Three levels, eight bytes: exactly the bounds (an enumerated value is no string).
+    try t.set(a, &.{ .{ .key = "row" }, .{ .flow = .row } });
+    try t.setText(label, "hello");
+    try t.check();
+    try t.setText(label, "hello!");
+    try testing.expectError(error.TreeTooLarge, t.check());
+    try t.setText(label, "");
+    const b = try t.create(.box);
+    try t.append(root, b);
+    try t.check();
+    try t.append(b, a);
+    try testing.expectError(error.TooDeep, t.check());
 }

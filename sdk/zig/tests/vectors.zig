@@ -361,7 +361,7 @@ test "a canonical step's tree encodes as exactly its bytes, and each patch leave
                     return e;
                 };
             }
-            try testing.expect(tree.attached());
+            try tree.check();
             if (step.object.get("canonical")) |c| if (c.bool) {
                 var want: std.ArrayList(u8) = .empty;
                 for (records.array.items) |pair| try want.appendSlice(arena, try hex(arena, pair.array.items[1].string));

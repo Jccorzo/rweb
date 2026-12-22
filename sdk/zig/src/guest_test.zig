@@ -195,3 +195,62 @@ test "a start record the guest cannot read makes it give up" {
     try testing.expectEqual(guest.CallResult.ok, d.start("\x02\x06\x01\x05\x01/\x0f\x00"));
     try testing.expectEqualStrings("/", d.page.start.route);
 }
+
+/// A page that goes past the reader's bounds on a whole tree when it is clicked: a click on
+/// node 1 makes its tree too deep, one on node 2 makes more operations than a batch may hold
+/// (here 100).
+const PastBounds = struct {
+    pub fn start(page: *guest.Page) !void {
+        page.tree.limits.max_ops = 100;
+        const root = try page.tree.create(.box);
+        try page.tree.setRoot(root);
+        const second = try page.tree.create(.box);
+        try page.tree.append(root, second);
+    }
+
+    pub fn click(page: *guest.Page, node: view.NodeId) !void {
+        const t = &page.tree;
+        if (node == 1) {
+            // Two chains, each within the bound, one hung under the other.
+            var tops: [2]view.NodeId = undefined;
+            var ends: [2]view.NodeId = undefined;
+            for (&tops, &ends) |*top, *end| {
+                top.* = try t.create(.box);
+                end.* = top.*;
+                for (1..100) |_| {
+                    const next = try t.create(.box);
+                    try t.append(end.*, next);
+                    end.* = next;
+                }
+            }
+            try t.append(1, tops[0]);
+            try t.append(ends[0], tops[1]);
+        } else {
+            for (0..t.limits.max_ops + 1) |i| try t.set(2, &.{.{ .bold = i % 2 == 0 }});
+        }
+    }
+};
+
+test "a tree or a patch past a reader's bounds never reaches it" {
+    const gpa = testing.allocator;
+    const start = try startRecord(gpa, &.{});
+    defer gpa.free(start);
+    const Dp = guest.Driver(PastBounds);
+    {
+        // Too deep only once the batch is whole: the guest gives up rather than sending it.
+        var d = Dp.init(gpa);
+        defer d.deinit();
+        try testing.expectEqual(guest.CallResult.ok, d.start(start));
+        try testing.expectEqual(guest.CallResult.gave_up, d.input("\x04\x03\x01\x01\x01"));
+        try testing.expect(std.mem.indexOf(u8, d.output(), "TooDeep") != null);
+    }
+    {
+        // Too many operations: the tree itself is fine, so it goes whole.
+        var d = Dp.init(gpa);
+        defer d.deinit();
+        try testing.expectEqual(guest.CallResult.ok, d.start(start));
+        try testing.expectEqual(guest.CallResult.ok, d.input("\x04\x03\x01\x01\x02"));
+        var buf: [8]u32 = undefined;
+        try testing.expectEqualSlices(u32, &.{guest.output_tags.snapshot}, try tags(d.output(), &buf));
+    }
+}
