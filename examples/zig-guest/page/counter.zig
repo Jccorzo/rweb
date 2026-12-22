@@ -1,7 +1,8 @@
 //! A guest page written in Zig against the guest contract alone (`docs/GUEST.md`), with the
-//! SDK in `sdk/zig`: a counter with a reset, kept in the origin's store so it survives a
-//! reload, and a list you add rows to, move up and remove by clicking. Rows are keyed nodes,
-//! so a move is one `insert` and a removal one `remove`; the tree is never built again.
+//! SDK in `sdk/zig`: a counter with a reset, kept in the origin's store, and a list you add
+//! rows to, move up and remove by clicking. The desktop browser's store keeps the count
+//! across a reload; the wasm shell's lasts as long as the page. Rows are keyed nodes, so a
+//! move is one `insert` and a removal one `remove`; the tree is never built again.
 
 const std = @import("std");
 const rweb = @import("rweb");

@@ -84,7 +84,8 @@ What it asks of the compiler, and why:
 | CPU `mvp` plus `bulk_memory`, `multivalue`, `mutable_globals`, `nontrapping_fptoint`, `reference_types`, `sign_ext` | exactly the contract's feature set, named rather than left to the compiler's default |
 | no entry point, `rdynamic` | a library-like module: the three `export`ed functions are its exports |
 | Zig's own linker (not LLD) | it exports only those functions and the memory; LLD also exports the stack pointer |
-| `ReleaseSmall`, stripped, single-threaded | a small module with no debug sections; nothing here uses threads |
+| `ReleaseSafe` | a bug in the page or the SDK (an index past an end, an overflow) traps with its message in the console instead of going on; `.optimize = .ReleaseSmall` gives a smaller module without those checks |
+| stripped, single-threaded | no debug sections or build paths in the module; nothing here uses threads |
 
 Zig cannot place a custom section from source, so `tools/describe.zig` appends `rweb.guest`
 to the linked module. The output depends only on the source and the compiler: building twice,

@@ -41,7 +41,10 @@ pub const GuestOptions = struct {
     level: u32,
     /// The route patterns the page serves.
     routes: []const []const u8,
-    optimize: std.builtin.OptimizeMode = .ReleaseSmall,
+    /// Safety checks stay on by default: a bug in the page or the SDK (an index past an end,
+    /// an overflow) then traps with its message in the page's console, where `.ReleaseSmall`
+    /// would go on with undefined behaviour.
+    optimize: std.builtin.OptimizeMode = .ReleaseSafe,
 };
 
 /// A guest module built from `options.root_source_file` with the SDK as `rweb`, and its
