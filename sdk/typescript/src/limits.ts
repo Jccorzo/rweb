@@ -23,6 +23,8 @@ export interface Limits {
   readonly maxOps: number;
   /** Bytes of one batch. */
   readonly maxBatchBytes: number;
+  /** Bytes of the payload of one submit event. */
+  readonly maxSubmitBytes: number;
 }
 
 /** The defaults, which every rweb reader uses. */
@@ -37,4 +39,41 @@ export const DEFAULT_LIMITS: Limits = Object.freeze({
   maxTreeBytes: 16 << 20,
   maxOps: 131_072,
   maxBatchBytes: 16 << 20,
+  maxSubmitBytes: 1 << 20,
+});
+
+/** The bounds of the pages whose logic a site runs (`docs/PROTOCOL.md`, section 11). Times are in milliseconds. */
+export interface PageLimits {
+  /** Pages held at once. One more takes the place of the page that was idle for the longest; with none idle, it is refused (`503`). */
+  readonly maxInstances: number;
+  /** How long a page may be idle before it ends. */
+  readonly idleExpiry: number;
+  /** How often idle pages are looked over for that. A request that finds one past its time ends it too. */
+  readonly sweepEvery: number;
+  /** How long an answer stays open for a page that works. */
+  readonly answerBound: number;
+  /** Outputs in one answer. */
+  readonly maxAnswerOutputs: number;
+  /** Bytes of the body of an events request. Under the default, a page ends when its user submits a form that the browser had no reason to refuse. */
+  readonly maxBodyBytes: number;
+  /** Events in one events request, and events of a page waiting for the handler that runs. */
+  readonly maxEvents: number;
+  /** Requests of a page waiting for the browser's answer. */
+  readonly maxRequests: number;
+  /** Bytes a page may have waiting: events for the handler that runs, and requests for the browser. */
+  readonly maxQueuedBytes: number;
+}
+
+/** The defaults. */
+export const DEFAULT_PAGE_LIMITS: PageLimits = Object.freeze({
+  maxInstances: 1024,
+  idleExpiry: 10 * 60_000,
+  sweepEvery: 30_000,
+  answerBound: 3_000,
+  maxAnswerOutputs: 64,
+  // The largest submit, and room for its record and the one it goes in.
+  maxBodyBytes: DEFAULT_LIMITS.maxSubmitBytes + 64,
+  maxEvents: 256,
+  maxRequests: 64,
+  maxQueuedBytes: 4 << 20,
 });

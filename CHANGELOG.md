@@ -555,6 +555,22 @@ Nothing is on crates.io; every crate has `publish = false`.
   gives it, served by Node's `http` module. `examples/node-pages` is one page written with it;
   `apps/rweb-browser/tests/node_pages.rs` loads it in the client runtime next to the same page
   served by the Rust server. CI runs the package on Node 20 and 24.
+- Pages whose logic is written in TypeScript and runs in Node (`sdk/typescript`), driven by the
+  desktop browser as any server-driven page, with no change to it. The server's side of
+  `docs/PROTOCOL.md`, section 11, written a second time from the documents:
+  - `livePage`: a page as plain functions over a state (`start`, `render`, handlers of clicks,
+    values, changes and submits by the node's key, `opened`), `async` handlers that draw on the
+    way, `Refusal`, and the request that carried each event for checking who is asking;
+  - the browser's store and navigation (`store_get`, `store_set`, `store_remove`, `navigate`)
+    and its console; the other commands are not offered yet;
+  - a table of open pages with one mover, bounded in number, in what waits and in the size of a
+    request, with idle expiry on an injected clock (`ManualClock` for tests), and tokens from
+    Node's `crypto`;
+  - `examples/node-pages`: `/basket` and `/note`; `apps/rweb-browser/tests/node_driven.rs` takes
+    the browser through `/basket` and the same page written in Rust, compares every tree and the
+    bytes of the answers, and sends both servers hostile requests;
+  - `docs/SERVER_DRIVEN.md`: how a server in any language drives a page;
+  - `rweb-view`: `vectors/09-answers.json`, the conformance vectors of an answer.
 - `docs/VIEW.md` defines a tree's HTML (section 13); `docs/PROTOCOL.md` says which of several
   equally specific media ranges counts, the qvalue forms `0.` and `1.`, how several `Accept`
   headers combine, and exactly what a page's HTML holds.
@@ -793,3 +809,5 @@ Nothing is on crates.io; every crate has `publish = false`.
   fetch the server saw first by timing; it now waits until the first one reached the server.
 - `apps/rweb-browser`: the scroll position of a page left right after it was drawn, before its
   load reported back, was lost, and going back to it showed its top.
+- `rweb-server`: a route value with a percent escape of a sign and one digit (`%+f`) was taken
+  for a byte; it is a bad escape, answered `400`.

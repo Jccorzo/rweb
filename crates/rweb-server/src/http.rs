@@ -928,8 +928,8 @@ fn percent_decode(s: &str) -> Option<String> {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' {
-            let hex = s.get(i + 1..i + 3)?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
+            let digit = |at: usize| Some(char::from(*bytes.get(at)?).to_digit(16)? as u8);
+            out.push(digit(i + 1)? << 4 | digit(i + 2)?);
             i += 3;
         } else {
             out.push(bytes[i]);
@@ -2238,6 +2238,9 @@ mod tests {
         assert_eq!(percent_decode("%C3%A9").as_deref(), Some("é"));
         assert_eq!(percent_decode("%zz"), None);
         assert_eq!(percent_decode("%4"), None);
+        // Two hex digits, and nothing else a number may be written with.
+        assert_eq!(percent_decode("%+f"), None);
+        assert_eq!(percent_decode("%-1"), None);
         assert_eq!(percent_decode("%FF"), None, "not UTF-8");
         assert_eq!(percent_decode("plain").as_deref(), Some("plain"));
     }

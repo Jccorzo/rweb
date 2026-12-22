@@ -134,7 +134,9 @@ jobs:
         working-directory: sdk/typescript
       - run: npm test
         working-directory: sdk/typescript
-      # The Rust side of the comparison: the producer on generated trees, and the example page
-      # served by Node in the client runtime next to the same page served by the Rust server.
+      # The Rust side of the comparison: the producer on generated trees; the example's page
+      # served by Node in the client runtime next to the same page served by the Rust server;
+      # and the page Node drives, clicked through next to the one the Rust server drives.
       - run: cargo test -p rweb-view --test typescript -- --ignored
       - run: cargo test -p rweb-browser --test node_pages -- --ignored
+      - run: cargo test -p rweb-browser --test node_driven -- --ignored

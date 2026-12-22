@@ -1,0 +1,81 @@
+// A page whose logic runs on this server: a count, a list that clicks change, a form the page
+// checks, and an action not everybody may take. Its state is plain data; every handler takes it
+// and gives the next one, and `render` draws whatever it is given.
+
+import { box, button, form, livePage, px, Refusal, text, text_input } from "../../../sdk/typescript/dist/src/index.js";
+
+interface Item {
+  readonly id: number;
+  readonly name: string;
+}
+
+interface Basket {
+  readonly count: number;
+  readonly items: readonly Item[];
+  /** The id the next item gets. */
+  readonly next: number;
+  /** What was wrong with the last submit. */
+  readonly problem: string | undefined;
+}
+
+const start: Basket = {
+  count: 0,
+  items: [
+    { id: 1, name: "Apples" },
+    { id: 2, name: "Bread" },
+  ],
+  next: 3,
+  problem: undefined,
+};
+
+/** What makes a node one to click, with the role that says so. */
+const clicked = { clickable: true, role: "button" } as const;
+
+/** One row of the list. Its key names the item, so a row keeps its place in the browser when others go. */
+function row(item: Item) {
+  return box(
+    { key: `item-${item.id}`, flow: "row", align: "center", gap: px(8) },
+    box({}, text(item.name)),
+    button({ key: "remove", ...clicked, label: `Remove ${item.name}` }, text("Remove")),
+  );
+}
+
+export const basket = livePage<Basket>({
+  route: "/basket",
+  start: () => start,
+  render: ({ count, items, problem }) =>
+    box(
+      { key: "basket", flow: "column", padding_top: px(16), padding_right: px(16), padding_bottom: px(16), padding_left: px(16), gap: px(8) },
+      box({ key: "count" }, text(`Clicked ${count} times`)),
+      button({ key: "add-one", ...clicked }, text("Click")),
+      box({ key: "items", flow: "column", gap: px(4) }, ...items.map(row)),
+      form(
+        { key: "new-item", flow: "column", gap: px(8) },
+        text_input("", { key: "name", name: "name", label: "Item", placeholder: "What to buy", max_length: 40 }),
+        ...(problem === undefined ? [] : [box({ key: "problem" }, text(problem))]),
+        button({ key: "add-item", submits: true }, text("Add")),
+      ),
+      button({ key: "empty", ...clicked }, text("Empty the basket")),
+    ),
+  on: {
+    click: {
+      "add-one": (s) => ({ ...s, count: s.count + 1 }),
+      // Which row: the key of the row the button is in.
+      remove: (s, e) => ({ ...s, items: s.items.filter((item) => !e.keys.includes(`item-${item.id}`)) }),
+      // Checked for the request that carries this click. Who loaded the page does not count.
+      empty: (s, _, ctx) => {
+        if (ctx.request.cookie("session") === undefined) throw new Refusal("Sign in to empty the basket.");
+        return { ...s, items: [] };
+      },
+    },
+    submit: {
+      "new-item": (s, e) => {
+        const name = e.text("name").trim();
+        if (name === "") return { ...s, problem: "An item needs a name." };
+        if (s.items.some((item) => item.name === name)) return { ...s, problem: `${name} is in the basket already.` };
+        // The input is drawn empty again: the next render writes that over what was submitted.
+        return { ...s, items: [...s.items, { id: s.next, name }], next: s.next + 1, problem: undefined };
+      },
+    },
+  },
+});

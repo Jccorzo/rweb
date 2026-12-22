@@ -190,6 +190,12 @@ that the page is loaded again once more, as the script could do by itself.
 to the page's requests, such as what a granted clipboard read or a picked file holds. A guest
 could send all of it to its origin too.
 
+**Two servers follow these rules**: the Rust one, and the TypeScript one for Node
+(`sdk/typescript`), which has its own table, bounds and checks
+([its README](../sdk/typescript/README.md)). `apps/rweb-browser/tests/node_driven.rs` sends both
+the same hostile requests. In Node every page shares one thread with everything else of the
+process, so a handler that computes for long holds up all of them; nothing interrupts it.
+
 ## Capabilities and prompts
 
 Authority comes only from grants the runtime mints when a page opens, one for each capability

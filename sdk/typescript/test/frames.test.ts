@@ -6,7 +6,7 @@ import { test } from "node:test";
 import * as zlib from "node:zlib";
 
 import { FrameError } from "../src/errors.js";
-import { errorStream, FrameWriter, MAX_FRAME_BYTES, MAX_TARGET_BYTES, pageStream } from "../src/frames.js";
+import { errorStream, failedPageStream, FrameWriter, livePageStream, MAX_FRAME_BYTES, MAX_TARGET_BYTES, pageStream } from "../src/frames.js";
 import { capabilityMask } from "../src/protocol.js";
 import { toHex } from "../src/wire.js";
 import { headerFits, nativeZstdAvailable, rawZstdFrame, zstdFrame } from "../src/zstd.js";
@@ -88,6 +88,16 @@ test("a stream of a server error holds only it", () => {
   assert.equal(toHex(s), "525745420200" + "7f" + "0b000000" + "0b000000" + "9401" + toHex(new TextEncoder().encode("not found")));
 });
 
+test("a live page's stream: the token after the first frame, and a failure in the frame's place", () => {
+  const s = livePageStream("/", 0, new Uint8Array([9]), "ab-_9", true, "raw");
+  const head = "5257454202" + "00" + "01" + "09000000" + "09000000" + "01000000" + "2f" + "00000000";
+  const zst = rawZstdFrame(new Uint8Array([9]));
+  // SERVER_PAGE: the token's length, the token, then the flags, whose bit 0 is `busy`.
+  assert.equal(toHex(s), head + "42" + "01000000" + toHex(new Uint8Array(new Uint32Array([zst.length]).buffer)) + toHex(zst) + "46" + "0a000000" + "0a000000" + "05000000" + "61622d5f39" + "01");
+  assert.equal(toHex(livePageStream("/", 0, new Uint8Array([9]), "a", false, "raw")).slice(-12), "010000006100");
+  assert.equal(toHex(failedPageStream("/", 0, 403, "no", false)), head + "7f" + "04000000" + "04000000" + "9301" + "6e6f");
+});
+
 /** Asserts that `f` is refused with `code`. */
 function refuses(f: () => unknown, code: string) {
   assert.throws(f, (e: unknown) => e instanceof FrameError && e.code === code);
@@ -100,6 +110,12 @@ test("the writer refuses what a reader would refuse, writing nothing", () => {
   refuses(() => new FrameWriter().routeHeader("/").firstFrame(new Uint8Array()).firstFrame(new Uint8Array()), "out_of_order");
   refuses(() => new FrameWriter().serverError(500, "x").routeHeader("/"), "out_of_order");
   refuses(() => new FrameWriter().serverError(500, "x").serverError(500, "y"), "out_of_order");
+  const framed = (frameOnly = false) => new FrameWriter(frameOnly).routeHeader("/").firstFrame(new Uint8Array());
+  refuses(() => new FrameWriter().routeHeader("/").serverPage("a", false), "out_of_order");
+  refuses(() => framed(true).serverPage("a", false), "out_of_order");
+  refuses(() => framed().serverPage("a", false).serverPage("a", false), "out_of_order");
+  for (const token of ["", "a b", "é", "a".repeat(129)]) refuses(() => framed().serverPage(token, false), "bad_token");
+  assert.doesNotThrow(() => framed().serverPage("a".repeat(128), false).serverError(500, "x").finish());
   refuses(() => new FrameWriter().routeHeader("/" + "a".repeat(MAX_TARGET_BYTES)), "target_too_long");
   assert.doesNotThrow(() => new FrameWriter().routeHeader("/" + "a".repeat(MAX_TARGET_BYTES - 1)));
   refuses(() => new FrameWriter().routeHeader("/", 1 << 7), "unknown_capability");

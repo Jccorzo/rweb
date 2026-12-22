@@ -38,6 +38,10 @@ export type ViewErrorCode =
   | "tree_too_large"
   /** A text input's text over the limit. */
   | "input_too_long"
+  /** A control's state in an event that is none of those the format has. */
+  | "bad_state"
+  /** A submit event over the limit. */
+  | "submit_too_large"
   /** An option outside a select or radio group, anything else in one, a form in a form, or a button or control in a button, checkbox or switch. */
   | "misplaced"
   | "too_many_options"
@@ -94,6 +98,29 @@ export class ViewError extends Error {
   }
 }
 
+/**
+ * Why the input of a page could not be read: a refusal of the format, or what an events request
+ * may not hold (`docs/PROTOCOL.md`, section 11.2).
+ */
+export type InputErrorCode =
+  | ViewErrorCode
+  /** A `start` record: only what starts a page writes one. */
+  | "start_record";
+
+/** Input records the server refuses, and where in the request's body. */
+export class InputError extends Error {
+  override readonly name = "InputError";
+
+  constructor(
+    readonly code: InputErrorCode,
+    message: string,
+    /** The byte offset in the body. */
+    readonly offset: number,
+  ) {
+    super(`${code}: ${message} (byte ${offset})`);
+  }
+}
+
 /** Why a frame stream could not be written (`docs/PROTOCOL.md`, section 4). */
 export type FrameErrorCode =
   /** A payload over the protocol's 16 MiB a frame. */
@@ -106,6 +133,8 @@ export type FrameErrorCode =
   | "out_of_order"
   /** A status that is not an HTTP status. */
   | "bad_status"
+  /** A page token of another form than the protocol's. */
+  | "bad_token"
   /** Text that is not well-formed Unicode. */
   | "invalid_utf8";
 
@@ -117,6 +146,57 @@ export class FrameError extends Error {
   constructor(code: FrameErrorCode, message: string) {
     super(`${code}: ${message}`);
     this.code = code;
+  }
+}
+
+/**
+ * Thrown by a page's code to refuse who is asking: a load is answered `403`, and a page that
+ * runs ends, saying the message to the user (`docs/PROTOCOL.md`, section 11.2).
+ */
+export class Refusal extends Error {
+  override readonly name = "Refusal";
+}
+
+/** Thrown by a page's `start` to answer with a client error of its own (`404`, say): the message is shown. */
+export class LoadError extends Error {
+  override readonly name = "LoadError";
+
+  constructor(
+    /** The answer's status: from 400 to 499. */
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    if (!Number.isInteger(status) || status < 400 || status > 499) throw new RangeError(`a load fails with a status from 400 to 499, not ${status}`);
+  }
+}
+
+/** How something a page asked of the browser ended, when not as asked. */
+export type RequestFailure =
+  /** The browser's outcomes (`docs/GUEST.md`, section 4). One this package does not know is `error`. */
+  | "error"
+  | "refused"
+  | "unsupported"
+  | "stale"
+  | "status"
+  /** Never sent: the page does not list the capability, or the request is not one the browser takes. */
+  | "not_sent"
+  /** Never sent: as many requests as may wait for the browser do, or they hold as many bytes as they may. */
+  | "too_many"
+  /** The page ended before the browser answered. */
+  | "page_ended";
+
+/** What a request of a page to the browser rejects with. */
+export class RequestError extends Error {
+  override readonly name = "RequestError";
+
+  constructor(
+    readonly failure: RequestFailure,
+    message: string,
+    /** The status, when the failure is `status`. */
+    readonly status?: number,
+  ) {
+    super(message);
   }
 }
 
