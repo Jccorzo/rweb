@@ -7109,6 +7109,7 @@ dependencies = [
  "postcard",
  "rweb-3d",
  "rweb-example-orders",
+ "rweb-example-zig-guest",
  "rweb-flow",
  "rweb-guest",
  "rweb-guest-build",
