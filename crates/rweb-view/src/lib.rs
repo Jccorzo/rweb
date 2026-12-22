@@ -44,7 +44,8 @@ pub mod vocab;
 mod wire;
 
 pub use control::{
-    Action, ControlError, ControlKind, ControlValue, Controls, Field, Focus, Phase, Write,
+    Action, ControlError, ControlKind, ControlValue, Controls, Field, Focus, Left, Phase,
+    Restarted, Write,
 };
 pub use error::{Error, ErrorKind};
 pub use event::{Event, decode_events, encode_events};

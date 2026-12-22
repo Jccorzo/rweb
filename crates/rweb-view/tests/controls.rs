@@ -5,8 +5,8 @@ use rweb_view::control::{focus_order, submitter};
 use rweb_view::vocab::Report;
 use rweb_view::{
     Action, BatchKind, ControlError, ControlValue, Controls, Desc, DescContent, Element, ErrorKind,
-    Event, Field, Focus, Limits, NodeId, NodeKind, Op, Producer, Prop, Props, Tree, Value, Write,
-    decode_events, encode_events, parse_ops,
+    Event, Field, Focus, Left, Limits, NodeId, NodeKind, Op, Producer, Prop, Props, Tree, Value,
+    Write, decode_events, encode_events, parse_ops,
 };
 
 fn props(entries: &[(Prop, Value)]) -> Props {
@@ -907,4 +907,235 @@ fn a_reader_that_joins_a_page_starts_at_the_counts_its_snapshot_carries() {
         matches!(&events[..], [Event::Value { edits: 2, .. }]),
         "{events:?}"
     );
+}
+
+// ---- a page started again -------------------------------------------------------------------
+
+/// A page holding `parts`, whose nodes are numbered after `before` others: the same page made
+/// again draws the same things under other numbers.
+fn numbered(before: usize, parts: Vec<Desc>) -> Page {
+    let mut children: Vec<Desc> = (0..before).map(|_| Desc::text("news")).collect();
+    children.extend(parts);
+    Page::new(&el(Element::Box, &[], children))
+}
+
+/// The page `old` started again: `fresh`, its controls those the restart gives.
+fn restart(old: Page, mut fresh: Page) -> (Page, Vec<(NodeId, NodeId)>, Vec<Left>) {
+    let controls = old.controls.clone().without_page();
+    let made = controls.restarted(&old.tree, &fresh.tree);
+    fresh.controls = made.controls;
+    (fresh, made.moved, made.left)
+}
+
+fn chosen(v: &str) -> ControlValue {
+    ControlValue::Chosen(Some(v.to_owned()))
+}
+
+#[test]
+fn a_page_started_again_keeps_what_the_user_entered_by_name_and_hears_of_it() {
+    let order = |name: &str| vec![form(name, Report::Edit, false, Vec::new())];
+    let mut old = numbered(0, order(""));
+    for text in ["A", "Ad", "Ada"] {
+        let events = edit(&mut old, "name", text);
+        old.deliver(&events);
+    }
+    for action in [
+        Action::Toggle(old.id("gift")),
+        Action::Choose {
+            node: old.id("size"),
+            value: "l".to_owned(),
+        },
+    ] {
+        let events = old.act(action).unwrap();
+        old.deliver(&events);
+    }
+    let before = [old.id("name"), old.id("gift"), old.id("size")];
+    let (mut page, moved, left) = restart(old, numbered(3, order("from the page")));
+    assert_eq!(left, []);
+    let name = page.id("name");
+    assert_ne!(name, before[0], "the nodes are numbered anew");
+    assert!(moved.contains(&(before[0], name)), "{moved:?}");
+    assert_eq!(moved.len(), 5, "every control has its partner");
+    assert_eq!((page.text("name"), page.edits("name")), ("Ada".into(), 3));
+    let shown = |p: &Page, key: &str| p.controls.shown(&p.tree, p.id(key)).unwrap();
+    assert_eq!(shown(&page, "gift"), ControlValue::Checked(true));
+    assert_eq!(shown(&page, "size"), chosen("l"));
+    // What the user did not touch is as the fresh page says.
+    assert_eq!((page.text("note"), page.edits("note")), ("".into(), 0));
+    // The page's logic takes over and hears of each, with the count that goes on.
+    let events = page.controls.takeover(&page.tree);
+    let (gift, size) = (page.id("gift"), page.id("size"));
+    assert_eq!(
+        events,
+        [
+            Event::Value {
+                node: name,
+                edits: 3,
+                value: "Ada".to_owned()
+            },
+            Event::Change {
+                node: gift,
+                edits: 1,
+                value: ControlValue::Checked(true)
+            },
+            Event::Change {
+                node: size,
+                edits: 1,
+                value: chosen("l")
+            },
+        ]
+    );
+    page.deliver(&events);
+    // A write by a page that heard them lands.
+    let mut parts: Vec<Desc> = (0..3).map(|_| Desc::text("news")).collect();
+    parts.extend(order("ADA"));
+    let writes = page.render(&el(Element::Box, &[], parts));
+    assert!(writes.contains(&(name, Write::Applied)), "{writes:?}");
+    assert_eq!(page.text("name"), "ADA");
+}
+
+#[test]
+fn a_page_started_again_does_not_overwrite_the_focused_input_nor_take_its_focus() {
+    let order = |name: &str| vec![form(name, Report::Submit, false, Vec::new())];
+    let mut old = numbered(0, order("Ada"));
+    let name = old.id("name");
+    old.act(Action::Focus(name)).unwrap();
+    old.act(Action::Compose {
+        node: name,
+        active: true,
+    })
+    .unwrap();
+    let (mut page, _, left) = restart(old, numbered(2, order("someone else")));
+    assert_eq!(left, []);
+    let name = page.id("name");
+    assert_eq!(page.controls.focus(), Focus::Composing(name));
+    assert_eq!((page.text("name"), page.edits("name")), ("Ada".into(), 0));
+    // The focus leaves: the page's next write is one like any other.
+    page.act(Action::Blur).unwrap();
+    assert!(page.controls.takeover(&page.tree).is_empty());
+}
+
+#[test]
+fn a_kept_control_counts_above_what_the_fresh_page_says() {
+    let order = |name: &str| vec![form(name, Report::Edit, false, Vec::new())];
+    let mut old = numbered(0, order(""));
+    edit(&mut old, "name", "Ada");
+    // The fresh frame is of a page that says it saw four edits already.
+    let mut fresh = numbered(1, order("four edits in"));
+    let name = fresh.id("name");
+    let seen = ControlValue::Text("four edits in".to_owned());
+    fresh.producer.saw(name, 4, &seen).unwrap();
+    let snapshot = fresh.producer.tree().snapshot();
+    fresh.controls = Controls::new();
+    fresh.tree = Tree::new();
+    fresh
+        .controls
+        .apply(
+            &mut fresh.tree,
+            BatchKind::Snapshot,
+            &snapshot,
+            &Limits::DEFAULT,
+        )
+        .unwrap();
+    let (mut page, _, _) = restart(old, fresh);
+    assert_eq!((page.text("name"), page.edits("name")), ("Ada".into(), 5));
+    let events = page.controls.takeover(&page.tree);
+    assert!(matches!(&events[..], [Event::Value { edits: 5, .. }]));
+}
+
+#[test]
+fn what_has_no_sure_place_in_a_page_started_again_is_handed_back() {
+    let field =
+        |element, name: &str| texted(element, &[(Prop::Name, s(name)), (Prop::Key, s(name))], "");
+    let in_form = |key: &str, children| el(Element::Form, &[(Prop::Key, s(key))], children);
+    let input = Element::TextInput;
+    let sizes = |values: &[&str]| {
+        let options = values
+            .iter()
+            .map(|v| texted(Element::Option, &[(Prop::Value, s(v))], v));
+        el(
+            Element::Select,
+            &[(Prop::Name, s("size")), (Prop::Key, s("size"))],
+            options.collect(),
+        )
+    };
+    let mut old = numbered(
+        0,
+        vec![
+            in_form("a", vec![field(input, "kept"), field(input, "renamed")]),
+            in_form("b", vec![field(input, "moved")]),
+            field(input, "another kind"),
+            field(input, "twice"),
+            sizes(&["s", "l"]),
+            field(input, "emptied"),
+            field(input, "untouched"),
+        ],
+    );
+    for key in ["kept", "renamed", "moved", "another kind", "twice"] {
+        edit(&mut old, key, key);
+    }
+    edit(&mut old, "emptied", "gone");
+    edit(&mut old, "emptied", "");
+    let size = old.id("size");
+    old.act(Action::Choose {
+        node: size,
+        value: "l".to_owned(),
+    })
+    .unwrap();
+    let (page, _, left) = restart(
+        old,
+        numbered(
+            1,
+            vec![
+                in_form("a", vec![field(input, "kept"), field(input, "new name")]),
+                in_form("c", vec![field(input, "moved")]),
+                field(Element::TextArea, "another kind"),
+                // Which of the two it was, nothing says.
+                field(input, "twice"),
+                field(input, "twice"),
+                sizes(&["s", "m"]),
+            ],
+        ),
+    );
+    let text = |t: &str| Left {
+        label: Some(t.to_owned()),
+        value: ControlValue::Text(t.to_owned()),
+    };
+    assert_eq!(
+        left,
+        [
+            text("renamed"),
+            text("moved"),
+            text("another kind"),
+            text("twice"),
+            Left {
+                label: Some("size".to_owned()),
+                value: chosen("l"),
+            },
+        ]
+    );
+    // And every control but the one with a place is as the page wrote it.
+    for (id, c) in page.controls.iter() {
+        let kept = id == page.id("kept");
+        assert_eq!(c.edits(), u32::from(kept), "{id}");
+    }
+    assert_eq!(page.text("kept"), "kept");
+}
+
+#[test]
+fn the_user_goes_on_while_a_page_is_started_again() {
+    let order = || vec![form("", Report::Edit, false, Vec::new())];
+    let mut page = numbered(0, order());
+    let events = edit(&mut page, "name", "a");
+    page.deliver(&events);
+    page.controls = page.controls.clone().without_page();
+    assert!(edit(&mut page, "name", "ab").is_empty(), "nothing hears it");
+    let send = page.id("send");
+    assert_eq!(
+        page.act(Action::Activate(send)),
+        Err(ControlError::NotRunning(send))
+    );
+    let (mut page, _, _) = restart(page, numbered(1, order()));
+    let events = page.controls.takeover(&page.tree);
+    assert!(matches!(&events[..], [Event::Value { edits: 2, value, .. }] if value == "ab"));
 }

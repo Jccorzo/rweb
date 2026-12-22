@@ -39,7 +39,7 @@ use crate::vocab::{Element, Prop, Report, Value};
 use crate::wire::{Reader, len_u32, put_uleb};
 
 /// What kind of control a node is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ControlKind {
     /// A single-line text input.
     TextInput,
@@ -434,6 +434,72 @@ pub enum Phase {
     Waiting,
 }
 
+/// What a page that was started again keeps of the one before: see [`Controls::restarted`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Restarted {
+    /// The controls of the fresh frame, waiting for its page to run ([`Phase::Waiting`]).
+    pub controls: Controls,
+    /// Each control of the page before that the fresh frame has too: its node there, and its
+    /// node now. In the fresh frame's tree order.
+    pub moved: Vec<(NodeId, NodeId)>,
+    /// What the user entered that has no place in the fresh frame, in tree order.
+    pub left: Vec<Left>,
+}
+
+/// What the user entered in a control that the page has no more.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Left {
+    /// What the control was called: its name, else its key.
+    pub label: Option<String>,
+    /// What it showed.
+    pub value: ControlValue,
+}
+
+/// What a control is known by in a page that was started again, whose nodes are numbered anew:
+/// its form, its kind and its name. A form goes by its name, else its key; a control without a
+/// name goes by its key.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Known {
+    /// `None` outside any form; `Some(None)` in a form that has neither.
+    form: Option<Option<String>>,
+    kind: ControlKind,
+    name: Option<String>,
+    key: Option<String>,
+}
+
+impl Known {
+    fn of(tree: &Tree, id: NodeId, kind: ControlKind) -> Self {
+        let props = |n: NodeId| tree.get(n).map(|n| n.props());
+        let name = |n: NodeId| props(n).and_then(|p| p.name()).map(str::to_owned);
+        let key = |n: NodeId| props(n).and_then(|p| p.key()).map(str::to_owned);
+        let named = name(id);
+        Self {
+            form: form_of(tree, id).map(|f| name(f).or_else(|| key(f))),
+            kind,
+            key: if named.is_some() { None } else { key(id) },
+            name: named,
+        }
+    }
+
+    /// The controls of `tree` by what they are known by, except those known by the same: which
+    /// of them is which, nothing says.
+    fn all(tree: &Tree) -> BTreeMap<Self, NodeId> {
+        let mut found: BTreeMap<Self, Vec<NodeId>> = BTreeMap::new();
+        for (id, n, _) in tree.walk() {
+            if let Some(kind) = ControlKind::of(n.kind()) {
+                found.entry(Self::of(tree, id, kind)).or_default().push(id);
+            }
+        }
+        found
+            .into_iter()
+            .filter_map(|(known, ids)| match ids[..] {
+                [id] => Some((known, id)),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
 /// The user's side of a page's controls, and the focus. See the module documentation.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Controls {
@@ -517,6 +583,99 @@ impl Controls {
             phase: self.phase,
             ..Self::default()
         };
+    }
+
+    /// These controls once the logic of their page is gone, while the page is started again:
+    /// the user goes on, nothing is sent, and what they enter is reported to the page that
+    /// takes over ([`Phase::Waiting`]).
+    pub fn without_page(self) -> Self {
+        Self {
+            phase: Phase::Waiting,
+            ..self
+        }
+    }
+
+    /// The controls of `fresh`, the first frame of a page that was started again, when these
+    /// are the controls of `before`, the tree of the page that is gone.
+    ///
+    /// The frame is a write like any other, by a page that saw none of the user's edits, and
+    /// the one rule ([`decide`]) says what becomes of it: a control the user changed keeps what
+    /// it shows, a text input with the focus is not overwritten, and every other control is as
+    /// the frame says. The nodes are new, so a control is found by its form, kind and name (see
+    /// [`Restarted::moved`]); one that several share is not guessed at. A kept control's edit
+    /// count goes on from the old one, above the frame's, and is due to be reported. What has
+    /// no place (the control is gone, or the choice is none of the list's options) is in
+    /// [`Restarted::left`], for the reader to show.
+    pub fn restarted(&self, before: &Tree, fresh: &Tree) -> Restarted {
+        let mut out = Restarted {
+            controls: Self::waiting(),
+            ..Restarted::default()
+        };
+        let old = Known::all(before);
+        let before_of: BTreeMap<NodeId, NodeId> = Known::all(fresh)
+            .into_iter()
+            .filter_map(|(known, now)| Some((now, *old.get(&known)?)))
+            .collect();
+        let mut kept = BTreeSet::new();
+        for (id, n, _) in fresh.walk() {
+            let Some(kind) = ControlKind::of(n.kind()) else {
+                continue;
+            };
+            let count = seen(fresh, id);
+            let mut control = Control {
+                kind,
+                value: written_value(fresh, id, kind),
+                edits: count,
+                written: count,
+                reported: count,
+            };
+            if let Some(was) = before_of.get(&id)
+                && let Some(c) = self.controls.get(was)
+            {
+                out.moved.push((*was, id));
+                let focused = self.focus.node() == Some(*was);
+                if focused && focusable(fresh, id) {
+                    out.controls.focus = match self.focus {
+                        Focus::Composing(_) => Focus::Composing(id),
+                        _ => Focus::On(id),
+                    };
+                }
+                let shown = self.shown(before, *was).unwrap_or_else(|| c.value.clone());
+                match decide(kind, c.edits, focused, 0) {
+                    Write::Applied => {}
+                    Write::Focused => control.value = shown,
+                    Write::Stale => {
+                        let fits = shown
+                            .chosen()
+                            .is_none_or(|v| options(fresh, id).iter().any(|(_, o)| o == v));
+                        // Counted above what the frame says, so the page is told of it.
+                        if let Some(next) = count.checked_add(1).filter(|_| fits) {
+                            control.value = shown;
+                            control.edits = c.edits.max(next);
+                            kept.insert(*was);
+                        }
+                    }
+                }
+            }
+            out.controls.controls.insert(id, control);
+        }
+        for (id, _, _) in before.walk() {
+            let Some(c) = self.controls.get(&id).filter(|c| c.edits > 0) else {
+                continue;
+            };
+            let value = self.shown(before, id).unwrap_or_else(|| c.value.clone());
+            // A text input the user emptied holds nothing to lose.
+            if kept.contains(&id) || value.text() == Some("") {
+                continue;
+            }
+            let props = before.get(id).map(|n| n.props());
+            let label = props.and_then(|p| p.name().or_else(|| p.key()));
+            out.left.push(Left {
+                label: label.map(str::to_owned),
+                value,
+            });
+        }
+        out
     }
 
     /// Applies batch `bytes` to `tree` and these controls together: the one place a batch
