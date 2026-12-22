@@ -599,7 +599,7 @@ async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
     let path = parts.uri.path().to_owned();
     if path == rweb_protocol::server_page::PAGE_PATH {
-        crate::pages::exchange(app.pages.as_ref(), &parts, body).await
+        crate::pages::exchange(app.pages.as_ref(), &app.config.page_limits, &parts, body).await
     } else if path.starts_with(RPC_PATH_PREFIX) {
         rpc(&app, &parts, body, &path).await
     } else if path.starts_with(SHELL_PATH_PREFIX) {

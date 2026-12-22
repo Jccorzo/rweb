@@ -653,14 +653,11 @@ enum Command {
 /// A server's page instances: the handle requests use (the table is on its own thread).
 pub(crate) struct Pages {
     tx: mpsc::UnboundedSender<Command>,
-    limits: PageLimits,
 }
 
 impl fmt::Debug for Pages {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Pages")
-            .field("limits", &self.limits)
-            .finish_non_exhaustive()
+        f.debug_struct("Pages").finish_non_exhaustive()
     }
 }
 
@@ -720,7 +717,7 @@ impl Pages {
                 };
                 runtime.block_on(table.run(rx, wake_rx));
             })?;
-        Ok(Self { tx, limits })
+        Ok(Self { tx })
     }
 
     /// Makes an instance of `def` started with `start` (an encoded start record), for a page
@@ -754,11 +751,17 @@ impl Pages {
         rx.await.unwrap_or(0)
     }
 
-    async fn ask(&self, command: Command, rx: oneshot::Receiver<EventsReply>) -> EventsReply {
-        if self.tx.send(command).is_err() {
-            return EventsReply::Unknown;
+    /// What `pages` say to `command`, whose reply comes in `rx`: a server that drives no page
+    /// (`None`) knows no token.
+    async fn ask(
+        pages: Option<&Self>,
+        command: Command,
+        rx: oneshot::Receiver<EventsReply>,
+    ) -> EventsReply {
+        match pages {
+            Some(p) if p.tx.send(command).is_ok() => rx.await.unwrap_or(EventsReply::Unknown),
+            _ => EventsReply::Unknown,
         }
-        rx.await.unwrap_or(EventsReply::Unknown)
     }
 }
 
@@ -1195,15 +1198,21 @@ fn unknown() -> Response {
 }
 
 /// A `POST` of [`rweb_protocol::server_page::PAGE_PATH`]: events, or a leave
-/// ([`HEADER_LEAVE`]).
-pub(crate) async fn exchange(pages: Option<&Pages>, req: &Parts, body: Body) -> Response {
+/// ([`HEADER_LEAVE`]). `pages` are `None` on a server that drives none, whose checks are the
+/// same: it answers as one whose pages have all ended.
+pub(crate) async fn exchange(
+    pages: Option<&Pages>,
+    limits: &PageLimits,
+    req: &Parts,
+    body: Body,
+) -> Response {
     if req.method != axum::http::Method::POST {
         let mut res = crate::http::plain(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
         crate::http::set(res.headers_mut(), "allow", "POST");
         return res;
     }
     // No token, another site, another origin: nothing.
-    let (Some(pages), Some(site)) = (pages, site_of(req)) else {
+    let Some(site) = site_of(req) else {
         return refused();
     };
     let token = match crate::http::header_str(req, HEADER_PAGE) {
@@ -1220,7 +1229,7 @@ pub(crate) async fn exchange(pages: Option<&Pages>, req: &Parts, body: Body) -> 
         Ok(None) => {}
         Ok(Some("1")) => {
             let (reply, rx) = oneshot::channel();
-            return match pages.ask(Command::Leave { token, site, reply }, rx).await {
+            return match Pages::ask(pages, Command::Leave { token, site, reply }, rx).await {
                 EventsReply::Answer(_) => {
                     let mut res = Response::new(Body::empty());
                     *res.status_mut() = StatusCode::NO_CONTENT;
@@ -1250,8 +1259,7 @@ pub(crate) async fn exchange(pages: Option<&Pages>, req: &Parts, body: Body) -> 
             "an events request is application/x-rweb-input",
         );
     }
-    let limit = pages.limits.max_body_bytes;
-    let body = match axum::body::to_bytes(body, limit).await {
+    let body = match axum::body::to_bytes(body, limits.max_body_bytes).await {
         Ok(b) => EventsBody::Whole(b),
         // What that means depends on its number: the table says.
         Err(e)
@@ -1277,21 +1285,15 @@ pub(crate) async fn exchange(pages: Option<&Pages>, req: &Parts, body: Body) -> 
         headers.iter().map(|(n, v)| (n.as_str(), v.as_str())),
     ));
     let (reply, rx) = oneshot::channel();
-    answer_response(
-        pages
-            .ask(
-                Command::Events {
-                    token,
-                    seq,
-                    body,
-                    site,
-                    ctx,
-                    reply,
-                },
-                rx,
-            )
-            .await,
-    )
+    let events = Command::Events {
+        token,
+        seq,
+        body,
+        site,
+        ctx,
+        reply,
+    };
+    answer_response(Pages::ask(pages, events, rx).await)
 }
 
 fn answer_response(reply: EventsReply) -> Response {

@@ -814,7 +814,9 @@ its last frame stays, not interactive, with a notice.
 ### 11.6 The end of an instance
 
 `410` is the one status for a token the server does not know: the instance expired, was evicted,
-ended, was lost in a restart, or never existed; the answer does not say which. The client loads
+ended, was lost in a restart, or never existed; the answer does not say which. A server that
+drives no page (it did before it was started again, say) makes the same checks and knows no
+token, so it answers `410` too. The client loads
 the page again, once per navigation, and says that the page was started again. If it gets `410`
 again in the same navigation, the page stays as it is, not interactive, with a notice, and
 nothing reloads by itself. This is the rule of a stale module (section 7), decided by the same

@@ -548,6 +548,53 @@ async fn leaving_ends_the_page() {
     );
 }
 
+/// A server none of whose pages it drives knows no token, and says so as any other: a client
+/// that asks after a page of the server's last run loads it again.
+#[tokio::test]
+async fn a_server_that_drives_no_page_checks_a_request_and_knows_no_token() {
+    let mut manifest = rweb::meta::AppManifest::new();
+    for page in rweb_example_orders::manifest().pages() {
+        if page.data.is_some() {
+            manifest = manifest.page(*page);
+        }
+    }
+    let limits = PageLimits::DEFAULT.with_max_body_bytes(64);
+    let server = server_with(
+        AppBundle::new(manifest).unwrap(),
+        ServerConfig::default().with_page_limits(limits),
+    );
+    let token = "A".repeat(43);
+    let request = |name: &str, value: Option<&str>, body: Body| {
+        let mut req = events_request(Some(&token), 1);
+        let headers = req.headers_mut().unwrap();
+        let name: header::HeaderName = name.parse().unwrap();
+        match value {
+            Some(v) => headers.insert(name, v.parse().unwrap()),
+            None => headers.remove(name),
+        };
+        req.body(body).unwrap()
+    };
+    for (name, value, status) in [
+        (HEADER_PAGE, None, 403),
+        ("origin", Some("http://evil.test"), 403),
+        (HEADER_LEAVE, Some("yes"), 400),
+        (HEADER_SEQ, None, 400),
+        ("content-type", Some("text/plain"), 415),
+        (HEADER_LEAVE, Some("1"), 410),
+        ("cookie", Some("session=ok"), 410),
+    ] {
+        let answer = send(&server, request(name, value, Body::empty())).await;
+        assert_eq!(answer.status, status, "{name}: {value:?}");
+    }
+    let cut = request("cookie", None, Body::new(CutShort(Some(vec![4]))));
+    assert_eq!(send(&server, cut).await.status, 400);
+    let large = request("cookie", None, Body::from(vec![0; 65]));
+    assert_eq!(send(&server, large).await.status, 410);
+    let get = Request::get(PAGE_PATH).body(Body::empty()).unwrap();
+    assert_eq!(send(&server, get).await.status, 405);
+    assert_eq!(server.live_pages().await, 0);
+}
+
 #[tokio::test]
 async fn a_body_over_its_limit_ends_the_page() {
     let limits = PageLimits::DEFAULT.with_max_body_bytes(64);
