@@ -6,7 +6,7 @@ const values = @import("values.zig");
 const Capability = @import("caps.zig").Capability;
 
 /// The vocabulary level these tables were generated from.
-pub const level: u32 = 2;
+pub const level: u32 = 3;
 
 /// Operations: the record tags of a batch.
 pub const Operation = enum(u32) {
@@ -92,12 +92,63 @@ pub const Element = enum(u32) {
     box = 1,
     /// A string, drawn as text (never markup).
     text = 2,
+    /// A form: groups the controls under it; a submitting button in it, or Enter in one of its
+    /// single-line inputs, sends its submit event.
+    form = 3,
+    /// A button around its label: sends a click when clickable, or its form's submit when it
+    /// submits; neither while disabled or pending.
+    button = 4,
+    /// A single-line text input; its text is the value the producer writes (rule of ownership:
+    /// docs/VIEW.md, section 14).
+    text_input = 5,
+    /// A multi-line text input; its text is the value the producer writes.
+    text_area = 6,
+    /// A checkbox with its label (the children); its state is `checked`.
+    checkbox = 7,
+    /// An on and off switch with its label (the children); its state is `checked`.
+    @"switch" = 8,
+    /// A group of radio choices: its children are options, its state the `value` of the one
+    /// chosen.
+    radio_group = 9,
+    /// A choice of one option out of a list: its children are options, its state the `value` of
+    /// the one chosen.
+    select = 10,
+    /// One choice of a select or radio group: its text is its label, its `value` what a change
+    /// and a submit carry.
+    option = 11,
 
     /// What a node of the element holds.
     pub fn content(e: Element) Content {
         return switch (e) {
             .box => .children,
             .text => .text,
+            .form => .children,
+            .button => .children,
+            .text_input => .text,
+            .text_area => .text,
+            .checkbox => .children,
+            .@"switch" => .children,
+            .radio_group => .children,
+            .select => .children,
+            .option => .text,
+        };
+    }
+
+    /// The element a reader without this one draws in its place (`null`: the element is one
+    /// every reader has).
+    pub fn fallback(e: Element) ?Element {
+        return switch (e) {
+            .box => null,
+            .text => null,
+            .form => .box,
+            .button => .box,
+            .text_input => .text,
+            .text_area => .text,
+            .checkbox => .box,
+            .@"switch" => .box,
+            .radio_group => .box,
+            .select => .box,
+            .option => .text,
         };
     }
 };
@@ -144,6 +195,22 @@ pub const Role = enum(u32) {
     button = 0,
     /// A message that needs attention, such as a failure shown in place.
     alert = 1,
+    /// A text input, single-line or multi-line.
+    textbox = 2,
+    /// A checkbox.
+    checkbox = 3,
+    /// An on and off switch.
+    @"switch" = 4,
+    /// A group of radio choices.
+    radiogroup = 5,
+    /// One radio choice.
+    radio = 6,
+    /// A select: one choice out of a list.
+    combobox = 7,
+    /// One choice of a select.
+    option = 8,
+    /// A form.
+    form = 9,
 };
 
 /// How the host answered a command, in a guest's response record.
@@ -163,6 +230,17 @@ pub const Outcome = enum(u32) {
     /// The server answered with an error status: the body is the status (an integer), then a
     /// message (UTF-8).
     status = 5,
+};
+
+/// When a text input reports its value to the page.
+pub const Report = enum(u32) {
+    /// Only in its form's submit (the default).
+    submit = 0,
+    /// When the user is done with it: the focus leaves it, or Enter in a single-line input,
+    /// after an edit.
+    done = 1,
+    /// After every edit.
+    edit = 2,
 };
 
 /// A length: a unit and a finite number, not negative.
@@ -220,6 +298,34 @@ pub const Property = enum(u32) {
     text_color = 43,
     /// The border color.
     border_color = 45,
+    /// A control's name, unique among the controls of its form: what its field in a submit is
+    /// called.
+    name = 47,
+    /// A select's or radio group's chosen option (that option's `value`), as the producer
+    /// writes it; an option's value.
+    value = 49,
+    /// A checkbox's or switch's state, as the producer writes it (off when absent).
+    checked = 51,
+    /// The edit count of the control the producer last saw (0 when absent): its writes to the
+    /// control's value are based on it.
+    edits = 53,
+    /// A control or button the user cannot use or focus.
+    disabled = 55,
+    /// A text input the user can focus and select in but not edit.
+    read_only = 57,
+    /// A control the user is told must be filled in (shown; the page decides what a submit
+    /// without it means).
+    required = 59,
+    /// The hint a text input shows while it is empty.
+    placeholder = 61,
+    /// The most characters (Unicode scalar values) the user can give a text input.
+    max_length = 63,
+    /// A button shown busy: it sends nothing until the producer clears it.
+    pending = 65,
+    /// A button that submits its form instead of sending a click.
+    submits = 67,
+    /// When a text input reports its value to the page (`submit` when absent).
+    report = 69,
 };
 
 /// A property with its value, typed as the vocabulary says.
@@ -247,10 +353,31 @@ pub const Prop = union(Property) {
     background: Color,
     text_color: Color,
     border_color: Color,
+    name: []const u8,
+    value: []const u8,
+    checked: bool,
+    edits: u32,
+    disabled: bool,
+    read_only: bool,
+    required: bool,
+    placeholder: []const u8,
+    max_length: u32,
+    pending: bool,
+    submits: bool,
+    report: Report,
 };
 
 /// Events: the record tags of an event sequence.
 pub const Event = enum(u32) {
     /// The node was clicked or activated.
     click = 1,
+    /// A text input's value as its report mode says: the input's edit count (an integer), then
+    /// the value (the rest).
+    value = 3,
+    /// The user changed a checkbox, switch, radio group or select: its edit count (an integer),
+    /// then its new state (docs/VIEW.md, section 14).
+    change = 5,
+    /// The user submitted a form: how many named controls it has, then each in tree order: its
+    /// node id, its name (a string), its edit count and its state.
+    submit = 7,
 };

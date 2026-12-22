@@ -115,11 +115,19 @@ committed so that tools without Zig can use it.
 ## The vocabulary
 
 `src/vocab.zig` is generated from `crates/rweb-view/vocabulary.json` by `tools/vocab.zig`:
-elements, properties and their typed values, events, commands and outcomes. Regenerating it
-is the whole update when the vocabulary grows; `zig build check` fails until then. A property
-whose type the generator does not know is written as raw bytes (`values.Raw`).
+elements and their fallbacks, properties and their typed values, events, commands and outcomes.
+Regenerating it is the whole update when the vocabulary grows by elements and properties of
+known types; `zig build check` fails until then. A property whose type the generator does not
+know is written as raw bytes (`values.Raw`), and a rule about where an element may be is written
+by hand, in `Tree.check`.
 
 ## What it does not do
+
+It reads no event of a control. A page can draw forms and controls (`.form`, `.text_input`,
+`.checkbox`, ...), placed and named as a reader requires, but a control's value, its changes and
+a form's submit (`docs/VIEW.md`, section 14) are passed over, and only `click` reaches the page.
+So the page never hears of an edit: a value it writes to a control the user has changed is
+dropped by the reader, and an edit count (`.edits`) other than 0 is an error in the page.
 
 It calls no server functions: a `call` request is written as the contract says (`Request.call`),
 but the function's schema hash comes in the page's input, which the rweb server writes as

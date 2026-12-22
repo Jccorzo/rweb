@@ -110,6 +110,7 @@ fn typedProp(arena: std.mem.Allocator, name: []const u8, text: []const u8) !voca
             const v: T = switch (T) {
                 []const u8 => try unquote(arena, text),
                 bool => std.mem.eql(u8, text, "true"),
+                u32 => try std.fmt.parseInt(u32, text, 10),
                 vocab.Length => blk: {
                     const unit_at = std.mem.indexOfAny(u8, text, "abcdefghijklmnopqrstuvwxyz").?;
                     break :blk .{
@@ -248,6 +249,10 @@ fn writeValue(w: *std.Io.Writer, tag: u32, value: []const u8) !void {
             switch (T) {
                 []const u8 => try writeQuoted(w, value),
                 bool => try w.writeAll(if (value[0] == 1) "true" else "false"),
+                u32 => {
+                    var r = wire.Reader.init(value);
+                    try w.print("{d}", .{try r.integer()});
+                },
                 vocab.Length => {
                     const n: f32 = @bitCast(std.mem.readInt(u32, value[1..5], .little));
                     const unit = std.enums.fromInt(vocab.Unit, value[0]).?;
@@ -280,6 +285,7 @@ fn dump(arena: std.mem.Allocator, tree: *const view.Tree) ![]const []const u8 {
         try w.splatByteAll(' ', 2 * item.depth);
         const element = std.enums.fromInt(vocab.Element, n.element).?;
         try w.print("{d} {s}", .{ item.id, @tagName(element) });
+        if (element.fallback()) |f| try w.print(" fallback={s}", .{@tagName(f)});
         for (n.props) |p| {
             try w.writeByte(' ');
             try writeValue(w, p.tag, p.value);
@@ -301,7 +307,7 @@ fn dump(arena: std.mem.Allocator, tree: *const view.Tree) ![]const []const u8 {
 
 // ---- the view vectors -----------------------------------------------------------------------
 
-const view_vectors = [_][]const u8{ "01-every-value.json", "02-patches.json", "03-unknowns.json", "04-refused.json" };
+const view_vectors = [_][]const u8{ "01-every-value.json", "02-patches.json", "03-unknowns.json", "04-refused.json", "07-controls.json" };
 
 test "every operation's text is written as its bytes" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
@@ -346,8 +352,7 @@ test "a canonical step's tree encodes as exactly its bytes, and each patch leave
             var known = true;
             for (records.array.items) |pair| {
                 const text = pair.array.items[0].string;
-                if (std.mem.indexOfScalar(u8, text, '?') != null or std.mem.indexOf(u8, text, "x\"") != null or
-                    std.mem.indexOf(u8, text, "fallback=") != null) known = false;
+                if (std.mem.indexOfScalar(u8, text, '?') != null or std.mem.indexOf(u8, text, "x\"") != null) known = false;
             }
             if (!known) break; // the rest of the file builds on this step
             const is_snapshot = std.mem.eql(u8, str(step, "kind"), "snapshot");
@@ -381,6 +386,43 @@ test "a canonical step's tree encodes as exactly its bytes, and each patch leave
     }
     try testing.expect(canonical >= 4);
     try testing.expect(dumps >= 12);
+}
+
+test "the page's tree refuses each arrangement of controls the vector's reader refuses" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const steps = (try load(arena, "07-controls.json")).object.get("steps").?.array.items;
+    var refused: usize = 0;
+    for (steps) |step| {
+        const e = step.object.get("error") orelse continue;
+        var tree = view.Tree.init(arena, .{});
+        for ([_]Value{ steps[0], step }) |s| {
+            for (s.object.get("records").?.array.items) |pair| try applyOp(arena, &tree, pair.array.items[0].string);
+        }
+        const code = str(e, "code");
+        const want: view.TreeCheck = if (std.mem.eql(u8, code, "misplaced")) error.Misplaced else if (std.mem.eql(u8, code, "duplicate_name")) error.DuplicateName else return error.UnknownCode;
+        testing.expectError(want, tree.check()) catch |err| {
+            std.debug.print("{s}\n", .{str(step, "name")});
+            return err;
+        };
+        refused += 1;
+    }
+    try testing.expect(refused >= 5);
+}
+
+test "a control's event is one this SDK passes over, with its node" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const v = try load(arena, "08-control-events.json");
+    for (v.object.get("events").?.array.items) |e| {
+        var r = wire.Reader.init(try hex(arena, str(e, "bytes")));
+        const event = try guest.readEvent(try r.record());
+        try testing.expect(r.atEnd());
+        try testing.expectEqual(@backingInt(std.meta.stringToEnum(vocab.Event, str(e, "event")).?), event.other.tag);
+        try testing.expectEqual(num(e, "node"), event.other.node);
+    }
 }
 
 test "events are read with their node" {
@@ -501,7 +543,7 @@ test "each input record and response is read" {
         try testing.expectEqual(guest.input_tags.start, rec.tag);
         const s = try guest.readStart(rec.payload);
         try testing.expectEqual(@as(u32, 1), s.contract);
-        try testing.expectEqual(@as(u32, 2), s.level);
+        try testing.expectEqual(vocab.level, s.level);
         try testing.expectEqualStrings("https://example.com", s.origin);
         try testing.expectEqualStrings("/orders/{id}/actions", s.route);
         try testing.expectEqualStrings("/orders/7/actions", s.path);

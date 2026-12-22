@@ -106,6 +106,14 @@ pub fn generate(gpa: std.mem.Allocator, json: []const u8) GenError![]const u8 {
     for (elements) |e| {
         try w.print("            .{f} => .{f},\n", .{ std.zig.fmtIdP(try name(e)), std.zig.fmtIdP(try string(try field(try object(e), "content"))) });
     }
+    try w.writeAll("        };\n    }\n\n    /// The element a reader without this one draws in its place (`null`: the element is one\n    /// every reader has).\n    pub fn fallback(e: Element) ?Element {\n        return switch (e) {\n");
+    for (elements) |e| {
+        if ((try object(e)).get("fallback")) |f| {
+            try w.print("            .{f} => .{f},\n", .{ std.zig.fmtIdP(try name(e)), std.zig.fmtIdP(try string(f)) });
+        } else {
+            try w.print("            .{f} => null,\n", .{std.zig.fmtIdP(try name(e))});
+        }
+    }
     try w.writeAll("        };\n    }\n};\n\n");
 
     // Enumerated values.
@@ -155,6 +163,7 @@ pub fn generate(gpa: std.mem.Allocator, json: []const u8) GenError![]const u8 {
 fn zigType(gpa: std.mem.Allocator, ty: []const u8) GenError![]const u8 {
     if (std.mem.eql(u8, ty, "string")) return "[]const u8";
     if (std.mem.eql(u8, ty, "bool")) return "bool";
+    if (std.mem.eql(u8, ty, "count")) return "u32";
     if (std.mem.eql(u8, ty, "length")) return "Length";
     if (std.mem.eql(u8, ty, "color")) return "Color";
     if (std.mem.startsWith(u8, ty, "enum:")) {

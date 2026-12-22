@@ -21,6 +21,12 @@ pub const Limits = struct {
     max_nodes: u32 = 20_000,
     max_text_bytes: usize = 1 << 20,
     max_value_bytes: usize = 16 << 10,
+    /// The text of one text input.
+    max_input_bytes: usize = 64 << 10,
+    /// The options of one select or radio group.
+    max_options: u32 = 1024,
+    /// The controls with a name in one form.
+    max_form_controls: u32 = 1024,
     max_tree_bytes: usize = 16 << 20,
     max_ops: u32 = 131_072,
     max_batch_bytes: usize = 16 << 20,
@@ -151,6 +157,8 @@ pub fn encodeValue(prop: vocab.Prop, buf: *[5]u8, limits: Limits) ValueError![]c
             } else if (T == bool) {
                 buf[0] = @intFromBool(v);
                 return buf[0..1];
+            } else if (T == u32) {
+                return wire.encodeInteger(buf, v);
             } else if (T == vocab.Length) {
                 if (!std.math.isFinite(v.value) or std.math.signbit(v.value)) return error.BadValue;
                 const unit = @backingInt(v.unit);
@@ -186,11 +194,48 @@ pub const TreeError = error{
     TooManyNodes,
     TextTooLong,
     PropertyTwice,
+    /// A text input's text longer than `max_input_bytes`.
+    InputTooLong,
+    /// An edit count over the user's edits this side has heard of: none, since the SDK reads no
+    /// event of a control.
+    EditsAhead,
     OutOfMemory,
 } || ValueError;
 
 /// What `Tree.check` finds wrong with a whole tree.
-pub const TreeCheck = error{ Unattached, TooDeep, TreeTooLarge, OutOfMemory };
+pub const TreeCheck = error{
+    Unattached,
+    TooDeep,
+    TreeTooLarge,
+    /// An option outside a select or radio group, or something else in one; a form in a form; a
+    /// button or control in a button, checkbox or switch.
+    Misplaced,
+    TooManyOptions,
+    TooManyControls,
+    /// Two controls of one form with one name.
+    DuplicateName,
+    OutOfMemory,
+};
+
+fn isOne(element: u32, comptime of: []const vocab.Element) bool {
+    inline for (of) |e| {
+        if (@backingInt(e) == element) return true;
+    }
+    return false;
+}
+
+/// The elements that hold a value the user changes.
+const controls = [_]vocab.Element{ .text_input, .text_area, .checkbox, .@"switch", .radio_group, .select };
+/// The controls that hold options.
+const lists = [_]vocab.Element{ .radio_group, .select };
+/// The elements whose content is their label.
+const labels = [_]vocab.Element{ .button, .checkbox, .@"switch" };
+
+/// The tag of the fallback the element `tag` declares (0: none).
+fn fallbackTag(tag: u32) u32 {
+    const element = std.enums.fromInt(vocab.Element, tag) orelse return 0;
+    return if (element.fallback()) |f| @backingInt(f) else 0;
+}
 
 /// Whether the property `tag` holds a string.
 fn isString(tag: u32) bool {
@@ -268,7 +313,7 @@ pub const Tree = struct {
         if (t.next_id == 0) return error.TooManyNodes; // every id was used
         const id = t.next_id;
         try t.nodes.ensureUnusedCapacity(t.gpa, 1);
-        try t.patch.create(id, @backingInt(element), 0);
+        try t.patch.create(id, @backingInt(element), fallbackTag(@backingInt(element)));
         t.nodes.putAssumeCapacityNoClobber(id, .{
             .element = @backingInt(element),
             .content = element.content(),
@@ -287,6 +332,7 @@ pub const Tree = struct {
         var n: usize = 0;
         for (props, 0..) |p, i| {
             const tag = @backingInt(std.meta.activeTag(p));
+            if (p == .edits and p.edits != 0) return error.EditsAhead;
             for (props[0..i]) |q| {
                 if (@backingInt(std.meta.activeTag(q)) == tag) return error.PropertyTwice;
             }
@@ -355,6 +401,7 @@ pub const Tree = struct {
         const node = t.nodes.getPtr(id) orelse return error.NoSuchNode;
         if (node.content != .text) return error.NotText;
         if (s.len > t.limits.max_text_bytes) return error.TextTooLong;
+        if (isOne(node.element, &.{ .text_input, .text_area }) and s.len > t.limits.max_input_bytes) return error.InputTooLong;
         if (!std.unicode.utf8ValidateSlice(s)) return error.InvalidUtf8;
         if (std.mem.eql(u8, node.text.items, s)) return;
         try node.text.ensureTotalCapacity(t.gpa, s.len);
@@ -446,13 +493,18 @@ pub const Tree = struct {
 
     /// What a reader checks of the whole tree after a batch (`docs/VIEW.md`, section 3): every
     /// node is reachable from the root (or the tree is empty), none is deeper than
-    /// `max_depth` levels, and its text and string values fit `max_tree_bytes`.
+    /// `max_depth` levels, its text and string values fit `max_tree_bytes`, and forms, controls
+    /// and options are where they may be, each form's names different.
     pub fn check(t: *const Tree) TreeCheck!void {
         if (t.root == 0) return if (t.nodes.count() == 0) {} else error.Unattached;
-        const Item = struct { id: NodeId, level: u32 };
+        const Item = struct { id: NodeId, level: u32, in_form: bool = false, in_label: bool = false, in_list: bool = false };
         var stack: std.ArrayList(Item) = .empty;
         defer stack.deinit(t.gpa);
         try stack.append(t.gpa, .{ .id = t.root, .level = 1 });
+        // The names of the form being walked: forms do not nest, and the walk ends one before
+        // it meets the next.
+        var names: std.StringHashMapUnmanaged(void) = .empty;
+        defer names.deinit(t.gpa);
         var reached: usize = 0;
         var strings: usize = 0;
         while (stack.pop()) |item| {
@@ -464,7 +516,25 @@ pub const Tree = struct {
                 if (isString(p.tag)) strings += p.value.len;
             }
             if (strings > t.limits.max_tree_bytes) return error.TreeTooLarge;
-            for (node.children.items) |c| try stack.append(t.gpa, .{ .id = c, .level = item.level + 1 });
+            const form = isOne(node.element, &.{.form});
+            const control = isOne(node.element, &controls);
+            const list = isOne(node.element, &lists);
+            if (item.in_list != isOne(node.element, &.{.option})) return error.Misplaced;
+            if (form and item.in_form) return error.Misplaced;
+            if (item.in_label and (control or isOne(node.element, &.{.button}))) return error.Misplaced;
+            if (list and node.children.items.len > t.limits.max_options) return error.TooManyOptions;
+            if (form) names.clearRetainingCapacity();
+            if (control and item.in_form) if (node.find(@backingInt(vocab.Property.name))) |at| {
+                if ((try names.getOrPut(t.gpa, node.props.items[at].value)).found_existing) return error.DuplicateName;
+                if (names.count() > t.limits.max_form_controls) return error.TooManyControls;
+            };
+            for (node.children.items) |c| try stack.append(t.gpa, .{
+                .id = c,
+                .level = item.level + 1,
+                .in_form = item.in_form or form,
+                .in_label = item.in_label or isOne(node.element, &labels),
+                .in_list = list,
+            });
         }
         if (reached != t.nodes.count()) return error.Unattached;
     }
@@ -492,7 +562,7 @@ pub const Tree = struct {
         defer encoded.deinit(t.gpa);
         while (stack.pop()) |item| {
             const node = t.nodes.getPtr(item.id).?;
-            try out.create(item.id, node.element, 0);
+            try out.create(item.id, node.element, fallbackTag(node.element));
             if (node.props.items.len > 0) {
                 encoded.clearRetainingCapacity();
                 for (node.props.items) |p| try encoded.append(t.gpa, .{ .tag = p.tag, .value = p.value });
@@ -517,10 +587,14 @@ pub const Tree = struct {
         return b.w.bytes.toOwnedSlice(gpa);
     }
 
-    /// Creates a node with a chosen `id` (at least every id used before): for replaying a
-    /// batch someone else wrote, such as a conformance vector. Pages use `create`.
+    /// Creates a node with a chosen `id` that no node has: for replaying a batch someone else
+    /// wrote, such as a conformance vector. Pages use `create`, which goes on past every id.
     pub fn createWithId(t: *Tree, id: NodeId, element: vocab.Element) TreeError!void {
-        if (id == 0 or id < t.next_id) return error.NoSuchNode;
+        if (id == 0 or t.contains(id)) return error.NoSuchNode;
+        const next = t.next_id;
+        defer if (t.next_id != 0) {
+            t.next_id = @max(t.next_id, next);
+        };
         t.next_id = id;
         _ = try t.create(element);
     }
@@ -636,4 +710,68 @@ test "a whole tree is checked as a reader checks it" {
     try t.check();
     try t.append(b, a);
     try testing.expectError(error.TooDeep, t.check());
+}
+
+test "forms and options are checked as a reader checks them" {
+    var t = Tree.init(testing.allocator, .{ .max_input_bytes = 4, .max_options = 1, .max_form_controls = 2 });
+    defer t.deinit();
+    const root = try t.create(.box);
+    try t.setRoot(root);
+    // Two forms may use one name; one form may not.
+    const form = try t.create(.form);
+    try t.append(root, form);
+    const other = try t.create(.form);
+    try t.append(root, other);
+    const a = try t.create(.text_input);
+    try t.append(form, a);
+    try t.set(a, &.{.{ .name = "a" }});
+    const b = try t.create(.checkbox);
+    try t.append(other, b);
+    try t.set(b, &.{.{ .name = "a" }});
+    try t.check();
+    try t.append(form, b);
+    try testing.expectError(error.DuplicateName, t.check());
+    try t.set(b, &.{.{ .name = "b" }});
+    try t.check();
+    // The bounds: text, named controls, options.
+    try t.setText(a, "four");
+    try testing.expectError(error.InputTooLong, t.setText(a, "fives"));
+    const c = try t.create(.select);
+    try t.append(form, c);
+    try t.check();
+    try t.set(c, &.{.{ .name = "c" }});
+    try testing.expectError(error.TooManyControls, t.check());
+    try t.clear(c, &.{.name});
+    const one = try t.create(.option);
+    try t.append(c, one);
+    try t.check();
+    const two = try t.create(.option);
+    try t.append(c, two);
+    try testing.expectError(error.TooManyOptions, t.check());
+    // An option belongs in a list, and nothing else does.
+    try t.append(root, two);
+    try testing.expectError(error.Misplaced, t.check());
+    try t.remove(two);
+    try t.remove(one);
+    try t.append(c, b);
+    try testing.expectError(error.Misplaced, t.check());
+    // No form in a form, no control in a label.
+    try t.append(form, b);
+    try t.append(form, other);
+    try testing.expectError(error.Misplaced, t.check());
+    try t.append(root, other);
+    try t.check();
+    try t.append(b, a);
+    try testing.expectError(error.Misplaced, t.check());
+}
+
+test "a page that hears no edit cannot write over one" {
+    var t = Tree.init(testing.allocator, .{});
+    defer t.deinit();
+    const input = try t.create(.text_input);
+    try t.setRoot(input);
+    try t.set(input, &.{.{ .edits = 0 }});
+    const before = t.pendingPatch().len;
+    try testing.expectError(error.EditsAhead, t.set(input, &.{.{ .edits = 1 }}));
+    try testing.expectEqual(before, t.pendingPatch().len);
 }
