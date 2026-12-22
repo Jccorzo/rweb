@@ -168,4 +168,4 @@ In an ordinary browser such a page is its HTML first frame, and nothing on it re
 unless the HTML loads the wasm shell ([`WEB.md`](WEB.md)). The shell then does what the desktop
 browser does, by the same code, over the same requests: the server needs nothing more in the
 exchange, only the shell's files and the boot data that says it runs the page (`PROTOCOL.md`,
-sections 3.2 and 3.3). The Rust server's HTML loads it; the TypeScript one's does not.
+sections 3.2 and 3.3). The HTML of both servers loads it, when they are given the shell's files.

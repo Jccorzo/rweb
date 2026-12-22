@@ -53,7 +53,7 @@ pub fn order_actions(id: u64, window: &mut Window, cx: &mut App) -> Div {
 | `apps/rweb-browser` | The desktop browser on GPUI: tabs, history across origins with scroll restore, a URL bar with security state and retry, permission prompts in the chrome with revocable grant pills, find and copy, a devtools drawer (what produces the page and where its guest module came from, transfers, memory, GPU, diagnostics, console, cookies), an in-memory cookie jar per process, a tab router that sends HTML answers through the HTML fallback policy (set on the command line) and hands a sign-in back to the Rust page with its session, HTML pages in WebKit web views over the page area on macOS with an engine badge in the URL bar, links' pages, of documents and of interactive pages, fetched ahead from the page's own origin when the pointer rests on them (`--no-fetch-ahead` turns it off) and drawn at once when followed, connections opened ahead to another origin the user may go to (`--no-connect-ahead` turns it off), `--smoke`. Documents and scenes come as their data, interactive pages run as their guest modules, a page whose guest cannot run shows its first frame, not interactive, with why, a page whose logic stays on its server runs with no module at all, and a stream of another protocol major shows a page saying whether the site or the browser is out of date. The window needs feature `gpui`. See [`docs/BROWSER.md`](docs/BROWSER.md). | built |
 | `crates/rweb-host` | The guest host's core, without an engine: the guest lifecycle and its one mover, the limits, the interface checks (also read from a module's bytes), the driver that runs a guest page with the queue of what the user did meanwhile, the rules by which a page is driven by its server, and the view reader. The client runtime and the wasm shell both use it. Builds for `wasm32-unknown-unknown`. See [`docs/GUEST.md`](docs/GUEST.md). | built |
 | `apps/rweb-wasm-shell` | The WebAssembly shell that makes interactive pages interactive in ordinary browsers: a small host that takes over the first frame in the server's HTML, runs the page's guest module with the browser's WebAssembly in a dedicated worker, or exchanges events with the server that keeps the page's logic, applies the view batches to the DOM in place and carries out the page's requests with `fetch`. See [`docs/WEB.md`](docs/WEB.md). | built |
-| `sdk/typescript` | A second implementation of the view format's producer side, in TypeScript for Node, with no runtime dependencies: its tables generated from the vocabulary file, elements to build a tree with, canonical snapshots, the producer's patches between two trees, the retained tree, the text forms, the same HTML, frame streams at protocol major 2 with the first frame as a zstd frame, negotiation as the Rust server does it, route patterns with checked parameters, and a site served by Node's own `http` module. A page's logic runs in it too, as plain functions over a state: it is the second server that drives pages (events, a bounded table of open pages, answers that come in parts), so the desktop browser opens such a page and clicks through it with no module and nothing of its own changed. Checked against the conformance vectors, against the Rust producer on generated trees, and against the Rust server on one page written for both. Ordinary browsers show its pages' HTML, not interactive. See [`sdk/typescript/README.md`](sdk/typescript/README.md). | built |
+| `sdk/typescript` | A second implementation of the view format's producer side, in TypeScript for Node, with no runtime dependencies: its tables generated from the vocabulary file, elements to build a tree with, canonical snapshots, the producer's patches between two trees, the retained tree, the text forms, the same HTML, frame streams at protocol major 2 with the first frame as a zstd frame, negotiation as the Rust server does it, route patterns with checked parameters, and a site served by Node's own `http` module. A page's logic runs in it too, as plain functions over a state: it is the second server that drives pages (events, a bounded table of open pages, answers that come in parts), so the desktop browser opens such a page and clicks through it with no module and nothing of its own changed. Checked against the conformance vectors, against the Rust producer on generated trees, and against the Rust server on one page written for both. Given the wasm shell's files, its HTML loads them and an ordinary browser runs those pages too; without them it shows their HTML, not interactive. See [`sdk/typescript/README.md`](sdk/typescript/README.md). | built |
 | `tools/rweb-shell-build` | Builds the shell's served files (wasm-bindgen as a library) and its loader, with the worker's source written into it. | built |
 | `tools/rweb-guest-build` | Builds an app's guest module (its client build for `wasm32-unknown-unknown`) and prints its hash, the identity of the app build it belongs to, and its size. | built |
 | `sdk/zig` | A guest SDK in Zig, written from the guest contract and the view format alone: records with every length checked, a retained tree whose changes are a call's patch, requests and answers, the entry points, the self-description written by its build, tables generated from the vocabulary file. Tested against the shared conformance vectors. See [`sdk/zig/README.md`](sdk/zig/README.md). | built |
@@ -139,6 +139,9 @@ cd sdk/typescript && npm ci --ignore-scripts && npm run build && cd ../..
 PORT=8080 node examples/node-pages/dist/server.js
 cargo run -p rweb-browser --features gpui -- localhost:8080/basket
 ```
+
+With `RWEB_SHELL_DIR` naming the wasm shell's files ([`docs/WEB.md`](docs/WEB.md)) `/basket` and
+`/note` run in an ordinary browser as well.
 
 `tests/fixture-server` and `tests/fixture-client` compile one small app (`tests/fixture-app`)
 as a server build and as a client build, and test the macros' output in both.
@@ -240,11 +243,12 @@ zig fmt --check sdk/zig examples/zig-guest
 ```
 
 The wasm shell's browser glue is checked in headless Chrome, locally (CI has no browser), after
-building the example server, its guest module, the Zig guest example's server and the shell's
-files as `docs/WEB.md` says:
+building the example server, its guest module, the Zig guest example's server, the TypeScript
+example and the shell's files as `docs/WEB.md` says:
 
 ```sh
 cargo build --release -p rweb-example-orders -p rweb-example-zig-guest
+(cd sdk/typescript && npm ci --ignore-scripts && npm run build)
 cargo run --release -p rweb-bench -- --shell-check --shell-dir target/rweb-shell
 ```
 

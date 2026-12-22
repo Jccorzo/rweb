@@ -31,12 +31,14 @@ import {
   plainFrames,
   PURPOSE_AHEAD,
   requestMode,
+  SHELL_PREFIX,
   VARY_PAGE,
   type Capability,
   type Representation,
 } from "./protocol.js";
 import { isText, one, pageRequest, plain, type Answer, type SiteRequest } from "./request.js";
 import { compareSpecificity, MAX_PARAM_BYTES, percentDecode, RoutePattern } from "./routes.js";
+import { ShellFiles, type ShellAssets } from "./shell.js";
 import type { ZstdMethod } from "./zstd.js";
 
 /** What a page's render function gets: the request's path and its route values. */
@@ -71,7 +73,9 @@ export interface SiteOptions {
   readonly origin?: string;
   /** Whether to answer fetches ahead of a navigation (`X-Rweb-Purpose: ahead`) or decline them with `503`. Served by default. */
   readonly fetchAhead?: "serve" | "decline";
-  /** How first frames are compressed: by Node's zstd when it has one (`auto`, the default) or always as raw blocks. For a client that asked for plain frames, whether the answer as a whole may be. */
+  /** The wasm shell's files (`ShellAssets.fromDir`): the HTML of a page with logic then loads them, and an ordinary browser runs the page. Without them (the default) no page has a script. */
+  readonly shell?: ShellAssets | undefined;
+  /** How first frames are compressed: by Node's zstd when it has one (`auto`, the default) or always as raw blocks. For a client that asked for plain frames, whether the answer as a whole may be; and whether the shell's files are. */
   readonly zstd?: "auto" | ZstdMethod;
   /** Where a page's failure to render goes (once per route). `console.error` by default. */
   readonly log?: (message: string) => void;
@@ -125,8 +129,9 @@ export class Site {
   private readonly pages: BoundPage[];
   /** What was logged once already. */
   private readonly said = new Set<string>();
-  private readonly options: Required<Omit<SiteOptions, "origin" | "pageLimits" | "clock">> & { origin: string | undefined; pageLimits: PageLimits };
+  private readonly options: Required<Omit<SiteOptions, "origin" | "pageLimits" | "clock" | "shell">> & { origin: string | undefined; pageLimits: PageLimits };
   private readonly open: Instances;
+  private readonly shell: ShellFiles | undefined;
 
   /** A site of `pages`. A bad route pattern, or two pages on one pattern, is a `SiteError`. */
   constructor(pages: readonly (Page | AnyLivePage)[], options: SiteOptions = {}) {
@@ -147,6 +152,7 @@ export class Site {
       limits: options.limits ?? DEFAULT_LIMITS,
       pageLimits: { ...DEFAULT_PAGE_LIMITS, ...options.pageLimits },
     };
+    this.shell = options.shell === undefined ? undefined : new ShellFiles(options.shell, this.options.zstd);
     this.open = new Instances({ limits: this.options.limits, pageLimits: this.options.pageLimits, clock: options.clock });
   }
 
@@ -164,6 +170,7 @@ export class Site {
   async answer(req: SiteRequest): Promise<Answer> {
     const path = req.path;
     if (path === PAGE_PATH) return answerEvents(req, this.open, this.options.pageLimits);
+    if (this.shell !== undefined && path.startsWith(SHELL_PREFIX)) return this.shell.answer(req);
     if (path.startsWith(PATH_PREFIX) || path === PATH_PREFIX.slice(0, -1)) return plain(404, "not found", false);
     return this.page(req, path);
   }
@@ -347,7 +354,13 @@ export class Site {
       render = () => p.render(started.state);
     }
     // A page here has no document: its Markdown is empty, its HTML holds its first frame.
-    const text = repr === "html" ? pageHtml(this.firstFrame(page, render)?.tree, { path, origin: this.options.origin }) : documentMarkdown({ blocks: [] });
+    let text: string;
+    if (repr === "html") {
+      const frame = this.firstFrame(page, render);
+      // Something runs the page when it has logic. It is not started here: HTML is read by programs that never run it.
+      const shell = this.shell === undefined || !isLive(p) ? undefined : { assets: this.shell.assets, route: ctx.route, capabilities: page.capabilities, frame: frame?.bytes };
+      text = pageHtml(frame?.tree, { path, origin: this.options.origin, shell });
+    } else text = documentMarkdown({ blocks: [] });
     return { status: 200, headers: [["content-type", contentType(repr)], ["vary", VARY_PAGE]], body: head ? new Uint8Array() : encoder.encode(text) };
   }
 }

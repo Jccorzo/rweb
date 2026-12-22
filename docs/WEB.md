@@ -21,7 +21,9 @@ RWEB_SHELL_DIR=target/rweb-shell cargo run -p rweb-example-orders
 ```
 
 In a server of your own: `ServerConfig::default().with_shell(ShellAssets::from_dir(dir)?)` and
-`.with_guest(GuestModule::from_path(file, &bundle)?)` (`docs/SERVER.md`).
+`.with_guest(GuestModule::from_path(file, &bundle)?)` (`docs/SERVER.md`). In one written in
+TypeScript, whose pages with logic run on the server: `new Site(pages, { shell:
+ShellAssets.fromDir(dir) })` ([`sdk/typescript`](../sdk/typescript/README.md)).
 
 ## Which pages load it
 
@@ -509,7 +511,8 @@ model have unit tests; the rules both clients share are tested in
 request, read only as far as the name; handed over once; given up when the shell fails, or the page
 is left before or after the name is in) is tested in Node, with the browser's objects in the test's
 hand: `node --test apps/rweb-wasm-shell/js/boot.test.mjs`. The server's side is tested in `crates/rweb-server/tests/guest_module.rs`
-and `examples/orders/tests/shell.rs`.
+and `examples/orders/tests/shell.rs`; the TypeScript server's in `sdk/typescript/test/shell.test.ts`,
+and both write the pages of `crates/rweb-server/vectors/shell.json`.
 
 The browser glue is checked in headless Chrome: `cargo run --release -p rweb-bench --
 --shell-check --shell-dir target/rweb-shell` (after building the example server, the guest and
@@ -549,6 +552,9 @@ guest example's server
 (`examples/zig-guest`, `cargo build --release -p rweb-example-zig-guest`; `--zig-server` names
 another binary): its page has no first frame in its HTML, the guest draws it, counts and resets
 clicks with the store answering, and adds, moves and removes rows that stay the same DOM nodes.
+Last, the pages written in TypeScript (`examples/node-pages`, built with `npm run build` in
+`sdk/typescript`; `--node-server` names another script, `RWEB_NODE` the `node` that runs it): the
+basket's page counts a click and takes what is typed in its form, in the nodes that server wrote.
 It skips, saying
 so, when Chrome is not installed. CI does not run it (no browser there). It has been run only in
 Chrome; other browsers are not checked by any tool here.

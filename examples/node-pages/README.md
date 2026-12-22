@@ -23,12 +23,21 @@ PORT=8080 node examples/node-pages/dist/server.js
 cargo run -p rweb-browser --features gpui -- localhost:8080/basket
 ```
 
+With the wasm shell's files, built as [`docs/WEB.md`](../../docs/WEB.md) says, the pages with logic
+run in an ordinary browser too:
+
+```sh
+RWEB_SHELL_DIR=target/rweb-shell PORT=8080 node examples/node-pages/dist/server.js
+# then open http://127.0.0.1:8080/basket
+```
+
 | Variable | What it sets | Default |
 |---|---|---|
 | `PORT`, `HOST` | where it listens; port 0 is any free one, which it prints | `0`, `127.0.0.1` |
 | `RWEB_MAX_PAGES` | how many pages may be open at once | 1024 |
 | `RWEB_IDLE_MS` | how long a page may be idle before it ends, in milliseconds | 10 minutes |
 | `RWEB_ZSTD=raw` | first frames as raw zstd blocks, also where Node has zstd | Node's zstd |
+| `RWEB_SHELL_DIR` | the folder with the wasm shell's files | none: an ordinary browser gets HTML only |
 
 ## What it does not do
 
@@ -37,8 +46,9 @@ cargo run -p rweb-browser --features gpui -- localhost:8080/basket
   cookies), not how. Without the cookie the page ends, and says why.
 - **It keeps nothing.** A basket belongs to one open page. Loading the page again starts a new
   one, and so does a restart of the server.
-- **It does nothing in an ordinary browser** but show its pages and follow their links. There they
-  are HTML that does not respond to input.
+- **Without the wasm shell's files it does nothing in an ordinary browser** but show its pages and
+  follow their links. There they are HTML that does not respond to input. `/note` keeps its note
+  there only as long as the page is open, with the shell too.
 - **It is one process, over plain HTTP**, for this machine.
 
 `apps/rweb-browser/tests/node_driven.rs` drives `/basket` in the browser next to the same page

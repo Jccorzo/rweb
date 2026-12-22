@@ -6,8 +6,9 @@
 //! followed; then the page with a form, typed into and submitted. Then the interactive pages
 //! driven by their server ([`driven`]), and a server whose guest loops forever in a click.
 //! Each check prints `ok` or why it failed; any failure fails the run. It writes nothing and
-//! times nothing. Last, the Zig guest example's server (`examples/zig-guest`): a page with no
-//! first frame, whose guest was written in Zig against the guest contract alone.
+//! times nothing. Then the Zig guest example's server (`examples/zig-guest`): a page with no
+//! first frame, whose guest was written in Zig against the guest contract alone. Last, a page
+//! that a server written in TypeScript drives (`examples/node-pages`).
 
 mod driven;
 
@@ -92,12 +93,18 @@ const KEPT: &str = "document.querySelector('main [data-rweb-node]') === __rwebCh
 /// The Zig guest example's page.
 const ZIG_PAGE: &str = "/counter";
 
-/// The servers the checks start: the orders example's binary and the Zig guest example's.
+/// The page of the TypeScript example with a counter and a form.
+const NODE_PAGE: &str = "/basket";
+
+/// The servers the checks start: the orders example's binary, the Zig guest example's, and the
+/// TypeScript example's script.
 pub struct Servers<'a> {
     /// The orders example.
     pub orders: &'a Path,
     /// The Zig guest example.
     pub zig: &'a Path,
+    /// The TypeScript example.
+    pub node: &'a Path,
 }
 
 /// One check's outcome.
@@ -179,6 +186,13 @@ pub fn run(
         outcomes.extend(zig(&mut page, &base, guard));
         page.close();
     }
+    {
+        let server = Server::start_node(servers.node, shell_dir)?;
+        let base = format!("http://{}", server.addr());
+        let mut page = open(chrome, tmp, guard)?;
+        outcomes.push(node(&mut page, &base, guard));
+        page.close();
+    }
     let mut ok = true;
     for o in &outcomes {
         match &o.failed {
@@ -225,7 +239,8 @@ fn expect(v: &Value, what: impl FnOnce() -> String) -> Result<()> {
 fn wait_for(c: &mut Chrome, expression: &str) -> Result<()> {
     let deadline = Instant::now() + WAIT;
     loop {
-        let v = c.evaluate(expression, deadline)?;
+        // The last question gets its answer too: what is said then is what the page is like.
+        let v = c.evaluate(expression, deadline + WAIT)?;
         if v == Value::Bool(true) {
             return Ok(());
         }
@@ -930,6 +945,44 @@ fn looping(c: &mut Chrome, base: &str, guard: Duration) -> Vec<Outcome> {
 /// The text of the element keyed `key`, as a JavaScript expression.
 fn text_of(key: &str) -> String {
     format!("document.querySelector('[data-rweb-id=\"{key}\"]')?.textContent")
+}
+
+/// The TypeScript example's page, whose logic runs in Node: it goes live in the nodes that server
+/// wrote, a click counts, and its form takes what is typed and is empty again.
+fn node(c: &mut Chrome, base: &str, guard: Duration) -> Outcome {
+    let checked = (|| {
+        load(c, &format!("{base}{NODE_PAGE}"), guard)?;
+        wait_for(
+            c,
+            "performance.getEntriesByName('rweb-interactive').length > 0",
+        )?;
+        click(c, "[data-rweb-id=\"add-one\"]")?;
+        wait_for(c, &format!("{} === 'Clicked 1 times'", text_of("count")))?;
+        click(c, "[data-rweb-id=\"name\"]")?;
+        type_text(c, "Milk")?;
+        click(c, "[data-rweb-id=\"add-item\"]")?;
+        wait_for(
+            c,
+            &format!(
+                "{} === 'ApplesRemoveBreadRemoveMilkRemove' \
+                 && document.querySelector('[data-rweb-id=\"name\"]').value === ''",
+                text_of("items")
+            ),
+        )?;
+        expect(
+            &c.evaluate(
+                "document.querySelector('main [data-rweb-node]') === __rwebCheck.root \
+                 && __rwebCheck.root.isConnected \
+                 && document.querySelector('.rweb-notice') === null",
+                Instant::now() + WAIT,
+            )?,
+            || "the server's nodes are gone, or there is a notice".into(),
+        )
+    })();
+    outcome(
+        "a page driven by a server in TypeScript counts a click and takes a submitted form",
+        checked,
+    )
 }
 
 /// The Zig guest example's page: no first frame in its HTML; the guest draws it, and its

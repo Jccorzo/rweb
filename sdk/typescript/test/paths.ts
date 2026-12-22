@@ -14,3 +14,6 @@ export const VECTORS = path.join(REPO_ROOT, "crates", "rweb-view", "vectors");
 
 /** The rows of `Accept` headers and frame streams, read where they are. */
 export const FRAME_ROWS = path.join(REPO_ROOT, "crates", "rweb-protocol", "vectors", "frames.json");
+
+/** The rows of the wasm shell's files and of a page that loads them, read where they are. */
+export const SHELL_ROWS = path.join(REPO_ROOT, "crates", "rweb-server", "vectors", "shell.json");

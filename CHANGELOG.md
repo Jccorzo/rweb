@@ -864,6 +864,10 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `apps/rweb-wasm-shell`: a form too large to submit, or a text longer than its input takes, is said
   in the page's notice; it was a line in the console, or nothing. `GuestDriver::try_click` gives the
   reason.
+- `sdk/typescript`: a site given the wasm shell's files (`ShellAssets`, the option `shell`) serves
+  them at the addresses the Rust server gives them, and the HTML of its pages with logic loads them,
+  so an ordinary browser runs those pages. `crates/rweb-server/vectors/shell.json` has the addresses
+  and the HTML both servers must agree on. `examples/node-pages` takes the folder in `RWEB_SHELL_DIR`.
 
 ### Fixed
 

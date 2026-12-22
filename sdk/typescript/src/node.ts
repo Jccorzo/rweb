@@ -104,7 +104,7 @@ async function respond(site: Site, req: http.IncomingMessage, res: http.ServerRe
     await send(res, answer.stream);
     return;
   }
-  if (req.method !== "HEAD" && answer.status !== 204) headers.push(["content-length", String(answer.body.length)]);
+  if (req.method !== "HEAD" && answer.status !== 204 && answer.status !== 304) headers.push(["content-length", String(answer.body.length)]);
   res.writeHead(answer.status, headers.flat());
   res.end(req.method === "HEAD" ? undefined : answer.body);
 }

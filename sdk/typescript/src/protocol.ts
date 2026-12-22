@@ -14,6 +14,10 @@ export const MEDIA_MARKDOWN = "text/markdown; charset=utf-8";
 export const MEDIA_HTML = "text/html; charset=utf-8";
 /** `Content-Type` of a short plain-text answer. */
 export const MEDIA_TEXT = "text/plain; charset=utf-8";
+/** `Content-Type` of a script of the wasm shell. */
+export const MEDIA_SCRIPT = "text/javascript; charset=utf-8";
+/** `Content-Type` of the wasm shell's module. */
+export const MEDIA_WASM = "application/wasm";
 
 /** Request header: which frames a frame request wants (`full` or `frame`). */
 export const HEADER_MODE = "x-rweb-mode";
@@ -38,6 +42,9 @@ export const PATH_PREFIX = "/_rweb/";
 
 /** The path events requests go to. */
 export const PAGE_PATH = "/_rweb/page";
+
+/** The paths of the wasm shell's files start with this; the hash of the set and a file's name follow. */
+export const SHELL_PREFIX = "/_rweb/shell/";
 
 /** Whether `s` has the form of a page token (`docs/PROTOCOL.md`, section 4.10). */
 export function isToken(s: string): boolean {

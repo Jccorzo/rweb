@@ -1,6 +1,6 @@
 //! The server under test: the orders example (or, for `--shell-check`, the Zig guest
-//! example), started on an ephemeral loopback port (or one already running, given by
-//! address).
+//! example or the one written in TypeScript), started on an ephemeral loopback port (or one
+//! already running, given by address).
 
 use std::io::Write;
 use std::net::SocketAddr;
@@ -56,6 +56,17 @@ impl Server {
             .env("RWEB_LIVE_PAGES", "1")
             .stdin(Stdio::piped());
         Self::launch(cmd, binary, shell_dir, None)
+    }
+
+    /// The TypeScript example, `script`, run by the `node` that `RWEB_NODE` names.
+    pub fn start_node(script: &Path, shell_dir: &Path) -> Result<Self> {
+        let node = std::env::var_os("RWEB_NODE").unwrap_or_else(|| "node".into());
+        let mut cmd = Command::new(&node);
+        cmd.arg(script)
+            .env("PORT", "0")
+            .env_remove("HOST")
+            .stdin(Stdio::null());
+        Self::launch(cmd, Path::new(&node), Some(shell_dir), None)
     }
 
     /// How many of the pages it drives are live now, by its own count. Only one started with
@@ -154,11 +165,15 @@ impl Server {
     }
 }
 
-/// The address in an example's `serving the <name> example on http://ADDR/<path>` line.
+/// The address in an example's `serving the <name> example on http://ADDR/<path>` line, or in
+/// the TypeScript one's, `listening on http://ADDR (...)`.
 pub fn parse_listening(line: &str) -> Option<SocketAddr> {
-    let rest = line.strip_prefix("serving the ")?;
-    let (_, url) = rest.split_once(" example on http://")?;
-    let (addr, _) = url.split_once('/')?;
+    let addr = if let Some(rest) = line.strip_prefix("listening on http://") {
+        rest.split_once(' ')?.0
+    } else {
+        let rest = line.strip_prefix("serving the ")?;
+        rest.split_once(" example on http://")?.1.split_once('/')?.0
+    };
     addr.parse().ok()
 }
 
@@ -175,6 +190,10 @@ mod tests {
         assert_eq!(
             parse_listening("serving the zig guest example on http://127.0.0.1:52012/counter"),
             Some("127.0.0.1:52012".parse().unwrap())
+        );
+        assert_eq!(
+            parse_listening("listening on http://127.0.0.1:52013 (zstd: native)"),
+            Some("127.0.0.1:52013".parse().unwrap())
         );
         assert_eq!(parse_listening("serving the wasm shell from x"), None);
         assert_eq!(

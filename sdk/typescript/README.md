@@ -119,6 +119,11 @@ test says so.
   answer a content coding the client takes: `zstd` where Node has it, else `gzip`.
   The writer refuses what a reader would refuse: frames over 16 MiB, a target over 4096
   bytes, unknown capabilities, frames out of order.
+- **Ordinary browsers.** `new Site(pages, { shell: ShellAssets.fromDir(dir) })` serves the wasm
+  shell's files (built as [`docs/WEB.md`](../../docs/WEB.md) says) at the same addresses as the Rust
+  server, and the HTML of a page with logic loads them: the shell then drives the page here as the
+  rweb browser does. The files are read once, compressed once (zstd where Node has it, else gzip) and
+  served for good. Their hash is BLAKE3, which Node does not have, so `src/blake3.ts` computes it.
 - **A site.** `Site` answers a page request as the Rust server does, without the frames about
   a guest module. It does the same negotiation of HTML, Markdown and frame streams, returns the
   same `Vary`, `Allow` and content types, the same failures (`400`, `404`, `405`, `406`,
@@ -135,8 +140,9 @@ and what it draws is all there is. The rweb browser shows it marked not interact
 
 **Not here yet:** calls to server functions (a handler is on the server and calls what it needs),
 and the browser's other commands: HTTP requests through it (`origin_get`, `cross_origin_get`), the
-clipboard and the file picker. An ordinary browser shows any page as HTML that does not respond
-to input: its links work; a form shows, and what is typed in it goes nowhere.
+clipboard and the file picker. Without the shell's files, and for a page without logic with them too,
+an ordinary browser shows HTML that does not respond to input: its links work; a form shows, and what
+is typed in it goes nowhere.
 
 ## Generated tables
 
@@ -170,7 +176,8 @@ npm run check-generated
 npm test                  # builds the package and the example, then runs Node's test runner
 ```
 
-The tests read the shared conformance vectors (`crates/rweb-view/vectors/`). Rust tests compare
+The tests read the shared conformance vectors (`crates/rweb-view/vectors/`,
+`crates/rweb-protocol/vectors/`, `crates/rweb-server/vectors/`). Rust tests compare
 the package with the Rust side. They are ignored by default and run after `npm test`:
 
 ```sh

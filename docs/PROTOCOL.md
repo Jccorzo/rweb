@@ -210,10 +210,15 @@ The response is `200` with `Content-Type: text/javascript; charset=utf-8` or
 of the file>"`, `X-Content-Type-Options: nosniff` and `Vary: Accept-Encoding`. A request whose
 `Accept-Encoding` takes `zstd` gets the file zstd-compressed, as the guest module (section 3.4),
 with `Content-Encoding: zstd` and `ETag: "<hash>.zst"`, when that form is smaller than the file;
-any other request gets it as it is. A request whose `If-None-Match` lists the tag of the form it
+any other request gets it as it is. A server that has no zstd compressor (the TypeScript one, on a
+Node without zstd) does the same with `gzip` in its place, and `ETag: "<hash>.gz"`. A request whose `If-None-Match` lists the tag of the form it
 would get (or `*`) gets `304` with no body. Another hash (an older build), a name not in the set, any
 other spelling (uppercase hex, a trailing slash, `.` or `..` segments, percent escapes) and a
 server without a shell are `404`. Other methods are `405` with `Allow: GET, HEAD`.
+
+`crates/rweb-server/vectors/shell.json` has the addresses of a small shell's files, hashes of other
+lengths, and the exact HTML of pages the server drives that load it (section 3.2); the tests of both
+servers read it.
 
 ### 3.4 The guest module
 

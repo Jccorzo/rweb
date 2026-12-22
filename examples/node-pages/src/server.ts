@@ -8,8 +8,10 @@
 // it is stopped. `RWEB_ZSTD=raw` writes them as raw zstd blocks even where Node has zstd.
 // `RWEB_MAX_PAGES` and `RWEB_IDLE_MS` bound the live pages it keeps: how many are open at once,
 // and how long one may be idle. With `RWEB_IDLE_MS=0` a page is gone at its first click.
+// `RWEB_SHELL_DIR` is the folder with the wasm shell's files, which the HTML of the pages with
+// logic then loads, so that an ordinary browser runs them.
 
-import { nativeZstdAvailable, serve, Site } from "../../../sdk/typescript/dist/src/index.js";
+import { nativeZstdAvailable, serve, ShellAssets, Site } from "../../../sdk/typescript/dist/src/index.js";
 import { pages } from "./page.js";
 
 const port = Number(process.env.PORT ?? "0");
@@ -37,7 +39,9 @@ if (maxPages !== undefined) pageLimits.maxInstances = maxPages;
 if (idle !== undefined) pageLimits.idleExpiry = idle;
 
 const zstd = process.env.RWEB_ZSTD === "raw" ? "raw" : "auto";
-const site = new Site(pages, { zstd, pageLimits });
+const shellDir = process.env.RWEB_SHELL_DIR;
+const shell = shellDir === undefined ? undefined : ShellAssets.fromDir(shellDir);
+const site = new Site(pages, { zstd, pageLimits, shell });
 const { server, address } = await serve(site, port, host);
 const shown = address.family === "IPv6" ? `[${address.address}]` : address.address;
 const method = zstd === "auto" && nativeZstdAvailable() ? "native" : "raw";
