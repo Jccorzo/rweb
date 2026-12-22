@@ -1,0 +1,214 @@
+{
+  "about": "A form with every control and every control property, each created with the fallback its element declares, in the canonical order; then the structures a reader refuses: an option outside a list, a list holding something else, a form inside a form, a control inside a button, and two controls of one form with one name. The last step shows the tree still takes patches.",
+  "steps": [
+    {
+      "name": "a form with every control",
+      "kind": "snapshot",
+      "canonical": true,
+      "records": [
+        ["create 1 form fallback=box", "0203010301"],
+        ["set 1 key=\"order\" flow=column gap=8px", "04120101056f7264657209010213050000000041"],
+        ["root 1", "0e0101"],
+        ["create 2 button fallback=box", "0203020401"],
+        ["set 2 key=\"send\" pending=false submits=true", "040d02010473656e64410100430101"],
+        ["insert 1 0 2", "0a03010002"],
+        ["create 10 text", "02030a0200"],
+        ["text 10 \"Send\"", "08050a53656e64"],
+        ["insert 2 0 10", "0a0302000a"],
+        ["create 3 text_input fallback=text", "0203030502"],
+        ["set 3 name=\"name\" required=true placeholder=\"Your name\" max_length=40 report=done", "041b032f046e616d653b01013d09596f7572206e616d653f0128450101"],
+        ["text 3 \"Ada\"", "080403416461"],
+        ["insert 1 1 3", "0a03010103"],
+        ["create 4 text_area fallback=text", "0203040602"],
+        ["set 4 name=\"note\" edits=0 read_only=false report=edit", "0410042f046e6f7465350100390100450102"],
+        ["text 4 \"line one\\nline two\"", "0812046c696e65206f6e650a6c696e652074776f"],
+        ["insert 1 2 4", "0a03010204"],
+        ["create 5 checkbox fallback=box", "0203050701"],
+        ["set 5 name=\"gift\" checked=true", "040a052f0467696674330101"],
+        ["insert 1 3 5", "0a03010305"],
+        ["create 11 text", "02030b0200"],
+        ["text 11 \"Gift wrap\"", "080a0b476966742077726170"],
+        ["insert 5 0 11", "0a0305000b"],
+        ["create 6 switch fallback=box", "0203060801"],
+        ["set 6 name=\"fast\" checked=false disabled=true", "040d062f0466617374330100370101"],
+        ["insert 1 4 6", "0a03010406"],
+        ["create 7 radio_group fallback=box", "0203070901"],
+        ["set 7 name=\"size\" value=\"large\"", "040e072f0473697a6531056c61726765"],
+        ["insert 1 5 7", "0a03010507"],
+        ["create 8 option fallback=text", "0203080b02"],
+        ["set 8 value=\"small\"", "0408083105736d616c6c"],
+        ["text 8 \"Small\"", "080608536d616c6c"],
+        ["insert 7 0 8", "0a03070008"],
+        ["create 12 option fallback=text", "02030c0b02"],
+        ["set 12 value=\"large\"", "04080c31056c61726765"],
+        ["text 12 \"Large\"", "08060c4c61726765"],
+        ["insert 7 1 12", "0a0307010c"],
+        ["create 9 select fallback=box", "0203090a01"],
+        ["set 9 name=\"colour\" report=submit", "040c092f06636f6c6f7572450100"],
+        ["insert 1 6 9", "0a03010609"],
+        ["create 13 option fallback=text", "02030d0b02"],
+        ["set 13 value=\"red\"", "04060d3103726564"],
+        ["text 13 \"Red\"", "08040d526564"],
+        ["insert 9 0 13", "0a0309000d"]
+      ],
+      "dump": [
+        "1 form fallback=box key=\"order\" flow=column gap=8px",
+        "  2 button fallback=box key=\"send\" pending=false submits=true",
+        "    10 text \"Send\"",
+        "  3 text_input fallback=text name=\"name\" required=true placeholder=\"Your name\" max_length=40 report=done \"Ada\"",
+        "  4 text_area fallback=text name=\"note\" edits=0 read_only=false report=edit \"line one\\nline two\"",
+        "  5 checkbox fallback=box name=\"gift\" checked=true",
+        "    11 text \"Gift wrap\"",
+        "  6 switch fallback=box name=\"fast\" checked=false disabled=true",
+        "  7 radio_group fallback=box name=\"size\" value=\"large\"",
+        "    8 option fallback=text value=\"small\" \"Small\"",
+        "    12 option fallback=text value=\"large\" \"Large\"",
+        "  9 select fallback=box name=\"colour\" report=submit",
+        "    13 option fallback=text value=\"red\" \"Red\""
+      ]
+    },
+    {
+      "name": "an option outside a list",
+      "kind": "patch",
+      "records": [
+        ["create 20 option fallback=text", "0203140b02"],
+        ["insert 1 0 20", "0a03010014"]
+      ],
+      "error": { "offset": 10, "code": "misplaced" },
+      "dump": [
+        "1 form fallback=box key=\"order\" flow=column gap=8px",
+        "  2 button fallback=box key=\"send\" pending=false submits=true",
+        "    10 text \"Send\"",
+        "  3 text_input fallback=text name=\"name\" required=true placeholder=\"Your name\" max_length=40 report=done \"Ada\"",
+        "  4 text_area fallback=text name=\"note\" edits=0 read_only=false report=edit \"line one\\nline two\"",
+        "  5 checkbox fallback=box name=\"gift\" checked=true",
+        "    11 text \"Gift wrap\"",
+        "  6 switch fallback=box name=\"fast\" checked=false disabled=true",
+        "  7 radio_group fallback=box name=\"size\" value=\"large\"",
+        "    8 option fallback=text value=\"small\" \"Small\"",
+        "    12 option fallback=text value=\"large\" \"Large\"",
+        "  9 select fallback=box name=\"colour\" report=submit",
+        "    13 option fallback=text value=\"red\" \"Red\""
+      ]
+    },
+    {
+      "name": "a list holding a box",
+      "kind": "patch",
+      "records": [
+        ["create 20 box", "0203140100"],
+        ["insert 9 0 20", "0a03090014"]
+      ],
+      "error": { "offset": 10, "code": "misplaced" },
+      "dump": [
+        "1 form fallback=box key=\"order\" flow=column gap=8px",
+        "  2 button fallback=box key=\"send\" pending=false submits=true",
+        "    10 text \"Send\"",
+        "  3 text_input fallback=text name=\"name\" required=true placeholder=\"Your name\" max_length=40 report=done \"Ada\"",
+        "  4 text_area fallback=text name=\"note\" edits=0 read_only=false report=edit \"line one\\nline two\"",
+        "  5 checkbox fallback=box name=\"gift\" checked=true",
+        "    11 text \"Gift wrap\"",
+        "  6 switch fallback=box name=\"fast\" checked=false disabled=true",
+        "  7 radio_group fallback=box name=\"size\" value=\"large\"",
+        "    8 option fallback=text value=\"small\" \"Small\"",
+        "    12 option fallback=text value=\"large\" \"Large\"",
+        "  9 select fallback=box name=\"colour\" report=submit",
+        "    13 option fallback=text value=\"red\" \"Red\""
+      ]
+    },
+    {
+      "name": "a form inside a form",
+      "kind": "patch",
+      "records": [
+        ["create 20 form fallback=box", "0203140301"],
+        ["insert 1 0 20", "0a03010014"]
+      ],
+      "error": { "offset": 10, "code": "misplaced" },
+      "dump": [
+        "1 form fallback=box key=\"order\" flow=column gap=8px",
+        "  2 button fallback=box key=\"send\" pending=false submits=true",
+        "    10 text \"Send\"",
+        "  3 text_input fallback=text name=\"name\" required=true placeholder=\"Your name\" max_length=40 report=done \"Ada\"",
+        "  4 text_area fallback=text name=\"note\" edits=0 read_only=false report=edit \"line one\\nline two\"",
+        "  5 checkbox fallback=box name=\"gift\" checked=true",
+        "    11 text \"Gift wrap\"",
+        "  6 switch fallback=box name=\"fast\" checked=false disabled=true",
+        "  7 radio_group fallback=box name=\"size\" value=\"large\"",
+        "    8 option fallback=text value=\"small\" \"Small\"",
+        "    12 option fallback=text value=\"large\" \"Large\"",
+        "  9 select fallback=box name=\"colour\" report=submit",
+        "    13 option fallback=text value=\"red\" \"Red\""
+      ]
+    },
+    {
+      "name": "a control inside a button",
+      "kind": "patch",
+      "records": [
+        ["create 20 checkbox fallback=box", "0203140701"],
+        ["insert 2 0 20", "0a03020014"]
+      ],
+      "error": { "offset": 10, "code": "misplaced" },
+      "dump": [
+        "1 form fallback=box key=\"order\" flow=column gap=8px",
+        "  2 button fallback=box key=\"send\" pending=false submits=true",
+        "    10 text \"Send\"",
+        "  3 text_input fallback=text name=\"name\" required=true placeholder=\"Your name\" max_length=40 report=done \"Ada\"",
+        "  4 text_area fallback=text name=\"note\" edits=0 read_only=false report=edit \"line one\\nline two\"",
+        "  5 checkbox fallback=box name=\"gift\" checked=true",
+        "    11 text \"Gift wrap\"",
+        "  6 switch fallback=box name=\"fast\" checked=false disabled=true",
+        "  7 radio_group fallback=box name=\"size\" value=\"large\"",
+        "    8 option fallback=text value=\"small\" \"Small\"",
+        "    12 option fallback=text value=\"large\" \"Large\"",
+        "  9 select fallback=box name=\"colour\" report=submit",
+        "    13 option fallback=text value=\"red\" \"Red\""
+      ]
+    },
+    {
+      "name": "two controls of one form with one name",
+      "kind": "patch",
+      "records": [
+        ["set 4 name=\"name\"", "0407042f046e616d65"]
+      ],
+      "error": { "offset": 9, "code": "duplicate_name" },
+      "dump": [
+        "1 form fallback=box key=\"order\" flow=column gap=8px",
+        "  2 button fallback=box key=\"send\" pending=false submits=true",
+        "    10 text \"Send\"",
+        "  3 text_input fallback=text name=\"name\" required=true placeholder=\"Your name\" max_length=40 report=done \"Ada\"",
+        "  4 text_area fallback=text name=\"note\" edits=0 read_only=false report=edit \"line one\\nline two\"",
+        "  5 checkbox fallback=box name=\"gift\" checked=true",
+        "    11 text \"Gift wrap\"",
+        "  6 switch fallback=box name=\"fast\" checked=false disabled=true",
+        "  7 radio_group fallback=box name=\"size\" value=\"large\"",
+        "    8 option fallback=text value=\"small\" \"Small\"",
+        "    12 option fallback=text value=\"large\" \"Large\"",
+        "  9 select fallback=box name=\"colour\" report=submit",
+        "    13 option fallback=text value=\"red\" \"Red\""
+      ]
+    },
+    {
+      "name": "the tree still takes patches",
+      "kind": "patch",
+      "records": [
+        ["set 3 edits=0", "040403350100"],
+        ["text 3 \"Ada L.\"", "080703416461204c2e"],
+        ["set 2 pending=true", "040402410101"]
+      ],
+      "dump": [
+        "1 form fallback=box key=\"order\" flow=column gap=8px",
+        "  2 button fallback=box key=\"send\" pending=true submits=true",
+        "    10 text \"Send\"",
+        "  3 text_input fallback=text name=\"name\" edits=0 required=true placeholder=\"Your name\" max_length=40 report=done \"Ada L.\"",
+        "  4 text_area fallback=text name=\"note\" edits=0 read_only=false report=edit \"line one\\nline two\"",
+        "  5 checkbox fallback=box name=\"gift\" checked=true",
+        "    11 text \"Gift wrap\"",
+        "  6 switch fallback=box name=\"fast\" checked=false disabled=true",
+        "  7 radio_group fallback=box name=\"size\" value=\"large\"",
+        "    8 option fallback=text value=\"small\" \"Small\"",
+        "    12 option fallback=text value=\"large\" \"Large\"",
+        "  9 select fallback=box name=\"colour\" report=submit",
+        "    13 option fallback=text value=\"red\" \"Red\""
+      ]
+    }
+  ]
+}

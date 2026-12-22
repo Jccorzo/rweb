@@ -20,11 +20,22 @@ pub struct Limits {
     pub max_ops: usize,
     /// The most bytes in one batch.
     pub max_batch_bytes: usize,
+    /// The longest value of a text input (single-line or multi-line), in bytes: what a
+    /// producer writes and what the user can type.
+    pub max_input_bytes: usize,
+    /// The most options a select or radio group may hold.
+    pub max_options: usize,
+    /// The most named controls a form may hold.
+    pub max_form_controls: usize,
+    /// The most bytes of one submit event's payload.
+    pub max_submit_bytes: usize,
 }
 
 impl Limits {
     /// The defaults: the browser's bounds on an interactive page today (128 levels, 20,000
-    /// nodes), batches up to the protocol's frame cap (16 MiB), and string bounds that fit them.
+    /// nodes), batches up to the protocol's frame cap (16 MiB), string bounds that fit them,
+    /// and bounds on forms: 64 KiB in a text input, 1,024 options in a list, 1,024 named
+    /// controls in a form, 1 MiB in a submit.
     pub const DEFAULT: Self = Self {
         max_depth: 128,
         max_nodes: 20_000,
@@ -33,6 +44,10 @@ impl Limits {
         max_tree_bytes: 16 * 1024 * 1024,
         max_ops: 128 * 1024,
         max_batch_bytes: 16 * 1024 * 1024,
+        max_input_bytes: 64 * 1024,
+        max_options: 1024,
+        max_form_controls: 1024,
+        max_submit_bytes: 1024 * 1024,
     };
 }
 

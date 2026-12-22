@@ -24,7 +24,7 @@
     { "name": "an error status", "request": 1, "outcome": "status", "body": "94037468657265206973206e6f206f72646572203939", "bytes": "0618010594037468657265206973206e6f206f72646572203939" }
   ],
   "inputs": [
-    { "name": "start", "bytes": "025101010102031368747470733a2f2f6578616d706c652e636f6d05142f6f72646572732f7b69647d2f616374696f6e7307112f6f72646572732f372f616374696f6e73090502696401370b0200020d020000" },
+    { "name": "start", "bytes": "025101010103031368747470733a2f2f6578616d706c652e636f6d05142f6f72646572732f7b69647d2f616374696f6e7307112f6f72646572732f372f616374696f6e73090502696401370b0200020d020000" },
     { "name": "start with only the contract level and a route", "bytes": "02040105012f" },
     { "name": "a click", "bytes": "0403010104" },
     { "name": "resync", "bytes": "0800" },
@@ -40,8 +40,8 @@
     { "name": "a panic's message", "kind": 2, "text": "index out of bounds", "bytes": "011402696e646578206f7574206f6620626f756e6473" }
   ],
   "section": {
-    "about": "The payload of a module's `rweb.guest` custom section: contract level 1, vocabulary level 2, two routes.",
+    "about": "The payload of a module's `rweb.guest` custom section: contract level 1, vocabulary level 3, two routes.",
     "routes": ["/orders/{id}/actions", "/"],
-    "bytes": "0101010203142f6f72646572732f7b69647d2f616374696f6e7303012f"
+    "bytes": "0101010303142f6f72646572732f7b69647d2f616374696f6e7303012f"
   }
 }

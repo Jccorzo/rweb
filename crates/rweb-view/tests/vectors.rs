@@ -13,7 +13,8 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use rweb_view::{
-    Event, Limits, NodeId, Op, Tree, decode, decode_events, encode, encode_events, parse_ops,
+    ControlValue, Event, Field, Limits, NodeId, Op, Tree, decode, decode_events, encode,
+    encode_events, parse_ops,
 };
 use serde_json::Value as Json;
 
@@ -155,9 +156,9 @@ insert 1 2 300
                 ),
                 patch(
                     "a skippable unknown property is ignored",
-                    "set 1 gap=8px ?47=x\"00ff\"",
+                    "set 1 gap=8px ?1001=x\"00ff\"",
                 ),
-                patch("clearing a skippable unknown property", "clear 1 gap ?47"),
+                patch("clearing a skippable unknown property", "clear 1 gap ?1001"),
                 patch(
                     "an enumerated value from a later vocabulary clears the property",
                     "set 3 flow=x\"07\"",
@@ -229,8 +230,88 @@ insert 1 2 300
                 patch("the tree still takes patches", "text 2 \"still here\""),
             ],
         },
+        Source {
+            file: "07-controls.json",
+            about: "A form with every control and every control property, each created with the fallback its element declares, in the canonical order; then the structures a reader refuses: an option outside a list, a list holding something else, a form inside a form, a control inside a button, and two controls of one form with one name. The last step shows the tree still takes patches.",
+            steps: vec![
+                Step {
+                    name: "a form with every control",
+                    snapshot: true,
+                    canonical: true,
+                    input: Input::Ops(CONTROLS),
+                },
+                patch(
+                    "an option outside a list",
+                    "create 20 option fallback=text\ninsert 1 0 20",
+                ),
+                patch("a list holding a box", "create 20 box\ninsert 9 0 20"),
+                patch(
+                    "a form inside a form",
+                    "create 20 form fallback=box\ninsert 1 0 20",
+                ),
+                patch(
+                    "a control inside a button",
+                    "create 20 checkbox fallback=box\ninsert 2 0 20",
+                ),
+                patch(
+                    "two controls of one form with one name",
+                    "set 4 name=\"name\"",
+                ),
+                patch(
+                    "the tree still takes patches",
+                    "set 3 edits=0\ntext 3 \"Ada L.\"\nset 2 pending=true",
+                ),
+            ],
+        },
     ]
 }
+
+const CONTROLS: &str = r#"
+create 1 form fallback=box
+set 1 key="order" flow=column gap=8px
+root 1
+create 2 button fallback=box
+set 2 key="send" pending=false submits=true
+insert 1 0 2
+create 10 text
+text 10 "Send"
+insert 2 0 10
+create 3 text_input fallback=text
+set 3 name="name" required=true placeholder="Your name" max_length=40 report=done
+text 3 "Ada"
+insert 1 1 3
+create 4 text_area fallback=text
+set 4 name="note" edits=0 read_only=false report=edit
+text 4 "line one\nline two"
+insert 1 2 4
+create 5 checkbox fallback=box
+set 5 name="gift" checked=true
+insert 1 3 5
+create 11 text
+text 11 "Gift wrap"
+insert 5 0 11
+create 6 switch fallback=box
+set 6 name="fast" checked=false disabled=true
+insert 1 4 6
+create 7 radio_group fallback=box
+set 7 name="size" value="large"
+insert 1 5 7
+create 8 option fallback=text
+set 8 value="small"
+text 8 "Small"
+insert 7 0 8
+create 12 option fallback=text
+set 12 value="large"
+text 12 "Large"
+insert 7 1 12
+create 9 select fallback=box
+set 9 name="colour" report=submit
+insert 1 6 9
+create 13 option fallback=text
+set 13 value="red"
+text 13 "Red"
+insert 9 0 13
+"#;
 
 // ---- generating -----------------------------------------------------------------------------
 
@@ -327,7 +408,7 @@ fn events_vector() -> String {
         Event::Click { node: id(2) },
         Event::Click { node: id(300) },
         Event::Unknown {
-            tag: 3,
+            tag: 1001,
             node: id(5),
             payload: vec![0xab, 0xcd],
         },
@@ -338,12 +419,143 @@ fn events_vector() -> String {
         let (name, rest) = match e {
             Event::Click { .. } => ("click".to_owned(), String::new()),
             Event::Unknown { tag, payload, .. } => (format!("?{tag}"), hex(payload)),
+            _ => unreachable!("the control events are in their own file"),
         };
         let comma = if i + 1 < events.len() { "," } else { "" };
         writeln!(
             out,
             "    {{ \"event\": \"{name}\", \"node\": {}, \"rest\": \"{rest}\", \"bytes\": \"{}\" }}{comma}",
             e.node(),
+            hex(&encode_events(std::slice::from_ref(e)))
+        )
+        .unwrap();
+    }
+    out.push_str("  ]\n}\n");
+    out
+}
+
+/// A control state in the vectors' JSON: `true`/`false`, `{"text": ..}`, `{"chosen": ..}` or
+/// `{"chosen": null}`.
+fn state_json(v: &ControlValue) -> String {
+    match v {
+        ControlValue::Checked(c) => c.to_string(),
+        ControlValue::Text(t) => format!("{{ \"text\": {} }}", q(t)),
+        ControlValue::Chosen(Some(c)) => format!("{{ \"chosen\": {} }}", q(c)),
+        ControlValue::Chosen(None) => "{ \"chosen\": null }".to_owned(),
+    }
+}
+
+fn state_of(v: &Json) -> ControlValue {
+    if let Some(b) = v.as_bool() {
+        return ControlValue::Checked(b);
+    }
+    if let Some(t) = v.get("text") {
+        return ControlValue::Text(t.as_str().unwrap().to_owned());
+    }
+    ControlValue::Chosen(v["chosen"].as_str().map(str::to_owned))
+}
+
+fn control_events() -> Vec<Event> {
+    let id = |n| NodeId::new(n).unwrap();
+    vec![
+        Event::Value {
+            node: id(3),
+            edits: 2,
+            value: "ab".to_owned(),
+        },
+        Event::Value {
+            node: id(4),
+            edits: 200,
+            value: "line one\nline \"two\" é".to_owned(),
+        },
+        Event::Change {
+            node: id(5),
+            edits: 1,
+            value: ControlValue::Checked(true),
+        },
+        Event::Change {
+            node: id(6),
+            edits: 3,
+            value: ControlValue::Checked(false),
+        },
+        Event::Change {
+            node: id(7),
+            edits: 1,
+            value: ControlValue::Chosen(Some("large".to_owned())),
+        },
+        Event::Submit {
+            node: id(1),
+            fields: vec![
+                Field {
+                    node: id(3),
+                    name: "name".to_owned(),
+                    edits: 2,
+                    value: ControlValue::Text("ab".to_owned()),
+                },
+                Field {
+                    node: id(5),
+                    name: "gift".to_owned(),
+                    edits: 1,
+                    value: ControlValue::Checked(true),
+                },
+                Field {
+                    node: id(7),
+                    name: "size".to_owned(),
+                    edits: 0,
+                    value: ControlValue::Chosen(None),
+                },
+            ],
+        },
+        Event::Submit {
+            node: id(300),
+            fields: Vec::new(),
+        },
+    ]
+}
+
+fn control_events_vector() -> String {
+    let mut out = String::new();
+    out.push_str("{\n  \"about\": \"The controls' events: a text input's value (with the edit count it was read at), a change of a checkbox, switch, radio group or select (with its count and new state), and a form's submit (every named control: its node, name, count and state). A state is a byte, 0 off, 1 on, 2 text, 3 an option chosen, 4 none chosen; text and a chosen option's value follow as a length and UTF-8 bytes.\",\n  \"events\": [\n");
+    let events = control_events();
+    for (i, e) in events.iter().enumerate() {
+        let body = match e {
+            Event::Value { edits, value, .. } => {
+                format!(
+                    "\"event\": \"value\", \"node\": {}, \"edits\": {edits}, \"value\": {}",
+                    e.node(),
+                    q(value)
+                )
+            }
+            Event::Change { edits, value, .. } => format!(
+                "\"event\": \"change\", \"node\": {}, \"edits\": {edits}, \"state\": {}",
+                e.node(),
+                state_json(value)
+            ),
+            Event::Submit { fields, .. } => {
+                let fields: Vec<String> = fields
+                    .iter()
+                    .map(|f| {
+                        format!(
+                            "{{ \"node\": {}, \"name\": {}, \"edits\": {}, \"state\": {} }}",
+                            f.node,
+                            q(&f.name),
+                            f.edits,
+                            state_json(&f.value)
+                        )
+                    })
+                    .collect();
+                format!(
+                    "\"event\": \"submit\", \"node\": {}, \"fields\": [{}]",
+                    e.node(),
+                    fields.join(", ")
+                )
+            }
+            _ => unreachable!(),
+        };
+        let comma = if i + 1 < events.len() { "," } else { "" };
+        writeln!(
+            out,
+            "    {{ {body}, \"bytes\": \"{}\" }}{comma}",
             hex(&encode_events(std::slice::from_ref(e)))
         )
         .unwrap();
@@ -367,6 +579,7 @@ fn the_vectors_are_current() {
         .map(|s| (s.file.to_owned(), generate(s)))
         .collect();
     files.push(("05-events.json".to_owned(), events_vector()));
+    files.push(("08-control-events.json".to_owned(), control_events_vector()));
     for (file, generated) in files {
         let path = dir().join(&file);
         if bless() {
@@ -491,8 +704,34 @@ fn events_encode_and_decode() {
         };
         for e in events {
             let node = NodeId::new(u32::try_from(e["node"].as_u64().unwrap()).unwrap()).unwrap();
+            let edits = || u32::try_from(e["edits"].as_u64().unwrap()).unwrap();
             let event = match str_of(e, "event") {
                 "click" => Event::Click { node },
+                "value" => Event::Value {
+                    node,
+                    edits: edits(),
+                    value: str_of(e, "value").to_owned(),
+                },
+                "change" => Event::Change {
+                    node,
+                    edits: edits(),
+                    value: state_of(&e["state"]),
+                },
+                "submit" => Event::Submit {
+                    node,
+                    fields: e["fields"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|f| Field {
+                            node: NodeId::new(u32::try_from(f["node"].as_u64().unwrap()).unwrap())
+                                .unwrap(),
+                            name: str_of(f, "name").to_owned(),
+                            edits: u32::try_from(f["edits"].as_u64().unwrap()).unwrap(),
+                            value: state_of(&f["state"]),
+                        })
+                        .collect(),
+                },
                 other => Event::Unknown {
                     tag: other.strip_prefix('?').unwrap().parse().unwrap(),
                     node,

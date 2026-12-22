@@ -1,0 +1,12 @@
+{
+  "about": "The controls' events: a text input's value (with the edit count it was read at), a change of a checkbox, switch, radio group or select (with its count and new state), and a form's submit (every named control: its node, name, count and state). A state is a byte, 0 off, 1 on, 2 text, 3 an option chosen, 4 none chosen; text and a chosen option's value follow as a length and UTF-8 bytes.",
+  "events": [
+    { "event": "value", "node": 3, "edits": 2, "value": "ab", "bytes": "030403026162" },
+    { "event": "value", "node": 4, "edits": 200, "value": "line one\nline \"two\" é", "bytes": "031904c8016c696e65206f6e650a6c696e65202274776f2220c3a9" },
+    { "event": "change", "node": 5, "edits": 1, "state": true, "bytes": "0503050101" },
+    { "event": "change", "node": 6, "edits": 3, "state": false, "bytes": "0503060300" },
+    { "event": "change", "node": 7, "edits": 1, "state": { "chosen": "large" }, "bytes": "0509070103056c61726765" },
+    { "event": "submit", "node": 1, "fields": [{ "node": 3, "name": "name", "edits": 2, "state": { "text": "ab" } }, { "node": 5, "name": "gift", "edits": 1, "state": true }, { "node": 7, "name": "size", "edits": 0, "state": { "chosen": null } }], "bytes": "071d010303046e616d6502020261620504676966740101070473697a650004" },
+    { "event": "submit", "node": 300, "fields": [], "bytes": "0703ac0200" }
+  ]
+}

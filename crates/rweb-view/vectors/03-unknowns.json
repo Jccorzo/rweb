@@ -44,7 +44,7 @@
       "name": "a skippable unknown property is ignored",
       "kind": "patch",
       "records": [
-        ["set 1 gap=8px ?47=x\"00ff\"", "040c01130500000000412f0200ff"]
+        ["set 1 gap=8px ?1001=x\"00ff\"", "040d0113050000000041e9070200ff"]
       ],
       "dump": [
         "1 box key=\"list\" flow=column gap=8px bold=true",
@@ -57,7 +57,7 @@
       "name": "clearing a skippable unknown property",
       "kind": "patch",
       "records": [
-        ["clear 1 gap ?47", "060301132f"]
+        ["clear 1 gap ?1001", "06040113e907"]
       ],
       "dump": [
         "1 box key=\"list\" flow=column bold=true",

@@ -112,6 +112,36 @@ pub enum ErrorKind {
         /// The limit.
         limit: usize,
     },
+    /// A text input's value longer than the limit.
+    InputTooLong {
+        /// Its size.
+        bytes: usize,
+        /// The limit.
+        limit: usize,
+    },
+    /// A select or radio group would hold more options than the limit.
+    TooManyOptions {
+        /// The select or radio group.
+        node: NodeId,
+        /// The limit.
+        limit: usize,
+    },
+    /// A control state in an event that is none of the states (`docs/VIEW.md`, section 13).
+    BadState,
+    /// A submit event with more bytes than the limit.
+    SubmitTooLarge {
+        /// Its payload's size.
+        bytes: usize,
+        /// The limit.
+        limit: usize,
+    },
+    /// A form would hold more named controls than the limit.
+    TooManyControls {
+        /// The form.
+        form: NodeId,
+        /// The limit.
+        limit: usize,
+    },
 
     // ---- the tree
     /// A create names a node that exists.
@@ -146,6 +176,39 @@ pub enum ErrorKind {
     },
     /// A node left outside the tree at the end of the batch.
     Unattached(NodeId),
+    /// A node where its element may not be: an option outside a select or radio group,
+    /// anything but an option in one, a form inside a form, or a button or control inside a
+    /// button, checkbox or switch.
+    Misplaced(NodeId),
+    /// A control named like an earlier control of the same form.
+    DuplicateName {
+        /// The later control.
+        node: NodeId,
+        /// Its form.
+        form: NodeId,
+    },
+
+    // ---- controls (a reader's, docs/VIEW.md section 13)
+    /// A write to a control based on an edit count lower than one the producer already
+    /// wrote for it: a count that goes backwards.
+    EditsBackwards {
+        /// The control.
+        node: NodeId,
+        /// The count written.
+        edits: u32,
+        /// The count the producer wrote before.
+        before: u32,
+    },
+    /// A write to a control based on more edits than the user made: a count the producer
+    /// cannot have seen.
+    EditsAhead {
+        /// The control.
+        node: NodeId,
+        /// The count written.
+        edits: u32,
+        /// The user's count.
+        user: u32,
+    },
 }
 
 impl ErrorKind {
@@ -181,6 +244,15 @@ impl ErrorKind {
             Self::HasParent(_) => "has_parent",
             Self::IndexOutOfRange { .. } => "index_out_of_range",
             Self::Unattached(_) => "unattached",
+            Self::InputTooLong { .. } => "input_too_long",
+            Self::TooManyOptions { .. } => "too_many_options",
+            Self::BadState => "bad_state",
+            Self::SubmitTooLarge { .. } => "submit_too_large",
+            Self::TooManyControls { .. } => "too_many_controls",
+            Self::Misplaced(_) => "misplaced",
+            Self::DuplicateName { .. } => "duplicate_name",
+            Self::EditsBackwards { .. } => "edits_backwards",
+            Self::EditsAhead { .. } => "edits_ahead",
         }
     }
 }
@@ -249,6 +321,41 @@ impl fmt::Display for ErrorKind {
                 "index {index} is past the {len} children of node {parent}"
             ),
             Self::Unattached(id) => write!(f, "node {id} is not in the tree"),
+            Self::InputTooLong { bytes, limit } => {
+                write!(
+                    f,
+                    "a text input's value of {bytes} bytes is longer than {limit}"
+                )
+            }
+            Self::TooManyOptions { node, limit } => {
+                write!(f, "node {node} would hold more than {limit} options")
+            }
+            Self::BadState => f.write_str("a control state that is none of the states"),
+            Self::SubmitTooLarge { bytes, limit } => {
+                write!(f, "a submit of {bytes} bytes is larger than {limit}")
+            }
+            Self::TooManyControls { form, limit } => {
+                write!(f, "form {form} would hold more than {limit} named controls")
+            }
+            Self::Misplaced(id) => write!(f, "node {id} is where its element may not be"),
+            Self::DuplicateName { node, form } => {
+                write!(
+                    f,
+                    "node {node} is named like another control of form {form}"
+                )
+            }
+            Self::EditsBackwards {
+                node,
+                edits,
+                before,
+            } => write!(
+                f,
+                "a write to node {node} is based on {edits} edits, fewer than the {before} written before"
+            ),
+            Self::EditsAhead { node, edits, user } => write!(
+                f,
+                "a write to node {node} is based on {edits} edits, more than the user's {user}"
+            ),
         }
     }
 }

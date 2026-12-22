@@ -4,12 +4,13 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
+use crate::control::{ControlKind, ControlValue};
 use crate::error::{Error, ErrorKind};
 use crate::limits::Limits;
 use crate::op::{NodeId, Op, PropEntry, encode};
 use crate::tree::{NodeContent, NodeKind, Tree, push_node_ops};
 use crate::value::{Content, Props};
-use crate::vocab::Element;
+use crate::vocab::{Element, Prop, Value};
 
 /// A node as a producer describes it: what it is, its properties, and its children or text.
 /// No ids: the [`Producer`] assigns them. The `key` property is the author's id for the node.
@@ -173,6 +174,9 @@ pub struct Producer {
     limits: Limits,
     /// The next batch is a whole snapshot whatever the tree holds ([`Producer::resync`]).
     resync: bool,
+    /// Writes of what the reader reported ([`Producer::saw`]), already in the tree, that the
+    /// next batch starts with.
+    pending: Vec<Op>,
 }
 
 impl Producer {
@@ -183,7 +187,73 @@ impl Producer {
             next_id: 1,
             limits,
             resync: false,
+            pending: Vec::new(),
         }
+    }
+
+    /// Takes what the reader reported for control `node`: the user's state `value` after
+    /// `edits` edits (a value, change or submit event). The tree takes it, with the count, so
+    /// the next render is matched against what the user sees: a render that keeps the user's
+    /// value writes nothing, and one that changes it writes the change based on `edits`. Every
+    /// later write to the node carries that count (`docs/VIEW.md`, section 13). A report no
+    /// newer than the last one taken, or for a node that is not a control of that kind, is
+    /// ignored (`Ok(false)`). The next batch carries the state back to the reader, which
+    /// keeps the user's if they changed it since.
+    pub fn saw(
+        &mut self,
+        node: NodeId,
+        edits: u32,
+        value: &ControlValue,
+    ) -> Result<bool, ProduceError> {
+        let Some(n) = self.tree.get(node) else {
+            return Ok(false);
+        };
+        let Some(kind) = ControlKind::of(n.kind()) else {
+            return Ok(false);
+        };
+        if edits <= n.props().edits().unwrap_or(0) {
+            return Ok(false);
+        }
+        let count = PropEntry::Value(Prop::Edits, Value::Count(edits));
+        let ops = match (kind, value) {
+            (k, ControlValue::Text(t)) if k.is_text() => vec![
+                Op::Text {
+                    id: node,
+                    text: t.clone(),
+                },
+                Op::Set {
+                    id: node,
+                    props: vec![count],
+                },
+            ],
+            (k, ControlValue::Checked(c)) if k.is_check() => vec![Op::Set {
+                id: node,
+                props: vec![PropEntry::Value(Prop::Checked, Value::Bool(*c)), count],
+            }],
+            (k, ControlValue::Chosen(Some(v))) if k.is_list() => vec![Op::Set {
+                id: node,
+                props: vec![
+                    PropEntry::Value(Prop::Value, Value::String(v.clone())),
+                    count,
+                ],
+            }],
+            (k, ControlValue::Chosen(None)) if k.is_list() => vec![
+                Op::Clear {
+                    id: node,
+                    tags: vec![Prop::Value.tag()],
+                },
+                Op::Set {
+                    id: node,
+                    props: vec![count],
+                },
+            ],
+            _ => return Ok(false),
+        };
+        self.tree
+            .apply_patch_ops(&ops, &self.limits)
+            .map_err(ProduceError::Refused)?;
+        self.pending.extend(ops);
+        Ok(true)
     }
 
     /// The tree as its last batch left it: what a reader that applied every batch holds.
@@ -210,18 +280,22 @@ impl Producer {
         } else {
             BatchKind::Patch
         };
-        let ops = diff(&self.tree, desc, &mut next)?;
+        let mut ops = diff(&self.tree, desc, &mut next)?;
         let applied = match kind {
             BatchKind::Snapshot => self.tree.apply_snapshot_ops(&ops, &self.limits),
             BatchKind::Patch => self.tree.apply_patch_ops(&ops, &self.limits),
         };
         applied.map_err(ProduceError::Refused)?;
         self.next_id = next;
+        let pending = std::mem::take(&mut self.pending);
         if std::mem::take(&mut self.resync) {
             return Ok(Produced {
                 kind: BatchKind::Snapshot,
                 ops: self.tree.snapshot_ops(),
             });
+        }
+        if kind == BatchKind::Patch && !pending.is_empty() {
+            ops.splice(0..0, pending);
         }
         Ok(Produced { kind, ops })
     }
@@ -352,14 +426,18 @@ fn diff(tree: &Tree, desc: &Desc, next: &mut u64) -> Result<Vec<Op>, ProduceErro
     Ok(ops)
 }
 
+/// The `set` and `clear` that turn `old` into `new`. The count a control's writes are based
+/// on (`edits`) is the producer's to keep ([`Producer::saw`]), never a description's.
 fn diff_props(ops: &mut Vec<Op>, id: NodeId, old: &Props, new: &Props) {
     let set: Vec<PropEntry> = new
         .iter()
+        .filter(|(p, _)| *p != Prop::Edits)
         .filter(|(p, v)| old.get(*p) != Some(*v))
         .map(|(p, v)| PropEntry::Value(p, v.clone()))
         .collect();
     let clear: Vec<u32> = old
         .iter()
+        .filter(|(p, _)| *p != Prop::Edits)
         .filter(|(p, _)| new.get(*p).is_none())
         .map(|(p, _)| p.tag())
         .collect();

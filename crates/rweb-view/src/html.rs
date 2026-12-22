@@ -4,13 +4,24 @@
 //!
 //! A node that draws a box is a `div` ([`TAG`]); a node that draws text is text (never
 //! markup); an element this definition does not know and has no fallback for is a `div` with
-//! `display:contents`, so its children stand in its place. Attributes come from a fixed list
-//! ([`ATTRIBUTES`]), each one function of the node's properties ([`attrs`]), with values the
-//! page cannot turn into markup or URLs: `class` (`rweb-box`, `rweb-error` for an alert,
-//! `rweb-unknown`), `style` (only declarations [`css`] writes; colors only in hex form),
-//! `data-rweb-id` (the author's id), `role`, `tabindex="0"` on a node with a click handler (so
-//! it is reachable from the keyboard) and `aria-label`. Every element also has
-//! [`NODE_ATTRIBUTE`], its node id, first.
+//! `display:contents`, so its children stand in its place. The controls are the platform's own
+//! elements ([`shape`]): a form is a `form` (with `method="dialog"`, so without scripts a
+//! submit goes nowhere), a button a `button`, a text input an `input` (its text is its
+//! `value`), a multi-line input a `textarea`, a select a `select` of `option`s, a radio group a
+//! `div` of `label`s each led by an `input type="radio"`, and a checkbox or switch a `label`
+//! led by an `input type="checkbox"` (a switch's with `role="switch"`) before its children.
+//! The lead `input` is part of its node's element: it has no node id of its own.
+//!
+//! Attributes come from a fixed list ([`ATTRIBUTES`], [`LEAD_ATTRIBUTES`]), each one function
+//! of the node's properties (and, for an option, its list's), with values the page cannot turn
+//! into markup or URLs: `class` (`rweb-box`, `rweb-error` for an alert, `rweb-unknown`, or the
+//! control's), `style` (only declarations [`css`] writes; colors only in hex form),
+//! `data-rweb-id` (the author's id), `role`, `tabindex="0"` on a box with a click handler (so
+//! it is reachable from the keyboard), `aria-label`, and the controls' own (`type`, `name`,
+//! `value`, `placeholder`, `maxlength`, `required`, `readonly`, `disabled`, `checked`,
+//! `selected`, `aria-busy`, `method`). They are what the producer wrote: what the user
+//! changed since lives in the elements' properties (`value`, `checked`), never in markup.
+//! Every element also has [`NODE_ATTRIBUTE`], its node id, first.
 //!
 //! [`tree`] writes a whole tree as HTML. Escaping is its job, and every value goes through
 //! [`escape_text`] or [`escape_attribute`] for the position it lands in. It walks the tree
@@ -19,35 +30,280 @@
 use std::fmt::Write as _;
 
 use crate::vocab::{Align, Cursor, Element, Flow, Justify, Prop, Role};
-use crate::{Color, Length, Node, NodeId, Props, Tree};
+use crate::{Color, Length, NodeId, NodeKind, Props, Tree};
 
-/// The tag of every element.
+/// The tag of a box's element.
 pub const TAG: &str = "div";
 
-/// The attribute holding an element's node id, which clicks carry back.
+/// The tag of a checkbox's, switch's or radio option's lead element.
+pub const LEAD_TAG: &str = "input";
+
+/// The attribute holding an element's node id, which events carry back.
 pub const NODE_ATTRIBUTE: &str = "data-rweb-node";
 
-/// The attributes [`attrs`] may give an element, in the order it gives them.
-pub const ATTRIBUTES: [&str; 6] = [
+/// The attributes [`shape`] may give an element, in the order it gives them.
+pub const ATTRIBUTES: [&str; 18] = [
     "class",
     "style",
     "data-rweb-id",
     "role",
     "tabindex",
     "aria-label",
+    "method",
+    "type",
+    "name",
+    "value",
+    "placeholder",
+    "maxlength",
+    "required",
+    "readonly",
+    "disabled",
+    "selected",
+    "aria-busy",
+    "checked",
 ];
 
-/// The attributes of the element for `node`, in [`ATTRIBUTES`] order (`None` for a node that
-/// is text). [`NODE_ATTRIBUTE`] is not among them: it is the node's id, not a property.
-pub fn attrs(node: &Node) -> Option<Vec<(&'static str, String)>> {
-    match node.kind().drawn() {
-        Some(Element::Text) => None,
-        None => Some(vec![
-            ("class", "rweb-unknown".to_owned()),
-            ("style", "display:contents;".to_owned()),
-        ]),
-        Some(Element::Box) => Some(box_attrs(node.props())),
+/// The attributes [`shape`] may give a lead element, in the order it gives them.
+pub const LEAD_ATTRIBUTES: [&str; 7] = [
+    "type", "role", "name", "value", "required", "disabled", "checked",
+];
+
+/// The attributes that are on or off: [`shape`] gives them an empty value, and HTML writes
+/// them as their names alone.
+pub const BOOLEAN_ATTRIBUTES: [&str; 5] =
+    ["required", "readonly", "disabled", "selected", "checked"];
+
+/// Where a node's text goes in its element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextAt {
+    /// Its `value` attribute (a single-line input: an `input` holds no content).
+    Value,
+    /// A text node, its only child (a multi-line input, an option).
+    Child,
+}
+
+/// What a node is in HTML.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shape {
+    /// Its tag.
+    pub tag: &'static str,
+    /// Its attributes, in [`ATTRIBUTES`] order.
+    pub attrs: Vec<(&'static str, String)>,
+    /// Its lead element's attributes, in [`LEAD_ATTRIBUTES`] order, if it has one: the first
+    /// child of its element, before the node's own children or text.
+    pub lead: Option<Vec<(&'static str, String)>>,
+    /// Where its text goes, for a node whose content is text.
+    pub text: Option<TextAt>,
+}
+
+impl Shape {
+    /// Whether its element has no content and no end tag.
+    pub fn is_void(&self) -> bool {
+        self.tag == "input"
     }
+
+    /// How many DOM children come before the node's own children: one for a lead element.
+    pub fn offset(&self) -> usize {
+        usize::from(self.lead.is_some())
+    }
+}
+
+/// What node `id` of `tree` is in HTML (`None` for a node that is text, or not in the tree).
+/// [`NODE_ATTRIBUTE`] is not among the attributes: it is the node's id, not a property.
+pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
+    let node = tree.get(id)?;
+    let p = node.props();
+    let parent = node.parent().and_then(|p| tree.get(p));
+    let plain = |tag, attrs| Shape {
+        tag,
+        attrs,
+        lead: None,
+        text: None,
+    };
+    Some(match node.kind().drawn() {
+        Some(Element::Text) => return None,
+        None => plain(
+            TAG,
+            vec![
+                ("class", "rweb-unknown".to_owned()),
+                ("style", "display:contents;".to_owned()),
+            ],
+        ),
+        Some(Element::Box) => plain(TAG, box_attrs(p)),
+        Some(Element::Form) => {
+            let mut a = control_attrs(p, "rweb-form", Some(Role::Form));
+            a.push(("method", "dialog".to_owned()));
+            plain("form", a)
+        }
+        Some(Element::Button) => {
+            let mut a = control_attrs(p, "rweb-button", None);
+            let submits = p.submits() == Some(true);
+            a.push(("type", if submits { "submit" } else { "button" }.to_owned()));
+            flag(
+                &mut a,
+                "disabled",
+                p.disabled() == Some(true) || p.pending() == Some(true),
+            );
+            flag_value(&mut a, "aria-busy", p.pending() == Some(true), "true");
+            plain("button", a)
+        }
+        Some(Element::TextInput) => {
+            let mut a = control_attrs(p, "rweb-input", None);
+            a.push(("type", "text".to_owned()));
+            input_attrs(&mut a, p);
+            a.insert(
+                a.iter()
+                    .position(|(n, _)| *n == "placeholder")
+                    .unwrap_or(a.len()),
+                ("value", node.text().unwrap_or("").to_owned()),
+            );
+            sort(&mut a);
+            Shape {
+                tag: "input",
+                attrs: a,
+                lead: None,
+                text: Some(TextAt::Value),
+            }
+        }
+        Some(Element::TextArea) => {
+            let mut a = control_attrs(p, "rweb-textarea", None);
+            input_attrs(&mut a, p);
+            Shape {
+                tag: "textarea",
+                attrs: a,
+                lead: None,
+                text: Some(TextAt::Child),
+            }
+        }
+        Some(kind @ (Element::Checkbox | Element::Switch)) => {
+            let switch = kind == Element::Switch;
+            let a = control_attrs(p, if switch { "rweb-switch" } else { "rweb-check" }, None);
+            let mut lead = vec![("type", "checkbox".to_owned())];
+            if switch {
+                lead.push(("role", "switch".to_owned()));
+            }
+            if let Some(name) = p.name() {
+                lead.push(("name", name.to_owned()));
+            }
+            flag(&mut lead, "required", p.required() == Some(true));
+            flag(&mut lead, "disabled", p.disabled() == Some(true));
+            flag(&mut lead, "checked", p.checked() == Some(true));
+            Shape {
+                tag: "label",
+                attrs: a,
+                lead: Some(lead),
+                text: None,
+            }
+        }
+        Some(Element::RadioGroup) => {
+            plain(TAG, control_attrs(p, "rweb-radios", Some(Role::Radiogroup)))
+        }
+        Some(Element::Select) => {
+            let mut a = control_attrs(p, "rweb-select", None);
+            if let Some(name) = p.name() {
+                a.push(("name", name.to_owned()));
+            }
+            flag(&mut a, "required", p.required() == Some(true));
+            flag(&mut a, "disabled", p.disabled() == Some(true));
+            plain("select", a)
+        }
+        Some(Element::Option) => {
+            let value = p.value().unwrap_or("");
+            let list = parent.filter(|l| {
+                matches!(
+                    l.kind(),
+                    NodeKind::Known(Element::Select | Element::RadioGroup)
+                )
+            });
+            let chosen = list.is_some_and(|l| l.props().value() == Some(value));
+            let disabled = p.disabled() == Some(true)
+                || list.is_some_and(|l| l.props().disabled() == Some(true));
+            if list.is_some_and(|l| l.kind() == NodeKind::Known(Element::Select)) {
+                let mut a = control_attrs(p, "rweb-option", None);
+                a.push(("value", value.to_owned()));
+                flag(&mut a, "disabled", disabled);
+                flag(&mut a, "selected", chosen);
+                Shape {
+                    tag: "option",
+                    attrs: a,
+                    lead: None,
+                    text: Some(TextAt::Child),
+                }
+            } else {
+                let group = node.parent().map_or(0, NodeId::get);
+                let mut lead = vec![
+                    ("type", "radio".to_owned()),
+                    ("name", format!("rweb-{group}")),
+                    ("value", value.to_owned()),
+                ];
+                flag(&mut lead, "disabled", disabled);
+                flag(&mut lead, "checked", chosen);
+                Shape {
+                    tag: "label",
+                    attrs: control_attrs(p, "rweb-option", None),
+                    lead: Some(lead),
+                    text: Some(TextAt::Child),
+                }
+            }
+        }
+    })
+}
+
+/// The attributes of the element for node `id` of `tree`, in [`ATTRIBUTES`] order (`None`
+/// for a node that is text): [`shape`]'s.
+pub fn attrs(tree: &Tree, id: NodeId) -> Option<Vec<(&'static str, String)>> {
+    shape(tree, id).map(|s| s.attrs)
+}
+
+/// Puts `a` in [`ATTRIBUTES`] order.
+fn sort(a: &mut [(&'static str, String)]) {
+    a.sort_by_key(|(n, _)| ATTRIBUTES.iter().position(|x| x == n).unwrap_or(usize::MAX));
+}
+
+/// A boolean attribute, present when `on`.
+fn flag(a: &mut Vec<(&'static str, String)>, name: &'static str, on: bool) {
+    flag_value(a, name, on, "");
+}
+
+fn flag_value(a: &mut Vec<(&'static str, String)>, name: &'static str, on: bool, value: &str) {
+    if on {
+        a.push((name, value.to_owned()));
+    }
+}
+
+/// What every control's element has: its class, style, author's id, role and label.
+fn control_attrs(p: &Props, class: &str, role: Option<Role>) -> Vec<(&'static str, String)> {
+    let mut out = vec![("class", class.to_owned())];
+    let style = css(p);
+    if !style.is_empty() {
+        out.push(("style", style));
+    }
+    if let Some(key) = p.key() {
+        out.push(("data-rweb-id", key.to_owned()));
+    }
+    if let Some(role) = p.role().or(role) {
+        out.push(("role", role.name().to_owned()));
+    }
+    if let Some(label) = p.label() {
+        out.push(("aria-label", label.to_owned()));
+    }
+    out
+}
+
+/// A text input's: its name and the bounds on what the user types.
+fn input_attrs(a: &mut Vec<(&'static str, String)>, p: &Props) {
+    if let Some(name) = p.name() {
+        a.push(("name", name.to_owned()));
+    }
+    if let Some(ph) = p.placeholder() {
+        a.push(("placeholder", ph.to_owned()));
+    }
+    if let Some(n) = p.max_length() {
+        a.push(("maxlength", n.to_string()));
+    }
+    flag(a, "required", p.required() == Some(true));
+    flag(a, "readonly", p.read_only() == Some(true));
+    flag(a, "disabled", p.disabled() == Some(true));
 }
 
 fn box_attrs(p: &Props) -> Vec<(&'static str, String)> {
@@ -78,13 +334,26 @@ fn box_attrs(p: &Props) -> Vec<(&'static str, String)> {
     out
 }
 
-/// The attributes a change to property `prop` can change.
+/// The attributes a change to property `prop` can change, on the node's element and its lead
+/// element. A change to a select's or radio group's `value` or `disabled` also changes its
+/// options' ([`shape`] of each).
 pub fn affected(prop: Prop) -> &'static [&'static str] {
     match prop {
         Prop::Key => &["data-rweb-id"],
         Prop::Label => &["aria-label"],
         Prop::Role => &["class", "role"],
         Prop::Clickable => &["class", "role", "tabindex"],
+        Prop::Name => &["name"],
+        Prop::Value => &["value", "selected", "checked"],
+        Prop::Checked => &["checked"],
+        Prop::Disabled => &["disabled"],
+        Prop::ReadOnly => &["readonly"],
+        Prop::Required => &["required"],
+        Prop::Placeholder => &["placeholder"],
+        Prop::MaxLength => &["maxlength"],
+        Prop::Pending => &["disabled", "aria-busy"],
+        Prop::Submits => &["type"],
+        Prop::Edits | Prop::Report => &[],
         _ => &["style"],
     }
 }
@@ -211,21 +480,41 @@ pub fn escape_attribute(s: &str) -> String {
     out
 }
 
-/// Writes the start tag of an element with `attrs`, in order. Names are written as given
-/// (they come from this module's fixed lists); values are escaped.
+/// Writes the start tag of a `div` with `attrs`, in order. Names are written as given (they
+/// come from this module's fixed lists); values are escaped.
 pub fn start_tag<'a>(out: &mut String, attrs: impl IntoIterator<Item = (&'a str, &'a str)>) {
+    start_tag_named(out, TAG, attrs);
+}
+
+/// Writes the start tag of a `tag` element with `attrs`, in order: [`start_tag`] for any of
+/// this module's tags. A boolean attribute ([`BOOLEAN_ATTRIBUTES`]) is written as its name
+/// alone.
+pub fn start_tag_named<'a>(
+    out: &mut String,
+    tag: &str,
+    attrs: impl IntoIterator<Item = (&'a str, &'a str)>,
+) {
     out.push('<');
-    out.push_str(TAG);
+    out.push_str(tag);
     for (name, value) in attrs {
-        let _ = write!(out, " {name}=\"{}\"", escape_attribute(value));
+        if value.is_empty() && BOOLEAN_ATTRIBUTES.contains(&name) {
+            let _ = write!(out, " {name}");
+        } else {
+            let _ = write!(out, " {name}=\"{}\"", escape_attribute(value));
+        }
     }
     out.push('>');
 }
 
-/// Writes the end tag of an element.
+/// Writes the end tag of a `div`.
 pub fn end_tag(out: &mut String) {
+    end_tag_named(out, TAG);
+}
+
+/// Writes the end tag of a `tag` element.
+pub fn end_tag_named(out: &mut String, tag: &str) {
     out.push_str("</");
-    out.push_str(TAG);
+    out.push_str(tag);
     out.push('>');
 }
 
@@ -238,31 +527,51 @@ pub fn text(out: &mut String, text: &str) {
 /// builds them in the DOM. Empty for an empty tree.
 pub fn tree(tree: &Tree) -> String {
     let mut out = String::new();
-    // Elements opened and not yet closed, with their depths.
-    let mut open: Vec<usize> = Vec::new();
+    // Elements opened and not yet closed, with their depths and tags.
+    let mut open: Vec<(usize, &'static str)> = Vec::new();
     for (id, node, depth) in tree.walk() {
-        while open.last().is_some_and(|d| *d >= depth) {
-            open.pop();
-            end_tag(&mut out);
+        while open.last().is_some_and(|(d, _)| *d >= depth) {
+            if let Some((_, tag)) = open.pop() {
+                end_tag_named(&mut out, tag);
+            }
         }
-        match attrs(node) {
+        match shape(tree, id) {
             None => text(&mut out, node.text().unwrap_or("")),
-            Some(attrs) => {
-                start(&mut out, id, &attrs);
-                open.push(depth);
+            Some(shape) => {
+                start(&mut out, id, shape.tag, &shape.attrs);
+                if let Some(lead) = &shape.lead {
+                    start_tag_named(
+                        &mut out,
+                        LEAD_TAG,
+                        lead.iter().map(|(n, v)| (*n, v.as_str())),
+                    );
+                }
+                if shape.is_void() {
+                    continue;
+                }
+                if shape.text == Some(TextAt::Child) {
+                    let t = node.text().unwrap_or("");
+                    // An HTML parser drops a line break right after `<textarea>`.
+                    if shape.tag == "textarea" && t.starts_with('\n') {
+                        out.push('\n');
+                    }
+                    text(&mut out, t);
+                }
+                open.push((depth, shape.tag));
             }
         }
     }
-    for _ in open {
-        end_tag(&mut out);
+    while let Some((_, tag)) = open.pop() {
+        end_tag_named(&mut out, tag);
     }
     out
 }
 
-fn start(out: &mut String, id: NodeId, attrs: &[(&'static str, String)]) {
+fn start(out: &mut String, id: NodeId, tag: &str, attrs: &[(&'static str, String)]) {
     let id = id.to_string();
-    start_tag(
+    start_tag_named(
         out,
+        tag,
         std::iter::once((NODE_ATTRIBUTE, id.as_str()))
             .chain(attrs.iter().map(|(n, v)| (*n, v.as_str()))),
     );

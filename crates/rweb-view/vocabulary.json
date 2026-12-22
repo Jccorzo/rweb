@@ -1,6 +1,6 @@
 {
   "about": "The vocabulary of the rweb view format: every record tag, element, property, enumerated value, event and command. docs/VIEW.md describes the format. The Rust tables (src/vocab.rs) and the vocabulary section of docs/VIEW.md are generated from this file; assigned-tags.txt records every tag ever assigned, and a tag is never reused or retyped. A record tag (operation, property, event, command) is skippable when its lowest bit is 1. Commands are the requests a guest page makes (docs/GUEST.md); a host that does not know a command answers it as unsupported, so every command tag is odd.",
-  "level": 2,
+  "level": 3,
   "operations": [
     { "name": "create", "tag": 2, "level": 1, "payload": "id element fallback",
       "doc": "Creates a detached node: its id, its element tag and a fallback element tag (0 for none)." },
@@ -21,7 +21,25 @@
     { "name": "box", "tag": 1, "level": 1, "content": "children",
       "doc": "A box: lays out its children in its flow." },
     { "name": "text", "tag": 2, "level": 1, "content": "text",
-      "doc": "A string, drawn as text (never markup)." }
+      "doc": "A string, drawn as text (never markup)." },
+    { "name": "form", "tag": 3, "level": 3, "content": "children", "fallback": "box",
+      "doc": "A form: groups the controls under it; a submitting button in it, or Enter in one of its single-line inputs, sends its submit event." },
+    { "name": "button", "tag": 4, "level": 3, "content": "children", "fallback": "box",
+      "doc": "A button around its label: sends a click when clickable, or its form's submit when it submits; neither while disabled or pending." },
+    { "name": "text_input", "tag": 5, "level": 3, "content": "text", "fallback": "text",
+      "doc": "A single-line text input; its text is the value the producer writes (rule of ownership: docs/VIEW.md, section 13)." },
+    { "name": "text_area", "tag": 6, "level": 3, "content": "text", "fallback": "text",
+      "doc": "A multi-line text input; its text is the value the producer writes." },
+    { "name": "checkbox", "tag": 7, "level": 3, "content": "children", "fallback": "box",
+      "doc": "A checkbox with its label (the children); its state is `checked`." },
+    { "name": "switch", "tag": 8, "level": 3, "content": "children", "fallback": "box",
+      "doc": "An on and off switch with its label (the children); its state is `checked`." },
+    { "name": "radio_group", "tag": 9, "level": 3, "content": "children", "fallback": "box",
+      "doc": "A group of radio choices: its children are options, its state the `value` of the one chosen." },
+    { "name": "select", "tag": 10, "level": 3, "content": "children", "fallback": "box",
+      "doc": "A choice of one option out of a list: its children are options, its state the `value` of the one chosen." },
+    { "name": "option", "tag": 11, "level": 3, "content": "text", "fallback": "text",
+      "doc": "One choice of a select or radio group: its text is its label, its `value` what a change and a submit carry." }
   ],
   "enums": [
     { "name": "unit", "level": 1, "doc": "The unit of a length.",
@@ -50,7 +68,15 @@
     { "name": "role", "level": 1, "doc": "What a node is, for assistive technology.",
       "values": [
         { "name": "button", "value": 0, "level": 1, "doc": "Something that acts when activated." },
-        { "name": "alert", "value": 1, "level": 1, "doc": "A message that needs attention, such as a failure shown in place." }
+        { "name": "alert", "value": 1, "level": 1, "doc": "A message that needs attention, such as a failure shown in place." },
+        { "name": "textbox", "value": 2, "level": 3, "doc": "A text input, single-line or multi-line." },
+        { "name": "checkbox", "value": 3, "level": 3, "doc": "A checkbox." },
+        { "name": "switch", "value": 4, "level": 3, "doc": "An on and off switch." },
+        { "name": "radiogroup", "value": 5, "level": 3, "doc": "A group of radio choices." },
+        { "name": "radio", "value": 6, "level": 3, "doc": "One radio choice." },
+        { "name": "combobox", "value": 7, "level": 3, "doc": "A select: one choice out of a list." },
+        { "name": "option", "value": 8, "level": 3, "doc": "One choice of a select." },
+        { "name": "form", "value": 9, "level": 3, "doc": "A form." }
       ] },
     { "name": "outcome", "level": 2, "doc": "How the host answered a command, in a guest's response record.",
       "values": [
@@ -60,6 +86,12 @@
         { "name": "unsupported", "value": 3, "level": 2, "doc": "The host does not carry out this command: the body is empty." },
         { "name": "stale", "value": 4, "level": 2, "doc": "The server no longer has the schema a call was built with: the body is the server's current schema hash (8 bytes, little-endian) or empty." },
         { "name": "status", "value": 5, "level": 2, "doc": "The server answered with an error status: the body is the status (an integer), then a message (UTF-8)." }
+      ] },
+    { "name": "report", "level": 3, "doc": "When a text input reports its value to the page.",
+      "values": [
+        { "name": "submit", "value": 0, "level": 3, "doc": "Only in its form's submit (the default)." },
+        { "name": "done", "value": 1, "level": 3, "doc": "When the user is done with it: the focus leaves it, or Enter in a single-line input, after an edit." },
+        { "name": "edit", "value": 2, "level": 3, "doc": "After every edit." }
       ] }
   ],
   "properties": [
@@ -108,11 +140,41 @@
     { "name": "text_color", "tag": 43, "level": 1, "type": "color",
       "doc": "The color of text in the node and its descendants." },
     { "name": "border_color", "tag": 45, "level": 1, "type": "color",
-      "doc": "The border color." }
+      "doc": "The border color." },
+    { "name": "name", "tag": 47, "level": 3, "type": "string",
+      "doc": "A control's name, unique among the controls of its form: what its field in a submit is called." },
+    { "name": "value", "tag": 49, "level": 3, "type": "string",
+      "doc": "A select's or radio group's chosen option (that option's `value`), as the producer writes it; an option's value." },
+    { "name": "checked", "tag": 51, "level": 3, "type": "bool",
+      "doc": "A checkbox's or switch's state, as the producer writes it (off when absent)." },
+    { "name": "edits", "tag": 53, "level": 3, "type": "count",
+      "doc": "The edit count of the control the producer last saw (0 when absent): its writes to the control's value are based on it." },
+    { "name": "disabled", "tag": 55, "level": 3, "type": "bool",
+      "doc": "A control or button the user cannot use or focus." },
+    { "name": "read_only", "tag": 57, "level": 3, "type": "bool",
+      "doc": "A text input the user can focus and select in but not edit." },
+    { "name": "required", "tag": 59, "level": 3, "type": "bool",
+      "doc": "A control the user is told must be filled in (shown; the page decides what a submit without it means)." },
+    { "name": "placeholder", "tag": 61, "level": 3, "type": "string",
+      "doc": "The hint a text input shows while it is empty." },
+    { "name": "max_length", "tag": 63, "level": 3, "type": "count",
+      "doc": "The most characters (Unicode scalar values) the user can give a text input." },
+    { "name": "pending", "tag": 65, "level": 3, "type": "bool",
+      "doc": "A button shown busy: it sends nothing until the producer clears it." },
+    { "name": "submits", "tag": 67, "level": 3, "type": "bool",
+      "doc": "A button that submits its form instead of sending a click." },
+    { "name": "report", "tag": 69, "level": 3, "type": "enum:report",
+      "doc": "When a text input reports its value to the page (`submit` when absent)." }
   ],
   "events": [
     { "name": "click", "tag": 1, "level": 1, "payload": "none",
-      "doc": "The node was clicked or activated." }
+      "doc": "The node was clicked or activated." },
+    { "name": "value", "tag": 3, "level": 3, "payload": "edits string",
+      "doc": "A text input's value as its report mode says: the input's edit count (an integer), then the value (the rest)." },
+    { "name": "change", "tag": 5, "level": 3, "payload": "edits state",
+      "doc": "The user changed a checkbox, switch, radio group or select: its edit count (an integer), then its new state (docs/VIEW.md, section 13)." },
+    { "name": "submit", "tag": 7, "level": 3, "payload": "fields",
+      "doc": "The user submitted a form: every named control in it, in tree order, each its name (a string), its edit count and its state." }
   ],
   "commands": [
     { "name": "call", "tag": 15, "level": 2, "payload": "name schema body", "capability": "none",

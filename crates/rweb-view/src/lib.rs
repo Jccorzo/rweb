@@ -28,6 +28,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+pub mod control;
 mod error;
 mod event;
 pub mod guest;
@@ -42,6 +43,9 @@ mod value;
 pub mod vocab;
 mod wire;
 
+pub use control::{
+    Action, ControlError, ControlKind, ControlValue, Controls, Field, Focus, Phase, Write,
+};
 pub use error::{Error, ErrorKind};
 pub use event::{Event, decode_events, encode_events};
 pub use limits::Limits;

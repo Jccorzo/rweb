@@ -401,7 +401,7 @@ vocabulary level it appeared in, and a description. Tags are only ever added:
 
 <!-- vocabulary: generated from crates/rweb-view/vocabulary.json -->
 
-Vocabulary level 2.
+Vocabulary level 3.
 
 Operations (record tags of a batch):
 
@@ -432,10 +432,19 @@ Commands (requests a guest page makes, `docs/GUEST.md`; they share the operation
 
 Elements:
 
-| Tag | Name | Content | Level | Meaning |
-|---|---|---|---|---|
-| 1 | `box` | children | 1 | A box: lays out its children in its flow. |
-| 2 | `text` | text | 1 | A string, drawn as text (never markup). |
+| Tag | Name | Content | Fallback | Level | Meaning |
+|---|---|---|---|---|---|
+| 1 | `box` | children | none | 1 | A box: lays out its children in its flow. |
+| 2 | `text` | text | none | 1 | A string, drawn as text (never markup). |
+| 3 | `form` | children | `box` | 3 | A form: groups the controls under it; a submitting button in it, or Enter in one of its single-line inputs, sends its submit event. |
+| 4 | `button` | children | `box` | 3 | A button around its label: sends a click when clickable, or its form's submit when it submits; neither while disabled or pending. |
+| 5 | `text_input` | text | `text` | 3 | A single-line text input; its text is the value the producer writes (rule of ownership: docs/VIEW.md, section 13). |
+| 6 | `text_area` | text | `text` | 3 | A multi-line text input; its text is the value the producer writes. |
+| 7 | `checkbox` | children | `box` | 3 | A checkbox with its label (the children); its state is `checked`. |
+| 8 | `switch` | children | `box` | 3 | An on and off switch with its label (the children); its state is `checked`. |
+| 9 | `radio_group` | children | `box` | 3 | A group of radio choices: its children are options, its state the `value` of the one chosen. |
+| 10 | `select` | children | `box` | 3 | A choice of one option out of a list: its children are options, its state the `value` of the one chosen. |
+| 11 | `option` | text | `text` | 3 | One choice of a select or radio group: its text is its label, its `value` what a change and a submit carry. |
 
 Properties (a reader that does not know a property may skip it when its tag is odd):
 
@@ -464,6 +473,18 @@ Properties (a reader that does not know a property may skip it when its tag is o
 | 41 | `background` | `color` | 1 | The background color. |
 | 43 | `text_color` | `color` | 1 | The color of text in the node and its descendants. |
 | 45 | `border_color` | `color` | 1 | The border color. |
+| 47 | `name` | `string` | 3 | A control's name, unique among the controls of its form: what its field in a submit is called. |
+| 49 | `value` | `string` | 3 | A select's or radio group's chosen option (that option's `value`), as the producer writes it; an option's value. |
+| 51 | `checked` | `bool` | 3 | A checkbox's or switch's state, as the producer writes it (off when absent). |
+| 53 | `edits` | `count` | 3 | The edit count of the control the producer last saw (0 when absent): its writes to the control's value are based on it. |
+| 55 | `disabled` | `bool` | 3 | A control or button the user cannot use or focus. |
+| 57 | `read_only` | `bool` | 3 | A text input the user can focus and select in but not edit. |
+| 59 | `required` | `bool` | 3 | A control the user is told must be filled in (shown; the page decides what a submit without it means). |
+| 61 | `placeholder` | `string` | 3 | The hint a text input shows while it is empty. |
+| 63 | `max_length` | `count` | 3 | The most characters (Unicode scalar values) the user can give a text input. |
+| 65 | `pending` | `bool` | 3 | A button shown busy: it sends nothing until the producer clears it. |
+| 67 | `submits` | `bool` | 3 | A button that submits its form instead of sending a click. |
+| 69 | `report` | `enum:report` | 3 | When a text input reports its value to the page (`submit` when absent). |
 
 Enumerated values:
 
@@ -479,17 +500,31 @@ Enumerated values:
 | `cursor` | 0 | `pointer` | 1 | A pointing hand. |
 | `role` | 0 | `button` | 1 | Something that acts when activated. |
 | `role` | 1 | `alert` | 1 | A message that needs attention, such as a failure shown in place. |
+| `role` | 2 | `textbox` | 3 | A text input, single-line or multi-line. |
+| `role` | 3 | `checkbox` | 3 | A checkbox. |
+| `role` | 4 | `switch` | 3 | An on and off switch. |
+| `role` | 5 | `radiogroup` | 3 | A group of radio choices. |
+| `role` | 6 | `radio` | 3 | One radio choice. |
+| `role` | 7 | `combobox` | 3 | A select: one choice out of a list. |
+| `role` | 8 | `option` | 3 | One choice of a select. |
+| `role` | 9 | `form` | 3 | A form. |
 | `outcome` | 0 | `ok` | 2 | Done: the body is the command's answer. |
 | `outcome` | 1 | `error` | 2 | It failed: the body is a message (UTF-8). |
 | `outcome` | 2 | `refused` | 2 | A capability check refused it (denied, revoked, too many prompts): the body is a message (UTF-8). |
 | `outcome` | 3 | `unsupported` | 2 | The host does not carry out this command: the body is empty. |
 | `outcome` | 4 | `stale` | 2 | The server no longer has the schema a call was built with: the body is the server's current schema hash (8 bytes, little-endian) or empty. |
 | `outcome` | 5 | `status` | 2 | The server answered with an error status: the body is the status (an integer), then a message (UTF-8). |
+| `report` | 0 | `submit` | 3 | Only in its form's submit (the default). |
+| `report` | 1 | `done` | 3 | When the user is done with it: the focus leaves it, or Enter in a single-line input, after an edit. |
+| `report` | 2 | `edit` | 3 | After every edit. |
 
 Events (record tags of an event sequence):
 
 | Tag | Name | Payload after the node id | Level | Meaning |
 |---|---|---|---|---|
 | 1 | `click` | none | 1 | The node was clicked or activated. |
+| 3 | `value` | edits string | 3 | A text input's value as its report mode says: the input's edit count (an integer), then the value (the rest). |
+| 5 | `change` | edits state | 3 | The user changed a checkbox, switch, radio group or select: its edit count (an integer), then its new state (docs/VIEW.md, section 13). |
+| 7 | `submit` | fields | 3 | The user submitted a form: every named control in it, in tree order, each its name (a string), its edit count and its state. |
 
 <!-- end of vocabulary -->

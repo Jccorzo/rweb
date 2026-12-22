@@ -7,7 +7,7 @@
 use crate::value::{Color, Content, Length, Props};
 
 /// The vocabulary level this crate reads and writes.
-pub const LEVEL: u32 = 2;
+pub const LEVEL: u32 = 3;
 
 /// The record tags of a batch's operations.
 pub mod op {
@@ -85,6 +85,15 @@ pub mod command {
 pub mod event {
     /// `click`: The node was clicked or activated.
     pub const CLICK: u32 = 1;
+    /// `value`: A text input's value as its report mode says: the input's edit count (an
+    /// integer), then the value (the rest).
+    pub const VALUE: u32 = 3;
+    /// `change`: The user changed a checkbox, switch, radio group or select: its edit count (an
+    /// integer), then its new state (docs/VIEW.md, section 13).
+    pub const CHANGE: u32 = 5;
+    /// `submit`: The user submitted a form: every named control in it, in tree order, each its
+    /// name (a string), its edit count and its state.
+    pub const SUBMIT: u32 = 7;
 }
 
 /// An element: what a node is.
@@ -94,17 +103,50 @@ pub enum Element {
     Box,
     /// A string, drawn as text (never markup).
     Text,
+    /// A form: groups the controls under it; a submitting button in it, or Enter in one of its
+    /// single-line inputs, sends its submit event.
+    Form,
+    /// A button around its label: sends a click when clickable, or its form's submit when it
+    /// submits; neither while disabled or pending.
+    Button,
+    /// A single-line text input; its text is the value the producer writes (rule of ownership:
+    /// docs/VIEW.md, section 13).
+    TextInput,
+    /// A multi-line text input; its text is the value the producer writes.
+    TextArea,
+    /// A checkbox with its label (the children); its state is `checked`.
+    Checkbox,
+    /// An on and off switch with its label (the children); its state is `checked`.
+    Switch,
+    /// A group of radio choices: its children are options, its state the `value` of the one
+    /// chosen.
+    RadioGroup,
+    /// A choice of one option out of a list: its children are options, its state the `value` of
+    /// the one chosen.
+    Select,
+    /// One choice of a select or radio group: its text is its label, its `value` what a change
+    /// and a submit carry.
+    Option,
 }
 
 impl Element {
     /// Every one, in tag order.
-    pub const ALL: [Self; 2] = [Self::Box, Self::Text];
+    pub const ALL: [Self; 11] = [Self::Box, Self::Text, Self::Form, Self::Button, Self::TextInput, Self::TextArea, Self::Checkbox, Self::Switch, Self::RadioGroup, Self::Select, Self::Option];
 
     /// Its tag.
     pub const fn tag(self) -> u32 {
         match self {
             Self::Box => 1,
             Self::Text => 2,
+            Self::Form => 3,
+            Self::Button => 4,
+            Self::TextInput => 5,
+            Self::TextArea => 6,
+            Self::Checkbox => 7,
+            Self::Switch => 8,
+            Self::RadioGroup => 9,
+            Self::Select => 10,
+            Self::Option => 11,
         }
     }
 
@@ -113,6 +155,15 @@ impl Element {
         match tag {
             1 => Some(Self::Box),
             2 => Some(Self::Text),
+            3 => Some(Self::Form),
+            4 => Some(Self::Button),
+            5 => Some(Self::TextInput),
+            6 => Some(Self::TextArea),
+            7 => Some(Self::Checkbox),
+            8 => Some(Self::Switch),
+            9 => Some(Self::RadioGroup),
+            10 => Some(Self::Select),
+            11 => Some(Self::Option),
             _ => None,
         }
     }
@@ -122,6 +173,15 @@ impl Element {
         match self {
             Self::Box => "box",
             Self::Text => "text",
+            Self::Form => "form",
+            Self::Button => "button",
+            Self::TextInput => "text_input",
+            Self::TextArea => "text_area",
+            Self::Checkbox => "checkbox",
+            Self::Switch => "switch",
+            Self::RadioGroup => "radio_group",
+            Self::Select => "select",
+            Self::Option => "option",
         }
     }
 
@@ -130,6 +190,15 @@ impl Element {
         match name {
             "box" => Some(Self::Box),
             "text" => Some(Self::Text),
+            "form" => Some(Self::Form),
+            "button" => Some(Self::Button),
+            "text_input" => Some(Self::TextInput),
+            "text_area" => Some(Self::TextArea),
+            "checkbox" => Some(Self::Checkbox),
+            "switch" => Some(Self::Switch),
+            "radio_group" => Some(Self::RadioGroup),
+            "select" => Some(Self::Select),
+            "option" => Some(Self::Option),
             _ => None,
         }
     }
@@ -139,6 +208,15 @@ impl Element {
         match self {
             Self::Box => 1,
             Self::Text => 1,
+            Self::Form => 3,
+            Self::Button => 3,
+            Self::TextInput => 3,
+            Self::TextArea => 3,
+            Self::Checkbox => 3,
+            Self::Switch => 3,
+            Self::RadioGroup => 3,
+            Self::Select => 3,
+            Self::Option => 3,
         }
     }
 
@@ -147,6 +225,33 @@ impl Element {
         match self {
             Self::Box => Content::Children,
             Self::Text => Content::Text,
+            Self::Form => Content::Children,
+            Self::Button => Content::Children,
+            Self::TextInput => Content::Text,
+            Self::TextArea => Content::Text,
+            Self::Checkbox => Content::Children,
+            Self::Switch => Content::Children,
+            Self::RadioGroup => Content::Children,
+            Self::Select => Content::Children,
+            Self::Option => Content::Text,
+        }
+    }
+
+    /// The element a reader of an older level draws instead, which a producer declares
+    /// when it creates one.
+    pub const fn fallback(self) -> Option<Self> {
+        match self {
+            Self::Box => None,
+            Self::Text => None,
+            Self::Form => Some(Self::Box),
+            Self::Button => Some(Self::Box),
+            Self::TextInput => Some(Self::Text),
+            Self::TextArea => Some(Self::Text),
+            Self::Checkbox => Some(Self::Box),
+            Self::Switch => Some(Self::Box),
+            Self::RadioGroup => Some(Self::Box),
+            Self::Select => Some(Self::Box),
+            Self::Option => Some(Self::Text),
         }
     }
 }
@@ -424,17 +529,41 @@ pub enum Role {
     Button,
     /// A message that needs attention, such as a failure shown in place.
     Alert,
+    /// A text input, single-line or multi-line.
+    Textbox,
+    /// A checkbox.
+    Checkbox,
+    /// An on and off switch.
+    Switch,
+    /// A group of radio choices.
+    Radiogroup,
+    /// One radio choice.
+    Radio,
+    /// A select: one choice out of a list.
+    Combobox,
+    /// One choice of a select.
+    Option,
+    /// A form.
+    Form,
 }
 
 impl Role {
     /// Every value, in order.
-    pub const ALL: [Self; 2] = [Self::Button, Self::Alert];
+    pub const ALL: [Self; 10] = [Self::Button, Self::Alert, Self::Textbox, Self::Checkbox, Self::Switch, Self::Radiogroup, Self::Radio, Self::Combobox, Self::Option, Self::Form];
 
     /// Its number on the wire.
     pub const fn value(self) -> u32 {
         match self {
             Self::Button => 0,
             Self::Alert => 1,
+            Self::Textbox => 2,
+            Self::Checkbox => 3,
+            Self::Switch => 4,
+            Self::Radiogroup => 5,
+            Self::Radio => 6,
+            Self::Combobox => 7,
+            Self::Option => 8,
+            Self::Form => 9,
         }
     }
 
@@ -443,6 +572,14 @@ impl Role {
         match value {
             0 => Some(Self::Button),
             1 => Some(Self::Alert),
+            2 => Some(Self::Textbox),
+            3 => Some(Self::Checkbox),
+            4 => Some(Self::Switch),
+            5 => Some(Self::Radiogroup),
+            6 => Some(Self::Radio),
+            7 => Some(Self::Combobox),
+            8 => Some(Self::Option),
+            9 => Some(Self::Form),
             _ => None,
         }
     }
@@ -452,6 +589,14 @@ impl Role {
         match self {
             Self::Button => "button",
             Self::Alert => "alert",
+            Self::Textbox => "textbox",
+            Self::Checkbox => "checkbox",
+            Self::Switch => "switch",
+            Self::Radiogroup => "radiogroup",
+            Self::Radio => "radio",
+            Self::Combobox => "combobox",
+            Self::Option => "option",
+            Self::Form => "form",
         }
     }
 
@@ -460,6 +605,14 @@ impl Role {
         match name {
             "button" => Some(Self::Button),
             "alert" => Some(Self::Alert),
+            "textbox" => Some(Self::Textbox),
+            "checkbox" => Some(Self::Checkbox),
+            "switch" => Some(Self::Switch),
+            "radiogroup" => Some(Self::Radiogroup),
+            "radio" => Some(Self::Radio),
+            "combobox" => Some(Self::Combobox),
+            "option" => Some(Self::Option),
+            "form" => Some(Self::Form),
             _ => None,
         }
     }
@@ -469,6 +622,14 @@ impl Role {
         match self {
             Self::Button => 1,
             Self::Alert => 1,
+            Self::Textbox => 3,
+            Self::Checkbox => 3,
+            Self::Switch => 3,
+            Self::Radiogroup => 3,
+            Self::Radio => 3,
+            Self::Combobox => 3,
+            Self::Option => 3,
+            Self::Form => 3,
         }
     }
 }
@@ -560,6 +721,70 @@ impl Outcome {
     }
 }
 
+/// When a text input reports its value to the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Report {
+    /// Only in its form's submit (the default).
+    Submit,
+    /// When the user is done with it: the focus leaves it, or Enter in a single-line input,
+    /// after an edit.
+    Done,
+    /// After every edit.
+    Edit,
+}
+
+impl Report {
+    /// Every value, in order.
+    pub const ALL: [Self; 3] = [Self::Submit, Self::Done, Self::Edit];
+
+    /// Its number on the wire.
+    pub const fn value(self) -> u32 {
+        match self {
+            Self::Submit => 0,
+            Self::Done => 1,
+            Self::Edit => 2,
+        }
+    }
+
+    /// The value numbered `value`.
+    pub const fn from_value(value: u32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Submit),
+            1 => Some(Self::Done),
+            2 => Some(Self::Edit),
+            _ => None,
+        }
+    }
+
+    /// Its name in the vocabulary.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Submit => "submit",
+            Self::Done => "done",
+            Self::Edit => "edit",
+        }
+    }
+
+    /// The one named `name`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "submit" => Some(Self::Submit),
+            "done" => Some(Self::Done),
+            "edit" => Some(Self::Edit),
+            _ => None,
+        }
+    }
+
+    /// The vocabulary level it appeared in.
+    pub const fn level(self) -> u32 {
+        match self {
+            Self::Submit => 3,
+            Self::Done => 3,
+            Self::Edit => 3,
+        }
+    }
+}
+
 /// The type of a property's value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ValueType {
@@ -571,6 +796,8 @@ pub enum ValueType {
     Color,
     /// UTF-8 text.
     String,
+    /// A whole number, 0 to 2^32 - 1.
+    Count,
     /// A value of the `role` enum.
     Role,
     /// A value of the `flow` enum.
@@ -581,6 +808,8 @@ pub enum ValueType {
     Justify,
     /// A value of the `cursor` enum.
     Cursor,
+    /// A value of the `report` enum.
+    Report,
 }
 
 impl ValueType {
@@ -591,11 +820,13 @@ impl ValueType {
             Self::Length => "length",
             Self::Color => "color",
             Self::String => "string",
+            Self::Count => "count",
             Self::Role => "enum:role",
             Self::Flow => "enum:flow",
             Self::Align => "enum:align",
             Self::Justify => "enum:justify",
             Self::Cursor => "enum:cursor",
+            Self::Report => "enum:report",
         }
     }
 }
@@ -611,6 +842,8 @@ pub enum Value {
     Color(Color),
     /// A `string`.
     String(String),
+    /// A `count`.
+    Count(u32),
     /// A `enum:role`.
     Role(Role),
     /// A `enum:flow`.
@@ -621,6 +854,8 @@ pub enum Value {
     Justify(Justify),
     /// A `enum:cursor`.
     Cursor(Cursor),
+    /// A `enum:report`.
+    Report(Report),
 }
 
 impl Value {
@@ -631,11 +866,13 @@ impl Value {
             Self::Length(_) => ValueType::Length,
             Self::Color(_) => ValueType::Color,
             Self::String(_) => ValueType::String,
+            Self::Count(_) => ValueType::Count,
             Self::Role(_) => ValueType::Role,
             Self::Flow(_) => ValueType::Flow,
             Self::Align(_) => ValueType::Align,
             Self::Justify(_) => ValueType::Justify,
             Self::Cursor(_) => ValueType::Cursor,
+            Self::Report(_) => ValueType::Report,
         }
     }
 
@@ -647,6 +884,7 @@ impl Value {
             Self::Align(v) => Some(v.value()),
             Self::Justify(v) => Some(v.value()),
             Self::Cursor(v) => Some(v.value()),
+            Self::Report(v) => Some(v.value()),
             _ => None,
         }
     }
@@ -674,6 +912,10 @@ impl Value {
                 Some(v) => Some(Self::Cursor(v)),
                 None => None,
             },
+            ValueType::Report => match Report::from_value(code) {
+                Some(v) => Some(Self::Report(v)),
+                None => None,
+            },
             _ => None,
         }
     }
@@ -686,6 +928,7 @@ impl Value {
             Self::Align(v) => Some(v.name()),
             Self::Justify(v) => Some(v.name()),
             Self::Cursor(v) => Some(v.name()),
+            Self::Report(v) => Some(v.name()),
             _ => None,
         }
     }
@@ -698,6 +941,7 @@ impl Value {
             ValueType::Align => Align::from_name(name).map(Self::Align),
             ValueType::Justify => Justify::from_name(name).map(Self::Justify),
             ValueType::Cursor => Cursor::from_name(name).map(Self::Cursor),
+            ValueType::Report => Report::from_name(name).map(Self::Report),
             _ => None,
         }
     }
@@ -752,11 +996,39 @@ pub enum Prop {
     TextColor,
     /// The border color.
     BorderColor,
+    /// A control's name, unique among the controls of its form: what its field in a submit is
+    /// called.
+    Name,
+    /// A select's or radio group's chosen option (that option's `value`), as the producer
+    /// writes it; an option's value.
+    Value,
+    /// A checkbox's or switch's state, as the producer writes it (off when absent).
+    Checked,
+    /// The edit count of the control the producer last saw (0 when absent): its writes to the
+    /// control's value are based on it.
+    Edits,
+    /// A control or button the user cannot use or focus.
+    Disabled,
+    /// A text input the user can focus and select in but not edit.
+    ReadOnly,
+    /// A control the user is told must be filled in (shown; the page decides what a submit
+    /// without it means).
+    Required,
+    /// The hint a text input shows while it is empty.
+    Placeholder,
+    /// The most characters (Unicode scalar values) the user can give a text input.
+    MaxLength,
+    /// A button shown busy: it sends nothing until the producer clears it.
+    Pending,
+    /// A button that submits its form instead of sending a click.
+    Submits,
+    /// When a text input reports its value to the page (`submit` when absent).
+    Report,
 }
 
 impl Prop {
     /// Every one, in tag order.
-    pub const ALL: [Self; 23] = [Self::Key, Self::Label, Self::Role, Self::Clickable, Self::Flow, Self::PaddingTop, Self::PaddingRight, Self::PaddingBottom, Self::PaddingLeft, Self::Gap, Self::Grow, Self::FullWidth, Self::FullHeight, Self::Align, Self::Justify, Self::TextSize, Self::Bold, Self::BorderWidth, Self::CornerRadius, Self::Cursor, Self::Background, Self::TextColor, Self::BorderColor];
+    pub const ALL: [Self; 35] = [Self::Key, Self::Label, Self::Role, Self::Clickable, Self::Flow, Self::PaddingTop, Self::PaddingRight, Self::PaddingBottom, Self::PaddingLeft, Self::Gap, Self::Grow, Self::FullWidth, Self::FullHeight, Self::Align, Self::Justify, Self::TextSize, Self::Bold, Self::BorderWidth, Self::CornerRadius, Self::Cursor, Self::Background, Self::TextColor, Self::BorderColor, Self::Name, Self::Value, Self::Checked, Self::Edits, Self::Disabled, Self::ReadOnly, Self::Required, Self::Placeholder, Self::MaxLength, Self::Pending, Self::Submits, Self::Report];
 
     /// Its tag.
     pub const fn tag(self) -> u32 {
@@ -784,6 +1056,18 @@ impl Prop {
             Self::Background => 41,
             Self::TextColor => 43,
             Self::BorderColor => 45,
+            Self::Name => 47,
+            Self::Value => 49,
+            Self::Checked => 51,
+            Self::Edits => 53,
+            Self::Disabled => 55,
+            Self::ReadOnly => 57,
+            Self::Required => 59,
+            Self::Placeholder => 61,
+            Self::MaxLength => 63,
+            Self::Pending => 65,
+            Self::Submits => 67,
+            Self::Report => 69,
         }
     }
 
@@ -813,6 +1097,18 @@ impl Prop {
             41 => Some(Self::Background),
             43 => Some(Self::TextColor),
             45 => Some(Self::BorderColor),
+            47 => Some(Self::Name),
+            49 => Some(Self::Value),
+            51 => Some(Self::Checked),
+            53 => Some(Self::Edits),
+            55 => Some(Self::Disabled),
+            57 => Some(Self::ReadOnly),
+            59 => Some(Self::Required),
+            61 => Some(Self::Placeholder),
+            63 => Some(Self::MaxLength),
+            65 => Some(Self::Pending),
+            67 => Some(Self::Submits),
+            69 => Some(Self::Report),
             _ => None,
         }
     }
@@ -843,6 +1139,18 @@ impl Prop {
             Self::Background => "background",
             Self::TextColor => "text_color",
             Self::BorderColor => "border_color",
+            Self::Name => "name",
+            Self::Value => "value",
+            Self::Checked => "checked",
+            Self::Edits => "edits",
+            Self::Disabled => "disabled",
+            Self::ReadOnly => "read_only",
+            Self::Required => "required",
+            Self::Placeholder => "placeholder",
+            Self::MaxLength => "max_length",
+            Self::Pending => "pending",
+            Self::Submits => "submits",
+            Self::Report => "report",
         }
     }
 
@@ -872,6 +1180,18 @@ impl Prop {
             "background" => Some(Self::Background),
             "text_color" => Some(Self::TextColor),
             "border_color" => Some(Self::BorderColor),
+            "name" => Some(Self::Name),
+            "value" => Some(Self::Value),
+            "checked" => Some(Self::Checked),
+            "edits" => Some(Self::Edits),
+            "disabled" => Some(Self::Disabled),
+            "read_only" => Some(Self::ReadOnly),
+            "required" => Some(Self::Required),
+            "placeholder" => Some(Self::Placeholder),
+            "max_length" => Some(Self::MaxLength),
+            "pending" => Some(Self::Pending),
+            "submits" => Some(Self::Submits),
+            "report" => Some(Self::Report),
             _ => None,
         }
     }
@@ -902,6 +1222,18 @@ impl Prop {
             Self::Background => 1,
             Self::TextColor => 1,
             Self::BorderColor => 1,
+            Self::Name => 3,
+            Self::Value => 3,
+            Self::Checked => 3,
+            Self::Edits => 3,
+            Self::Disabled => 3,
+            Self::ReadOnly => 3,
+            Self::Required => 3,
+            Self::Placeholder => 3,
+            Self::MaxLength => 3,
+            Self::Pending => 3,
+            Self::Submits => 3,
+            Self::Report => 3,
         }
     }
 
@@ -931,6 +1263,18 @@ impl Prop {
             Self::Background => ValueType::Color,
             Self::TextColor => ValueType::Color,
             Self::BorderColor => ValueType::Color,
+            Self::Name => ValueType::String,
+            Self::Value => ValueType::String,
+            Self::Checked => ValueType::Bool,
+            Self::Edits => ValueType::Count,
+            Self::Disabled => ValueType::Bool,
+            Self::ReadOnly => ValueType::Bool,
+            Self::Required => ValueType::Bool,
+            Self::Placeholder => ValueType::String,
+            Self::MaxLength => ValueType::Count,
+            Self::Pending => ValueType::Bool,
+            Self::Submits => ValueType::Bool,
+            Self::Report => ValueType::Report,
         }
     }
 }
@@ -1234,5 +1578,166 @@ impl Props {
     /// Sets `border_color`.
     pub fn set_border_color(&mut self, value: Color) {
         self.put(Prop::BorderColor, Value::Color(value));
+    }
+
+    /// `name`: A control's name, unique among the controls of its form: what its field in a
+    /// submit is called.
+    pub fn name(&self) -> Option<&str> {
+        match self.get(Prop::Name) {
+            Some(Value::String(v)) => Some(v.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Sets `name`.
+    pub fn set_name(&mut self, value: impl Into<String>) {
+        self.put(Prop::Name, Value::String(value.into()));
+    }
+
+    /// `value`: A select's or radio group's chosen option (that option's `value`), as the
+    /// producer writes it; an option's value.
+    pub fn value(&self) -> Option<&str> {
+        match self.get(Prop::Value) {
+            Some(Value::String(v)) => Some(v.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Sets `value`.
+    pub fn set_value(&mut self, value: impl Into<String>) {
+        self.put(Prop::Value, Value::String(value.into()));
+    }
+
+    /// `checked`: A checkbox's or switch's state, as the producer writes it (off when absent).
+    pub fn checked(&self) -> Option<bool> {
+        match self.get(Prop::Checked) {
+            Some(Value::Bool(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `checked`.
+    pub fn set_checked(&mut self, value: bool) {
+        self.put(Prop::Checked, Value::Bool(value));
+    }
+
+    /// `edits`: The edit count of the control the producer last saw (0 when absent): its writes
+    /// to the control's value are based on it.
+    pub fn edits(&self) -> Option<u32> {
+        match self.get(Prop::Edits) {
+            Some(Value::Count(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `edits`.
+    pub fn set_edits(&mut self, value: u32) {
+        self.put(Prop::Edits, Value::Count(value));
+    }
+
+    /// `disabled`: A control or button the user cannot use or focus.
+    pub fn disabled(&self) -> Option<bool> {
+        match self.get(Prop::Disabled) {
+            Some(Value::Bool(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `disabled`.
+    pub fn set_disabled(&mut self, value: bool) {
+        self.put(Prop::Disabled, Value::Bool(value));
+    }
+
+    /// `read_only`: A text input the user can focus and select in but not edit.
+    pub fn read_only(&self) -> Option<bool> {
+        match self.get(Prop::ReadOnly) {
+            Some(Value::Bool(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `read_only`.
+    pub fn set_read_only(&mut self, value: bool) {
+        self.put(Prop::ReadOnly, Value::Bool(value));
+    }
+
+    /// `required`: A control the user is told must be filled in (shown; the page decides what a
+    /// submit without it means).
+    pub fn required(&self) -> Option<bool> {
+        match self.get(Prop::Required) {
+            Some(Value::Bool(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `required`.
+    pub fn set_required(&mut self, value: bool) {
+        self.put(Prop::Required, Value::Bool(value));
+    }
+
+    /// `placeholder`: The hint a text input shows while it is empty.
+    pub fn placeholder(&self) -> Option<&str> {
+        match self.get(Prop::Placeholder) {
+            Some(Value::String(v)) => Some(v.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Sets `placeholder`.
+    pub fn set_placeholder(&mut self, value: impl Into<String>) {
+        self.put(Prop::Placeholder, Value::String(value.into()));
+    }
+
+    /// `max_length`: The most characters (Unicode scalar values) the user can give a text
+    /// input.
+    pub fn max_length(&self) -> Option<u32> {
+        match self.get(Prop::MaxLength) {
+            Some(Value::Count(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `max_length`.
+    pub fn set_max_length(&mut self, value: u32) {
+        self.put(Prop::MaxLength, Value::Count(value));
+    }
+
+    /// `pending`: A button shown busy: it sends nothing until the producer clears it.
+    pub fn pending(&self) -> Option<bool> {
+        match self.get(Prop::Pending) {
+            Some(Value::Bool(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `pending`.
+    pub fn set_pending(&mut self, value: bool) {
+        self.put(Prop::Pending, Value::Bool(value));
+    }
+
+    /// `submits`: A button that submits its form instead of sending a click.
+    pub fn submits(&self) -> Option<bool> {
+        match self.get(Prop::Submits) {
+            Some(Value::Bool(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `submits`.
+    pub fn set_submits(&mut self, value: bool) {
+        self.put(Prop::Submits, Value::Bool(value));
+    }
+
+    /// `report`: When a text input reports its value to the page (`submit` when absent).
+    pub fn report(&self) -> Option<Report> {
+        match self.get(Prop::Report) {
+            Some(Value::Report(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `report`.
+    pub fn set_report(&mut self, value: Report) {
+        self.put(Prop::Report, Value::Report(value));
     }
 }

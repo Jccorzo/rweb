@@ -238,6 +238,7 @@ pub(crate) fn put_value(out: &mut Vec<u8>, value: &Value) {
         }
         Value::Color(c) => out.extend_from_slice(&[c.r, c.g, c.b, c.a]),
         Value::String(s) => out.extend_from_slice(s.as_bytes()),
+        Value::Count(n) => put_uleb(out, *n),
         other => put_uleb(out, other.enum_code().unwrap_or(0)),
     }
 }
@@ -249,6 +250,7 @@ pub(crate) fn value_len(value: &Value) -> usize {
         Value::Length(_) => 5,
         Value::Color(_) => 4,
         Value::String(s) => s.len(),
+        Value::Count(n) => crate::wire::uleb_len(*n),
         other => crate::wire::uleb_len(other.enum_code().unwrap_or(0)),
     }
 }
@@ -313,6 +315,13 @@ pub(crate) fn read_value(
                     return Err(e);
                 }
             }
+        }
+        ValueType::Count => {
+            let n = payload.uleb()?;
+            if !payload.is_empty() {
+                return Err(payload.error(ErrorKind::TrailingBytes));
+            }
+            Value::Count(n)
         }
         enumerated => {
             let code = payload.uleb()?;
@@ -421,6 +430,9 @@ pub(crate) fn write_value(out: &mut String, value: &Value) {
             let _ = write!(out, "{c}");
         }
         Value::String(s) => write_quoted(out, s),
+        Value::Count(n) => {
+            let _ = write!(out, "{n}");
+        }
         other => out.push_str(other.enum_name().unwrap_or("?")),
     }
 }
@@ -455,6 +467,14 @@ pub(crate) fn read_value_text(prop: Prop, token: &str) -> Option<Value> {
             Value::Color(Color::from_rgba(u32::from_str_radix(hex, 16).ok()?))
         }
         ValueType::String => Value::String(read_quoted(token)?),
+        ValueType::Count => {
+            let n: u32 = token.parse().ok()?;
+            // Only the canonical spelling: decimal digits, no sign, no leading zero.
+            if n.to_string() != token {
+                return None;
+            }
+            Value::Count(n)
+        }
         enumerated => Value::from_enum_name(enumerated, token)?,
     })
 }

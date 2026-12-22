@@ -302,7 +302,7 @@ fn unknown_records_are_skipped_only_when_their_tag_says_so() {
 
 #[test]
 fn unknown_properties_are_skipped_only_when_their_tag_says_so() {
-    let t = patch("set 1 gap=8px ?47=x\"00\" ?49=x\"\"").unwrap();
+    let t = patch("set 1 gap=8px ?1001=x\"00\" ?1003=x\"\"").unwrap();
     let props = t.get(id(1)).unwrap().props();
     assert_eq!(props.gap(), Some(Length::whole_px(8)));
     assert_eq!(
@@ -327,7 +327,7 @@ fn unknown_properties_are_skipped_only_when_their_tag_says_so() {
             kind: ErrorKind::UnknownProperty { tag: 48 }
         }
     );
-    assert!(patch("clear 1 flow ?47").is_ok());
+    assert!(patch("clear 1 flow ?1001").is_ok());
 }
 
 #[test]
@@ -898,7 +898,7 @@ fn a_snapshot_has_one_encoding() {
 
 #[test]
 fn ops_read_back_from_their_text() {
-    let text = "create 1 box\ncreate 2 ?40 fallback=text\nset 1 key=\"a \\\"b\\\"\" role=alert clickable=false flow=row padding_top=0.5px background=#11223344 ?47=x\"00ff\"\nclear 1 flow ?47\ntext 2 \"x\\ny\"\ninsert 1 0 2\nremove 2\nroot 1\n?33 x\"\"";
+    let text = "create 1 box\ncreate 2 ?40 fallback=text\nset 1 key=\"a \\\"b\\\"\" role=alert clickable=false flow=row padding_top=0.5px background=#11223344 ?1001=x\"00ff\"\nclear 1 flow ?1001\ntext 2 \"x\\ny\"\ninsert 1 0 2\nremove 2\nroot 1\n?33 x\"\"";
     let parsed = ops(text);
     let shown: Vec<String> = parsed.iter().map(ToString::to_string).collect();
     assert_eq!(shown.join("\n"), text);
@@ -952,13 +952,16 @@ fn events_round_trip_and_unknown_ones_skip_by_their_tag() {
     let events = vec![
         Event::Click { node: id(5) },
         Event::Unknown {
-            tag: 3,
+            tag: 1001,
             node: id(300),
             payload: vec![1, 2],
         },
     ];
     let b = encode_events(&events);
-    assert_eq!(b, [0x01, 0x01, 0x05, 0x03, 0x04, 0xac, 0x02, 0x01, 0x02]);
+    assert_eq!(
+        b,
+        [0x01, 0x01, 0x05, 0xe9, 0x07, 0x04, 0xac, 0x02, 0x01, 0x02]
+    );
     assert_eq!(decode_events(&b, &Limits::default()).unwrap(), events);
     let e = decode_events(&[0x02, 0x01, 0x05], &Limits::default()).unwrap_err();
     assert_eq!(
@@ -992,6 +995,9 @@ fn events_round_trip_and_unknown_ones_skip_by_their_tag() {
     };
     assert_eq!(
         decode_events(&b, &at).unwrap_err().kind,
-        ErrorKind::BatchTooLarge { bytes: 9, limit: 2 }
+        ErrorKind::BatchTooLarge {
+            bytes: 10,
+            limit: 2
+        }
     );
 }

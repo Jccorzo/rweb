@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use proptest::prelude::*;
-use rweb_view::vocab::{Align, Cursor, Flow, Justify, Role, Unit};
+use rweb_view::vocab::{Align, Cursor, Flow, Justify, Report, Role, Unit};
 use rweb_view::{
     BatchKind, Color, Desc, Element, ErrorKind, Length, Limits, NodeId, Op, Prop, PropEntry, Props,
     Tree, Value, ValueType, decode, encode,
@@ -55,6 +55,10 @@ fn value_of(ty: ValueType) -> BoxedStrategy<Value> {
         ValueType::Role => prop::sample::select(Role::ALL.to_vec())
             .prop_map(Value::Role)
             .boxed(),
+        ValueType::Report => prop::sample::select(Report::ALL.to_vec())
+            .prop_map(Value::Report)
+            .boxed(),
+        ValueType::Count => any::<u32>().prop_map(Value::Count).boxed(),
     }
 }
 
@@ -87,7 +91,7 @@ fn entry() -> impl Strategy<Value = PropEntry> {
         }),
     ];
     let unknown =
-        (24u32..5000, prop::collection::vec(any::<u8>(), 0..6)).prop_map(|(t, payload)| {
+        (500u32..5000, prop::collection::vec(any::<u8>(), 0..6)).prop_map(|(t, payload)| {
             PropEntry::Raw {
                 tag: 2 * t + 1,
                 payload,
@@ -443,5 +447,20 @@ proptest! {
 #[test]
 fn units_and_elements_cover_today_only() {
     assert_eq!(Unit::ALL, [Unit::Px]);
-    assert_eq!(Element::ALL, [Element::Box, Element::Text]);
+    assert_eq!(
+        Element::ALL,
+        [
+            Element::Box,
+            Element::Text,
+            Element::Form,
+            Element::Button,
+            Element::TextInput,
+            Element::TextArea,
+            Element::Checkbox,
+            Element::Switch,
+            Element::RadioGroup,
+            Element::Select,
+            Element::Option,
+        ]
+    );
 }

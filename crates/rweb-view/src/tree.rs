@@ -3,9 +3,11 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use crate::control::Write;
 use crate::error::{Error, ErrorKind};
 use crate::limits::Limits;
 use crate::op::{NodeId, Op, PropEntry, decode_located, element_text, write_entry};
+use crate::produce::BatchKind;
 use crate::value::{Content, Props, write_quoted};
 use crate::vocab::{Element, Prop};
 use crate::wire::skippable;
@@ -38,10 +40,11 @@ impl NodeKind {
         }
     }
 
-    /// The element and fallback tags a create carries for it.
+    /// The element and fallback tags a create carries for it: a known element's declared
+    /// fallback ([`Element::fallback`], 0 for none), so a reader of an older level can draw it.
     pub fn tags(self) -> (u32, u32) {
         match self {
-            Self::Known(e) => (e.tag(), 0),
+            Self::Known(e) => (e.tag(), e.fallback().map_or(0, Element::tag)),
             Self::Unknown { tag, fallback } => (tag, fallback),
         }
     }
@@ -205,7 +208,11 @@ impl Tree {
         let mut fresh = Self::new();
         let removed = fresh.apply(true, &ops, Some(&offsets), bytes.len(), limits)?;
         *self = fresh;
-        Ok(Applied { ops, removed })
+        Ok(Applied {
+            ops,
+            removed,
+            writes: Vec::new(),
+        })
     }
 
     /// Applies patch `bytes`. On error the tree is unchanged. Returns what it applied.
@@ -213,7 +220,60 @@ impl Tree {
         let (offsets, ops): (Vec<usize>, Vec<Op>) =
             decode_located(bytes, limits)?.into_iter().unzip();
         let removed = self.apply(false, &ops, Some(&offsets), bytes.len(), limits)?;
-        Ok(Applied { ops, removed })
+        Ok(Applied {
+            ops,
+            removed,
+            writes: Vec::new(),
+        })
+    }
+
+    /// Applies decoded operations `ops` (at `offsets` of a batch of `total` bytes) as a batch
+    /// of `kind`; a snapshot replaces the tree. On error the tree is unchanged.
+    pub(crate) fn apply_decoded(
+        &mut self,
+        kind: BatchKind,
+        ops: Vec<Op>,
+        offsets: &[usize],
+        total: usize,
+        limits: &Limits,
+    ) -> Result<Applied, Error> {
+        let removed = match kind {
+            BatchKind::Snapshot => {
+                let mut fresh = Self::new();
+                let removed = fresh.apply(true, &ops, Some(offsets), total, limits)?;
+                *self = fresh;
+                removed
+            }
+            BatchKind::Patch => self.apply(false, &ops, Some(offsets), total, limits)?,
+        };
+        Ok(Applied {
+            ops,
+            removed,
+            writes: Vec::new(),
+        })
+    }
+
+    /// [`Tree::apply_decoded`] for operations in memory, checked as their bytes would be.
+    pub(crate) fn apply_ops_located(
+        &mut self,
+        kind: BatchKind,
+        ops: &[Op],
+        limits: &Limits,
+    ) -> Result<Applied, Error> {
+        let removed = match kind {
+            BatchKind::Snapshot => {
+                let mut fresh = Self::new();
+                let removed = fresh.apply_in_memory(true, ops, limits)?;
+                *self = fresh;
+                removed
+            }
+            BatchKind::Patch => self.apply_in_memory(false, ops, limits)?,
+        };
+        Ok(Applied {
+            ops: ops.to_vec(),
+            removed,
+            writes: Vec::new(),
+        })
     }
 
     /// [`Tree::apply_snapshot`] for operations in memory, checked as their bytes would be.
@@ -274,6 +334,7 @@ impl Tree {
             gone: HashSet::new(),
             detached: BTreeSet::new(),
             placed: Vec::new(),
+            named: Vec::new(),
             removed: Vec::new(),
         };
         for (i, op) in ops.iter().enumerate() {
@@ -402,6 +463,9 @@ pub struct Applied {
     /// Every node the batch's `remove` operations took out of the tree, each removed node with
     /// the subtree it had when it went, in the order taken. Empty for a snapshot.
     pub removed: Vec<NodeId>,
+    /// What became of each write to a control, in the order of the nodes' first writes:
+    /// filled in only when the batch went through [`crate::Controls::apply`].
+    pub writes: Vec<(NodeId, Write)>,
 }
 
 /// The nodes of a tree in document order; see [`Tree::walk`].
@@ -444,6 +508,8 @@ struct Batch<'t> {
     detached: BTreeSet<NodeId>,
     /// Nodes inserted or made root: their subtrees get the depth check at the end.
     placed: Vec<NodeId>,
+    /// Nodes whose `name` the batch set: their forms get the check on names at the end.
+    named: Vec<NodeId>,
     /// Every node the batch's `remove` operations took out, in the order taken.
     removed: Vec<NodeId>,
 }
@@ -544,6 +610,12 @@ impl Batch<'_> {
                         }
                     }
                 }
+                if props
+                    .iter()
+                    .any(|p| matches!(p, PropEntry::Value(Prop::Name, _)))
+                {
+                    self.named.push(*id);
+                }
                 let node = self.node_mut(*id)?;
                 let before = node.props.string_bytes();
                 for p in props {
@@ -586,13 +658,20 @@ impl Batch<'_> {
                 self.tree.bytes = self.tree.bytes - before + after;
             }
             Op::Text { id, text } => {
-                if self.node(*id)?.text().is_none() {
+                let node = self.node(*id)?;
+                if node.text().is_none() {
                     return Err(ErrorKind::NotText(*id));
                 }
                 if text.len() > self.limits.max_text_bytes {
                     return Err(ErrorKind::TextTooLong {
                         bytes: text.len(),
                         limit: self.limits.max_text_bytes,
+                    });
+                }
+                if is_text_input(node.kind) && text.len() > self.limits.max_input_bytes {
+                    return Err(ErrorKind::InputTooLong {
+                        bytes: text.len(),
+                        limit: self.limits.max_input_bytes,
                     });
                 }
                 let node = self.node_mut(*id)?;
@@ -730,6 +809,7 @@ impl Batch<'_> {
                 limit: limits.max_tree_bytes,
             });
         }
+        self.check_forms()?;
         // Depth, for every subtree the batch put somewhere. When walking up from each of them
         // would cost as much as walking the whole tree (a snapshot), walk the whole tree.
         if self.placed.is_empty() {
@@ -789,4 +869,195 @@ impl Batch<'_> {
         }
         Ok(())
     }
+}
+
+/// Whether a node of `kind` is a text input (single-line or multi-line), whose text is a value.
+fn is_text_input(kind: NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::Known(Element::TextInput | Element::TextArea)
+    )
+}
+
+/// Whether a node of `kind` is a control: what a form's submit carries when it is named.
+pub(crate) fn is_control(kind: NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::Known(
+            Element::TextInput
+                | Element::TextArea
+                | Element::Checkbox
+                | Element::Switch
+                | Element::RadioGroup
+                | Element::Select
+        )
+    )
+}
+
+/// Whether a node of `kind` holds options.
+fn is_list(kind: NodeKind) -> bool {
+    matches!(kind, NodeKind::Known(Element::RadioGroup | Element::Select))
+}
+
+/// Whether a node of `kind` may not hold a button or a control: a button, or a checkbox or
+/// switch, whose children are its label.
+fn is_label(kind: NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::Known(Element::Button | Element::Checkbox | Element::Switch)
+    )
+}
+
+impl Batch<'_> {
+    /// The checks on forms and option lists, for every part of the tree the batch placed or
+    /// renamed: each option is in a select or radio group and each child of one is an
+    /// option, within [`Limits::max_options`]; no form is inside a form and no button or
+    /// control is inside a button, checkbox or switch; and each form's named controls have
+    /// different names, within [`Limits::max_form_controls`]. When the placed subtrees are
+    /// most of the tree (a snapshot), the whole tree is checked once. Iterative.
+    fn check_forms(&self) -> Result<(), ErrorKind> {
+        let tree = &*self.tree;
+        let limits = self.limits;
+        if self.placed.is_empty() && self.named.is_empty() {
+            return Ok(());
+        }
+        let mut forms: BTreeSet<NodeId> = BTreeSet::new();
+        let mut lists: BTreeSet<NodeId> = BTreeSet::new();
+        let mut seen: HashSet<NodeId> = HashSet::new();
+        let mut tops: Vec<NodeId> = Vec::new();
+        let whole = self.placed.len().saturating_mul(limits.max_depth) >= tree.nodes.len();
+        if whole {
+            tops.extend(tree.root);
+        } else {
+            tops.extend(self.placed.iter().copied());
+            tops.extend(self.named.iter().copied());
+        }
+        for &top in &tops {
+            if !tree.nodes.contains_key(&top) || seen.contains(&top) {
+                continue;
+            }
+            // Up: the form, list or label this part is in.
+            let mut cur = tree.nodes.get(&top).and_then(|n| n.parent);
+            let mut first = true;
+            while let Some(id) = cur {
+                let Some(n) = tree.nodes.get(&id) else { break };
+                if n.kind == NodeKind::Known(Element::Form) {
+                    forms.insert(id);
+                }
+                if first && is_list(n.kind) {
+                    lists.insert(id);
+                }
+                first = false;
+                cur = n.parent;
+            }
+            // Down: everything in it.
+            let mut stack = vec![top];
+            while let Some(id) = stack.pop() {
+                if !seen.insert(id) {
+                    continue;
+                }
+                let Some(n) = tree.nodes.get(&id) else {
+                    continue;
+                };
+                if n.kind == NodeKind::Known(Element::Form) {
+                    forms.insert(id);
+                }
+                if is_list(n.kind) {
+                    lists.insert(id);
+                }
+                if n.kind == NodeKind::Known(Element::Option) {
+                    let in_list = n
+                        .parent
+                        .and_then(|p| tree.nodes.get(&p))
+                        .is_some_and(|p| is_list(p.kind));
+                    if !in_list {
+                        return Err(ErrorKind::Misplaced(id));
+                    }
+                }
+                stack.extend(n.children().iter().copied());
+            }
+        }
+        for &list in &lists {
+            let Some(n) = tree.nodes.get(&list) else {
+                continue;
+            };
+            for &c in n.children() {
+                if tree.nodes.get(&c).map(|c| c.kind) != Some(NodeKind::Known(Element::Option)) {
+                    return Err(ErrorKind::Misplaced(c));
+                }
+            }
+            if n.children().len() > limits.max_options {
+                return Err(ErrorKind::TooManyOptions {
+                    node: list,
+                    limit: limits.max_options,
+                });
+            }
+        }
+        // Labels (buttons, checkboxes, switches) hold no button or control: checked from the
+        // other side, for every button and control the batch placed.
+        for &top in &tops {
+            let mut stack = vec![top];
+            let mut visited: HashSet<NodeId> = HashSet::new();
+            while let Some(id) = stack.pop() {
+                if !visited.insert(id) {
+                    continue;
+                }
+                let Some(n) = tree.nodes.get(&id) else {
+                    continue;
+                };
+                if n.kind == NodeKind::Known(Element::Button) || is_control(n.kind) {
+                    let mut up = n.parent;
+                    while let Some(p) = up {
+                        let Some(pn) = tree.nodes.get(&p) else { break };
+                        if is_label(pn.kind) {
+                            return Err(ErrorKind::Misplaced(id));
+                        }
+                        up = pn.parent;
+                    }
+                }
+                stack.extend(n.children().iter().copied());
+            }
+            if whole {
+                break;
+            }
+        }
+        for &form in &forms {
+            check_form(tree, form, limits)?;
+        }
+        Ok(())
+    }
+}
+
+/// The named controls of `form` have different names, within the limit, and no form is
+/// inside it.
+fn check_form(tree: &Tree, form: NodeId, limits: &Limits) -> Result<(), ErrorKind> {
+    let mut names: HashSet<&str> = HashSet::new();
+    let mut stack: Vec<NodeId> = tree
+        .nodes
+        .get(&form)
+        .map(|n| n.children().iter().rev().copied().collect())
+        .unwrap_or_default();
+    while let Some(id) = stack.pop() {
+        let Some(n) = tree.nodes.get(&id) else {
+            continue;
+        };
+        if n.kind == NodeKind::Known(Element::Form) {
+            return Err(ErrorKind::Misplaced(id));
+        }
+        if is_control(n.kind)
+            && let Some(name) = n.props.name()
+        {
+            if !names.insert(name) {
+                return Err(ErrorKind::DuplicateName { node: id, form });
+            }
+            if names.len() > limits.max_form_controls {
+                return Err(ErrorKind::TooManyControls {
+                    form,
+                    limit: limits.max_form_controls,
+                });
+            }
+        }
+        stack.extend(n.children().iter().rev().copied());
+    }
+    Ok(())
 }

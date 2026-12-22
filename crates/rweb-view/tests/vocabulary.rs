@@ -39,6 +39,9 @@ struct Entry {
     ty: String,
     /// Commands: the capability the command needs (`none` for one that needs none).
     capability: String,
+    /// Elements: the element a reader that does not know this one draws instead (empty for
+    /// none).
+    fallback: String,
     doc: String,
 }
 
@@ -97,6 +100,11 @@ fn entries(root: &Json, list: &str, tag_key: &str, ty_key: Option<&str>) -> Vec<
                     string(item, "capability", &what)
                 } else {
                     String::new()
+                },
+                fallback: match (list, item.get("fallback")) {
+                    ("elements", Some(_)) => string(item, "fallback", &what),
+                    (_, Some(_)) => panic!("{what}: only an element has a fallback"),
+                    (_, None) => String::new(),
                 },
                 doc: string(item, "doc", &what),
                 name,
@@ -209,6 +217,27 @@ fn check_well_formed(v: &Vocabulary) {
             e.name,
             e.ty
         );
+        if e.fallback.is_empty() {
+            continue;
+        }
+        // A fallback is for a reader of an older level, which must know it; and it holds what
+        // the element holds, so one batch suits both readers.
+        let fallback = v
+            .elements
+            .iter()
+            .find(|f| f.name == e.fallback)
+            .unwrap_or_else(|| panic!("element `{}`: no fallback `{}`", e.name, e.fallback));
+        assert!(
+            fallback.level < e.level && fallback.fallback.is_empty(),
+            "element `{}`: its fallback `{}` must be of an older level, without a fallback",
+            e.name,
+            fallback.name
+        );
+        assert_eq!(
+            fallback.ty, e.ty,
+            "element `{}`: its fallback `{}` must hold what it holds",
+            e.name, fallback.name
+        );
     }
     unique(
         "properties",
@@ -242,7 +271,10 @@ fn check_well_formed(v: &Vocabulary) {
                 p.name
             ),
             None => assert!(
-                matches!(p.ty.as_str(), "bool" | "length" | "color" | "string"),
+                matches!(
+                    p.ty.as_str(),
+                    "bool" | "length" | "color" | "string" | "count"
+                ),
                 "property `{}`: type `{}`",
                 p.name,
                 p.ty
@@ -365,6 +397,25 @@ fn tag_enum(out: &mut String, name: &str, doc: &str, items: &[Entry], content: b
         for e in items {
             let c = if e.ty == "text" { "Text" } else { "Children" };
             writeln!(out, "            Self::{} => Content::{c},", camel(&e.name)).unwrap();
+        }
+        writeln!(out, "        }}\n    }}").unwrap();
+        writeln!(
+            out,
+            "\n    /// The element a reader of an older level draws instead, which a producer declares\n    /// when it creates one.\n    pub const fn fallback(self) -> Option<Self> {{\n        match self {{"
+        )
+        .unwrap();
+        for e in items {
+            if e.fallback.is_empty() {
+                writeln!(out, "            Self::{} => None,", camel(&e.name)).unwrap();
+            } else {
+                writeln!(
+                    out,
+                    "            Self::{} => Some(Self::{}),",
+                    camel(&e.name),
+                    camel(&e.fallback)
+                )
+                .unwrap();
+            }
         }
         writeln!(out, "        }}\n    }}").unwrap();
     }
@@ -539,6 +590,7 @@ fn generate_rust(v: &Vocabulary) -> String {
         "length".into(),
         "color".into(),
         "string".into(),
+        "count".into(),
     ];
     for p in &v.properties {
         if !types.contains(&p.ty) {
@@ -556,6 +608,7 @@ fn generate_rust(v: &Vocabulary) -> String {
             "length" => "A unit and a number.".to_owned(),
             "color" => "Red, green, blue and alpha.".to_owned(),
             "string" => "UTF-8 text.".to_owned(),
+            "count" => "A whole number, 0 to 2^32 - 1.".to_owned(),
             other => format!("A value of the `{}` enum.", &other[5..]),
         };
         doc_line(&mut out, "    ", &doc);
@@ -582,6 +635,7 @@ fn generate_rust(v: &Vocabulary) -> String {
             "length" => "Length".to_owned(),
             "color" => "Color".to_owned(),
             "string" => "String".to_owned(),
+            "count" => "u32".to_owned(),
             other => camel(&other[5..]),
         };
         doc_line(&mut out, "    ", &format!("A `{t}`."));
@@ -703,6 +757,12 @@ fn generate_rust(v: &Vocabulary) -> String {
                 "bool".into(),
                 "value".into(),
             ),
+            "count" => (
+                "Option<u32>".into(),
+                "Some(*v)".into(),
+                "u32".into(),
+                "value".into(),
+            ),
             other => {
                 let t = if other == "length" || other == "color" {
                     camel(other)
@@ -794,16 +854,22 @@ fn generate_docs(v: &Vocabulary) -> String {
     writeln!(out, "Elements:\n").unwrap();
     writeln!(
         out,
-        "| Tag | Name | Content | Level | Meaning |\n|---|---|---|---|---|"
+        "| Tag | Name | Content | Fallback | Level | Meaning |\n|---|---|---|---|---|---|"
     )
     .unwrap();
     for e in &v.elements {
+        let fallback = if e.fallback.is_empty() {
+            "none".to_owned()
+        } else {
+            format!("`{}`", e.fallback)
+        };
         writeln!(
             out,
-            "| {} | `{}` | {} | {} | {} |",
+            "| {} | `{}` | {} | {} | {} | {} |",
             e.tag,
             e.name,
             e.ty,
+            fallback,
             e.level,
             md(&e.doc)
         )
@@ -893,7 +959,13 @@ fn assigned_from(v: &Vocabulary) -> BTreeMap<(String, String), (u32, String)> {
         add("command", &e.name, e.tag, &e.ty);
     }
     for e in &v.elements {
-        add("element", &e.name, e.tag, &e.ty);
+        // A declared fallback is part of what the element is: it cannot change either.
+        let ty = if e.fallback.is_empty() {
+            e.ty.clone()
+        } else {
+            format!("{},fallback={}", e.ty, e.fallback)
+        };
+        add("element", &e.name, e.tag, &ty);
     }
     for e in &v.properties {
         add("property", &e.name, e.tag, &e.ty);
@@ -1073,12 +1145,12 @@ fn the_check_refuses_renumbered_retyped_reused_and_removed_tags() {
     let mut added = v.clone();
     added.insert(
         ("property".to_owned(), "margin".to_owned()),
-        (47, "length".into()),
+        (1001, "length".into()),
     );
     let e = check_assigned(&added, &assigned).unwrap_err();
     assert!(e.contains("append it"), "{e}");
     let mut appended = assigned.clone();
-    appended.push(("property".into(), "margin".into(), 47, "length".into()));
+    appended.push(("property".into(), "margin".into(), 1001, "length".into()));
     assert_eq!(
         check_assigned(&added, &appended),
         Ok(()),
