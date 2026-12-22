@@ -52,9 +52,13 @@ Options:
                         /orders/1/actions, /handbook)
   --nav FROM TO         the in-site navigation (default /orders /orders/1)
   --no-nav              leave the navigation out
+  --click PATH KEY      the page clicked, and its node's key (default
+                        /orders/1/actions refresh)
+  --no-click            leave the click out
   --server FILE         the example server binary
                         (default target/release/rweb-example-orders)
-  --server-addr ADDR    use a server already listening at ADDR instead
+  --server-addr ADDR    use a server already listening at ADDR instead (the click case
+                        then has no row driven by a server)
   --shell-dir DIR       start the server with RWEB_SHELL_DIR=DIR (the wasm shell)
   --browser FILE        the rweb browser (default target/release/rweb-browser)
   --no-rweb             leave the rweb browser out
@@ -83,6 +87,10 @@ Cases, each for every page at every round-trip time:
                      rweb only: the same, the link's answer fetched ahead first, as a
                      pointer resting on it has it (--smoke-links); the clock starts at
                      the follow
+  click              rweb only: the page loaded cold, then one click on it that calls a
+                     server function (--smoke-click): against the example as it is (the
+                     page runs as its guest module) and against a second one this tool
+                     starts, whose server drives the page
 
 What each clock covers:
   rweb launch to line  this tool's clock, from starting the browser process to reading
@@ -91,6 +99,9 @@ What each clock covers:
   rweb printed         the browser's own number: from submitting the URL (for later
                        URLs, from the previous line) to that frame; it excludes process,
                        GPUI and window start (see docs/BROWSER.md)
+  rweb click to drawn answer
+                       the browser's own number: from the click to the frame drawn once
+                       the page has nothing left to do
   Chrome launch to FCP this tool's launch time against the page's timeOrigin plus its
                        first contentful paint, on the system clock (cold runs)
   Chrome response start, FCP, LCP, DCL
@@ -146,6 +157,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> std::result::Result<Option<A
     let mut rtts = Vec::new();
     let mut pages = Vec::new();
     let mut nav = Some(("/orders".to_owned(), "/orders/1".to_owned()));
+    let mut click = Some(("/orders/1/actions".to_owned(), "refresh".to_owned()));
     let mut server_bin = PathBuf::from("target/release/rweb-example-orders");
     let mut server_addr = None;
     let mut shell_dir = None;
@@ -188,6 +200,15 @@ fn parse(args: impl IntoIterator<Item = String>) -> std::result::Result<Option<A
                 nav = Some((from, to));
             }
             "--no-nav" => nav = None,
+            "--click" => {
+                let page = value("--click")?;
+                let key = value("--click")?;
+                if !page.starts_with('/') {
+                    return Err("--click takes a path starting with / and a key".into());
+                }
+                click = Some((page, key));
+            }
+            "--no-click" => click = None,
             "--server" => server_bin = PathBuf::from(value("--server")?),
             "--server-addr" => {
                 let a = value("--server-addr")?;
@@ -246,6 +267,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> std::result::Result<Option<A
             rtts,
             pages,
             nav,
+            click,
             rweb,
             chrome,
             guard: Duration::from_secs(guard),
@@ -330,12 +352,25 @@ fn bench(mut args: Args) -> Result<()> {
             Server::start(binary, shell_dir.as_deref())?
         }
     };
+    // The same example, driving its interactive page itself.
+    let driving = match &args.server {
+        ServerChoice::Start { binary, .. }
+            if args.settings.click.is_some() && args.settings.rweb.is_some() =>
+        {
+            Some(Server::start_driving(binary)?)
+        }
+        _ => None,
+    };
     let started = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
     let tmp = TempDir::new(&format!("rweb-bench-{}", std::process::id()))?;
     eprintln!("server at http://{}", server.addr());
-    let outcome = matrix::run(&args.settings, server.addr(), &tmp, &mut |what| {
+    let servers = matrix::Servers {
+        main: server.addr(),
+        driving: driving.as_ref().map(Server::addr),
+    };
+    let outcome = matrix::run(&args.settings, servers, &tmp, &mut |what| {
         eprintln!("{what}");
     })?;
     let s = &args.settings;
@@ -351,6 +386,7 @@ fn bench(mut args: Args) -> Result<()> {
             "rtts_ms": s.rtts,
             "pages": s.pages,
             "navigation": s.nav.as_ref().map(|(a, b)| json!([a, b])),
+            "click": s.click.as_ref().map(|(page, key)| json!([page, key])),
             "rweb_browser": path(&s.rweb),
             "chrome": path(&s.chrome),
             "shell": matches!(&args.server, ServerChoice::Start { shell_dir: Some(_), .. }),
@@ -390,6 +426,10 @@ mod tests {
             a.settings.nav,
             Some(("/orders".to_owned(), "/orders/1".to_owned()))
         );
+        assert_eq!(
+            a.settings.click,
+            Some(("/orders/1/actions".to_owned(), "refresh".to_owned()))
+        );
         assert!(a.settings.rweb.is_some() && a.settings.chrome.is_some());
         assert!(matches!(
             a.server,
@@ -414,6 +454,7 @@ mod tests {
             "--page",
             "/handbook",
             "--no-nav",
+            "--no-click",
             "--no-chrome",
             "--server-addr",
             "127.0.0.1:3000",
@@ -424,6 +465,7 @@ mod tests {
         assert_eq!(a.settings.rtts, [20, 0]);
         assert_eq!(a.settings.pages, ["/handbook"]);
         assert_eq!(a.settings.nav, None);
+        assert_eq!(a.settings.click, None);
         assert!(a.settings.chrome.is_none());
         // There is no switch to run pages interpreted.
         assert!(args(&["--json", "o", "--interpreted"]).is_err());
@@ -443,6 +485,7 @@ mod tests {
             (&["--json", "o", "--rtt", "fast"][..], "--rtt"),
             (&["--json", "o", "--page", "orders"][..], "starting with /"),
             (&["--json", "o", "--nav", "/a"][..], "--nav needs a value"),
+            (&["--json", "o", "--click", "a", "k"][..], "--click takes"),
             (
                 &["--json", "o", "--server-addr", "10.0.0.1:80"][..],
                 "loopback",

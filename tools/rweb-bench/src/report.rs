@@ -44,17 +44,21 @@ pub enum Case {
     /// rweb: the same, the link's page fetched ahead first (as a pointer resting on the link
     /// has it).
     LinkNavigationAhead,
+    /// rweb: an interactive page loaded cold, then one click on it, answered by a server
+    /// function.
+    Click,
 }
 
 impl Case {
     /// Every case, in report order.
-    pub const ALL: [Case; 6] = [
+    pub const ALL: [Case; 7] = [
         Case::Cold,
         Case::WarmSameProcess,
         Case::WarmNewProcess,
         Case::Navigation,
         Case::LinkNavigation,
         Case::LinkNavigationAhead,
+        Case::Click,
     ];
 
     /// Its key in JSON.
@@ -66,6 +70,7 @@ impl Case {
             Self::Navigation => "navigation",
             Self::LinkNavigation => "link_navigation",
             Self::LinkNavigationAhead => "link_navigation_ahead",
+            Self::Click => "click",
         }
     }
 
@@ -78,6 +83,7 @@ impl Case {
             Self::Navigation => "In-site navigation",
             Self::LinkNavigation => "Link navigation",
             Self::LinkNavigationAhead => "Link navigation, fetched ahead",
+            Self::Click => "A click on an interactive page",
         }
     }
 
@@ -109,6 +115,12 @@ impl Case {
                  pointer resting on the link has it (`--smoke-links`). The clock starts at the \
                  follow; the fetch ahead's bytes and connection count with this line."
             }
+            Self::Click => {
+                "rweb only: a new process with an empty cache loads the page, then clicks a \
+                 node of it (`--smoke-click KEY`). The click's clock runs to the frame drawn \
+                 once the page has nothing left to do. The page runs as its guest module, or \
+                 is driven by its server where the row says so."
+            }
         }
     }
 }
@@ -122,6 +134,8 @@ pub enum Metric {
     Printed,
     /// rweb: the milliseconds its smoke line prints to the first frame that showed the page.
     FirstFrame,
+    /// rweb: the milliseconds its smoke line prints from its click to the drawn answer.
+    Click,
     /// Chrome: process launch to first contentful paint (this tool's launch time against
     /// the page's `timeOrigin` plus its FCP, on the system clock).
     LaunchToFcp,
@@ -145,6 +159,7 @@ impl Metric {
             Self::LaunchToLine => "launch_to_line_ms",
             Self::Printed => "printed_ms",
             Self::FirstFrame => "first_frame_ms",
+            Self::Click => "click_ms",
             Self::LaunchToFcp => "launch_to_fcp_ms",
             Self::ResponseStart => "response_start_ms",
             Self::Fcp => "fcp_ms",
@@ -160,6 +175,7 @@ impl Metric {
             Self::LaunchToLine => "launch to line",
             Self::Printed => "printed",
             Self::FirstFrame => "first frame",
+            Self::Click => "click to drawn answer",
             Self::LaunchToFcp => "launch to FCP",
             Self::ResponseStart => "response start",
             Self::Fcp => "FCP",
