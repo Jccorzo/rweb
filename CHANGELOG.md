@@ -477,8 +477,8 @@ Nothing is on crates.io; every crate has `publish = false`.
   module built from other source:
   - `rweb-macros`: `#[page]` computes the crate's build identity when the crate is compiled (a
     BLAKE3 hash of its `Cargo.toml` and the files under its `src/`, by relative path, in path
-    order, line endings normalized; the same in the server and the guest build) and makes the
-    compiler track every file it covers; `guest_pages!` writes it into the self-description and
+    order, line endings normalized; the same in the server and the guest build), once per compile,
+    and makes the compiler track every file it covers; `guest_pages!` writes it into the self-description and
     refuses pages that carry different identities;
   - `rweb-sdk`: `meta::BuildIdentity`, `PageMeta::build`, `guest::GuestPageDef::build`;
   - `rweb-view`: the self-description's optional `build` field (tag 5, 1 to 64 opaque bytes,

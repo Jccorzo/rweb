@@ -269,6 +269,12 @@ pub enum StartError {
     /// serves carry a build identity (`rweb::meta::BuildIdentity`) and the module carries
     /// none, or another one. Its page code is not the server's, so the server does not offer
     /// it.
+    ///
+    /// Building the module again from the server's source clears it. When both were already
+    /// built from the same source, one of them was compiled before a file no source names was
+    /// added under the app crate's `src/`: touching any of the crate's source files and
+    /// building both again clears that (`docs/SERVER.md`, section 2, also says how an app
+    /// avoids it).
     OtherSource {
         /// The routes whose identity the module does not carry, in the app's order.
         routes: Vec<String>,

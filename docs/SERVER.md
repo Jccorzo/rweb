@@ -158,7 +158,17 @@ against them), files outside `src/` (one `include!`d from elsewhere, a build scr
 generates), and the compiler and its options. The compiler is made to track every file the
 identity covers, so a change to one compiles the crate again in each build; a file *added*
 under `src/` that no source file names does not, so a build made before it was added keeps its
-older identity until the crate is compiled again (any change to one of its files does that).
+older identity until the crate is compiled again. If the server refuses a module for that
+reason, touch any of the app crate's source files and build both the module and the server
+again. An app that wants every added or removed file to compile it again can say so in a build
+script of its own (`build.rs` beside its `Cargo.toml`), which cargo then runs, and compiles the
+crate after, whenever anything under `src/` changes:
+
+```rust,ignore
+fn main() {
+    println!("cargo:rerun-if-changed=src");
+}
+```
 
 That is everything checked at startup. The server knows the module by its bytes, its hash, the
 routes it lists and the build identity it carries.

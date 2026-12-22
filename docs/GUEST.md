@@ -348,7 +348,9 @@ start with a module that carries none, or another than the interactive pages it 
 (a file `include!`d from elsewhere, a build script and what it generates), or the compiler and
 its options; and a file added under `src/` that no source file names does not compile the crate
 again, so a build made before it was added keeps its older identity until the crate is compiled
-again.
+again: touch any of its source files and build both again, or give the app crate a build script
+that prints `cargo:rerun-if-changed=src`, with which every file added or removed under `src/`
+compiles it again (`docs/SERVER.md`, section 2).
 
 `#[page]` already wrote, for each interactive page (one returning `Div` whose only contexts are
 the window and the app), the adapter the declaration lists; page and server function code is
