@@ -1,0 +1,595 @@
+//! Pages that run on the server, seen from HTTP: the stream of such a page (the route header,
+//! its first frame and the frame naming its instance; no module), the events exchange (applied
+//! once, in order; a retry answered with a snapshot; a number ahead ends the instance; an older
+//! one changes nothing), the table's bound and expiry by an injected clock, the answer's time
+//! bound, authority on every request (no token, another site or another origin get nothing; a
+//! function refusing the user later ends the page), and a body over its limit.
+
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use http_body_util::BodyExt;
+use rweb::guest::{PageArgs, PageError};
+use rweb::meta::{PageMeta, Runs};
+use rweb::prelude::*;
+use rweb_protocol::frame::{Frame, FrameDecoder, FrameKind, FrameLimits};
+use rweb_protocol::http::MEDIA_FRAME;
+use rweb_protocol::payload::ServerPage;
+use rweb_protocol::server_page::{
+    HEADER_PAGE, HEADER_SEQ, MEDIA_INPUT, MEDIA_OUTPUT, PAGE_PATH, STATUS_OLD_SEQ, STATUS_REFUSED,
+    STATUS_UNKNOWN_PAGE,
+};
+use rweb_server::AppBundle;
+use rweb_server::http::{Server, ServerConfig};
+use rweb_server::pages::{ManualClock, PageLimits};
+use rweb_view::guest::answer::{AnswerLimits, AnswerReader, AnswerRecord, ended};
+use rweb_view::guest::{Input, decode_output, encode_input};
+use rweb_view::{BatchKind, Event, Limits, NodeId, Tree, encode_events};
+use tower::ServiceExt;
+
+const ACTIONS: &str = "/orders/{id}/actions";
+const HOST: &str = "shop.test";
+const ORIGIN: &str = "http://shop.test";
+
+fn bundle() -> AppBundle {
+    rweb_example_orders::bundle().unwrap()
+}
+
+fn config() -> ServerConfig {
+    ServerConfig::default().with_page_runs(ACTIONS, Runs::Server)
+}
+
+fn server_with(bundle: AppBundle, config: ServerConfig) -> Server {
+    Server::new(bundle, config).unwrap()
+}
+
+/// A loaded page that runs on the server: its token and its tree as the client has it.
+struct Loaded {
+    token: String,
+    busy: bool,
+    tree: Tree,
+    kinds: Vec<FrameKind>,
+}
+
+async fn frames_of(server: &Server, req: Request<Body>) -> Vec<Frame> {
+    let res = server.router().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let mut dec = FrameDecoder::new(FrameLimits::DEFAULT);
+    let mut input = &bytes[..];
+    let mut frames = Vec::new();
+    while let Some(f) = dec.feed(&mut input).unwrap() {
+        frames.push(f);
+    }
+    dec.finish().unwrap();
+    frames
+}
+
+/// Loads `path` from `host` (with `cookie`, if any).
+async fn load_from(server: &Server, path: &str, host: &str, cookie: Option<&str>) -> Loaded {
+    let mut req = Request::get(path)
+        .header(header::ACCEPT, MEDIA_FRAME)
+        .header(header::HOST, host);
+    if let Some(c) = cookie {
+        req = req.header(header::COOKIE, c);
+    }
+    let frames = frames_of(server, req.body(Body::empty()).unwrap()).await;
+    let kinds = frames.iter().map(Frame::kind).collect();
+    let mut tree = Tree::new();
+    let mut token = None;
+    let mut busy = false;
+    for f in &frames {
+        match f {
+            Frame::FirstFrame(c) => {
+                let raw = zstd::bulk::decompress(&c.bytes, c.uncompressed_len as usize).unwrap();
+                tree.apply_snapshot(&raw, &Limits::DEFAULT).unwrap();
+            }
+            Frame::ServerPage(ServerPage { token: t, busy: b }) => {
+                token = Some(t.as_str().to_owned());
+                busy = *b;
+            }
+            Frame::ServerError(e) => panic!("{e:?}"),
+            _ => {}
+        }
+    }
+    Loaded {
+        token: token.unwrap_or_else(|| panic!("no token in {kinds:?}")),
+        busy,
+        tree,
+        kinds,
+    }
+}
+
+async fn load(server: &Server, path: &str) -> Loaded {
+    load_from(server, path, HOST, None).await
+}
+
+fn node(tree: &Tree, key: &str) -> NodeId {
+    tree.walk()
+        .find(|(_, n, _)| n.props().key() == Some(key))
+        .map(|(id, _, _)| id)
+        .unwrap_or_else(|| panic!("no `{key}` in\n{}", tree.dump()))
+}
+
+fn text(tree: &Tree, key: &str) -> String {
+    let mut out = String::new();
+    let mut stack = vec![node(tree, key)];
+    while let Some(id) = stack.pop() {
+        let n = tree.get(id).unwrap();
+        out.push_str(n.text().unwrap_or_default());
+        stack.extend(n.children().iter().rev());
+    }
+    out
+}
+
+fn click(tree: &Tree, key: &str) -> Vec<u8> {
+    let target = node(tree, key);
+    encode_input(&[Input::Events(encode_events(&[Event::Click {
+        node: target,
+    }]))])
+}
+
+/// An events request as a page of `origin` makes it.
+fn events_request(token: Option<&str>, seq: u64) -> axum::http::request::Builder {
+    let mut req = Request::post(PAGE_PATH)
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, ORIGIN)
+        .header(header::CONTENT_TYPE, MEDIA_INPUT)
+        .header(HEADER_SEQ, seq.to_string());
+    if let Some(t) = token {
+        req = req.header(HEADER_PAGE, t);
+    }
+    req
+}
+
+/// An answer: its status, and its records when it is one.
+struct Answer {
+    status: StatusCode,
+    records: Vec<AnswerRecord>,
+}
+
+impl Answer {
+    /// Applies its outputs to `tree`; the batch kinds, in order.
+    fn apply(&self, tree: &mut Tree) -> Vec<BatchKind> {
+        let mut kinds = Vec::new();
+        for r in &self.records {
+            if let AnswerRecord::Output(bytes) = r {
+                let out = decode_output(bytes, 64).unwrap();
+                if let Some((kind, batch)) = out.batch {
+                    match kind {
+                        BatchKind::Snapshot => {
+                            *tree = Tree::new();
+                            tree.apply_snapshot(&batch, &Limits::DEFAULT).unwrap();
+                        }
+                        BatchKind::Patch => {
+                            tree.apply_patch(&batch, &Limits::DEFAULT).unwrap();
+                        }
+                    }
+                    kinds.push(kind);
+                }
+            }
+        }
+        kinds
+    }
+
+    fn last(&self) -> &AnswerRecord {
+        self.records
+            .last()
+            .expect("an answer ends with a last record")
+    }
+}
+
+async fn send(server: &Server, req: Request<Body>) -> Answer {
+    let res = server.router().oneshot(req).await.unwrap();
+    let status = res.status();
+    if status != StatusCode::OK {
+        return Answer {
+            status,
+            records: Vec::new(),
+        };
+    }
+    assert_eq!(res.headers()[header::CONTENT_TYPE], MEDIA_OUTPUT);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    Answer {
+        status,
+        records: records(&bytes),
+    }
+}
+
+fn records(bytes: &[u8]) -> Vec<AnswerRecord> {
+    let mut reader = AnswerReader::new(AnswerLimits::DEFAULT);
+    reader.feed(bytes).unwrap();
+    let mut out = Vec::new();
+    while let Some(r) = reader.next_record().unwrap() {
+        out.push(r);
+    }
+    assert!(reader.is_over(), "the answer ended without its last record");
+    out
+}
+
+async fn events(server: &Server, token: &str, seq: u64, body: Vec<u8>) -> Answer {
+    let req = events_request(Some(token), seq)
+        .body(Body::from(body))
+        .unwrap();
+    send(server, req).await
+}
+
+fn ended_kind(answer: &Answer) -> u32 {
+    match answer.last() {
+        AnswerRecord::Ended { kind, .. } => *kind,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_page_that_runs_on_the_server_streams_its_frame_and_token_and_no_module() {
+    // A server-driven page needs no module: the server starts without one.
+    let server = server_with(bundle(), config());
+    assert_eq!(server.runs(ACTIONS), Some(Runs::Server));
+    let page = load(&server, "/orders/1/actions").await;
+    assert_eq!(
+        page.kinds,
+        [
+            FrameKind::RouteHeader,
+            FrameKind::FirstFrame,
+            FrameKind::ServerPage
+        ]
+    );
+    assert!(!page.busy);
+    assert_eq!(page.token.len(), 43);
+    assert_eq!(text(&page.tree, "status"), "Order #1");
+    assert_eq!(server.live_pages().await, 1);
+    // Each load is its own instance, with its own token.
+    let other = load(&server, "/orders/1/actions").await;
+    assert_ne!(other.token, page.token);
+    assert_eq!(server.live_pages().await, 2);
+}
+
+#[tokio::test]
+async fn without_the_override_the_page_still_needs_its_module() {
+    let Err(e) = Server::new(bundle(), ServerConfig::default()) else {
+        panic!("a guest page without its module")
+    };
+    assert!(e.to_string().contains(ACTIONS), "{e}");
+}
+
+#[tokio::test]
+async fn events_are_applied_once_each_in_order_and_answered_with_their_patches() {
+    let server = server_with(bundle(), config());
+    // Order 42 is open, and no other test here cancels it.
+    let mut page = load(&server, "/orders/42/actions").await;
+    let answer = events(&server, &page.token, 1, click(&page.tree, "refresh")).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(answer.apply(&mut page.tree), [BatchKind::Patch]);
+    assert_eq!(answer.last(), &AnswerRecord::End { busy: false });
+    assert!(
+        text(&page.tree, "status").contains("for"),
+        "{}",
+        page.tree.dump()
+    );
+
+    let answer = events(&server, &page.token, 2, click(&page.tree, "cancel")).await;
+    answer.apply(&mut page.tree);
+    assert_eq!(text(&page.tree, "status"), "Order #42 cancelled");
+}
+
+#[tokio::test]
+async fn a_retry_is_answered_with_a_snapshot_and_its_events_are_not_applied_again() {
+    let server = server_with(bundle(), config());
+    // Order 3 is open, and no other test here cancels it.
+    let mut page = load(&server, "/orders/3/actions").await;
+    let cancel = click(&page.tree, "cancel");
+    // The first answer is lost: the client never reads it.
+    let lost = events(&server, &page.token, 1, cancel.clone()).await;
+    assert_eq!(lost.status, StatusCode::OK);
+    // The retry, numbered the same, is a snapshot of the page as it is now: cancelled once
+    // (applied again it would say the order could not be cancelled).
+    let retry = events(&server, &page.token, 1, cancel).await;
+    assert_eq!(retry.apply(&mut page.tree), [BatchKind::Snapshot]);
+    assert_eq!(retry.last(), &AnswerRecord::End { busy: false });
+    assert_eq!(text(&page.tree, "status"), "Order #3 cancelled");
+    // The next number goes on from there.
+    let next = events(&server, &page.token, 2, click(&page.tree, "refresh")).await;
+    next.apply(&mut page.tree);
+    assert!(text(&page.tree, "status").contains("for"));
+}
+
+#[tokio::test]
+async fn an_older_number_changes_nothing_and_one_ahead_ends_the_page() {
+    let server = server_with(bundle(), config());
+    let page = load(&server, "/orders/1/actions").await;
+    let refresh = click(&page.tree, "refresh");
+    for seq in 1..=2 {
+        assert_eq!(
+            events(&server, &page.token, seq, refresh.clone())
+                .await
+                .status,
+            StatusCode::OK
+        );
+    }
+    let old = events(&server, &page.token, 1, refresh.clone()).await;
+    assert_eq!(old.status.as_u16(), STATUS_OLD_SEQ);
+    // Skipping 3 ends the instance, saying why; its token is unknown from then on.
+    let ahead = events(&server, &page.token, 4, refresh.clone()).await;
+    assert_eq!(ended_kind(&ahead), ended::BROKEN);
+    assert_eq!(server.live_pages().await, 0);
+    let after = events(&server, &page.token, 3, refresh).await;
+    assert_eq!(after.status.as_u16(), STATUS_UNKNOWN_PAGE);
+}
+
+#[tokio::test]
+async fn a_start_record_or_undecodable_events_end_the_page() {
+    let server = server_with(bundle(), config());
+    for body in [
+        encode_input(&[Input::Start(rweb_view::guest::Start {
+            contract: rweb_view::guest::CONTRACT,
+            level: None,
+            origin: None,
+            route: None,
+            path: None,
+            params: None,
+            grants: None,
+            input: None,
+        })]),
+        vec![0xff; 9],
+    ] {
+        let page = load(&server, "/orders/1/actions").await;
+        let answer = events(&server, &page.token, 1, body).await;
+        assert_eq!(ended_kind(&answer), ended::BROKEN);
+    }
+    assert_eq!(server.live_pages().await, 0);
+}
+
+#[tokio::test]
+async fn an_events_request_without_its_token_or_from_another_site_gets_nothing() {
+    let server = server_with(bundle(), config());
+    let mut page = load(&server, "/orders/4/actions").await;
+    let body = click(&page.tree, "refresh");
+    let refused = |r: Answer| assert_eq!(r.status.as_u16(), STATUS_REFUSED);
+
+    // No token.
+    refused(
+        send(
+            &server,
+            events_request(None, 1)
+                .body(Body::from(body.clone()))
+                .unwrap(),
+        )
+        .await,
+    );
+    // Another origin.
+    let mut req = events_request(Some(&page.token), 1);
+    req.headers_mut()
+        .unwrap()
+        .insert(header::ORIGIN, "http://evil.test".parse().unwrap());
+    refused(send(&server, req.body(Body::from(body.clone())).unwrap()).await);
+    // No origin at all.
+    let mut req = events_request(Some(&page.token), 1);
+    req.headers_mut().unwrap().remove(header::ORIGIN);
+    refused(send(&server, req.body(Body::from(body.clone())).unwrap()).await);
+    // A cross-site fetch, whatever its Origin says.
+    let req = events_request(Some(&page.token), 1).header("sec-fetch-site", "cross-site");
+    refused(send(&server, req.body(Body::from(body.clone())).unwrap()).await);
+    // A token from another site: its own origin, but not the page's.
+    let req = Request::post(PAGE_PATH)
+        .header(header::HOST, "other.test")
+        .header(header::ORIGIN, "http://other.test")
+        .header(header::CONTENT_TYPE, MEDIA_INPUT)
+        .header(HEADER_SEQ, "1")
+        .header(HEADER_PAGE, page.token.as_str());
+    refused(send(&server, req.body(Body::from(body.clone())).unwrap()).await);
+    // A token that is not one.
+    refused(events(&server, "not a token", 1, body.clone()).await);
+
+    // None of them was applied: number 1 is still the next one (a patch, not a retry's
+    // snapshot).
+    let answer = events(&server, &page.token, 1, body).await;
+    assert_eq!(answer.apply(&mut page.tree), [BatchKind::Patch]);
+    assert_eq!(answer.last(), &AnswerRecord::End { busy: false });
+}
+
+#[tokio::test]
+async fn the_table_is_bounded_and_the_oldest_idle_page_goes_first() {
+    let limits = PageLimits::DEFAULT.with_max_instances(2);
+    let server = server_with(bundle(), config().with_page_limits(limits));
+    let first = load(&server, "/orders/1/actions").await;
+    let second = load(&server, "/orders/2/actions").await;
+    // The first is used: the second is now the oldest idle.
+    let refresh = click(&first.tree, "refresh");
+    assert_eq!(
+        events(&server, &first.token, 1, refresh.clone())
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let third = load(&server, "/orders/1/actions").await;
+    assert_eq!(server.live_pages().await, 2);
+    let gone = events(&server, &second.token, 1, click(&second.tree, "refresh")).await;
+    assert_eq!(gone.status.as_u16(), STATUS_UNKNOWN_PAGE);
+    for (page, seq) in [(&first, 2), (&third, 1)] {
+        assert_eq!(
+            events(&server, &page.token, seq, refresh.clone())
+                .await
+                .status,
+            StatusCode::OK
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_idle_page_expires_by_the_injected_clock_at_lookup_and_by_the_sweep() {
+    let clock = ManualClock::new();
+    let limits = PageLimits::DEFAULT
+        .with_idle_expiry(Duration::from_secs(60))
+        .with_sweep_every(Duration::from_secs(30));
+    let server = server_with(
+        bundle(),
+        config()
+            .with_page_limits(limits)
+            .with_page_clock(clock.clone()),
+    );
+    let page = load(&server, "/orders/1/actions").await;
+    let refresh = click(&page.tree, "refresh");
+    clock.advance(Duration::from_secs(59));
+    // Not yet: and the request makes it idle from now.
+    assert_eq!(
+        events(&server, &page.token, 1, refresh.clone())
+            .await
+            .status,
+        StatusCode::OK
+    );
+    clock.advance(Duration::from_secs(59));
+    assert_eq!(server.live_pages().await, 1);
+    clock.advance(Duration::from_secs(1));
+    let expired = events(&server, &page.token, 2, refresh).await;
+    assert_eq!(expired.status.as_u16(), STATUS_UNKNOWN_PAGE);
+
+    // The sweep ends the ones nobody asks for.
+    let _a = load(&server, "/orders/1/actions").await;
+    let _b = load(&server, "/orders/2/actions").await;
+    assert_eq!(server.live_pages().await, 2);
+    clock.advance(Duration::from_secs(61));
+    assert_eq!(server.live_pages().await, 0);
+}
+
+#[tokio::test]
+async fn leaving_ends_the_page() {
+    let server = server_with(bundle(), config());
+    let page = load(&server, "/orders/1/actions").await;
+    let leave = |token: &str| {
+        Request::delete(PAGE_PATH)
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, ORIGIN)
+            .header(HEADER_PAGE, token)
+            .body(Body::empty())
+            .unwrap()
+    };
+    assert_eq!(
+        send(&server, leave(&page.token)).await.status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(server.live_pages().await, 0);
+    assert_eq!(
+        send(&server, leave(&page.token)).await.status.as_u16(),
+        STATUS_UNKNOWN_PAGE
+    );
+}
+
+#[tokio::test]
+async fn a_body_over_its_limit_ends_the_page() {
+    let limits = PageLimits::DEFAULT.with_max_body_bytes(64);
+    let server = server_with(bundle(), config().with_page_limits(limits));
+    let page = load(&server, "/orders/1/actions").await;
+    let answer = events(&server, &page.token, 1, vec![0; 65]).await;
+    assert_eq!(ended_kind(&answer), ended::BROKEN);
+    assert_eq!(server.live_pages().await, 0);
+}
+
+// ---- pages of the tests' own ----------------------------------------------------------------
+
+struct Shown {
+    text: String,
+}
+
+/// A function that needs a signed-in user: it refuses one without the session cookie.
+async fn guarded() -> Result<&'static str, String> {
+    if rweb::request::cookie("session").as_deref() == Some("ok") {
+        Ok("done")
+    } else {
+        rweb::request::refuse("you are signed out");
+        Err("refused".into())
+    }
+}
+
+/// The actions page's route, drawn differently: `act` calls [`guarded`]; `work` starts work
+/// that never ends.
+fn guarded_page(_: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, PageError> {
+    let state = window.use_keyed_state("shown", cx, |_, _| Shown {
+        text: "ready".into(),
+    });
+    let shown = state.read(cx).text.clone();
+    let act = state.clone();
+    Ok(v_flex()
+        .id("root")
+        .child(div().id("status").child(shown))
+        .child(div().id("act").child("Act").on_click(move |_, _, cx| {
+            let state = act.clone();
+            cx.spawn(async move |cx| {
+                let text = match guarded().await {
+                    Ok(t) => t.to_owned(),
+                    Err(e) => e,
+                };
+                state.update(cx, |s, cx| {
+                    s.text = text;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }))
+        .child(div().id("work").child("Work").on_click(|_, _, cx| {
+            cx.spawn(async move |_| std::future::pending::<()>().await)
+                .detach();
+        })))
+}
+
+fn guarded_bundle() -> AppBundle {
+    let actions = *rweb_example_orders::manifest()
+        .pages()
+        .iter()
+        .find(|p| p.function == "order_actions")
+        .unwrap();
+    bundle().with_page(PageMeta {
+        first_frame: Some(guarded_page),
+        ..actions
+    })
+}
+
+#[tokio::test]
+async fn a_function_refusing_the_user_on_a_later_request_ends_the_page() {
+    let server = server_with(guarded_bundle(), config());
+    let mut page = load_from(&server, "/orders/1/actions", HOST, Some("session=ok")).await;
+    let act = click(&page.tree, "act");
+    let with_cookie = |seq: u64, cookie: Option<&str>| {
+        let mut req = events_request(Some(&page.token), seq);
+        if let Some(c) = cookie {
+            req = req.header(header::COOKIE, c);
+        }
+        req.body(Body::from(act.clone())).unwrap()
+    };
+    let answer = send(&server, with_cookie(1, Some("session=ok"))).await;
+    answer.apply(&mut page.tree);
+    assert_eq!(text(&page.tree, "status"), "done");
+    // Signed out since: the same function, called while handling this request, refuses.
+    let answer = send(&server, with_cookie(2, None)).await;
+    let AnswerRecord::Ended { kind, message } = answer.last() else {
+        panic!("{:?}", answer.records)
+    };
+    assert_eq!(*kind, ended::REFUSED);
+    assert_eq!(message, "you are signed out");
+    assert_eq!(server.live_pages().await, 0);
+}
+
+#[tokio::test]
+async fn an_answer_ends_at_its_time_bound_while_work_goes_on() {
+    let clock = ManualClock::new();
+    let limits = PageLimits::DEFAULT.with_answer_bound(Duration::from_secs(3));
+    let server = server_with(
+        guarded_bundle(),
+        config()
+            .with_page_limits(limits)
+            .with_page_clock(clock.clone()),
+    );
+    let page = load(&server, "/orders/1/actions").await;
+    let req = events_request(Some(&page.token), 1)
+        .body(Body::from(click(&page.tree, "work")))
+        .unwrap();
+    // The answer is open (its status is in) while the work goes on.
+    let res = server.router().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let reading = tokio::spawn(async move { res.into_body().collect().await.unwrap().to_bytes() });
+    clock.advance(Duration::from_secs(3));
+    let records = records(&reading.await.unwrap());
+    assert_eq!(records.last(), Some(&AnswerRecord::End { busy: true }));
+    assert_eq!(server.live_pages().await, 1);
+}

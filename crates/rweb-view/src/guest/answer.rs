@@ -108,6 +108,21 @@ pub struct AnswerLimits {
     pub max_outputs: usize,
 }
 
+impl AnswerLimits {
+    /// The defaults: records as large as a guest's largest output (16 MiB and 64 KiB), and
+    /// 64 outputs in one answer.
+    pub const DEFAULT: Self = Self {
+        max_record_bytes: (16 << 20) + (64 << 10),
+        max_outputs: 64,
+    };
+}
+
+impl Default for AnswerLimits {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// An answer read as its bytes arrive: see the module documentation.
 #[derive(Debug)]
 pub struct AnswerReader {
@@ -145,7 +160,7 @@ impl AnswerReader {
     }
 
     /// The next whole record, if its bytes are in; `Ok(None)` when more must arrive.
-    pub fn next(&mut self) -> Result<Option<AnswerRecord>, GuestError> {
+    pub fn next_record(&mut self) -> Result<Option<AnswerRecord>, GuestError> {
         loop {
             if self.over {
                 if !self.buffer.is_empty() {
@@ -256,7 +271,7 @@ mod tests {
         let mut out = Vec::new();
         for c in bytes.chunks(chunk.max(1)) {
             r.feed(c)?;
-            while let Some(rec) = r.next()? {
+            while let Some(rec) = r.next_record()? {
                 out.push(rec);
             }
         }
@@ -305,7 +320,7 @@ mod tests {
         // A record over the limit is refused from its header, before its payload arrives.
         let mut r = AnswerReader::new(LIMITS);
         r.feed(&[OUTPUT as u8, 65]).unwrap();
-        assert!(r.next().is_err());
+        assert!(r.next_record().is_err());
         // Too many outputs.
         let mut many = Vec::new();
         for _ in 0..4 {
@@ -328,7 +343,7 @@ mod tests {
         // Bytes that stop in the middle are not an error: more may come.
         let mut r = AnswerReader::new(LIMITS);
         r.feed(&[OUTPUT as u8, 3, 1]).unwrap();
-        assert_eq!(r.next().unwrap(), None);
+        assert_eq!(r.next_record().unwrap(), None);
         assert!(!r.is_over());
     }
 }
