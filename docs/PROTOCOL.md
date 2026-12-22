@@ -680,8 +680,9 @@ snapshot. That snapshot is the page's first frame; the stream carries it and the
 is sent with `busy`.
 
 A server that learns that this stream did not go out whole (its connection was gone before the
-end) ends the instance at once: nobody has its token. What it does not learn of, because the last
-bytes were lost after it wrote them, expires like any page nobody asks for.
+end) ends the instance at once: nobody has its token. If a request for it came already, somebody
+does, and the instance stays. What the server does not learn of, because the last bytes were lost
+after it wrote them, expires like any page nobody asks for.
 
 The capabilities in the start record are those the page asks for. The server cannot know what the
 client grants: the client keeps its own grants, and carries out only what it granted.

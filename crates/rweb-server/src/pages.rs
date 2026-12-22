@@ -711,7 +711,8 @@ enum Command {
         site: String,
         reply: oneshot::Sender<EventsReply>,
     },
-    /// The stream that names this instance did not go out whole: nobody has the page.
+    /// The stream that names this instance did not go out whole: nobody has the page, unless a
+    /// request for it came already.
     Undelivered(PageToken),
     Count(oneshot::Sender<usize>),
 }
@@ -949,8 +950,14 @@ impl Table {
                 let _ = reply.send(r);
             }
             Command::Undelivered(token) => {
-                if let Some(id) = self.by_token.get(&token) {
-                    self.end(*id, Ending::evicted("the page never reached its client"));
+                // A request for it says that somebody has it, whatever became of the stream.
+                let nobodys = self
+                    .by_token
+                    .get(&token)
+                    .copied()
+                    .filter(|id| self.instances.get(id).is_some_and(|i| i.last_seq == 0));
+                if let Some(id) = nobodys {
+                    self.end(id, Ending::evicted("the page never reached its client"));
                 }
             }
             Command::Count(reply) => {

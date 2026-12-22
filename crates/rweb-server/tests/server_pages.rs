@@ -985,26 +985,41 @@ async fn stream(server: &Server, path: &str) -> Body {
     server.router().oneshot(req).await.unwrap().into_body()
 }
 
+/// Reads the page's stream `body` up to the frame that names its instance, not to its end.
+async fn named(body: &mut Body) -> String {
+    let mut dec = FrameDecoder::new(FrameLimits::DEFAULT);
+    loop {
+        let part = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        let mut input = &part[..];
+        while let Some(f) = dec.feed(&mut input).unwrap() {
+            if let Frame::ServerPage(ServerPage { token, .. }) = f {
+                return token.as_str().to_owned();
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_page_whose_stream_does_not_go_out_whole_is_not_kept() {
     let server = server_with(bundle(), config());
     let mut body = stream(&server, "/orders/1/actions").await;
     // All its parts, up to the one that names the instance: the client is gone before the end.
-    let mut dec = FrameDecoder::new(FrameLimits::DEFAULT);
-    let mut named = false;
-    while !named {
-        let part = body.frame().await.unwrap().unwrap().into_data().unwrap();
-        let mut input = &part[..];
-        while let Some(f) = dec.feed(&mut input).unwrap() {
-            named |= matches!(f, Frame::ServerPage(_));
-        }
-    }
+    let _ = named(&mut body).await;
     assert_eq!(server.live_pages().await, 1);
     drop(body);
     assert_eq!(server.live_pages().await, 0);
+    // A client that asks something of the page has it, whatever became of the stream's end.
+    let mut body = stream(&server, "/orders/1/actions").await;
+    let token = named(&mut body).await;
+    let answer = events(&server, &token, 1, Vec::new()).await;
+    assert_eq!(answer.last(), &AnswerRecord::End { busy: false });
+    drop(body);
+    assert_eq!(server.live_pages().await, 1);
+    let answer = events(&server, &token, 2, Vec::new()).await;
+    assert_eq!(answer.last(), &AnswerRecord::End { busy: false });
     // One read to its end is a page somebody has.
     let _ = load(&server, "/orders/1/actions").await;
-    assert_eq!(server.live_pages().await, 1);
+    assert_eq!(server.live_pages().await, 2);
 }
 
 /// Where [`slow_page`] waits while it starts: it says that it is there, then waits to go on.

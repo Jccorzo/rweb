@@ -235,6 +235,18 @@ test("a page that leaves, or whose table closes, is gone and is told so", async 
   assert.ok(b.page.signals[0]!.aborted);
 });
 
+test("a page whose load did not go out whole is not kept, unless its client asked something of it", async () => {
+  const t = table();
+  const lost = t.open();
+  const had = t.open();
+  answerOf(t.send(had.token, 1));
+  t.instances.forget(lost.token);
+  t.instances.forget(had.token);
+  assert.equal(t.instances.find(lost.token), undefined);
+  assert.equal(t.instances.size, 1);
+  answerOf(t.send(had.token, 2));
+});
+
 test("a page with more events waiting than it may is ended", async () => {
   const t = table({ maxEvents: 3 });
   const { token } = t.open();
