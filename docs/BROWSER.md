@@ -377,8 +377,9 @@ document's are, whether the page runs as a guest or on its server.
   place in the history, another site as another site. The page is told nothing, not even that there
   was a click, also when the link is in a box that takes clicks, and also when the page is slow,
   has stopped or never ran. A link in the server's first frame is followed at once: it waits for no
-  module. Tab reaches links with the page's controls, in its order. A `mailto:` link leads nowhere,
-  as in a document.
+  module. A relative link, or image, is read from the page's own path (of a page fetched ahead, from
+  where it is, not from where it was followed). Tab reaches links with the page's controls, in its
+  order. A `mailto:` link leads nowhere, as in a document.
 - **In view** (for fetching ahead) are the links whose text or box is inside the page area. An
   interactive page does not scroll, so what is below it is not in view.
 - **Images.** An image comes from the page's own origin, with the cookies of any request to it, and

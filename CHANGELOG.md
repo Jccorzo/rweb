@@ -787,6 +787,10 @@ Nothing is on crates.io; every crate has `publish = false`.
 
 ### Fixed
 
+- `rweb-runtime`: `TabHandle::resolve_link` read a relative link of a page a guest runs from `/`,
+  and `fetch_ahead` took a tab holding such a page for one that shows none.
+- `apps/rweb-browser`: a relative link of a page fetched ahead, followed before its load answered,
+  was read from the page it was followed from.
 - `rweb-view`: the text form took a `+` for a hex digit, in raw bytes (`x"+1"`) and in a string's
   `\u{+41}`.
 - `apps/rweb-browser`: devtools' network list and byte count left out what a running page asked

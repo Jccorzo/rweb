@@ -215,14 +215,7 @@ impl Snapshot {
         let ctx = h.context();
         let limits = tab.runtime().limits();
         let instance = h.borrow();
-        // The page's path: the one held for its guest, or the one drawn from its data.
-        let path = match instance.state() {
-            rweb_runtime::TabState::Held { held, .. } => Some(held.path.clone()),
-            _ => instance
-                .current_page()
-                .and_then(|p| instance.data_page(p))
-                .map(|d| d.path.clone()),
-        };
+        let path = instance.shown_path().map(str::to_owned);
         let memory = instance.memory();
         let ledger = tab.runtime().gpu_ledger(&ctx.origin);
         let ledger = ledger.borrow();

@@ -610,8 +610,8 @@ made as always, and what it brings takes over.
 
 It is refused (`ahead::NotFetched`, with why) when fetching ahead is off
 (`Runtime::with_fetch_ahead(false)`, `Runtime::set_fetch_ahead`), when the runtime has no clock
-to bound it by (`Runtime::with_clock`), when the tab is not showing a page (`Ready`) or is
-loading one, when the link leaves the page's origin, is to the page shown or is not a link, and
+to bound it by (`Runtime::with_clock`), when the tab has no page loaded (`Ready`, or `Held` for
+the embedder that runs its guest) or is loading one, when the link leaves the page's origin, is to the page shown or is not a link, and
 when a bound or the target's state says no. The request carries the headers a frame-only
 request carries (no `X-Rweb-Guests`: a frame-only answer does not depend on it), plus the
 marker, and the cookies a navigation by that link would carry (`Credentials::Ahead`; whatever

@@ -241,6 +241,24 @@ impl TabState {
         }
     }
 
+    /// Whether a page is loaded: drawn from its data, or held for the embedder that runs its
+    /// guest.
+    pub fn is_loaded(&self) -> bool {
+        matches!(self, Self::Ready { .. } | Self::Held { .. })
+    }
+
+    /// The path of the page a navigation loads, or that the tab holds for its guest; `None`
+    /// for a data page, which has its own ([`TabInstance::shown_path`]).
+    pub fn path(&self) -> Option<&str> {
+        match self {
+            Self::Fetching { path, .. }
+            | Self::AwaitingInput { path, .. }
+            | Self::AwaitingData { path, .. } => Some(path),
+            Self::Held { held, .. } => Some(&held.path),
+            Self::Idle | Self::Ready { .. } | Self::Failed { .. } | Self::Closed => None,
+        }
+    }
+
     /// The data page the view shows: the one loaded when there is one, else the last one.
     pub fn shown(&self) -> Option<PageId> {
         match self {
@@ -672,8 +690,11 @@ impl TabInstance {
         self.pages.get(&id)
     }
 
-    /// The path of the data page the tab shows.
-    fn shown_path(&self) -> Option<&str> {
+    /// The path of the page the tab shows: the one held for its guest, or the data page.
+    pub fn shown_path(&self) -> Option<&str> {
+        if let TabState::Held { held, .. } = &self.state {
+            return Some(&held.path);
+        }
         self.state
             .shown()
             .and_then(|p| self.pages.get(&p))
@@ -1534,8 +1555,9 @@ impl TabHandle {
         ctx.shared.grants_do(|g| g.revoke(&ctx.origin, cap))
     }
 
-    /// Resolves a link of the data page the tab shows (a document's `href`): a path on this
-    /// origin to navigate the tab to, or another origin for the embedder.
+    /// Resolves a link of the page the tab shows (a document's `href`, or an interactive
+    /// page's): a path on this origin to navigate the tab to, or another origin for the
+    /// embedder.
     pub fn resolve_link(&self, href: &str) -> Result<crate::nav::NavTarget, crate::nav::NavError> {
         let ctx = self.context();
         let tab = self.borrow();
@@ -1571,7 +1593,7 @@ impl TabHandle {
         };
         {
             let tab = self.borrow();
-            if !matches!(tab.state, TabState::Ready { .. }) {
+            if !tab.state.is_loaded() {
                 return Err(NotFetched::NotShowing);
             }
             if tab.shown_path() == Some(path.as_str()) {

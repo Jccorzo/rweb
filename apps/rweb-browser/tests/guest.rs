@@ -1916,6 +1916,46 @@ fn a_frame_fetched_ahead_shows_at_the_click_and_its_clicks_reach_the_guest_once(
     assert_eq!(t.frames_replaced(), 0);
 }
 
+#[test]
+fn a_page_s_links_and_images_are_read_from_where_it_is_and_its_links_are_fetched_ahead() {
+    use rweb_runtime::ahead::{AheadPhase, NotFetched};
+    let served = Served::start(orders_server());
+    let at = |t: &BrowserTab, src: &str| t.image_path(src).unwrap();
+
+    // Its first frame shows and its guest is on its way: what it names is beside it, and
+    // nothing is fetched ahead yet.
+    let (mut t, nav) = framed(&served);
+    assert_eq!(at(&t, "picture.png"), "/orders/1/picture.png");
+    assert!(!t.is_settled());
+    assert_eq!(
+        t.fetch_ahead("/orders/1").err(),
+        Some(NotFetched::NotShowing)
+    );
+
+    // It runs: the same, and its links are fetched ahead.
+    served.module_gate.open();
+    drive(&mut t, Some(nav));
+    assert_eq!(t.guest_phase(), Some(GuestPhase::Running));
+    assert!(t.is_settled());
+    assert_eq!(at(&t, "picture.png"), "/orders/1/picture.png");
+    assert_eq!(at(&t, "?size=2"), "/orders/1/actions?size=2");
+    assert_eq!(
+        t.fetch_ahead("actions").err(),
+        Some(NotFetched::CurrentPage)
+    );
+    let held = block_on(t.fetch_ahead("../1").unwrap());
+    assert!(matches!(held, AheadPhase::Held { .. }), "{held:?}");
+
+    // Followed, the page fetched ahead shows before its load answers, and what it names is
+    // beside it, not beside the page it was followed from.
+    let nav = t.follow_link("../1").unwrap();
+    assert_eq!(t.frame_phase(), Some(FramePhase::Ahead { waiting: 0 }));
+    assert_eq!(at(&t, "picture.png"), "/orders/picture.png");
+    drive(&mut t, Some(nav));
+    assert_eq!(t.address().unwrap().path, "/orders/1");
+    assert_eq!(at(&t, "picture.png"), "/orders/picture.png");
+}
+
 // ---- the module in the page's own stream -------------------------------------------------------
 
 /// Where the tab's runtime had each guest module from, in order (its transfer log).
