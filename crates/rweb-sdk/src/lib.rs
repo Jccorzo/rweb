@@ -106,8 +106,9 @@ pub mod prelude {
         Transform3d, shader_canvas_3d,
     };
     pub use crate::ui::{
-        AnyElement, App, AppContext, AsyncApp, ClickEvent, Context, Div, Entity, IntoElement, Task,
-        Window, div, h_flex, v_flex,
+        AnyElement, App, AppContext, AsyncApp, ChangeEvent, ClickEvent, Context, Div, Entity,
+        FieldValue, InputEvent, IntoElement, Report, SubmitEvent, Task, Window, button, checkbox,
+        div, form, h_flex, radio_group, select, switch, text_area, text_input, v_flex,
     };
     pub use crate::{page, server};
 }

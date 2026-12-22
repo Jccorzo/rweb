@@ -41,7 +41,10 @@ use rweb_view::guest::{
     encode_input,
 };
 use rweb_view::vocab::Outcome;
-use rweb_view::{Applied, BatchKind, Event, NodeId, Tree, encode_events};
+use rweb_view::{
+    Action, Applied, BatchKind, ControlError, ControlValue, Controls, Event, Focus, NodeId, Phase,
+    Tree, encode_events,
+};
 
 use crate::diag::Diagnostic;
 use crate::view::{Shown, ViewBatch, ViewReader};
@@ -726,6 +729,9 @@ struct Inner {
     stale: u32,
     /// Its start call returned: it ran (set by [`Inner::apply`] only).
     started: bool,
+    /// What the user did that waits for the page to take over the frame shown
+    /// ([`ControlError::NotRunning`]): repeated, in order, once it has.
+    waiting_actions: Vec<Action>,
 }
 
 impl Inner {
@@ -874,6 +880,7 @@ impl GuestDriver {
                 calls: 0,
                 stale: 0,
                 started: false,
+                waiting_actions: Vec::new(),
             })),
             host,
             page,
@@ -895,6 +902,63 @@ impl GuestDriver {
     /// The tree to draw: the last frame the reader could show (kept when the guest stops).
     pub fn tree(&self) -> Rc<Tree> {
         self.inner.borrow().reader.tree().clone()
+    }
+
+    /// Starts the reader from a frame shown before the guest ran, which the user may have
+    /// changed: `tree`, and `controls`, the user's side of it ([`Controls::waiting`]). The
+    /// guest's first snapshot keeps what the user changed, and the reports due then go to the
+    /// guest before anything else ([`Controls::takeover`]). Returns `false`, changing
+    /// nothing, once the guest has shown a frame of its own.
+    pub fn adopt_frame(&self, tree: Rc<Tree>, controls: Controls) -> bool {
+        let mut inner = self.inner.borrow_mut();
+        if inner.view_instance != 0 {
+            return false;
+        }
+        let limits = *inner.reader.limits();
+        inner.reader = ViewReader::from_frame(self.page, tree, controls, limits);
+        true
+    }
+
+    /// What control `node` shows: the user's state, or the guest's where it wrote last
+    /// ([`Controls::shown`]).
+    pub fn shown(&self, node: NodeId) -> Option<ControlValue> {
+        let inner = self.inner.borrow();
+        inner.reader.controls().shown(inner.reader.tree(), node)
+    }
+
+    /// The user's edit count of control `node`.
+    pub fn edits(&self, node: NodeId) -> Option<u32> {
+        self.inner
+            .borrow()
+            .reader
+            .controls()
+            .get(node)
+            .map(|c| c.edits())
+    }
+
+    /// Where the focus is in the page.
+    pub fn focus(&self) -> Focus {
+        self.inner.borrow().reader.controls().focus()
+    }
+
+    /// Carries out what the user did on the frame shown ([`Controls::act`]) and queues the
+    /// events it sends for the guest. A submit or click before the guest took over the frame
+    /// waits, and is carried out once it has. Returns whether every event was queued (see
+    /// [`GuestDriver::queue_events`]); an action the page refuses (a disabled control, a
+    /// pending button, a value over its bounds) is an error, and changes nothing.
+    pub fn act(&self, action: Action) -> Result<bool, ControlError> {
+        let events = {
+            let mut inner = self.inner.borrow_mut();
+            match inner.reader.act(action.clone()) {
+                Ok(events) => events,
+                Err(ControlError::NotRunning(_)) => {
+                    inner.waiting_actions.push(action);
+                    return Ok(true);
+                }
+                Err(e) => return Err(e),
+            }
+        };
+        Ok(events.is_empty() || self.queue_events(encode_events(&events)))
     }
 
     /// Sets the limits the guest's later batches are applied with (by default the view
@@ -953,8 +1017,14 @@ impl GuestDriver {
     }
 
     /// Queues a click on `node` for the guest. Returns `false` when it was not queued: the
-    /// guest is stopped, or too many events are waiting.
+    /// guest is stopped, or too many events are waiting. A node of the frame shown is
+    /// activated ([`Action::Activate`]): a clickable box sends a click, a submitting button
+    /// its form's submit, a checkbox or switch its change; a disabled or pending button sends
+    /// nothing. A node the frame does not hold (yet) gets the click as it is.
     pub fn click(&self, node: NodeId) -> bool {
+        if self.inner.borrow().reader.tree().get(node).is_some() {
+            return self.act(Action::Activate(node)).unwrap_or(false);
+        }
         self.queue_events(encode_events(&[Event::Click { node }]))
     }
 
@@ -1121,6 +1191,25 @@ impl GuestDriver {
         }
     }
 
+    /// The guest's first frame is shown over the frame the user changed: the reports due go to
+    /// the guest first, then what waited for it.
+    fn take_over(&self, inner: &mut Inner) {
+        let mut events = inner.reader.takeover();
+        for action in std::mem::take(&mut inner.waiting_actions) {
+            if let Ok(more) = inner.reader.act(action) {
+                events.extend(more);
+            }
+        }
+        if !events.is_empty() {
+            inner
+                .queue
+                .push_front(Input::Events(encode_events(&events)));
+            if let Some(w) = inner.waker.take() {
+                w.wake();
+            }
+        }
+    }
+
     /// Checks a call's output against the contract and the limits, then shows its batch and
     /// begins its requests. Anything wrong stops the guest before any of it takes effect.
     fn take_output(&self, out: CallOutput) {
@@ -1153,6 +1242,9 @@ impl GuestDriver {
                 Shown::Drawn(applied) => {
                     inner.view_error = None;
                     self.host.drawn(inner.reader.tree(), &applied, kind);
+                    if inner.reader.controls().phase() == Phase::Waiting {
+                        self.take_over(&mut inner);
+                    }
                 }
                 Shown::Kept { error, .. } | Shown::Failed { error, .. }
                     if kind == BatchKind::Snapshot =>

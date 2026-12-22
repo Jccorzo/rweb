@@ -1,11 +1,11 @@
 //! The drawing side of a page's view batches (`docs/VIEW.md`): a [`ViewReader`] keeps the
-//! retained [`Tree`] the batches build and is the one place that decides what is shown when a
-//! batch cannot be. Only bytes reach it (a batch's encoding), whoever produced them: a guest
-//! or a server.
+//! retained [`Tree`] the batches build, with the user's side of its controls ([`Controls`]),
+//! and is the one place that decides what is shown when a batch cannot be. Only bytes reach it
+//! (a batch's encoding), whoever produced them: a guest or a server.
 
 use std::rc::Rc;
 
-use rweb_view::{Applied, BatchKind, Limits, Tree};
+use rweb_view::{Action, Applied, BatchKind, ControlError, Controls, Event, Limits, Tree};
 
 use crate::PageId;
 use crate::diag::Diagnostic;
@@ -65,6 +65,8 @@ pub enum Shown {
 #[derive(Debug)]
 pub struct ViewReader {
     tree: Rc<Tree>,
+    /// The user's side of the tree's controls: every batch reaches the tree through them.
+    controls: Controls,
     at: Option<ReadAt>,
     limits: Limits,
 }
@@ -80,9 +82,45 @@ impl ViewReader {
     pub fn new(limits: Limits) -> Self {
         Self {
             tree: Rc::new(Tree::new()),
+            controls: Controls::new(),
             at: None,
             limits,
         }
+    }
+
+    /// A reader of page `page` that starts from a frame the user may already have changed:
+    /// `tree`, shown before the page's logic ran, and `controls`, the user's side of it
+    /// (in [`rweb_view::Phase::Waiting`]). The page's first snapshot is applied over them as
+    /// any snapshot is (what the user changed stays), and [`ViewReader::takeover`] then gives
+    /// the reports due.
+    pub fn from_frame(page: PageId, tree: Rc<Tree>, controls: Controls, limits: Limits) -> Self {
+        Self {
+            tree,
+            controls,
+            at: Some(ReadAt {
+                page,
+                instance: u64::MAX,
+                seq: 0,
+            }),
+            limits,
+        }
+    }
+
+    /// The user's side of the tree's controls: what each control shows.
+    pub fn controls(&self) -> &Controls {
+        &self.controls
+    }
+
+    /// Carries out what the user did on the tree shown ([`Controls::act`]): returns the
+    /// events to send the page.
+    pub fn act(&mut self, action: Action) -> Result<Vec<Event>, ControlError> {
+        self.controls.act(&self.tree, action, &self.limits)
+    }
+
+    /// The page's logic takes over the frame shown ([`Controls::takeover`]): returns the
+    /// reports due, once.
+    pub fn takeover(&mut self) -> Vec<Event> {
+        self.controls.takeover(&self.tree)
     }
 
     /// The limits batches are applied with.
@@ -108,6 +146,7 @@ impl ViewReader {
     /// Forgets the tree: what the page area shows is no longer an element page.
     pub fn clear(&mut self) {
         self.at = None;
+        self.controls.clear();
         if !self.tree.is_empty() {
             self.tree = Rc::new(Tree::new());
         }
@@ -134,10 +173,19 @@ impl ViewReader {
             instance: batch.instance,
             seq: batch.seq,
         };
+        if self.page() != Some(page) {
+            // Another page's controls are not this one's.
+            self.controls.clear();
+        }
         let result = match batch.kind {
             BatchKind::Snapshot => {
                 let mut fresh = Tree::new();
-                let applied = fresh.apply_snapshot(&batch.bytes, &self.limits);
+                let applied = self.controls.apply(
+                    &mut fresh,
+                    BatchKind::Snapshot,
+                    &batch.bytes,
+                    &self.limits,
+                );
                 if applied.is_ok() {
                     self.tree = Rc::new(fresh);
                 }
@@ -154,7 +202,12 @@ impl ViewReader {
                     );
                     return self.not_shown(page, error, true);
                 }
-                Rc::make_mut(&mut self.tree).apply_patch(&batch.bytes, &self.limits)
+                self.controls.apply(
+                    Rc::make_mut(&mut self.tree),
+                    BatchKind::Patch,
+                    &batch.bytes,
+                    &self.limits,
+                )
             }
         };
         match result {

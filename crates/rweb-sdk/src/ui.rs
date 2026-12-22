@@ -6,6 +6,12 @@
 //!
 //! - [`div`], [`h_flex`] and [`v_flex`] build a [`Div`]: an id, an accessible label, children,
 //!   a click handler and style names;
+//! - [`form`], [`button`], [`text_input`], [`text_area`], [`checkbox`], [`switch`],
+//!   [`radio_group`] and [`select`] build the controls, the same [`Div`] with a value, the
+//!   properties of its kind and handlers for what the user does ([`Div::on_input`],
+//!   [`Div::on_change`], [`Div::on_submit`]). The browser owns what the user is typing: a
+//!   page's value is its answer, written only where the user has not changed it since
+//!   (`docs/VIEW.md`, section 13);
 //! - [`Window::use_keyed_state`] keeps an [`Entity`] per key across renders;
 //! - [`Entity::read`] and [`Entity::update`] reach its value; [`Context::notify`] asks for a
 //!   render;
@@ -278,15 +284,147 @@ pub struct ClickEvent;
 
 pub(crate) type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// A box: children, an id, a label, a click handler and styles.
+/// What an input handler receives: a text input's value as the user left it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InputEvent {
+    /// The value.
+    pub value: String,
+}
+
+/// What a change handler receives: a checkbox's or switch's new state, or the option the user
+/// chose in a radio group or select.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChangeEvent {
+    /// A checkbox or switch, on or off.
+    Checked(bool),
+    /// A radio group or select: the chosen option's value.
+    Chosen(Option<String>),
+}
+
+/// What a submit handler receives: every named control of the form, in order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SubmitEvent {
+    /// Each control's name and state.
+    pub fields: Vec<(String, FieldValue)>,
+}
+
+/// One control's state in a [`SubmitEvent`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FieldValue {
+    /// A text input's text.
+    Text(String),
+    /// A checkbox or switch.
+    Checked(bool),
+    /// A radio group or select.
+    Chosen(Option<String>),
+}
+
+impl SubmitEvent {
+    fn get(&self, name: &str) -> Option<&FieldValue> {
+        self.fields.iter().find(|(n, _)| n == name).map(|(_, v)| v)
+    }
+
+    /// The text of text input `name`.
+    pub fn text(&self, name: &str) -> Option<&str> {
+        match self.get(name)? {
+            FieldValue::Text(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// Whether checkbox or switch `name` is on.
+    pub fn checked(&self, name: &str) -> Option<bool> {
+        match self.get(name)? {
+            FieldValue::Checked(c) => Some(*c),
+            _ => None,
+        }
+    }
+
+    /// The option chosen in radio group or select `name`.
+    pub fn chosen(&self, name: &str) -> Option<&str> {
+        match self.get(name)? {
+            FieldValue::Chosen(c) => c.as_deref(),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) type InputHandler = Rc<dyn Fn(&InputEvent, &mut Window, &mut App)>;
+pub(crate) type ChangeHandler = Rc<dyn Fn(&ChangeEvent, &mut Window, &mut App)>;
+pub(crate) type SubmitHandler = Rc<dyn Fn(&SubmitEvent, &mut Window, &mut App)>;
+
+/// When a text input tells its page what the user typed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Report {
+    /// Only with its form's submit.
+    #[default]
+    Submit,
+    /// When the user is done: the focus leaves it, or Enter.
+    Done,
+    /// At each edit.
+    Edit,
+}
+
+/// What element a [`Div`] is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    /// A box.
+    #[default]
+    Box,
+    /// A form.
+    Form,
+    /// A button.
+    Button,
+    /// A single-line text input.
+    TextInput,
+    /// A multi-line text input.
+    TextArea,
+    /// A checkbox.
+    Checkbox,
+    /// A switch.
+    Switch,
+    /// A group of radio choices.
+    RadioGroup,
+    /// A select.
+    Select,
+    /// An option of a radio group or select.
+    Option,
+}
+
+/// A control's properties.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ControlProps {
+    pub(crate) name: Option<String>,
+    /// A text input's text, or an option's label.
+    pub(crate) text: String,
+    /// A list's chosen option, or an option's value.
+    pub(crate) value: Option<String>,
+    pub(crate) checked: bool,
+    pub(crate) disabled: bool,
+    pub(crate) read_only: bool,
+    pub(crate) required: bool,
+    pub(crate) placeholder: Option<String>,
+    pub(crate) max_length: Option<u32>,
+    pub(crate) pending: bool,
+    pub(crate) submits: bool,
+    pub(crate) report: Report,
+}
+
+/// A box: children, an id, a label, a click handler and styles; or a control, with its
+/// properties and handlers.
 #[derive(Clone, Default)]
 pub struct Div {
     kind: &'static str,
+    element: Kind,
     id: Option<String>,
     label: Option<String>,
     styles: Vec<String>,
     children: Vec<AnyElement>,
     on_click: Option<ClickHandler>,
+    control: Box<ControlProps>,
+    on_input: Option<InputHandler>,
+    on_change: Option<ChangeHandler>,
+    on_submit: Option<SubmitHandler>,
 }
 
 impl fmt::Debug for Div {
@@ -298,7 +436,9 @@ impl fmt::Debug for Div {
             .field("styles", &self.styles)
             .field("children", &self.children)
             .field("on_click", &self.on_click.is_some())
-            .finish()
+            .field("element", &self.element)
+            .field("control", &self.control)
+            .finish_non_exhaustive()
     }
 }
 
@@ -324,6 +464,69 @@ pub fn v_flex() -> Div {
         kind: "v_flex",
         ..Div::default()
     }
+}
+
+fn control(element: Kind, kind: &'static str) -> Div {
+    Div {
+        kind,
+        element,
+        ..Div::default()
+    }
+}
+
+/// A form: its named controls are submitted together ([`Div::on_submit`]), by a submitting
+/// button ([`Div::submit`]) or Enter in a single-line input. It lays out its children in a
+/// column.
+pub fn form() -> Div {
+    control(Kind::Form, "v_flex")
+}
+
+/// A button: clicked ([`Div::on_click`]), or submitting its form ([`Div::submit`]). Its
+/// children are its label.
+pub fn button() -> Div {
+    control(Kind::Button, "div")
+}
+
+/// A single-line text input, holding `value`.
+pub fn text_input(value: impl Into<String>) -> Div {
+    let mut d = control(Kind::TextInput, "div");
+    d.control.text = value.into();
+    d
+}
+
+/// A multi-line text input, holding `value`.
+pub fn text_area(value: impl Into<String>) -> Div {
+    let mut d = control(Kind::TextArea, "div");
+    d.control.text = value.into();
+    d
+}
+
+/// A checkbox, on when `checked`. Its children are its label.
+pub fn checkbox(checked: bool) -> Div {
+    let mut d = control(Kind::Checkbox, "h_flex");
+    d.control.checked = checked;
+    d
+}
+
+/// A switch, on when `checked`. Its children are its label.
+pub fn switch(checked: bool) -> Div {
+    let mut d = control(Kind::Switch, "h_flex");
+    d.control.checked = checked;
+    d
+}
+
+/// A group of radio choices ([`Div::option`]), with `chosen` chosen.
+pub fn radio_group(chosen: Option<&str>) -> Div {
+    let mut d = control(Kind::RadioGroup, "v_flex");
+    d.control.value = chosen.map(str::to_owned);
+    d
+}
+
+/// A select of options ([`Div::option`]), with `chosen` chosen (the first when `None`).
+pub fn select(chosen: Option<&str>) -> Div {
+    let mut d = control(Kind::Select, "div");
+    d.control.value = chosen.map(str::to_owned);
+    d
 }
 
 macro_rules! styles {
@@ -381,6 +584,123 @@ impl Div {
         self.children
             .extend(children.into_iter().map(IntoElement::into_any_element));
         self
+    }
+
+    /// Names the control within its form: what its submit calls it.
+    pub fn name(mut self, name: impl Into<String>) -> Div {
+        self.control.name = Some(name.into());
+        self
+    }
+
+    /// Adds an option with `value`, shown as `label`, to a radio group or select.
+    pub fn option(mut self, value: impl Into<String>, label: impl Into<String>) -> Div {
+        let mut o = control(Kind::Option, "div");
+        o.control.value = Some(value.into());
+        o.control.text = label.into();
+        self.children.push(AnyElement::Div(o));
+        self
+    }
+
+    /// The control does not take the focus or input, and a button does not click.
+    pub fn disabled(mut self, disabled: bool) -> Div {
+        self.control.disabled = disabled;
+        self
+    }
+
+    /// The text input cannot be changed, only read and selected.
+    pub fn read_only(mut self, read_only: bool) -> Div {
+        self.control.read_only = read_only;
+        self
+    }
+
+    /// The control must be filled in before its form is submitted (shown, not checked:
+    /// the page checks what it gets).
+    pub fn required(mut self) -> Div {
+        self.control.required = true;
+        self
+    }
+
+    /// The text a text input shows while it is empty.
+    pub fn placeholder(mut self, text: impl Into<String>) -> Div {
+        self.control.placeholder = Some(text.into());
+        self
+    }
+
+    /// The most characters the user can type into a text input.
+    pub fn max_length(mut self, chars: u32) -> Div {
+        self.control.max_length = Some(chars);
+        self
+    }
+
+    /// The button is busy: shown so, and not clickable.
+    pub fn pending(mut self, pending: bool) -> Div {
+        self.control.pending = pending;
+        self
+    }
+
+    /// The button submits its form.
+    pub fn submit(mut self) -> Div {
+        self.control.submits = true;
+        self
+    }
+
+    /// When the text input reports what the user typed to [`Div::on_input`].
+    pub fn report(mut self, report: Report) -> Div {
+        self.control.report = report;
+        self
+    }
+
+    /// Calls `handler` with a text input's value, as [`Div::report`] says.
+    pub fn on_input(
+        mut self,
+        handler: impl Fn(&InputEvent, &mut Window, &mut App) + 'static,
+    ) -> Div {
+        self.on_input = Some(Rc::new(handler));
+        self
+    }
+
+    /// Calls `handler` when the user changes a checkbox, switch, radio group or select.
+    pub fn on_change(
+        mut self,
+        handler: impl Fn(&ChangeEvent, &mut Window, &mut App) + 'static,
+    ) -> Div {
+        self.on_change = Some(Rc::new(handler));
+        self
+    }
+
+    /// Calls `handler` when the user submits the form.
+    pub fn on_submit(
+        mut self,
+        handler: impl Fn(&SubmitEvent, &mut Window, &mut App) + 'static,
+    ) -> Div {
+        self.on_submit = Some(Rc::new(handler));
+        self
+    }
+
+    /// What element it is.
+    pub fn element(&self) -> Kind {
+        self.element
+    }
+
+    /// A text input's text, or an option's label.
+    pub fn value_text(&self) -> &str {
+        &self.control.text
+    }
+
+    pub(crate) fn control(&self) -> &ControlProps {
+        &self.control
+    }
+
+    pub(crate) fn input_handler(&self) -> Option<&InputHandler> {
+        self.on_input.as_ref()
+    }
+
+    pub(crate) fn change_handler(&self) -> Option<&ChangeHandler> {
+        self.on_change.as_ref()
+    }
+
+    pub(crate) fn submit_handler(&self) -> Option<&SubmitHandler> {
+        self.on_submit.as_ref()
     }
 
     /// Calls `handler` when the box is clicked.
