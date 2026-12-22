@@ -172,8 +172,9 @@ lost, a body cut short, each check of section 4 failed alone and with another, o
 bodies over the limit or that do not decode, events the page does not take, a form, a user who is
 refused, and the leave. It leaves out what one request after the other on one page cannot show: an
 answer that stays open (`busy`, a request that comes meanwhile), what a page asks of the browser,
-time (a page that expires), the table's bound, and a page whose code fails. Check those with pages
-of your own and a clock the test sets.
+time (a page that expires), the table's bound, a load that does not go out whole, and a page whose
+code fails. Its page has no control but a text input: a `value`, a `change` and the other controls
+are left out too. Check those with pages of your own and a clock the test sets.
 
 `apps/rweb-browser/tests/node_driven.rs` runs the file against both servers here, and takes a
 browser tab through the same page. Last, open the page in the desktop browser.

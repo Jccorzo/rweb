@@ -139,9 +139,9 @@ no error, and the events after it still count. That is one whose node is gone, i
 more, is disabled now, or is a button drawn `pending`; a `value` or `change` of an input that is
 read-only, or that cannot hold what it says (text over its `max_length`, a line break in a
 single-line input, an option it does not have or that is disabled); and a `submit` of a form with
-no submitting button that is neither disabled nor pending. A page may draw between two events of one call or after the last: either way the
-output holds one batch. A `response` to a number the page did not ask, or that was answered
-already, is dropped.
+no submitting button that is neither disabled nor pending. A page may draw between two events of
+one call or after the last: either way the output holds one batch. A `response` to a number the
+page did not ask, or that was answered already, is dropped.
 
 ### The start record
 
