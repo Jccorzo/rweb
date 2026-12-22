@@ -1156,33 +1156,14 @@ impl BrowserTab {
         };
         let h = t.clone();
         let ctx = h.context().clone();
-        let (shown, failed) = {
-            let runtime = h.borrow();
-            match runtime.state() {
-                TabState::Ready { page } => {
-                    let (entries, cursor) = runtime.history();
-                    let landed = cursor
-                        .and_then(|c| entries.get(c))
-                        .filter(|e| e.page == Some(*page))
-                        .map(|e| e.path.clone());
-                    (Some((*page, landed)), None)
-                }
-                TabState::Held { page, held, .. } => (Some((*page, Some(held.path.clone()))), None),
-                TabState::Failed { error, .. } => (None, Some(error.clone())),
-                _ => (None, None),
-            }
+        let failed = match h.borrow().state() {
+            TabState::Failed { error, .. } => Some(error.clone()),
+            _ => None,
         };
-        if let Some((page, landed)) = shown {
-            // Frames: this origin runs Rust pages. The entry takes the address the
-            // fetcher's redirects ended at.
+        if let Some((page, landed)) = loaded_page(&h) {
+            // Frames: this origin runs Rust pages.
             self.web.profile().note_served_frames(&ctx.origin);
-            if let Some(path) = landed {
-                self.history.landed(Address {
-                    origin: ctx.origin.clone(),
-                    path,
-                });
-            }
-            self.history.shown_by(ctx.tab, page);
+            self.enter_page(&ctx, page, landed);
         }
         if let Some((step, reason)) = self.guest_failure() {
             self.notice = Some(crate::guest::failure_notice(step, &reason));
@@ -1196,6 +1177,18 @@ impl BrowserTab {
             }
             _ => Finished::Taken,
         }
+    }
+
+    /// The current history entry shows page `page` of the runtime tab, at the path the
+    /// fetcher's redirects ended at. Again for the same page, nothing changes.
+    fn enter_page(&mut self, ctx: &TabContext, page: PageId, landed: Option<String>) {
+        if let Some(path) = landed {
+            self.history.landed(Address {
+                origin: ctx.origin.clone(),
+                path,
+            });
+        }
+        self.history.shown_by(ctx.tab, page);
     }
 
     /// The Rust engine's answer at `url` was an HTML page: the policy decides.
@@ -1527,12 +1520,20 @@ impl BrowserTab {
         self.scroll_restore.take()
     }
 
-    /// Records where the shown document page is scrolled to, for back and forward.
+    /// Records where the shown document page is scrolled to, for back and forward. A page may
+    /// be drawn, and left, before its load reported back ([`BrowserTab::finished`]): its
+    /// history entry takes it here then.
     pub fn note_scroll(&mut self, page: PageId, anchor: ScrollAnchor) {
-        if let Some(t) = self.runtime_tab() {
-            let tab = t.context().tab;
-            self.history.note_scroll(tab, page, anchor);
+        let Some(h) = self.runtime_tab().cloned() else {
+            return;
+        };
+        let ctx = h.context().clone();
+        if let Some((loaded, landed)) = loaded_page(&h)
+            && loaded == page
+        {
+            self.enter_page(&ctx, page, landed);
         }
+        self.history.note_scroll(ctx.tab, page, anchor);
     }
 
     /// Renders the page: what the page area shows. A panic closes the runtime tab (see the
@@ -2501,6 +2502,24 @@ fn guest_error(message: String) -> TabError {
 /// The banner over a page whose guest could not run (the notice line says why).
 fn not_interactive() -> TabError {
     guest_error("not interactive: the page's module did not run".to_owned())
+}
+
+/// The page the runtime tab's newest navigation loaded, with the path it ended at; `None` while
+/// it loads, and when it failed.
+fn loaded_page(h: &TabHandle) -> Option<(PageId, Option<String>)> {
+    let runtime = h.borrow();
+    match runtime.state() {
+        TabState::Ready { page } => {
+            let (entries, cursor) = runtime.history();
+            let landed = cursor
+                .and_then(|c| entries.get(c))
+                .filter(|e| e.page == Some(*page))
+                .map(|e| e.path.clone());
+            Some((*page, landed))
+        }
+        TabState::Held { page, held, .. } => Some((*page, Some(held.path.clone()))),
+        _ => None,
+    }
 }
 
 /// Whether `content_type` is an HTML page's.

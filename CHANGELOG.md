@@ -776,3 +776,5 @@ Nothing is on crates.io; every crate has `publish = false`.
   feature.
 - `apps/rweb-browser` guest tests: the test of an older navigation's module fetch decided which
   fetch the server saw first by timing; it now waits until the first one reached the server.
+- `apps/rweb-browser`: the scroll position of a page left right after it was drawn, before its
+  load reported back, was lost, and going back to it showed its top.

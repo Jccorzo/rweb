@@ -320,6 +320,28 @@ fn back_and_forward_restore_the_page_and_its_scroll_position() {
 }
 
 #[test]
+fn a_page_left_before_its_load_was_wound_up_keeps_its_scroll_position() {
+    let mut s = setup();
+    serve_doc(&s.server, "/a", "A", &["/b"]);
+    serve_doc(&s.server, "/b", "B", &[]);
+    // The page is there and drawn, and the window has not yet said its load finished.
+    let nav = s.tab.open(at(ORIGIN, "/a"));
+    fixture::block_on(nav.future).unwrap();
+    let PageView::Page { page, .. } = s.tab.render() else {
+        panic!()
+    };
+    let anchor = ScrollAnchor {
+        block: 1,
+        offset: Lu::whole_px(30),
+    };
+    s.tab.note_scroll(page, anchor);
+    step(&mut s.tab, |t| t.follow_link("/b").unwrap());
+    step(&mut s.tab, |t| t.back().unwrap());
+    assert_eq!(title(&mut s.tab), "A");
+    assert_eq!(s.tab.take_scroll_restore(), Some(anchor));
+}
+
+#[test]
 fn a_failed_load_shows_why_and_retry_recovers() {
     let mut s = setup();
     s.server
