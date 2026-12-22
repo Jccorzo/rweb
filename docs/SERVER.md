@@ -365,7 +365,8 @@ other request, or with another value, is a `400`.
 
 ### Server-driven pages
 
-An interactive page may keep its logic on the server (`docs/PROTOCOL.md`, section 11). The
+An interactive page may keep its logic on the server (`docs/PROTOCOL.md`, section 11;
+[`SERVER_DRIVEN.md`](SERVER_DRIVEN.md) is for a server in another language). The
 page's source is the same either way; what changes is where it runs. The page says so, or the
 server's configuration does, which wins:
 

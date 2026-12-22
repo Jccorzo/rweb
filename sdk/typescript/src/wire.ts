@@ -47,6 +47,17 @@ export function utf8Length(s: string): number {
   return n;
 }
 
+/** `parts`, one after another. */
+export function concat(parts: readonly Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
+
 /** A growing byte buffer. */
 export class ByteWriter {
   private buf: Uint8Array;
@@ -124,6 +135,85 @@ export class ByteWriter {
   /** A copy of what it holds. */
   finish(): Uint8Array {
     return this.buf.slice(0, this.len);
+  }
+}
+
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/**
+ * Bytes being read, each integer in its one accepted form and each length checked against the
+ * bytes that remain. Whatever is wrong is a `ViewError` with its offset; nothing is guessed.
+ */
+export class ByteReader {
+  private at = 0;
+
+  /** Reads `bytes`; `base` is where they start in what is being read as a whole, for the offsets of errors. */
+  constructor(
+    private readonly bytes: Uint8Array,
+    private readonly base = 0,
+  ) {}
+
+  /** Where the next byte is, in the whole. */
+  get offset(): number {
+    return this.base + this.at;
+  }
+
+  /** How many bytes are left. */
+  get left(): number {
+    return this.bytes.length - this.at;
+  }
+
+  /** The next byte. */
+  u8(): number {
+    if (this.left === 0) throw new ViewError("unexpected_end", "the bytes end where one is due", { offset: this.offset });
+    return this.bytes[this.at++]!;
+  }
+
+  /** An unsigned 32-bit integer in unsigned LEB128, refused in any form but its shortest. */
+  uleb(): number {
+    const first = this.offset;
+    let n = 0;
+    for (let i = 0; ; i++) {
+      const b = this.u8();
+      if (i === 4 && b > 0x0f) throw new ViewError("integer_too_large", "an integer past 32 bits", { offset: first });
+      n += (b & 0x7f) * 2 ** (7 * i);
+      if ((b & 0x80) === 0) {
+        if (b === 0 && i > 0) throw new ViewError("overlong_integer", "an integer in a longer form than it needs", { offset: first });
+        return n;
+      }
+    }
+  }
+
+  /** A length and that many bytes, as a reader of their own. */
+  sized(): ByteReader {
+    const first = this.offset;
+    const len = this.uleb();
+    if (len > this.left) throw new ViewError("length_past_end", `a length of ${len} with ${this.left} bytes left`, { offset: first });
+    const r = new ByteReader(this.bytes.subarray(this.at, this.at + len), this.offset);
+    this.at += len;
+    return r;
+  }
+
+  /** Everything left, as it is. */
+  rest(): Uint8Array {
+    const out = this.bytes.subarray(this.at);
+    this.at = this.bytes.length;
+    return out;
+  }
+
+  /** Everything left, as UTF-8. */
+  text(): string {
+    const first = this.offset;
+    try {
+      return strictUtf8.decode(this.rest());
+    } catch {
+      throw new ViewError("invalid_utf8", "not UTF-8", { offset: first });
+    }
+  }
+
+  /** Refuses bytes after what was to be read. */
+  end(): void {
+    if (this.left > 0) throw new ViewError("trailing_bytes", `${this.left} bytes left over`, { offset: this.offset });
   }
 }
 

@@ -3,7 +3,7 @@
 
 import { ViewError, type ViewErrorCode } from "./errors.js";
 import { ENUMS, PROPERTIES, type EnumName, type EnumValueName, type PropName } from "./vocab.js";
-import { ByteWriter, utf8, utf8Length } from "./wire.js";
+import { ByteReader, ByteWriter, utf8, utf8Length } from "./wire.js";
 
 /**
  * A length: a unit and a number. The number is a binary32 (as the format carries it), finite
@@ -144,21 +144,15 @@ function describe(v: unknown): string {
 
 /** Reads a value that is one integer and nothing more: it, or a refusal and where in the value it is. */
 function decodeInteger(raw: Uint8Array): number | { readonly code: ViewErrorCode; readonly text: string; readonly at: number } {
-  let n = 0;
-  let i = 0;
-  for (;;) {
-    if (i >= raw.length) return { code: "unexpected_end", text: "the integer ends early", at: i };
-    const b = raw[i]!;
-    if (i === 4 && b > 0x0f) return { code: "integer_too_large", text: "past 32 bits", at: 0 };
-    n += (b & 0x7f) * 2 ** (7 * i);
-    i += 1;
-    if ((b & 0x80) === 0) {
-      if (b === 0 && i > 1) return { code: "overlong_integer", text: "a longer form than it needs", at: 0 };
-      break;
-    }
+  const r = new ByteReader(raw);
+  try {
+    const n = r.uleb();
+    r.end();
+    return n;
+  } catch (err) {
+    if (!(err instanceof ViewError)) throw err;
+    return { code: err.code, text: err.text, at: err.offset ?? 0 };
   }
-  if (i < raw.length) return { code: "trailing_bytes", text: "bytes after the integer", at: i };
-  return n;
 }
 
 /** Whether `v` is a value property `prop` may hold (its type, and for an enum one it has). */

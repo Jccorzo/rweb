@@ -9,7 +9,8 @@ import { SiteError } from "../src/errors.js";
 import { safeUrl } from "../src/html.js";
 import { negotiate, requestMode, VARY_PAGE } from "../src/protocol.js";
 import { compareSpecificity, percentDecode, RoutePattern } from "../src/routes.js";
-import { Site, type Answer } from "../src/site.js";
+import type { Answer } from "../src/request.js";
+import { Site } from "../src/site.js";
 import { toHex } from "../src/wire.js";
 
 test("negotiation follows specificity and quality", () => {
@@ -92,7 +93,7 @@ const site = new Site(
   { log: (m) => logged.push(m) },
 );
 
-function get(path: string, headers: Record<string, string | string[]> = {}, method = "GET"): Answer {
+function get(path: string, headers: Record<string, string | string[]> = {}, method = "GET"): Promise<Answer> {
   const h = new Map<string, string[]>();
   for (const [k, v] of Object.entries(headers)) h.set(k, Array.isArray(v) ? v : [v]);
   return site.answer({ method, path, headers: h });
@@ -105,8 +106,8 @@ function header(a: Answer, name: string): string | undefined {
 const FRAME = { accept: "application/x-rweb-frame" };
 const utf8 = new TextDecoder();
 
-test("an ordinary browser gets the page as HTML with its first frame in <main>", () => {
-  const a = get("/hello/Ada", { accept: "text/html" });
+test("an ordinary browser gets the page as HTML with its first frame in <main>", async () => {
+  const a = await get("/hello/Ada", { accept: "text/html" });
   assert.equal(a.status, 200);
   assert.equal(header(a, "content-type"), "text/html; charset=utf-8");
   assert.equal(header(a, "vary"), VARY_PAGE);
@@ -116,42 +117,42 @@ test("an ordinary browser gets the page as HTML with its first frame in <main>",
   assert.match(html, /<main>\n<div data-rweb-node="1" class="rweb-box" style="display:flex;flex-direction:column;gap:8px;" data-rweb-id="hello">Hello, Ada<\/div>\n<\/main>\n<\/body>\n<\/html>\n$/);
 });
 
-test("a client that runs pages gets the route header and the first frame", () => {
-  const full = get("/hello/Ada", FRAME);
+test("a client that runs pages gets the route header and the first frame", async () => {
+  const full = await get("/hello/Ada", FRAME);
   assert.equal(full.status, 200);
   assert.equal(header(full, "content-type"), "application/x-rweb-frame");
   assert.equal(header(full, "vary"), VARY_PAGE);
   assert.equal(toHex(full.body.subarray(0, 6)), "525745420200");
-  const ahead = get("/hello/Ada", { ...FRAME, "x-rweb-mode": "frame", "x-rweb-purpose": "ahead" });
+  const ahead = await get("/hello/Ada", { ...FRAME, "x-rweb-mode": "frame", "x-rweb-purpose": "ahead" });
   assert.equal(toHex(ahead.body.subarray(0, 6)), "525745420210");
-  const head = get("/hello/Ada", FRAME, "HEAD");
+  const head = await get("/hello/Ada", FRAME, "HEAD");
   assert.equal(head.status, 200);
   assert.equal(head.body.length, 0);
 });
 
-test("the most specific route wins, and values are rendered as the path has them", () => {
-  assert.match(utf8.decode(get("/hello/world").body), /the literal route/);
-  assert.match(utf8.decode(get("/hello/J%C3%BCrg").body), /Hello, J%C3%BCrg/);
+test("the most specific route wins, and values are rendered as the path has them", async () => {
+  assert.match(utf8.decode((await get("/hello/world")).body), /the literal route/);
+  assert.match(utf8.decode((await get("/hello/J%C3%BCrg")).body), /Hello, J%C3%BCrg/);
 });
 
-test("failures answer in the negotiated representation", () => {
-  const notFound = get("/nowhere");
+test("failures answer in the negotiated representation", async () => {
+  const notFound = await get("/nowhere");
   assert.equal(notFound.status, 404);
   assert.match(utf8.decode(notFound.body), /<title>Not Found<\/title>[\s\S]*<h1>Not Found<\/h1>\n<p>not found<\/p>/);
-  assert.equal(utf8.decode(get("/nowhere", { accept: "text/markdown" }).body), "# Not Found\n\nnot found\n");
-  const frame = get("/nowhere", FRAME);
+  assert.equal(utf8.decode((await get("/nowhere", { accept: "text/markdown" })).body), "# Not Found\n\nnot found\n");
+  const frame = await get("/nowhere", FRAME);
   assert.equal(toHex(frame.body), errorHex(404, "not found"));
-  const bad = get("/hello/%C3", FRAME);
+  const bad = await get("/hello/%C3", FRAME);
   assert.equal(bad.status, 400);
   assert.equal(toHex(bad.body), errorHex(400, "route parameter `name` is not valid percent-encoded UTF-8"));
-  const post = get("/hello/a", {}, "POST");
+  const post = await get("/hello/a", {}, "POST");
   assert.equal(post.status, 405);
   assert.equal(header(post, "allow"), "GET, HEAD");
-  const no = get("/hello/a", { accept: "image/png" });
+  const no = await get("/hello/a", { accept: "image/png" });
   assert.equal(no.status, 406);
   assert.equal(header(no, "content-type"), "text/plain; charset=utf-8");
   assert.equal(header(no, "vary"), VARY_PAGE);
-  const reserved = get("/_rweb/anything");
+  const reserved = await get("/_rweb/anything");
   assert.equal(reserved.status, 404);
   assert.equal(utf8.decode(reserved.body), "not found\n");
   assert.equal(header(reserved, "vary"), undefined);
@@ -163,7 +164,7 @@ function errorHex(status: number, message: string): string {
   return "525745420200" + "7f" + `${len}000000`.repeat(2) + (status & 0xff).toString(16).padStart(2, "0") + (status >> 8).toString(16).padStart(2, "0") + toHex(m);
 }
 
-test("bad protocol headers are 400 frame streams", () => {
+test("bad protocol headers are 400 frame streams", async () => {
   const cases: [Record<string, string | string[]>, string][] = [
     [{ "x-rweb-mode": "code" }, "bad X-Rweb-Mode: x-rweb-mode must be `full` or `frame`"],
     [{ "x-rweb-mode": ["frame", "frame"] }, "X-Rweb-Mode must be one header of text"],
@@ -173,43 +174,43 @@ test("bad protocol headers are 400 frame streams", () => {
     [{ "x-rweb-guests": ["", ""] }, "X-Rweb-Guests must be one header of text"],
   ];
   for (const [h, message] of cases) {
-    const a = get("/hello/a", { ...FRAME, ...h });
+    const a = await get("/hello/a", { ...FRAME, ...h });
     assert.equal(a.status, 400, message);
     assert.equal(toHex(a.body), errorHex(400, message), message);
   }
   // Read leniently: any text is fine.
-  assert.equal(get("/hello/a", { ...FRAME, "x-rweb-guests": "not hex, at all" }).status, 200);
+  assert.equal((await get("/hello/a", { ...FRAME, "x-rweb-guests": "not hex, at all" })).status, 200);
   // Several Accept headers are one list; one that is not text leaves the request without one.
-  assert.equal(header(get("/hello/a", { accept: ["image/png", "text/markdown"] }), "content-type"), "text/markdown; charset=utf-8");
-  assert.equal(header(get("/hello/a", { accept: ["text/markdown", "\u00ff"] }), "content-type"), "text/html; charset=utf-8");
+  assert.equal(header(await get("/hello/a", { accept: ["image/png", "text/markdown"] }), "content-type"), "text/markdown; charset=utf-8");
+  assert.equal(header(await get("/hello/a", { accept: ["text/markdown", "\u00ff"] }), "content-type"), "text/html; charset=utf-8");
 });
 
-test("a fetch ahead can be declined", () => {
+test("a fetch ahead can be declined", async () => {
   const declining = new Site([{ route: "/", render: () => text("x") }], { fetchAhead: "decline" });
-  const a = declining.answer({ method: "GET", path: "/", headers: new Map([["accept", [FRAME.accept]], ["x-rweb-mode", ["frame"]], ["x-rweb-purpose", ["ahead"]]]) });
+  const a = await declining.answer({ method: "GET", path: "/", headers: new Map([["accept", [FRAME.accept]], ["x-rweb-mode", ["frame"]], ["x-rweb-purpose", ["ahead"]]]) });
   assert.equal(a.status, 503);
   assert.equal(header(a, "cache-control"), "no-store");
   assert.equal(header(a, "vary"), VARY_PAGE);
 });
 
-test("a page that cannot render is served without a first frame, logged once", () => {
+test("a page that cannot render is served without a first frame, logged once", async () => {
   logged.length = 0;
-  const html = utf8.decode(get("/broken").body);
+  const html = utf8.decode((await get("/broken")).body);
   assert.match(html, /<main>\n<article>\n<\/article>\n<\/main>\n/);
-  const stream = get("/broken", FRAME);
+  const stream = await get("/broken", FRAME);
   assert.equal(stream.status, 200);
   // Stream header and route header only.
   assert.equal(stream.body.length, 6 + 9 + 4 + "/broken".length + 4);
-  get("/broken", FRAME);
+  await get("/broken", FRAME);
   assert.equal(logged.length, 1, logged.join("\n"));
   assert.match(logged[0]!, /\/broken.*boom/);
 });
 
-test("a page without a document has empty Markdown", () => {
-  assert.equal(utf8.decode(get("/hello/a", { accept: "text/markdown" }).body), "\n");
+test("a page without a document has empty Markdown", async () => {
+  assert.equal(utf8.decode((await get("/hello/a", { accept: "text/markdown" })).body), "\n");
 });
 
-test("a site refuses bad routes and two pages on one", () => {
+test("a site refuses bad routes and two pages on one", async () => {
   assert.throws(() => new Site([{ route: "/a/", render: () => text("") }]), SiteError);
   assert.throws(() => new Site([{ route: "/a", render: () => text("") }, { route: "/a", render: () => text("") }]), SiteError);
 });

@@ -1,0 +1,722 @@
+// A page whose logic runs here: plain functions over a state. `start` makes the state, `render`
+// draws it, and a handler takes it and an event and gives the next one. `PageRun` is one such
+// page while someone has it open: it matches what comes up from the browser to the page's view,
+// runs its handlers one at a time, and gives what the page draws and asks for as the outputs of
+// the guest contract (`docs/GUEST.md`). It knows nothing of HTTP, tokens or time
+// (`instances.ts`).
+
+import type { Desc } from "./build.js";
+import { Refusal, RequestError, SiteError } from "./errors.js";
+import type { ControlState, SubmitField, ViewEvent } from "./events.js";
+import { DEFAULT_LIMITS, DEFAULT_PAGE_LIMITS, type Limits, type PageLimits } from "./limits.js";
+import { editsOf, Producer } from "./producer.js";
+import type { Capability } from "./protocol.js";
+import { batchRecord, ENDED, logRecord, readOutcome, readStored, requestRecord, type Command, type InputItem } from "./records.js";
+import type { PageContext } from "./site.js";
+import { controlOf, elementOfTag, type Tree, type TreeNode } from "./tree.js";
+import { COMMANDS, PROPERTIES, type PropName } from "./vocab.js";
+import { concat } from "./wire.js";
+
+// ---- what a page is written with ----------------------------------------------------------
+
+/** Who is asking: the headers and cookies of one request. A page's token is not among them. */
+export interface PageRequest {
+  /** Header `name` (in any case), several joined with `, `; `undefined` when there is none. */
+  header(name: string): string | undefined;
+  /** Cookie `name`, as it was sent; `undefined` when there is none. */
+  cookie(name: string): string | undefined;
+}
+
+/** What `start` gets: the page's address and the request that loads it. */
+export interface StartContext extends PageContext {
+  readonly request: PageRequest;
+}
+
+interface EventBase {
+  /** The key of the node it is about, which named the handler. */
+  readonly key: string;
+  /** The keys on the way to that node, from the root's (nodes without one left out), its own last: which row of a list, say. */
+  readonly keys: readonly string[];
+}
+
+/** A clickable node was clicked or activated. */
+export interface ClickEvent extends EventBase {
+  readonly type: "click";
+}
+
+/** A text input reported its text (as its `report` property asks). */
+export interface ValueEvent extends EventBase {
+  readonly type: "value";
+  readonly value: string;
+}
+
+/** The user flipped a checkbox or switch (`true` or `false`), or chose an option (its `value`). */
+export interface ChangeEvent extends EventBase {
+  readonly type: "change";
+  readonly state: boolean | string | undefined;
+}
+
+/** The user submitted a form. Its named controls are all there, with the state the user left each in. */
+export interface SubmitEvent extends EventBase {
+  readonly type: "submit";
+  readonly fields: ReadonlyMap<string, ControlState>;
+  /** The text of text input `name`. */
+  text(name: string): string;
+  /** Whether checkbox or switch `name` is on. */
+  on(name: string): boolean;
+  /** The option chosen in radio group or select `name`, `undefined` when none is. */
+  chosen(name: string): string | undefined;
+}
+
+/** The origin's key-value store, in the browser. Needs the capability `OriginKvStore`. */
+export interface OriginStore {
+  get(key: string): Promise<string | undefined>;
+  set(key: string, value: string): Promise<void>;
+  remove(key: string): Promise<void>;
+}
+
+/**
+ * What a handler gets besides the state and its event. A request to the browser is answered
+ * after a round trip; one that fails rejects with a `RequestError`.
+ */
+export interface HandlerContext<S> {
+  /** The page's address. */
+  readonly page: PageContext;
+  /**
+   * Who is asking: the request that carried the event, never the page's load. After waiting for
+   * an answer of the browser, the request that brought the answer.
+   */
+  readonly request: PageRequest;
+  /** Aborted when the page ends, for work that should not outlive it. */
+  readonly signal: AbortSignal;
+  /** Makes `state` the page's state and draws it while the handler works on. Without effect once the handler has finished. */
+  show(state: S): void;
+  /** Writes a line to the page's console in the browser. */
+  log(line: string): void;
+  /** Asks the browser to go to `target`: a path of this origin or an `https:` URL. Needs the capability `Navigator`. */
+  navigate(target: string): Promise<void>;
+  readonly store: OriginStore;
+}
+
+/** Takes the page's state and an event and gives the next state. The state it was given stays as it was. */
+export type Handler<S, E> = (state: S, event: E, ctx: HandlerContext<S>) => S | Promise<S>;
+
+/** A page's handlers: for each kind of event, by the `key` of the node it is about. */
+export interface Handlers<S> {
+  readonly click?: Readonly<Record<string, Handler<S, ClickEvent>>>;
+  readonly value?: Readonly<Record<string, Handler<S, ValueEvent>>>;
+  readonly change?: Readonly<Record<string, Handler<S, ChangeEvent>>>;
+  readonly submit?: Readonly<Record<string, Handler<S, SubmitEvent>>>;
+}
+
+/** A page whose logic runs on this server (`docs/PROTOCOL.md`, section 11). */
+export interface LivePage<S> {
+  readonly route: string;
+  /** What the page may ask of the browser. */
+  readonly capabilities?: readonly Capability[];
+  /** The page's state for a request. Throws a `Refusal` (`403`) or a `LoadError` (its status) to answer with that; anything else thrown is a `500`. */
+  start(ctx: StartContext): S | Promise<S>;
+  /** What the page shows in `state`. Called again after each change; it changes nothing itself. */
+  render(state: S): Desc;
+  /** Runs once when a browser has the page open, as a handler without an event: what needs the browser's store, say. */
+  readonly opened?: (state: S, ctx: HandlerContext<S>) => S | Promise<S>;
+  /** The handlers. They run one at a time: an event waits for the handler before it. A `Refusal` thrown ends the page with its message; anything else thrown ends it as failed. */
+  readonly on?: Handlers<S>;
+}
+
+/** `page` as it is: a way to write one down with the type of its state taken from its `start`. */
+export function livePage<S>(page: LivePage<S>): LivePage<S> {
+  return page;
+}
+
+// ---- one page, open -----------------------------------------------------------------------
+
+/** Why a page's own code or its bounds ended it, as its browser is told. */
+export interface RunEnd {
+  readonly why: keyof typeof ENDED;
+  readonly message: string;
+}
+
+type Life = { readonly is: "running" } | { readonly is: "over"; readonly end: RunEnd | undefined };
+
+/** A handler that runs: who it works for, and how many of its requests the browser has not answered. */
+interface Job {
+  request: PageRequest;
+  waiting: number;
+}
+
+/** A request to the browser that waits for its answer, kept as its record: a browser that lost it gets it again. */
+interface Waiting {
+  readonly record: Uint8Array;
+  readonly job: Job;
+  /** Where it is: to go down for the first time, to go down again, or down. */
+  at: "new" | "again" | "sent";
+  answer(outcome: number, body: Uint8Array): void;
+  end(): void;
+}
+
+/** An event that waits for the handler that runs. */
+interface Queued {
+  readonly event: ViewEvent;
+  readonly bytes: number;
+  readonly request: PageRequest;
+}
+
+/** What a run needs besides its page. */
+export interface RunOptions {
+  readonly limits?: Limits;
+  readonly pageLimits?: PageLimits;
+  /** Where failures of the page's code go. */
+  readonly log?: (message: string) => void;
+  /** Where what an author should know once per page goes: `about` says what it is about. */
+  readonly note?: (about: string, message: string) => void;
+}
+
+/** Log lines one output carries: a browser keeps no more. */
+const MAX_LOG_LINES = 64;
+/** What an output may hold besides its batch (`docs/GUEST.md`, section 6). */
+const OUTPUT_ROOM = 64 << 10;
+/** Patches of several renders up to this many bytes go as they are, however small the page. */
+const SMALL_PATCHES = 64 << 10;
+
+function isPromise<T>(v: T | Promise<T>): v is Promise<T> {
+  return typeof v === "object" && v !== null && "then" in v && typeof v.then === "function";
+}
+
+/** `p`, which nobody has to wait for: its rejection never counts as unhandled. */
+function optional<T>(p: Promise<T>): Promise<T> {
+  p.catch(() => {});
+  return p;
+}
+
+function why(err: unknown): string {
+  return err instanceof Error ? (err.stack ?? err.message) : String(err);
+}
+
+/** One page someone has open: its state, its view, its handlers at work, and what waits to go down. */
+export class PageRun<S> {
+  private life: Life = { is: "running" };
+  private readonly producer: Producer;
+  /** The state changed (or the browser reported) since the last render. */
+  private dirty = false;
+  /** The batches of the renders since the last output, one after another. */
+  private patches: Uint8Array[] = [];
+  /** The browser needs the whole view: it lost an output, or refused one. */
+  private whole = false;
+  private job: Job | undefined;
+  private readonly inbox: Queued[] = [];
+  private readonly requests = new Map<number, Waiting>();
+  private lastRequest = 0;
+  private logs: Uint8Array[] = [];
+  private logsLost = 0;
+  /** Bytes of the events and requests that wait. */
+  private queued = 0;
+  private readonly aborter = new AbortController();
+  private listener: (() => void) | undefined;
+
+  private readonly limits: Limits;
+  private readonly bounds: PageLimits;
+
+  constructor(
+    private readonly page: LivePage<S>,
+    private readonly context: PageContext,
+    private state: S,
+    private readonly options: RunOptions = {},
+  ) {
+    this.limits = options.limits ?? DEFAULT_LIMITS;
+    this.bounds = options.pageLimits ?? DEFAULT_PAGE_LIMITS;
+    this.producer = new Producer(this.limits);
+  }
+
+  /** The page's first frame: a snapshot. Throws what the render throws. */
+  first(): Uint8Array {
+    return this.producer.render(this.page.render(this.state)).bytes;
+  }
+
+  /** Why the page's own code or its bounds ended it; `undefined` while it runs, and when it was ended from outside. */
+  get end(): RunEnd | undefined {
+    return this.life.is === "over" ? this.life.end : undefined;
+  }
+
+  /** Whether a handler runs, whatever it waits for. */
+  get handling(): boolean {
+    return this.job !== undefined;
+  }
+
+  /** Whether a handler works at something of its own. One that asked the browser for something counts as waiting for it: the browser's answer brings the next request. */
+  get working(): boolean {
+    return this.job !== undefined && this.job.waiting === 0;
+  }
+
+  /** Whether something waits to go down. */
+  get pending(): boolean {
+    if (this.life.is === "over") return false;
+    return this.dirty || this.whole || this.patches.length > 0 || this.logs.length > 0 || [...this.requests.values()].some((r) => r.at !== "sent");
+  }
+
+  /** Calls `listener` whenever there may be something new to `take`, or the page stops working or ends. One at a time. */
+  watch(listener: (() => void) | undefined): void {
+    this.listener = listener;
+  }
+
+  /** Runs the page's `opened`, for the request that loaded it. */
+  opened(request: PageRequest): void {
+    const { opened } = this.page;
+    if (opened !== undefined && this.life.is === "running") this.work(request, (ctx) => opened(this.state, ctx));
+  }
+
+  /** Takes in what an events request brought, in order. */
+  input(items: readonly InputItem[], request: PageRequest): void {
+    for (const item of items) {
+      if (this.life.is === "over") return;
+      switch (item.input) {
+        case "resync":
+          this.resend();
+          break;
+        case "response":
+          this.answered(item.request, item.outcome, item.body, request);
+          break;
+        case "event":
+          this.arrived({ event: item.event, bytes: item.bytes, request });
+          break;
+      }
+    }
+  }
+
+  /** The next output is the whole view and every request that still waits for its answer: the browser may have lost any of what went down. */
+  resend(): void {
+    this.whole = true;
+    for (const r of this.requests.values()) if (r.at === "sent") r.at = "again";
+  }
+
+  /** What the page drew and asked for since the last output, as one output's records; `undefined` when there is nothing, or the page is over. */
+  take(): Uint8Array[] | undefined {
+    if (!this.refresh()) return undefined;
+    const out: Uint8Array[] = [];
+    let room = this.limits.maxBatchBytes + OUTPUT_ROOM;
+    const add = (record: Uint8Array): boolean => {
+      if (record.length > room) return false;
+      room -= record.length;
+      out.push(record);
+      return true;
+    };
+    if (this.whole) {
+      try {
+        add(batchRecord("snapshot", this.producer.snapshot().bytes));
+      } catch (err) {
+        this.failed(err, "its view cannot be sent whole");
+        return undefined;
+      }
+      this.whole = false;
+      this.patches = [];
+    } else if (this.patches.length > 0) {
+      add(batchRecord("patch", concat(this.patches)));
+      this.patches = [];
+    }
+    for (const r of this.requests.values()) {
+      if (r.at === "sent") continue;
+      if (!add(r.record)) return out;
+      r.at = "sent";
+    }
+    if (this.logsLost > 0) this.logs[this.logs.length - 1] = logRecord(`(${this.logsLost + 1} more lines were not kept)`);
+    this.logsLost = 0;
+    while (this.logs.length > 0 && add(this.logs[0]!)) this.logs.shift();
+    return out.length > 0 ? out : undefined;
+  }
+
+  /** Ends the page from outside. What its handlers still do is dropped. */
+  stop(): void {
+    this.finish(undefined);
+  }
+
+  /** The one way a page ends. */
+  private finish(end: RunEnd | undefined): void {
+    if (this.life.is === "over") return;
+    this.life = { is: "over", end };
+    this.job = undefined;
+    this.inbox.length = 0;
+    this.patches = [];
+    this.logs = [];
+    this.queued = 0;
+    const waiting = [...this.requests.values()];
+    this.requests.clear();
+    for (const r of waiting) r.end();
+    this.aborter.abort(new RequestError("page_ended", "the page ended"));
+    this.changed();
+  }
+
+  private failed(err: unknown, what: string): void {
+    if (err instanceof Refusal) {
+      this.finish({ why: "refused", message: [...err.message].slice(0, 1000).join("") });
+      return;
+    }
+    // The browser is told only that it failed.
+    if (this.life.is === "running") this.options.log?.(`the page at ${this.context.path} (${this.page.route}) ended: ${what}: ${why(err)}`);
+    this.finish({ why: "failed", message: "the page failed on its server" });
+  }
+
+  private changed(): void {
+    this.listener?.();
+  }
+
+  /** Renders the state if it changed. Says whether the page still runs. */
+  private refresh(): boolean {
+    if (this.life.is === "over") return false;
+    if (!this.dirty) return true;
+    this.dirty = false;
+    try {
+      const { bytes } = this.producer.render(this.page.render(this.state));
+      if (bytes.length > 0) this.patches.push(bytes);
+      // Several renders' patches that come to more than the whole view: the view goes instead.
+      const size = this.patches.reduce((n, p) => n + p.length, 0);
+      if (this.patches.length > 1 && size > SMALL_PATCHES && size > this.producer.snapshot().bytes.length) {
+        this.whole = true;
+        this.patches = [];
+      }
+      return true;
+    } catch (err) {
+      this.failed(err, "its render failed");
+      return false;
+    }
+  }
+
+  // ---- handlers ---------------------------------------------------------------------------
+
+  /** An event came up: it is handled now, waits for the handler that runs, or is dropped when the view as it is takes no such event. */
+  private arrived(q: Queued): void {
+    if (!this.takes(q.event)) return;
+    if (this.job === undefined) {
+      this.handle(q);
+      return;
+    }
+    if (this.inbox.length >= this.bounds.maxEvents || this.queued + q.bytes > this.bounds.maxQueuedBytes) {
+      this.finish({ why: "evicted", message: "the page has more events waiting than its server keeps" });
+      return;
+    }
+    this.queued += q.bytes;
+    this.inbox.push(q);
+  }
+
+  /** Handles the events that wait, up to one whose handler takes its time. */
+  private drain(): void {
+    while (this.life.is === "running" && this.job === undefined) {
+      const q = this.inbox.shift();
+      if (q === undefined) return;
+      this.queued -= q.bytes;
+      // The handler before it may have changed what the view takes.
+      if (this.takes(q.event)) this.handle(q);
+    }
+  }
+
+  /**
+   * Calls the handler of an event the view takes. A control's state goes into the view first,
+   * so what the page writes next says which edit it has heard of; one no handler hears of stays
+   * the browser's alone, and the page writes over nothing it was not told.
+   */
+  private handle({ event, request }: Queued): void {
+    const tree = this.producer.tree;
+    const key = str(tree.get(event.node)!, "key");
+    const on = this.page.on ?? {};
+    const call = <E extends EventBase>(type: keyof Handlers<S>, handlers: Readonly<Record<string, Handler<S, E>>> | undefined, make: (base: EventBase) => E): void => {
+      if (key === undefined || handlers === undefined || !Object.hasOwn(handlers, key)) {
+        // A checkbox tells of every flip, also in a form that is only read when it is submitted.
+        if (type === "change") return;
+        const node = key === undefined ? "a node without a key" : `the node with key ${JSON.stringify(key)}`;
+        this.options.note?.(type, `a ${type} on ${node} has no handler in the page at ${this.page.route} (said once per page and kind of event)`);
+        return;
+      }
+      const e = make({ key, keys: keysTo(tree, event.node) });
+      this.work(request, (ctx) => handlers[key]!(this.state, e, ctx));
+    };
+    switch (event.event) {
+      case "click":
+        return call<ClickEvent>("click", on.click, (b) => ({ ...b, type: "click" }));
+      case "value":
+        return call<ValueEvent>("value", on.value, (b) => {
+          this.saw(event.node, event.edits, { text: event.value });
+          return { ...b, type: "value", value: event.value };
+        });
+      case "change":
+        return call<ChangeEvent>("change", on.change, (b) => {
+          this.saw(event.node, event.edits, event.state);
+          const { state } = event;
+          return { ...b, type: "change", state: typeof state === "boolean" ? state : "chosen" in state ? state.chosen : state.text };
+        });
+      case "submit":
+        return call<SubmitEvent>("submit", on.submit, (b) => ({ ...b, ...submitted(this.page.route, this.fields(event.node, event.fields)) }));
+      case "unknown":
+        return;
+    }
+  }
+
+  private saw(node: number, edits: number, state: ControlState): void {
+    if (this.producer.saw(node, edits, state)) this.dirty = true;
+  }
+
+  /** Runs `f` as the page's one handler. */
+  private work(request: PageRequest, f: (ctx: HandlerContext<S>) => S | Promise<S>): void {
+    const job: Job = { request, waiting: 0 };
+    this.job = job;
+    const failed = (err: unknown): void => {
+      if (this.job === job) this.failed(err, "a handler failed");
+    };
+    try {
+      const next = f(this.contextFor(job));
+      if (!isPromise(next)) {
+        this.settled(job, next);
+        return;
+      }
+      next.then((state) => {
+        if (this.job !== job) return;
+        this.settled(job, state);
+        this.drain();
+        this.changed();
+      }, failed).catch(failed);
+    } catch (err) {
+      failed(err);
+    }
+  }
+
+  private settled(job: Job, state: S): void {
+    if (this.job !== job) return;
+    this.state = state;
+    this.dirty = true;
+    this.job = undefined;
+  }
+
+  private contextFor(job: Job): HandlerContext<S> {
+    const ask = (command: Command) => this.ask(job, command);
+    const { context, aborter } = this;
+    return {
+      page: context,
+      get request() {
+        return job.request;
+      },
+      signal: aborter.signal,
+      show: (state) => {
+        if (this.job !== job) return;
+        this.state = state;
+        this.dirty = true;
+        this.changed();
+      },
+      log: (line) => {
+        if (this.life.is === "over") return;
+        if (this.logs.length < MAX_LOG_LINES) this.logs.push(logRecord(line));
+        else this.logsLost += 1;
+        this.changed();
+      },
+      navigate: (target) => optional(ask({ command: "navigate", target }).then(() => undefined)),
+      store: {
+        get: (key) => optional(ask({ command: "store_get", key }).then(stored)),
+        set: (key, value) => optional(ask({ command: "store_set", key, value }).then(() => undefined)),
+        remove: (key) => optional(ask({ command: "store_remove", key }).then(() => undefined)),
+      },
+    };
+  }
+
+  // ---- requests to the browser ------------------------------------------------------------
+
+  private ask(job: Job, command: Command): Promise<Uint8Array> {
+    return new Promise((resolve, reject) => {
+      if (this.life.is === "over") throw new RequestError("page_ended", "the page ended");
+      const needs = COMMANDS[command.command].capability;
+      if (!(this.page.capabilities ?? []).includes(needs)) {
+        throw new RequestError("not_sent", `the page at ${this.page.route} does not list the capability ${needs}, which ${command.command} needs`);
+      }
+      if (this.requests.size >= this.bounds.maxRequests) {
+        throw new RequestError("too_many", `${this.requests.size} requests wait for the browser, which is as many as may`);
+      }
+      const number = this.lastRequest + 1;
+      const record = requestRecord(number, command);
+      if (record.length > OUTPUT_ROOM + this.limits.maxBatchBytes || this.queued + record.length > this.bounds.maxQueuedBytes) {
+        throw new RequestError("too_many", `the requests that wait for the browser would hold more than ${this.bounds.maxQueuedBytes} bytes`);
+      }
+      this.lastRequest = number;
+      this.queued += record.length;
+      job.waiting += 1;
+      this.requests.set(number, {
+        record,
+        job,
+        at: "new",
+        answer: (outcome, body) => {
+          const o = readOutcome(outcome, body);
+          if (o.ok) resolve(o.body);
+          else reject(new RequestError(o.failure, o.message, o.status));
+        },
+        end: () => reject(new RequestError("page_ended", "the page ended before the browser answered")),
+      });
+      this.changed();
+    });
+  }
+
+  /** The browser answered request `number`. An answer to none that waits for one is dropped. */
+  private answered(number: number, outcome: number, body: Uint8Array, request: PageRequest): void {
+    const waiting = this.requests.get(number);
+    if (waiting === undefined || waiting.at === "new") return;
+    this.requests.delete(number);
+    this.queued -= waiting.record.length;
+    waiting.job.waiting -= 1;
+    waiting.job.request = request;
+    waiting.answer(outcome, body.slice());
+  }
+
+  // ---- what the view takes ----------------------------------------------------------------
+
+  /**
+   * Whether the view as it is takes `event`: its node is there and is one the user can do that
+   * to now. The browser may have drawn an older view when the user acted, and a client may say
+   * anything, so an event the view does not take is dropped, never an error.
+   */
+  private takes(event: ViewEvent): boolean {
+    if (!this.refresh()) return false;
+    const tree = this.producer.tree;
+    const node = tree.get(event.node);
+    if (node === undefined) return false;
+    switch (event.event) {
+      case "click":
+        return flag(node, "clickable") && !(elementOfTag(node.kind.element) === "button" && isOff(node));
+      case "value":
+        return event.edits >= editsOf(node) && userMayGive(tree, node, { text: event.value });
+      case "change":
+        return event.edits >= editsOf(node) && controlOf(node.kind.element) !== "text" && userMayGive(tree, node, event.state);
+      case "submit":
+        return elementOfTag(node.kind.element) === "form" && [...within(tree, event.node)].some(([, n]) => elementOfTag(n.kind.element) === "button" && flag(n, "submits") && !isOff(n));
+      case "unknown":
+        return false;
+    }
+  }
+
+  /** The state of each named control of form `form`: what the browser says it is in, disabled ones too, and what the view holds where that cannot be. */
+  private fields(form: number, sent: readonly SubmitField[]): Map<string, ControlState> {
+    const tree = this.producer.tree;
+    const byNode = new Map(sent.map((f) => [f.node, f]));
+    const out = new Map<string, ControlState>();
+    for (const [id, node] of [...within(tree, form)]) {
+      const held = stateOf(node);
+      const name = str(node, "name");
+      if (held === undefined || name === undefined) continue;
+      const f = byNode.get(id);
+      if (f === undefined || f.edits < editsOf(node) || !canBe(tree, node, f.state)) {
+        out.set(name, held);
+        continue;
+      }
+      out.set(name, f.state);
+      this.saw(id, f.edits, f.state);
+    }
+    return out;
+  }
+}
+
+function stored(body: Uint8Array): string | undefined {
+  try {
+    return readStored(body);
+  } catch {
+    throw new RequestError("error", "the browser's answer is malformed");
+  }
+}
+
+/** A submit's fields, and the ways to read one by its name. */
+function submitted(route: string, fields: ReadonlyMap<string, ControlState>): Omit<SubmitEvent, "key" | "keys"> {
+  const field = (name: string): ControlState => {
+    const s = fields.get(name);
+    if (s === undefined) throw new SiteError(`the submitted form of ${route} has no control named \`${name}\``);
+    return s;
+  };
+  const wrong = (name: string, what: string) => new SiteError(`the control named \`${name}\` of ${route} is not ${what}`);
+  return {
+    type: "submit",
+    fields,
+    text: (name) => {
+      const s = field(name);
+      if (typeof s === "boolean" || !("text" in s)) throw wrong(name, "a text input");
+      return s.text;
+    },
+    on: (name) => {
+      const s = field(name);
+      if (typeof s !== "boolean") throw wrong(name, "a checkbox or switch");
+      return s;
+    },
+    chosen: (name) => {
+      const s = field(name);
+      if (typeof s === "boolean" || !("chosen" in s)) throw wrong(name, "a radio group or select");
+      return s.chosen;
+    },
+  };
+}
+
+function flag(node: TreeNode, name: PropName): boolean {
+  const v = node.props.get(PROPERTIES[name].tag);
+  return v?.type === "bool" && v.value;
+}
+
+function str(node: TreeNode, name: PropName): string | undefined {
+  const v = node.props.get(PROPERTIES[name].tag);
+  return v?.type === "string" ? v.value : undefined;
+}
+
+/** A button that takes nothing now. */
+function isOff(node: TreeNode): boolean {
+  return flag(node, "disabled") || flag(node, "pending");
+}
+
+/** The keys from the root to node `id`, nodes without one left out. */
+function keysTo(tree: Tree, id: number): string[] {
+  const keys: string[] = [];
+  for (let at = id; at !== 0; ) {
+    const node = tree.get(at);
+    if (node === undefined) break;
+    const key = str(node, "key");
+    if (key !== undefined) keys.push(key);
+    at = node.parent;
+  }
+  return keys.reverse();
+}
+
+/** Every node under `top`, in tree order. */
+function* within(tree: Tree, top: number): Generator<[number, TreeNode]> {
+  const stack = [...(tree.get(top)?.children ?? [])].reverse();
+  while (stack.length > 0) {
+    const id = stack.pop()!;
+    const node = tree.get(id);
+    if (node === undefined) continue;
+    yield [id, node];
+    stack.push(...[...(node.children ?? [])].reverse());
+  }
+}
+
+/** The state the view holds for a control; `undefined` for a node that is none. */
+function stateOf(node: TreeNode): ControlState | undefined {
+  switch (controlOf(node.kind.element)) {
+    case "text":
+      return { text: node.text ?? "" };
+    case "check":
+      return flag(node, "checked");
+    case "choice":
+      return { chosen: str(node, "value") };
+    case undefined:
+      return undefined;
+  }
+}
+
+/** Whether `state` is one that control `node` can be in: its own kind of state, within what the page declared for it. */
+function canBe(tree: Tree, node: TreeNode, state: ControlState): boolean {
+  const kind = controlOf(node.kind.element);
+  if (typeof state === "boolean") return kind === "check";
+  if ("chosen" in state) return kind === "choice" && (state.chosen === undefined || optionOf(tree, node, state.chosen) !== undefined);
+  if (kind !== "text" || (elementOfTag(node.kind.element) === "text_input" && /[\n\r]/.test(state.text))) return false;
+  const max = node.props.get(PROPERTIES.max_length.tag);
+  // Characters are Unicode scalar values, never more than the string's own length.
+  return max?.type !== "count" || state.text.length <= max.value || [...state.text].length <= max.value;
+}
+
+/** Whether the user may bring control `node` into `state` now. */
+function userMayGive(tree: Tree, node: TreeNode, state: ControlState): boolean {
+  if (flag(node, "disabled") || flag(node, "read_only") || !canBe(tree, node, state)) return false;
+  const option = typeof state === "object" && "chosen" in state && state.chosen !== undefined ? optionOf(tree, node, state.chosen) : undefined;
+  return option === undefined || !flag(option, "disabled");
+}
+
+/** The option of list `node` whose value is `value` (an option without one has the empty value). */
+function optionOf(tree: Tree, node: TreeNode, value: string): TreeNode | undefined {
+  return (node.children ?? []).map((id) => tree.get(id)!).find((o) => (str(o, "value") ?? "") === value);
+}
