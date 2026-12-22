@@ -66,11 +66,17 @@ npm run generate          # writes the tables
 npm run check-generated   # fails when they are stale (a test checks this too)
 ```
 
-A new element makes `src/html.ts` fail to compile until its HTML is written, from section 13 of
-the view format. A new property only needs the tables generated again, unless it changes the
-HTML: then `src/html.ts` changes too, and only the comparison with the Rust side notices when it
-does not. A new type of value, or a new rule on where nodes may be, is written by hand
-(`src/values.ts`, `src/text.ts`, `src/tree.ts`).
+What the tables cannot say is written by hand, and the compiler names what is missing:
+
+- **A new element** needs its HTML. The build fails in `src/html.ts` with the element's name
+  until `shape()` has a case for it, written from section 13 of the view format. A control also
+  needs its place in `controlOf()` (`src/tree.ts`), which says what the user changes in it.
+- **A new event** needs its reader. The build fails in `src/events.ts` with the event's name
+  until `READERS` has it. What it does to a page is a case in `src/live.ts`.
+- **A new property** needs nothing more, unless it changes the HTML: then `src/html.ts` changes
+  too, and only the comparison with the Rust side notices when it does not.
+- **A new type of value**, or a new rule on where nodes may be, is code in `src/values.ts`,
+  `src/text.ts` and `src/tree.ts`.
 
 ## Checks
 
