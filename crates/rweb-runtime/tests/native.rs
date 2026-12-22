@@ -1415,14 +1415,20 @@ async fn pass(by: Duration) {
 #[tokio::test]
 async fn a_tls_session_is_forgotten_once_over_its_lifetime() {
     let pki = pki();
-    let server = LogServer::start(server_tls(&pki, &[b"http/1.1"])).await;
-    let fetcher = trusting(&pki, unpooled().with_session_lifetime(DAY));
-    fetched(&fetcher, get(server.url("/a"))).await;
-    pass(DAY - HOUR).await;
-    fetched(&fetcher, get(server.url("/b"))).await;
-    pass(DAY + HOUR).await;
-    fetched(&fetcher, get(server.url("/c"))).await;
-    assert_eq!(server.handshakes(), [FULL, RESUMED, FULL]);
+    for version in [&rustls::version::TLS13, &rustls::version::TLS12] {
+        let server = LogServer::start(only(&pki, &[b"http/1.1"], version)).await;
+        let fetcher = trusting(&pki, unpooled().with_session_lifetime(DAY));
+        fetched(&fetcher, get(server.url("/a"))).await;
+        pass(DAY - HOUR).await;
+        fetched(&fetcher, get(server.url("/b"))).await;
+        // What the resumed connection left goes back to the same check of the certificate, so
+        // it lasts no longer than the first.
+        pass(HOUR * 2).await;
+        fetched(&fetcher, get(server.url("/c"))).await;
+        pass(HOUR).await;
+        fetched(&fetcher, get(server.url("/d"))).await;
+        assert_eq!(server.handshakes(), [FULL, RESUMED, FULL, RESUMED]);
+    }
 }
 
 /// A way to clear a site's data, given its origin.

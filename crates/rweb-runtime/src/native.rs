@@ -89,8 +89,9 @@
 //! [`max_sessions`](NativeLimits::max_sessions) and
 //! [`max_session_bytes`](NativeLimits::max_session_bytes) (the oldest goes first), for
 //! [`session_lifetime`](NativeLimits::session_lifetime). A resumed handshake does not check the
-//! server's certificate again: that lifetime bounds how old the check can be. No request is
-//! sent as early data.
+//! server's certificate again: that lifetime counts from the last check, however often the
+//! session was resumed since, and so bounds how old the check can be. No request is sent as
+//! early data.
 //!
 //! Clearing a site's data ([`NativeFetcher::clear_origin`], or in the jar the fetcher applies)
 //! forgets its host's sessions and closes its connections; [`NativeFetcher::sessions`] counts
@@ -216,7 +217,8 @@ pub struct NativeLimits {
     pub max_sessions: usize,
     /// Most bytes those entries count for in all.
     pub max_session_bytes: usize,
-    /// How long an entry is kept, whatever longer life its server gives it.
+    /// How long an entry is kept, whatever longer life its server gives it: from the full
+    /// handshake it goes back to, where the server's certificate was checked.
     pub session_lifetime: Duration,
 }
 

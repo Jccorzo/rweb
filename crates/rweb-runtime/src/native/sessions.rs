@@ -9,10 +9,11 @@
 //!   setup neither offers nor keeps a session).
 //! - **Until its site's data is cleared**: [`SessionMove::Forget`] drops a host's entries, and
 //!   nothing a connection opened before that brings is kept after it.
-//! - **For a while**: [`session_lifetime`](NativeLimits::session_lifetime) from when it came,
-//!   by the pool's clock, evaluated whenever the store is used. A resumed connection rests on
-//!   the certificate check of the one that made the session, so this also bounds how old that
-//!   check can be.
+//! - **For a while**: [`session_lifetime`](NativeLimits::session_lifetime) from when the
+//!   server's certificate was checked, by the pool's clock, evaluated whenever the store is
+//!   used. A resumed connection rests on the check of the one that made the session, so what it
+//!   leaves in turn counts from that same check: resuming again and again does not put the next
+//!   one off.
 //! - **Within bounds**: entries for one origin, entries in all and bytes in all; past one, the
 //!   oldest goes first.
 //!
@@ -20,7 +21,7 @@
 
 use std::collections::VecDeque;
 use std::fmt::{self, Write as _};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use rustls::NamedGroup;
 use rustls::client::{
@@ -51,8 +52,9 @@ struct Entry {
     held: Held,
     /// What it counts for against the byte bound.
     bytes: usize,
-    /// When it came, by the pool's clock.
-    since: Instant,
+    /// When the server's certificate was checked, by the pool's clock: in the full handshake
+    /// it goes back to.
+    checked: Instant,
 }
 
 /// The entries, oldest first. [`Sessions::apply`] is the only place they are changed or read.
@@ -67,10 +69,11 @@ struct Sessions {
 /// A move of the store.
 enum SessionMove<'a> {
     /// Keep what a handshake with `origin` left, for a connection made when `forgotten` was
-    /// the store's.
+    /// the store's. `checked` is that of the session it offered, if it offered one.
     Keep {
         origin: &'a Origin,
         held: Held,
+        checked: Option<Instant>,
         forgotten: u64,
     },
     /// Take the origin's newest ticket: it is gone from the store.
@@ -87,14 +90,21 @@ enum SessionMove<'a> {
 
 impl Sessions {
     /// The one place the store changes, and is read. `now` is the pool's clock. What is over
-    /// its lifetime by then goes first.
-    fn apply(&mut self, mv: SessionMove<'_>, now: Instant, limits: &NativeLimits) -> Option<Held> {
+    /// its lifetime by then goes first. What it hands out comes with when the certificate was
+    /// checked.
+    fn apply(
+        &mut self,
+        mv: SessionMove<'_>,
+        now: Instant,
+        limits: &NativeLimits,
+    ) -> Option<(Held, Instant)> {
         self.entries
-            .retain(|e| now.duration_since(e.since) < limits.session_lifetime);
+            .retain(|e| now.duration_since(e.checked) < limits.session_lifetime);
         match mv {
             SessionMove::Keep {
                 origin,
                 held,
+                checked,
                 forgotten,
             } => {
                 let bytes = size(&held);
@@ -110,7 +120,7 @@ impl Sessions {
                     origin: origin.clone(),
                     held,
                     bytes,
-                    since: now,
+                    checked: checked.unwrap_or(now),
                 });
                 let like =
                     |e: &Entry| e.origin == *origin && std::mem::discriminant(&e.held) == kind;
@@ -130,7 +140,8 @@ impl Sessions {
                     .entries
                     .iter()
                     .rposition(|e| e.origin == *origin && matches!(e.held, Held::Ticket(_)))?;
-                Some(self.entries.remove(newest)?.held)
+                let taken = self.entries.remove(newest)?;
+                Some((taken.held, taken.checked))
             }
             SessionMove::ReadSession(origin) => self.read(origin, |held| match held {
                 Held::Session(s) => Some(Held::Session(s.clone())),
@@ -154,11 +165,15 @@ impl Sessions {
         }
     }
 
-    fn read(&self, origin: &Origin, pick: impl Fn(&Held) -> Option<Held>) -> Option<Held> {
+    fn read(
+        &self,
+        origin: &Origin,
+        pick: impl Fn(&Held) -> Option<Held>,
+    ) -> Option<(Held, Instant)> {
         self.entries
             .iter()
             .filter(|e| e.origin == *origin)
-            .find_map(|e| pick(&e.held))
+            .find_map(|e| Some((pick(&e.held)?, e.checked)))
     }
 
     fn bytes(&self) -> usize {
@@ -216,6 +231,7 @@ impl SessionStore {
             store: self.clone(),
             origin: origin.clone(),
             offers,
+            offered: OnceLock::new(),
             limits: *limits,
         }))
     }
@@ -238,7 +254,7 @@ impl SessionStore {
         }
     }
 
-    fn apply(&self, mv: SessionMove<'_>, limits: &NativeLimits) -> Option<Held> {
+    fn apply(&self, mv: SessionMove<'_>, limits: &NativeLimits) -> Option<(Held, Instant)> {
         self.lock().apply(mv, Instant::now(), limits)
     }
 
@@ -262,6 +278,9 @@ struct Partition {
     store: SessionStore,
     origin: Origin,
     offers: Offers,
+    /// When the certificate was checked for the session this connection offered. The server
+    /// may have refused it and been checked anew: then what it leaves is only kept shorter.
+    offered: OnceLock<Instant>,
     /// The store's count when the connection was made.
     forgotten: u64,
     limits: NativeLimits,
@@ -275,13 +294,24 @@ impl fmt::Debug for Partition {
 
 impl Partition {
     fn apply(&self, mv: SessionMove<'_>) -> Option<Held> {
-        self.store.apply(mv, &self.limits)
+        Some(self.store.apply(mv, &self.limits)?.0)
+    }
+
+    /// The session `mv` finds, to offer on this connection.
+    fn offer(&self, mv: SessionMove<'_>) -> Option<Held> {
+        if self.offers == Offers::Nothing {
+            return None;
+        }
+        let (held, checked) = self.store.apply(mv, &self.limits)?;
+        self.offered.get_or_init(|| checked);
+        Some(held)
     }
 
     fn keep(&self, held: Held) {
         self.apply(SessionMove::Keep {
             origin: &self.origin,
             held,
+            checked: self.offered.get().copied(),
             forgotten: self.forgotten,
         });
     }
@@ -305,10 +335,7 @@ impl ClientSessionStore for Partition {
     }
 
     fn tls12_session(&self, _: &ServerName<'_>) -> Option<Tls12ClientSessionValue> {
-        if self.offers == Offers::Nothing {
-            return None;
-        }
-        match self.apply(SessionMove::ReadSession(&self.origin)) {
+        match self.offer(SessionMove::ReadSession(&self.origin)) {
             Some(Held::Session(session)) => Some(session),
             _ => None,
         }
@@ -323,10 +350,7 @@ impl ClientSessionStore for Partition {
     }
 
     fn take_tls13_ticket(&self, _: &ServerName<'static>) -> Option<Tls13ClientSessionValue> {
-        if self.offers == Offers::Nothing {
-            return None;
-        }
-        match self.apply(SessionMove::TakeTicket(&self.origin)) {
+        match self.offer(SessionMove::TakeTicket(&self.origin)) {
             Some(Held::Ticket(ticket)) => Some(ticket),
             _ => None,
         }
