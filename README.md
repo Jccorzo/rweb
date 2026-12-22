@@ -346,8 +346,12 @@ assert_eq!(tab.title(), "Next");
 A sleep, a retry or a longer timeout is none of these. A deadline in a test is a deadlock guard
 only: far longer than the wait takes on any machine, and a test that reaches it fails, saying
 "deadlock guard" and what it waited for. Polling once and asserting that something is still
-pending needs a gate that keeps it pending. To check a test, delay the other side where the two
-could race, and see the test pass in both orders.
+pending needs a gate that keeps it pending.
+
+To check a test, delay the other side where the two could race, and see the test pass in both
+orders. The window tests' executor runs its ready tasks in an order drawn from a seed: with
+`ITERATIONS=20` in the environment each window test runs under twenty of them, and `SEED` names
+the first.
 
 ## License
 
