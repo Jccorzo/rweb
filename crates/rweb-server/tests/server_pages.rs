@@ -14,7 +14,7 @@ use rweb::guest::{PageArgs, PageError};
 use rweb::meta::{PageMeta, Runs};
 use rweb::prelude::*;
 use rweb_protocol::frame::{Frame, FrameDecoder, FrameKind, FrameLimits};
-use rweb_protocol::http::MEDIA_FRAME;
+use rweb_protocol::http::{HEADER_MODE, HEADER_SCHEMA, MEDIA_FRAME, MEDIA_RPC, RequestMode};
 use rweb_protocol::payload::ServerPage;
 use rweb_protocol::server_page::{
     HEADER_LEAVE, HEADER_PAGE, HEADER_SEQ, MEDIA_INPUT, MEDIA_OUTPUT, PAGE_PATH, STATUS_OLD_SEQ,
@@ -719,6 +719,53 @@ async fn a_loader_refusing_the_user_makes_no_page() {
         "{frames:?}"
     );
     assert_eq!(server.live_pages().await, 0);
+    // The page's other forms, which make no instance, refuse too.
+    let frame_only = Request::get("/orders/1/actions")
+        .header(header::ACCEPT, MEDIA_FRAME)
+        .header(HEADER_MODE, RequestMode::FrameOnly.as_str())
+        .body(Body::empty())
+        .unwrap();
+    let frames = frames_of(&server, frame_only).await;
+    assert!(
+        matches!(&frames[..], [Frame::RouteHeader(_), Frame::ServerError(e)] if e.status == 403),
+        "{frames:?}"
+    );
+    let html = Request::get("/orders/1/actions")
+        .header(header::ACCEPT, "text/html")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&server, html).await.status, StatusCode::FORBIDDEN);
     let page = load_from(&server, "/orders/1/actions", HOST, Some("session=ok")).await;
     assert_eq!(text(&page.tree, "status"), "Order #1");
+}
+
+#[tokio::test]
+async fn a_function_called_over_http_refusing_the_user_is_a_403() {
+    let mut manifest = rweb::meta::AppManifest::new();
+    for page in rweb_example_orders::manifest().pages() {
+        manifest = manifest.page(*page);
+    }
+    let refresh = rweb_example_orders::manifest().server_fns()[0];
+    manifest = manifest.server_fn(rweb::meta::ServerFnMeta {
+        handler: |_, _| {
+            Box::pin(async {
+                let _ = guarded().await;
+                Ok(Vec::new())
+            })
+        },
+        ..refresh
+    });
+    let server = server_with(AppBundle::new(manifest).unwrap(), config());
+    let name = refresh.rpc_name().unwrap();
+    let call = |cookie: &str| {
+        Request::post(name.rpc_path())
+            .header(HEADER_SCHEMA, server.schema(&name).unwrap().to_string())
+            .header(header::CONTENT_TYPE, MEDIA_RPC)
+            .header(header::COOKIE, cookie)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let status = async |req: Request<Body>| server.router().oneshot(req).await.unwrap().status();
+    assert_eq!(status(call("session=ok")).await, StatusCode::OK);
+    assert_eq!(status(call("session=old")).await, StatusCode::FORBIDDEN);
 }
