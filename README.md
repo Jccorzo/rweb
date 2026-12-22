@@ -55,6 +55,7 @@ pub fn order_actions(id: u64, window: &mut Window, cx: &mut App) -> Div {
 | `apps/rweb-wasm-shell` | The WebAssembly shell that makes interactive pages interactive in ordinary browsers: a small host that takes over the first frame in the server's HTML, runs the page's guest module with the browser's WebAssembly in a dedicated worker, applies its view batches to the DOM in place and carries out its requests with `fetch`. See [`docs/WEB.md`](docs/WEB.md). | built |
 | `tools/rweb-shell-build` | Builds the shell's served files (wasm-bindgen as a library) and its loader, with the worker's source written into it. | built |
 | `tools/rweb-guest-build` | Builds an app's guest module (its client build for `wasm32-unknown-unknown`) and prints its hash and size. | built |
+| `sdk/zig` | A guest SDK in Zig, written from the guest contract and the view format alone: records with every length checked, a retained tree whose changes are a call's patch, requests and answers, the entry points, the self-description written by its build, tables generated from the vocabulary file. Tested against the shared conformance vectors. See [`sdk/zig/README.md`](sdk/zig/README.md). | built |
 | `tools/rweb-bench` | Times page loads of the orders example behind a loopback proxy that adds a round-trip time: the desktop browser's `--smoke` run and, for reference, the server's HTML in headless Chrome over the DevTools protocol, with the wasm shell's own "interactive" clock; `--shell-check` checks the shell in Chrome. Reports only. | built |
 
 `examples/orders` is a complete app: a list page and a page per order with loaders, an
@@ -105,6 +106,19 @@ desktop browser runs the actions page as a guest:
 cargo run -p rweb-guest-build -- rweb-example-orders-guest   # prints the hash, size and path
 RWEB_ADDR=127.0.0.1:3000 cargo run -p rweb-example-orders    # says which module it offers
 cargo run -p rweb-browser --features gpui -- localhost:3000/orders/1/actions
+```
+
+`examples/zig-guest` is a page whose guest is written in Zig with `sdk/zig`: a counter with a
+reset, kept in the origin's store, and a list of rows to add, move up and remove. The Rust app
+only declares the page (`#[page("/counter")]` with an empty body), so the server has no first
+frame for it. The module is committed (`counter.wasm`), so nothing but the Zig check below
+needs Zig; `tests/guest.rs` runs it on Wasmtime call by call and in the native runtime, and
+`tests/serve.rs` checks how the server offers it:
+
+```sh
+cargo run -p rweb-example-zig-guest                           # says which module it offers
+cargo run -p rweb-browser --features gpui -- localhost:3000/counter
+(cd examples/zig-guest && zig build update)                   # after changing page/counter.zig
 ```
 
 `tests/fixture-server` and `tests/fixture-client` compile one small app (`tests/fixture-app`)
@@ -177,10 +191,21 @@ cargo tree --workspace --all-features --target all -e normal,build,dev | grep -i
 grep -i 'hot-ui' Cargo.lock                                                  # must print nothing
 ```
 
-The wasm shell's browser glue is checked in headless Chrome, locally (CI has no browser), after
-building the example server, its guest module and the shell's files as `docs/WEB.md` says:
+The Zig SDK and the Zig page, with Zig 0.17.1 (CI runs them in a job of their own; no other
+check needs Zig):
 
 ```sh
+zig fmt --check sdk/zig examples/zig-guest
+(cd sdk/zig && zig build test && zig build check)        # the SDK, the vectors, fresh tables
+(cd examples/zig-guest && zig build check)               # the committed module is what it builds
+```
+
+The wasm shell's browser glue is checked in headless Chrome, locally (CI has no browser), after
+building the example server, its guest module, the Zig guest example's server and the shell's
+files as `docs/WEB.md` says:
+
+```sh
+cargo build --release -p rweb-example-orders -p rweb-example-zig-guest
 cargo run --release -p rweb-bench -- --shell-check --shell-dir target/rweb-shell
 ```
 
@@ -240,7 +265,8 @@ workspace and checks that none holds its app's server-only text. The browser's
 headless window testsThe browser's
 headless window tests browse the example, follow links and `Navigator.go`, go back with scroll
 restored, find in the handbook, show what produces each page in devtools, run the actions page as
-its guest (and leave its first frame not interactive when the guest cannot run), answer and
+its guest (and leave its first frame not interactive when the guest cannot run), run the Zig
+page as its guest (clicks, the store across a reload, keyed rows), answer and
 revoke prompts, and release a closed tab's GPU memory.
 
 Tests use no network beyond loopback, no fixed ports, no sleeps, and no assertions on time.

@@ -296,7 +296,11 @@ module and the shell's files its head names, each once, every one started before
 click calls the server function and changes the text node in place; that Enter and Space on a
 focused button each act as one click and a held key's repeats do nothing; that a document page
 loads no script; and that a guest that loops forever on a click is stopped with its frame and a
-notice while the page still answers. It skips, saying
+notice while the page still answers. Then it runs the Zig guest example's server
+(`examples/zig-guest`, `cargo build --release -p rweb-example-zig-guest`; `--zig-server` names
+another binary): its page has no first frame in its HTML, the guest draws it, counts and resets
+clicks with the store answering, and adds, moves and removes rows that stay the same DOM nodes.
+It skips, saying
 so, when Chrome is not installed. CI does not run it (no browser there). It has been run only in
 Chrome; other browsers are not checked by any tool here.
 
