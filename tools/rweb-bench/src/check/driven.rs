@@ -1,6 +1,7 @@
 //! The checks of a page whose logic stays on its server: the orders example with
 //! `RWEB_SERVER_DRIVEN=1`, whose interactive pages then have no guest module, driven in Chrome
-//! by the shell: the actions page ([`driven`]) and the delivery form ([`form`]).
+//! by the shell: the actions page and the page about an order ([`driven`]), and the delivery
+//! form ([`form`]).
 //!
 //! A script put into the page before any of its own ([`DRIVE`]) sees each request of the
 //! exchange as the shell makes it, and does with its answer what a check asks for: holds it at

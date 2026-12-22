@@ -820,12 +820,13 @@ again in the same navigation, the page stays as it is, not interactive, with a n
 nothing reloads by itself. This is the rule of a stale module (section 7), decided by the same
 function.
 
-What the user entered is not lost with the instance. Until the fresh page's first frame is there
-the last frame of the old one stays, and takes what the user does. Then the values the user
-changed move to the fresh page's controls, by form, kind and name (`docs/VIEW.md`, section 14, "A
-page started again"), and the client's next request reports them. If the page cannot be loaded,
-the last frame stays with them, not interactive, and says so. Whatever was in the request that got
-the `410` is not sent again.
+In the rweb browser what the user entered is not lost with the instance. Until the fresh page's
+first frame is there the last frame of the old one stays, and takes what the user does. Then the
+values the user changed move to the fresh page's controls, by form, kind and name
+(`docs/VIEW.md`, section 14, "A page started again"), and the client's next request reports them.
+If the page cannot be loaded, the last frame stays with them, not interactive, and says so. The
+wasm shell loads a new document instead, which starts empty and says that what was entered is gone
+(`docs/WEB.md`). In both, whatever was in the request that got the `410` is not sent again.
 
 A client that leaves a page whose instance is alive says so, best effort, and does not wait for
 the answer:

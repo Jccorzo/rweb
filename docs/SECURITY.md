@@ -168,13 +168,13 @@ requests waiting for a client's answer, the time and the number of outputs of an
 request that breaks the exchange ends that instance and no other; a page that panics does too, and
 the client hears only that it did.
 
-**What the user entered outlives an instance.** When a page is started again, what the user typed
-moves to the page that the same address of the same origin answers with, matched by the names of
-its form and controls. That page could have asked for it all along, so nothing reaches anyone
-new, but a site that puts two forms at one address in turn, with the same names, gets what was
-typed in one in the other. A value goes up only as the fresh page's inputs report. What has no
-place is shown to the user only, on the notice line and in devtools; a control's name in it is
-the page's, cut to 40 characters.
+**What the user entered outlives an instance** in the rweb browser. When a page is started again,
+what the user typed moves to the page that the same address of the same origin answers with,
+matched by the names of its form and controls. That page could have asked for it all along, so
+nothing reaches anyone new, but a site that puts two forms at one address in turn, with the same
+names, gets what was typed in one in the other. A value goes up only as the fresh page's inputs
+report. What has no place is shown to the user only, on the notice line and in devtools; a
+control's name in it is the page's, cut to 40 characters.
 
 **What a server can make the browser do**: exactly what a guest module of the same page could, no
 more. Every output passes the same reader, limits and grant check; a request for a capability
@@ -192,7 +192,8 @@ against other sites' pages there too. **Any other script of the page can act on 
 stream as the shell does, and send events with the user's cookies, as it can already call the
 page's server functions. A page the server no longer has is loaded again once per navigation;
 what says that it was is a mark in the tab's session storage, which such a script can remove, so
-that the page is loaded again once more, as the script could do by itself.
+that the page is loaded again once more, as the script could do by itself. The mark says whether the
+user had entered anything, never what: none of it is written to the browser's storage.
 
 **What it learns** that a guest's server would not: every click, when it is made, and the answers
 to the page's requests, such as what a granted clipboard read or a picked file holds. A guest

@@ -829,7 +829,8 @@ handler, as it does for a guest.
 A page whose server no longer has it is loaded again (`docs/PROTOCOL.md`, section 11.6). The
 fresh page is another instance, whose node ids mean nothing in the old one, and whose first frame
 knows nothing of the user. `Controls::restarted` carries the user's side over, in one place for
-every reader:
+every reader that has both frames. (The wasm shell has not: it loads a new document, and asks the
+same function only whether there was anything to lose, to say so: `docs/WEB.md`.)
 
 | A control of the old page | In the fresh frame | What happens |
 |---|---|---|

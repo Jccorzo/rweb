@@ -561,7 +561,11 @@ Nothing is on crates.io; every crate has `publish = false`.
     last frame with it;
   - `examples/orders`: `RWEB_SERVER_DRIVEN=1` runs the delivery form on the server too, and the
     server then needs no module; `tools/rweb-bench` times a submit of it (`--click` repeats);
-  - `docs/PROTOCOL.md`, section 11.8: what a server in any language does with edit counts.
+  - `docs/PROTOCOL.md`, section 11.8: what a server in any language does with edit counts;
+  - `apps/rweb-wasm-shell`: the same queue and the same size of a request in an ordinary browser; a
+    page started again there, which is a new document, says that what the user had entered is gone
+    (`rweb_host::guest::STARTED_AGAIN_EMPTY`), and `rweb-bench --shell-check` drives the delivery
+    form by its server in Chrome.
 - A guest module carries the identity of the app build it belongs to, and the server refuses a
   module built from other source:
   - `rweb-macros`: `#[page]` computes the crate's build identity when the crate is compiled (a

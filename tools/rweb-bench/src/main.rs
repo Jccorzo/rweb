@@ -149,7 +149,9 @@ the example server it starts with --shell-dir, and prints one line per check:
   answer is asked for again and its click not applied twice; a page the server dropped is
   loaded again once; answers that are malformed, too large or never end stop it at its last
   frame; leaving it tells the server; and a link is followed with no click told to the
-  server. Then, with a guest
+  server. Its form driven so keeps what is typed before it is live and while an answer is
+  held, sends it up once, submits once on Enter, and saves; started again, it says that what
+  was entered is gone. Then, with a guest
   module of its own that loops forever when clicked, the guest is stopped for time, its
   frame stays with a notice, and the page still answers. Then the Zig guest example
   (examples/zig-guest, built with cargo build --release -p rweb-example-zig-guest): its

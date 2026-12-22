@@ -17,7 +17,7 @@ cargo run -p rweb-shell-build -- \
 RWEB_SHELL_DIR=target/rweb-shell cargo run -p rweb-example-orders
 # then open http://127.0.0.1:3000/orders/1/actions, /orders/1/delivery (a form),
 # or /orders/1/about (text, links and a picture)
-# with RWEB_SERVER_DRIVEN=1 too, the first and the last run on the server: no module goes out for them
+# with RWEB_SERVER_DRIVEN=1 too, all three run on the server: no module goes out for them
 ```
 
 In a server of your own: `ServerConfig::default().with_shell(ShellAssets::from_dir(dir)?)` and
@@ -147,17 +147,25 @@ timer, and the DOM.
 | An answer is malformed, too large, or asks for what the page was not granted | Its last good frame, with a notice. |
 | A batch in it the view reader refuses | The last good frame; a whole frame is asked for. |
 | The server ended the page, or refuses the user | Its last frame, with a notice. |
-| The server no longer has the page (`410`: it restarted, or the page was idle too long) | The page is loaded again, once, and the new one says that it was started again. When the server does not have that one either, it stays, not interactive, with a notice. |
+| The server no longer has the page (`410`: it restarted, or the page was idle too long) | The page is loaded again, once, and the new one says that it was started again, and that what the user had entered in the old one is gone, if there was any. When the server does not have that one either, it stays, not interactive, with a notice. |
 | The user leaves the page | The server is told, best effort (a `keepalive` request as the browser hides the page); one that is not told lets the page go after its idle bound. Shown again from the browser's memory, the page is loaded again. |
 
 "Once" is once per navigation: the page that is loaded again finds a mark in the tab's session
 storage and takes it away, so a later load by the user starts anew. In a browser that keeps no
 session storage such a page is not loaded again at all, since a second time could not be told
-from the first.
+from the first. The mark also says whether the user had entered anything, and nothing of what.
+
+**Forms** go by the rules of every client (`docs/VIEW.md`, section 14; "Controls in the DOM",
+below), with the server one answer behind. What the user types while an answer is on its way
+stays as typed; of each input the newest text goes up, once, with the next request; and no request
+is larger than every server takes, so what does not fit goes with the one after it.
 
 Not here: what the server draws without an event of the page (section 11 of the protocol has no
 such thing), and a page that goes on while the browser is offline: its events are lost with
-their second try. Such pages have been run only in Chrome; other browsers are not verified.
+their second try. Nor does what the user entered outlive its page, as it does in the rweb browser:
+loading a page again makes a new document, whose form Chrome leaves empty. That is said when
+the server had lost the page; a page shown again after it was left is loaded again without a
+word of it. Such pages have been run only in Chrome; other browsers are not verified.
 
 ## The worker
 
@@ -430,8 +438,11 @@ test's hand: that nothing is redrawn, compiled or fetched beside the exchange; t
 before it is live, or while an answer is held, go up in order, once each; that a lost answer's
 click is not applied twice; that a page the server lost is loaded again once and says so, and
 stays when it is lost again; that hostile streams and answers, one that never ends among them,
-end at the last good frame; and that a page left, live or not yet, is not kept on the server and
-takes nothing that was on its way. The shell's state and the DOM
+end at the last good frame; that a page left, live or not yet, is not kept on the server and
+takes nothing that was on its way; that what is typed while an answer is held stays as typed and
+goes up once, in its first report's place; that no request is over the size every server takes,
+the rest going with the next, in order; and that a form started again says that what was
+entered is gone, when there was something. The shell's state and the DOM
 model have unit tests; the rules both clients share are tested in
 `crates/rweb-host/tests/server_page.rs`. The server's side is tested in `crates/rweb-server/tests/guest_module.rs`
 and `examples/orders/tests/shell.rs`.
@@ -460,7 +471,12 @@ loaded again once;
 malformed, oversized and endless answers put in place of the server's stop the page at its last
 frame (its time bound passes when the check says so); leaving the page is told to the
 server, and going back to it makes it live; and a link of the page about an order, driven by the
-server too, is followed by the browser with no click told to the server. Then it runs the Zig
+server too, is followed by the browser with no click told to the server. Of the form driven by its
+server it checks that text typed before the page is live, and while the check holds an answer, stays
+as typed with the caret after it, and goes up once; that Enter submits once, the server's answer
+says what is missing, and the form filled in while another answer is held saves; and that the
+form started again is empty, says that what was entered is gone, sends nothing by itself, and
+works. Then it runs the Zig
 guest example's server
 (`examples/zig-guest`, `cargo build --release -p rweb-example-zig-guest`; `--zig-server` names
 another binary): its page has no first frame in its HTML, the guest draws it, counts and resets
