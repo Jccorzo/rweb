@@ -618,6 +618,14 @@ enum EventsReply {
     Answer(mpsc::UnboundedReceiver<Bytes>),
 }
 
+/// The body of an events request, as it was read.
+enum EventsBody {
+    /// All of it.
+    Whole(Bytes),
+    /// It was over the limit, and is not kept.
+    TooLarge,
+}
+
 enum Command {
     Create {
         def: GuestPageDef,
@@ -629,15 +637,9 @@ enum Command {
     Events {
         token: PageToken,
         seq: u64,
-        body: Vec<u8>,
+        body: EventsBody,
         site: String,
         ctx: Arc<RequestContext>,
-        reply: oneshot::Sender<EventsReply>,
-    },
-    /// The body was over its limit: the instance ends.
-    Broken {
-        token: PageToken,
-        site: String,
         reply: oneshot::Sender<EventsReply>,
     },
     Leave {
@@ -856,25 +858,6 @@ impl Table {
                 let r = self.events(&token, seq, &body, &site, ctx);
                 let _ = reply.send(r);
             }
-            Command::Broken { token, site, reply } => {
-                let r = match self.lookup(&token) {
-                    None => EventsReply::Unknown,
-                    Some(id) if self.instances[&id].site != site => EventsReply::Refused,
-                    Some(id) => {
-                        let (tx, rx) = mpsc::unbounded_channel();
-                        let _ = tx.send(Bytes::from(
-                            AnswerRecord::Ended {
-                                kind: ended::BROKEN,
-                                message: "an events request was larger than its limit".into(),
-                            }
-                            .to_bytes(),
-                        ));
-                        self.end(id, Ending::broken("an events request was too large"));
-                        EventsReply::Answer(rx)
-                    }
-                };
-                let _ = reply.send(r);
-            }
             Command::Leave { token, site, reply } => {
                 let r = match self.lookup(&token) {
                     None => EventsReply::Unknown,
@@ -974,7 +957,7 @@ impl Table {
         &mut self,
         token: &PageToken,
         seq: u64,
-        body: &[u8],
+        body: &EventsBody,
         site: &str,
         ctx: Arc<RequestContext>,
     ) -> EventsReply {
@@ -1001,17 +984,21 @@ impl Table {
             deadline: now + limits.answer_bound,
         });
         i.ctx = ctx;
-        let done = match verdict {
-            SeqVerdict::Ahead => Err(Ending::broken(format!(
+        let done = match (verdict, body) {
+            (SeqVerdict::Ahead, _) => Err(Ending::broken(format!(
                 "events request {seq} came after {}",
                 i.last_seq
             ))),
-            SeqVerdict::Retry => i.resync(&limits, now),
-            SeqVerdict::Next => {
+            (_, EventsBody::TooLarge) => Err(Ending::broken(format!(
+                "events request {seq} is over the limit of {} bytes",
+                limits.max_body_bytes
+            ))),
+            (SeqVerdict::Next, EventsBody::Whole(body)) => {
                 i.last_seq = seq;
                 apply_body(i, body, &limits, now)
             }
-            SeqVerdict::Old => Ok(()),
+            // (An older one was answered above.)
+            (SeqVerdict::Retry | SeqVerdict::Old, EventsBody::Whole(_)) => i.resync(&limits, now),
         };
         match done {
             Ok(()) => {
@@ -1219,18 +1206,17 @@ pub(crate) async fn exchange(pages: Option<&Pages>, req: &Parts, body: Body) -> 
     }
     let limit = pages.limits.max_body_bytes;
     let body = match axum::body::to_bytes(body, limit).await {
-        Ok(b) => b,
-        // Cut short: nothing of it is applied, and its retry carries the same number.
+        Ok(b) => EventsBody::Whole(b),
+        // What that means depends on its number: the table says.
         Err(e)
-            if !std::error::Error::source(&e)
+            if std::error::Error::source(&e)
                 .is_some_and(|s| s.is::<http_body_util::LengthLimitError>()) =>
         {
-            return crate::http::plain(StatusCode::BAD_REQUEST, "the body could not be read");
+            EventsBody::TooLarge
         }
+        // Cut short: nothing of it is applied, and its retry carries the same number.
         Err(_) => {
-            // Over its limit: the instance ends, and its answer says so.
-            let (reply, rx) = oneshot::channel();
-            return answer_response(pages.ask(Command::Broken { token, site, reply }, rx).await);
+            return crate::http::plain(StatusCode::BAD_REQUEST, "the body could not be read");
         }
     };
     // The page's code sees the request, but not the token: it names the instance to its client
@@ -1251,7 +1237,7 @@ pub(crate) async fn exchange(pages: Option<&Pages>, req: &Parts, body: Body) -> 
                 Command::Events {
                     token,
                     seq,
-                    body: body.to_vec(),
+                    body,
                     site,
                     ctx,
                     reply,
