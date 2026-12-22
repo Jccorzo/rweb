@@ -21,6 +21,7 @@ use rweb_view::guest::section::{Description, NAME};
 use tower::ServiceExt;
 
 const ACTIONS: &str = "/orders/{id}/actions";
+const DELIVERY: &str = "/orders/{id}/delivery";
 
 fn bundle() -> AppBundle {
     rweb_example_orders::bundle().unwrap()
@@ -61,7 +62,7 @@ fn describing(routes: &[&str]) -> Vec<u8> {
 }
 
 fn loaded() -> GuestModule {
-    GuestModule::from_bytes(describing(&[ACTIONS]), &bundle()).unwrap()
+    GuestModule::from_bytes(describing(&[ACTIONS, DELIVERY]), &bundle()).unwrap()
 }
 
 async fn send(server: &Server, req: Request<Body>) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
@@ -147,6 +148,10 @@ async fn the_page_it_serves_announces_the_module_first_and_its_input_last() {
                 "orders::load_order".to_owned(),
                 schema("orders::load_order")
             ),
+            (
+                "orders::save_delivery".to_owned(),
+                schema("orders::save_delivery")
+            ),
         ],
         "every server function, with its schema hash"
     );
@@ -185,7 +190,7 @@ fn a_server_with_an_interactive_page_and_no_module_serving_it_does_not_start() {
     assert_eq!(
         e,
         StartError::UnservedPages {
-            routes: vec![ACTIONS.to_owned()],
+            routes: vec![ACTIONS.to_owned(), DELIVERY.to_owned()],
             has_module: false
         }
     );
@@ -203,7 +208,7 @@ fn a_server_with_an_interactive_page_and_no_module_serving_it_does_not_start() {
         data: None,
         ..detail
     });
-    let module = GuestModule::from_bytes(describing(&[ACTIONS]), &grown).unwrap();
+    let module = GuestModule::from_bytes(describing(&[ACTIONS, DELIVERY]), &grown).unwrap();
     let e = Server::new(grown, ServerConfig::default().with_guest(module)).unwrap_err();
     assert_eq!(
         e,

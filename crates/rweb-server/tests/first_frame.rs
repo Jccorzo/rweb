@@ -19,17 +19,18 @@ use rweb_view::guest::section::{Description, NAME};
 use tower::ServiceExt;
 
 const ACTIONS: &str = "/orders/{id}/actions";
+const DELIVERY: &str = "/orders/{id}/delivery";
 
 fn bundle() -> AppBundle {
     rweb_example_orders::bundle().unwrap()
 }
 
-/// A minimal module describing itself as serving the actions page (the server never runs it).
+/// A minimal module describing itself as serving the interactive pages (the server never runs it).
 fn module() -> GuestModule {
     let payload = Description {
         contract: rweb_view::guest::CONTRACT,
         level: Some(rweb_view::vocab::LEVEL),
-        routes: vec![ACTIONS.into()],
+        routes: vec![ACTIONS.into(), DELIVERY.into()],
     }
     .encode();
     let mut section = Vec::new();

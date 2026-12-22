@@ -17,6 +17,7 @@ use rweb_view::guest::section::{Description, NAME};
 use tower::ServiceExt;
 
 const ACTIONS: &str = "/orders/{id}/actions";
+const DELIVERY: &str = "/orders/{id}/delivery";
 const PAGE: &str = "/orders/1/actions";
 
 fn bundle() -> AppBundle {
@@ -35,14 +36,14 @@ fn leb(out: &mut Vec<u8>, mut v: usize) {
     }
 }
 
-/// A minimal WebAssembly binary holding only a self-description serving the actions page,
+/// A minimal WebAssembly binary holding only a self-description serving the interactive pages,
 /// padded with a custom section of `padding` bytes that compress poorly (the server reads the
 /// bytes and the description, never compiles them).
 fn module(padding: usize) -> GuestModule {
     let d = Description {
         contract: rweb_view::guest::CONTRACT,
         level: Some(rweb_view::vocab::LEVEL),
-        routes: vec![ACTIONS.to_owned()],
+        routes: vec![ACTIONS.to_owned(), DELIVERY.to_owned()],
     };
     let mut m = b"\0asm\x01\0\0\0".to_vec();
     for (name, payload) in [

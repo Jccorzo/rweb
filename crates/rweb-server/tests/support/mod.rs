@@ -1,5 +1,5 @@
 //! What several of the server's tests share: a server for the orders example with a guest
-//! module serving its interactive page, which every such server needs to start.
+//! module serving its interactive pages, which every such server needs to start.
 //!
 //! The module is a minimal WebAssembly binary holding only a self-description: the server
 //! reads the bytes and that section, never compiles them.
@@ -13,6 +13,8 @@ use rweb_view::guest::section::{Description, NAME};
 
 /// The example's one interactive page.
 pub const ACTIONS: &str = "/orders/{id}/actions";
+/// The orders example's form page.
+pub const DELIVERY: &str = "/orders/{id}/delivery";
 
 /// A WebAssembly 1.0 preamble, then the `rweb.guest` section describing a module that serves
 /// `routes`.
@@ -46,13 +48,13 @@ fn leb(out: &mut Vec<u8>, mut v: usize) {
     }
 }
 
-/// `config` with a module serving the actions page of `bundle`.
+/// `config` with a module serving the interactive pages of `bundle`.
 pub fn with_guest(config: ServerConfig, bundle: &AppBundle) -> ServerConfig {
-    config.with_guest(GuestModule::from_bytes(describing(&[ACTIONS]), bundle).unwrap())
+    config.with_guest(GuestModule::from_bytes(describing(&[ACTIONS, DELIVERY]), bundle).unwrap())
 }
 
 /// A server for `bundle` (the orders example, or one of its variants) with `config` and a
-/// module serving its interactive page.
+/// module serving its interactive pages.
 pub fn server(bundle: AppBundle, config: ServerConfig) -> Server {
     let config = with_guest(config, &bundle);
     Server::new(bundle, config).unwrap()
