@@ -17,14 +17,14 @@ pub const url_characters = "-._~:/?#[]@!$&'()*+,;=%";
 /// The properties that set a style of a node in a state, state by state in the order they are
 /// laid over each other.
 pub const state_styles = [_]Property{
-    .hover_background,
-    .hover_text_color,
-    .hover_border_color,
-    .hover_opacity,
     .focus_background,
     .focus_text_color,
     .focus_border_color,
     .focus_opacity,
+    .hover_background,
+    .hover_text_color,
+    .hover_border_color,
+    .hover_opacity,
     .pressed_background,
     .pressed_text_color,
     .pressed_border_color,

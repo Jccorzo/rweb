@@ -86,6 +86,14 @@ fn a_later_state_s_style_lies_over_an_earlier_one_s() {
             border_color: None,
         }
     );
+    // What the pointer does lies over what the focus does: a toolkit's own order, and CSS's here.
+    let mut both = Props::new();
+    both.set_focus_background(Color::from_rgba(0x1111_11ff));
+    both.set_hover_background(Color::from_rgba(0x2222_22ff));
+    assert_eq!(
+        StateStyle::laid(kind, &both, |s| s != State::Pressed).background,
+        color(0x2222_22ff)
+    );
 }
 
 #[test]
@@ -189,8 +197,8 @@ fn a_state_s_style_is_css_for_the_platform_s_own_state() {
     assert_eq!(rules.len(), State::ALL.len() * 4);
     let mut lines = rules.iter();
     for (state, when) in [
-        (State::Hover, ":hover"),
         (State::Focus, ":focus-visible"),
+        (State::Hover, ":hover"),
         (State::Pressed, ":active"),
         (State::Disabled, ":disabled"),
     ] {

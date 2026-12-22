@@ -662,8 +662,8 @@ States a node's look may differ in (section 16), each with a property `<state>_<
 
 | State | When |
 |---|---|
-| `hover` | The pointer is over it. |
 | `focus` | It has the keyboard focus, where the browser shows the focus. |
+| `hover` | The pointer is over it. |
 | `pressed` | The pointer is pressed on it. |
 | `disabled` | The user cannot use it: it is disabled, or a button that is pending. No other state applies then. |
 
@@ -993,6 +993,8 @@ every state.
   what.
 - Hover and pressed are of the node the pointer is in and of the nodes around it, as everywhere on
   the platform. The focus is where the browser shows it: after a click it may show none.
+- What the browser itself does to a button under the pointer or pressed shows only while the page
+  says nothing of its background: neither the node's own nor one of a state that holds.
 - An opacity is a whole number from 0 to 100, and draws the node with all that is in it.
 - The page is not told that a state holds, and cannot ask.
 

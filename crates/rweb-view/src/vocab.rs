@@ -885,10 +885,10 @@ impl Report {
 /// A state of a node in which its look may differ (`docs/VIEW.md`, section 16).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum State {
-    /// The pointer is over it.
-    Hover,
     /// It has the keyboard focus, where the browser shows the focus.
     Focus,
+    /// The pointer is over it.
+    Hover,
     /// The pointer is pressed on it.
     Pressed,
     /// The user cannot use it: it is disabled, or a button that is pending. No other state
@@ -899,13 +899,13 @@ pub enum State {
 impl State {
     /// Every one, in the order they are laid over each other: where two apply, the later one's
     /// style shows.
-    pub const ALL: [Self; 4] = [Self::Hover, Self::Focus, Self::Pressed, Self::Disabled];
+    pub const ALL: [Self; 4] = [Self::Focus, Self::Hover, Self::Pressed, Self::Disabled];
 
     /// Its name in the vocabulary.
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Hover => "hover",
             Self::Focus => "focus",
+            Self::Hover => "hover",
             Self::Pressed => "pressed",
             Self::Disabled => "disabled",
         }
@@ -914,8 +914,8 @@ impl State {
     /// The property that sets `background` in it.
     pub const fn background(self) -> Prop {
         match self {
-            Self::Hover => Prop::HoverBackground,
             Self::Focus => Prop::FocusBackground,
+            Self::Hover => Prop::HoverBackground,
             Self::Pressed => Prop::PressedBackground,
             Self::Disabled => Prop::DisabledBackground,
         }
@@ -924,8 +924,8 @@ impl State {
     /// The property that sets `text_color` in it.
     pub const fn text_color(self) -> Prop {
         match self {
-            Self::Hover => Prop::HoverTextColor,
             Self::Focus => Prop::FocusTextColor,
+            Self::Hover => Prop::HoverTextColor,
             Self::Pressed => Prop::PressedTextColor,
             Self::Disabled => Prop::DisabledTextColor,
         }
@@ -934,8 +934,8 @@ impl State {
     /// The property that sets `border_color` in it.
     pub const fn border_color(self) -> Prop {
         match self {
-            Self::Hover => Prop::HoverBorderColor,
             Self::Focus => Prop::FocusBorderColor,
+            Self::Hover => Prop::HoverBorderColor,
             Self::Pressed => Prop::PressedBorderColor,
             Self::Disabled => Prop::DisabledBorderColor,
         }
@@ -944,8 +944,8 @@ impl State {
     /// The property that sets `opacity` in it.
     pub const fn opacity(self) -> Prop {
         match self {
-            Self::Hover => Prop::HoverOpacity,
             Self::Focus => Prop::FocusOpacity,
+            Self::Hover => Prop::HoverOpacity,
             Self::Pressed => Prop::PressedOpacity,
             Self::Disabled => Prop::DisabledOpacity,
         }
@@ -954,8 +954,8 @@ impl State {
     /// The state property `prop` sets a style of, if it does.
     pub const fn of(prop: Prop) -> Option<Self> {
         match prop {
-            Prop::HoverBackground | Prop::HoverTextColor | Prop::HoverBorderColor | Prop::HoverOpacity => Some(Self::Hover),
             Prop::FocusBackground | Prop::FocusTextColor | Prop::FocusBorderColor | Prop::FocusOpacity => Some(Self::Focus),
+            Prop::HoverBackground | Prop::HoverTextColor | Prop::HoverBorderColor | Prop::HoverOpacity => Some(Self::Hover),
             Prop::PressedBackground | Prop::PressedTextColor | Prop::PressedBorderColor | Prop::PressedOpacity => Some(Self::Pressed),
             Prop::DisabledBackground | Prop::DisabledTextColor | Prop::DisabledBorderColor | Prop::DisabledOpacity => Some(Self::Disabled),
             _ => None,

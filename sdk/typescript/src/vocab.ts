@@ -445,6 +445,6 @@ export const COMMANDS = {
 } as const;
 
 /** The states a node's look may differ in, in the order they are laid over each other. */
-export const STATES = ["hover", "focus", "pressed", "disabled"] as const;
+export const STATES = ["focus", "hover", "pressed", "disabled"] as const;
 /** The style properties each state may set, each by a property `<state>_<style>`. */
 export const STATE_STYLES = ["background", "text_color", "border_color", "opacity"] as const;

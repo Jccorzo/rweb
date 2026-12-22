@@ -7,8 +7,8 @@
   },
   "behaviours": {
     "states": [
-      { "name": "hover", "doc": "The pointer is over it." },
       { "name": "focus", "doc": "It has the keyboard focus, where the browser shows the focus." },
+      { "name": "hover", "doc": "The pointer is over it." },
       { "name": "pressed", "doc": "The pointer is pressed on it." },
       { "name": "disabled", "doc": "The user cannot use it: it is disabled, or a button that is pending. No other state applies then." }
     ],
