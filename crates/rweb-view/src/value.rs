@@ -403,7 +403,7 @@ pub(crate) fn read_quoted(token: &str) -> Option<String> {
                             h => hex.push(h),
                         }
                     }
-                    out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+                    out.push(char::from_u32(hex_digits(&hex)?)?);
                 }
                 _ => return None,
             },
@@ -424,6 +424,14 @@ pub(crate) fn write_hex(out: &mut String, bytes: &[u8]) {
     out.push('"');
 }
 
+/// The number `digits` are in base 16: digits only, where the standard library also takes a sign.
+fn hex_digits(digits: &str) -> Option<u32> {
+    if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(digits, 16).ok()
+}
+
 /// Reads bytes written by [`write_hex`].
 pub(crate) fn read_hex(token: &str) -> Option<Vec<u8>> {
     let hex = token.strip_prefix("x\"")?.strip_suffix('"')?;
@@ -432,7 +440,7 @@ pub(crate) fn read_hex(token: &str) -> Option<Vec<u8>> {
     }
     (0..hex.len())
         .step_by(2)
-        .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
+        .map(|i| u8::try_from(hex_digits(hex.get(i..i + 2)?)?).ok())
         .collect()
 }
 
@@ -516,6 +524,26 @@ mod tests {
         assert_eq!(zero, Length::whole_px(0));
         assert_eq!(Length::whole_px(8).to_string(), "8px");
         assert_eq!(Length::px(0.5).unwrap().to_string(), "0.5px");
+    }
+
+    #[test]
+    fn hex_in_the_text_form_is_digits_and_nothing_else() {
+        assert_eq!(read_hex("x\"0a1B\"").unwrap(), [0x0a, 0x1b]);
+        assert_eq!(read_hex("x\"\"").unwrap(), []);
+        for no in [
+            "x\"+1\"", "x\"-1\"", "x\" 1\"", "x\"0\"", "x\"0g\"", "x\"é\"",
+        ] {
+            assert_eq!(read_hex(no), None, "{no}");
+        }
+        assert_eq!(read_quoted("\"\\u{e9}\\u{1F600}\"").unwrap(), "é😀");
+        for no in ["+41", "-41", "", " 41", "4g", "d800", "110000", "100000041"] {
+            assert_eq!(read_quoted(&format!("\"\\u{{{no}}}\"")), None, "{no}");
+        }
+        let color = |t: &str| read_value_text(Prop::Background, t);
+        assert!(color("#0a1b2c3d").is_some());
+        for no in ["#+a1b2c3d", "#0A1B2C3D", "#0a1b2c"] {
+            assert_eq!(color(no), None, "{no}");
+        }
     }
 
     #[test]

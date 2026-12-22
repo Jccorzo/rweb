@@ -787,6 +787,8 @@ Nothing is on crates.io; every crate has `publish = false`.
 
 ### Fixed
 
+- `rweb-view`: the text form took a `+` for a hex digit, in raw bytes (`x"+1"`) and in a string's
+  `\u{+41}`.
 - `apps/rweb-browser`: devtools' network list and byte count left out what a running page asked
   for itself (its server function calls, its fetches); they are now in it, by time, after the
   page's load.
