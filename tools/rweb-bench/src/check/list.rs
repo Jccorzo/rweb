@@ -275,7 +275,8 @@ fn loaded_again(c: &mut Chrome) -> Result<()> {
         ),
         Instant::now() + WAIT,
     )?;
-    if number(&moved).abs() < 1.0 {
+    // Each time the shell scrolls, the browser leaves out what is less than a pixel.
+    if number(&moved).abs() < 2.0 {
         return Ok(());
     }
     let seen = read(c)?;

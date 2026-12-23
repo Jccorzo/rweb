@@ -313,6 +313,17 @@ struct Laid {
 const LIST_TOP: i64 = 100 * UNITS;
 const WINDOW: i64 = 600 * UNITS;
 
+/// How high the notice is, which is above the page.
+const NOTICE: i64 = 18 * UNITS;
+
+impl Doc {
+    /// Where the list begins below the top of the window.
+    fn list_at(&self) -> i64 {
+        let notice = if self.notice.is_some() { NOTICE } else { 0 };
+        LIST_TOP + notice - self.laid.scrolled
+    }
+}
+
 impl Layout for Recorded {
     fn height(&self, node: NodeId) -> Option<i64> {
         let d = self.0.borrow();
@@ -338,7 +349,7 @@ impl Layout for Recorded {
             // What a browser says of an element that has no box.
             return Some((0, WINDOW));
         }
-        let top = d.laid.scrolled - LIST_TOP;
+        let top = -d.list_at();
         Some((top, top + WINDOW))
     }
 
@@ -2970,7 +2981,7 @@ impl Setup {
     fn row_at(&self, row: u32) -> i64 {
         let mount = Recorded(self.doc.clone());
         let d = self.doc.borrow();
-        let mut at = LIST_TOP - d.laid.scrolled;
+        let mut at = d.list_at();
         for n in &d.nodes[d.element("orders")].children {
             let id = d.node_id(*n);
             at += d.laid.room[&id];
@@ -3111,35 +3122,41 @@ fn a_long_list_draws_the_rows_the_user_scrolls_to_from_its_server() {
 }
 
 #[test]
-fn a_page_far_down_a_long_list_is_there_again_when_it_is_loaded_again() {
+fn a_page_down_a_long_list_is_there_again_when_it_is_loaded_again() {
     run(async {
-        let mut tab = Tab::at(ARCHIVE, counting_page);
-        let s = tab.live().await;
-        scroll_the_archive(&s).await;
-        s.scrolls_to(100_010);
-        work(s.shell.look()).await;
-        // Its server has it no more, which the user learns by scrolling on.
-        tab.restart();
-        s.scrolls_to(100_910);
-        work(s.shell.look()).await;
-        assert_eq!(s.shell.state(), ShellState::Reloading);
-        let mut held = s.rows().into_iter().map(|(row, _)| row - 1);
-        let row = held.find(|row| s.row_at(*row) > 0).expect("one that shows");
-        let kept = tab.platform.kept.borrow().clone();
+        // Far down, and where the rows in the page's HTML still reach.
+        for (there, on) in [(100_010, 900), (0, 1_310)] {
+            let mut tab = Tab::at(ARCHIVE, counting_page);
+            let s = tab.live().await;
+            s.scrolls_to(there);
+            work(s.shell.look()).await;
+            // Its server has it no more, which the user learns by scrolling on.
+            tab.restart();
+            s.doc.borrow_mut().laid.scrolled += on * UNITS;
+            work(s.shell.look()).await;
+            assert_eq!(s.shell.state(), ShellState::Reloading);
+            let mut held = s.rows().into_iter().map(|(row, _)| row - 1);
+            let row = held.find(|row| s.row_at(*row) > 0).expect("one that shows");
+            let kept = tab.platform.kept.borrow().clone();
 
-        for touched in [false, true] {
-            tab.platform.kept.borrow_mut().clone_from(&kept);
-            let again = tab.load().await;
-            again.doc.borrow_mut().laid.touched = touched;
-            again.boot().await;
-            work(again.shell.look()).await;
-            assert_eq!(again.notice().as_deref(), Some(STARTED_AGAIN));
-            if touched {
-                assert_eq!(again.row_at(0), LIST_TOP, "the user went on in it");
-            } else {
-                assert_eq!(again.row_at(row), s.row_at(row));
+            for touched in [false, true] {
+                tab.platform.kept.borrow_mut().clone_from(&kept);
+                let again = tab.load().await;
+                again.doc.borrow_mut().laid.touched = touched;
+                again.boot().await;
+                work(again.shell.look()).await;
+                assert_eq!(again.notice().as_deref(), Some(STARTED_AGAIN));
+                if touched {
+                    assert_eq!(
+                        again.doc.borrow().laid.scrolled,
+                        0,
+                        "the user went on in it"
+                    );
+                } else {
+                    assert_eq!(again.row_at(row), s.row_at(row), "row {row}");
+                }
+                again.agrees();
             }
-            again.agrees();
         }
     });
 }

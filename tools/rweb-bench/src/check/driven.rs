@@ -891,8 +891,8 @@ pub fn form(c: &mut Chrome, base: &str) -> Vec<Outcome> {
             gone_back_to,
         ),
         (
-            "when the load that starts it again fails, no other visit to its address finds what was \
-             entered, and that load does once it is made again",
+            "when the load that starts it again fails, no later visit to its address finds what was \
+             entered",
             not_loaded_again,
         ),
     ];
@@ -1114,17 +1114,5 @@ fn not_loaded_again(c: &mut Chrome, base: &str) -> Result<()> {
     let shown = format!("{TEXTS} === '|' && document.querySelector('.rweb-notice') === null");
     expect(&c.evaluate(&shown, Instant::now() + WAIT)?, || {
         "another visit found what was entered".into()
-    })?;
-    let before = document(c)?;
-    run(c, "history.go(-2)")?;
-    next_document(c, before, LATE)?;
-    run(c, "__rwebDriven.late()")?;
-    wait_for(c, QUIET)?;
-    expect(
-        &c.evaluate(
-            &format!("{TEXTS} === 'Grace|Ring once.'"),
-            Instant::now() + WAIT,
-        )?,
-        || "the load that was made again did not find what was entered".into(),
-    )
+    })
 }

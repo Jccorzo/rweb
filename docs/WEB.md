@@ -183,10 +183,10 @@ word for it (`again::Handover`):
   when no shell can. The shell uses it when the address is its own, and reads it as anything that
   comes from outside: its size, its form, its lengths, and the snapshot in it within the view
   format's limits. Anything else is a line in the console;
-- it goes with that one visit. When the load is led to another address (a sign-in, say), the browser
-  clears it. When the load fails, or the address answers with a page that has no shell, it is there
-  for the same load made again (the user presses reload, or comes back by the history), and nowhere
-  else: no other page finds it, and no later visit to the address;
+- it goes with that one visit: no other page finds it, and no other visit to the address. When the
+  load fails, or is led to another address (a sign-in, say), the browser clears it (seen in Chrome).
+  When the address answers with a page that has no shell, it is there for the same load made again:
+  the user presses reload, or comes back by the history;
 - each value goes to the control of the new page with the same form, kind and name
   (`Controls::restarted_from`, the rule the rweb browser follows: `docs/VIEW.md`, section 14, "A
   page started again"), before the page is live, and the page hears of it as of anything typed
@@ -210,20 +210,20 @@ page that goes says, of the window and of each scroll container that is scrolled
 - for a container without a list at its top, how far it is scrolled; and for each, how far sideways.
 
 Containers and lists are told by their `key`; one without a key only when the page has no other
-without. The new page scrolls to that row as soon as it has the list, with room for its rows, and asks
-for the rows there. In a list that got shorter it goes to the end. It waits while the browser scrolls,
-goes back to the row if the browser moves the window before the page is loaded, and gives the
-places up as soon as the user presses a key or a button, touches the page or turns the wheel: they
-went on from where they saw it. At most 64 places and 16 KiB go along, and lengths out of a page's
-range are refused.
+without. The new page scrolls to that row as soon as it has the list, with room for its rows, asks
+for the rows there, and scrolls to the same place in the row once it has that, and with it its height.
+In a list that got shorter it goes to the end. It waits while the browser scrolls, goes back to the
+row if the browser moves the window before the page is loaded, and gives the places up as soon as the
+user presses a key or a button, touches the page or turns the wheel: they went on from where they saw
+it. At most 64 places and 16 KiB go along, and lengths out of a page's range are refused.
 
 A page that cannot leave word (the browser does not keep it, or there is too much of it) is
 not loaded again when the user had entered something: it stays, not interactive, with everything in
 view but what they closed, which they can still open, and a notice asks the user to copy it. When
 they had only opened, closed or scrolled something, it is loaded again without. A page whose guest is out of date goes on running.
 
-Two things are lost all the same: what the user entered, when the load is led to another address;
-and what the page wrote in a control the user never touched, which is the new page's to say.
+Two things are lost all the same: what the user entered, when the load fails or is led to another
+address; and what the page wrote in a control the user never touched, which is the new page's to say.
 
 **One instance for each view.** The request for the stream costs the server an instance, so a page
 view makes it once, and one holder at a time answers for what it makes: the loader, until it hands
@@ -657,8 +657,7 @@ says what is missing, and the form filled in while another answer is held saves;
 long for its input goes back with a notice; and that the form started again, and the form left and
 gone back to, are empty before the shell is in and as they were filled in after, with nothing kept
 any more and nothing submitted by itself, and work; and that, when the load that starts the form
-again fails, no other visit to its address finds what was entered, and that load does once it is
-made again. On the page of an order's items, run by its
+again fails, no later visit to its address finds what was entered. On the page of an order's items, run by its
 guest and driven by its server, it checks what the
 browser carries out by itself, with a clock of the check's own for the quiet time: that a button
 looks as declared under the pointer, pressed, focused and disabled, and a disclosure opens and closes

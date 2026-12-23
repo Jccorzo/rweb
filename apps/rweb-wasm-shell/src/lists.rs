@@ -301,8 +301,8 @@ impl Lists {
         self.place(tree, view);
         let kept = std::mem::take(&mut self.kept);
         self.keep(tree, view, &kept);
-        self.go(tree, view);
-        if !self.lists.is_empty() {
+        self.go(tree, view, false);
+        if !(self.lists.is_empty() && self.waits.is_empty()) {
             view.look_soon();
         }
     }
@@ -348,8 +348,10 @@ impl Lists {
     }
 
     /// Scrolls the page to the places the one before it was at, as far as it has what they are about.
-    /// Once the user did something here, where they were before is not where they want to be.
-    fn go(&mut self, tree: &Tree, view: &mut dyn Layout) {
+    /// Once the user did something here, where they were before is not where they want to be. What
+    /// else comes before the browser draws, such as a notice above a list, may move the page still:
+    /// it is there when that is about to happen (`draws`).
+    fn go(&mut self, tree: &Tree, view: &mut dyn Layout, draws: bool) {
         if self.waits.is_empty() || view.scrolling() {
             return;
         }
@@ -360,15 +362,16 @@ impl Lists {
         let loading = view.loading();
         for place in waits {
             let there = self.go_there(tree, view, &place);
-            // The browser may still put the window elsewhere: it is looked at again.
-            if !there || loading && matches!(place, Place::Window(_)) {
+            // The browser may put the window elsewhere until the page is loaded.
+            let moves = !draws || loading && matches!(place, Place::Window(_));
+            if !there || moves {
                 self.waits.push(place);
             }
         }
     }
 
-    /// Scrolls the page to `place`. Returns `false` when it has not what that is about, or that has
-    /// nothing in it yet.
+    /// Scrolls the page to `place`. Returns `false` when it has not what that is about, or not the
+    /// row, so that it is only about there; or when there is nothing to scroll yet.
     fn go_there(&mut self, tree: &Tree, view: &mut dyn Layout, place: &Place) -> bool {
         let (area, across) = match place {
             Place::Window(_) => (None, 0),
@@ -379,35 +382,41 @@ impl Lists {
                 }
             }
         };
+        let mut there = true;
         match place {
             Place::Window(at) | Place::Rows { at, .. } => {
                 let known = known(tree, Element::List, at.list.as_deref());
                 let mut lists = self.lists.iter();
-                let there = lists.find(|(id, l)| {
+                let found = lists.find(|(id, l)| {
                     Some(*id) == known && l.shown && l.area() == area && l.rows.heights.total() > 0
                 });
-                let Some((list, _)) = there else {
+                let Some((list, l)) = found else {
                     return false;
                 };
+                let total = l.rows.heights.total();
                 let mark = Landmark {
                     row: at.row,
                     below: at.below,
                 };
                 let list = *list;
                 self.keep(tree, view, &[Kept { area, list, mark }]);
+                // How high a row is that is not held is a guess, and the place may be further down
+                // in it than that.
+                let guessed = |row| row < total && !held(tree, list).1.contains(&row);
+                there = !at.row.is_some_and(guessed);
             }
             Place::Offset { down, .. } => {
                 let by = *down - view.scrolled(area);
                 scroll(view, area, by);
             }
         }
-        let Some(node) = area else {
-            return true;
-        };
-        if across != 0 {
-            view.scroll_across(node, across);
+        if let Some(node) = area {
+            if across != 0 {
+                view.scroll_across(node, across);
+            }
+            there &= (view.scrolled(area), view.scrolled_across(node)) != (0, 0);
         }
-        (view.scrolled(area), view.scrolled_across(node)) != (0, 0)
+        there
     }
 
     /// The user opened or closed a disclosure, and `hidden` is hidden now: the lists are looked
@@ -523,7 +532,7 @@ impl Lists {
         if self.place(tree, view) || settled {
             self.keep(tree, view, &kept);
         }
-        self.go(tree, view);
+        self.go(tree, view, true);
         let mut asked = false;
         for (id, list) in self.lists.iter_mut().filter(|(_, list)| list.shown) {
             let through = list.areas.iter().filter_map(|a| list.seen(*id, *a, view));
@@ -1202,10 +1211,34 @@ mod tests {
         assert_eq!(s.draw(None, 10_058, true), [(2, rows(485, 520))]);
         s.patch(&(take(2, 0..10) + &put(2, 0, 485..521)));
         assert_eq!(s.fake.shown(2, 500), -8);
+        s.draw(None, 10_058, true);
         // Nothing is left to do: it does not go there twice.
         s.draw(None, 400, true);
         s.patch("set 1 gap=1px\n");
         assert_eq!(s.fake.at(None), 400 * PX);
+    }
+
+    #[test]
+    fn a_page_loaded_again_is_as_far_down_in_a_row_that_is_higher_than_its_list_says() {
+        let far_down_in = |scrolling: bool| {
+            let place = Place::Window(at("l2", 500, 75));
+            let mut s = Shown::again(vec![place.clone()], Fake::default());
+            // As far down in it as it is thought to be high.
+            assert_eq!(s.fake.at(None), (50 + 501 * 20) * PX - 1);
+            for row in 490..521 {
+                s.fake.tall.insert(id(2 * ROW + row), 13 * PX);
+            }
+            s.fake.tall.insert(id(2 * ROW + 500), 90 * PX);
+            s.fake.scrolling = scrolling;
+            s.patch(&(take(2, 0..10) + &put(2, 0, 490..521)));
+            s.fake.scrolling = false;
+            let y = s.fake.at(None) / PX;
+            s.draw(None, y, true);
+            assert_eq!(s.fake.shown(2, 500), -75, "{scrolling}");
+            assert_eq!(s.places(), [place]);
+        };
+        far_down_in(false);
+        far_down_in(true);
     }
 
     #[test]
@@ -1241,7 +1274,9 @@ mod tests {
         s.fake.loading = false;
         s.draw(None, 10_128, true);
         assert_eq!(s.places(), left);
-        // From then on the page is where it is scrolled to.
+        // From then on, once it has the rows, the page is where it is scrolled to.
+        s.patch(&(take(2, 0..10) + &put(2, 0, 490..521)));
+        s.draw(None, 10_058, true);
         s.draw(None, 10_128, true);
         assert_eq!(s.places()[0], Place::Window(at("l2", 503, 18)));
     }
