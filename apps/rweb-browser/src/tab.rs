@@ -1178,6 +1178,8 @@ impl BrowserTab {
             .is_some()
             .then(|| (self.guest.clone(), self.runtime.clone()));
         let cell = guest.as_ref().map(|(c, _)| c.clone());
+        // Before anything of it runs: what the first poll below brings is a step too.
+        let progress = Rc::new(Progressing::new(handle, cell));
         let future: LocalFuture<()> = Box::pin(async move {
             let load = async {
                 match runtime_step {
@@ -1233,7 +1235,7 @@ impl BrowserTab {
         Nav {
             generation,
             future,
-            progress: Some(Rc::new(Progressing::new(handle, cell))),
+            progress: Some(progress),
         }
     }
 

@@ -1796,15 +1796,29 @@ fn the_module_is_fetched_while_the_pages_props_are_held_back() {
     assert!(frame.find("refresh").is_some(), "{}", frame.text());
 }
 
+/// Whether what `waiting` waits for is there.
+fn told(waiting: &mut LocalFuture<()>) -> bool {
+    let mut cx = Context::from_waker(Waker::noop());
+    waiting.as_mut().poll(&mut cx).is_ready()
+}
+
+#[test]
+fn whoever_waits_for_a_navigation_is_told_of_what_it_did_before_it_was_handed_out() {
+    let served = Served::start(orders_server());
+    let mut t = tab();
+    let nav = t.submit(&served.url(ACTIONS)).unwrap();
+    // It began to load by itself, and may have come as far as its page.
+    let mut waiting: LocalFuture<()> = Box::pin(nav.changed());
+    assert!(told(&mut waiting));
+    let mut waiting: LocalFuture<()> = Box::pin(nav.changed());
+    assert!(!told(&mut waiting), "of nothing twice");
+}
+
 #[test]
 fn whoever_waits_for_a_navigation_is_told_of_each_step_once_when_it_was_made_before_it_waited() {
     let served = Served::start(orders_server());
     let mut m = started_until(&served, "fetching");
     let mut nav = m.nav.take().unwrap();
-    let told = |waiting: &mut LocalFuture<()>| {
-        let mut cx = Context::from_waker(Waker::noop());
-        waiting.as_mut().poll(&mut cx).is_ready()
-    };
     // The page is held from here on: only its guest moves.
     let held = poll_until(&mut nav.future, || held_page(&m.tab).is_some());
     assert!(held.is_none());
