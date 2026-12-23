@@ -771,7 +771,8 @@ started again (section 11.6) can bring a report of every control of the largest 
 takes no more than it must ends the instance at more, as at a body over its limit. Neither typing
 nor scrolling fills that room, however long an answer takes: of the `value`s of one input that
 wait, and of the `viewport`s of one long list, the client sends only the newest (`docs/VIEW.md`,
-section 14).
+section 14, "What waits to be sent"). The server holds the events of a request to the same table
+before it runs a handler, so a client that sends them all costs the page no more.
 
 The server checks, in this order; each failure is a short plain text and changes nothing:
 

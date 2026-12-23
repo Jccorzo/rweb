@@ -173,6 +173,7 @@ export const event = {
     for (const f of fields) w.uleb(f.node).uleb(utf8(f.name).length).bytes(utf8(f.name)).uleb(f.edits).bytes(stateBytes(f.state));
     return record(EVENTS.submit.tag, w.finish());
   },
+  viewport: (node: number, first: number, last: number) => record(EVENTS.viewport.tag, new ByteWriter().uleb(node).uleb(first).uleb(last).finish()),
 };
 
 /** An `events` record. */

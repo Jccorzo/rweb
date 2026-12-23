@@ -20,6 +20,8 @@ interface Basket {
   readonly read: boolean;
   /** The things bought before that the browser needs now: from which to which, counted from 0. */
   readonly before: { readonly first: number; readonly last: number };
+  /** How often it asked for them. */
+  readonly asked: number;
 }
 
 /** How many things were bought before. */
@@ -35,6 +37,7 @@ const start: Basket = {
   problem: undefined,
   read: false,
   before: { first: 0, last: 1 },
+  asked: 0,
 };
 
 /** What makes a node one to click, with the role that says so. */
@@ -52,7 +55,7 @@ function shown(item: Item) {
 export const basket = livePage<Basket>({
   route: "/basket",
   start: () => start,
-  render: ({ count, items, problem, read, before }) =>
+  render: ({ count, items, problem, read, before, asked }) =>
     box(
       { key: "basket", flow: "column", padding_top: px(16), padding_right: px(16), padding_bottom: px(16), padding_left: px(16), gap: px(8) },
       box({ key: "count" }, text(`Clicked ${count} times`)),
@@ -90,6 +93,7 @@ export const basket = livePage<Basket>({
       // nothing the page draws later takes it back.
       checkbox({ key: "wrap", flow: "row", align: "center", checked: false }, text("Gift wrap")),
       text_input("", { key: "wish", label: "A wish", report: "edit" }),
+      box({ key: "asked" }, text(`Asked for rows ${asked} times`)),
     ),
   on: {
     click: {
@@ -108,7 +112,7 @@ export const basket = livePage<Basket>({
       how: (s) => ({ ...s, read: true }),
     },
     viewport: {
-      before: (s, { first, last }) => ({ ...s, before: { first, last } }),
+      before: (s, { first, last }) => ({ ...s, before: { first, last }, asked: s.asked + 1 }),
     },
     submit: {
       "new-item": (s, e) => {

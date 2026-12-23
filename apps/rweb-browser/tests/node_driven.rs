@@ -70,6 +70,8 @@ struct Basket {
     read: bool,
     /// The things bought before that the browser needs now.
     before: ViewportEvent,
+    /// How often it asked for them.
+    asked: u32,
 }
 
 /// The page, as `basket.ts` writes it.
@@ -81,6 +83,7 @@ fn basket(_: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, PageEr
         problem: None,
         read: false,
         before: ViewportEvent::start(2),
+        asked: 0,
     });
     let shown = state.read(cx);
     let rows = shown.items.iter().map(|(id, name)| {
@@ -218,6 +221,7 @@ fn basket(_: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, PageEr
                 .on_viewport(move |rows, _, cx| {
                     needs.update(cx, |s, cx| {
                         s.before = *rows;
+                        s.asked += 1;
                         cx.notify();
                     });
                 }),
@@ -229,6 +233,11 @@ fn basket(_: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, PageEr
                 .id("wish")
                 .aria_label("A wish")
                 .report(Report::Edit),
+        )
+        .child(
+            div()
+                .id("asked")
+                .child(format!("Asked for rows {} times", shown.asked)),
         ))
 }
 

@@ -1031,6 +1031,11 @@ therefore see an input's count rise by more than one between two `value` events.
 after a `submit` that waits stays after it: a page that heard the newer text first would take the
 submit's older text for the newest.
 
+A server follows the same table for what it is sent (`docs/PROTOCOL.md`, section 11.2): the events
+of one request are as they would be after they had waited together, before the first handler runs,
+and those that wait for a handler wait by it. However many times a client says where a list is
+scrolled to, the page is asked once. A guest need not: its host keeps the queue.
+
 A click, a `change` or a `submit` that finds the queue full does nothing: the control does not
 change, and a `value` still finds room, so no typing is lost. A `viewport` that finds no room is
 not sent, and the reader asks again. A `submit` holds what the form shows when it is made. A

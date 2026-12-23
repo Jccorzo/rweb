@@ -8,6 +8,7 @@
 import type { Desc } from "./build.js";
 import { Refusal, RequestError, SiteError } from "./errors.js";
 import type { ControlState, SubmitField, ViewEvent } from "./events.js";
+import { Inbox, type Queued } from "./inbox.js";
 import { DEFAULT_LIMITS, DEFAULT_PAGE_LIMITS, type Limits, type PageLimits } from "./limits.js";
 import { editsOf, Producer } from "./producer.js";
 import type { Capability } from "./protocol.js";
@@ -166,13 +167,6 @@ interface Waiting {
   end(): void;
 }
 
-/** An event that waits for the handler that runs. */
-interface Queued {
-  readonly event: ViewEvent;
-  readonly bytes: number;
-  readonly request: PageRequest;
-}
-
 /** What a run needs besides its page. */
 export interface RunOptions {
   readonly limits?: Limits;
@@ -215,13 +209,14 @@ export class PageRun<S> {
   /** The browser needs the whole view: it lost an output, or refused one. */
   private whole = false;
   private job: Job | undefined;
-  private readonly inbox: Queued[] = [];
+  /** The events that wait for the handler that runs. */
+  private readonly inbox = new Inbox();
   private readonly requests = new Map<number, Waiting>();
   private lastRequest = 0;
   private logs: Uint8Array[] = [];
   private logsLost = 0;
-  /** Bytes of the events and requests that wait. */
-  private queued = 0;
+  /** Bytes of the requests that wait. */
+  private asked = 0;
   private readonly aborter = new AbortController();
   private listener: (() => void) | undefined;
 
@@ -276,8 +271,9 @@ export class PageRun<S> {
     if (opened !== undefined && this.life.is === "running") this.work(request, (ctx) => opened(this.state, ctx));
   }
 
-  /** Takes in what an events request brought, in order. */
+  /** Takes in what an events request brought: the events in order, as they would have waited. */
   input(items: readonly InputItem[], request: PageRequest): void {
+    const came = new Inbox();
     for (const item of items) {
       if (this.life.is === "over") return;
       switch (item.input) {
@@ -288,10 +284,11 @@ export class PageRun<S> {
           this.answered(item.request, item.outcome, item.body, request);
           break;
         case "event":
-          this.arrived({ event: item.event, bytes: item.bytes, request });
+          came.push({ event: item.event, bytes: item.bytes, request });
           break;
       }
     }
+    for (let q = came.shift(); q !== undefined; q = came.shift()) this.arrived(q);
   }
 
   /** The next output is the whole view and every request that still waits for its answer: the browser may have lost any of what went down. */
@@ -345,10 +342,10 @@ export class PageRun<S> {
     if (this.life.is === "over") return;
     this.life = { is: "over", end };
     this.job = undefined;
-    this.inbox.length = 0;
+    this.inbox.clear();
     this.patches = [];
     this.logs = [];
-    this.queued = 0;
+    this.asked = 0;
     const waiting = [...this.requests.values()];
     this.requests.clear();
     for (const r of waiting) r.end();
@@ -393,6 +390,11 @@ export class PageRun<S> {
 
   // ---- handlers ---------------------------------------------------------------------------
 
+  /** Bytes of the events and requests that wait. */
+  private get queued(): number {
+    return this.inbox.bytes + this.asked;
+  }
+
   /** An event came up: it is handled now, waits for the handler that runs, or is dropped when the view as it is takes no such event. */
   private arrived(q: Queued): void {
     if (!this.takes(q.event)) return;
@@ -400,12 +402,10 @@ export class PageRun<S> {
       this.handle(q);
       return;
     }
-    if (this.inbox.length >= this.bounds.maxEvents || this.queued + q.bytes > this.bounds.maxQueuedBytes) {
-      this.finish({ why: "evicted", message: "the page has more events waiting than its server keeps" });
-      return;
-    }
-    this.queued += q.bytes;
     this.inbox.push(q);
+    if (this.inbox.length > this.bounds.maxEvents || this.queued > this.bounds.maxQueuedBytes) {
+      this.finish({ why: "evicted", message: "the page has more events waiting than its server keeps" });
+    }
   }
 
   /** Handles the events that wait, up to one whose handler takes its time. */
@@ -413,7 +413,6 @@ export class PageRun<S> {
     while (this.life.is === "running" && this.job === undefined) {
       const q = this.inbox.shift();
       if (q === undefined) return;
-      this.queued -= q.bytes;
       // The handler before it may have changed what the view takes.
       if (this.takes(q.event)) this.handle(q);
     }
@@ -545,7 +544,7 @@ export class PageRun<S> {
         throw new RequestError("too_many", `the requests that wait for the browser would hold more than ${this.bounds.maxQueuedBytes} bytes`);
       }
       this.lastRequest = number;
-      this.queued += record.length;
+      this.asked += record.length;
       job.waiting += 1;
       this.requests.set(number, {
         record,
@@ -567,7 +566,7 @@ export class PageRun<S> {
     const waiting = this.requests.get(number);
     if (waiting === undefined || waiting.at === "new") return;
     this.requests.delete(number);
-    this.queued -= waiting.record.length;
+    this.asked -= waiting.record.length;
     waiting.job.waiting -= 1;
     waiting.job.request = request;
     waiting.answer(outcome, body.slice());

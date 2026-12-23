@@ -1,24 +1,14 @@
 //! What waits for a page's next call while a call runs or an answer is on its way: the user's
 //! events and the answers to the page's requests, in order. One queue and one set of rules,
 //! whether the page is a busy guest or a slow server (`docs/VIEW.md`, section 14, what waits):
-//!
-//! | What comes | What waits already | What becomes of it |
-//! |---|---|---|
-//! | a text input's value | an older value of the same input, and no submit carrying the input after it | takes its place, there: one report, the newest value, its edit count |
-//! | a text input's value | anything else | goes last |
-//! | a click, a change, a submit | anything | goes last; never merged, never dropped |
-//! | the rows a list needs | the rows the same list needed before | takes their place, there: one question, for where the user is now |
-//! | the rows a list needs | anything else | goes last |
-//! | an answer | anything | goes last |
-//!
-//! A value is state, so only the newest matters; the rest are things that happened. A value
-//! typed after a submit that waits stays after it: a page that heard the newer value first
-//! would take the submit's older one for the newest.
+//! an event goes last or takes an older one's place, as `rweb_view::waiting` says, and an answer
+//! goes last.
 
 use std::collections::VecDeque;
 
 use rweb_view::guest::{Input, Response, encode_input};
 use rweb_view::vocab::Outcome;
+use rweb_view::waiting::Places;
 use rweb_view::{Event, Limits, NodeId, decode_events, encode_events};
 
 /// The input record holding `event` alone.
@@ -118,20 +108,35 @@ impl InputQueue {
             .count()
     }
 
-    /// Queues what one action of the user sends: the one place the rules above are applied.
+    /// The events that wait, in order.
+    fn waiting_events(&mut self) -> impl Iterator<Item = &mut Event> {
+        self.waiting
+            .iter_mut()
+            .filter_map(|w| match w {
+                Waiting::Events(events) => Some(events),
+                _ => None,
+            })
+            .flatten()
+    }
+
+    /// Queues what one action of the user sends.
     pub(crate) fn push(&mut self, events: Vec<Event>) {
+        let mut waiting: Vec<&mut Event> = self.waiting_events().collect();
+        let mut places = Places::default();
+        for (place, event) in waiting.iter().enumerate() {
+            places.waits(event, place);
+        }
         let mut rest = Vec::with_capacity(events.len());
         for event in events {
-            match &event {
-                Event::Value { node, edits, .. } => match self.older_value(*node, *edits) {
-                    Some(older) => *older = event,
-                    None => rest.push(event),
-                },
-                Event::Viewport { node, .. } => match self.older_viewport(*node) {
-                    Some(older) => *older = event,
-                    None => rest.push(event),
-                },
-                _ => rest.push(event),
+            let last = waiting.len() + rest.len();
+            let place = places.older(&event).unwrap_or(last);
+            places.waits(&event, place);
+            if place < waiting.len() {
+                *waiting[place] = event;
+            } else if place < last {
+                rest[place - waiting.len()] = event;
+            } else {
+                rest.push(event);
             }
         }
         if !rest.is_empty() {
@@ -159,45 +164,11 @@ impl InputQueue {
         self.waiting.push_back(Waiting::Answer(answer));
     }
 
-    /// The rows list `node` needed before, while they wait: what newer ones take the place of.
-    fn older_viewport(&mut self, node: NodeId) -> Option<&mut Event> {
-        self.waiting
-            .iter_mut()
-            .filter_map(|w| match w {
-                Waiting::Events(events) => Some(events),
-                _ => None,
-            })
-            .flatten()
-            .find(|e| matches!(e, Event::Viewport { node: n, .. } if *n == node))
-    }
-
     /// Whether the rows list `node` needs wait already: newer ones then take no room of their
     /// own.
     pub(crate) fn asks_for_rows(&mut self, node: NodeId) -> bool {
-        self.older_viewport(node).is_some()
-    }
-
-    /// The waiting value of text input `node` that one of `edits` edits takes the place of.
-    fn older_value(&mut self, node: NodeId, edits: u32) -> Option<&mut Event> {
-        let events = self.waiting.iter_mut().rev().filter_map(|w| match w {
-            Waiting::Events(events) => Some(events),
-            _ => None,
-        });
-        for event in events.flat_map(|events| events.iter_mut().rev()) {
-            let carries = match &*event {
-                Event::Value {
-                    node: n, edits: e, ..
-                } if *n == node => {
-                    return (*e < edits).then_some(event);
-                }
-                Event::Submit { fields, .. } => fields.iter().any(|f| f.node == node),
-                _ => false,
-            };
-            if carries {
-                return None;
-            }
-        }
-        None
+        self.waiting_events()
+            .any(|e| matches!(e, Event::Viewport { node: n, .. } if *n == node))
     }
 
     /// Takes the input of the next call, asking for a whole snapshot too if `resync`: what

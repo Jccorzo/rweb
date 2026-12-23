@@ -15,7 +15,9 @@ use rweb::guest::{
 use rweb::prelude::*;
 use rweb_view::guest::{Command, Input, Output, Response, Start, decode_output, encode_input};
 use rweb_view::vocab::Outcome;
-use rweb_view::{BatchKind, Event, Limits, NodeId, Tree, encode_events};
+use rweb_view::{
+    BatchKind, ControlValue, Event, Field, Limits, NodeId, RowRange, Tree, encode_events,
+};
 
 /// Doubles a number on the server.
 #[server]
@@ -599,4 +601,133 @@ fn work_of_its_own_keeps_a_runtime_busy_and_wakes_its_driver() {
     assert!(tree.dump().contains("\"done\""), "{}", tree.dump());
     assert!(!rt.busy());
     assert_eq!(rt.live_tasks(), 0);
+}
+
+/// A page that writes down what its handlers hear, one word after another.
+#[page("/heard")]
+pub fn heard(window: &mut Window, cx: &mut App) -> Div {
+    let state = window.use_keyed_state("heard", cx, |_, _| String::new());
+    let words = state.read(cx).clone();
+    let hears = move || {
+        let state = state.clone();
+        move |word: String, cx: &mut App| {
+            state.update(cx, |s, cx| {
+                s.push_str(&word);
+                s.push(';');
+                cx.notify();
+            });
+        }
+    };
+    let (rows, value, sent, clicked) = (hears(), hears(), hears(), hears());
+    v_flex()
+        .child(div().id("heard").child(words))
+        .child(
+            form()
+                .id("form")
+                .on_submit(move |e, _, cx| {
+                    sent(format!("sent {}", e.text("name").unwrap_or_default()), cx);
+                })
+                .child(
+                    text_input("")
+                        .id("name")
+                        .name("name")
+                        .report(Report::Edit)
+                        .on_input(move |e, _, cx| value(e.value.clone(), cx)),
+                )
+                .child(button().id("send").submit().child("Send")),
+        )
+        .child(
+            button()
+                .id("add")
+                .child("+")
+                .on_click(move |_, _, cx| clicked("+".into(), cx)),
+        )
+        .child(
+            list(5000, 24)
+                .id("rows")
+                .child(list_rest())
+                .on_viewport(move |e, _, cx| rows(format!("{} to {}", e.first, e.last), cx)),
+        )
+}
+
+#[test]
+fn of_what_comes_at_once_an_input_s_newest_value_and_a_list_s_newest_rows_are_heard() {
+    static HEARD: &[GuestPageDef] = &[__rweb_guest_page_heard];
+    let hears = |events: &dyn Fn(&Tree) -> Vec<Event>| {
+        let mut rt = GuestRuntime::new(HEARD);
+        let mut tree = Tree::new();
+        let start = Start {
+            contract: 1,
+            level: Some(rweb_view::vocab::LEVEL),
+            route: Some("/heard".into()),
+            path: Some("/heard".into()),
+            params: Some(Vec::new()),
+            grants: Some(Vec::new()),
+            input: Some(
+                postcard::to_allocvec(&PageInput {
+                    props: Vec::new(),
+                    schemas: Vec::new(),
+                })
+                .unwrap(),
+            ),
+            ..Start::default()
+        };
+        apply(
+            &mut tree,
+            &rt.start(&encode_input(&[Input::Start(start)])).unwrap(),
+        );
+        // Each in a record of its own, as a host sends them.
+        let input: Vec<Input> = events(&tree)
+            .iter()
+            .map(|e| Input::Events(encode_events(std::slice::from_ref(e))))
+            .collect();
+        apply(&mut tree, &rt.input(&encode_input(&input)).unwrap());
+        let shown = tree.get(node(&tree, "heard")).unwrap().children()[0];
+        tree.get(shown).unwrap().text().unwrap().to_owned()
+    };
+    let rows = |t: &Tree, first: u32| Event::Viewport {
+        node: node(t, "rows"),
+        rows: RowRange {
+            first,
+            last: first + 1,
+        },
+    };
+    let value = |t: &Tree, edits: u32, value: &str| Event::Value {
+        node: node(t, "name"),
+        edits,
+        value: value.into(),
+    };
+    let add = |t: &Tree| Event::Click {
+        node: node(t, "add"),
+    };
+    assert_eq!(
+        hears(&|t| (0..2048).map(|n| rows(t, n)).collect()),
+        "2047 to 2048;"
+    );
+    assert_eq!(
+        hears(&|t| vec![rows(t, 1), add(t), rows(t, 3), add(t)]),
+        "3 to 4;+;+;"
+    );
+    assert_eq!(
+        hears(&|t| vec![value(t, 1, "a"), add(t), value(t, 2, "ab")]),
+        "ab;+;"
+    );
+    let submit = |t: &Tree| Event::Submit {
+        node: node(t, "form"),
+        fields: vec![Field {
+            node: node(t, "name"),
+            name: "name".into(),
+            edits: 1,
+            value: ControlValue::Text("a".into()),
+        }],
+    };
+    assert_eq!(
+        hears(&|t| vec![
+            value(t, 1, "a"),
+            submit(t),
+            value(t, 2, "ab"),
+            value(t, 3, "abc")
+        ]),
+        "a;sent a;abc;"
+    );
 }

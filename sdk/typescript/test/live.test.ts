@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { Desc } from "../src/build.js";
-import { box, button, checkbox, form, heading, image, link, link_box, option, paragraph, select, strong, text, text_input } from "../src/elements.js";
+import { box, button, checkbox, form, heading, image, link, link_box, list, list_rest, option, paragraph, select, strong, text, text_input } from "../src/elements.js";
 import { ManualClock } from "../src/clock.js";
 import { LoadError, Refusal, RequestError } from "../src/errors.js";
 import { livePage, type HandlerContext, type LivePage } from "../src/live.js";
@@ -134,6 +134,86 @@ test("an event that waited is dropped when the handler before it left nothing th
   assert.equal(calls, 2);
   assert.ok(c.id("b") > 0 && c.id("c") > 0);
   assert.deepEqual(w.logged, []);
+});
+
+/** A page with a list, an input and buttons that writes down what its handlers hear; `hold` waits for the gate. */
+function listener(options: SiteOptions = {}) {
+  const heard: string[] = [];
+  const g = gate();
+  const w = world(
+    livePage({
+      route: "/",
+      start: () => 0,
+      render: () =>
+        form(
+          { key: "all" },
+          button({ key: "hold", clickable: true }, text("Hold")),
+          button({ key: "add", clickable: true }, text("Add")),
+          text_input("", { key: "name", name: "name", report: "edit" }),
+          button({ key: "send", submits: true }, text("Send")),
+          list({ key: "rows", total_rows: 5000, row_height: 24 }, list_rest({})),
+          list({ key: "others", total_rows: 9, row_height: 24 }, list_rest({})),
+        ),
+      on: {
+        click: {
+          hold: async (s) => {
+            await g.opened;
+            return s;
+          },
+          add: (s) => (heard.push("add"), s),
+        },
+        value: { name: (s, e) => (heard.push(`name ${e.value}`), s) },
+        submit: { all: (s, e) => (heard.push(`sent ${e.text("name")}`), s) },
+        viewport: {
+          rows: (s, e) => (heard.push(`rows ${e.first} to ${e.last}`), s),
+          others: (s, e) => (heard.push(`others ${e.first} to ${e.last}`), s),
+        },
+      },
+    }),
+    options,
+  );
+  return { w, heard, open: () => g.open() };
+}
+
+test("of what waits, an input's newest value and a list's newest rows are heard, each in the older one's place", async () => {
+  const name = (n: number, edits: number, value: string) => event.value(n, edits, value);
+  const cases: [string, (id: (key: string) => number) => Uint8Array[], string[]][] = [
+    ["rows of one list", (id) => Array.from({ length: 2048 }, (_, i) => event.viewport(id("rows"), i, i + 1)), ["rows 2047 to 2048"]],
+    [
+      "rows of two lists, and a click between",
+      (id) => [event.viewport(id("rows"), 1, 2), event.click(id("add")), event.viewport(id("others"), 1, 2), event.viewport(id("rows"), 3, 4), event.click(id("add"))],
+      ["rows 3 to 4", "add", "others 1 to 2", "add"],
+    ],
+    ["values of one input, and a click between", (id) => [name(id("name"), 1, "a"), event.click(id("add")), name(id("name"), 2, "ab"), name(id("name"), 3, "abc")], ["name abc", "add"]],
+    [
+      "a value after a submit that carries its input",
+      (id) => [name(id("name"), 1, "a"), event.submit(id("all"), [{ node: id("name"), name: "name", edits: 1, state: { text: "a" } }]), name(id("name"), 2, "ab"), name(id("name"), 3, "abc")],
+      ["name a", "sent a", "name abc"],
+    ],
+    ["a value that is no newer", (id) => [name(id("name"), 2, "ab"), name(id("name"), 1, "a")], ["name ab"]],
+  ];
+  for (const [what, sent, expected] of cases) {
+    // They come in one request, and no handler runs.
+    const once = listener();
+    const c = await once.w.client().load("/");
+    assert.equal(await c.post(events(...sent((key) => c.id(key)))), "quiet");
+    assert.deepEqual(once.heard, expected, what);
+    // Each comes with a request of its own while a handler runs. No more may wait than are heard
+    // (and the value that is no newer, which goes last until its turn).
+    const held = listener({ pageLimits: { maxEvents: Math.max(2, expected.length) } });
+    const d = await held.w.client().load("/");
+    const waits = [event.click(d.id("hold")), ...sent((key) => d.id(key))];
+    const answers = [];
+    for (const e of waits) {
+      d.seq += 1;
+      answers.push(await held.w.site.answer(siteRequest(d.request(d.seq, events(e)))));
+    }
+    assert.deepEqual(held.heard, [], what);
+    held.open();
+    assert.equal(d.take(await concatAnswer(answers.at(-1)!)), "quiet", what);
+    assert.deepEqual(held.heard, expected, what);
+    assert.deepEqual(held.w.logged, []);
+  }
 });
 
 test("a handler that takes longer than an answer stays open goes on, and the next answer brings the rest", async () => {

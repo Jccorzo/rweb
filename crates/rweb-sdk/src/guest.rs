@@ -50,6 +50,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use rweb_protocol::{Capability, RpcName, SchemaHash};
 use rweb_view::guest::{Command, Input, Output, Request, Response, decode_input};
 use rweb_view::vocab::Outcome;
+use rweb_view::waiting::waited;
 use rweb_view::{BatchKind, Limits, encode};
 use serde::de::DeserializeOwned;
 
@@ -625,33 +626,40 @@ impl GuestRuntime {
         self.turn(true)
     }
 
-    /// An `rweb_input` call: delivers the events, answers and resync in `input`, runs the
-    /// tasks they wake, and renders if anything asked for it. Returns the call's output.
+    /// An `rweb_input` call: delivers the events (as they are after they waited together,
+    /// [`rweb_view::waiting`]), answers and resync in `input`, runs the tasks they wake, and
+    /// renders if anything asked for it. Returns the call's output.
     pub fn input(&mut self, input: &[u8]) -> Result<Vec<u8>, GuestFault> {
         let records = decode_input(input).map_err(|e| GuestFault::BadInput(e.to_string()))?;
         let page = self.page.as_mut().ok_or(GuestFault::OutOfOrder)?;
         // Click handlers make requests and calls too.
         let _installed = Installed::new(page.requests.clone(), page.rpc.clone());
         let mut resync = false;
+        // Events that do not decode, or are past a bound, are not what a host sends: going on
+        // without them would tell the user that what they did was taken.
+        let bad = |e: ClickError| match e {
+            ClickError::Events(e) => Err(GuestFault::BadInput(format!("the events: {e}"))),
+            // A click that raced a render (its node is gone) runs nothing.
+            _ => Ok(()),
+        };
+        let mut events = Vec::new();
         for record in records {
             match record {
-                // A click that raced a render (its node is gone) runs nothing. Events that do
-                // not decode, or are past a bound, are not what a host sends: going on without
-                // them would tell the user that what they did was taken.
-                Input::Events(bytes) => {
-                    let ran = page
-                        .view
-                        .dispatch_events(&bytes, &mut page.window, &mut page.app);
-                    if let Err(ClickError::Events(e)) = ran {
-                        return Err(GuestFault::BadInput(format!("the events: {e}")));
-                    }
-                }
+                Input::Events(bytes) => match page.view.decode(&bytes) {
+                    Ok(more) => events.extend(more),
+                    Err(e) => bad(e)?,
+                },
                 Input::Response(r) => page.requests.answer(r),
                 Input::Resync => resync = true,
                 Input::Start(_) => return Err(GuestFault::OutOfOrder),
                 Input::Unknown { .. } => {}
             }
         }
+        // They came at once: where newer ones make older ones nothing, the page hears the newest.
+        let ran = page
+            .view
+            .dispatch_all(waited(events), &mut page.window, &mut page.app);
+        ran.or_else(bad)?;
         if resync {
             page.view.resync();
         }

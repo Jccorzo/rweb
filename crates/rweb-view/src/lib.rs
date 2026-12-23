@@ -14,6 +14,7 @@
 //!   canonical snapshot ([`Tree::snapshot`]) and text dump ([`Tree::dump`]);
 //! - [`Producer`]: turns a described tree ([`Desc`]) into a snapshot, then patches;
 //! - [`Event`], [`encode_events`], [`decode_events`]: events;
+//! - [`waiting`]: which of the events that wait take the place of an older one;
 //! - [`style::box_props`]: today's box kinds and style methods as properties;
 //! - [`html`]: what a node is in HTML, shared by the wasm shell's DOM and a server's HTML;
 //! - [`list`]: the rows of a long list, where each is and which to ask the page for;
@@ -47,6 +48,7 @@ pub mod url;
 mod value;
 #[rustfmt::skip]
 pub mod vocab;
+pub mod waiting;
 mod wire;
 
 pub use control::{

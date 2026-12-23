@@ -139,6 +139,10 @@ page of a user who did nothing wrong. The Rust server has no bound on events but
   the browser asks again once it knows (`GUEST.md`, section 2). Answer the others by holding
   those rows at the next render, each with a `key`, and never by holding all of them: the reader
   refuses more than `max_list_rows`.
+- **Newer events make older ones nothing.** Of the `value`s of one input and the `viewport`s of one
+  list in a request, or waiting for a handler, run the handler for the newest alone, in the place
+  of the first (`VIEW.md`, section 14, "What waits to be sent"). A browser sends no two; a client
+  that sends 2,048 would otherwise have a page load as many screens of rows.
 - **The origin check** compares `Origin` with the request's own `Host`. Behind a proxy that
   rewrites `Host` every click is refused: have it pass the browser's on.
 - **An answer comes in parts.** Send each output when the page makes it. A proxy or a middleware

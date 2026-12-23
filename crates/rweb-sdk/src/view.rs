@@ -407,8 +407,24 @@ impl NativeView {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<(), ClickError> {
+        let events = self.decode(bytes)?;
+        self.dispatch_all(events, window, cx)
+    }
+
+    /// The events in `bytes`.
+    pub(crate) fn decode(&self, bytes: &[u8]) -> Result<Vec<Event>, ClickError> {
+        decode_events(bytes, &self.limits).map_err(ClickError::Events)
+    }
+
+    /// Runs `events` as [`NativeView::dispatch_events`] does.
+    pub(crate) fn dispatch_all(
+        &mut self,
+        events: Vec<Event>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<(), ClickError> {
         let mut first = Ok(());
-        for event in decode_events(bytes, &self.limits).map_err(ClickError::Events)? {
+        for event in events {
             match self.dispatch(event, window, cx) {
                 Err(e @ ClickError::Events(_)) => return Err(e),
                 ran => first = first.and(ran),

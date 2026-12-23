@@ -24,7 +24,8 @@
       "32": "its label, the text `New: how it comes`",
       "35": "a long list (`docs/VIEW.md`, section 16) of 2,000 rows, each with the text `Bought before: <its number>`, counted from 1; it holds the first two, and then says how many there are",
       "42": "a checkbox, off, which no handler hears of",
-      "44": "a text input with `report` `edit`, empty, which no handler hears of"
+      "44": "a text input with `report` `edit`, empty, which no handler hears of",
+      "46": "the text `Asked for rows 0 times`"
     },
     "does": [
       "A submit adds an item named by the input's text without the spaces around it, and draws the input empty.",
@@ -33,7 +34,7 @@
       "Emptying the basket needs a cookie `session` on the request that asks. Without one the user is refused, with the message `Sign in to empty the basket.`",
       "The button that empties the basket is `disabled` while the basket is empty.",
       "The first `change` of the disclosure draws its label as `How it comes`, and draws it open and without a `report` from then on.",
-      "The long list holds the rows it was last asked for.",
+      "The long list holds the rows it was last asked for, and each time its handler runs the text of node 46 counts one more.",
       "No handler waits for anything, so what one request does goes down in one output."
     ]
   },
@@ -417,6 +418,16 @@
         {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true}},
         {"name": "a click on the form", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010111"}, "answer": {"status": 200, "records": ["quiet"]}, "shows": ["Clicked 0 times"]},
         {"name": "on its input, on the text of the button, and on the button", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0409010112010105010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 1 times"]}
+      ]
+    },
+    {
+      "name": "rows asked for many times at once",
+      "about": "Of what waits for a page, a list's newest rows take the place of its older ones (`docs/VIEW.md`, section 14, \"What waits to be sent\"), also when they came in one request: the page is asked once.",
+      "steps": [
+        {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true}},
+        {"name": "2,048 `viewport`s of one list", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": ["048050", {"repeat": "1103230a0c", "times": 2047}, "1103231415"]}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Asked for rows 1 times", "Bought before: 21", "Bought before: 22"], "lacks": ["Bought before: 11", "Bought before: 23"]},
+        {"name": "two, in records of their own, with a click between", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "04051103230a0c040301010404051103231e1f"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Asked for rows 2 times", "Clicked 1 times", "Bought before: 31"], "lacks": ["Bought before: 11"]},
+        {"name": "the next request's", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "3"]], "body": "04051103230a0c"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Asked for rows 3 times", "Bought before: 11"]}
       ]
     }
   ]

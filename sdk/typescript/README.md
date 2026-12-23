@@ -40,8 +40,9 @@ A page is data and plain functions:
 - `opened` runs once when a browser has the page, for what needs the browser.
 
 **Handlers run one at a time.** An event waits for the handler before it, and is dropped when the
-view that handler left no longer takes it (the row is gone, the button is disabled). An `async`
-handler can draw on the way with `ctx.show(state)`. The answer stays open while it works, up to a
+view that handler left no longer takes it (the row is gone, the button is disabled). Of the
+`value`s of one input and the `viewport`s of one list that wait, the handler gets the newest. An
+`async` handler can draw on the way with `ctx.show(state)`. The answer stays open while it works, up to a
 bound (3 seconds); after that the browser asks again, and what the handler does meanwhile goes
 with the next answer. `ctx.signal` is aborted when the page ends.
 

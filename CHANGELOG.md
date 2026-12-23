@@ -1035,3 +1035,8 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `rweb-browser`: a step an interactive page's guest took on its way (its module arrived, it was
   compiled) between two redraws could be missed, and the address bar went on saying what was before.
   `Nav::changed` tells of every step once, also of one made while nobody waited.
+- `sdk/typescript` and `rweb-sdk`: a page's `viewport` handler ran for every `viewport` a client sent,
+  2,048 of one list in one request among them. Of what comes at once, or waits for a handler, a list's
+  newest rows and an input's newest value take the older ones' place, as they do in the queue of the
+  browser and of the wasm shell (`docs/VIEW.md`, section 14, "What waits to be sent"):
+  `rweb_view::waiting` is the rule.
