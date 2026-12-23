@@ -35,16 +35,9 @@ pub fn collapses(text: &str) -> bool {
 }
 
 fn collapsed<'a>(text: &'a str, after_space: &mut bool) -> Cow<'a, str> {
-    let mut before = *after_space;
     let space = |c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{0C}');
-    // Most text is as it will be shown.
-    let same = text.chars().all(|c| {
-        let kept = !space(c) || c == ' ' && !before;
-        before = space(c);
-        kept
-    });
-    if same {
-        *after_space = before;
+    if is_collapsed(text.as_bytes(), *after_space) {
+        *after_space = text.chars().next_back().map_or(*after_space, space);
         return Cow::Borrowed(text);
     }
     let mut out = String::with_capacity(text.len());
@@ -55,6 +48,17 @@ fn collapsed<'a>(text: &'a str, after_space: &mut bool) -> Cow<'a, str> {
         *after_space = space(c);
     }
     Cow::Owned(out)
+}
+
+/// Whether `text`, which comes after a space or not, has no white space but single spaces. Most text
+/// is as it will be shown, and all of a long page's is looked at here, so this is written for a
+/// compiler to take many bytes at a time: no step depends on the one before.
+fn is_collapsed(text: &[u8], after_space: bool) -> bool {
+    let other = |found, b: &u8| found | matches!(b, b'\t' | b'\n' | b'\r' | 0x0C);
+    let twice = |found, (a, b): (&u8, &u8)| found | (*a == b' ' && *b == b' ');
+    !(after_space && text.first() == Some(&b' '))
+        && !text.iter().fold(false, other)
+        && !text.iter().zip(text.iter().skip(1)).fold(false, twice)
 }
 
 #[cfg(test)]
@@ -77,6 +81,39 @@ mod tests {
             .into_iter()
             .map(|(_, text)| text.into_owned())
             .collect()
+    }
+
+    /// The rule, said one character at a time.
+    fn by_the_rule(text: &str, mut after_space: bool) -> (String, bool) {
+        let mut out = String::new();
+        for c in text.chars() {
+            let space = matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{0C}');
+            if !(space && after_space) {
+                out.push(if space { ' ' } else { c });
+            }
+            after_space = space;
+        }
+        (out, after_space)
+    }
+
+    #[test]
+    fn white_space_is_found_wherever_it_is_in_a_long_text() {
+        let words = "é every word of a long text is here 😀".repeat(3);
+        let places = words.char_indices().map(|(i, _)| i).chain([words.len()]);
+        for at in places {
+            for space in [
+                "", " ", "  ", "\t", "\n", "\r", "\u{0C}", "\u{0B}", "\u{a0}",
+            ] {
+                let mut text = words.clone();
+                text.insert_str(at, space);
+                for before in [false, true] {
+                    let mut after = before;
+                    let shown = collapsed(&text, &mut after).into_owned();
+                    assert_eq!((shown, after), by_the_rule(&text, before), "{text:?}");
+                }
+            }
+        }
+        assert_eq!(collapsed("", &mut true), "");
     }
 
     #[test]

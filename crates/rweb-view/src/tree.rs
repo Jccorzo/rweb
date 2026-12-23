@@ -2,6 +2,7 @@
 //! then applied, or refused with the tree exactly as it was.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::{BuildHasher, Hasher, RandomState};
 
 use crate::control::Write;
 use crate::error::{Error, ErrorKind};
@@ -149,7 +150,7 @@ impl Node {
 /// refused batch leaves it exactly as it was.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Tree {
-    nodes: HashMap<NodeId, Node>,
+    nodes: HashMap<NodeId, Node, Ids>,
     root: Option<NodeId>,
     /// Bytes of text and string values in all nodes.
     bytes: usize,
@@ -159,6 +160,55 @@ pub struct Tree {
     declared: Declared,
     /// The node each disclosure toggles: settled by the last batch that could change it.
     toggles: BTreeMap<NodeId, NodeId>,
+}
+
+/// How a tree finds its nodes: the hash of an id is its product with a random odd number, which each
+/// tree has its own of. The page chooses the ids and cannot know the number, so no choice of them
+/// falls together more than any other would (multiply-shift hashing is universal). A batch looks
+/// each node up many times, which with the general hash was most of what it cost.
+#[derive(Clone, Copy, Debug)]
+struct Ids(u64);
+
+impl Default for Ids {
+    fn default() -> Self {
+        Self(RandomState::new().hash_one(()) | 1)
+    }
+}
+
+impl BuildHasher for Ids {
+    type Hasher = IdHasher;
+
+    fn build_hasher(&self) -> IdHasher {
+        IdHasher {
+            by: self.0,
+            hash: 0,
+        }
+    }
+}
+
+struct IdHasher {
+    by: u64,
+    hash: u64,
+}
+
+impl Hasher for IdHasher {
+    fn write_u32(&mut self, id: u32) {
+        // The high half of the product is the part that depends on all of the id, and a table
+        // takes its place from the low bits of the hash.
+        self.hash = (self.hash ^ u64::from(id))
+            .wrapping_mul(self.by)
+            .rotate_left(32);
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.write_u32(u32::from(*b));
+        }
+    }
+
+    fn finish(&self) -> u64 {
+        self.hash
+    }
 }
 
 /// How much of what a page declares ([`crate::behaviour`]) a tree holds, for its bounds.
@@ -199,7 +249,7 @@ impl Tree {
     /// An empty tree.
     pub fn new() -> Self {
         Self {
-            nodes: HashMap::new(),
+            nodes: HashMap::default(),
             root: None,
             bytes: 0,
             images: 0,
@@ -246,6 +296,11 @@ impl Tree {
     /// Bytes of text and string values it holds.
     pub fn string_bytes(&self) -> usize {
         self.bytes
+    }
+
+    /// How many of its nodes draw an image.
+    pub fn images(&self) -> usize {
+        self.images
     }
 
     /// Every node with its depth (the root is 1), in document order (parents before children,
@@ -383,6 +438,10 @@ impl Tree {
         total: usize,
         limits: &Limits,
     ) -> Result<Vec<NodeId>, Error> {
+        if fresh {
+            let nodes = ops.iter().filter(|op| matches!(op, Op::Create { .. }));
+            self.nodes.reserve(nodes.count().min(limits.max_nodes));
+        }
         let mut batch = Batch {
             backup: (!fresh).then(HashMap::new),
             root_before: self.root,
@@ -1023,6 +1082,27 @@ impl Batch<'_> {
     }
 }
 
+/// What walks down from several nodes have looked at already, since one may be in another. A walk
+/// from one node meets each node below it once, so nothing is kept for it: that is every check of
+/// a snapshot.
+struct Seen(Option<HashSet<NodeId>>);
+
+impl Seen {
+    /// For walks from each of `tops`.
+    fn from(tops: &[NodeId]) -> Self {
+        Self((tops.len() > 1).then(HashSet::new))
+    }
+
+    fn contains(&self, id: NodeId) -> bool {
+        self.0.as_ref().is_some_and(|seen| seen.contains(&id))
+    }
+
+    /// Notes that `id` is looked at now; whether it was not before.
+    fn insert(&mut self, id: NodeId) -> bool {
+        self.0.as_mut().is_none_or(|seen| seen.insert(id))
+    }
+}
+
 /// Whether a node of `kind` draws an image.
 fn is_image(kind: NodeKind) -> bool {
     matches!(kind.drawn(), Some(Element::Image | Element::Picture))
@@ -1151,7 +1231,6 @@ impl Batch<'_> {
         }
         let mut forms: BTreeSet<NodeId> = BTreeSet::new();
         let mut lists: BTreeSet<NodeId> = BTreeSet::new();
-        let mut seen: HashSet<NodeId> = HashSet::new();
         let mut tops: Vec<NodeId> = Vec::new();
         let whole = self.placed.len().saturating_mul(limits.max_depth) >= tree.nodes.len();
         if whole {
@@ -1160,8 +1239,9 @@ impl Batch<'_> {
             tops.extend(self.placed.iter().copied());
             tops.extend(self.named.iter().copied());
         }
+        let mut seen = Seen::from(&tops);
         for &top in &tops {
-            if !tree.nodes.contains_key(&top) || seen.contains(&top) {
+            if !tree.nodes.contains_key(&top) || seen.contains(top) {
                 continue;
             }
             // Up: the form, list or label this part is in.
@@ -1225,11 +1305,7 @@ impl Batch<'_> {
         // other side, for every button and control the batch placed.
         for &top in &tops {
             let mut stack = vec![top];
-            let mut visited: HashSet<NodeId> = HashSet::new();
             while let Some(id) = stack.pop() {
-                if !visited.insert(id) {
-                    continue;
-                }
                 let Some(n) = tree.nodes.get(&id) else {
                     continue;
                 };
@@ -1280,9 +1356,9 @@ impl Batch<'_> {
         } else {
             tops.extend(self.placed.iter().chain(&self.changed).copied());
         }
-        let mut seen: HashSet<NodeId> = HashSet::new();
+        let mut seen = Seen::from(&tops);
         for &top in &tops {
-            if seen.contains(&top) {
+            if seen.contains(top) {
                 continue;
             }
             let Some(node) = nodes.get(&top) else {
@@ -1470,9 +1546,9 @@ impl Batch<'_> {
                 };
             }
         }
-        let mut seen: HashSet<NodeId> = HashSet::new();
+        let mut seen = Seen::from(&tops);
         for &top in &tops {
-            if seen.contains(&top) || !nodes.contains_key(&top) {
+            if seen.contains(top) || !nodes.contains_key(&top) {
                 continue;
             }
             // Up: how many lists this part is in, and whether it is right in one.
@@ -1663,9 +1739,9 @@ impl Batch<'_> {
                 tables.insert(parent);
             }
         }
-        let mut seen: HashSet<NodeId> = HashSet::new();
+        let mut seen = Seen::from(&tops);
         for &top in &tops {
-            if seen.contains(&top) || !nodes.contains_key(&top) {
+            if seen.contains(top) || !nodes.contains_key(&top) {
                 continue;
             }
             // Up: what this part is in.
