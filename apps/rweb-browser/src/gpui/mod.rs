@@ -1359,11 +1359,7 @@ impl BrowserWindow {
         let node = node.or_else(|| ui.focus.node(window, cx)).map(|node| {
             // An option's is its list's.
             match tree.get(node).map(|n| (n.kind(), n.parent())) {
-                Some((kind, Some(list)))
-                    if kind == rweb_view::NodeKind::Known(rweb_view::Element::Option) =>
-                {
-                    list
-                }
+                Some((rweb_view::NodeKind::Known(rweb_view::Element::Option), Some(list))) => list,
                 _ => node,
             }
         });
