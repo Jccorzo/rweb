@@ -751,7 +751,7 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `rweb-protocol`: the frames `CONTENT_ZSTD`, `CONTENT` and `CONTENT_END`; the `level` parameter of
     the frame media type, with which a client says which vocabulary it reads (`http::asked_level`,
     `accept_level`);
-  - `rweb-view`: `encode_sized` and `batches`, for a payload of several batches;
+  - `rweb-view`: `encode_sized` and `batches`, for a payload of several batches, and `Tree::images`;
   - `rweb-sdk`: `rweb::doc::content`: a `Document` as view trees, one for each block, cut between any
     two of them (`Content`), and the bounded reader of them (`ContentReader`);
     `Rendered::into_document`;

@@ -18,6 +18,7 @@ mod scripted;
 use orders::On;
 
 // The fixture's pages are served by the scripted server, under the name it uses.
+mod blocks;
 mod fixture;
 mod growing;
 mod node;

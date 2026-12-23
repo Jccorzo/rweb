@@ -39,7 +39,11 @@ pub fn module() -> &'static [u8] {
 /// for `caps`: the module's announcement (its bytes at their address), the route header and
 /// the guest's input (no props, no server functions).
 pub fn page_stream(route: &str, caps: CapabilityMask) -> Vec<u8> {
-    let bytes = module();
+    stream_of(module(), route, caps)
+}
+
+/// [`page_stream`], of a page that the module `bytes` runs.
+pub fn stream_of(bytes: &[u8], route: &str, caps: CapabilityMask) -> Vec<u8> {
     let mut enc = FrameEncoder::new(StreamFlags::NONE);
     enc.push(&Frame::GuestModule(GuestModule {
         module: ModuleHash::of(bytes).0,
@@ -76,7 +80,11 @@ pub fn serve_page(server: &Server, path: &str, route: &str, caps: CapabilityMask
 
 /// Answers the module's address on `server` once.
 pub fn serve_module(server: &Server) {
-    let bytes = module();
+    serve_bytes(server, module());
+}
+
+/// Answers the address of the module `bytes` on `server` once.
+pub fn serve_bytes(server: &Server, bytes: &[u8]) {
     server.answer(
         &guest_path(&ModuleHash::of(bytes).0),
         Answer::full(200, "application/wasm", bytes),

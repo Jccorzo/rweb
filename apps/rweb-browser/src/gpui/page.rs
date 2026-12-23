@@ -481,10 +481,16 @@ impl Page<'_> {
                 }
                 .into_any_element();
             }
-            if self.noted.contains(&id) {
-                element = self.drawn.overs.noted(id, element);
-            }
-            out.push(element);
+            out.push(self.noted(id, element));
+        }
+    }
+
+    /// `element`, which draws node `id`: its place is noted when something is beside it.
+    fn noted(&self, id: NodeId, element: AnyElement) -> AnyElement {
+        if self.noted.contains(&id) {
+            self.drawn.overs.noted(id, element)
+        } else {
+            element
         }
     }
 
@@ -1309,9 +1315,13 @@ impl Page<'_> {
         let columns = columns(tree, n);
         let mut rows = Vec::with_capacity(n.children().len());
         for &c in n.children() {
+            if self.frame.hides(c) {
+                continue;
+            }
             match tree.get(c).map(|row| (row, draw(row))) {
                 Some((row, Draw::TableRow { style, header })) => {
-                    rows.push(self.table_row(tree, row, c, &style, header, columns));
+                    let row = self.table_row(tree, row, c, &style, header, columns);
+                    rows.push(self.noted(c, row));
                 }
                 _ => self.node(tree, c, &mut rows),
             }
@@ -1378,8 +1388,13 @@ impl Page<'_> {
             }
         }
         let room = |d: gpui_kit::Div| d.flex_1().min_w_0().px(px(8.)).py(px(4.));
+        let mut drawn = 0;
         for &c in n.children() {
+            if self.frame.hides(c) {
+                continue;
+            }
             let Some(cell) = tree.get(c) else { continue };
+            drawn += 1;
             let mut kids = Vec::with_capacity(cell.children().len());
             for &k in cell.children() {
                 self.node(tree, k, &mut kids);
@@ -1399,9 +1414,10 @@ impl Page<'_> {
             };
             let of = BoxStyle::of(cell.props());
             let inside = self.block(cell, c, &of, role).children(kids);
-            row = row.child(d.child(in_states(inside, &StateLooks::of(cell), false)));
+            let inside = in_states(inside, &StateLooks::of(cell), false).into_any_element();
+            row = row.child(d.child(self.noted(c, inside)));
         }
-        for _ in n.children().len()..columns {
+        for _ in drawn..columns {
             row = row.child(room(div()));
         }
         in_states(row, &StateLooks::of(n), false).into_any_element()
