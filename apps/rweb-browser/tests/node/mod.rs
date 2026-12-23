@@ -6,11 +6,11 @@
 #![allow(dead_code)]
 
 use std::future::Future;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
@@ -65,10 +65,7 @@ impl NodeServer {
             zstd: String::new(),
         };
         let stdout = server.child.stdout.take().expect("stdout is piped");
-        let mut line = String::new();
-        BufReader::new(stdout)
-            .read_line(&mut line)
-            .expect("the server writes a line");
+        let line = first_line(stdout, HUNG);
         // `listening on http://127.0.0.1:PORT (zstd: native)`
         let rest = line
             .trim()
@@ -79,6 +76,25 @@ impl NodeServer {
         server.zstd = zstd.trim_end_matches(')').to_owned();
         server
     }
+}
+
+/// How long nothing may move before a test here is called hung.
+const HUNG: Duration = Duration::from_secs(60);
+
+/// The first line that comes out of `from`: empty when it ends without one. When none comes for
+/// `hung` the test fails (a deadlock guard only); what reads goes on until `from` ends.
+pub fn first_line(from: impl Read + Send + 'static, hung: Duration) -> String {
+    let (says, said) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let read = BufReader::new(from).read_line(&mut line);
+        let _ = says.send(read.map(|_| line));
+    });
+    said.recv_timeout(hung)
+        .unwrap_or_else(|e| {
+            panic!("deadlock guard: the Node server's first line did not come in {hung:?} ({e})")
+        })
+        .expect("the server writes a line")
 }
 
 impl Drop for NodeServer {
@@ -99,15 +115,19 @@ impl Wake for Unpark {
 /// Runs `f` on this thread to its end, parking between wakes (the deadline only guards
 /// against a deadlock).
 pub fn block_on<T>(f: impl Future<Output = T> + 'static) -> T {
+    let what = std::any::type_name_of_val(&f);
     let mut f: Pin<Box<dyn Future<Output = T>>> = Box::pin(f);
     let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
     let mut cx = Context::from_waker(&waker);
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + HUNG;
     loop {
         if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
             return v;
         }
-        assert!(Instant::now() < deadline, "deadlock guard: nothing moved");
+        assert!(
+            Instant::now() < deadline,
+            "deadlock guard: `{what}` did not end in {HUNG:?}"
+        );
         std::thread::park_timeout(Duration::from_secs(1));
     }
 }

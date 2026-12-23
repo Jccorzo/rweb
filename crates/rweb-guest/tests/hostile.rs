@@ -6,11 +6,11 @@
 //! long it took. The clock the budgets are on is held, and runs only while a test waits for a
 //! call that never ends ([`out_of_time`]): a call that ends is never stopped for being slow.
 
+mod wait;
+
 use std::cell::RefCell;
-use std::future::Future;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::task::{Context, Poll, Wake, Waker};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use rweb_guest::WasmtimeEngine;
@@ -21,32 +21,10 @@ use rweb_runtime::guest::{
 use rweb_runtime::transport::{FetchError, Fetcher, LocalFuture, Request, Response};
 use rweb_runtime::{DefaultEmbedder, Runtime, RuntimeLimits};
 use rweb_view::NodeId;
+use wait::block_on;
 
 const ORIGIN: &str = "http://app.test";
 const TOGGLE: &str = include_str!("guests/toggle.wat");
-
-// ---- driving futures that other threads wake ------------------------------------------------
-
-struct Unpark(std::thread::Thread);
-
-impl Wake for Unpark {
-    fn wake(self: Arc<Self>) {
-        self.0.unpark();
-    }
-}
-
-/// Polls `f` on this thread, parking between polls until something wakes it.
-fn block_on<F: Future>(f: F) -> F::Output {
-    let mut f = std::pin::pin!(f);
-    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
-    let mut cx = Context::from_waker(&waker);
-    loop {
-        if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
-            return v;
-        }
-        std::thread::park();
-    }
-}
 
 // ---- a fetcher whose answers the test releases ----------------------------------------------
 

@@ -2,32 +2,11 @@
 //! engine: a module using every feature in the set compiles, and a module using any feature
 //! outside it is refused as invalid before any of its code runs.
 
-use std::future::Future;
-use std::sync::Arc;
-use std::task::{Context, Poll, Wake, Waker};
+mod wait;
 
 use rweb_guest::WasmtimeEngine;
 use rweb_runtime::guest::{GuestEngine, ModuleHash, StopReason, VerifiedModule};
-
-struct Unpark(std::thread::Thread);
-
-impl Wake for Unpark {
-    fn wake(self: Arc<Self>) {
-        self.0.unpark();
-    }
-}
-
-fn block_on<F: Future>(f: F) -> F::Output {
-    let mut f = std::pin::pin!(f);
-    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
-    let mut cx = Context::from_waker(&waker);
-    loop {
-        if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
-            return v;
-        }
-        std::thread::park();
-    }
-}
+use wait::block_on;
 
 /// A module with the contract's interface, `memory` as its memory declaration and `extra` at
 /// module level.

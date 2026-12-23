@@ -16,11 +16,12 @@ mod node;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
-use node::{NodeServer, block_on};
+use node::{NodeServer, block_on, first_line};
 use rweb::doc::Document;
 use rweb::guest::{PageArgs, PageError};
 use rweb::meta::{
@@ -576,6 +577,24 @@ fn check(seen: &[Seen]) {
         assert_eq!(s.phase, Some(GuestPhase::Running), "{}", s.step);
         assert_eq!(s.notice, None, "{}", s.step);
     }
+}
+
+#[test]
+fn a_server_s_first_line_is_read_and_one_that_never_comes_fails_the_test() {
+    let (said, mut says) = std::io::pipe().unwrap();
+    std::io::Write::write_all(&mut says, b"listening\nmore").unwrap();
+    // The writer stays: the reader is told of the line, not of an end.
+    assert_eq!(first_line(said, Duration::from_secs(60)), "listening\n");
+    drop(says);
+
+    let (silent, _writer) = std::io::pipe().unwrap();
+    let waits = || first_line(silent, Duration::ZERO);
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(waits)).unwrap_err();
+    let why = failed.downcast_ref::<String>().unwrap();
+    assert!(
+        why.starts_with("deadlock guard: the Node server's first line did not come"),
+        "{why}"
+    );
 }
 
 #[test]
