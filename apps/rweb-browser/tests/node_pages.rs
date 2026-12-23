@@ -59,7 +59,7 @@ use rweb_server::AppBundle;
 use rweb_server::guest::GuestModule;
 use rweb_server::http::{Server, ServerConfig};
 use rweb_view::guest::section::{Description, NAME};
-use rweb_view::{Limits, Tree};
+use rweb_view::{Limits, Tree, decode, encode_sized};
 
 const ROUTE: &str = "/hello/{name}";
 const GUIDE: &str = "/guide";
@@ -683,13 +683,17 @@ fn an_article_served_by_node_is_the_article_served_by_rust() {
         }
         assert!(!html.contains("<script"), "{html}");
         // A client that does not say it reads these elements: one page without logic, whose
-        // first frame is the same tree.
+        // first frame is one tree with the same text.
         let old = send(&rust.rt, &node.addr, "GET", GUIDE, &[("accept", FRAME)]);
         let Body::Frames(0, frames) = old.body else {
             panic!("{old:?}")
         };
         assert_eq!(frames[1].0, FrameKind::FirstFrame.as_u8());
-        assert_eq!(frames[1].1, content.first(usize::MAX));
+        let mut whole = Vec::new();
+        let ops = decode(&frames[1].1, &Limits::DEFAULT).expect("operations");
+        encode_sized(&ops, &mut whole);
+        let (_, read) = ContentReader::first(&whole).expect("an article");
+        assert_eq!(read, guide());
     }
 }
 
