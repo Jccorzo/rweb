@@ -31,6 +31,7 @@ pub mod page;
 pub mod scroll;
 pub mod tab;
 pub mod tabs;
+pub mod tip;
 pub mod urlbar;
 pub mod web;
 

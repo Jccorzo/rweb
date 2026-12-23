@@ -662,6 +662,7 @@ fn hand_module_showing(snapshot: &[u8], start: &str, input: &str) -> Vec<u8> {
             "/orders/{id}/delivery".into(),
             "/orders/{id}/about".into(),
             "/orders/{id}/items".into(),
+            "/orders/{id}/parcel".into(),
             "/archive".into(),
         ],
         build: orders_build(),
@@ -1186,17 +1187,119 @@ fn a_text_input_s_quiet_time_is_counted_by_the_runtime_s_clock() {
         let text = text.to_owned();
         drop(t.act(Action::Edit { node, text }).unwrap());
         assert!(!t.has_tasks(), "{at}");
-        assert_eq!(t.next_report(), Some(Duration::from_millis(300)), "{at}");
+        assert_eq!(t.next_due(), Some(Duration::from_millis(300)), "{at}");
     }
     now.set(Duration::from_millis(499));
-    assert!(t.report_due().is_none());
-    assert_eq!(t.next_report(), Some(Duration::from_millis(1)));
+    assert!(t.due().is_none());
+    assert_eq!(t.next_due(), Some(Duration::from_millis(1)));
     now.set(Duration::from_millis(500));
-    let tasks = t.report_due().expect("the report is due");
-    assert_eq!(t.next_report(), None);
+    let tasks = t.due().expect("the report is due");
+    assert_eq!(t.next_due(), None);
     assert!(finish(&mut t, tasks).is_none());
     assert!(told(&t));
-    assert!(t.report_due().is_none());
+    assert!(t.due().is_none());
+}
+
+#[test]
+fn a_dialog_needs_nothing_of_the_page_s_code_and_works_after_it_stopped() {
+    // A disclosure (2) of a dialog (3) with a button (4) in it, and a button (5) that it is over.
+    let batch = rweb_view::encode(
+        &rweb_view::parse_ops(
+            "create 1 box\nroot 1\n\
+             create 2 disclosure fallback=box\nset 2 key=\"ask\" toggles=\"sure\"\ninsert 1 0 2\n\
+             create 3 dialog fallback=box\nset 3 key=\"sure\"\ninsert 1 1 3\n\
+             create 4 button fallback=box\nset 4 key=\"no\" closes=true\ninsert 3 0 4\n\
+             create 5 button fallback=box\nset 5 key=\"go\" clickable=true\ninsert 1 2 5",
+        )
+        .unwrap(),
+    );
+    let mut record = vec![0x02];
+    leb(&mut record, batch.len());
+    record.extend_from_slice(&batch);
+    let module = hand_module_showing(
+        &record,
+        "(call $page) (i32.const 0)",
+        "(call $logs) (unreachable)",
+    );
+    let served = Served::start(offering(&support::server(), module));
+    let mut t = tab();
+    open(&mut t, &served, ACTIONS);
+    let open_now = |t: &mut BrowserTab| {
+        let (frame, _) = element(t);
+        let controls = frame.controls();
+        (controls.open_overlays().count(), controls.focus().node())
+    };
+    let node = |t: &mut BrowserTab, key: &str| Some(element(t).0.find(key).unwrap().node());
+    let opens_and_closes = |t: &mut BrowserTab| {
+        drop(t.click("ask").unwrap());
+        assert_eq!(open_now(t), (1, node(t, "no")));
+        drop(t.click("no").unwrap());
+        assert_eq!(open_now(t), (0, node(t, "ask")));
+        drop(t.click("ask").unwrap());
+        let dialog = node(t, "sure").unwrap();
+        drop(t.act(Action::Dismiss(dialog)).unwrap());
+        assert_eq!(open_now(t), (0, node(t, "ask")));
+    };
+    opens_and_closes(&mut t);
+    // What is behind it is not clicked, and the page has heard of nothing.
+    drop(t.click("ask").unwrap());
+    assert!(t.click("go").is_err());
+    drop(t.click("no").unwrap());
+    assert!(!t.has_tasks());
+    assert!(Snapshot::of(&t).console_lines().is_empty());
+
+    click(&mut t, "go");
+    assert!(matches!(t.guest_phase(), Some(GuestPhase::Stopped(_))));
+    opens_and_closes(&mut t);
+}
+
+#[test]
+fn a_page_s_timers_wait_while_its_tab_is_hidden() {
+    use rweb_view::guest::{Command, Request, encode_request};
+    // It asks for a timer that repeats as it starts, and logs each time it is called.
+    let batch = rweb_view::encode(&rweb_view::parse_ops("create 1 box\nroot 1").unwrap());
+    let mut record = vec![0x02];
+    leb(&mut record, batch.len());
+    record.extend_from_slice(&batch);
+    let ask = Request {
+        number: 1.try_into().unwrap(),
+        command: Command::StartTimer {
+            after_ms: 1000,
+            repeats: true,
+        },
+    };
+    encode_request(&mut record, &ask);
+    let module = hand_module_showing(
+        &record,
+        "(call $page) (i32.const 0)",
+        "(call $logs) (i32.const 0)",
+    );
+    let served = Served::start(offering(&support::server(), module));
+    let now = Rc::new(Cell::new(Duration::ZERO));
+    let clock = now.clone();
+    let runtime = runtime()
+        .with_guest_engine(Rc::new(WasmtimeEngine::with_time_held().unwrap()))
+        .with_clock(Rc::new(move || clock.get()));
+    let mut t = BrowserTab::new(Rc::new(runtime));
+    open(&mut t, &served, ACTIONS);
+    let second = Duration::from_secs(1);
+    let calls = |t: &BrowserTab| Snapshot::of(t).console_lines().len() / 2;
+    let comes = |t: &mut BrowserTab| {
+        let tasks = t.due().expect("it is due");
+        assert!(finish(t, tasks).is_none());
+    };
+    assert_eq!(t.next_due(), Some(second));
+    now.set(second);
+    comes(&mut t);
+    assert_eq!((calls(&t), t.next_due()), (1, Some(second)));
+    t.set_hidden(true);
+    now.set(second * 10);
+    assert_eq!(t.next_due(), None);
+    assert!(t.due().is_none());
+    t.set_hidden(false);
+    assert_eq!(t.next_due(), Some(Duration::ZERO));
+    comes(&mut t);
+    assert_eq!((calls(&t), t.next_due()), (2, Some(second)));
 }
 
 #[test]

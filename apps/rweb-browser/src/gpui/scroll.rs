@@ -81,6 +81,8 @@ struct State {
     /// A container holds more than it shows since this frame, or no longer does: whether Tab
     /// reaches it is decided when it is drawn next.
     stops: bool,
+    /// The dialog that is open: the keys move nothing outside it.
+    modal: Option<NodeId>,
 }
 
 /// Where the page shown is scrolled to, and what its last frame drew. Cheap to clone: every
@@ -100,7 +102,9 @@ impl PageScrolls {
 
     /// The page is `page` in this frame.
     pub(super) fn sync(&self, page: &PageFrame) {
-        let scrolls = &mut self.0.borrow_mut().scrolls;
+        let state = &mut *self.0.borrow_mut();
+        state.modal = page.controls().modal(page.tree());
+        let scrolls = &mut state.scrolls;
         scrolls.sync(page.tree(), page.hidden(), page.is_interactive());
     }
 
@@ -163,7 +167,7 @@ impl PageScrolls {
     /// moved.
     pub(super) fn key(&self, key: Key) -> bool {
         let state = &mut *self.0.borrow_mut();
-        let page = [AreaId::Page];
+        let page = [state.modal.map_or(AreaId::Page, AreaId::Node)];
         let within = state.focused.as_ref().map_or(&page[..], |f| &f.within);
         state.scrolls.key(key, within)
     }

@@ -113,7 +113,7 @@ use rweb_runtime::tab::{HeldRuns, NoGuest, TabError, TabState, View};
 use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{Diagnostic, PageId, Runtime, TabContext, TabHandle, TabId};
 use rweb_view::behaviour::Keystroke;
-use rweb_view::{Action, ControlKind, ControlValue, NodeId, RowRange, Tree};
+use rweb_view::{Action, ControlValue, NodeId, RowRange, Tree};
 use rweb_webview::surface::{Frame, NavigationRequest, SurfaceEvent};
 use rweb_webview::{
     BlockReason, Decision, FallbackRequest, Initiator, NavigationVerdict, RequestKind, SurfaceId,
@@ -881,7 +881,7 @@ impl BrowserTab {
     }
 
     /// Says whether the tab is hidden (another tab is in front, or its window is): a hidden
-    /// tab does nothing ahead.
+    /// tab does nothing ahead, and its page's timers wait until it is shown.
     pub fn set_hidden(&mut self, hidden: bool) {
         self.hidden = hidden;
     }
@@ -1977,19 +1977,18 @@ impl BrowserTab {
         framed.or_else(|| self.guest_page().map(|guest| guest.tree()))
     }
 
-    /// Whether node `node` of the page last drawn is a disclosure.
-    fn is_disclosure(&self, node: NodeId) -> bool {
-        self.drawn_tree().is_some_and(|tree| {
-            tree.get(node)
-                .is_some_and(|n| ControlKind::of(n.kind()) == Some(ControlKind::Disclosure))
-        })
+    /// Whether `action` on the page last drawn is one the browser carries out by itself
+    /// ([`Action::is_the_browsers`]).
+    fn does_itself(&self, action: &Action) -> bool {
+        self.drawn_tree()
+            .is_some_and(|tree| action.is_the_browsers(&tree))
     }
 
-    /// Opens or closes what disclosure `node` toggles. The browser does it by itself, so it does
-    /// it whatever became of the page's code: before it runs, while it runs and once it stopped,
-    /// or could not run. The page is told if it runs and asks to be.
-    fn disclose(&mut self, node: NodeId) -> Result<Tasks, Diagnostic> {
-        let action = Action::Toggle(node);
+    /// Carries out `action`, which [is the browser's](Self::does_itself): opens or closes a part of
+    /// the page, or moves the focus. It does so whatever became of the page's code: before it runs,
+    /// while it runs and once it stopped, or could not run. The page is told if it runs and asks to
+    /// be.
+    fn act_itself(&mut self, action: Action) -> Result<Tasks, Diagnostic> {
         let refused = |why: String| Diagnostic::general("view", why);
         let framed = {
             let cell = self.guest.borrow();
@@ -2053,8 +2052,8 @@ impl BrowserTab {
     /// [`BrowserTab::tasks_done`]). A node no longer in the page, or one without a handler, is
     /// a diagnostic and runs nothing.
     pub fn click_node(&mut self, node: NodeId) -> Result<Tasks, Diagnostic> {
-        if self.is_disclosure(node) {
-            return self.disclose(node);
+        if self.does_itself(&Action::Activate(node)) {
+            return self.act_itself(Action::Activate(node));
         }
         // A page whose guest could not run does nothing on a click, and queues none.
         if self.guest_failure().is_some() {
@@ -2138,10 +2137,8 @@ impl BrowserTab {
     /// past its bounds) is a diagnostic and changes nothing; the tasks the events wake, as a
     /// future for the window to drive.
     pub fn act(&mut self, action: Action) -> Result<Tasks, Diagnostic> {
-        if let Action::Toggle(node) | Action::Activate(node) = action
-            && self.is_disclosure(node)
-        {
-            return self.disclose(node);
+        if self.does_itself(&action) {
+            return self.act_itself(action);
         }
         if self.guest_failure().is_some() {
             let d =
@@ -2252,17 +2249,22 @@ impl BrowserTab {
         }
     }
 
-    /// How long from now the report that waits for its text input's quiet time is due
-    /// ([`GuestDriver::next_report`](rweb_runtime::guest::GuestDriver::next_report)); `None`
-    /// when none waits. The window has a timer for it, and calls [`BrowserTab::report_due`] when
-    /// it passes.
-    pub fn next_report(&self) -> Option<Duration> {
-        self.guest_page()?.driver().next_report()
+    /// How long from now something of the page is due
+    /// ([`GuestDriver::next_due`](rweb_runtime::guest::GuestDriver::next_due)): the report of a
+    /// text input after its quiet time, or one of the page's timers, which a hidden tab
+    /// ([`BrowserTab::set_hidden`]) has none of. `None` when nothing waits. The window has a timer
+    /// for it, and calls [`BrowserTab::due`] when it passes.
+    pub fn next_due(&self) -> Option<Duration> {
+        let page = self.guest_page()?;
+        page.driver().set_shown(!self.hidden);
+        page.driver().next_due()
     }
 
-    /// Hands the page the report that waited, if it is due, and returns the tasks that wakes.
-    pub fn report_due(&self) -> Option<Tasks> {
-        self.guest_page()?.driver().tick().then(|| self.tasks())
+    /// Hands the page what waited and is due, and returns the tasks that wakes.
+    pub fn due(&self) -> Option<Tasks> {
+        let page = self.guest_page()?;
+        page.driver().set_shown(!self.hidden);
+        page.driver().tick().then(|| self.tasks())
     }
 
     /// A batch of tasks of runtime tab `tab` ended with `result`: their diagnostics are kept
