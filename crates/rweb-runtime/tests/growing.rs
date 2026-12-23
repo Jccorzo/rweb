@@ -109,6 +109,28 @@ fn a_page_shows_from_its_first_part_and_grows_by_the_others() {
 }
 
 #[test]
+fn each_part_can_be_drawn_before_the_next_is_read_when_all_are_there() {
+    let server = Server::default();
+    let parts = content_parts("/long", &article(9), &[2, 5]);
+    server.answer("/long", Answer::frames(&parts.concat()));
+    let t = tab(&server, RuntimeLimits::DEFAULT);
+    let h = t.clone();
+    let mut nav = Box::pin(async move { h.navigate("/long").await });
+    let mut drawn = Vec::new();
+    for _ in 0..64 {
+        let done = poll_once(&mut nav).is_some();
+        if t.state_name() == "ready" {
+            drawn.push(shown(&t).0);
+        }
+        if done {
+            break;
+        }
+    }
+    drawn.dedup();
+    assert_eq!(drawn, [2, 5, 9]);
+}
+
+#[test]
 fn a_page_that_does_not_all_come_is_kept_with_why_and_is_loaded_again() {
     let bad_patch = {
         // A frame that says the first part again: not a patch that appends.

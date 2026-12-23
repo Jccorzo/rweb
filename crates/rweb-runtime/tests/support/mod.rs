@@ -327,7 +327,7 @@ impl GuestSpec {
 pub fn compress(bytes: &[u8]) -> Compressed {
     Compressed {
         uncompressed_len: bytes.len() as u32,
-        bytes: zstd::encode_all(bytes, 3).unwrap(),
+        bytes: zstd::bulk::compress(bytes, 3).unwrap(),
     }
 }
 

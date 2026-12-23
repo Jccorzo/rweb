@@ -53,6 +53,15 @@ fn flow<R>(
     })
 }
 
+/// Waits until `blocks` blocks of the article are in the document view.
+async fn arrived(h: &Harness, cx: &mut TestAppContext, blocks: usize) {
+    h.until(cx, "a part of the article", |w, cx| {
+        w.document_view()
+            .is_some_and(|d| d.read(cx).flow().block_count() == blocks)
+    })
+    .await;
+}
+
 /// Opens `/long`, whose parts the test sends.
 fn open_held(
     cx: &mut TestAppContext,
@@ -73,8 +82,7 @@ fn open_held(
 async fn the_first_part_of_a_long_article_is_drawn_while_the_rest_is_held(cx: &mut TestAppContext) {
     let (_, h, pipe, parts) = open_held(cx, &[40, 700]);
     pipe.push(&parts[1]);
-    h.until(cx, "the first part", |w, _| w.document_view().is_some())
-        .await;
+    arrived(&h, cx, 40).await;
     let (blocks, seen) = drawn(&h, cx);
     assert_eq!((blocks, seen.first()), (40, Some(&0)));
     assert!(seen.len() > 1, "{seen:?}");
@@ -93,11 +101,7 @@ async fn the_first_part_of_a_long_article_is_drawn_while_the_rest_is_held(cx: &m
     );
 
     pipe.push(&parts[2]);
-    let view = h.update(cx, |w, _| w.document_view().cloned().unwrap());
-    h.until_notified(cx, &view, "the second part", |w, cx| {
-        w.document_view().unwrap().read(cx).flow().block_count() == 700
-    })
-    .await;
+    arrived(&h, cx, 700).await;
     pipe.push(&parts[3]);
     pipe.push(&parts[4]);
     h.ready(cx).await;
@@ -112,12 +116,10 @@ async fn the_place_the_matches_and_the_selection_hold_while_an_article_grows(
 ) {
     let (_, h, pipe, parts) = open_held(cx, &[120, 700]);
     pipe.push(&parts[1]);
-    h.until(cx, "the first part", |w, _| w.document_view().is_some())
-        .await;
-    h.frame(cx, |_, _| ());
+    arrived(&h, cx, 120).await;
 
     // A match of the first part, a selection from its last block, and a scroll away from both.
-    h.update(cx, |w, cx| w.find_text("parcel", cx));
+    h.update(cx, |w, cx| w.find_text("Parcel", cx));
     assert_eq!(find(&h, cx), (1, Some(0)));
     flow(&h, cx, |d| {
         let f = d.flow_mut();
@@ -129,11 +131,7 @@ async fn the_place_the_matches_and_the_selection_hold_while_an_article_grows(
     assert!(place.block > 0);
 
     pipe.push(&parts[2]);
-    let view = h.update(cx, |w, _| w.document_view().cloned().unwrap());
-    h.until_notified(cx, &view, "the second part", |w, cx| {
-        w.document_view().unwrap().read(cx).flow().block_count() == 700
-    })
-    .await;
+    arrived(&h, cx, 700).await;
     assert_eq!(drawn(&h, cx), (700, seen.clone()), "nothing moved");
     assert_eq!(flow(&h, cx, |d| d.flow().anchor()), place);
     assert_eq!(find(&h, cx), (7, Some(0)), "and the match is the same one");
@@ -146,7 +144,7 @@ async fn the_place_the_matches_and_the_selection_hold_while_an_article_grows(
     let line = |i: usize| rweb_flow::flat::FlatBlock::new(&article().blocks[i]).text;
     assert!(copied.starts_with(&line(119)), "{copied}");
     assert!(copied.contains(&line(120)), "{copied}");
-    assert!(copied.trim_end().ends_with("Box "), "{copied}");
+    assert!(copied.ends_with("Box "), "{copied}");
 
     // So does find: the next match is in the second part.
     h.frame(cx, |w, cx| w.click("find-next", cx));
@@ -224,11 +222,7 @@ async fn going_back_to_an_article_waits_for_the_place_it_was_left_at(cx: &mut Te
         h.update(cx, |w, cx| w.back(cx));
         pipe.push(&parts[0]);
         pipe.push(&parts[1]);
-        h.until(cx, "the first part", |w, cx| {
-            w.document_view()
-                .is_some_and(|d| d.read(cx).flow().block_count() == 40)
-        })
-        .await;
+        arrived(&h, cx, 40).await;
         assert_eq!(flow(&h, cx, |d| d.flow().anchor().block), 0, "not there");
         if scrolls {
             flow(&h, cx, |d| d.flow_mut().scroll_by(Lu::whole_px(300)));
