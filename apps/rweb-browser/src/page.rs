@@ -37,6 +37,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use rweb_view::behaviour::StateStyle;
+use rweb_view::control::takes_clicks;
 use rweb_view::vocab::{self, Align, Cursor, Role, State};
 use rweb_view::{
     BatchKind, ControlKind, ControlValue, Controls, Element, Limits, Node, NodeId, NodeKind, Props,
@@ -196,9 +197,9 @@ impl<'a> PageBox<'a> {
         self.props().label()
     }
 
-    /// Whether it has a click handler.
+    /// Whether the user can click it.
     pub fn clickable(&self) -> bool {
-        self.props().clickable() == Some(true)
+        self.tree.get(self.id).is_some_and(takes_clicks)
     }
 
     /// How it is drawn.

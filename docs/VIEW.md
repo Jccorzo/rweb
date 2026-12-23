@@ -435,9 +435,10 @@ The other properties carry the rest of a node: `key` (the author's `.id(..)`), `
 (`.aria_label(..)`), `clickable` (a click handler) and `role` (`button` for something clickable,
 `alert` for a failure shown in place). `style::element_props(kind, styles, key, label,
 clickable)` gives all of a node's properties, and `style::failure(message)` the description of
-a failure in place: a box with the `alert` role around its text. A node with a click handler is
-`clickable` with the `button` role whether or not it has a key. Every producer of today's
-surface uses these, so they agree on the bytes.
+a failure in place: a box with the `alert` role around its text. A box or button with a click
+handler is `clickable` with the `button` role whether or not it has a key; on any other element the
+handler is none (section 14). Every producer of today's surface uses these, so they agree on the
+bytes.
 
 ## 10. Text forms
 
@@ -995,6 +996,10 @@ carries; a radio group's chooses none.
 | opens or closes a disclosure | a `change` when its `report` is `done` or `edit` | it is disabled |
 | activates a button that `submits` | its form's `submit` | it is disabled or pending |
 | activates another button, or a box, that is `clickable` | a `click` | a button is disabled or pending |
+
+Nothing but a box and a button, or an unknown element drawn as one of them, sends a `click`,
+whatever its `clickable` says: a form is submitted, a control changed, a link followed by the
+browser, and text is part of the box around it. A page takes no other (`docs/GUEST.md`, section 2).
 
 A text input whose `report` is `submit` (the default) sends its value only in its form's
 `submit`. A `submit` carries every control of the form that has a name, in tree order, disabled

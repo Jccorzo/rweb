@@ -259,13 +259,13 @@ test("an event the view does not take as it is now is dropped, and nothing ends"
   assert.deepEqual(done, ["once", "short", "check", "size"]);
 });
 
-test("a link, an image and text are no nodes to click, whatever a client says", async () => {
+test("a link, an image, a form and text are no nodes to click, whatever a client says", async () => {
   const seen: string[] = [];
   const click = (key: string) => (n: number) => {
     seen.push(key);
     return n + 1;
   };
-  const keys = ["title", "words", "bold", "next", "dot", "card"];
+  const keys = ["title", "words", "bold", "next", "dot", "card", "entry"];
   const w = world(
     livePage({
       route: "/",
@@ -277,6 +277,7 @@ test("a link, an image and text are no nodes to click, whatever a client says", 
           paragraph({ key: "words", clickable: true }, text("See "), strong("the", { key: "bold", clickable: true }), link("next", { key: "next", href: `/orders?page=${n}`, clickable: true })),
           image("A dot", { key: "dot", src: "/dot.png", image_width: 4, image_height: 3, clickable: true }),
           link_box({ key: "card", href: "/", clickable: true }, text("Home")),
+          form({ key: "entry", clickable: true }, button({ submits: true }, text("Send"))),
         ),
       on: { click: Object.fromEntries(["all", ...keys].map((k) => [k, click(k)])) },
     }),

@@ -44,7 +44,7 @@ use crate::event::Event;
 use crate::limits::Limits;
 use crate::op::{NodeId, Op, PropEntry, decode_located};
 use crate::produce::BatchKind;
-use crate::tree::{Applied, NodeKind, Tree};
+use crate::tree::{Applied, Node, NodeKind, Tree};
 use crate::vocab::{Element, Prop, Report, Value};
 use crate::wire::{Reader, len_u32, put_uleb};
 
@@ -1234,9 +1234,7 @@ impl Controls {
             Action::Activate(node) | Action::Enter(node) => {
                 let sends = match &action {
                     Action::Activate(_) => tree.get(*node).is_some_and(|n| {
-                        n.kind() == NodeKind::Known(Element::Button)
-                            || (n.props().clickable() == Some(true)
-                                && ControlKind::of(n.kind()).is_none())
+                        n.kind() == NodeKind::Known(Element::Button) || takes_clicks(n)
                     }),
                     _ => submitter(tree, *node).is_some(),
                 };
@@ -1610,7 +1608,7 @@ impl Controls {
             kind if ControlKind::of(kind).is_some_and(ControlKind::is_on_off) => {
                 self.toggle(tree, node)
             }
-            _ if p.clickable() == Some(true) => Ok(vec![Event::Click { node }]),
+            _ if takes_clicks(n) => Ok(vec![Event::Click { node }]),
             _ => Ok(Vec::new()),
         }
     }
@@ -1758,7 +1756,15 @@ pub fn focusable(tree: &Tree, id: NodeId) -> bool {
     }
     ControlKind::of(n.kind()).is_some()
         || n.kind() == NodeKind::Known(Element::Button)
-        || (p.clickable() == Some(true) && n.kind() == NodeKind::Known(Element::Box))
+        || takes_clicks(n)
+}
+
+/// Whether the user clicks `n`: it is drawn as a box or a button, and is `clickable`. The one
+/// rule of what sends a `click`, for who draws the page and who runs it: a form is submitted,
+/// a control changed and a link followed, whatever a page says of clicks on them.
+pub fn takes_clicks(n: &Node) -> bool {
+    let clicked = matches!(n.kind().drawn(), Some(Element::Box | Element::Button));
+    clicked && n.props().clickable() == Some(true)
 }
 
 /// The form node `id` is in: its nearest form ancestor.
@@ -1823,7 +1829,7 @@ fn submitter_in(tree: &Tree, form: NodeId) -> Option<NodeId> {
 ///
 /// | Event | Taken when |
 /// |---|---|
-/// | `click` | the node is `clickable`, and no button that is disabled or pending |
+/// | `click` | the node is one the user clicks ([`takes_clicks`]), and no button that is disabled or pending |
 /// | `value` | the node is a text input the user can type in, its text one the input can hold, its count no lower than the tree's |
 /// | `change` | the node is another control the user can use, for a disclosure one that asks for reports, its state one of its own (no disabled option), its count no lower than the tree's |
 /// | `submit` | the node is a form with a submitting button that is neither disabled nor pending |
@@ -1837,11 +1843,10 @@ pub fn taken(tree: &Tree, event: Event) -> Option<Event> {
     let usable = props.disabled() != Some(true) && props.read_only() != Some(true);
     match event {
         Event::Click { node } => {
-            let kind = tree.get(node)?.kind();
-            let off = kind == NodeKind::Known(Element::Button)
+            let n = tree.get(node)?;
+            let off = n.kind() == NodeKind::Known(Element::Button)
                 && (props.disabled() == Some(true) || props.pending() == Some(true));
-            (props.clickable() == Some(true) && ControlKind::of(kind).is_none() && !off)
-                .then_some(Event::Click { node })
+            (takes_clicks(n) && !off).then_some(Event::Click { node })
         }
         Event::Value { node, edits, value } => {
             let value = ControlValue::Text(value);

@@ -17,7 +17,7 @@
       "10": "the button that removes that item",
       "14": "the text `Bread`, the second item's name",
       "15": "the button that removes that item",
-      "17": "the form, whose submitting button is node 19",
+      "17": "the form, whose submitting button is node 19; it has a handler of clicks too, which would count one more",
       "18": "its one control: a text input named `name`, empty, of at most 40 characters (`max_length`), which reports with the form",
       "21": "a button that empties the basket",
       "31": "a disclosure with `report` `edit`, closed, which shows and hides the text of node 33",
@@ -408,6 +408,15 @@
         {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test:80"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true}},
         {"name": "the scheme's own port, not written", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 1 times"]},
         {"name": "the same under the other scheme", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "https://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 403}}
+      ]
+    },
+    {
+      "name": "a click on what is not clicked",
+      "about": "A box or a button is clicked when it is `clickable` (docs/VIEW.md, section 14). A form is not, whatever handlers its page gives it, and neither is a control.",
+      "steps": [
+        {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true}},
+        {"name": "a click on the form", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010111"}, "answer": {"status": 200, "records": ["quiet"]}, "shows": ["Clicked 0 times"]},
+        {"name": "on its input, on the text of the button, and on the button", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0409010112010105010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 1 times"]}
       ]
     }
   ]

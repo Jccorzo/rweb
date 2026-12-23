@@ -54,6 +54,7 @@ use rweb_flow::flat::style as text_style;
 use rweb_flow::gpui::{TextView, TextViews};
 use rweb_flow::units::Lu;
 use rweb_view::behaviour::{Shortcut, StateStyle};
+use rweb_view::control::takes_clicks;
 use rweb_view::{Action, ControlValue, Element, Node, NodeId, Tree};
 
 use super::images::{Look, PageImages};
@@ -920,7 +921,7 @@ impl Page<'_> {
         let tab = self.tab;
         let d = styled(div(), s);
         let p = n.props();
-        let clickable = p.clickable() == Some(true);
+        let clickable = takes_clicks(n);
         let label = p.label();
         let looks = StateLooks::of(n);
         // A box with an id is findable by it; a box without one gets its node as its GPUI id
@@ -1085,7 +1086,7 @@ pub(super) enum Holds {
 /// fields' to say ([`PageInputs::focused`]).
 pub(super) fn holds_focus(n: &Node) -> Option<Holds> {
     match draw(n) {
-        Draw::Box(_) if n.props().clickable() == Some(true) => Some(Holds::Itself),
+        Draw::Box(_) if takes_clicks(n) => Some(Holds::Itself),
         Draw::Link { .. }
         | Draw::Button { .. }
         | Draw::Disclosure { .. }

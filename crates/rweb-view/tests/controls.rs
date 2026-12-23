@@ -1,12 +1,12 @@
 //! Who owns a control's value (`docs/VIEW.md`, section 14): the user's state against the
 //! producer's writes, decided in one place ([`Controls`]), and what the user's actions send.
 
-use rweb_view::control::{submitter, taken};
+use rweb_view::control::{focusable, submitter, taken};
 use rweb_view::vocab::Report;
 use rweb_view::{
     Action, BatchKind, ControlError, ControlValue, Controls, Desc, DescContent, Element, ErrorKind,
     Event, Field, Focus, Left, Limits, NodeId, NodeKind, Op, Producer, Prop, Props, RowRange, Tree,
-    Value, Write, decode_events, encode_events, parse_ops,
+    Value, Write, decode_events, encode, encode_events, parse_ops,
 };
 
 fn props(entries: &[(Prop, Value)]) -> Props {
@@ -1306,6 +1306,57 @@ fn node_of(tree: &Tree, key: &str) -> NodeId {
 
 fn text(t: &str) -> ControlValue {
     ControlValue::Text(t.to_owned())
+}
+
+#[test]
+fn a_box_and_a_button_are_clicked_and_nothing_else_is() {
+    let mut tree = Tree::new();
+    let ops = "create 1 box
+         create 2 box
+         create 3 button fallback=box
+         create 4 ?2000 fallback=box
+         create 5 form fallback=box
+         create 6 paragraph fallback=box
+         create 7 scroll fallback=box
+         create 8 image fallback=text
+         set 8 src=\"/a.png\" image_width=1 image_height=1
+         create 9 list fallback=box
+         set 9 total_rows=0 row_height=20
+         create 10 text
+         create 11 radio_group fallback=box
+         create 12 ?2001
+         insert 1 0 2
+         insert 1 1 3
+         insert 1 2 4
+         insert 1 3 5
+         insert 1 4 6
+         insert 1 5 7
+         insert 1 6 8
+         insert 1 7 9
+         insert 1 8 10
+         insert 1 9 11
+         insert 1 10 12
+         root 1";
+    let clickable: String = (2..=12)
+        .map(|n| format!("\nset {n} clickable=true"))
+        .collect();
+    let batch = encode(&parse_ops(&format!("{ops}{clickable}")).unwrap());
+    tree.apply_snapshot(&batch, &Limits::DEFAULT).unwrap();
+    let id = |n: u32| NodeId::new(n).unwrap();
+    let mut controls = Controls::new();
+    for n in 2..=12 {
+        let click = Event::Click { node: id(n) };
+        // A box, a button, and what is drawn as one.
+        let clicked = n <= 4;
+        let sent = controls.act(&tree, Action::Activate(id(n)), &Limits::DEFAULT);
+        let expected: Vec<Event> = clicked.then_some(click.clone()).into_iter().collect();
+        assert_eq!(sent, Ok(expected), "node {n}");
+        assert_eq!(taken(&tree, click.clone()), clicked.then_some(click));
+        let early = Controls::waiting().act(&tree, Action::Activate(id(n)), &Limits::DEFAULT);
+        assert_eq!(early.is_err(), clicked, "node {n}: {early:?}");
+        // The radio group takes the focus as the control it is.
+        assert_eq!(focusable(&tree, id(n)), clicked || n == 11, "node {n}");
+    }
 }
 
 #[test]

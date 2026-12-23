@@ -94,6 +94,8 @@ export const basket = livePage<Basket>({
   on: {
     click: {
       "add-one": (s) => ({ ...s, count: s.count + 1 }),
+      // A form is not clicked (its button and Enter submit it): this never runs.
+      "new-item": (s) => ({ ...s, count: s.count + 1 }),
       // Which row: the key of the row the button is in.
       remove: (s, e) => ({ ...s, items: s.items.filter((item) => !e.keys.includes(`item-${item.id}`)) }),
       // Checked for the request that carries this click. Who loaded the page does not count.

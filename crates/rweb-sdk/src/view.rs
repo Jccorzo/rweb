@@ -191,24 +191,10 @@ fn has_text(kind: Kind) -> bool {
     element_of(kind).content() == Content::Text
 }
 
-/// Whether a click handler on `kind` is one: text, an image, a link, a disclosure, a scroll box
-/// and a list and its parts send no clicks.
+/// Whether a click handler on `kind` is one: a box and a button are clicked
+/// ([`rweb_view::control::takes_clicks`]), and nothing else is.
 fn takes_clicks(kind: Kind) -> bool {
-    !(kind.holds_runs()
-        || matches!(
-            kind,
-            Kind::Strong
-                | Kind::Emphasis
-                | Kind::Code
-                | Kind::Link
-                | Kind::Image
-                | Kind::LinkBox
-                | Kind::Disclosure
-                | Kind::Scroll
-                | Kind::List
-                | Kind::Row
-                | Kind::ListRest
-        ))
+    matches!(kind, Kind::Box | Kind::Button)
 }
 
 /// Recurses at most `limits.max_depth` calls deep: the budget refuses a deeper node first.

@@ -102,6 +102,7 @@ fn basket(_: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, PageEr
             )
     });
     let (add_one, add_item, empty) = (state.clone(), state.clone(), state.clone());
+    let not_clicked = state.clone();
     let needs = state.clone();
     let before = shown.before.rows(BEFORE).map(|i| {
         row(i)
@@ -123,6 +124,13 @@ fn basket(_: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, PageEr
                     s.next += 1;
                     s.problem = None;
                 }
+                cx.notify();
+            });
+        })
+        // A form is not clicked: this never runs.
+        .on_click(move |_, _, cx| {
+            not_clicked.update(cx, |s, cx| {
+                s.count += 1;
                 cx.notify();
             });
         })

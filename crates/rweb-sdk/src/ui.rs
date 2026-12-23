@@ -1047,7 +1047,8 @@ impl Div {
         Some(list_rest().child(says))
     }
 
-    /// Calls `handler` when the box is clicked.
+    /// Calls `handler` when the box or button is clicked. Nothing else is: a form is submitted, a
+    /// control changed, a link followed, and a handler of clicks on one of them never runs.
     pub fn on_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,

@@ -1029,3 +1029,6 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `sdk/zig`: a page's `click` was called for every click, also one on a node that is gone, is not
   clickable, or is a button that is disabled or pending. It hears of the clicks its tree takes, as the
   other SDKs' pages do (`docs/GUEST.md`, section 2).
+- `rweb-view` and `rweb-sdk`: a form with a click handler was clicked where a Rust producer drew it, and
+  not where the TypeScript one did. A box and a button are what the user clicks, and nothing else is
+  (`docs/VIEW.md`, section 14): `rweb_view::control::takes_clicks` is the rule.
