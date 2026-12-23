@@ -59,8 +59,8 @@ use crate::mount::Mount;
 use crate::platform::{Method, Platform, StreamAnswer, WebRequest, WebResponse, check_module};
 use crate::shell::Shell;
 
-/// The one item of the tab's session storage where a page that is loaded again leaves what it has
-/// to say ([`crate::again`]).
+/// The property of the state of the tab's history entry where a page that is loaded again leaves
+/// what it has to say ([`crate::again`]). The loader takes it away when no shell starts.
 const KEPT: &str = "rweb-kept";
 
 /// The page, as `boot.js` holds it.
@@ -348,17 +348,17 @@ impl Platform for WebPlatform {
     }
 
     fn keep(&self, text: &str) -> bool {
-        let Ok(Some(storage)) = self.window.session_storage() else {
-            return false;
-        };
-        storage.set_item(KEPT, text).is_ok()
+        let state = Object::new();
+        set_prop(&state, KEPT, &text.into());
+        let history = self.window.history();
+        history.is_ok_and(|h| h.replace_state(&state, "").is_ok())
     }
 
     fn take_kept(&self) -> Option<String> {
-        let storage = self.window.session_storage().ok()??;
-        let text = storage.get_item(KEPT).ok()??;
-        // What cannot be taken away is not used: every later page would find it.
-        storage.remove_item(KEPT).ok()?;
+        let history = self.window.history().ok()?;
+        let text = get_prop(&history.state().ok()?, KEPT).as_string()?;
+        // What cannot be taken away is not used: every later load of the entry would find it.
+        history.replace_state(&JsValue::NULL, "").ok()?;
         Some(text)
     }
 

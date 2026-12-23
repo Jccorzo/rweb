@@ -91,8 +91,9 @@ pub trait Platform {
     /// The page's address: its path and query.
     fn address(&self) -> String;
 
-    /// Keeps `text` for the page that is loaded after this one in the browser tab, whole, in place
-    /// of what was kept. Returns `false`, keeping nothing, when the browser does not.
+    /// Keeps `text`, whole, in place of what was kept, for the page that [`Platform::reload`]
+    /// brings: with this visit to the address, so no other visit finds it, also when that load
+    /// brings another page or none. Returns `false`, keeping nothing, when the browser does not.
     fn keep(&self, text: &str) -> bool;
 
     /// Takes away what the page before kept.

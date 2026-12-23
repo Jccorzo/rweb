@@ -162,10 +162,10 @@ timer, and the DOM.
 | The server no longer has the page (`410`: it restarted, or the page was idle too long) | The page is loaded again, once, and the new one says that it was started again, and holds what the user had entered in the old one. When the server does not have that one either, it stays, not interactive, with a notice. |
 | The user leaves the page | The server is told, best effort (a `keepalive` request as the browser hides the page); one that is not told lets the page go after its idle bound. Shown again from the browser's memory, the page is loaded again, with what the user had entered. |
 
-"Once" is once per navigation: the page that is loaded again finds word of it in the tab's session
-storage and takes it away, so a later load by the user starts anew. In a browser that keeps no
-session storage such a page is not loaded again at all, since a second time could not be told
-from the first.
+"Once" is once per navigation: the page that is loaded again finds word of it in the state of its
+entry in the tab's history and takes it away, so a later load by the user starts anew. When a
+browser keeps no such word the page is not loaded again at all, since a second time could not be
+told from the first.
 
 **What the user entered** outlives the document. The shell loads a page again for three reasons: its
 server lost it, it was left and is shown again from the browser's memory (where nothing runs it any
@@ -175,12 +175,17 @@ word for it (`again::Handover`):
 
 - what it holds is why the page is loaded again, the address, and what the user entered
   (`Controls::entered`: the controls they changed, in their forms, with what each shows, and the
-  text an input method still holds), at most 1 MiB of it. It is one item of the session storage,
-  written at once and right before the load, and never when the page is left in any other way;
-- the next page of the tab that has the shell takes it away as it starts, whatever becomes of it. It
-  uses it when the address is its own, and reads it as anything that comes from outside: its size,
-  its form, and the snapshot in it within the view format's limits. Anything else is a line in the
-  console;
+  text an input method still holds), at most 1 MiB of it. It is the state of the page's entry in the
+  tab's history (`history.state`), written at once and right before the load, and never when the
+  page is left in any other way;
+- the page that comes takes it away as its shell starts, whatever becomes of it, and the loader does
+  when no shell can. The shell uses it when the address is its own, and reads it as anything that
+  comes from outside: its size, its form, and the snapshot in it within the view format's limits.
+  Anything else is a line in the console;
+- it goes with that one visit. When the load is led to another address (a sign-in, say), the browser
+  clears it. When the load fails, or the address answers with a page that has no shell, it is there
+  for the same load made again (the user presses reload, or comes back by the history), and nowhere
+  else: no other page finds it, and no later visit to the address;
 - each value goes to the control of the new page with the same form, kind and name
   (`Controls::restarted_from`, the rule the rweb browser follows: `docs/VIEW.md`, section 14, "A
   page started again"), before the page is live, and the page hears of it as of anything typed
@@ -193,15 +198,13 @@ word for it (`again::Handover`):
 What the user opened or closed (a disclosure) goes along in the same word, and stays so in the new
 page. It is nothing they entered: no notice speaks of it.
 
-A page that cannot leave word (the browser keeps no session storage, or there is too much of it) is
+A page that cannot leave word (the browser does not keep it, or there is too much of it) is
 not loaded again when the user had entered something: it stays, not interactive, with everything in
 view but what they closed, which they can still open, and a notice asks the user to copy it. When
 they had only opened or closed something, it is loaded again without. A page whose guest is out of date goes on running.
 
-Two things are lost all the same. When the address answers with a page that has no shell (a sign-in,
-say), the word waits in the storage until the tab's next page with one, and is dropped if that is
-another. And what the page wrote in a control the user never touched is not kept: it is the new
-page's to say.
+Two things are lost all the same: what the user entered, when the load is led to another address;
+and what the page wrote in a control the user never touched, which is the new page's to say.
 
 **One instance for each view.** The request for the stream costs the server an instance, so a page
 view makes it once, and one holder at a time answers for what it makes: the loader, until it hands
@@ -583,15 +586,16 @@ takes nothing that was on its way; that what is typed while an answer is held st
 goes up once, in its first report's place; that no request is over the size every server takes,
 the rest going with the next, in order. For a page that is loaded again, of either kind: that every
 control of the form shows what the user had entered before the page is live, and its server or guest
-hears of it; that it is in the storage only between the two pages; that what was typed in the new
+hears of it; that it is kept only between the two pages; that what was typed in the new
 page first stays; that what has no place is said, also by a page that stopped or never started; that
-a page which cannot keep it stays; and that what is in the storage is not used for another address,
+a page which cannot keep it stays; and that what is kept is not used for another address,
 nor when it is not written as the shell writes it. And that a form too large to submit is said in the
 page. The shell's state and the DOM
 model have unit tests; the rules both clients share are tested in
 `crates/rweb-host/tests/server_page.rs`. What the loader does with the stream it asks for (one
 request, read only as far as the name; handed over once; given up when the shell fails, or the page
-is left before or after the name is in), and when it has the shell look at a page that scrolls, is
+is left before or after the name is in), that it takes away what the page before left when the shell
+fails, and when it has the shell look at a page that scrolls, is
 tested in Node, with the browser's objects in the test's
 hand: `node --test apps/rweb-wasm-shell/js/boot.test.mjs`. The server's side is tested in `crates/rweb-server/tests/guest_module.rs`
 and `examples/orders/tests/shell.rs`; the TypeScript server's in `sdk/typescript/test/shell.test.ts`,
@@ -629,8 +633,10 @@ server it checks that text typed before the page is live, and while the check ho
 as typed with the caret after it, and goes up once; that Enter submits once, the server's answer
 says what is missing, and the form filled in while another answer is held saves; that a text too
 long for its input goes back with a notice; and that the form started again, and the form left and
-gone back to, are empty before the shell is in and as they were filled in after, with nothing left in
-the storage and nothing submitted by itself, and work. On the page of an order's items, run by its
+gone back to, are empty before the shell is in and as they were filled in after, with nothing kept
+any more and nothing submitted by itself, and work; and that, when the load that starts the form
+again fails, no other visit to its address finds what was entered, and that load does once it is
+made again. On the page of an order's items, run by its
 guest and driven by its server, it checks what the
 browser carries out by itself, with a clock of the check's own for the quiet time: that a button
 looks as declared under the pointer, pressed, focused and disabled, and a disclosure opens and closes

@@ -37,9 +37,9 @@
 //!
 //! **What the user entered outlives the document**, whatever the page is loaded again for: it is in
 //! that word, the page that comes puts it in its own controls by the rule of
-//! [`Controls::restarted`], and it says what has no place there. A page that cannot leave it (no
-//! session storage, or too much) is not loaded again: it stays as it is, with what was entered in
-//! view, and says so.
+//! [`Controls::restarted`], and it says what has no place there. A page that cannot leave it (the
+//! browser keeps nothing, or there is too much) is not loaded again: it stays as it is, with what
+//! was entered in view, and says so.
 //!
 //! The takeover follows the rweb browser's rules: when the guest's first snapshot is the frame
 //! the page shows, nothing is redrawn and the clicks that waited are delivered once, in order
@@ -1487,8 +1487,8 @@ fn say(inner: &Inner) {
 }
 
 /// The server that runs the page no longer has it: the page is loaded again, once per
-/// navigation (`false` when it was already, or cannot be: without a session storage, a second time
-/// could not be told from the first, and what the user entered would be lost).
+/// navigation (`false` when it was already, or cannot be: in a browser that keeps nothing, a
+/// second time could not be told from the first, and what the user entered would be lost).
 fn restart(inner: &Inner) -> bool {
     let again = inner.state.borrow().again().is_some_and(|a| a.gone);
     let first = !again && keep_entered(inner, true);

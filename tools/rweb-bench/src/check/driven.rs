@@ -860,7 +860,7 @@ pub fn form(c: &mut Chrome, base: &str) -> Vec<Outcome> {
     if !loaded_ok {
         return out;
     }
-    let checks: [(&'static str, Check); 6] = [
+    let checks: [(&'static str, Check); 7] = [
         (
             "text typed before such a form is live stays as typed, and its server hears of it once",
             typed_before_live,
@@ -887,8 +887,13 @@ pub fn form(c: &mut Chrome, base: &str) -> Vec<Outcome> {
         ),
         (
             "left for another page and gone back to, it keeps what was entered, which was in the \
-             tab's storage only on the way",
+             tab's history only on the way",
             gone_back_to,
+        ),
+        (
+            "when the load that starts it again fails, no other visit to its address finds what was \
+             entered, and that load does once it is made again",
+            not_loaded_again,
         ),
     ];
     for (name, check) in checks {
@@ -1017,13 +1022,13 @@ const LATE: &str = "document.readyState === 'complete' && typeof __rwebDriven.la
 /// with the form as Chrome shows it: empty. Then the shell comes in, and fills it in.
 fn as_filled_in(c: &mut Chrome, said: &str) -> Result<()> {
     let read = format!(
-        "JSON.stringify([{TEXTS}, Object.keys(sessionStorage), \
+        "JSON.stringify([{TEXTS}, Object.keys(history.state ?? {{}}), \
          performance.getEntriesByType('navigation')[0].type])"
     );
     let seen = c.evaluate(&read, Instant::now() + WAIT)?;
     if seen.as_str() != Some("[\"|\",[\"rweb-kept\"],\"reload\"]") {
         return Err(Error::new(format!(
-            "before the shell, the texts, the storage and the load are {seen}"
+            "before the shell, the texts, what was kept and the load are {seen}"
         )));
     }
     run(c, "__rwebDriven.late()")?;
@@ -1032,11 +1037,11 @@ fn as_filled_in(c: &mut Chrome, said: &str) -> Result<()> {
         "{TEXTS} === 'Grace|Ring once.' \
          && __rwebKey('window').querySelector('input').checked \
          && (document.querySelector('.rweb-notice')?.textContent ?? '') === {} \
-         && sessionStorage.length === 0",
+         && history.state === null && sessionStorage.length === 0",
         json!(said)
     );
     expect(&c.evaluate(&shown, Instant::now() + WAIT)?, || {
-        "the form is not as it was filled in, a notice is another, or the storage is not empty"
+        "the form is not as it was filled in, a notice is another, or something is still kept"
             .into()
     })?;
     // Its server hears of what it asked to hear of; nothing is submitted.
@@ -1074,4 +1079,52 @@ fn gone_back_to(c: &mut Chrome, base: &str) -> Result<()> {
     let here = document(c)?;
     back(c, &format!("performance.timeOrigin > {here} && {LATE}"))?;
     as_filled_in(c, "")
+}
+
+/// The browser has a network, or none.
+fn online(c: &mut Chrome, online: bool) -> Result<()> {
+    let conditions = json!({
+        "offline": !online,
+        "latency": 0,
+        "downloadThroughput": -1,
+        "uploadThroughput": -1,
+    });
+    let method = "Network.emulateNetworkConditions";
+    c.call(method, conditions, Instant::now() + WAIT).map(drop)
+}
+
+fn not_loaded_again(c: &mut Chrome, base: &str) -> Result<()> {
+    filled_in(c, base)?;
+    forget(c)?;
+    // The server's word that it no longer has the page is in; the load it leads to finds no network.
+    run(c, "__rwebDriven.hold()")?;
+    press(c, "save")?;
+    wait_for(c, "__rwebDriven.held.back")?;
+    online(c, false)?;
+    let before = document(c)?;
+    let failed = run(c, "__rwebDriven.held.go()")
+        .and_then(|()| next_document(c, before, "location.protocol === 'chrome-error:'"));
+    online(c, true)?;
+    failed?;
+    // A page without the shell, then the form as anybody finds it.
+    away(c, base)?;
+    load(c, &format!("{base}/orders/3/delivery?late"), LATE)?;
+    run(c, "__rwebDriven.late()")?;
+    wait_for(c, QUIET)?;
+    let shown = format!("{TEXTS} === '|' && document.querySelector('.rweb-notice') === null");
+    expect(&c.evaluate(&shown, Instant::now() + WAIT)?, || {
+        "another visit found what was entered".into()
+    })?;
+    let before = document(c)?;
+    run(c, "history.go(-2)")?;
+    next_document(c, before, LATE)?;
+    run(c, "__rwebDriven.late()")?;
+    wait_for(c, QUIET)?;
+    expect(
+        &c.evaluate(
+            &format!("{TEXTS} === 'Grace|Ring once.'"),
+            Instant::now() + WAIT,
+        )?,
+        || "the load that was made again did not find what was entered".into(),
+    )
 }

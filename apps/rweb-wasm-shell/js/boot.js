@@ -315,17 +315,26 @@ addEventListener("pagehide", () => {
 });
 addEventListener("pageshow", (event) => event.persisted && page && page.show());
 
+// No shell runs the page: it stays as the server wrote it. What the page before left for a shell
+// (`WebPlatform::keep`) is taken away, as one that starts takes it.
+const failed = (error) => {
+  giveUpStream();
+  if (worker) worker.terminate();
+  if (history.state?.["rweb-kept"] !== undefined) history.replaceState(null, "");
+  console.error("rweb shell:", error);
+};
 init({ module_or_path: new URL("./rweb_wasm_shell_bg.wasm", import.meta.url) })
   .then(() => {
     start = () => {
       start = null;
-      page = boot(worker, compile, early, dropped, takeStream(), look, scrolling);
+      try {
+        page = boot(worker, compile, early, dropped, takeStream(), look, scrolling);
+      } catch (error) {
+        failed(error);
+        return;
+      }
       deliver = (node) => page.click(node);
     };
     if (!composing) start();
   })
-  .catch((error) => {
-    giveUpStream();
-    if (worker) worker.terminate();
-    console.error("rweb shell:", error);
-  });
+  .catch(failed);

@@ -196,17 +196,18 @@ stays in the memory of the two. The browser sets `Origin` on each events request
 against other sites' pages there too. **Any other script of the page can act on it**: it can read the
 stream as the shell does, and send events with the user's cookies, as it can already call the
 page's server functions. A page the server no longer has is loaded again once per navigation;
-what says that it was is an item in the tab's session storage, which such a script can remove, so
-that the page is loaded again once more, as the script could do by itself.
+what says that it was is the state of the page's entry in the tab's history, which such a script can
+clear, so that the page is loaded again once more, as the script could do by itself.
 
-**What the user entered is written to the tab's session storage** when the shell loads a page again,
-by a page of either kind ([`WEB.md`](WEB.md), "What the user entered"), and only then: right before
-the load, at most 1 MiB, in one item that the next page of the tab with the shell takes away as it
-starts. Between the two it is where any script of the origin in that tab can read it, as such a
-script can read the form itself while the page shows; no other origin can, and nothing is sent
-anywhere but to the new page, as its inputs report. It stays longer when the load brings no page with
-the shell (the browser is offline, or the address asks to sign in): until one comes, or the tab is
-closed. A page with a control for secrets would have to leave it out (`ControlKind::may_be_kept`);
+**What the user entered is written to the tab's history** when the shell loads a page again, by a
+page of either kind ([`WEB.md`](WEB.md), "What the user entered"), and only then: right before the
+load, at most 1 MiB, as the state of the page's own entry (`history.state`), which the page that comes
+takes away as it starts. Between the two only a script of a page at that entry can read it, as such
+a script can read the form itself while the page shows; no other page can, of the same origin or
+another, and nothing is sent anywhere but to the new page, as its inputs report. It stays longer when
+the load fails or brings a page without the shell at the same address: until that load is made again,
+or the entry is gone, with the tab at the latest. The browser clears it when the address leads to
+another. A page with a control for secrets would have to leave it out (`ControlKind::may_be_kept`);
 there is none. What is found there is not trusted: it is checked before it is used, and the most a
 script can do by writing it is to fill in a form of its own page, which it can do anyway.
 

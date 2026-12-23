@@ -33,6 +33,8 @@ const PARTS = [
   "requestAnimationFrame",
   "setTimeout",
   "clearTimeout",
+  "history",
+  "Element",
 ];
 const load = new Function(
   ...PARTS,
@@ -76,6 +78,8 @@ const page = ({ data = DRIVEN, guest = false, main = null, platform = "Linux x86
     booted: [],
     hidden: 0,
     looks: 0,
+    // The state of the tab's history entry the page is at, as the page before left it.
+    state: null,
     // What waits for the browser to draw next, and the timers that run, by name.
     frames: [],
     timers: new Map(),
@@ -122,7 +126,7 @@ const page = ({ data = DRIVEN, guest = false, main = null, platform = "Linux x86
   const preload = { getAttribute: () => "/_rweb/guest/abc.wasm" };
   load(
     () => p.module.promise,
-    p.boot,
+    (...args) => p.boot(...args),
     {
       querySelector: (selector) => {
         if (selector === "main") return main;
@@ -157,6 +161,13 @@ const page = ({ data = DRIVEN, guest = false, main = null, platform = "Linux x86
       return name;
     },
     (name) => p.timers.delete(name),
+    {
+      get state() {
+        return p.state;
+      },
+      replaceState: (state) => (p.state = state),
+    },
+    class Element {},
   );
   return p;
 };
@@ -210,6 +221,42 @@ test("a shell that cannot start leaves the instance, named before or after", asy
     await settled();
     assert.deepEqual(p.left(), [TOKEN], "once");
   }
+});
+
+test("what the page before left is taken away when no shell starts", async () => {
+  const left = { "rweb-kept": "again\n/orders/1/actions?x=1\nAAAA" };
+  const fails = () => {
+    throw new Error("no page here");
+  };
+  // The module does not load; it does, and does not start; so too once a text is composed.
+  for (const [boot, composes] of [[undefined, false], [fails, false], [fails, true]]) {
+    const heard = {};
+    const main = { addEventListener: (name, listener) => (heard[name] = listener) };
+    const p = page({ main });
+    p.state = left;
+    if (boot) p.boot = boot;
+    if (composes) heard.compositionstart({});
+    if (boot) p.module.resolve();
+    else p.module.reject(new Error("no module"));
+    await settled();
+    if (composes) {
+      assert.equal(p.state, left, "the shell may still start");
+      heard.compositionend({});
+    }
+    assert.equal(p.state, null);
+  }
+  // Nothing else that is there is touched, and a shell that starts takes its own.
+  const other = page();
+  const theirs = { theirs: 1 };
+  other.state = theirs;
+  other.module.reject(new Error("no module"));
+  await settled();
+  assert.equal(other.state, theirs);
+  const starts = page();
+  starts.state = left;
+  starts.module.resolve();
+  await settled();
+  assert.equal(starts.state, left);
 });
 
 test("a page left before the shell is in leaves its instance, or stops asking", async () => {

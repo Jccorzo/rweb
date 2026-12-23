@@ -36,6 +36,7 @@ web-sys = { workspace = true, features = [
     "DomRect",
     "Element",
     "Headers",
+    "History",
     "HtmlCollection",
     "Location",
     "MessageEvent",

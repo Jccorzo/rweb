@@ -1040,3 +1040,8 @@ Nothing is on crates.io; every crate has `publish = false`.
   newest rows and an input's newest value take the older ones' place, as they do in the queue of the
   browser and of the wasm shell (`docs/VIEW.md`, section 14, "What waits to be sent"):
   `rweb_view::waiting` is the rule.
+- The wasm shell: what the user had entered in a page that was loaded again stayed in the tab's session
+  storage when that load failed, or brought a page without the shell, and filled in the form at the
+  next visit to its address. It is the state of the page's own entry in the tab's history now
+  (`docs/WEB.md`, "What the user entered"): only that load finds it, also when it is made again, the
+  browser clears it when the address leads elsewhere, and the loader does when no shell starts.

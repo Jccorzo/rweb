@@ -946,7 +946,7 @@ struct TestPlatform {
     link: Rc<TestLink>,
     /// What the page before left for the next one.
     kept: RefCell<Option<String>>,
-    /// The browser has no session storage.
+    /// The browser keeps nothing for the next document.
     keeps_nothing: Cell<bool>,
     /// The page's path and query.
     address: RefCell<String>,
@@ -2082,7 +2082,7 @@ impl ServerLink for TestLink {
 }
 
 /// A page its server runs, in a browser's tab: each load of it is a document of its own, over
-/// the same server, link and session storage.
+/// the same server, link and entry of the tab's history.
 struct Tab {
     server: Server,
     platform: Rc<TestPlatform>,
@@ -2510,7 +2510,7 @@ fn a_page_its_server_no_longer_has_is_loaded_again_once_and_says_so() {
 }
 
 #[test]
-fn without_a_session_storage_a_page_its_server_lost_is_never_loaded_again() {
+fn in_a_browser_that_keeps_nothing_a_page_its_server_lost_is_never_loaded_again() {
     run(async {
         let mut tab = Tab::new();
         tab.platform.keeps_nothing.set(true);
@@ -3920,7 +3920,7 @@ fn a_guest_s_page_loaded_again_for_a_stale_answer_keeps_what_was_entered() {
         again.boot().await;
         again.is_filled_in();
         assert_eq!(again.notice(), None);
-        // Still stale: it stays, with what was entered, and nothing is left in the storage.
+        // Still stale: it stays, with what was entered, and nothing is kept any more.
         again.clicks("save").await;
         assert_eq!(s.platform.reloads.get(), 1);
         let outdated = rweb_wasm_shell::shell::OUTDATED;
