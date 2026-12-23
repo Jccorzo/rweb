@@ -384,7 +384,8 @@ struct Instance {
     token: PageToken,
     /// Its route's pattern.
     route: &'static str,
-    /// The `Host` its page was loaded from: its events must come from there.
+    /// The `Host` its page was loaded from: its events must come from there
+    /// ([`Instance::is_of`]).
     site: String,
     /// The page, running.
     rt: Running,
@@ -403,6 +404,12 @@ struct Instance {
 }
 
 impl Instance {
+    /// Whether its page was loaded from the host `origin` names, and so the one the request with
+    /// that origin came to ([`same_origin`]): one rule says when two hosts are the same.
+    fn is_of(&self, origin: &str) -> bool {
+        names_host(origin, &self.site)
+    }
+
     /// The one place the phase moves. `Open` applies when idle; `Close` when handling.
     fn apply(&mut self, mv: PhaseMove) -> bool {
         let next = match (&self.phase, mv) {
@@ -703,13 +710,15 @@ enum Command {
         token: PageToken,
         seq: u64,
         body: EventsBody,
-        site: String,
+        /// The request's `Origin`, which names its own `Host`.
+        origin: String,
         ctx: Arc<RequestContext>,
         reply: oneshot::Sender<EventsReply>,
     },
     Leave {
         token: PageToken,
-        site: String,
+        /// As of [`Command::Events`].
+        origin: String,
         reply: oneshot::Sender<EventsReply>,
     },
     /// The stream that names this instance was given up before it did: nobody has the page.
@@ -930,17 +939,21 @@ impl Table {
                 token,
                 seq,
                 body,
-                site,
+                origin,
                 ctx,
                 reply,
             } => {
-                let r = self.events(&token, seq, &body, &site, ctx);
+                let r = self.events(&token, seq, &body, &origin, ctx);
                 let _ = reply.send(r);
             }
-            Command::Leave { token, site, reply } => {
+            Command::Leave {
+                token,
+                origin,
+                reply,
+            } => {
                 let r = match self.lookup(&token) {
                     None => EventsReply::Unknown,
-                    Some(id) if self.instances[&id].site != site => EventsReply::Refused,
+                    Some(id) if !self.instances[&id].is_of(&origin) => EventsReply::Refused,
                     Some(id) => {
                         self.end(id, Ending::evicted("the page was left"));
                         let (_, rx) = mpsc::unbounded_channel();
@@ -1047,7 +1060,7 @@ impl Table {
         token: &PageToken,
         seq: u64,
         body: &EventsBody,
-        site: &str,
+        origin: &str,
         ctx: Arc<RequestContext>,
     ) -> EventsReply {
         let Some(id) = self.lookup(token) else {
@@ -1058,7 +1071,7 @@ impl Table {
         let Some(i) = self.instances.get_mut(&id) else {
             return EventsReply::Unknown;
         };
-        if i.site != site {
+        if !i.is_of(origin) {
             return EventsReply::Refused;
         }
         let verdict = seq_verdict(i.last_seq, seq);
@@ -1206,18 +1219,21 @@ pub(crate) fn site_of(req: &Parts) -> Option<String> {
     Some(host.to_ascii_lowercase())
 }
 
-/// Whether `req` comes from a page of its own site: an `Origin` naming the request's `Host`
-/// ([`names_host`]), and no `Sec-Fetch-Site` but `same-origin`.
-fn same_origin(req: &Parts, site: &str) -> bool {
+/// The origin of `req`, if it comes from a page of its own site: an `Origin` naming the
+/// request's `Host` ([`names_host`]), and no `Sec-Fetch-Site` but `same-origin`.
+fn same_origin(req: &Parts, site: &str) -> Option<String> {
     let fetch_site = crate::http::header_str(req, "sec-fetch-site");
     if !matches!(fetch_site, Ok(None) | Ok(Some("same-origin"))) {
-        return false;
+        return None;
     }
-    matches!(crate::http::header_str(req, "origin"), Ok(Some(o)) if names_host(o, site))
+    match crate::http::header_str(req, "origin") {
+        Ok(Some(o)) if names_host(o, site) => Some(o.to_owned()),
+        _ => None,
+    }
 }
 
 /// Whether `origin` (an `Origin` header) names the host and port of `host` (the `Host` of the
-/// same request). Hosts compare without case; a port that either does not write is the default
+/// same request, or the one a page was loaded from). Hosts compare without case; a port that either does not write is the default
 /// of the origin's scheme. An opaque origin, or one of a scheme other than `http` and `https`,
 /// names no host.
 fn names_host(origin: &str, host: &str) -> bool {
@@ -1308,14 +1324,19 @@ pub(crate) async fn exchange(
         },
         _ => return refused(),
     };
-    if !same_origin(req, &site) {
+    let Some(origin) = same_origin(req, &site) else {
         return refused();
-    }
+    };
     match crate::http::header_str(req, HEADER_LEAVE) {
         Ok(None) => {}
         Ok(Some("1")) => {
             let (reply, rx) = oneshot::channel();
-            return match Pages::ask(pages, Command::Leave { token, site, reply }, rx).await {
+            let leave = Command::Leave {
+                token,
+                origin,
+                reply,
+            };
+            return match Pages::ask(pages, leave, rx).await {
                 EventsReply::Answer(_) => {
                     let mut res = Response::new(Body::empty());
                     *res.status_mut() = StatusCode::NO_CONTENT;
@@ -1375,7 +1396,7 @@ pub(crate) async fn exchange(
         token,
         seq,
         body,
-        site,
+        origin,
         ctx,
         reply,
     };

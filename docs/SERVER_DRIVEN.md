@@ -95,7 +95,7 @@ Take the time from one clock that a test can set, compare it when a request look
 the method, the token's form, the origin, the number's form, the type    405 403 403 400 415
 read the body, no more of it than the limit                              400 when it is cut short
 find the page (one past its time ends here)                              410
-the page's host is the request's                                         403
+the page's load came to the origin's host too                            403
 the number is older than the last applied                                409
 the number is ahead of the next, or the body was over the limit          200, ended: broken
 the number is the last one again                                         200, a snapshot; the body is not applied

@@ -783,13 +783,14 @@ The server checks, in this order; each failure is a short plain text and changes
 | `Content-Type` is `application/x-rweb-input` (parameters ignored) | `415` |
 | the body arrives whole | `400` |
 | the server has an instance of that token | `410` |
-| the instance was made for the same `Host` | `403` |
+| the page was loaded from the same host: `Origin`'s host and port are the `Host` of that load too | `403` |
 | the number is not older than the last applied | `409` |
 
-In the origin check, hosts compare without case, and a port that `Origin` or `Host` does not
-write is the default of the origin's scheme: `https://shop.example` is of `shop.example` and of
-`shop.example:443`. An `Origin` of `null`, or of a scheme other than `http` and `https`, is of no
-host.
+Hosts compare in one way, in the origin check and in the check of the page's host: without case, and
+a port that `Origin` or a `Host` does not write is the default of the origin's scheme.
+`https://shop.example` is of `shop.example` and of `shop.example:443`, so a page loaded from one of
+the two takes requests that name the other. An `Origin` of `null`, or of a scheme other than `http`
+and `https`, is of no host.
 
 Otherwise the answer is `200`, `Content-Type: application/x-rweb-output`,
 `Cache-Control: no-store`, and its body is an answer (section 11.3). A request that breaks the

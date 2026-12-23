@@ -385,6 +385,30 @@
         {"name": "text is typed, then a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "3"]], "body": "040d03082c01412063617264010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 2 times"], "lacks": ["A card"], "leaves": [42, 44]},
         {"name": "the box is cleared and ticked again, then a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "4"]], "body": "040d05032a020005032a0301010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 3 times"], "leaves": [42, 44]}
       ]
+    },
+    {
+      "name": "a port written after a load that did not write it",
+      "about": "The page is loaded from `shop.test`. The host of its requests is that one when both are the same under the scheme of the request's origin, whichever of them writes the scheme's own port.",
+      "steps": [
+        {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true}},
+        {"name": "the port of the scheme", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test:80"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 1 times"]},
+        {"name": "with https", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test:443"], ["Origin", "https://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 2 times"]},
+        {"name": "both write it", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test:80"], ["Origin", "http://shop.test:80"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "3"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 3 times"]},
+        {"name": "in capitals", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "SHOP.test:80"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "4"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 4 times"]},
+        {"name": "another port", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test:8080"], ["Origin", "http://shop.test:8080"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "5"]], "body": "0403010104"}, "answer": {"status": 403}},
+        {"name": "the port of the other scheme", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test:443"], ["Origin", "http://shop.test:443"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "5"]], "body": "0403010104"}, "answer": {"status": 403}},
+        {"name": "another host with the port", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "other.test:80"], ["Origin", "http://other.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "5"]], "body": "0403010104"}, "answer": {"status": 403}},
+        {"name": "a leave, with the port", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test:80"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Leave", "1"]]}, "answer": {"status": 204}}
+      ]
+    },
+    {
+      "name": "no port written after a load that wrote it",
+      "about": "The page is loaded from `shop.test:80`.",
+      "steps": [
+        {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test:80"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true}},
+        {"name": "the scheme's own port, not written", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 1 times"]},
+        {"name": "the same under the other scheme", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "https://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 403}}
+      ]
     }
   ]
 }

@@ -17,7 +17,7 @@ export function sequenceNumber(value: string | undefined | null): number | undef
 
 const DEFAULT_PORTS: Readonly<Record<string, string>> = { "http:": "80", "https:": "443" };
 
-/** Whether `origin` (an `Origin` header) names the host and port of `host` (the `Host` of the same request). A port neither writes is the default of the origin's scheme. */
+/** Whether `origin` (an `Origin` header) names the host and port of `host` (the `Host` of the same request, or the one a page was loaded from). Hosts compare without case, and a port neither writes is the default of the origin's scheme. */
 export function sameHost(origin: string, host: string): boolean {
   const o = /^(https?:)\/\/([^/?#@\\]+)$/i.exec(origin);
   if (o === null) return false;
@@ -49,7 +49,7 @@ export async function answerEvents(req: SiteRequest, instances: Instances, bound
     if (leave !== "1") return refusal(400, "X-Rweb-Leave must be 1");
     const page = instances.find(token);
     if (page === undefined) return refusal(410, "there is no such page");
-    if (page.host !== hostKey(host)) return refusal(403, "the page is another host's");
+    if (!sameHost(origin, page.host)) return refusal(403, "the page is another host's");
     instances.leave(token);
     return { status: 204, headers: [], body: new Uint8Array() };
   }
@@ -62,7 +62,7 @@ export async function answerEvents(req: SiteRequest, instances: Instances, bound
   // From here to the answer nothing waits: the page found is the page that gets the request.
   const page = instances.find(token);
   if (page === undefined) return refusal(410, "there is no such page");
-  if (page.host !== hostKey(host)) return refusal(403, "the page is another host's");
+  if (!sameHost(origin, page.host)) return refusal(403, "the page is another host's");
   const result = instances.input(token, { number, body, request: pageRequest(req) });
   if (result === undefined) return refusal(410, "there is no such page");
   if (result.is === "older") return refusal(409, "a later request was applied");
@@ -73,9 +73,4 @@ export async function answerEvents(req: SiteRequest, instances: Instances, bound
   if (result.is === "ended") return { status: 200, headers, body: result.record };
   const { answer } = result;
   return { status: 200, headers, body: new Uint8Array(), stream: answer, undelivered: () => answer.drop() };
-}
-
-/** A `Host` as an instance keeps it: hosts compare without case. */
-export function hostKey(host: string): string {
-  return host.toLowerCase();
 }

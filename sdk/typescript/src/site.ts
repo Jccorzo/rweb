@@ -10,7 +10,7 @@
 import type { Desc } from "./build.js";
 import type { Clock } from "./clock.js";
 import { LoadError, Refusal, SiteError, ViewError } from "./errors.js";
-import { answerEvents, hostKey } from "./exchange.js";
+import { answerEvents } from "./exchange.js";
 import { codingFor, type Coding } from "./coding.js";
 import { errorStream, failedPageStream, livePageStream, pageStream, type FrameForm } from "./frames.js";
 import { documentHtml, documentMarkdown, pageHtml, type SimpleDocument } from "./html.js";
@@ -330,7 +330,7 @@ export class Site {
       const e = this.notStarted(ctx, err, "its first render failed");
       return failed(e.status, e.message);
     }
-    const token = this.open.add(run, hostKey(one(req, "host") ?? ""));
+    const token = this.open.add(run, one(req, "host") ?? "");
     if (token === undefined) {
       this.once("full", `${pageLimits.maxInstances} live pages are open and none of them is idle, which is as many as may be: more are refused (logged once)`);
       return failed(503, "the server holds as many pages as it may");

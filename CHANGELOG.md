@@ -1020,3 +1020,6 @@ Nothing is on crates.io; every crate has `publish = false`.
   again. The page now writes nothing to a control it was told nothing of, as `sdk/typescript` did
   already (`docs/PROTOCOL.md`, section 11.8). `vectors/server-driven.json` holds every server to
   it, with a new `leaves` in its steps.
+- `rweb-server` and `sdk/typescript`: a page loaded with `Host: shop.test` refused a request with
+  `Host: shop.test:80`, and the other way round (`:443` with an `https` origin). The host a page was
+  loaded from compares as the origin check compares (`docs/PROTOCOL.md`, section 11.2).
