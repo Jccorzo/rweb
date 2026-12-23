@@ -342,7 +342,10 @@ async fn a_timer_calls_the_page_while_its_tab_is_in_front(cx: &mut TestAppContex
         })
         .await;
         for n in 1..=2 {
-            cx.executor().advance_clock(TICK - step);
+            // The executor's clock also goes on by itself while it waits for the page's answer.
+            let left = h.update(cx, |w, _| w.active().next_due()).unwrap();
+            assert!(step < left && left <= TICK, "{left:?}");
+            cx.executor().advance_clock(left - step);
             cx.run_until_parked();
             h.update(cx, |w, _| assert!(followed(w, n - 1)));
             cx.executor().advance_clock(step);
