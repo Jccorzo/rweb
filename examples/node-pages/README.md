@@ -9,6 +9,7 @@ browser that has one open.
 |---|---|
 | `/basket` | A heading and text with a link, which the browser follows; a counter; a list whose rows a click removes; a form that the page checks, with its error; a button that refuses who is not signed in; a line the browser shows and hides, of which the page hears once; a long list that holds the rows in view (`src/basket.ts`) |
 | `/note` | A note kept in the browser's store for this origin, and a link that the page follows itself (`src/note.ts`) |
+| `/orders/{id}/parcel` | Where the parcel of an order is, for `id` from 1 to 999. It changes while you look: every few seconds, or when a button in any open window moves it on (`src/parcel.ts`) |
 | `/hello/{name}` | A page without logic: its first frame is all there is (`src/page.ts`) |
 
 `src/server.ts` serves them.
@@ -36,6 +37,7 @@ RWEB_SHELL_DIR=target/rweb-shell PORT=8080 node examples/node-pages/dist/server.
 | `PORT`, `HOST` | where it listens; port 0 is any free one, which it prints | `0`, `127.0.0.1` |
 | `RWEB_MAX_PAGES` | how many pages may be open at once | 1024 |
 | `RWEB_IDLE_MS` | how long a page may be idle before it ends, in milliseconds | 10 minutes |
+| `RWEB_PARCELS_MS` | how often the parcels somebody looks at move on, in milliseconds; 0: only when a button is pressed | 4000 |
 | `RWEB_ZSTD=raw` | first frames as raw zstd blocks, also where Node has zstd | Node's zstd |
 | `RWEB_SHELL_DIR` | the folder with the wasm shell's files | none: an ordinary browser gets HTML only |
 
@@ -45,11 +47,13 @@ RWEB_SHELL_DIR=target/rweb-shell PORT=8080 node examples/node-pages/dist/server.
   value: it is there to show where a page checks who is asking (each click, by the click's own
   cookies), not how. Without the cookie the page ends, and says why.
 - **It keeps nothing.** A basket belongs to one open page. Loading the page again starts a new
-  one, and so does a restart of the server.
+  one, and so does a restart of the server. A parcel is the same for everybody, until the server
+  stops.
 - **Without the wasm shell's files it does nothing in an ordinary browser** but show its pages and
   follow their links. There they are HTML that does not respond to input. `/note` keeps its note
   there only as long as the page is open, with the shell too.
 - **It is one process, over plain HTTP**, for this machine.
 
 `apps/rweb-browser/tests/node_driven.rs` drives `/basket` in the browser next to the same page
-written in Rust, and compares what the two servers answer.
+written in Rust, and `/orders/{id}/parcel` next to the page of the orders example, and compares what
+the two servers answer.

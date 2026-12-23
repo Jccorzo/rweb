@@ -4,6 +4,7 @@
 import { box, px, text, type AnyLivePage, type Page } from "../../../sdk/typescript/dist/src/index.js";
 import { basket } from "./basket.js";
 import { note } from "./note.js";
+import { parcel } from "./parcel.js";
 
 /** `/hello/{name}`: a greeting for the name in the path. */
 export const hello: Page = {
@@ -18,4 +19,4 @@ export const hello: Page = {
 };
 
 /** Every page of the site. */
-export const pages: (Page | AnyLivePage)[] = [hello, basket, note];
+export const pages: (Page | AnyLivePage)[] = [hello, basket, note, parcel];
