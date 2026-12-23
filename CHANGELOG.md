@@ -731,6 +731,10 @@ Nothing is on crates.io; every crate has `publish = false`.
     user opened or closed stays so in a page that is loaded again (`Controls::entered`), and is no
     reason not to load it (`Controls::has_entries`);
   - `sdk/typescript` and `sdk/zig`: the elements, properties, rules and limits, and the HTML;
+  - among scroll containers and long lists: a disclosure may toggle either, or a row; a list that is
+    hidden is asked no rows for (`GuestDriver::viewport` refuses it), in both browsers;
+    `behaviour::walk` gives the nodes of a tree with whether each shows, and `GuestHost::drawn` gets
+    the page's controls;
   - `rweb-protocol`: `vectors/server-driven.json` has a disclosure whose page asks to hear of it
     once, as `/basket` in `examples/node-pages` does;
   - `examples/orders`: a page that finds the items of an order (`/orders/{id}/items`), with all four;

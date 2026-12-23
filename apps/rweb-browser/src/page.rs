@@ -137,6 +137,11 @@ impl PageFrame {
         self.hidden.contains(&node)
     }
 
+    /// The nodes it [`hides`](Self::hides), each with everything in it.
+    pub fn hidden(&self) -> &BTreeSet<NodeId> {
+        &self.hidden
+    }
+
     /// The box with id `key` (`.id(..)`), the first in document order.
     pub fn find(&self, key: &str) -> Option<PageBox<'_>> {
         self.tree

@@ -17,11 +17,18 @@
 //! While nothing takes what the user does (the page stopped, or could not run) a list is the
 //! rows it holds, with no room for the others.
 //!
+//! What a closed disclosure hides ([`rweb_view::Controls::hidden`]) is not drawn: a list there
+//! needs no rows and is no place an area can be at, and a row there has no height. A container
+//! that is hidden stays where it is scrolled to until it shows again.
+//!
 //! Nothing here knows a window: the window gives sizes and what the user did, and draws at the
 //! offset it gets back.
 
+use std::collections::BTreeSet;
+
 use rweb_flow::fenwick::ScrollAnchor;
 use rweb_flow::units::{Lu, Rect};
+use rweb_view::behaviour;
 use rweb_view::list::{Landmark, ListRows, Seen, UNITS, landmark};
 use rweb_view::vocab::ScrollAxis;
 use rweb_view::{Element, NodeId, RowRange, Tree};
@@ -149,6 +156,8 @@ struct List {
     areas: Vec<AreaId>,
     /// It is in a row of another list.
     inner: bool,
+    /// It shows, as far as disclosures go.
+    shown: bool,
     /// Where it begins in the content of the area it scrolls with, by the last layout.
     top: Lu,
 }
@@ -208,10 +217,8 @@ impl Scrolls {
     pub fn anchor(&self) -> ScrollAnchor {
         let at = self.offset(AreaId::Page);
         let mark = (self.live && at > Lu::ZERO).then(|| {
-            landmark(
-                self.outer().map(|(id, l)| (id, l.top.0, &l.rows.heights)),
-                at.0,
-            )
+            let lists = self.outer().filter(|(_, l)| l.shown);
+            landmark(lists.map(|(id, l)| (id, l.top.0, &l.rows.heights)), at.0)
         });
         let Some((list, mark)) = mark.flatten() else {
             return ScrollAnchor {
@@ -234,7 +241,8 @@ impl Scrolls {
         }
     }
 
-    /// The lists that scroll with the page and are in no other, in document order.
+    /// The lists that scroll with the page and are in no other, in document order, hidden or not:
+    /// what a history entry counts does not depend on what is open.
     fn outer(&self) -> impl Iterator<Item = (NodeId, &List)> {
         let lists = self.page.lists.iter();
         lists
@@ -251,6 +259,10 @@ impl Scrolls {
         for (list, l) in self.outer() {
             let total = l.rows.heights.total();
             if row <= total as usize {
+                if !l.shown {
+                    // It was open then: the page is at what is above it.
+                    return last;
+                }
                 let row = u32::try_from(row).ok().filter(|r| *r < total);
                 let below = anchor.offset.0;
                 return Place::In {
@@ -259,6 +271,9 @@ impl Scrolls {
                 };
             }
             row -= total as usize + 1;
+            if !l.shown {
+                continue;
+            }
             last = Place::In {
                 list,
                 mark: Landmark {
@@ -271,15 +286,16 @@ impl Scrolls {
         last
     }
 
-    /// The page is `tree` now, and `live` says whether it takes what the user does: its scroll
-    /// containers and lists are those of the tree, each where it was ([`Kept::sync`]).
-    pub fn sync(&mut self, tree: &Tree, live: bool) {
+    /// The page is `tree` now with `hidden` hidden, and `live` says whether it takes what the user
+    /// does: its scroll containers and lists are those of the tree, each where it was
+    /// ([`Kept::sync`]).
+    pub fn sync(&mut self, tree: &Tree, hidden: &BTreeSet<NodeId>, live: bool) {
         self.live = live;
         let mut boxes = Vec::new();
         let mut lists = Vec::new();
         // What the node walked to is in: scroll containers, and lists (`None`).
         let mut inside: Vec<(usize, Option<AreaId>)> = Vec::new();
-        for (id, n, depth) in tree.walk() {
+        for (id, n, depth, shown) in behaviour::walk(tree, hidden) {
             while inside.last().is_some_and(|(d, _)| *d >= depth) {
                 inside.pop();
             }
@@ -303,6 +319,7 @@ impl Scrolls {
                             held: held.filter_map(|c| c.props().row_index()).collect(),
                             areas: around.chain([AreaId::Page]).collect(),
                             inner: inside.iter().any(|(_, area)| area.is_none()),
+                            shown,
                             ..List::default()
                         },
                     ));
@@ -335,7 +352,15 @@ impl Scrolls {
             }
             if let Some(list) = self.lists.get_mut(id) {
                 list.rows.declare(total, i64::from(height) * UNITS);
-                (list.held, list.areas, list.inner) = (now.held, now.areas, now.inner);
+                (list.held, list.areas) = (now.held, now.areas);
+                (list.inner, list.shown) = (now.inner, now.shown);
+                let rows = tree.get(id).map_or(&[][..], |n| n.children());
+                for row in rows.iter().filter(|row| hidden.contains(row)) {
+                    let row = tree.get(*row).and_then(|n| n.props().row_index());
+                    if let Some(row) = row.filter(|_| list.shown) {
+                        list.rows.heights.measure(row, 0);
+                    }
+                }
             }
         }
         for area in self
@@ -347,7 +372,8 @@ impl Scrolls {
             if let Place::In { list, mark } = area.place {
                 let now = moved.iter().find(|(was, _)| *was == list);
                 let list = now.map_or(list, |(_, now)| *now);
-                area.place = if area.lists.contains(&list) {
+                let shows = self.lists.get(list).is_some_and(|l| l.shown);
+                area.place = if area.lists.contains(&list) && shows {
                     Place::In { list, mark }
                 } else {
                     Place::From(area.at)
@@ -442,7 +468,7 @@ impl Scrolls {
         };
         let to = to.clamp(Lu::ZERO, a.end());
         let lists = a.lists.iter().filter_map(|id| {
-            let l = self.lists.get(*id)?;
+            let l = self.lists.get(*id).filter(|l| l.shown)?;
             Some((*id, l.top.0, &l.rows.heights))
         });
         // At the very top it stays there: what comes above the rest shows.
@@ -465,7 +491,7 @@ impl Scrolls {
         }
         let ids: Vec<NodeId> = self.lists.iter().map(|(id, _)| id).collect();
         ids.into_iter().find_map(|id| {
-            let list = self.lists.get(id)?;
+            let list = self.lists.get(id).filter(|l| l.shown)?;
             let with = *list.areas.first()?;
             // Where it begins in the window.
             let top = self.area(with)?.view.y - self.offset(with) + list.top;
@@ -721,6 +747,9 @@ mod tests {
         ops + &format!("create {rest} list_rest fallback=box\ninsert {list} {held} {rest}\n")
     }
 
+    /// Nothing is hidden.
+    const NONE: BTreeSet<NodeId> = BTreeSet::new();
+
     fn tree(ops: &str) -> Tree {
         let mut t = Tree::new();
         let ops = format!("create 1 box\nroot 1\n{ops}");
@@ -739,10 +768,19 @@ mod tests {
     /// Lays out a page of 100 pixels, its lists one below the other, and 100 more pixels: the
     /// rows each holds are as high as `tall` says. Returns where it is scrolled to.
     fn lay(s: &mut Scrolls, tall: impl Fn(NodeId, u32) -> i64) -> Lu {
+        lay_without(s, &[], tall)
+    }
+
+    /// [`lay`], with the rows `gone` not drawn, nor a list that is hidden.
+    fn lay_without(s: &mut Scrolls, gone: &[u32], tall: impl Fn(NodeId, u32) -> i64) -> Lu {
         let mut top = px(100);
         for list in s.lists_of(AreaId::Page) {
-            let held = s.lists.get(list).unwrap().held.clone();
-            let rows: Vec<(u32, Lu)> = held.iter().map(|r| (*r, px(tall(list, *r)))).collect();
+            let l = s.lists.get(list).unwrap();
+            if !l.shown {
+                continue;
+            }
+            let held = l.held.iter().filter(|r| !gone.contains(r));
+            let rows: Vec<(u32, Lu)> = held.map(|r| (*r, px(tall(list, *r)))).collect();
             let rooms = s.rooms(list).into_iter().fold(Lu::ZERO, |a, b| a + b);
             let high = rows.iter().fold(rooms, |a, (_, h)| a + *h);
             s.listed(list, top, rows);
@@ -755,33 +793,33 @@ mod tests {
     fn what_the_user_reads_stays_while_rows_above_it_come_and_turn_out_taller() {
         let page = [AreaId::Page];
         let mut s = Scrolls::new();
-        s.sync(&tree(&list(2, (1, 0), 1000, 0..40)), true);
+        s.sync(&tree(&list(2, (1, 0), 1000, 0..40)), &NONE, true);
         assert_eq!(lay(&mut s, |_, _| 20), px(0));
         // Row 495 begins 10_000 pixels down.
         assert!(s.wheel(&page, (px(0), px(10_005))));
         assert_eq!(lay(&mut s, |_, _| 20), px(10_005));
         // Rows above and below it came, each 30 pixels high: it is where it was in the view.
-        s.sync(&tree(&list(2, (1, 0), 1000, 480..520)), true);
+        s.sync(&tree(&list(2, (1, 0), 1000, 480..520)), &NONE, true);
         assert_eq!(lay(&mut s, |_, _| 30), px(10_005 + 15 * 10));
         // And stays there when they are drawn again, or go.
         assert_eq!(lay(&mut s, |_, _| 30), px(10_155));
-        s.sync(&tree(&list(2, (1, 0), 1000, 500..530)), true);
+        s.sync(&tree(&list(2, (1, 0), 1000, 500..530)), &NONE, true);
         assert_eq!(lay(&mut s, |_, _| 30), px(10_155));
         // At its very top the page stays at its top.
         s.key(Key::Start, &page);
-        s.sync(&tree(&list(2, (1, 0), 1000, 0..40)), true);
+        s.sync(&tree(&list(2, (1, 0), 1000, 0..40)), &NONE, true);
         assert_eq!(lay(&mut s, |_, _| 60), px(0));
         // Below the list what is there stays too.
         s.key(Key::End, &page);
         let end = s.offset(AreaId::Page);
-        s.sync(&tree(&list(2, (1, 0), 1000, 100..140)), true);
+        s.sync(&tree(&list(2, (1, 0), 1000, 100..140)), &NONE, true);
         assert_eq!(lay(&mut s, |_, _| 25), end + px(40 * 5));
     }
 
     #[test]
     fn a_page_at_its_top_shows_what_comes_above_its_list() {
         let mut s = Scrolls::new();
-        s.sync(&tree(&list(2, (1, 0), 1000, 0..40)), true);
+        s.sync(&tree(&list(2, (1, 0), 1000, 0..40)), &NONE, true);
         // The list is the first thing of the page; then a line of text comes before it.
         for top in [0, 30] {
             s.listed(id(2), px(top), (0..40).map(|r| (r, px(20))));
@@ -798,19 +836,19 @@ mod tests {
         let page = [AreaId::Page];
         let mut s = Scrolls::new();
         let two = list(2, (1, 0), 100, 0..40) + &list(3, (1, 1), 100, 0..40);
-        s.sync(&tree(&two), true);
+        s.sync(&tree(&two), &NONE, true);
         lay(&mut s, |_, _| 20);
         s.wheel(&page, (px(0), px(2_500)));
         lay(&mut s, |_, _| 20);
         // The second list, where the view begins, is gone.
-        s.sync(&tree(&list(2, (1, 0), 1000, 0..40)), true);
+        s.sync(&tree(&list(2, (1, 0), 1000, 0..40)), &NONE, true);
         assert_eq!(lay(&mut s, |_, _| 20), px(2_500));
     }
 
     #[test]
     fn a_page_started_again_keeps_its_place_by_the_lists_id() {
         let mut s = Scrolls::new();
-        s.sync(&tree(&list(2, (1, 0), 1000, 0..40)), true);
+        s.sync(&tree(&list(2, (1, 0), 1000, 0..40)), &NONE, true);
         lay(&mut s, |_, _| 20);
         s.wheel(&[AreaId::Page], (px(0), px(5_000)));
         lay(&mut s, |_, _| 20);
@@ -819,7 +857,7 @@ mod tests {
         assert_eq!(s.wanted(1000), None);
         // The same list, at another node.
         let again = list(7, (1, 0), 1000, 0..40).replace("list-7", "list-2");
-        s.sync(&tree(&again), true);
+        s.sync(&tree(&again), &NONE, true);
         s.restarted();
         assert_eq!(lay(&mut s, |_, _| 24), px(5_000 + 40 * 4));
         // And it is asked again: what it was asked before is gone with it.
@@ -829,7 +867,7 @@ mod tests {
     #[test]
     fn a_list_that_got_shorter_while_it_was_asked_is_asked_again() {
         let mut s = Scrolls::new();
-        s.sync(&tree(&list(2, (1, 0), 1000, 0..40)), true);
+        s.sync(&tree(&list(2, (1, 0), 1000, 0..40)), &NONE, true);
         lay(&mut s, |_, _| 20);
         s.wheel(&[AreaId::Page], (px(0), px(5_000)));
         lay(&mut s, |_, _| 20);
@@ -837,7 +875,7 @@ mod tests {
         s.asked(id(2), asked);
         assert_eq!(s.wanted(1000), None);
         // The page takes no question for rows it has no more, so nothing comes of that one.
-        s.sync(&tree(&list(2, (1, 0), 265, 0..40)), true);
+        s.sync(&tree(&list(2, (1, 0), 265, 0..40)), &NONE, true);
         lay(&mut s, |_, _| 20);
         assert_eq!(s.wanted(1000), Some((id(2), rows(asked.first, 264))));
     }
@@ -847,7 +885,7 @@ mod tests {
         let page = [AreaId::Page];
         let mut s = Scrolls::new();
         let two = list(2, (1, 0), 10, 0..5) + &list(3, (1, 1), 1000, 0..5);
-        s.sync(&tree(&two), true);
+        s.sync(&tree(&two), &NONE, true);
         lay(&mut s, |_, _| 20);
         // The view shows 300 pixels: up to 600 below them are needed, and up to 900 asked for.
         assert_eq!(s.wanted(1000), Some((id(2), rows(0, 9))));
@@ -860,6 +898,7 @@ mod tests {
         // The answer to the first came; the user goes on before the second's.
         s.sync(
             &tree(&(list(2, (1, 0), 10, 0..10) + &list(3, (1, 1), 1000, 0..5))),
+            &NONE,
             true,
         );
         lay(&mut s, |_, _| 20);
@@ -870,7 +909,7 @@ mod tests {
         // Never more than a list may hold, around the middle of the view.
         assert_eq!(s.wanted(21), Some((id(3), rows(97, 117))));
         // Nobody is asked when nothing takes it.
-        s.sync(&tree(&two), false);
+        s.sync(&tree(&two), &NONE, false);
         lay(&mut s, |_, _| 20);
         assert_eq!(s.wanted(1000), None);
     }
@@ -878,7 +917,7 @@ mod tests {
     #[test]
     fn a_list_nobody_answers_for_is_the_rows_it_holds() {
         let mut s = Scrolls::new();
-        s.sync(&tree(&list(2, (1, 0), 1000, 480..520)), true);
+        s.sync(&tree(&list(2, (1, 0), 1000, 480..520)), &NONE, true);
         assert_eq!(s.rooms(id(2)).len(), 41);
         assert_eq!(
             (s.rooms(id(2))[0], s.rooms(id(2))[40]),
@@ -888,7 +927,7 @@ mod tests {
         s.wheel(&[AreaId::Page], (px(0), px(9_845)));
         assert_eq!(lay(&mut s, |_, _| 20), px(9_845));
         // The page stopped: row 487, at the top of the view, is there still, eighth of forty.
-        s.sync(&tree(&list(2, (1, 0), 1000, 480..520)), false);
+        s.sync(&tree(&list(2, (1, 0), 1000, 480..520)), &NONE, false);
         assert_eq!(s.rooms(id(2)), []);
         assert_eq!(lay(&mut s, |_, _| 20), px(245));
         // The user scrolls what there is.
@@ -904,7 +943,7 @@ mod tests {
         let two = |first: std::ops::Range<u32>, second: std::ops::Range<u32>| {
             tree(&(list(2, (1, 0), 100, first) + &list(3, (1, 1), 1000, second)))
         };
-        s.sync(&two(0..40, 0..40), true);
+        s.sync(&two(0..40, 0..40), &NONE, true);
         lay(&mut s, |_, _| 20);
         // Above the lists, a number of pixels.
         s.wheel(&page, (px(0), px(60)));
@@ -917,27 +956,27 @@ mod tests {
         // The page is there again, holds other rows, and they are higher.
         let mut again = Scrolls::new();
         again.restore(kept);
-        again.sync(&Tree::new(), true);
-        again.sync(&two(0..10, 190..230), true);
+        again.sync(&Tree::new(), &NONE, true);
+        again.sync(&two(0..10, 190..230), &NONE, true);
         let at = lay(&mut again, |_, _| 30);
         assert_eq!(at, px(100 + 90 * 20 + 10 * 30 + 190 * 20 + 10 * 30 + 7));
         assert_eq!(again.anchor(), kept);
         // Its lists are shorter now: it is after the last row there is.
         let mut short = Scrolls::new();
         short.restore(kept);
-        short.sync(&tree(&list(2, (1, 0), 100, 0..40)), true);
+        short.sync(&tree(&list(2, (1, 0), 100, 0..40)), &NONE, true);
         assert_eq!(lay(&mut short, |_, _| 20), px(1_900));
         // It has none.
         let mut none = Scrolls::new();
         none.restore(kept);
-        none.sync(&tree(""), true);
+        none.sync(&tree(""), &NONE, true);
         assert_eq!(none.laid(AreaId::Page, VIEW, px(2_000)), px(0));
         // The rows of a list in a row are not counted: they come and go with that row.
         let mut nested = Scrolls::new();
         nested.restore(kept);
         let inner = list(4, (2001, 0), 500, 0..5);
         let ops = list(2, (1, 0), 100, 0..40) + &inner + &list(3, (1, 1), 1000, 190..230);
-        nested.sync(&tree(&ops), true);
+        nested.sync(&tree(&ops), &NONE, true);
         for (list, top) in [(2, 100), (4, 120), (3, 12_100)] {
             nested.listed(id(list), px(top), []);
         }
@@ -951,12 +990,135 @@ mod tests {
     }
 
     #[test]
+    fn a_hidden_list_needs_no_rows_and_no_place_is_in_it() {
+        let page = [AreaId::Page];
+        let mut s = Scrolls::new();
+        let tree = tree(&(list(2, (1, 0), 1000, 0..40) + &list(3, (1, 1), 1000, 0..5)));
+        s.sync(&tree, &NONE, true);
+        lay(&mut s, |_, _| 20);
+        s.wheel(&page, (px(0), px(10_000)));
+        lay(&mut s, |_, _| 20);
+        assert_eq!(s.anchor().block, 1 + 495);
+        assert_eq!(s.wanted(1000), Some((id(2), rows(450, 554))));
+
+        // The view is as far down as it was, and the list that is there now is asked for.
+        let hidden = BTreeSet::from([id(2)]);
+        s.sync(&tree, &hidden, true);
+        assert_eq!(lay(&mut s, |_, _| 20), px(10_000));
+        assert_eq!(s.wanted(1000), Some((id(3), rows(450, 554))));
+        // What the history keeps is told from the rows of every list, as before.
+        assert_eq!(s.anchor().block, 1 + 1001 + 495);
+        s.wheel(&page, (px(0), px(20)));
+        assert_eq!(s.anchor().block, 1 + 1001 + 496);
+        // The other way round, with rows that turn out higher.
+        s.sync(&tree, &BTreeSet::from([id(3)]), true);
+        lay(&mut s, |_, _| 20);
+        assert_eq!(s.anchor().block, 1 + 496);
+        let taller = list(2, (1, 0), 1000, 486..526) + &list(3, (1, 1), 1000, 0..5);
+        s.sync(&self::tree(&taller), &BTreeSet::from([id(3)]), true);
+        assert_eq!(lay(&mut s, |_, _| 30), px(10_020 + 10 * 10));
+        s.sync(&tree, &hidden, true);
+        assert_eq!(lay(&mut s, |_, _| 20), px(10_120));
+        s.wheel(&page, (px(0), px(-100)));
+        assert_eq!(s.anchor().block, 1 + 1001 + 496);
+
+        // It shows again, above what the user reads now.
+        s.sync(&tree, &NONE, true);
+        assert_eq!(s.anchor().block, 1 + 1001 + 496);
+        let at = lay(&mut s, |_, _| 20);
+        assert_eq!(s.anchor().block, 1 + 1001 + 496);
+
+        // The page closes it and makes it shorter: the view does not go up with its end.
+        let shorter = list(2, (1, 0), 1000, 0..40) + &list(3, (1, 1), 10, 0..10);
+        s.sync(&self::tree(&shorter), &BTreeSet::from([id(3)]), true);
+        assert_eq!(s.offset(AreaId::Page), at);
+    }
+
+    #[test]
+    fn a_hidden_container_stays_where_it_is_scrolled_to() {
+        let ops =
+            String::from("create 2 scroll fallback=box\nset 2 max_height=100px\ninsert 1 0 2\n")
+                + &list(3, (2, 0), 1000, 0..5);
+        let tree = tree(&ops);
+        let mut s = Scrolls::new();
+        let inner = AreaId::Node(id(2));
+        let lay = |s: &mut Scrolls, content| {
+            s.listed(id(3), px(0), (0..5).map(|r| (r, px(20))));
+            s.laid(inner, rect(0, 60, 400, 100), px(content))
+        };
+        s.sync(&tree, &NONE, true);
+        s.laid(AreaId::Page, VIEW, px(2000));
+        lay(&mut s, 20_000);
+        s.wheel(&[inner], (px(0), px(1_000)));
+        assert_eq!(s.wanted(1000), Some((id(3), rows(35, 69))));
+        // Its list is hidden with it.
+        s.sync(&tree, &BTreeSet::from([id(2)]), true);
+        assert_eq!(s.wanted(1000), None);
+        s.sync(&tree, &NONE, true);
+        assert_eq!(lay(&mut s, 20_000), px(1_000));
+        assert_eq!(s.wanted(1000), Some((id(3), rows(35, 69))));
+        // The list alone: the container shows what else is in it.
+        s.sync(&tree, &BTreeSet::from([id(3)]), true);
+        assert_eq!(s.wanted(1000), None);
+        assert_eq!(
+            s.laid(inner, rect(0, 60, 400, 100), px(1_050)),
+            px(950),
+            "at its end"
+        );
+        s.sync(&tree, &NONE, true);
+        assert_eq!(lay(&mut s, 20_000), px(950));
+    }
+
+    #[test]
+    fn a_hidden_row_has_no_height() {
+        let tree = tree(&list(2, (1, 0), 1000, 0..40));
+        let mut s = Scrolls::new();
+        s.sync(&tree, &NONE, true);
+        lay(&mut s, |_, _| 20);
+        // Row 30 is at the top of the view.
+        s.wheel(&[AreaId::Page], (px(0), px(700)));
+        assert_eq!(lay(&mut s, |_, _| 20), px(700));
+        s.sync(&tree, &BTreeSet::from([id(2005)]), true);
+        assert_eq!(lay_without(&mut s, &[5], |_, _| 20), px(680));
+        assert_eq!((s.anchor().block, s.anchor().offset), (1 + 30, px(0)));
+        s.sync(&tree, &NONE, true);
+        assert_eq!(lay(&mut s, |_, _| 20), px(700));
+    }
+
+    #[test]
+    fn a_page_gone_back_to_with_a_list_closed_is_near_where_it_was_left() {
+        let tree = tree(&(list(2, (1, 0), 100, 0..5) + &list(3, (1, 1), 100, 0..5)));
+        let left_at = |row: usize| ScrollAnchor {
+            block: 1 + row,
+            offset: px(7),
+        };
+        // A row of the second list is there, whatever is above it. One of a list that is closed
+        // is not: the end of the list above it is, or else the top.
+        for (block, hidden, at) in [
+            (left_at(101 + 50), 2, 100 + 50 * 20 + 7),
+            (left_at(101 + 50), 3, 100 + 100 * 20 - 300 + 100),
+            (left_at(50), 2, 0),
+        ] {
+            let mut s = Scrolls::new();
+            s.restore(block);
+            s.sync(&tree, &BTreeSet::from([id(hidden)]), true);
+            assert_eq!(lay(&mut s, |_, _| 20), px(at), "{block:?} without {hidden}");
+        }
+        // Past the rows of every list, which are fewer now: at the end of the last that shows.
+        let mut s = Scrolls::new();
+        s.restore(left_at(500));
+        s.sync(&tree, &BTreeSet::from([id(3)]), true);
+        s.listed(id(2), px(100), (0..5).map(|r| (r, px(20))));
+        assert_eq!(s.laid(AreaId::Page, VIEW, px(10_000)), px(100 + 100 * 20));
+    }
+
+    #[test]
     fn a_container_scrolls_first_and_then_what_is_around_it() {
         let mut s = Scrolls::new();
         let ops = "create 2 scroll fallback=box\nset 2 key=\"a\" max_height=100px\ninsert 1 0 2\n\
                    create 3 scroll fallback=box\nset 3 key=\"b\" scroll_axis=horizontal\n\
                    insert 2 0 3\n";
-        s.sync(&tree(ops), true);
+        s.sync(&tree(ops), &NONE, true);
         let (up, side) = (AreaId::Node(id(2)), AreaId::Node(id(3)));
         let over = [side, up, AreaId::Page];
         let lay = |s: &mut Scrolls| {
@@ -1003,11 +1165,11 @@ mod tests {
             .replace("create 3", "create 9")
             .replace("set 3", "set 9")
             .replace("insert 2 0 3", "insert 2 0 9");
-        s.sync(&tree(&again), true);
+        s.sync(&tree(&again), &NONE, true);
         assert_eq!(s.offset(side), px(0));
         assert_eq!(s.offset(AreaId::Node(id(9))), px(100));
         // One that scrolls the other way now begins there.
-        s.sync(&tree(&again.replace("horizontal", "vertical")), true);
+        s.sync(&tree(&again.replace("horizontal", "vertical")), &NONE, true);
         s.laid(AreaId::Node(id(9)), rect(10, 60, 200, 50), px(300));
         assert_eq!(s.offset(AreaId::Node(id(9))), px(0));
     }
@@ -1018,7 +1180,7 @@ mod tests {
         let ops =
             String::from("create 2 scroll fallback=box\nset 2 max_height=100px\ninsert 1 0 2\n")
                 + &list(3, (2, 0), 1000, 0..5);
-        s.sync(&tree(&ops), true);
+        s.sync(&tree(&ops), &NONE, true);
         let inner = AreaId::Node(id(2));
         assert_eq!(s.lists_of(AreaId::Page), []);
         assert_eq!(s.lists_of(inner), [id(3)]);

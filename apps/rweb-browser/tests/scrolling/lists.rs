@@ -27,13 +27,18 @@ async fn open_list(cx: &mut TestAppContext, on: On, route: &str) -> Opened {
         }
         On::Server => {
             let app = rweb::manifest! {
-                pages: [rweb_fixture_guest::rows, rweb_fixture_guest::boxed],
+                pages: [
+                    rweb_fixture_guest::rows,
+                    rweb_fixture_guest::boxed,
+                    rweb_fixture_guest::folds,
+                ],
                 server_fns: [],
             };
             let runs = rweb::meta::Runs::Server;
             let config = rweb_server::http::ServerConfig::default()
                 .with_page_runs("/rows", runs)
-                .with_page_runs("/boxed", runs);
+                .with_page_runs("/boxed", runs)
+                .with_page_runs("/folds", runs);
             let app = rweb_server::AppBundle::new(app).unwrap();
             let server = rweb_server::http::Server::new(app, config).unwrap();
             let path = rweb_protocol::server_page::PAGE_PATH;
@@ -349,6 +354,97 @@ async fn scroll_the_rows_in_a_container(cx: &mut TestAppContext, on: On) {
     }
     assert_eq!(anchor(h, cx).block, 0, "the page is where it was");
     assert_eq!(anchor(h, cx).offset.floor_px(), 0);
+}
+
+#[gpui_kit::test]
+async fn a_list_a_disclosure_hides_asks_for_rows_while_it_shows(cx: &mut TestAppContext) {
+    for on in On::BOTH {
+        open_and_close_the_list(cx, on).await;
+    }
+}
+
+async fn open_and_close_the_list(cx: &mut TestAppContext, on: On) {
+    const HOVERED: u32 = 0xddee_ffff;
+    let page = open_list(cx, on, "/folds").await;
+    let h = &page.h;
+    let turn = |cx: &mut TestAppContext, down: f32| {
+        h.frame(cx, |w, cx| {
+            let by = ScrollDelta::Pixels(point(px(0.), px(-down)));
+            w.within("page").scroll("around", by, cx);
+        });
+        h.frame(cx, |_, _| ());
+    };
+    let has_no_work = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        h.update(cx, |w, _| !w.active().guest_page().unwrap().has_work())
+    };
+    let is_open = |cx: &mut TestAppContext, id: &str| {
+        let open = rweb_view::ControlValue::Checked(true);
+        h.update(cx, |w, _| shown(w, id) == Some(open))
+    };
+
+    // Closed, it needs no rows wherever the container is.
+    for down in [500., -500.] {
+        turn(cx, down);
+        assert!(has_no_work(cx));
+    }
+    assert_eq!(told(h, cx).0, 0);
+
+    // Open, it does as any other. A row looks as the page says, and what is open in one takes its
+    // room.
+    h.click(cx, "open");
+    turn(cx, 10_000.);
+    let rows = full(h, cx, "around").await;
+    assert!(told(h, cx).0 > 0);
+    let (row, [top, bottom]) = rows[2];
+    let id = SharedString::from(format!("open-{row}"));
+    h.click(cx, ElementId::from(id.clone()));
+    assert!(is_open(cx, &id));
+    let more = full(h, cx, "around").await;
+    let (_, [_, below]) = *more.iter().find(|(r, _)| *r == row).unwrap();
+    assert!(near(below, bottom + px(100.)), "{top} to {below}");
+    let key: &'static str = format!("row-{row}").leak();
+    h.frame(cx, |w, cx| w.within("page").hover(key, cx));
+    h.frame(cx, |w, _| assert!(has_background(w, key, HOVERED)));
+
+    // The row goes and comes back, with nothing open in it.
+    for down in [10_000., -10_000.] {
+        turn(cx, down);
+        full(h, cx, "around").await;
+    }
+    assert!(h.update(cx, |w, _| held(w)).contains(&row));
+    assert!(!is_open(cx, &id));
+
+    // Closed again: the container shows what is below the list, and nothing is asked for.
+    assert!(has_no_work(cx));
+    let before = told(h, cx);
+    h.press(cx, "o", 1);
+    assert!(!is_open(cx, "open"));
+    for down in [-10_000., 700., 10_000.] {
+        turn(cx, down);
+        assert!(has_no_work(cx));
+    }
+    assert_eq!(told(h, cx), before);
+}
+
+#[gpui_kit::test]
+async fn a_page_whose_list_is_closed_is_at_no_row_of_it(cx: &mut TestAppContext) {
+    let page = open_list(cx, On::Guest, "/closed").await;
+    let h = &page.h;
+    h.press(cx, "o", 1);
+    wheel(h, cx, 4_000.);
+    full(h, cx, "page").await;
+    assert!(anchor(h, cx).block > 50);
+    // The page is shorter than that without it: it is at its end, and in no row.
+    h.press(cx, "o", 1);
+    h.frame(cx, |w, _| {
+        assert!(w.within("page").try_find("list").is_none());
+    });
+    let at = anchor(h, cx);
+    assert_eq!(at.block, 0);
+    assert!(at.offset.floor_px() > 0);
+    wheel(h, cx, 100.);
+    assert_eq!(anchor(h, cx), at);
 }
 
 #[gpui_kit::test]

@@ -27,6 +27,7 @@ use rweb_view::{Limits, NodeId, RowRange, Tree};
 use super::BrowserWindow;
 use super::page::{Holds, holds_focus};
 use crate::kept::Kept;
+use crate::page::PageFrame;
 use crate::scroll::{AreaId, Axis, Key, LINE, Scrolls};
 
 fn lu(p: Pixels) -> Lu {
@@ -97,9 +98,10 @@ impl PageScrolls {
         new
     }
 
-    /// The page is `tree` in this frame, and `live` says whether it takes what the user does.
-    pub(super) fn sync(&self, tree: &Tree, live: bool) {
-        self.0.borrow_mut().scrolls.sync(tree, live);
+    /// The page is `page` in this frame.
+    pub(super) fn sync(&self, page: &PageFrame) {
+        let scrolls = &mut self.0.borrow_mut().scrolls;
+        scrolls.sync(page.tree(), page.hidden(), page.is_interactive());
     }
 
     /// The page was started again: it knows of nothing its lists asked for.
@@ -555,11 +557,22 @@ impl PageFocus {
 
     /// The node with the focus.
     pub(super) fn node(&self, window: &Window, cx: &App) -> Option<NodeId> {
+        self.held_by(window, cx).map(|(id, _)| id)
+    }
+
+    /// Whether what has the focus is activated with Space. A scroll container is not: Space
+    /// scrolls it.
+    pub(super) fn takes_space(&self, window: &Window, cx: &App) -> bool {
+        let held = self.held_by(window, cx);
+        held.is_some_and(|(_, held)| held.holds != Holds::ToScroll)
+    }
+
+    fn held_by(&self, window: &Window, cx: &App) -> Option<(NodeId, &Held)> {
         let has_it = |held: &Held| match held.holds {
-            Holds::Itself => held.handle.is_focused(window),
+            Holds::Itself | Holds::ToScroll => held.handle.is_focused(window),
             Holds::Within => held.handle.contains_focused(window, cx),
         };
         let mut held = self.held.iter();
-        held.find(|(_, held)| has_it(held)).map(|(id, _)| id)
+        held.find(|(_, held)| has_it(held))
     }
 }

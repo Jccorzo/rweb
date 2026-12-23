@@ -1119,7 +1119,7 @@ impl BrowserWindow {
             };
             let here =
                 self.focus.is_focused(window) || self.page_focus.contains_focused(window, cx);
-            let pressed = space && ui.focus.node(window, cx).is_some();
+            let pressed = space && ui.focus.takes_space(window, cx);
             here && !pressed && ui.inputs.focused(window, cx).is_none() && page.key(key)
         });
         if moved {
@@ -1989,7 +1989,7 @@ impl BrowserWindow {
                 let scrolls = ui
                     .scrolls
                     .get_or_insert_with(|| scroll::PageScrolls::new(restore));
-                scrolls.sync(frame.tree(), frame.is_interactive());
+                scrolls.sync(&frame);
                 let focused = ui.inputs.focused(window, cx);
                 let drawn = page::Drawn {
                     inputs: &ui.inputs,

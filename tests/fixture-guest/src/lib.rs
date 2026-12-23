@@ -2,7 +2,7 @@
 //! a page with every style, a page whose labels follow its state, a counter that outgrows a
 //! text bound, a page nested too deep, a page that writes a text input's value, a page of
 //! links and images, a page of nodes with keys, a page taller than a window, a page of scroll
-//! containers, long lists, and pages that use a capability (`Navigator`, `ClipboardRead`).
+//! containers, long lists, a page of what is hidden among them, and pages that use a capability (`Navigator`, `ClipboardRead`).
 //!
 //! ```text
 //! cargo run -p rweb-guest-build -- rweb-fixture-guest
@@ -502,12 +502,105 @@ pub fn rows(window: &mut Window, cx: &mut App) -> Div {
     listing(window, cx, |list| list)
 }
 
+/// The list of [`rows`], which a disclosure with the key `o` opens, above something tall.
+#[page("/closed")]
+pub fn closed(window: &mut Window, cx: &mut App) -> Div {
+    listing(window, cx, |list| {
+        let show = disclosure("list", false).id("show").shortcut("o");
+        let tall = image("/none.png", 60, 2000, "").id("tall");
+        v_flex().child(show.child("Rows")).child(list).child(tall)
+    })
+}
+
 /// A long list in a scroll container.
 #[page("/boxed")]
 pub fn boxed(window: &mut Window, cx: &mut App) -> Div {
     listing(window, cx, |list| {
         scroll().id("around").max_height(300).child(list)
     })
+}
+
+/// What the user opens and closes among what scrolls. In a container: a disclosure, with the key
+/// `o`, of a long list whose rows each have more to open; and out of sight a button with the key
+/// `g`, which counts. Then a container of a picture and of a box with a button, which a disclosure
+/// after it opens. The rows and the second container have styles of states.
+#[page("/folds")]
+pub fn folds(window: &mut Window, cx: &mut App) -> Div {
+    let state = window.use_keyed_state("listing", cx, |_, _| Listing {
+        rows: ViewportEvent::start(10),
+        told: 0,
+        open: false,
+        broken: false,
+    });
+    let count = window.use_keyed_state("count", cx, |_, _| Big { n: 0 });
+    let (rows, told) = (state.read(cx).rows, state.read(cx).told);
+    let told = format!("{told} times, {} to {}", rows.first, rows.last);
+    let n = count.read(cx).n;
+    let picture = |height| image("/none.png", 60, height, "");
+    let rows = list(ROWS, 40)
+        .id("rows")
+        .on_viewport(move |e, _, cx| {
+            let e = *e;
+            state.update(cx, |v, cx| {
+                v.rows = e;
+                v.told += 1;
+                cx.notify();
+            });
+        })
+        .children(rows.rows(ROWS).map(|i| {
+            let more = format!("more-{i}");
+            row(i)
+                .id(format!("row-{i}"))
+                .hover(|s| s.bg(rgb(0xddeeff)))
+                .child(
+                    disclosure(more.clone(), false)
+                        .id(format!("open-{i}"))
+                        .child("More"),
+                )
+                .child(div().id(more).child(picture(100)))
+        }))
+        .child(list_rest().child("There are more."));
+    v_flex()
+        .id("root")
+        .gap_2()
+        .child(div().id("told").child(told))
+        .child(div().id("n").child(format!("{n}")))
+        .child(
+            scroll()
+                .id("around")
+                .max_height(300)
+                .child(
+                    disclosure("rows", false)
+                        .id("open")
+                        .shortcut("o")
+                        .child("Rows"),
+                )
+                .child(rows)
+                .child(picture(1000).id("between"))
+                .child(button().id("far").shortcut("g").child("Count").on_click(
+                    move |_, _, cx| {
+                        count.update(cx, |v, cx| {
+                            v.n += 1;
+                            cx.notify();
+                        });
+                    },
+                )),
+        )
+        .child(
+            scroll()
+                .id("plain")
+                .max_height(100)
+                .hover(|s| s.bg(rgb(0xffeedd)))
+                .focus(|s| s.bg(rgb(0xeeffdd)))
+                .child(picture(500).id("picture"))
+                .child(
+                    div()
+                        .id("extra")
+                        .child(button().id("inside").child("Inside")),
+                ),
+        )
+        .child(disclosure("extra", false).id("show").child("Extra"))
+        .child(picture(2000).id("below"))
 }
 
 /// Where [`navigate`] asks to go: `place` on another origin.
@@ -591,5 +684,5 @@ pub async fn server_word() -> Result<String, RpcError> {
 
 rweb::guest_pages!(
     counter, styled, labels, growing, too_deep, navigate, clipboard, draft, links, keys, tall,
-    panels, rows, boxed
+    panels, rows, closed, boxed, folds
 );

@@ -717,7 +717,7 @@ impl Page<'_> {
             } => {
                 let mut kids = Vec::with_capacity(n.children().len());
                 children(&mut kids);
-                out.push(self.scroll(tree, n, id, (&style, &content), axis, max_height, kids));
+                out.push(self.scroll(n, id, (&style, &content), axis, max_height, kids));
             }
             Draw::Rows(style) => out.push(self.rows(tree, n, id, &style)),
             Draw::Row(style, index) => {
@@ -951,7 +951,6 @@ impl Page<'_> {
     #[allow(clippy::too_many_arguments)]
     fn scroll(
         &self,
-        tree: &Tree,
         n: &Node,
         id: NodeId,
         (style, content): (&BoxStyle, &BoxStyle),
@@ -974,11 +973,12 @@ impl Page<'_> {
             window: self.cx.weak_entity(),
             tab: self.tab,
         };
-        let mut d = styled(div(), style)
+        let d = styled(div(), style)
             .id(element_id(n, id))
             .test_support()
             .overflow_hidden()
             .child(Area::new(AreaId::Node(id), axis, around, content));
+        let mut d = in_states(d, &StateLooks::of(n), false);
         if let Some(most) = max_height {
             d = d.max_h(px(most));
         }
@@ -989,7 +989,7 @@ impl Page<'_> {
         }
         // The keys scroll what has the focus: a container with nothing in it to have it takes it
         // itself, once there is more in it than shows.
-        let stop = self.drawn.scrolls.overflows(id) && !takes_focus_inside(tree, n);
+        let stop = self.drawn.scrolls.overflows(id) && !takes_focus_inside(self.frame, n);
         self.focus(n, id).on(d, stop).into_any_element()
     }
 
@@ -1014,12 +1014,13 @@ impl Page<'_> {
             self.node(tree, c, &mut kids);
         }
         room(&mut kids);
-        let mut d = styled(div(), style)
+        let d = styled(div(), style)
             .flex_none()
             .id(element_id(n, id))
             .test_support()
             .role(Role::List)
             .children(kids);
+        let mut d = in_states(d, &StateLooks::of(n), false);
         if let Some(label) = n.props().label() {
             d = d.aria_label(SharedString::from(label.to_owned()));
         }
@@ -1038,13 +1039,14 @@ impl Page<'_> {
         index: u32,
         children: Vec<AnyElement>,
     ) -> AnyElement {
-        let mut d = styled(div(), style)
+        let d = styled(div(), style)
             .flex_none()
             .id(element_id(n, id))
             .test_support()
             .role(Role::ListItem)
             .aria_position_in_set(index as usize + 1)
             .children(children);
+        let mut d = in_states(d, &StateLooks::of(n), false);
         if let Some(label) = n.props().label() {
             d = d.aria_label(SharedString::from(label.to_owned()));
         }
@@ -1075,6 +1077,8 @@ pub(super) enum Holds {
     Itself,
     /// Its element or one in it, which is no other node's.
     Within,
+    /// Its own element does, so that the keys scroll it.
+    ToScroll,
 }
 
 /// Whether node `n` takes the focus, and how. Text inputs do too: which has it is their
@@ -1088,15 +1092,18 @@ pub(super) fn holds_focus(n: &Node) -> Option<Holds> {
         | Draw::Check { .. }
         | Draw::Option { .. } => Some(Holds::Within),
         Draw::Text(_) if crate::page::link(n).is_some() => Some(Holds::Within),
-        Draw::Scroll { .. } => Some(Holds::Itself),
+        Draw::Scroll { .. } => Some(Holds::ToScroll),
         _ => None,
     }
 }
 
-/// Whether something in `n` can be reached with Tab.
-fn takes_focus_inside(tree: &Tree, n: &Node) -> bool {
+/// Whether something in `n`, a node of `page`, can be reached with Tab.
+fn takes_focus_inside(page: &PageFrame, n: &Node) -> bool {
     let mut inside: Vec<NodeId> = n.children().to_vec();
-    while let Some(n) = inside.pop().and_then(|id| tree.get(id)) {
+    while let Some(id) = inside.pop() {
+        let Some(n) = page.tree().get(id).filter(|_| !page.hides(id)) else {
+            continue;
+        };
         let takes_it = match draw(n) {
             Draw::Input { disabled, .. }
             | Draw::Disclosure { disabled, .. }

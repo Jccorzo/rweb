@@ -162,3 +162,110 @@ async fn a_link_a_container_does_not_show_is_not_in_view(cx: &mut TestAppContext
     cx.run_until_parked();
     assert_eq!(asked_ahead(&server), ["/b"]);
 }
+
+// --- What the user opens and closes in them -------------------------------------------------------
+
+/// Whether disclosure `id` is open.
+fn is_open(h: &Harness, cx: &mut TestAppContext, id: &str) -> bool {
+    h.update(cx, |w, _| {
+        shown(w, id) == Some(rweb_view::ControlValue::Checked(true))
+    })
+}
+
+#[gpui_kit::test]
+async fn a_key_activates_what_has_the_focus_or_names_it_and_scrolls_nothing(
+    cx: &mut TestAppContext,
+) {
+    let server = scripted::Server::default();
+    let h = open_page(cx, &server, "/folds").await;
+    let around = |cx: &mut TestAppContext| scrolled(&h, cx, "around", "open").1;
+    let counts = async |cx: &mut TestAppContext, n: &str| {
+        h.until(cx, "the count", |w, _| button(w, "n") == n).await;
+    };
+
+    // A disclosure keeps Space and Enter, and leaves the other keys that scroll to what it is in.
+    h.press(cx, "tab", 1);
+    for (key, open) in [("space", true), ("enter", false)] {
+        h.press(cx, key, 1);
+        assert_eq!(is_open(&h, cx, "open"), open, "{key}");
+        assert_eq!((around(cx), at(&h, cx)), (px(0.), 0), "{key}");
+    }
+    h.press(cx, "down", 1);
+    assert_eq!((around(cx), at(&h, cx)), (px(24.), 0));
+
+    // A key the page binds activates its node though that is out of sight, and brings nothing
+    // into view.
+    assert!(!seen_in(&h, cx, "far", "around"));
+    h.press(cx, "g", 1);
+    counts(cx, "1").await;
+    assert_eq!((around(cx), at(&h, cx)), (px(24.), 0));
+    // With the focus on it, Space and Enter do too.
+    h.press(cx, "tab", 1);
+    assert!(seen_in(&h, cx, "far", "around"));
+    let end = around(cx);
+    for (key, n) in [("space", "2"), ("enter", "3"), ("g", "4")] {
+        h.press(cx, key, 1);
+        counts(cx, n).await;
+        assert_eq!((around(cx), at(&h, cx)), (end, 0), "{key}");
+    }
+    h.press(cx, "up", 1);
+    assert_eq!(around(cx), end - px(24.));
+}
+
+#[gpui_kit::test]
+async fn a_container_takes_the_focus_while_nothing_that_shows_in_it_does(cx: &mut TestAppContext) {
+    const HOVERED: u32 = 0xffee_ddff;
+    const FOCUSED: u32 = 0xeeff_ddff;
+    let server = scripted::Server::default();
+    let h = open_page(cx, &server, "/folds").await;
+    let plain = |cx: &mut TestAppContext| scrolled(&h, cx, "plain", "picture").1;
+
+    // The button in it is hidden. The focus shows as the page says, and Space scrolls.
+    h.press(cx, "tab", 3);
+    h.frame(cx, |w, _| {
+        assert!(w.within("page").try_find("inside").is_none());
+        assert!(has_background(w, "plain", FOCUSED));
+    });
+    h.press(cx, "space", 1);
+    assert_eq!((plain(cx), at(&h, cx)), (px(52.), 0));
+    h.press(cx, "shift-space", 1);
+    assert_eq!((plain(cx), at(&h, cx)), (px(0.), 0));
+    h.frame(cx, |w, cx| w.within("page").hover("plain", cx));
+    h.frame(cx, |w, _| assert!(has_background(w, "plain", HOVERED)));
+
+    // The button shows: the focus goes to it, and the container is no stop.
+    h.click(cx, "show");
+    assert!(is_open(&h, cx, "show"));
+    h.press(cx, "shift-tab", 1);
+    assert!(seen_in(&h, cx, "inside", "plain"));
+    h.frame(cx, |w, _| assert!(!has_background(w, "plain", FOCUSED)));
+    h.press(cx, "shift-tab", 1);
+    assert!(seen_in(&h, cx, "far", "around"));
+}
+
+#[gpui_kit::test]
+async fn the_focus_of_what_gets_hidden_is_nowhere_and_the_keys_scroll_the_page(
+    cx: &mut TestAppContext,
+) {
+    let server = scripted::Server::default();
+    let h = open_page(cx, &server, "/folds").await;
+    h.press(cx, "tab", 1);
+    h.press(cx, "space", 1);
+    h.press(cx, "tab", 1);
+    // In the first row of the list: Space opens what more it has.
+    h.press(cx, "space", 1);
+    assert!(is_open(&h, cx, "open-0"));
+    // Its key closes the list, with the focus in it.
+    h.press(cx, "o", 1);
+    assert!(!is_open(&h, cx, "open"));
+    h.press(cx, "space", 1);
+    let down = at(&h, cx);
+    assert!(down > 0);
+    assert_eq!(scrolled(&h, cx, "around", "open").1, px(0.));
+    // When it shows again the focus does not come back.
+    h.press(cx, "o", 1);
+    assert!(is_open(&h, cx, "open"));
+    h.press(cx, "space", 1);
+    assert!(is_open(&h, cx, "open-0"));
+    assert!(at(&h, cx) > down);
+}

@@ -550,9 +550,9 @@ browser's (`rweb_browser::scroll::Scrolls`): the page is not told, and cannot as
   side to side. The wheel moves the innermost one under the pointer that scrolls its way and is
   not at its end, so at its end the next turn moves what is around it. The keys above do the same
   from what has the focus outwards; they move only what scrolls up and down. A container that
-  holds more than it shows, and nothing that takes the focus, takes it itself, so it can be
-  reached and scrolled with the keyboard. The focus is brought into view in every container around
-  it. Where a container is scrolled to is not kept in the history.
+  holds more than it shows, and shows nothing that takes the focus, takes it itself, so it can be
+  reached and scrolled with the keyboard, Space included. The focus is brought into view in every
+  container around it. Where a container is scrolled to is not kept in the history.
 - **History.** The place is kept when the page is left, and restored when the user goes back or
   forward to it, in its history entry, as a document's is. Any other visit begins at the top. In a
   page with long lists the place is a row and not a number of pixels.
@@ -573,6 +573,13 @@ that holds what is needed asks for nothing, however far it is scrolled within th
   could not start, one that stopped) has its lists as the rows they hold, and what they say of the
   others: how many there are, and the link to them.
 - **The focus** leaves with a row that is taken out while it has it.
+- **What a closed disclosure hides** (section 17 there) is not drawn. A list that is hidden, itself
+  or with what it is in, is asked no rows for; when it shows again it is asked for those in view, and
+  its rows are as high as they were. A row that is hidden has no height. A container that is hidden
+  stays where it is scrolled to. When a list the page was scrolled into is closed, the page stays as
+  far down as it was, or is at its end. The focus leaves what gets hidden, and the keys then scroll
+  the page. A page gone back to that was left in a list which is closed now is at the end of the
+  list above that one, or at its top when there is none.
 
 ### HTML pages
 
@@ -701,7 +708,7 @@ line, within the tab's console bound.
 | `home`, `end`, `secondary-up`, `secondary-down` | Scroll to the beginning, to the end |
 
 The keys that scroll are a page's after what has the focus: a text field keeps every one of them,
-and `space` presses a focused button, checkbox or link.
+and `space` presses a focused button, disclosure, checkbox or link, and a box that is clicked.
 
 They are bound from the vocabulary's list of keys no page may bind (`docs/VIEW.md`, section 12), so
 a page that names one of them for itself is refused when it is read. The keys an interactive page
