@@ -13,9 +13,14 @@
 //! here and clients are sent no module for them, so none is needed (`docs/SERVER.md`,
 //! "Server-driven pages"). With `RWEB_LIVE_PAGES=1` as well, each line on standard input is
 //! answered on standard output with how many such pages are live now (`live pages: 2`): how the
-//! check in Chrome counts them.
+//! check in Chrome counts them. A line `move 42` first moves the parcel of order 42 one step on.
+//!
+//! The page of an order's parcel (`/orders/42/parcel`) always runs here, and changes when the
+//! parcel moves on: every 4 seconds while somebody looks, or as many milliseconds as
+//! `RWEB_PARCELS_MS` says (0: only when a button on the page is pressed).
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 /// Where the guest module comes from, if anywhere.
 fn guest_module_path() -> Option<PathBuf> {
@@ -29,8 +34,21 @@ fn guest_module_path() -> Option<PathBuf> {
     built.is_file().then_some(built)
 }
 
+/// How often the parcels somebody looks at move on; `None` when they do not by themselves.
+fn parcels_move_every() -> Option<Duration> {
+    let millis = match std::env::var("RWEB_PARCELS_MS") {
+        Err(_) => 4000,
+        Ok(text) => text.parse().unwrap_or_else(|_| {
+            eprintln!("RWEB_PARCELS_MS must be a whole number, not `{text}`");
+            std::process::exit(2);
+        }),
+    };
+    (millis > 0).then(|| Duration::from_millis(millis))
+}
+
 #[tokio::main]
 async fn main() {
+    let parcels_move_every = parcels_move_every();
     let bundle = match rweb_example_orders::bundle() {
         Ok(bundle) => bundle,
         Err(e) => {
@@ -103,15 +121,27 @@ async fn main() {
     if std::env::var_os("RWEB_LIVE_PAGES").is_some_and(|v| v == "1") {
         let (server, runtime) = (server.clone(), tokio::runtime::Handle::current());
         std::thread::spawn(move || {
-            for _ in std::io::stdin().lines().map_while(Result::ok) {
+            for line in std::io::stdin().lines().map_while(Result::ok) {
+                if let Some(id) = line.strip_prefix("move ").and_then(|id| id.parse().ok()) {
+                    rweb_example_orders::db::move_parcel(id);
+                }
                 println!("live pages: {}", runtime.block_on(server.live_pages()));
             }
         });
     }
-    let shutdown = async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
+    if let Some(every) = parcels_move_every {
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(every).await;
+                rweb_example_orders::db::move_watched_parcels();
+            }
+        });
+    }
     let router = rweb_example_orders::router(&server);
+    let shutdown = async move {
+        let _ = tokio::signal::ctrl_c().await;
+        server.stopping();
+    };
     if let Err(e) = axum::serve(listener, router)
         .with_graceful_shutdown(shutdown)
         .await

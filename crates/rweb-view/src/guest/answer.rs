@@ -10,6 +10,8 @@
 //! - [`END`], last: the answer is over and the page lives on. Its payload is an integer: [`QUIET`]
 //!   (nothing of the page runs) or [`BUSY`] (work goes on after the answer's time bound: the
 //!   client sends an events request with no events at once to collect what it draws).
+//! - [`WATCHING`], just before [`END`]: the page draws by itself when something changes on the
+//!   server, and the client may leave a request there for it. It has no payload.
 //! - [`ENDED`], last: the page's instance ended. Its payload is an integer ([`ended`]), then
 //!   a message in UTF-8 to the end. The page takes no more input.
 //!
@@ -26,6 +28,8 @@ use crate::wire::{Reader, put_uleb, skippable};
 pub const OUTPUT: u32 = 2;
 /// `end`: the answer is over; the page lives on.
 pub const END: u32 = 4;
+/// `watching`: the page draws by itself when something changes on the server.
+pub const WATCHING: u32 = 5;
 /// `ended`: the page's instance ended.
 pub const ENDED: u32 = 6;
 
@@ -53,6 +57,9 @@ pub mod ended {
 pub enum AnswerRecord {
     /// One call's output, as a guest hands it over.
     Output(Vec<u8>),
+    /// The page draws by itself when something changes on the server. An answer without it is one
+    /// of a page that does not.
+    Watching,
     /// The answer is over; whether the page's work goes on.
     End {
         /// Work goes on: collect its output with another request.
@@ -70,13 +77,14 @@ pub enum AnswerRecord {
 impl AnswerRecord {
     /// Whether it is the answer's last.
     pub fn is_last(&self) -> bool {
-        !matches!(self, Self::Output(_))
+        !matches!(self, Self::Output(_) | Self::Watching)
     }
 
     /// Appends its bytes to `out`.
     pub fn encode(&self, out: &mut Vec<u8>) {
         match self {
             Self::Output(bytes) => put_record(out, OUTPUT, bytes),
+            Self::Watching => put_record(out, WATCHING, &[]),
             Self::End { busy } => {
                 let mut p = Vec::with_capacity(1);
                 put_uleb(&mut p, if *busy { BUSY } else { QUIET });
@@ -224,6 +232,9 @@ impl AnswerReader {
                     };
                     AnswerRecord::End { busy }
                 }
+                // (What a later version puts in it is skipped, as the record is by who does not
+                // know it.)
+                WATCHING => AnswerRecord::Watching,
                 ENDED => {
                     let mut p = Reader::new(&payload, base);
                     let kind = p.uleb()?;
@@ -283,6 +294,7 @@ mod tests {
         let records = vec![
             AnswerRecord::Output(vec![2, 1, 9]),
             AnswerRecord::Output(Vec::new()),
+            AnswerRecord::Watching,
             AnswerRecord::End { busy: true },
         ];
         let mut bytes = Vec::new();
@@ -294,6 +306,7 @@ mod tests {
         with_unknown.extend_from_slice(&[7, 1, 0]);
         with_unknown.extend(records[1].to_bytes());
         with_unknown.extend(records[2].to_bytes());
+        with_unknown.extend(records[3].to_bytes());
         for chunk in [1, 2, 5, 100] {
             assert_eq!(read_all(&bytes, chunk).unwrap(), records);
             assert_eq!(read_all(&with_unknown, chunk).unwrap(), records);
@@ -307,6 +320,13 @@ mod tests {
             AnswerRecord::End { busy: false }.to_bytes(),
             [END as u8, 1, QUIET as u8]
         );
+        assert_eq!(AnswerRecord::Watching.to_bytes(), [WATCHING as u8, 0]);
+        // It is not the answer's last record, and says nothing in what it may hold one day.
+        assert_eq!(
+            read_all(&[WATCHING as u8, 1, 9, END as u8, 1, 0], 100).unwrap(),
+            [AnswerRecord::Watching, AnswerRecord::End { busy: false }]
+        );
+        assert!(!AnswerRecord::Watching.is_last());
     }
 
     #[test]

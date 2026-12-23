@@ -890,9 +890,12 @@ impl BrowserTab {
     }
 
     /// Says whether the tab is hidden (another tab is in front, or its window is): a hidden
-    /// tab does nothing ahead.
+    /// tab does nothing ahead, and its page leaves no request with its server.
     pub fn set_hidden(&mut self, hidden: bool) {
         self.hidden = hidden;
+        if let Some(page) = self.guest_page() {
+            page.set_shown(!hidden);
+        }
     }
 
     /// Whether the tab is hidden ([`BrowserTab::set_hidden`]).
@@ -2252,6 +2255,7 @@ impl BrowserTab {
     /// The tasks the page queued and nobody drives yet, as a future for the window.
     pub fn tasks(&self) -> Tasks {
         if let Some(guest) = self.guest_page() {
+            guest.set_shown(!self.hidden);
             let tab = Some(guest.context().tab);
             return Tasks {
                 tab,
@@ -2265,6 +2269,29 @@ impl BrowserTab {
             tab: None,
             future: Box::pin(async { Ok(Vec::new()) }),
         }
+    }
+
+    /// What the page draws by itself, when it watches something on its server, as a future for the
+    /// window to drive beside its [tasks](BrowserTab::tasks): over once the page has drawn, or
+    /// has something else to do. The window drives the page's tasks then, and asks for this again.
+    /// `None` when the page watches nothing. It keeps no page that is left.
+    pub fn changes(&self) -> Option<Tasks> {
+        let page = self.guest_page().filter(|p| p.watches())?;
+        page.set_shown(!self.hidden);
+        let tab = Some(page.context().tab);
+        let page = Rc::downgrade(&page);
+        let listening = std::future::poll_fn(move |cx| match page.upgrade() {
+            // (What it waits for is the page's to keep: each time it is asked anew.)
+            Some(page) => std::pin::pin!(page.listen()).poll(cx),
+            None => Poll::Ready(()),
+        });
+        Some(Tasks {
+            tab,
+            future: Box::pin(Guarded(Box::pin(async move {
+                listening.await;
+                Vec::new()
+            }))),
+        })
     }
 
     /// How long from now the report that waits for its text input's quiet time is due

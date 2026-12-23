@@ -18,7 +18,7 @@ ssr = ["dep:rweb-server", "dep:tokio", "dep:axum", "dep:rweb-3d"]
 rweb-sdk.workspace = true
 serde.workspace = true
 rweb-server = { workspace = true, features = ["http"], optional = true }
-tokio = { workspace = true, optional = true, features = ["rt-multi-thread", "macros", "net", "signal", "sync"] }
+tokio = { workspace = true, optional = true, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
 axum = { workspace = true, optional = true }
 rweb-3d = { workspace = true, optional = true }
 

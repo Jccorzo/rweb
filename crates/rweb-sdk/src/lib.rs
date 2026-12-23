@@ -64,7 +64,8 @@
 //! - [`rpc`]: how client code calls server functions;
 //! - [`meta`]: what the server build knows about pages and server functions;
 //! - [`request`]: on the server, the request a loader or server function runs for, and how it
-//!   refuses the user.
+//!   refuses the user;
+//! - [`watch`](mod@watch): on the server, how a page waits for something that may change there.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -83,6 +84,7 @@ pub mod rpc;
 pub mod scene;
 pub mod ui;
 pub mod view;
+pub mod watch;
 
 #[doc(hidden)]
 #[path = "private.rs"]
@@ -90,6 +92,7 @@ pub mod __private;
 
 pub use rweb_macros::{guest_pages, manifest, page, server};
 pub use rweb_protocol as protocol;
+pub use watch::watch;
 
 /// The `serde` crate, for `#[serde(crate = "rweb::serde")]` when an app does not depend on it.
 pub use serde;

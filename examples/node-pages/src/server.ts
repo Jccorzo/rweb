@@ -9,10 +9,13 @@
 // `RWEB_MAX_PAGES` and `RWEB_IDLE_MS` bound the live pages it keeps: how many are open at once,
 // and how long one may be idle. With `RWEB_IDLE_MS=0` a page is gone at its first click.
 // `RWEB_SHELL_DIR` is the folder with the wasm shell's files, which the HTML of the pages with
-// logic then loads, so that an ordinary browser runs them.
+// logic then loads, so that an ordinary browser runs them. The parcels somebody looks at move on
+// every 4 seconds, or as many milliseconds as `RWEB_PARCELS_MS` says (0: only when a button on
+// the page is pressed).
 
 import { nativeZstdAvailable, serve, ShellAssets, Site } from "../../../sdk/typescript/dist/src/index.js";
 import { pages } from "./page.js";
+import { moveWatchedParcels } from "./parcel.js";
 
 const port = Number(process.env.PORT ?? "0");
 const host = process.env.HOST ?? "127.0.0.1";
@@ -37,6 +40,7 @@ const maxPages = count("RWEB_MAX_PAGES");
 const idle = count("RWEB_IDLE_MS");
 if (maxPages !== undefined) pageLimits.maxInstances = maxPages;
 if (idle !== undefined) pageLimits.idleExpiry = idle;
+const parcelsMoveEvery = count("RWEB_PARCELS_MS") ?? 4000;
 
 const zstd = process.env.RWEB_ZSTD === "raw" ? "raw" : "auto";
 const shellDir = process.env.RWEB_SHELL_DIR;
@@ -46,6 +50,8 @@ const { server, address } = await serve(site, port, host);
 const shown = address.family === "IPv6" ? `[${address.address}]` : address.address;
 const method = zstd === "auto" && nativeZstdAvailable() ? "native" : "raw";
 console.log(`listening on http://${shown}:${address.port} (zstd: ${method})`);
+// (The timer keeps no process alive that has nothing else to do.)
+if (parcelsMoveEvery > 0) setInterval(moveWatchedParcels, parcelsMoveEvery).unref();
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => {

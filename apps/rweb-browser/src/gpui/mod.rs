@@ -401,6 +401,9 @@ struct TabUi {
     /// The wait until the report of a text input of the page is due, while one waits for its
     /// quiet time: replaced (so cancelled) whenever what is left may have changed.
     report: Option<Task<()>>,
+    /// The wait for what the page draws by itself, while it watches something on its server, and
+    /// the runtime tab of that page: one for as long as the page is shown.
+    changes: Option<(TabId, Task<()>)>,
     /// The text fields of the interactive page shown.
     inputs: page::PageInputs,
     /// The images of the page shown.
@@ -861,6 +864,7 @@ impl BrowserWindow {
                     hover: None,
                     idle: None,
                     report: None,
+                    changes: None,
                     inputs: page::PageInputs::default(),
                     images: images::PageImages::default(),
                     texts: TextViews::new(window),
@@ -1146,7 +1150,10 @@ impl BrowserWindow {
         {
             match tab.finished(generation, result) {
                 Finished::Continue(next) => self.run_nav(id, next, cx),
-                Finished::Taken => self.schedule_idle(id, cx),
+                Finished::Taken => {
+                    self.schedule_idle(id, cx);
+                    self.await_changes(id, cx);
+                }
                 Finished::Overtaken => {}
             }
         }
@@ -1381,6 +1388,42 @@ impl BrowserWindow {
         });
     }
 
+    /// Has the page of tab `id` heard when it draws by itself, while it watches something on its
+    /// server. Called after everything that can change whether it does: a page that was loaded, and
+    /// tasks of it that ended. Once it drew, its tasks run, and it is heard again after them.
+    fn await_changes(&mut self, id: u64, cx: &mut Context<Self>) {
+        let tab = self.tabs.index_of(id).and_then(|i| self.tabs.all().get(i));
+        let changes = tab.and_then(BrowserTab::changes);
+        let Some(ui) = self.ui.get_mut(&id) else {
+            return;
+        };
+        let Some((page, future)) = changes.and_then(|c| Some((c.tab?, c.future))) else {
+            ui.changes = None;
+            return;
+        };
+        if matches!(&ui.changes, Some((heard, _)) if *heard == page) {
+            return;
+        }
+        let wait = cx.spawn(async move |this, cx| {
+            let result = future.await;
+            let _ = this.update(cx, |w, cx| {
+                if let Some(ui) = w.ui.get_mut(&id) {
+                    ui.changes = None;
+                }
+                let tab = w.tabs.index_of(id).and_then(|i| w.tabs.all().get(i));
+                match (result, tab) {
+                    (Ok(_), Some(tab)) => {
+                        let tasks = tab.tasks();
+                        w.run_tasks(id, tasks, cx);
+                    }
+                    (result, _) => w.tasks_done(id, Some(page), result, cx),
+                }
+                cx.notify();
+            });
+        });
+        ui.changes = Some((page, wait));
+    }
+
     fn run_tasks(&mut self, id: u64, tasks: Tasks, cx: &mut Context<Self>) {
         let Tasks { tab, mut future } = tasks;
         // The page's guest, watched while its tasks run: what it draws before they end (each
@@ -1443,6 +1486,7 @@ impl BrowserWindow {
             self.run_nav(id, nav, cx);
         }
         self.await_report(id, cx);
+        self.await_changes(id, cx);
         self.check_smoke_click(cx);
         cx.notify();
     }

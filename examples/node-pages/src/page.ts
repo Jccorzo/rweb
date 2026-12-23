@@ -6,6 +6,7 @@ import { box, px, text, type AnyLivePage, type ContentPage, type Page } from "..
 import { basket } from "./basket.js";
 import { guide, handbook } from "./guide.js";
 import { note } from "./note.js";
+import { parcel } from "./parcel.js";
 
 /** `/hello/{name}`: a greeting for the name in the path. */
 export const hello: Page = {
@@ -20,4 +21,4 @@ export const hello: Page = {
 };
 
 /** Every page of the site. */
-export const pages: (Page | AnyLivePage | ContentPage)[] = [hello, basket, note, guide, handbook];
+export const pages: (Page | AnyLivePage | ContentPage)[] = [hello, basket, note, parcel, guide, handbook];

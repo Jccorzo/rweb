@@ -600,3 +600,66 @@ fn work_of_its_own_keeps_a_runtime_busy_and_wakes_its_driver() {
     assert!(!rt.busy());
     assert_eq!(rt.live_tasks(), 0);
 }
+
+struct Changes {
+    seen: u32,
+    watching: bool,
+}
+
+/// A page that shows how often the gate opened since it started.
+#[page("/watch")]
+pub fn watcher(window: &mut Window, cx: &mut App) -> Div {
+    let state = window.use_keyed_state("w", cx, |_, _| Changes {
+        seen: 0,
+        watching: false,
+    });
+    if !state.update(cx, |s, _| std::mem::replace(&mut s.watching, true)) {
+        let state = state.clone();
+        cx.spawn(async move |cx| {
+            loop {
+                rweb::watch(gate()).await;
+                GATE.with(|g| g.borrow_mut().0 = false);
+                state.update(cx, |s, cx| {
+                    s.seen += 1;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+    div()
+        .id("root")
+        .child(format!("{} changes", state.read(cx).seen))
+}
+
+#[test]
+fn a_page_that_waits_for_a_change_is_not_busy_but_watches() {
+    static WATCH: &[GuestPageDef] = &[__rweb_guest_page_watcher];
+    let mut rt = GuestRuntime::new(WATCH);
+    assert!(!rt.watching(), "nothing started");
+    let mut tree = Tree::new();
+    let start = Input::Start(rweb_view::guest::Start {
+        contract: rweb_view::guest::CONTRACT,
+        route: Some("/watch".into()),
+        params: Some(Vec::new()),
+        ..Default::default()
+    });
+    apply(&mut tree, &rt.start(&encode_input(&[start])).unwrap());
+    assert!(rt.watching(), "its task waits for a change");
+    assert!(!rt.busy(), "and that is no work");
+    for n in 1..3 {
+        GATE.with(|g| {
+            let mut g = g.borrow_mut();
+            g.0 = true;
+            g.1.take().unwrap().wake();
+        });
+        assert!(rt.busy(), "the change came, and the page has not run yet");
+        apply(&mut tree, &rt.input(&[]).unwrap());
+        assert!(
+            tree.dump().contains(&format!("\"{n} changes\"")),
+            "{}",
+            tree.dump()
+        );
+        assert!(rt.watching() && !rt.busy(), "it waits for the next one");
+    }
+}

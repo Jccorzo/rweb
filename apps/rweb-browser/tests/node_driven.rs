@@ -2,7 +2,9 @@
 //! (`examples/node-pages/src/basket.ts`), and here with the Rust SDK, driven by the Rust server.
 //! A browser tab takes both through the same steps (clicks, a list that shrinks and grows, a
 //! form with an error, an action refused) and holds the same tree after every one: it knows
-//! nothing of who is at the other end. Then both servers are held to the exchanges every server
+//! nothing of who is at the other end. A second page changes by itself, on both: where the parcel
+//! of an order is, from the orders example and from `examples/node-pages/src/parcel.ts`, in two tabs
+//! at once. Then both servers are held to the exchanges every server
 //! answers alike, which are data (`exchanges`): what no client asks is among them. Against Node
 //! alone, an answer is lost, a page expires, and a table is full.
 //!
@@ -18,14 +20,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use http_body_util::{BodyExt, Full};
-use hyper::body::Bytes;
+use hyper::body::{Bytes, Incoming};
 use hyper_util::rt::TokioIo;
 use node::{NodeServer, block_on};
 use rweb::doc::Document;
 use rweb::guest::{PageArgs, PageError};
-use rweb::meta::{
-    AppManifest, BoxFuture, LoadError, Loaded, PageMeta, Rendered, RouteParams, Runs, Wants,
-};
+use rweb::meta::{BoxFuture, LoadError, Loaded, PageMeta, Rendered, RouteParams, Runs, Wants};
 use rweb::ui::{
     App, Div, Report, ViewportEvent, Window, button, disclosure, div, form, h_flex, heading, link,
     list, list_rest, paragraph, row, strong, text_input, v_flex,
@@ -37,7 +37,7 @@ use rweb_browser::tab::{BrowserTab, Nav, Tasks};
 use rweb_protocol::CapabilityMask;
 use rweb_protocol::frame::{Frame, FrameDecoder, FrameLimits};
 use rweb_protocol::http::MEDIA_FRAME;
-use rweb_protocol::server_page::{HEADER_PAGE, HEADER_SEQ, MEDIA_INPUT, PAGE_PATH};
+use rweb_protocol::server_page::{HEADER_PAGE, HEADER_SEQ, HEADER_WAIT, MEDIA_INPUT, PAGE_PATH};
 use rweb_runtime::RuntimeLimits;
 use rweb_runtime::cookies::CookieJar;
 use rweb_runtime::guest::{
@@ -241,7 +241,12 @@ impl RustServer {
             .enable_all()
             .build()
             .expect("a runtime");
-        let bundle = AppBundle::new(AppManifest::new().page(PageMeta {
+        // The page of a parcel is the orders example's own; the basket is written above.
+        let example = rweb::manifest! {
+            pages: [rweb_example_orders::orders::order_parcel],
+            server_fns: [],
+        };
+        let bundle = AppBundle::new(example.page(PageMeta {
             route: BASKET,
             module_path: module_path!(),
             function: "basket",
@@ -299,22 +304,25 @@ impl GuestEngine for Untouched {
 }
 
 /// The browser's fetcher, on a network that can lose an answer: while `lose` is set, the next
-/// answer to an events request leaves the server and never arrives.
+/// answer to a request of the exchange leaves the server and never arrives.
 struct Losing {
     inner: NativeFetcher,
     lose: Arc<AtomicBool>,
-    /// How many events requests went out.
+    /// How many requests of the exchange went out, but those left for the page's own changes.
     sent: Arc<AtomicUsize>,
 }
 
 impl Fetcher for Losing {
     fn fetch(&self, request: Request) -> LocalFuture<Result<Response, FetchError>> {
         let events = request.url.ends_with(PAGE_PATH);
+        let request_waits = request.headers.iter().any(|(name, _)| name == HEADER_WAIT);
         let answer = self.inner.fetch(request);
         if !events {
             return answer;
         }
-        self.sent.fetch_add(1, Ordering::Relaxed);
+        if !request_waits {
+            self.sent.fetch_add(1, Ordering::Relaxed);
+        }
         let lose = self.lose.swap(false, Ordering::Relaxed);
         Box::pin(async move {
             let answer = answer.await?;
@@ -450,6 +458,29 @@ impl Tab {
         out
     }
 
+    /// Waits for what the page draws by itself until the node at `keys` says `text`.
+    fn comes_to(&mut self, keys: &[&str], text: &str) {
+        while self.text(keys) != text {
+            let changes = self.tab.changes().expect("the page watches");
+            let nav = self.done(changes);
+            assert!(nav.is_none(), "it goes nowhere");
+            if self.tab.has_tasks() {
+                let tasks = self.tab.tasks();
+                assert!(self.done(tasks).is_none());
+            }
+        }
+    }
+
+    fn see(&self, step: &'static str) -> Seen {
+        Seen {
+            step,
+            tree: self.shown(),
+            input: None,
+            notice: self.tab.notice().map(str::to_owned),
+            phase: self.tab.guest_phase(),
+        }
+    }
+
     fn sign_in(&self) {
         let url = rweb_protocol::cookie::CookieUrl::parse(&self.origin).expect("a URL");
         self.cookies
@@ -533,6 +564,61 @@ fn steps(addr: &str) -> Vec<Seen> {
     seen
 }
 
+/// The parcel of order `id` in two tabs, from the server at `addr`: what one does to it the other
+/// shows, with nothing done there and nothing sent but the one request such a page makes when it
+/// opens. (A server's parcels are its process's, and so are the Rust server's here: each test has
+/// one of its own.)
+fn two_tabs(addr: &str, id: u32) -> Vec<Seen> {
+    let path = format!("/orders/{id}/parcel");
+    let (mut mine, mut theirs) = (Tab::new(addr), Tab::new(addr));
+    let mut seen = Vec::new();
+    mine.open(&path);
+    theirs.open(&path);
+    assert_eq!(mine.text(&["step"]), "Waiting to be packed.");
+    seen.push(mine.see("opened"));
+    theirs.click(&["move"]);
+    assert_eq!(theirs.text(&["step"]), "Packed.");
+    mine.comes_to(&["step"], "Packed.");
+    seen.push(mine.see("moved on elsewhere"));
+    // The connection fails under the request that waits for the next change: it is made again.
+    mine.lose.store(true, Ordering::Relaxed);
+    theirs.click(&["move"]);
+    mine.comes_to(&["step"], "On its way.");
+    assert!(!mine.lose.load(Ordering::Relaxed), "an answer was lost");
+    seen.push(mine.see("moved on, and the answer lost"));
+    assert_eq!(mine.sent.load(Ordering::Relaxed), 1);
+    mine.click(&["move"]);
+    assert_eq!(mine.text(&["step"]), "Delivered.");
+    assert_eq!(mine.sent.load(Ordering::Relaxed), 2);
+    seen.push(mine.see("moved on here"));
+    theirs.comes_to(&["step"], "Delivered.");
+    seen.push(theirs.see("the other tab at the end"));
+    // It was the last step: neither waits for another.
+    assert!(mine.tab.changes().is_none());
+    if let Some(rest) = theirs.tab.changes() {
+        assert!(theirs.done(rest).is_none());
+    }
+    assert!(theirs.tab.changes().is_none());
+    for s in &seen {
+        assert_eq!(s.phase, Some(GuestPhase::Running), "{}", s.step);
+        assert_eq!(s.notice, None, "{}", s.step);
+    }
+    seen
+}
+
+#[test]
+fn a_page_the_rust_server_drives_changes_by_itself() {
+    two_tabs(&RustServer::start().addr, 7);
+}
+
+#[test]
+#[ignore = "needs Node and the built TypeScript package; see the module's documentation"]
+fn a_page_node_drives_changes_by_itself_as_the_rust_one_does() {
+    let from_rust = two_tabs(&RustServer::start().addr, 8);
+    let from_node = two_tabs(&NodeServer::start(&[]).addr, 8);
+    assert_eq!(from_node, from_rust);
+}
+
 fn check(seen: &[Seen]) {
     let last = seen.last().expect("steps");
     assert!(
@@ -580,6 +666,19 @@ async fn exchange(
     headers: Vec<(impl AsRef<str>, String)>,
     body: Vec<u8>,
 ) -> (u16, Vec<(String, String)>, Vec<u8>) {
+    let (status, headers, body) = begin(addr, method, path, headers, body).await;
+    let body = body.collect().await.expect("a body").to_bytes();
+    (status, headers, body.to_vec())
+}
+
+/// Like [`exchange`], but it waits for no more than the status and the headers.
+async fn begin(
+    addr: &str,
+    method: &str,
+    path: &str,
+    headers: Vec<(impl AsRef<str>, String)>,
+    body: Vec<u8>,
+) -> (u16, Vec<(String, String)>, Incoming) {
     let tcp = tokio::net::TcpStream::connect(addr)
         .await
         .expect("connects");
@@ -601,8 +700,7 @@ async fn exchange(
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_str().expect("text").to_owned()))
         .collect();
-    let body = res.into_body().collect().await.expect("a body").to_bytes();
-    (status, headers, body.to_vec())
+    (status, headers, res.into_body())
 }
 
 impl<'a> ByHand<'a> {

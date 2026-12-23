@@ -49,11 +49,13 @@ impl Server {
         Self::launch(cmd, binary, shell_dir, None)
     }
 
-    /// [`Server::start_driving`], for [`Server::live_pages`].
+    /// [`Server::start_driving`], for [`Server::live_pages`] and [`Server::move_parcel`]: no parcel
+    /// moves by itself.
     pub fn start_counting(binary: &Path, shell_dir: Option<&Path>) -> Result<Self> {
         let mut cmd = Command::new(binary);
         cmd.env("RWEB_SERVER_DRIVEN", "1")
             .env("RWEB_LIVE_PAGES", "1")
+            .env("RWEB_PARCELS_MS", "0")
             .stdin(Stdio::piped());
         Self::launch(cmd, binary, shell_dir, None)
     }
@@ -72,13 +74,24 @@ impl Server {
     /// How many of the pages it drives are live now, by its own count. Only one started with
     /// [`Server::start_counting`] says.
     pub fn live_pages(&mut self) -> Result<usize> {
+        self.told("\n")
+    }
+
+    /// Moves the parcel of order `id` one step on, there: nobody's page did it. Only one started
+    /// with [`Server::start_counting`] can.
+    pub fn move_parcel(&mut self, id: u32) -> Result<()> {
+        self.told(&format!("move {id}\n")).map(drop)
+    }
+
+    /// How many pages are live once the server read `line`.
+    fn told(&mut self, line: &str) -> Result<usize> {
         let (Some(child), Some(lines)) = (&mut self.child, &self.lines) else {
             return Err(Error::new("this server does not count its pages"));
         };
         let stdin = child.child().stdin.as_mut();
         stdin
             .ok_or(Error::new("no stdin"))?
-            .write_all(b"\n")
+            .write_all(line.as_bytes())
             .map_err(|e| Error::new(format!("the server cannot be asked: {e}")))?;
         let deadline = Instant::now() + COUNT_GUARD;
         while let Ok(Some((_, line))) = next_line(lines, deadline) {

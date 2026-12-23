@@ -84,7 +84,9 @@ names (empty: none), and loads the wasm shell from `RWEB_SHELL_DIR` when it is s
 ([`WEB.md`](WEB.md)). Its interactive pages run as guests, so without a module it does not
 start: it says so, and names the command that builds one. With `RWEB_SERVER_DRIVEN=1` its
 interactive pages (an order's actions, its delivery form and the page about it) run on the server
-instead (section 5): clients are sent no module, and the server needs none. It serves `Server::router` with the
+instead (section 5): clients are sent no module, and the server needs none. The page of an order's
+parcel always runs on the server; the parcels somebody looks at move on every 4 seconds, or every
+`RWEB_PARCELS_MS` milliseconds (0: only when the page's button is pressed). It serves `Server::router` with the
 3D showroom's model files added (`rweb_example_orders::router`).
 
 ## 2. What the server is built from
@@ -450,11 +452,12 @@ the server drives, so work that blocks belongs on a blocking pool. Work spawned 
 
 | State | Leaves it when | For |
 |---|---|---|
-| idle | an events request is applied, or a retry of the last | handling |
+| idle | an events request is applied, or a retry of the last, or a request is held | handling |
 | idle | it was idle for `idle_expiry` (seen when a request finds it, and by a sweep every `sweep_every`) | ended |
 | idle | a new page needs its place and it is the oldest idle one | ended |
 | idle | the stream of its load was given up before the bytes that name the page were sent, or while it started: nobody has it | ended |
 | handling | nothing of the page runs, or `answer_bound` passed, or the client gave the answer up | idle |
+| handling a held request | the page has drawn and nothing of it runs, or it neither watches nor works, or `wait_bound` passed (`answer_bound` once it has drawn), or the client gave the answer up | idle |
 | any | the page's code fails or panics; a loader or function refuses the user; a request breaks the exchange; its output is over a bound; the client leaves | ended |
 
 An ended instance is gone, and its token with it: a request for it is answered `410`. When a page's
@@ -471,9 +474,11 @@ the table is one clock (`PageClock`): the system's, or in tests one the test tur
 | `idle_expiry` | 10 minutes | the page ends |
 | `sweep_every` | 30 seconds | |
 | `answer_bound` | 3 seconds | the answer ends saying the work goes on |
+| `wait_bound` | 20 seconds | the answer to a held request ends with nothing in it; the client asks again |
+| `push_interval` | 50 milliseconds | a page that drew of its own accord and is woken before it has passed runs when it has |
 | `max_body_bytes` | 1 MiB and 64 bytes: the largest submit and the records around it (`Limits::max_events_bytes`), which is the most a client sends | the page ends |
-| `max_queued_bytes` | 4 MiB | output kept while no answer is open: the page ends |
-| `max_answer_outputs` | 64 | the answer ends; the rest goes with the next |
+| `max_queued_bytes` | 4 MiB | output kept while no answer is open: all of it is dropped, and the next answer has a snapshot |
+| `max_answer_outputs` | 64 | the answer ends; the rest goes with the next. As many outputs are kept while no answer is open; past them, a snapshot as above |
 | `max_requests_per_output` | 64 | also the most requests waiting for the client at once: the page ends |
 
 What a page keeps in its own state is not measured: the number of pages times what one of them
@@ -505,8 +510,54 @@ reach the server that loaded it (sticky sessions).
 In an ordinary browser the wasm shell drives such a page (below, and [`WEB.md`](WEB.md)); without
 the shell's files it is its HTML first frame, not interactive.
 
-Out of scope: a server that pushes without an event (what changes on the server shows at the
-page's next request).
+**Changes with no event.** A page the server drives may draw because something changed here: the
+state of an order, a queue, what another user wrote. It awaits the change in a task, inside
+`rweb::watch`, and goes on when it comes; what it draws then reaches the browser by itself.
+
+```rust
+#[server]
+async fn parcel_after(id: u64, seen: Step) -> Result<Step, RpcError> {
+    let step = rweb::watch(db::parcel_after(id, seen)).await;
+    step.ok_or_else(|| no_order(id))
+}
+
+// In the page, once: a task that is as old as its state.
+cx.spawn(async move |cx| {
+    let mut seen = step;
+    while let Ok(step) = parcel_after(id, seen).await {
+        seen = step;
+        state.update(cx, |s, cx| {
+            s.step = step;
+            cx.notify();
+        });
+    }
+})
+.detach();
+```
+
+What is awaited is the app's own: a `tokio::sync::watch` channel in the example
+(`examples/orders/src/orders.rs`, `order_parcel`), a database's notification, a timer. Three things
+to know:
+
+- **`rweb::watch` says that the change may never come.** Without it the server takes the task for one
+  that works, like a query: the page is `busy`, answers stay open for it and the browser asks again
+  and again. With it the page is quiet, and the browser leaves one request here until something
+  happens (`docs/PROTOCOL.md`, section 11.9).
+- **Ask for what is newer than what the page has**, as `parcel_after` does with `seen`: a change
+  between the load and the first wait, or between two waits, is then never missed. Of several changes
+  in a row only the last matters, so a channel that keeps the last value fits better than a queue.
+- **A function that watches is not one to serve over HTTP.** Called there it answers when the change
+  comes, and anybody could leave calls open. The example leaves it out of its manifest's
+  `server_fns`: a page that runs here calls it all the same.
+
+The page draws whether or not somebody asks: what it draws while its browser is away is kept, up to
+the bounds above, and a page nobody asks for any more expires. Its state goes then and its tasks
+with it, so a channel's receiver is dropped. `rweb::request::current()` in a task that was woken is
+the last request the page got. A page of the same source that runs as a guest has no use for
+`rweb::watch`: it only awaits.
+
+An app that serves `Server::router` itself calls `Server::stopping()` when it begins to shut down, as
+`Server::serve` does, or its shutdown waits for the held requests.
 
 ### HTML and Markdown
 

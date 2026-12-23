@@ -289,6 +289,13 @@ The exchange is one state, moved in one place (`Remote::set`):
 | State | On | Goes to |
 |---|---|---|
 | idle | the driver has input, or the last answer ended `busy` | answering (the next number, first try) |
+| idle | the last answer said that the page watches (section 11.9), nothing waits to go up, and the page is shown | held |
+| held | an `output` record | held; the driver checks and shows it |
+| held | `end` | idle, and held again if the answer said `watching` or `busy` |
+| held | the driver has input | answering; what is left of the held answer is read and dropped |
+| held | the connection failed, a `5xx`, the answer cut short or past its time | held again: at once the first time, then after pauses of 1, 2, 4, ... at most 30 seconds |
+| held | another `4xx` | idle, until an answer says again that the page watches |
+| held | `410`, `403`, `ended`, a malformed answer | over, as for answering |
 | answering | an `output` record | answering; the driver checks and shows it |
 | answering | `end` | idle |
 | answering, first try | the connection failed, a `5xx`, the answer cut short or past its time | answering (the same number and body, second try) |
@@ -302,6 +309,15 @@ The exchange is one state, moved in one place (`Remote::set`):
 An output that breaks the contract stops the page as any guest's does, with the same reasons
 (`Ungranted`, `MalformedOutput` and the rest).
 
+**What the page draws by itself** comes in the answer to a held request. The client counts the outputs
+it took since its last events request, and says how many in every held request and in the events
+request after one, so that a server which gave it more answers with a snapshot. A held request is no
+work of the page (`GuestDriver::has_work` stays `false`, and `settle` ends): an embedder that shows a
+page which `GuestPage::watches` awaits `GuestPage::listen` beside everything else, draws when it
+resolves, settles, and listens again. It says with `GuestPage::set_shown` whether the user can see the
+page; one they cannot see asks for nothing new. What comes is taken in as what a call brings, by the
+same code, so what the user typed, opened or scrolled to is kept by the same rules.
+
 An instance that is over is never called again. A page stopped or closed while an answer is on
 its way drops it: the driver's generation guard is the one a guest's late answer meets.
 
@@ -309,7 +325,8 @@ What an embedder does for these pages:
 
 - **A timer.** The runtime has no clock, so `Runtime::set_timer` gives it one; with it an answer,
   counted from sending the request to its last record, is bounded by `server_answer_time`. Without
-  it only the fetcher's own timeouts apply.
+  it only the fetcher's own timeouts apply, and a held request that is lost twice is not sent again
+  before the page's next event.
 - **A clock**, for these pages and for a guest's: a text input's quiet time (`docs/VIEW.md`,
   section 17) is counted by `Runtime::with_clock`. `GuestDriver::next_report` says how long is left
   of the report that waits, and `GuestDriver::tick`, called when it passed, queues it. Without a

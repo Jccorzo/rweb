@@ -168,6 +168,12 @@ impl Page {
         }
     }
 
+    /// The page is `shown` now, or is not: it is in a tab behind another, or its window is
+    /// hidden (`visibilitychange`).
+    pub fn visible(&self, shown: bool) {
+        self.shell.set_shown(shown);
+    }
+
     /// The browser is leaving the page (`pagehide`).
     pub fn hide(&self) {
         self.shell.hide();

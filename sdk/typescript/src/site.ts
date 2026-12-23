@@ -412,7 +412,7 @@ export class Site {
     }
     try {
       run.opened(pageRequest(req));
-      const body = livePageStream(ctx.route, bound.capabilities, frame, token, run.working || run.pending || run.end !== undefined, carried.form);
+      const body = livePageStream(ctx.route, bound.capabilities, frame, token, run.working || run.pending || run.watching || run.end !== undefined, carried.form);
       return { ...carried.answer(body), undelivered: () => this.open.forget(token) };
     } catch (err) {
       this.open.forget(token);
