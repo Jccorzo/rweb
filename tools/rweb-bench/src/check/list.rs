@@ -257,31 +257,48 @@ fn held(c: &mut Chrome) -> Result<()> {
 /// the page, and stays there once the browser is done with what it restores itself.
 fn loaded_again(c: &mut Chrome) -> Result<()> {
     run(c, "scrollTo(0, 250_000)")?;
-    let there = full(c)?;
-    let last = there["seen"].as_array().and_then(|s| s.last()).cloned();
-    let last = last.ok_or(Error::new("no row is seen"))?;
+    full(c)?;
+    // At rest it has looked, and asks for nothing more by itself.
+    wait_for(c, "__rwebRests()")?;
     wait_for(c, driven::QUIET)?;
+    let made = driven::requests(c)?;
+    run(c, "__rwebDriven.hold()")?;
     driven::forget(c)?;
+    // The rows it asks for further down are what the server no longer has the page for. How far
+    // down that is depends on those it holds.
+    let mut steps = 0;
+    while driven::requests(c)? == made {
+        if steps == 100 {
+            let seen = read(c)?;
+            return Err(Error::new(format!("it asks for no rows; it shows {seen}")));
+        }
+        steps += 1;
+        run(c, "scrollBy(0, 100)")?;
+        wait_for(c, "__rwebRests()")?;
+    }
+    wait_for(c, "__rwebDriven.held.back")?;
+    let there = full(c)?;
+    let seen = there["seen"].as_array().map_or(&[][..], Vec::as_slice);
+    let reads = &seen[seen.len() / 2];
     let before = driven::document(c)?;
-    // The rows it asks for further down are what the server no longer has the page for.
-    run(c, "scrollBy(0, innerHeight - 100)")?;
+    run(c, "__rwebDriven.held.go()")?;
     let ready = format!("{} && __rwebList().full && __rwebRests()", driven::QUIET);
     driven::next_document(c, before, &ready)?;
-    let moved = c.evaluate(
+    let top = c.evaluate(
         &format!(
-            "innerHeight - 100 + (document.querySelector('[data-rweb-id=\"orders\"] > \
-             [aria-posinset=\"{}\"]')?.getBoundingClientRect().top ?? NaN) - {}",
-            last["row"], last["top"],
+            "document.querySelector('[data-rweb-id=\"orders\"] > [aria-posinset=\"{}\"]')\
+             ?.getBoundingClientRect().top",
+            reads["row"],
         ),
         Instant::now() + WAIT,
     )?;
     // Each time the shell scrolls, the browser leaves out what is less than a pixel.
-    if number(&moved).abs() < 2.0 {
+    if (number(&top) - number(&reads["top"])).abs() < 2.0 {
         return Ok(());
     }
     let seen = read(c)?;
     Err(Error::new(format!(
-        "what was seen moved by {moved} more; it shows {seen}"
+        "{reads} is at {top} now; it shows {seen}"
     )))
 }
 
