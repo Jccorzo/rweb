@@ -72,15 +72,40 @@ browser scrolls it.
 writes to the page's console there. A page lists its `capabilities`. What the browser refuses, or
 cannot do, rejects with a `RequestError` that says which.
 
+**Changes with no event.** A page that shows what somebody else may change says so with `watch`,
+and the browser shows the change without its user doing anything:
+
+```ts
+watch: {
+  // Once, when a browser has the page open. Whatever tells of a change is to call `wake`.
+  start: ({ state, wake }) => {
+    parcels.listeners(state.id).add(wake);
+    return () => parcels.listeners(state.id).delete(wake);
+  },
+  // After a wake: a handler without an event.
+  changed: (s) => ({ ...s, step: parcels.step(s.id) }),
+},
+```
+
+`wake` costs nothing and says nothing of what changed: `changed` reads that, once for all the wakes
+before it, when a browser that shows the page waits for it, and not more often than `pushInterval`.
+So a page nobody looks at runs nothing, and one that changes a thousand times a second is drawn
+twenty times. `changed` also runs once to begin with, for what changed since the page was loaded.
+What `start` gives back is called once, when the page ends; `done` says that nothing will change any
+more. How the change travels is in [`docs/PROTOCOL.md`](../../docs/PROTOCOL.md), section 11.9: the
+browser leaves one request here, which is answered when the page has drawn.
+`examples/node-pages/src/parcel.ts` is such a page.
+
 **An open page** lives in this process's memory, by an unguessable token its browser holds:
 
 | State | Leaves it when | For |
 |---|---|---|
-| idle | its next request, or its last one again, comes | handling |
+| idle | its next request, or its last one again, or one that waits for a change, comes | handling |
 | idle | it was idle for `idleExpiry`: seen by the request that finds it, or by a sweep | ended |
 | idle | a new page needs its place and none was idle for longer | ended |
 | idle | the connection of its load was gone before all of the stream was sent | ended |
 | handling | nothing of the page runs, `answerBound` passed, `maxAnswerOutputs` went down, or the client is gone | idle |
+| handling a request that waits for a change | the page has drawn and nothing of it runs, or it watches nothing, `waitBound` passed, or the client is gone | idle |
 | any | its code fails or refuses the user, a request breaks the exchange, more waits than `maxEvents` or `maxQueuedBytes` allow, its client leaves, the site closes | ended |
 
 `Site`'s `pageLimits` sets the bounds:
@@ -91,6 +116,8 @@ cannot do, rejects with a `RequestError` that says which.
 | `idleExpiry` | 10 minutes | the page ends |
 | `sweepEvery` | 30 seconds | |
 | `answerBound` | 3 seconds | the answer ends, saying that the work goes on |
+| `waitBound` | 20 seconds | a request that waits for a change is answered with nothing, and the browser asks again |
+| `pushInterval` | 50 milliseconds | a page that drew because something changed does so again only after it |
 | `maxAnswerOutputs` | 64 | the same |
 | `maxBodyBytes` | 1 MiB and 64 bytes | the page ends |
 | `maxEvents` | 2,048, the fewest a server takes | in one request, or waiting for a handler: the page ends |
@@ -149,7 +176,8 @@ test says so.
   (the checks of an events request) and `PageRun` (one page, with no HTTP in it).
 - **Node.** `serve` and `listener` put a site on Node's `http` module. `serve` closes a connection
   that is silent for two minutes; with `listener` in a server of your own, its `timeout` must be
-  longer than `answerBound`.
+  longer than `waitBound` and `answerBound`. `site.close()` ends the requests that wait for a change,
+  which would otherwise hold up the server's own `close`.
 
 A page without `start` has no logic (type `Page`): `render` gets the path and its route values,
 and what it draws is all there is. The rweb browser shows it marked not interactive.

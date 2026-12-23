@@ -25,6 +25,8 @@ browser through one page written for both, and sends both the requests no browse
    `Content-Encoding`, if any; what is ready of the stream must not wait in the compressor.
 3. **A table of the pages that are open**, by token.
 4. **The events path**, `POST /_rweb/page`: the checks, then the page, then the answer.
+5. If any page changes with no event of its user: **held requests** on the same path (section 8).
+   A server without them is whole; its pages show such a change at their next request.
 
 It needs no WebAssembly, no server functions over HTTP and no JavaScript in the page. The tags
 of elements, properties, events and commands come from `crates/rweb-view/vocabulary.json`:
@@ -73,11 +75,11 @@ Give it one state and one place that moves it:
 
 | State | What happens | Next |
 |---|---|---|
-| idle | the next request, or the last one again | handling |
+| idle | the next request, the last one again, or a held one (section 8) | handling |
 | idle | it was idle for too long, seen by the request that finds it or by a sweep | ended |
 | idle | a new page needs its place, and no other was idle for longer | ended |
 | idle | the stream of its load was given up before it named the page, so nobody has it | ended |
-| handling | nothing of the page runs, or the answer was open for as long as it may be, or holds as many outputs as it may | idle |
+| handling | nothing of the page runs (and the answer to a held request has an output, or the page watches nothing), or the answer was open for as long as it may be, or holds as many outputs as it may | idle |
 | handling | another request comes: the client gave this answer up | handling, with a new answer |
 | handling | the connection is gone | idle |
 | any | the page's code fails or refuses the user, a request breaks the exchange, the page is over a bound, the client leaves | ended |
@@ -125,6 +127,7 @@ and never the token.
 | A page that ends while no answer is open | forgotten: `410` | the same when its time is up or its place is taken; when its own code failed, the next answer says so |
 | An answer the connection lost | the retry gets a snapshot | the next output is a snapshot, whatever request brings it |
 | Work while the client is away | goes on; its output waits, within a bound | the same |
+| A change nobody asked for yet (section 8) | the page draws it; its output waits, within a bound | the page is told once somebody asks |
 
 Bounds are each server's own. Two have a lower end (`PROTOCOL.md`, section 11.2). The largest event
 a browser sends is a form of `max_submit_bytes` (`VIEW.md`, section 4), and the records around it
@@ -152,7 +155,7 @@ page of a user who did nothing wrong. The Rust server has no bound on events but
   still sends resets the connection, and the answer is lost with it. Read on and throw away what
   comes, or close only what you write.
 - **HTTP servers have timeouts of their own**, on a connection where nothing moves. They must be
-  longer than an answer may stay open.
+  longer than an answer may stay open: 25 seconds for a held one, and a proxy in front the same.
 - **A client that goes away** in the middle of an answer is ordinary. The page stays, idle, for
   the retry.
 - **A load that was written and never read** leaves a page nobody has, and the server does not learn
@@ -189,27 +192,92 @@ any language:
 2. Take one exchange at a time, each as a new client. Send the requests of its `steps` as they are
    written, over HTTP/1.1, each when the answer before it is over. The first loads the page;
    `{token}` in the others is the token that its `SERVER_PAGE` frame named.
-3. Hold each answer against its `status`, `headers` and `records`, its patches against `leaves`, and
-   the client's tree (the first frame, then every batch, in order) against `shows` and `lacks`.
+3. Hold each answer against its `status`, `headers` and `records`, its patches against `untouched`,
+   and the client's tree (the first frame, then every batch, in order) against `shows` and `lacks`.
+4. If pages of the server change with no event, do the same for `watched`, the last part of the file,
+   with a second page. Its exchanges have two clients, and answers that stay open while other
+   requests are answered.
 
 The file's `about` says what each part means. It covers the numbers of requests, an answer that is
 lost, a body cut short, each check of section 4 failed alone and with another, origins and hosts,
 bodies over the limit or that do not decode, events the page does not take, a form, the rows of a
 long list, a disclosure the page hears of once, controls no handler hears of, a user who is
-refused, and the leave. It leaves out what one request after the other on one page cannot show: an
-answer that stays open (`busy`, a request that comes meanwhile), what a page asks of the browser,
-time (a page that expires), the table's bound, a load given up before its end, and a page whose
-code fails. Its page hears of no control but a form's text input and a disclosure: a `value` a
+refused, and the leave; and of held requests, the change that ends one, what a second one, an event
+and a leave do to it, each check failed, a wrong number, an answer that is lost and one that nobody
+reads. It leaves out an answer that stays open because the page works (`busy`, a request that comes
+meanwhile), what a page asks of the browser, time (a page that expires, a held request that nothing
+ends, how often a page may draw), the table's bound, a load given up before its end, and a page
+whose code fails. Its page hears of no control but a form's text input and a disclosure: a `value` a
 handler hears, a switch and a choice are left out too. Check those with pages of your own and a
 clock the test sets.
 
 `apps/rweb-browser/tests/node_driven.rs` runs the file against both servers here, and takes a
 browser tab through the same page. Last, open the page in the desktop browser.
 
-## 8. What this is not
+## 8. A page that changes by itself
 
-Nothing comes down that no request asked for: what changes on the server without an event shows
-at the page's next request.
+Nothing comes down that no request asked for. For a page whose state changes with no event of its
+user, the client leaves a request with the server, which answers it when the page has drawn
+(`PROTOCOL.md`, section 11.9). It is long polling, and works wherever a `POST` does: no other
+protocol, no stream that must be kept alive, and nothing on it but what the answers to events have.
+
+What the server adds to sections 3 and 4:
+
+1. **It says that the page watches**: `busy` in the `SERVER_PAGE` frame, and the record `watching`
+   before the `end` of each answer for as long as it does.
+2. **It counts** the outputs it put into answers since the last events request it applied. An events
+   request and the answer to a retry start the count at 0.
+3. **It takes a request with `X-Rweb-Wait`.** The checks of section 4 stay in their order, and there
+   is no body:
+
+```text
+the method, the token's form, the origin, the form of the two headers    405 403 403 400
+find the page (one past its time ends here)                              410
+the page's load came to the origin's host too                            403
+the number is older than the last applied                                409
+the number is ahead of it, or nothing was applied yet                    200, ended: broken
+X-Rweb-Taken is not the count                                            200, a snapshot first; the count goes on from the header's
+otherwise                                                                200, what waited goes first
+```
+
+   The answer's status and headers go out at once. It ends when an output is in it and nothing of the
+   page runs, at once when the page neither watches nor works, and with nothing in it when nothing
+   happened for a while. Together with what it may still take after the first output that is at most
+   25 seconds: the Rust server and the TypeScript one wait 20, then at most 3 more.
+4. **It lets go of the held answer** when any other request comes for the page, a leave among them:
+   its body stops, with no last record. (A page that fails or refuses meanwhile says `ended` in it,
+   as in any other answer.) This is the one place where a request finds an answer open as a
+   matter of course, so it is one more reason to have one place that moves the page.
+5. **It compares `X-Rweb-Taken` on events requests too**, when the header is there: another number than
+   the count means that an output was on its way when the client gave the held answer up. The body
+   is applied all the same, and the answer has a snapshot.
+
+A held request that is lost, comes twice or comes late changes nothing, because it carries nothing
+but the client's place. That is also all there is to a connection that drops: the client asks again
+from its place, and the two numbers say whether it gets what waited or a snapshot.
+
+**What waits is bounded.** Nobody may ask for a long time, while the page goes on changing. Keep what
+it draws up to a bound and owe a snapshot past it, or tell the page's code of a change only when
+somebody asks, as the TypeScript server does; the client sees no difference. A page that is held is
+in use; one that nobody asks for any more expires like any other, and what it watched must be let go
+of then.
+
+**How often is bounded.** A page that draws at each of a thousand changes a second would be a thousand
+answers. Let it draw of its own accord at intervals (50 milliseconds in both servers), and draw the
+state as it is by then. What the user does never waits for that.
+
+**What it costs.** Each page that is shown and watches keeps one connection, and one request, open.
+A browser speaking HTTP/1.1 opens few connections to one host (often six), so a user with more pages
+in front than that, in windows side by side, waits; over HTTP/2, which a proxy in front can speak,
+they share one. A page in a background tab leaves nothing with the server: its last held request
+ends by itself, the page is then idle, and when the user comes back the client asks again.
+
+**What it is written with** is the server's own. The page's code should say what it watches and
+nothing of requests: `rweb::watch` around whatever future tells of the change in Rust
+([`SERVER.md`](SERVER.md), "Changes with no event"), `watch` in a TypeScript page
+([`sdk/typescript`](../sdk/typescript/README.md)).
+
+## 9. What this is not
 
 In an ordinary browser such a page is its HTML first frame, and nothing on it responds to input,
 unless the HTML loads the wasm shell ([`WEB.md`](WEB.md)). The shell then does what the desktop

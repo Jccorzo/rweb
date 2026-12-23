@@ -25,6 +25,8 @@ interface Running {
   readonly held: { release: () => void; signal: AbortSignal }[];
   /** What loads of `/slow` wait for. */
   readonly loads: (() => void)[];
+  /** Changes what `/watching` follows. */
+  set(value: number): void;
   /** Resolves when the server knows that the next of its answers is over, sent or not. */
   closed(): Promise<void>;
   /** Resolves when the server knows that the next of its connections is gone. */
@@ -54,7 +56,24 @@ async function running(f: (r: Running) => Promise<void>): Promise<void> {
   });
   const clock = new ManualClock();
   const slow = livePage({ ...page, route: "/slow", start: () => new Promise<number>((resolve) => loads.push(() => resolve(0))) });
-  const site = new Site([page, slow], { zstd: "raw", clock, log: () => {}, pageLimits: { maxBodyBytes: 4096 } });
+  let value = 0;
+  const followers = new Set<() => void>();
+  const watching = livePage({
+    ...page,
+    route: "/watching",
+    watch: {
+      start: ({ wake }) => {
+        followers.add(wake);
+        return () => followers.delete(wake);
+      },
+      changed: () => value,
+    },
+  });
+  const set = (to: number) => {
+    value = to;
+    for (const wake of followers) wake();
+  };
+  const site = new Site([page, slow, watching], { zstd: "raw", clock, log: () => {}, pageLimits: { maxBodyBytes: 4096 } });
   const { server, address } = await serve(site);
   const host = `127.0.0.1:${address.port}`;
   const waiting: (() => void)[] = [];
@@ -62,7 +81,7 @@ async function running(f: (r: Running) => Promise<void>): Promise<void> {
   const left: (() => void)[] = [];
   server.on("connection", (socket) => socket.once("close", () => left.shift()?.()));
   try {
-    await f({ site, clock, port: address.port, host, held, loads, closed: () => new Promise((resolve) => waiting.push(resolve)), disconnected: () => new Promise((resolve) => left.push(resolve)), client: () => new Client(over(address.port), { host, origin: `http://${host}` }) });
+    await f({ site, clock, port: address.port, host, held, loads, set, closed: () => new Promise((resolve) => waiting.push(resolve)), disconnected: () => new Promise((resolve) => left.push(resolve)), client: () => new Client(over(address.port), { host, origin: `http://${host}` }) });
   } finally {
     site.close();
     server.closeAllConnections();
@@ -173,6 +192,53 @@ test("a retry while the first answer is still open takes over from it", () =>
     assert.equal(c.take((await again).body), "quiet");
     assert.equal(r.held.length, 1, "it was applied once");
     assert.equal(c.text("n"), "100");
+  }));
+
+test("a held request is answered when the page changes, and one that is overtaken leaves its connection for the next", () =>
+  running(async (r) => {
+    const c = await r.client().load("/watching");
+    assert.equal(await c.post(), "quiet");
+    assert.ok(c.watching);
+    const socket = net.connect(r.port, "127.0.0.1");
+    socket.setEncoding("latin1");
+    let all = "";
+    let came = () => {};
+    socket.on("data", (d: string) => {
+      all += d;
+      came();
+    });
+    /** What came since the last call, once it ends with `text`. */
+    const until = async (text: string) => {
+      while (!all.endsWith(text)) await new Promise<void>((resolve) => (came = resolve));
+      const seen = all;
+      all = "";
+      return seen;
+    };
+    const hold = () => {
+      const { method, path, headers } = c.holdRequest();
+      const lines = Object.entries(headers).map(([k, v]) => `${k}: ${v}\r\n`);
+      socket.write(`${method} ${path} HTTP/1.1\r\n${lines.join("")}content-length: 0\r\n\r\n`);
+    };
+    const LAST_CHUNK = "0\r\n\r\n";
+    hold();
+    // The head comes before there is anything to say.
+    assert.match(await until("\r\n\r\n"), /^HTTP\/1\.1 200 OK\r\n[^]*application\/x-rweb-output/);
+    // An event, over another connection: the held answer is over, and says nothing.
+    assert.equal(await c.click("add"), "quiet");
+    assert.equal(await until(LAST_CHUNK), LAST_CHUNK);
+    hold();
+    await until("\r\n\r\n");
+    r.clock.advance(1000);
+    r.set(7);
+    const answer = await until(LAST_CHUNK);
+    assert.ok(answer.includes("7"), "the page's patch");
+    c.taken += 1;
+    // A site that is closed keeps nobody waiting.
+    hold();
+    await until("\r\n\r\n");
+    r.site.close();
+    await until(LAST_CHUNK);
+    socket.destroy();
   }));
 
 test("a body over the bound ends the page, said in its length or found out", () =>

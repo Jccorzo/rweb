@@ -28,7 +28,9 @@
 //! for another page is, for it, its frame stream: the request for it makes the page's instance on
 //! the server, and its answer brings the instance's name. The loader makes that request while the
 //! shell is on its way ([`Shell::boot_with_stream`]); a shell that was given none makes it once
-//! the HTML is taken over. All else is one path.
+//! the HTML is taken over. All else is one path. A page that draws by itself when something changes
+//! on its server ([`GuestDriver::watches`]) is listened to by the loop that runs it, which then goes
+//! on for as long as the page does, and only while the user may see it ([`Shell::set_shown`]).
 //!
 //! When its server no longer has such a page ([`StopReason::ServerGone`]), the page is loaded
 //! again once per navigation ([`rweb_host::guest::stale_step`]). The load is a new document, so
@@ -434,6 +436,8 @@ struct Inner {
     outdated: Cell<bool>,
     /// A drive loop runs (or was handed out to run).
     driving: Cell<bool>,
+    /// The user may see the page ([`Shell::set_shown`]); told to the driver when it is made.
+    shown: Cell<bool>,
     /// The frame shown before the driver exists, and the user's side of its controls; handed
     /// to the driver when it is made.
     frame: RefCell<Option<(Tree, Controls)>>,
@@ -578,6 +582,7 @@ impl Shell {
                 stale_seen: Cell::new(0),
                 outdated: Cell::new(false),
                 driving: Cell::new(false),
+                shown: Cell::new(true),
                 frame: RefCell::new(None),
                 sync: RefCell::new(Vec::new()),
                 rebuilt: Cell::new(false),
@@ -601,8 +606,8 @@ impl Shell {
     /// Reads the page's boot data `text` (the boot element's, if it has one) for the page at
     /// `path` and takes the page over: the frame the server wrote is adopted, then clicks wait.
     /// Returns the work that compiles and starts the guest (or opens the page on the server that
-    /// runs it) and runs it until it has nothing to do, to run on the page's event loop; `None`
-    /// when the page stays as it is.
+    /// runs it) and runs it until it has nothing to do (and nothing on its server can give it
+    /// something to do), to run on the page's event loop; `None` when the page stays as it is.
     pub fn boot(&self, text: Option<&str>, path: &str) -> Option<LocalFuture<()>> {
         self.boot_with_stream(text, path, None)
     }
@@ -729,6 +734,7 @@ impl Shell {
             if let Some((tree, controls)) = inner.frame.borrow_mut().take() {
                 driver.adopt_frame(Rc::new(tree), controls);
             }
+            driver.set_shown(inner.shown.get());
             *inner.driver.borrow_mut() = Some(driver.clone());
             place_in_first_frame(&inner, &driver).await;
             drive(&inner, &driver).await;
@@ -962,6 +968,16 @@ impl Shell {
 }
 
 impl Shell {
+    /// Whether the user may see the page now (the tab is in front, its window is shown): it may
+    /// until this says otherwise. A page its server runs leaves no request there while it is not
+    /// shown, and asks at once for what it missed when it is again.
+    pub fn set_shown(&self, shown: bool) {
+        self.inner.shown.set(shown);
+        if let Some(driver) = self.driver() {
+            driver.set_shown(shown);
+        }
+    }
+
     /// The browser is leaving the page (`pagehide`). The server that runs it is told, whatever
     /// became of the page, if it still has it; a page a guest runs has nobody to tell.
     pub fn hide(&self) {
@@ -1304,7 +1320,8 @@ fn frame_controls(
 
 /// Runs the guest until it has nothing to do: settles it, handing it the clicks the takeover
 /// delivered as soon as the driver is free; then carries out what it left (a stop, a stale
-/// answer, a navigation) and shows its notice.
+/// answer, a navigation) and shows its notice. A page that watches something on its server may
+/// draw by itself any time, so its loop goes on, listening; what the user does ends the wait.
 async fn drive(inner: &Rc<Inner>, driver: &Rc<GuestDriver>) {
     loop {
         {
@@ -1318,9 +1335,16 @@ async fn drive(inner: &Rc<Inner>, driver: &Rc<GuestDriver>) {
         }
         hand_over(inner, driver);
         after(inner, driver);
-        if inner.state.borrow().is_final() || !driver.has_work() {
+        if inner.state.borrow().is_final() {
             return;
         }
+        if driver.has_work() {
+            continue;
+        }
+        if !driver.watches() {
+            return;
+        }
+        driver.listen().await;
     }
 }
 

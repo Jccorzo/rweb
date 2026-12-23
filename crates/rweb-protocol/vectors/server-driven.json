@@ -5,7 +5,7 @@
     "`request`: `headers` are sent as written, in order, and no others but `Content-Length` (and `Connection`). `{token}` stands for the token of the page the exchange loaded: the one in the SERVER_PAGE frame of the answer marked `page`. `body` is bytes in hexadecimal, or a list of such parts, where `repeat` is a part sent `times` times; without it there is none. `cut`: the connection is closed before the last byte of the body, and there is no answer.",
     "`answer`: `status`; `headers` it has, among others; `records`, for the answer of an events request (Content-Type `application/x-rweb-output`, Cache-Control `no-store`), all of them in order: `output` holds a batch, `snapshot` is an output whose batch is a snapshot, `quiet` and `busy` are an `end`, `ended` says why the page ended and, where that is the page's own word, its `message`. What else a server says in words is its own.",
     "`shows` and `lacks`: once the answers so far are applied, the client's tree has, or does not have, a text node or a text input of exactly this text.",
-    "`leaves`: ids of nodes that no patch of the answer writes to (no `text`, `set` or `clear` of one): what the user did there is the user's."
+    "`untouched`: ids of nodes that no patch of the answer writes to (no `text`, `set` or `clear` of one): what the user did there is the user's."
   ],
   "page": {
     "path": "/basket",
@@ -382,9 +382,9 @@
       "steps": [
         {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true}},
         {"name": "the box is ticked", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "040505032a0101"}, "answer": {"status": 200, "records": ["quiet"]}},
-        {"name": "a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 1 times"], "leaves": [42, 44]},
-        {"name": "text is typed, then a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "3"]], "body": "040d03082c01412063617264010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 2 times"], "lacks": ["A card"], "leaves": [42, 44]},
-        {"name": "the box is cleared and ticked again, then a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "4"]], "body": "040d05032a020005032a0301010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 3 times"], "leaves": [42, 44]}
+        {"name": "a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 1 times"], "untouched": [42, 44]},
+        {"name": "text is typed, then a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "3"]], "body": "040d03082c01412063617264010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 2 times"], "lacks": ["A card"], "untouched": [42, 44]},
+        {"name": "the box is cleared and ticked again, then a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "4"]], "body": "040d05032a020005032a0301010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 3 times"], "untouched": [42, 44]}
       ]
     },
     {
@@ -430,5 +430,193 @@
         {"name": "the next request's", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "3"]], "body": "04051103230a0c"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Asked for rows 3 times", "Bought before: 11"]}
       ]
     }
-  ]
+  ],
+  "watched": {
+    "about": [
+      "What a server answers for a page that changes with no event of its user (docs/PROTOCOL.md, section 11.9). A server none of whose pages does so leaves these out.",
+      "An exchange here may have several clients: `client` names the one a step is of, each with a page and a token of its own; a step without it is the first one's.",
+      "`leaves`: the step is over once the answer's status and headers are there. What follows stays unread, under this name, until a step with `reads` in place of `request` reads it to its end; `records` are then what was in it. One that no step reads stays open until the exchange is over.",
+      "`cut`, in an answer: it stops before its last record. `busy`, in the answer marked `page`: the SERVER_PAGE frame says so (an answer without it does not).",
+      "What these pages show belongs to the server, not to one page: what one client does to it, all see. Every exchange has a parcel of its own, and nobody else moves one while the file is run; a server that is to take it again is started again."
+    ],
+    "page": {
+      "path": "/orders/{id}/parcel",
+      "is": "Where the parcel of order `id` is, a number from 1 to 999. It is written twice, in `examples/orders/src/orders.rs` and in `examples/node-pages/src/parcel.ts`. Requests name its nodes by the ids of its first frame, as in `page` above.",
+      "nodes": {
+        "5": "the text `Waiting to be packed.`",
+        "6": "a button: a click moves the parcel one step on"
+      },
+      "does": [
+        "The steps are `Waiting to be packed.`, `Packed.`, `On its way.` and `Delivered.`, in this order. A parcel nobody asked for before waits.",
+        "Every open page of an order shows the parcel's new step when it moves, whoever moves it. After the last step the button is `disabled` and the page watches no more.",
+        "A click draws the new step in its own answer."
+      ]
+    },
+    "exchanges": [
+      {
+        "name": "a change that no event asked for",
+        "steps": [
+          {"name": "the page", "request": {"method": "GET", "path": "/orders/101/parcel", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true, "busy": true}},
+          {"name": "the request its `busy` asks for", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]]}, "answer": {"status": 200, "records": ["watching", "quiet"]}},
+          {"name": "a request is held", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "0"]]}, "leaves": "the first", "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-output"], ["Cache-Control", "no-store"]]}, "shows": ["Waiting to be packed."]},
+          {"name": "another client's page", "client": "other", "request": {"method": "GET", "path": "/orders/101/parcel", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true, "busy": true}},
+          {"name": "the other one moves the parcel on", "client": "other", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010106"}, "answer": {"status": 200, "records": ["output", "watching", "quiet"]}, "shows": ["Packed."]},
+          {"name": "the held request is answered", "reads": "the first", "answer": {"status": 200, "records": ["output", "watching", "quiet"]}, "shows": ["Packed."], "lacks": ["Waiting to be packed."]},
+          {"name": "another is held", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "1"]]}, "leaves": "the second", "answer": {"status": 200}},
+          {"name": "the parcel moves on again", "client": "other", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010106"}, "answer": {"status": 200, "records": ["output", "watching", "quiet"]}, "shows": ["On its way."]},
+          {"name": "it is answered too", "reads": "the second", "answer": {"status": 200, "records": ["output", "watching", "quiet"]}, "shows": ["On its way."]},
+          {"name": "a click between two held requests", "about": "The last step of a parcel: the page watches no more.", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"], ["X-Rweb-Taken", "2"]], "body": "0403010106"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Delivered."]},
+          {"name": "a request held after the change", "about": "What the page drew while nobody asked is there at once.", "client": "other", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "2"], ["X-Rweb-Taken", "1"]]}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Delivered."]},
+          {"name": "a request held for a page that watches nothing", "client": "other", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "2"], ["X-Rweb-Taken", "2"]]}, "answer": {"status": 200, "records": ["quiet"]}}
+        ]
+      },
+      {
+        "name": "a page that never watches",
+        "steps": [
+          {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true}},
+          {"name": "a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 1 times"]},
+          {"name": "a held request", "about": "No client that keeps the protocol sends one.", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "1"]]}, "answer": {"status": 200, "records": ["quiet"]}},
+          {"name": "a click after it", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"], ["X-Rweb-Taken", "1"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 2 times"]}
+        ]
+      },
+      {
+        "name": "an event while a request is held",
+        "about": "The held answer is over: it stops with no last record, and what the event drew is in the events request's answer.",
+        "steps": [
+          {"name": "the page", "request": {"method": "GET", "path": "/orders/102/parcel", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true, "busy": true}},
+          {"name": "the request its `busy` asks for", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]]}, "answer": {"status": 200, "records": ["watching", "quiet"]}},
+          {"name": "a request is held", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "0"]]}, "leaves": "held", "answer": {"status": 200}},
+          {"name": "a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"], ["X-Rweb-Taken", "0"]], "body": "0403010106"}, "answer": {"status": 200, "records": ["output", "watching", "quiet"]}, "shows": ["Packed."]},
+          {"name": "what became of the held one", "reads": "held", "answer": {"status": 200, "records": [], "cut": true}},
+          {"name": "the count began again", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "2"], ["X-Rweb-Taken", "1"]]}, "leaves": "after", "answer": {"status": 200}},
+          {"name": "another client's page", "client": "other", "request": {"method": "GET", "path": "/orders/102/parcel", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true, "busy": true}},
+          {"name": "the parcel moves on", "client": "other", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010106"}, "answer": {"status": 200, "records": ["output", "watching", "quiet"]}},
+          {"name": "nothing was lost", "reads": "after", "answer": {"status": 200, "records": ["output", "watching", "quiet"]}, "shows": ["On its way."]}
+        ]
+      },
+      {
+        "name": "a second held request",
+        "about": "It takes the place of the first.",
+        "steps": [
+          {"name": "the page", "request": {"method": "GET", "path": "/orders/103/parcel", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true, "busy": true}},
+          {"name": "the request its `busy` asks for", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]]}, "answer": {"status": 200, "records": ["watching", "quiet"]}},
+          {"name": "one is held", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "0"]]}, "leaves": "one", "answer": {"status": 200}},
+          {"name": "a second is held", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "0"]]}, "leaves": "two", "answer": {"status": 200}},
+          {"name": "the first is over", "reads": "one", "answer": {"status": 200, "records": [], "cut": true}},
+          {"name": "another client's page", "client": "other", "request": {"method": "GET", "path": "/orders/103/parcel", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true, "busy": true}},
+          {"name": "the parcel moves on", "client": "other", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010106"}, "answer": {"status": 200, "records": ["output", "watching", "quiet"]}},
+          {"name": "the second is answered", "reads": "two", "answer": {"status": 200, "records": ["output", "watching", "quiet"]}, "shows": ["Packed."]}
+        ]
+      },
+      {
+        "name": "a held request that is malformed, or not the page's own",
+        "about": "The checks are those of an events request, in the same order.",
+        "steps": [
+          {"name": "the page", "request": {"method": "GET", "path": "/orders/104/parcel", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true, "busy": true}},
+          {"name": "the request its `busy` asks for", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]]}, "answer": {"status": 200, "records": ["watching", "quiet"]}},
+          {"name": "another method", "request": {"method": "PUT", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "0"]]}, "answer": {"status": 405}},
+          {"name": "without the token", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "0"]]}, "answer": {"status": 403}},
+          {"name": "from elsewhere", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://evil.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "0"]]}, "answer": {"status": 403}},
+          {"name": "a number from 0", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "0"], ["X-Rweb-Taken", "0"]]}, "answer": {"status": 400}},
+          {"name": "a number with a leading zero", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "01"], ["X-Rweb-Taken", "0"]]}, "answer": {"status": 400}},
+          {"name": "a number that is none", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "one"], ["X-Rweb-Taken", "0"]]}, "answer": {"status": 400}},
+          {"name": "the number twice", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "1"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "0"]]}, "answer": {"status": 400}},
+          {"name": "no count", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "1"]]}, "answer": {"status": 400}},
+          {"name": "a count with a leading zero", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "00"]]}, "answer": {"status": 400}},
+          {"name": "a count with a sign", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "+0"]]}, "answer": {"status": 400}},
+          {"name": "a count over the largest", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "4294967296"]]}, "answer": {"status": 400}},
+          {"name": "the count twice", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "0"], ["X-Rweb-Taken", "0"]]}, "answer": {"status": 400}},
+          {"name": "an events request's number with it", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "0"]]}, "answer": {"status": 400}},
+          {"name": "a count without either number", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Taken", "0"]]}, "answer": {"status": 400}},
+          {"name": "malformed, and a token of nobody", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"], ["X-Rweb-Wait", "0"], ["X-Rweb-Taken", "0"]]}, "answer": {"status": 400}},
+          {"name": "a token of nobody", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "0"]]}, "answer": {"status": 410}},
+          {"name": "at another host", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "other.test"], ["Origin", "http://other.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "0"]]}, "answer": {"status": 403}},
+          {"name": "an events request with a count that is malformed", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"], ["X-Rweb-Taken", "-1"]], "body": "0403010106"}, "answer": {"status": 400}, "shows": ["Waiting to be packed."]},
+          {"name": "the page is still there, and nothing was applied", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"], ["X-Rweb-Taken", "0"]]}, "answer": {"status": 200, "records": ["watching", "quiet"]}, "shows": ["Waiting to be packed."]}
+        ]
+      },
+      {
+        "name": "a held request with a wrong number",
+        "steps": [
+          {"name": "the page", "request": {"method": "GET", "path": "/orders/105/parcel", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true, "busy": true}},
+          {"name": "the request its `busy` asks for", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]]}, "answer": {"status": 200, "records": ["watching", "quiet"]}},
+          {"name": "a second request", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]]}, "answer": {"status": 200, "records": ["watching", "quiet"]}},
+          {"name": "the one before", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "0"]]}, "answer": {"status": 409}},
+          {"name": "the page is still there", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "3"], ["X-Rweb-Taken", "0"]]}, "answer": {"status": 200, "records": ["watching", "quiet"]}},
+          {"name": "one that was never sent", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "4"], ["X-Rweb-Taken", "0"]]}, "answer": {"status": 200, "records": [{"ended": "broken"}]}},
+          {"name": "it is gone", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "3"], ["X-Rweb-Taken", "0"]]}, "answer": {"status": 410}}
+        ]
+      },
+      {
+        "name": "a held request before any events request",
+        "steps": [
+          {"name": "the page", "request": {"method": "GET", "path": "/orders/106/parcel", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true, "busy": true}},
+          {"name": "one that was never sent", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "0"]]}, "answer": {"status": 200, "records": [{"ended": "broken"}]}},
+          {"name": "it is gone", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]]}, "answer": {"status": 410}}
+        ]
+      },
+      {
+        "name": "a held answer that is lost",
+        "about": "The client never sees the answer (whoever runs this file reads it, and lets the client know nothing of it), so its count is not the server's.",
+        "steps": [
+          {"name": "the page", "request": {"method": "GET", "path": "/orders/107/parcel", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true, "busy": true}},
+          {"name": "the request its `busy` asks for", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]]}, "answer": {"status": 200, "records": ["watching", "quiet"]}},
+          {"name": "another client's page", "client": "other", "request": {"method": "GET", "path": "/orders/107/parcel", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true, "busy": true}},
+          {"name": "a request is held", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "0"]]}, "leaves": "lost", "answer": {"status": 200}},
+          {"name": "the parcel moves on", "client": "other", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010106"}, "answer": {"status": 200, "records": ["output", "watching", "quiet"]}},
+          {"name": "its answer is lost", "reads": "lost", "answer": {"status": 200}, "shows": ["Waiting to be packed."]},
+          {"name": "another, from the same place", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "0"]]}, "answer": {"status": 200, "records": ["snapshot", "watching", "quiet"]}, "shows": ["Packed."]},
+          {"name": "the next is held from there", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "1"]]}, "leaves": "lost too", "answer": {"status": 200}},
+          {"name": "the parcel moves on again", "client": "other", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010106"}, "answer": {"status": 200, "records": ["output", "watching", "quiet"]}},
+          {"name": "that answer is lost too", "reads": "lost too", "answer": {"status": 200}, "shows": ["Packed."]},
+          {"name": "an event from the same place", "about": "It is applied, once, and the answer has the page as it is now.", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"], ["X-Rweb-Taken", "1"]], "body": "0403010106"}, "answer": {"status": 200, "records": ["snapshot", "quiet"]}, "shows": ["Delivered."]}
+        ]
+      },
+      {
+        "name": "a held request nobody reads",
+        "about": "It holds up nobody: not the page, and not the others.",
+        "steps": [
+          {"name": "the page", "request": {"method": "GET", "path": "/orders/108/parcel", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true, "busy": true}},
+          {"name": "the request its `busy` asks for", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]]}, "answer": {"status": 200, "records": ["watching", "quiet"]}},
+          {"name": "a request is held", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "0"]]}, "leaves": "never read", "answer": {"status": 200}},
+          {"name": "another client's page", "client": "other", "request": {"method": "GET", "path": "/orders/108/parcel", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true, "busy": true}},
+          {"name": "the parcel moves on", "client": "other", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010106"}, "answer": {"status": 200, "records": ["output", "watching", "quiet"]}, "shows": ["Packed."]},
+          {"name": "and on", "client": "other", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010106"}, "answer": {"status": 200, "records": ["output", "watching", "quiet"]}, "shows": ["On its way."]},
+          {"name": "and on for the last time", "client": "other", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "3"]], "body": "0403010106"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Delivered."]},
+          {"name": "the page is as it is", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"], ["X-Rweb-Taken", "0"]]}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Delivered."]}
+        ]
+      },
+      {
+        "name": "a page that was left while a request is held",
+        "steps": [
+          {"name": "the page", "request": {"method": "GET", "path": "/orders/109/parcel", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true, "busy": true}},
+          {"name": "the request its `busy` asks for", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]]}, "answer": {"status": 200, "records": ["watching", "quiet"]}},
+          {"name": "a request is held", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "0"]]}, "leaves": "held", "answer": {"status": 200}},
+          {"name": "a leave", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Leave", "1"]]}, "answer": {"status": 204}},
+          {"name": "the held one is over", "reads": "held", "answer": {"status": 200, "records": [], "cut": true}},
+          {"name": "another client's page", "client": "other", "request": {"method": "GET", "path": "/orders/109/parcel", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true, "busy": true}},
+          {"name": "the parcel moves on", "client": "other", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010106"}, "answer": {"status": 200, "records": ["output", "watching", "quiet"]}},
+          {"name": "nothing comes to the page that was left", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "0"]]}, "answer": {"status": 410}},
+          {"name": "a leave again", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Leave", "1"]]}, "answer": {"status": 410}}
+        ]
+      },
+      {
+        "name": "a port written in one request and not in the other",
+        "about": "Which page's own a held request is goes by the rule of an events request: a port that is not written is its scheme's. (The page is the one that never watches, so nothing is held for long.)",
+        "steps": [
+          {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true}},
+          {"name": "a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 1 times"]},
+          {"name": "held with the port of the scheme", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test:80"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "1"]]}, "answer": {"status": 200, "records": ["quiet"]}},
+          {"name": "with https", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test:443"], ["Origin", "https://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "1"]]}, "answer": {"status": 200, "records": ["quiet"]}},
+          {"name": "in capitals", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "SHOP.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "1"]]}, "answer": {"status": 200, "records": ["quiet"]}},
+          {"name": "with another port", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test:8080"], ["Origin", "http://shop.test:8080"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "1"]]}, "answer": {"status": 403}},
+          {"name": "with the port of the other scheme", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test:443"], ["Origin", "http://shop.test:443"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "1"]]}, "answer": {"status": 403}},
+          {"name": "another client's page, loaded with the port", "client": "other", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test:80"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true}},
+          {"name": "its click", "client": "other", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test:80"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 1 times"]},
+          {"name": "held without the port", "client": "other", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "1"]]}, "answer": {"status": 200, "records": ["quiet"]}},
+          {"name": "without it, under the other scheme", "client": "other", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "https://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Wait", "1"], ["X-Rweb-Taken", "1"]]}, "answer": {"status": 403}}
+        ]
+      }
+    ]
+  }
 }

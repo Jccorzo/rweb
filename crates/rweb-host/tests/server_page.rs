@@ -7,7 +7,9 @@ use std::collections::VecDeque;
 use std::num::NonZeroU32;
 use std::pin::Pin;
 use std::rc::Rc;
-use std::task::{Context, Poll, Waker};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 use rweb_host::guest::{
@@ -15,8 +17,8 @@ use rweb_host::guest::{
     StopReason,
 };
 use rweb_host::server_page::{
-    ANSWER_TIME, AnswerBody, Opened, RemotePage, ServerAnswer, ServerLink, ServerPageLimits,
-    ServerPageStart, ServerRequest, open, remote_module, stream_headers,
+    ANSWER_TIME, AnswerBody, LONGEST_PAUSE, Opened, RemotePage, ServerAnswer, ServerLink,
+    ServerPageLimits, ServerPageStart, ServerRequest, open, remote_module, stream_headers,
 };
 use rweb_host::{LocalFuture, PageId};
 use rweb_protocol::caps::CapabilityMask;
@@ -26,16 +28,17 @@ use rweb_protocol::payload::{
     GuestBytes, GuestModule as Announced, RouteHeader, ServerError, ServerPage,
 };
 use rweb_protocol::server_page::{
-    HEADER_LEAVE, HEADER_PAGE, HEADER_SEQ, MAX_REQUEST_EVENTS, MEDIA_INPUT, MEDIA_OUTPUT,
-    PAGE_PATH, PageToken, STATUS_OLD_SEQ, STATUS_REFUSED, STATUS_UNKNOWN_PAGE,
+    HEADER_LEAVE, HEADER_PAGE, HEADER_SEQ, HEADER_TAKEN, HEADER_WAIT, MAX_REQUEST_EVENTS,
+    MEDIA_INPUT, MEDIA_OUTPUT, PAGE_PATH, PageToken, STATUS_OLD_SEQ, STATUS_REFUSED,
+    STATUS_UNKNOWN_PAGE,
 };
 use rweb_protocol::{Capability, FrameLimits};
 use rweb_view::guest::answer::{AnswerRecord, ended};
 use rweb_view::guest::{Command, Input, Logs, Output, Request, Response, decode_input};
 use rweb_view::vocab::Outcome;
 use rweb_view::{
-    Action, BatchKind, Controls, Event, Limits, NodeId, RowRange, Tree, decode_events, encode,
-    encode_events, parse_ops,
+    Action, BatchKind, ControlValue, Controls, Event, Limits, NodeId, RowRange, Tree,
+    decode_events, encode, encode_events, parse_ops,
 };
 
 const TOKEN: &str = "a-token-of-the-test";
@@ -1303,10 +1306,15 @@ const TYPED: &str = "create 1 box\ncreate 2 text_input fallback=text\n\
 
 impl Typed {
     fn open(limits: GuestLimits) -> Self {
+        Self::showing(TYPED, false, limits)
+    }
+
+    /// Started with the frame `page`; `busy` is what its stream said of its work.
+    fn showing(page: &str, busy: bool, limits: GuestLimits) -> Self {
         let link = Rc::new(Link::default());
         let start = ServerPageStart {
-            frame: ops(TYPED),
-            ..page_start(false)
+            frame: ops(page),
+            ..page_start(busy)
         };
         let module = remote_module(link.clone(), start, ServerPageLimits::of(&limits));
         let host = Rc::new(Clocked::default());
@@ -1461,4 +1469,581 @@ fn a_page_that_stopped_has_no_report_due() {
     page.at(400);
     assert_eq!(page.driver.next_report(), None);
     assert!(!page.driver.tick());
+}
+
+// ---- what the page draws by itself ----------------------------------------------------------
+
+/// The end of an answer of a page that watches something on its server.
+const WATCHING: [AnswerRecord; 2] = [AnswerRecord::Watching, QUIET];
+
+impl Live {
+    /// Started, and its first answer said that it watches.
+    fn watched() -> Self {
+        let live = Self::with(true, ServerPageLimits::of(&GuestLimits::DEFAULT));
+        live.answer_with(&WATCHING);
+        run(live.driver.settle());
+        assert!(live.driver.watches());
+        assert!(
+            !live.driver.has_work(),
+            "nothing may ever come: it is no work"
+        );
+        live
+    }
+
+    /// The same, with a held request open: what listens to it, and what answers it.
+    fn listening() -> (Self, Work, Pipe) {
+        let live = Self::watched();
+        let pipe = live.answer();
+        let mut work = live.listen();
+        assert!(poll_once(&mut work).is_none());
+        assert_eq!(live.places(), [(1, 0)]);
+        (live, work, pipe)
+    }
+
+    fn listen(&self) -> Work {
+        let driver = self.driver.clone();
+        Box::pin(async move { driver.listen().await })
+    }
+
+    /// Where the client was at each held request it sent.
+    fn places(&self) -> Vec<(u64, u64)> {
+        let number = |r: &ServerRequest, name| header(r, name)?.parse().ok();
+        self.sent()
+            .iter()
+            .filter_map(|r| Some((number(r, HEADER_WAIT)?, number(r, HEADER_TAKEN)?)))
+            .collect()
+    }
+
+    /// How long the timer made last is.
+    fn last_timer(&self) -> Duration {
+        self.link.timers.borrow().last().unwrap().0
+    }
+}
+
+fn feed(pipe: &Pipe, records: &[AnswerRecord]) {
+    pipe.push(&bytes_of(records));
+}
+
+#[test]
+fn a_page_that_watches_leaves_a_request_with_its_server_and_shows_what_comes() {
+    let (live, mut work, pipe) = Live::listening();
+    let held = live.sent()[1].clone();
+    let expected = [
+        (HEADER_PAGE, TOKEN.to_owned()),
+        (HEADER_WAIT, "1".to_owned()),
+        (HEADER_TAKEN, "0".to_owned()),
+    ];
+    let headers = held.headers.iter().map(|(n, v)| (n.as_str(), v.clone()));
+    assert_eq!(headers.collect::<Vec<_>>(), expected);
+    assert_eq!((held.path, held.body.len()), (PAGE_PATH, 0));
+    // An output is shown when it comes, not when the answer is over.
+    let revision = live.driver.revision();
+    feed(&pipe, &[patch(1)]);
+    assert!(poll_once(&mut work).is_some());
+    assert_eq!(live.shown(), "1");
+    assert_ne!(live.driver.revision(), revision);
+    assert_eq!(live.driver.state(), GuestState::Idle);
+    assert!(!live.driver.has_work());
+    // The next is asked for once this one is over, from where the client is then.
+    let mut work = live.listen();
+    assert!(poll_once(&mut work).is_none());
+    assert_eq!(live.places(), [(1, 0)]);
+    feed(&pipe, &WATCHING);
+    pipe.close();
+    let next = live.answer();
+    assert!(poll_once(&mut work).is_none());
+    assert_eq!(live.places(), [(1, 0), (1, 1)]);
+    feed(&next, &[patch(2), patch(3)]);
+    assert!(poll_once(&mut work).is_some());
+    run(live.driver.listen());
+    assert_eq!(live.shown(), "3");
+    // Work that goes on after a change is asked for in the same way: the user did nothing.
+    feed(&next, &[BUSY]);
+    let last = live.answer();
+    let mut work = live.listen();
+    assert!(poll_once(&mut work).is_none());
+    assert_eq!(live.places(), [(1, 0), (1, 1), (1, 3)]);
+    assert!(!live.driver.has_work());
+    // Until an answer says no more that the page watches.
+    feed(&last, &[patch(4), QUIET]);
+    assert!(poll_once(&mut work).is_some());
+    run(live.driver.listen());
+    assert!(!live.driver.watches());
+    run(live.driver.listen());
+    assert_eq!(live.sent().len(), 4);
+    assert_eq!(live.shown(), "4");
+}
+
+#[test]
+fn a_page_that_watches_nothing_sends_what_it_sent_before() {
+    let live = Live::open();
+    assert!(!live.driver.watches());
+    run(live.driver.listen());
+    live.answer_with(&[patch(1), QUIET]);
+    live.click_and_settle();
+    run(live.driver.listen());
+    let [only] = &live.sent()[..] else {
+        panic!("{:?}", live.sent())
+    };
+    let names: Vec<&str> = only.headers.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["content-type", HEADER_PAGE, HEADER_SEQ]);
+}
+
+#[test]
+fn what_the_user_does_never_waits_for_a_held_request() {
+    let (live, mut work, held) = Live::listening();
+    live.click();
+    assert!(
+        poll_once(&mut work).is_some(),
+        "there is something to settle"
+    );
+    let answer = live.answer();
+    let mut settle = live.settle();
+    assert!(poll_once(&mut settle).is_none());
+    // It went up at once, and says where the client was.
+    let click = live.sent()[2].clone();
+    assert_eq!(header(&click, HEADER_SEQ).as_deref(), Some("2"));
+    assert_eq!(header(&click, HEADER_TAKEN).as_deref(), Some("0"));
+    assert_eq!(events_in(&click), 1);
+    // The rest of the held answer is read to its end, and dropped: its connection is free again.
+    assert!(!held.dropped());
+    feed(&held, &[patch(7)]);
+    held.close();
+    assert!(poll_once(&mut settle).is_none());
+    assert!(held.dropped());
+    assert_eq!(
+        live.shown(),
+        "0",
+        "nothing of an answer given up is applied"
+    );
+    feed(&answer, &[whole(8)]);
+    feed(&answer, &WATCHING);
+    assert!(poll_once(&mut settle).is_some());
+    assert_eq!(live.shown(), "8");
+    // The count started again at this request.
+    let _next = live.answer();
+    let mut work = live.listen();
+    assert!(poll_once(&mut work).is_none());
+    assert_eq!(live.places(), [(1, 0), (2, 1)]);
+}
+
+#[test]
+fn an_answer_given_up_is_not_read_without_end() {
+    // It never ends: it is let go of after so many bytes, or with its time.
+    for by_size in [true, false] {
+        let (live, _work, held) = Live::listening();
+        let timer = live.link.timers.borrow().last().unwrap().1.clone();
+        live.click();
+        let _answer = live.answer();
+        let mut settle = live.settle();
+        assert!(poll_once(&mut settle).is_none());
+        if by_size {
+            for _ in 0..5 {
+                assert!(!held.dropped());
+                held.push(&[0; 64 << 10]);
+                assert!(poll_once(&mut settle).is_none());
+            }
+        } else {
+            assert!(!held.dropped());
+            timer.set(true);
+            assert!(poll_once(&mut settle).is_none());
+        }
+        assert!(held.dropped());
+    }
+}
+
+#[test]
+fn a_lost_events_request_after_a_held_one_says_the_same_again() {
+    let (live, _work, held) = Live::listening();
+    feed(&held, &[patch(1)]);
+    run(live.driver.listen());
+    live.click();
+    live.script(Script::Fails);
+    live.answer_with(&[whole(2), AnswerRecord::Watching, QUIET]);
+    run(live.driver.settle());
+    for tried in &live.sent()[2..] {
+        assert_eq!(header(tried, HEADER_SEQ).as_deref(), Some("2"));
+        assert_eq!(header(tried, HEADER_TAKEN).as_deref(), Some("1"));
+    }
+    assert_eq!(live.sent().len(), 4);
+    let _next = live.answer();
+    assert!(poll_once(&mut live.listen()).is_none());
+    assert_eq!(live.places(), [(1, 0), (2, 1)]);
+}
+
+#[test]
+fn a_held_request_that_is_lost_is_sent_again_after_pauses_that_grow() {
+    let live = Live::watched();
+    // Every way to lose one: no connection, one that breaks, an answer cut short, an error of
+    // something before the server, a page of something else, and no answer in time.
+    let broken = Pipe::default();
+    broken.fail();
+    let cut = Pipe::default();
+    feed(&cut, &[AnswerRecord::Watching]);
+    cut.close();
+    for (n, lost) in [
+        Script::Fails,
+        Script::Answer(200, Some(MEDIA_OUTPUT), broken),
+        Script::Answer(200, Some(MEDIA_OUTPUT), cut),
+        Script::Answer(502, Some("text/html"), Pipe::default()),
+        Script::Answer(200, Some("text/html"), Pipe::default()),
+        Script::Never,
+        Script::Fails,
+        Script::Fails,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let never = matches!(lost, Script::Never);
+        live.script(lost);
+        let mut work = live.listen();
+        if n == 0 {
+            // The first is asked again at once.
+            live.script(Script::Fails);
+        }
+        assert!(poll_once(&mut work).is_none());
+        if never {
+            assert_eq!(live.last_timer(), ANSWER_TIME);
+            live.time_passes();
+            assert!(poll_once(&mut work).is_none());
+        }
+        assert_eq!(live.sent().len(), 3 + n);
+        let pause = Duration::from_secs(1 << n).min(LONGEST_PAUSE);
+        assert_eq!(live.last_timer(), pause, "{n}");
+        // The page is as it was, and nothing is sent before the pause is over.
+        assert!(poll_once(&mut work).is_none());
+        assert_eq!(live.sent().len(), 3 + n);
+        assert_eq!(live.driver.state(), GuestState::Idle);
+        assert_eq!(live.driver.banner(), None);
+        live.time_passes();
+    }
+    // Then the server is there again, and the page did nothing meanwhile.
+    let back = live.answer();
+    feed(&back, &[whole(5)]);
+    run(live.driver.listen());
+    assert_eq!(live.shown(), "5");
+    assert_eq!(live.places().last(), Some(&(1, 0)));
+    // The next loss is a first one.
+    back.close();
+    let _next = live.answer();
+    assert!(poll_once(&mut live.listen()).is_none());
+    assert_eq!(live.places().last(), Some(&(1, 1)));
+}
+
+#[test]
+fn a_click_goes_up_while_a_held_request_pauses() {
+    let live = Live::watched();
+    live.script(Script::Fails);
+    live.script(Script::Fails);
+    let mut work = live.listen();
+    assert!(poll_once(&mut work).is_none());
+    assert_eq!(live.last_timer(), Duration::from_secs(1));
+    live.click();
+    live.answer_with(&[patch(1), AnswerRecord::Watching, QUIET]);
+    run(live.driver.settle());
+    assert_eq!(live.numbers(), ["1", "2"]);
+    assert_eq!(live.shown(), "1");
+    // An answer came: the held request after it does not wait for the pause.
+    let _next = live.answer();
+    assert!(poll_once(&mut live.listen()).is_none());
+    assert_eq!(live.places().last(), Some(&(2, 1)));
+}
+
+#[test]
+fn what_the_server_says_to_a_held_request_is_what_it_means_to_the_page() {
+    // The page is over.
+    for (status, over) in [
+        (STATUS_UNKNOWN_PAGE, StopReason::ServerGone),
+        (
+            STATUS_REFUSED,
+            StopReason::ServerRefused("it refused this page's request".into()),
+        ),
+    ] {
+        let live = Live::watched();
+        live.script(Script::Answer(status, None, Pipe::default()));
+        run(live.driver.listen());
+        assert_eq!(live.stopped(), over);
+        assert!(!live.driver.watches());
+    }
+    // It lives on, and holds nothing until an answer says again that it watches.
+    for status in [400, 404, 405, STATUS_OLD_SEQ, 429] {
+        let live = Live::watched();
+        live.script(Script::Answer(status, None, Pipe::default()));
+        run(live.driver.listen());
+        assert_eq!(live.driver.state(), GuestState::Idle);
+        assert!(!live.driver.watches());
+        live.answer_with(&[patch(1), AnswerRecord::Watching, QUIET]);
+        live.click_and_settle();
+        assert!(live.driver.watches());
+        assert_eq!(live.shown(), "1");
+    }
+}
+
+#[test]
+fn a_held_answer_is_trusted_no_more_than_another() {
+    for (records, over) in [
+        (vec![0x02, 0x01, 0xff], "malformed"),
+        (vec![0x08, 0x00], "malformed"),
+        (vec![0x04, 0x01, 0x09], "malformed"),
+        (
+            bytes_of(&[AnswerRecord::Ended {
+                kind: ended::REFUSED,
+                message: "signed out".into(),
+            }]),
+            "refused",
+        ),
+        (
+            bytes_of(&[AnswerRecord::Ended {
+                kind: ended::EVICTED,
+                message: "too many".into(),
+            }]),
+            "ended",
+        ),
+    ] {
+        let (live, mut work, pipe) = Live::listening();
+        pipe.push(&records);
+        assert!(poll_once(&mut work).is_some());
+        let said = match live.stopped() {
+            StopReason::MalformedOutput(_) => "malformed",
+            StopReason::ServerRefused(m) if m == "signed out" => "refused",
+            StopReason::ServerEnded(m) if m == "too many" => "ended",
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(said, over);
+        assert_eq!(live.shown(), "0", "the last frame stays");
+        assert!(pipe.dropped());
+    }
+}
+
+#[test]
+fn a_patch_the_page_cannot_take_is_made_good_by_the_next_request() {
+    let (live, mut work, pipe) = Live::listening();
+    let nowhere = (BatchKind::Patch, ops("text 40 \"1\""));
+    feed(&pipe, &[output(nowhere, Vec::new())]);
+    assert!(poll_once(&mut work).is_some());
+    assert_eq!(live.shown(), "0");
+    assert!(live.driver.has_work(), "it asks for the whole page");
+    live.answer_with(&[whole(3), AnswerRecord::Watching, QUIET]);
+    run(live.driver.settle());
+    assert_eq!(live.shown(), "3");
+    let asked = decode_input(&live.sent()[2].body).unwrap();
+    assert_eq!(asked, [Input::Resync]);
+    assert_eq!(header(&live.sent()[2], HEADER_TAKEN).as_deref(), Some("1"));
+}
+
+#[test]
+fn a_page_nobody_sees_holds_no_request() {
+    let live = Live::watched();
+    live.driver.set_shown(false);
+    let mut work = live.listen();
+    assert!(poll_once(&mut work).is_none());
+    assert!(live.places().is_empty());
+    live.driver.set_shown(true);
+    let pipe = live.answer();
+    assert!(poll_once(&mut work).is_none());
+    assert_eq!(live.places(), [(1, 0)]);
+    // One that is open when the page is hidden runs to its end, and none follows it.
+    live.driver.set_shown(false);
+    feed(&pipe, &[patch(1)]);
+    assert!(poll_once(&mut work).is_some());
+    assert_eq!(live.shown(), "1");
+    feed(&pipe, &WATCHING);
+    let mut work = live.listen();
+    assert!(poll_once(&mut work).is_none());
+    assert_eq!(live.places(), [(1, 0)]);
+    assert!(pipe.dropped());
+    // What the user does reaches it all the same (a key, a reader).
+    live.answer_with(&[patch(2), AnswerRecord::Watching, QUIET]);
+    live.click();
+    assert!(poll_once(&mut work).is_some());
+    run(live.driver.settle());
+    assert_eq!(live.shown(), "2");
+    // Shown again, it asks for what it missed at once.
+    let mut work = live.listen();
+    assert!(poll_once(&mut work).is_none());
+    live.driver.set_shown(true);
+    live.answer_with(&[whole(9)]);
+    assert!(poll_once(&mut work).is_some());
+    assert_eq!(live.shown(), "9");
+    // A page hidden before it started holds nothing either.
+    let live = Live::unstarted(true, ServerPageLimits::of(&GuestLimits::DEFAULT));
+    live.driver.set_shown(false);
+    live.answer_with(&WATCHING);
+    run(live.driver.settle());
+    assert!(poll_once(&mut live.listen()).is_none());
+    assert!(live.places().is_empty());
+}
+
+#[test]
+fn a_page_that_is_left_lets_go_of_its_held_request_at_once() {
+    let link = Rc::new(Link::default());
+    let limits = ServerPageLimits::of(&GuestLimits::DEFAULT);
+    let page = RemotePage::new(link.clone(), page_start(true), limits);
+    let live = Live::driving(link, page.module());
+    live.answer_with(&WATCHING);
+    run(live.driver.settle());
+    let held = live.answer();
+    let mut work = live.listen();
+    let woken = Arc::new(Woken::default());
+    let waker = Waker::from(woken.clone());
+    let mut cx = Context::from_waker(&waker);
+    assert!(work.as_mut().poll(&mut cx).is_pending());
+    page.leave();
+    assert!(held.dropped());
+    assert_eq!(live.link.left.borrow().len(), 1);
+    assert!(woken.0.load(Ordering::SeqCst), "what listens is told");
+    assert!(poll_once(&mut work).is_some());
+    run(live.driver.listen());
+    assert_eq!(live.sent().len(), 2, "nothing is sent after it");
+    // Dropped, a page does the same.
+    let (live, work, held) = Live::listening();
+    let link = live.link.clone();
+    drop((live, work));
+    assert!(held.dropped());
+    assert_eq!(link.left.borrow().len(), 1);
+}
+
+#[test]
+fn a_request_of_the_page_that_comes_by_itself_is_carried_out() {
+    let (live, mut work, pipe) = Live::listening();
+    let ask = Request {
+        number: NonZeroU32::new(1).unwrap(),
+        command: Command::StoreGet { key: "k".into() },
+    };
+    let batch = (BatchKind::Patch, ops("text 5 \"1\""));
+    feed(&pipe, &[output(batch, vec![ask])]);
+    assert!(poll_once(&mut work).is_some());
+    assert_eq!(*live.host.0.borrow(), [1]);
+    assert!(live.driver.has_work(), "its answer goes up");
+    live.answer_with(&WATCHING);
+    run(live.driver.settle());
+    let sent = live.sent()[2].clone();
+    assert!(matches!(
+        &decode_input(&sent.body).unwrap()[..],
+        [Input::Response(r)] if r.request.get() == 1
+    ));
+    assert_eq!(header(&sent, HEADER_TAKEN).as_deref(), Some("1"));
+}
+
+/// Whether it was woken.
+#[derive(Default)]
+struct Woken(AtomicBool);
+
+impl Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// A host that never answers what the page asks of it.
+struct Silent;
+
+impl GuestHost for Silent {
+    fn begin(&self, _: Request) -> Begun {
+        Begun::Later(Box::pin(std::future::pending()))
+    }
+
+    fn log(&self, _: Logs) {}
+}
+
+#[test]
+fn what_the_page_draws_by_itself_does_not_wait_for_a_request_of_its_own() {
+    let link = Rc::new(Link::default());
+    let limits = ServerPageLimits::of(&GuestLimits::DEFAULT);
+    let module = remote_module(link.clone(), page_start(true), limits);
+    let live = Live::driving(link.clone(), module.clone());
+    let setup = GuestSetup {
+        page: PageId(1),
+        origin: "http://site.test".into(),
+        info: GuestPageInfo::default(),
+        granted: vec![Capability::OriginKvStore],
+        limits: GuestLimits::DEFAULT,
+        max_input_bytes: 1 << 20,
+    };
+    let driver = Rc::new(GuestDriver::compiled(module, setup, Rc::new(Silent)));
+    let live = Live { driver, ..live };
+    let ask = Request {
+        number: NonZeroU32::new(1).unwrap(),
+        command: Command::StoreGet { key: "k".into() },
+    };
+    let batch = (BatchKind::Patch, ops("text 5 \"1\""));
+    live.answer_with(&[output(batch, vec![ask]), AnswerRecord::Watching, QUIET]);
+    let held = live.answer();
+    let mut settle = live.settle();
+    // It waits for the answer to its request, and for a change beside it.
+    assert!(poll_once(&mut settle).is_none());
+    assert_eq!(live.places(), [(1, 1)]);
+    feed(&held, &[patch(2)]);
+    assert!(poll_once(&mut settle).is_none());
+    assert_eq!(live.shown(), "2");
+    // Who listens beside it leaves that to it.
+    let mut listen = live.listen();
+    assert!(poll_once(&mut listen).is_none());
+    drop(settle);
+    assert!(poll_once(&mut listen).is_some(), "there is work to settle");
+}
+
+// ---- what the browser owns, and what comes by itself ----------------------------------------
+
+/// A page of what the user changes without its server hearing of it: a text input with a quiet
+/// time (2), and a disclosure with no report (4) of a box (6); it shows a number (5).
+const OWNED: &str = "create 1 box\ncreate 2 text_input fallback=text\n\
+                     set 2 report=edit quiet_time=300\ninsert 1 0 2\n\
+                     create 4 disclosure fallback=box\nset 4 toggles=\"more\"\ninsert 1 1 4\n\
+                     create 6 box\nset 6 key=\"more\"\ninsert 1 2 6\n\
+                     create 5 text\ntext 5 \"0\"\ninsert 1 3 5\nroot 1";
+
+#[test]
+fn what_comes_by_itself_takes_nothing_from_the_user() {
+    // As a patch, and as the snapshot that makes good what was lost.
+    for batch in [
+        (
+            BatchKind::Patch,
+            ops("set 2 edits=0\ntext 2 \"theirs\"\nset 4 checked=false edits=0\ntext 5 \"1\""),
+        ),
+        (
+            BatchKind::Snapshot,
+            ops(&OWNED.replace("text 5 \"0\"", "text 5 \"1\"")),
+        ),
+    ] {
+        let page = Typed::showing(OWNED, true, GuestLimits::DEFAULT);
+        page.answer_with(&WATCHING);
+        run(page.driver.settle());
+        let held = page.answer();
+        let driver = page.driver.clone();
+        let mut work: Work = Box::pin(async move { driver.listen().await });
+        assert!(poll_once(&mut work).is_none());
+        // The user types, and opens the disclosure: the server hears of neither yet.
+        page.types("ann");
+        assert_eq!(page.driver.act(Action::Toggle(node(4))), Ok(true));
+        assert_eq!(page.driver.act(Action::Focus(node(2))), Ok(true));
+        page.at(100);
+        page.types("anna");
+        assert!(!page.driver.has_work());
+        assert_eq!(page.driver.next_report(), Some(Duration::from_millis(300)));
+        // What the page draws by itself is shown, and leaves both as the user has them.
+        feed(&held, &[output(batch, Vec::new())]);
+        feed(&held, &WATCHING);
+        assert!(poll_once(&mut work).is_some());
+        let shown = |n| page.driver.shown(node(n));
+        let tree = page.driver.tree();
+        assert_eq!(tree.get(node(5)).unwrap().text(), Some("1"));
+        assert_eq!(shown(2), Some(ControlValue::Text("anna".into())));
+        assert_eq!(shown(4), Some(ControlValue::Checked(true)));
+        assert_eq!(page.driver.focus().node(), Some(node(2)));
+        // The report waits as long as it had to: the pause is the user's.
+        assert_eq!(page.driver.next_report(), Some(Duration::from_millis(300)));
+        page.at(400);
+        assert!(page.driver.tick());
+        page.answer_with(&WATCHING);
+        run(page.driver.settle());
+        assert_eq!(
+            page.events().last().unwrap(),
+            &[Event::Value {
+                node: node(2),
+                edits: 2,
+                value: "anna".into()
+            }]
+        );
+    }
 }

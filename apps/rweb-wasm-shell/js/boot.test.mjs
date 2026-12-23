@@ -80,12 +80,16 @@ const page = ({ data = DRIVEN, guest = false, main = null, platform = "Linux x86
     looks: 0,
     // The state of the tab's history entry the page is at, as the page before left it.
     state: null,
+    // Whether the page shows, as the browser has it, and as the shell was told.
+    visibility: "visible",
+    visible: [],
     // What waits for the browser to draw next, and the timers that run, by name.
     frames: [],
     timers: new Map(),
     boot(...args) {
       p.booted.push(args);
-      return { hide: () => p.hidden++, show() {}, click() {}, look: () => p.looks++, key: (...key) => p.key(...key) };
+      const visible = (shown) => p.visible.push(shown);
+      return { hide: () => p.hidden++, show() {}, click() {}, look: () => p.looks++, key: (...key) => p.key(...key), visible };
     },
     // The node a key activates, as the shell says it: none.
     key: () => undefined,
@@ -135,6 +139,9 @@ const page = ({ data = DRIVEN, guest = false, main = null, platform = "Linux x86
       getElementById: () => (data === null ? null : { textContent: text }),
       addEventListener: (name, listener) => (listeners[`document ${name}`] = listener),
       body: p.body,
+      get visibilityState() {
+        return p.visibility;
+      },
     },
     { pathname: "/orders/1/actions", search: "?x=1" },
     (name, listener) => (listeners[name] = listener),
@@ -434,5 +441,26 @@ test("the shell is told whether the user did anything in the page before it star
     p.module.resolve();
     await settled();
     assert.equal(p.booted[0][5].touched(), touched, event);
+  }
+});
+
+test("the shell knows whether its page shows, from its start on", async () => {
+  for (const [at, first] of [
+    ["visible", true],
+    ["hidden", false],
+  ]) {
+    const p = page();
+    p.visibility = at;
+    // Before the shell is in there is nobody to tell.
+    p.fire("document visibilitychange");
+    assert.deepEqual(p.visible, []);
+    p.module.resolve();
+    await settled();
+    assert.deepEqual(p.visible, [first]);
+    for (const now of ["hidden", "visible"]) {
+      p.visibility = now;
+      p.fire("document visibilitychange");
+    }
+    assert.deepEqual(p.visible, [first, false, true]);
   }
 });

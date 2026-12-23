@@ -121,6 +121,36 @@ export interface Handlers<S> {
   readonly viewport?: Readonly<Record<string, Handler<S, ViewportEvent>>>;
 }
 
+/** What a page that watches something here begins with. */
+export interface WatchContext<S> {
+  /** The page's address. */
+  readonly page: PageContext;
+  /** The page's state as it was loaded: who is asking, say. */
+  readonly state: S;
+  /** Aborted when the page ends. */
+  readonly signal: AbortSignal;
+  /** Says that what the page shows may have changed. It costs nothing, whoever calls it and however often: `changed` runs once for all the calls before it. */
+  wake(): void;
+  /** Says that nothing will change any more: the page watches no longer. */
+  done(): void;
+}
+
+/**
+ * How a page follows what changes here with no event of its user: the state of an order, a
+ * queue, what somebody else writes. How the change reaches the browser is not the page's to say.
+ */
+export interface Watch<S> {
+  /** Begins, once, when a browser has the page open: whatever tells of a change is to call `wake`. Gives back how to stop, if there is something to stop: it is called once, when the page ends or is `done`. */
+  start(ctx: WatchContext<S>): (() => void) | void;
+  /**
+   * Runs after `wake`, as a handler without an event, and gives the next state. It runs for a
+   * browser that shows the page and not more often than the site lets it: a wake that nobody
+   * would see waits, and all of them count as one. It also runs once to begin with, for what
+   * changed since the page was loaded. Its `request` is the last one the page got.
+   */
+  readonly changed: (state: S, ctx: HandlerContext<S>) => S | Promise<S>;
+}
+
 /** A page whose logic runs on this server (`docs/PROTOCOL.md`, section 11). */
 export interface LivePage<S> {
   readonly route: string;
@@ -134,6 +164,8 @@ export interface LivePage<S> {
   readonly opened?: (state: S, ctx: HandlerContext<S>) => S | Promise<S>;
   /** The handlers. They run one at a time: an event waits for the handler before it. A `Refusal` thrown ends the page with its message; anything else thrown ends it as failed. */
   readonly on?: Handlers<S>;
+  /** What the page follows while a browser has it open. */
+  readonly watch?: Watch<S>;
 }
 
 /** `page` as it is: a way to write one down with the type of its state taken from its `start`. */
@@ -166,6 +198,12 @@ interface Waiting {
   answer(outcome: number, body: Uint8Array): void;
   end(): void;
 }
+
+/** Whether the page follows something here. */
+type Watching =
+  | { readonly is: "off" }
+  /** `stop` is there once `start` gave it. */
+  | { readonly is: "on"; stop: (() => void) | undefined };
 
 /** What a run needs besides its page. */
 export interface RunOptions {
@@ -209,6 +247,11 @@ export class PageRun<S> {
   /** The browser needs the whole view: it lost an output, or refused one. */
   private whole = false;
   private job: Job | undefined;
+  private watched: Watching = { is: "off" };
+  /** Something the page shows may have changed since `changed` last ran. */
+  private woken = false;
+  /** Who asked last. */
+  private asker: PageRequest = { header: () => undefined, cookie: () => undefined };
   /** The events that wait for the handler that runs. */
   private readonly inbox = new Inbox();
   private readonly requests = new Map<number, Waiting>();
@@ -254,6 +297,16 @@ export class PageRun<S> {
     return this.job !== undefined && this.job.waiting === 0;
   }
 
+  /** Whether the page may draw with nothing that comes up: it follows something, or was told of a change and has not run for it. */
+  get watching(): boolean {
+    return this.life.is === "running" && (this.watched.is === "on" || this.woken);
+  }
+
+  /** Whether the browser is to get the whole view next. */
+  get owed(): boolean {
+    return this.life.is === "running" && this.whole;
+  }
+
   /** Whether something waits to go down. */
   get pending(): boolean {
     if (this.life.is === "over") return false;
@@ -265,14 +318,17 @@ export class PageRun<S> {
     this.listener = listener;
   }
 
-  /** Runs the page's `opened`, for the request that loaded it. */
+  /** A browser has the page, by `request`, which loaded it: it begins to follow what it watches, and its `opened` runs. */
   opened(request: PageRequest): void {
+    this.asker = request;
+    this.follow();
     const { opened } = this.page;
     if (opened !== undefined && this.life.is === "running") this.work(request, (ctx) => opened(this.state, ctx));
   }
 
   /** Takes in what an events request brought: the events in order, as they would have waited. */
   input(items: readonly InputItem[], request: PageRequest): void {
+    this.asker = request;
     const came = new Inbox();
     for (const item of items) {
       if (this.life.is === "over") return;
@@ -289,6 +345,21 @@ export class PageRun<S> {
       }
     }
     for (let q = came.shift(); q !== undefined; q = came.shift()) this.arrived(q);
+  }
+
+  /** A request came that brings nothing and waits for what the page draws. */
+  held(request: PageRequest): void {
+    this.asker = request;
+  }
+
+  /** Runs `changed` when the page was woken since it last did, and no handler runs. Says whether it did. */
+  rouse(): boolean {
+    const { watch } = this.page;
+    if (watch === undefined || !this.woken || this.job !== undefined || this.life.is === "over") return false;
+    this.woken = false;
+    this.work(this.asker, (ctx) => watch.changed(this.state, ctx));
+    // (One that did not have to wait is done, and events that came while it ran were none.)
+    return true;
   }
 
   /** The next output is the whole view and every request that still waits for its answer: the browser may have lost any of what went down. */
@@ -341,6 +412,8 @@ export class PageRun<S> {
   private finish(end: RunEnd | undefined): void {
     if (this.life.is === "over") return;
     this.life = { is: "over", end };
+    this.unfollow();
+    this.woken = false;
     this.job = undefined;
     this.inbox.clear();
     this.patches = [];
@@ -365,6 +438,54 @@ export class PageRun<S> {
 
   private changed(): void {
     this.listener?.();
+  }
+
+  /** Begins to follow what the page watches. */
+  private follow(): void {
+    const { watch } = this.page;
+    if (watch === undefined || this.life.is === "over") return;
+    const on: Watching = { is: "on", stop: undefined };
+    this.watched = on;
+    // What changed between the page's state and this is seen too.
+    this.woken = true;
+    try {
+      const stop = watch.start({
+        page: this.context,
+        state: this.state,
+        signal: this.aborter.signal,
+        wake: () => {
+          if (this.watched !== on || this.woken) return;
+          this.woken = true;
+          this.changed();
+        },
+        done: () => {
+          if (this.watched !== on) return;
+          this.unfollow();
+          this.changed();
+        },
+      });
+      if (typeof stop !== "function") return;
+      // It may have been done before it was begun.
+      if (this.watched === on) on.stop = stop;
+      else this.stopFollowing(stop);
+    } catch (err) {
+      this.failed(err, "it could not begin to watch");
+    }
+  }
+
+  /** The one way it stops following. */
+  private unfollow(): void {
+    const was = this.watched;
+    this.watched = { is: "off" };
+    if (was.is === "on" && was.stop !== undefined) this.stopFollowing(was.stop);
+  }
+
+  private stopFollowing(stop: () => void): void {
+    try {
+      stop();
+    } catch (err) {
+      this.options.log?.(`the page at ${this.context.path} (${this.page.route}) could not stop watching: ${why(err)}`);
+    }
   }
 
   /** Renders the state if it changed. Says whether the page still runs. */

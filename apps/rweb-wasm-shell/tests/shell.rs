@@ -9,11 +9,12 @@
 //! long it took.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::num::NonZeroU32;
 use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -35,10 +36,12 @@ use rweb_protocol::frame::{Frame, FrameEncoder, FrameKind, StreamFlags};
 use rweb_protocol::http::MEDIA_FRAME;
 use rweb_protocol::payload::{RouteHeader, ServerError, ServerPage};
 use rweb_protocol::server_page::{
-    HEADER_LEAVE, HEADER_PAGE, HEADER_SEQ, MEDIA_OUTPUT, PAGE_PATH, PageToken,
+    HEADER_LEAVE, HEADER_PAGE, HEADER_SEQ, HEADER_TAKEN, HEADER_WAIT, MEDIA_OUTPUT, PAGE_PATH,
+    PageToken,
 };
 use rweb_server::guest::GuestModule;
 use rweb_server::http::{Server, ServerConfig};
+use rweb_server::pages::ManualClock;
 use rweb_server::shell::ShellAssets;
 use rweb_view::behaviour::Keystroke;
 use rweb_view::guest::answer::{AnswerRecord, ended};
@@ -1832,8 +1835,8 @@ fn counting_page(_: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div,
 type Draw = fn(&PageArgs, &mut Window, &mut App) -> Result<Div, PageError>;
 
 /// The example's server with the shell, no guest module, its interactive pages run by it and
-/// the actions page drawn by `draw`.
-fn driving_server(draw: Draw) -> Server {
+/// the actions page drawn by `draw`. The time of its pages is `clock`'s.
+fn driving_server(draw: Draw, clock: &Arc<ManualClock>) -> Server {
     let actions = *rweb_example_orders::manifest()
         .pages()
         .iter()
@@ -1849,7 +1852,8 @@ fn driving_server(draw: Draw) -> Server {
         .with_page_runs("/orders/{id}/delivery", Runs::Server)
         .with_page_runs("/orders/{id}/about", Runs::Server)
         .with_page_runs("/orders/{id}/items", Runs::Server)
-        .with_page_runs(ARCHIVE, Runs::Server);
+        .with_page_runs(ARCHIVE, Runs::Server)
+        .with_page_clock(clock.clone());
     Server::new(bundle, config).unwrap()
 }
 
@@ -2115,6 +2119,8 @@ struct Tab {
     platform: Rc<TestPlatform>,
     path: &'static str,
     draw: Draw,
+    /// The time of the pages at the server.
+    clock: Arc<ManualClock>,
 }
 
 impl Tab {
@@ -2125,7 +2131,8 @@ impl Tab {
 
     /// At `path`, with the actions page drawn by `draw`.
     fn at(path: &'static str, draw: Draw) -> Self {
-        let server = driving_server(draw);
+        let clock = ManualClock::new();
+        let server = driving_server(draw, &clock);
         let platform = TestPlatform::new(server.router());
         *platform.address.borrow_mut() = path.to_owned();
         Self {
@@ -2133,6 +2140,7 @@ impl Tab {
             platform,
             path,
             draw,
+            clock,
         }
     }
 
@@ -2142,7 +2150,7 @@ impl Tab {
 
     /// The server restarts: it has none of its pages any more.
     fn restart(&mut self) {
-        self.server = driving_server(self.draw);
+        self.server = driving_server(self.draw, &self.clock);
         *self.link().router.borrow_mut() = self.server.router();
     }
 
@@ -5097,6 +5105,164 @@ fn a_page_that_goes_elsewhere_is_told_of_no_report_after() {
         s.platform.link.time_passes();
         timer.await.unwrap();
         assert_eq!(s.calls(), calls);
+    });
+}
+
+// ---- a page that changes by itself ----------------------------------------------------------
+
+/// What the watching pages of the tests show, by the id in their path.
+static BOARDS: Mutex<BTreeMap<u64, tokio::sync::watch::Sender<u32>>> = Mutex::new(BTreeMap::new());
+
+/// The board of page `id`.
+fn board(id: u64) -> tokio::sync::watch::Sender<u32> {
+    let mut boards = BOARDS.lock().unwrap();
+    let new = || tokio::sync::watch::Sender::new(0);
+    boards.entry(id).or_insert_with(new).clone()
+}
+
+/// What a watching page has of its board, and how often it was clicked.
+struct Watched {
+    shown: u32,
+    clicks: u32,
+    watching: bool,
+}
+
+/// Shows its board's number, its clicks, and an input that waits for a quiet time.
+fn watching_page(args: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, PageError> {
+    let board = board(args.route_param("id")?);
+    let state = window.use_keyed_state("shown", cx, |_, _| Watched {
+        shown: 0,
+        clicks: 0,
+        watching: false,
+    });
+    if !state.update(cx, |s, _| std::mem::replace(&mut s.watching, true)) {
+        let state = state.clone();
+        cx.spawn(async move |cx| {
+            let mut number = board.subscribe();
+            while rweb::watch(number.changed()).await.is_ok() {
+                let now = *number.borrow_and_update();
+                state.update(cx, |s, cx| {
+                    s.shown = now;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+    let (shown, clicks) = {
+        let s = state.read(cx);
+        (s.shown.to_string(), s.clicks.to_string())
+    };
+    Ok(v_flex()
+        .id("root")
+        .child(div().id("number").child(shown))
+        .child(div().id("clicks").child(clicks))
+        .child(
+            text_input(String::new())
+                .id("name")
+                .report(rweb::prelude::Report::Edit)
+                .quiet_time(Duration::from_millis(300))
+                .on_input(|_, _, _| {}),
+        )
+        .child(div().id("add").child("Add").on_click(move |_, _, cx| {
+            state.update(cx, |s, cx| {
+                s.clicks += 1;
+                cx.notify();
+            });
+        })))
+}
+
+impl TestLink {
+    /// The place each held request said its client was at.
+    fn held(&self) -> Vec<(String, String)> {
+        let place = |r: &Sent| {
+            let wait = r.header(HEADER_WAIT)?.to_owned();
+            Some((wait, r.header(HEADER_TAKEN)?.to_owned()))
+        };
+        self.posts(false).iter().filter_map(place).collect()
+    }
+
+    /// The numbers of the events requests.
+    fn numbers(&self) -> Vec<String> {
+        let number = |r: &Sent| Some(r.header(HEADER_SEQ)?.to_owned());
+        self.posts(false).iter().filter_map(number).collect()
+    }
+}
+
+fn place(wait: &str, taken: &str) -> (String, String) {
+    (wait.to_owned(), taken.to_owned())
+}
+
+#[test]
+fn a_page_that_watches_its_server_changes_with_no_event() {
+    run(async {
+        let tab = Tab::at("/orders/901/actions", watching_page);
+        let s = tab.load().await;
+        // The work of a page that watches goes on for as long as the page does.
+        let work = tokio::task::spawn_local(s.boot());
+        until("it holds a request", || tab.link().held().len() == 1).await;
+        assert_eq!(tab.link().held(), [place("1", "0")]);
+        assert!(matches!(s.shell.state(), ShellState::Running(_)));
+        let attached = s.doc.borrow().attached();
+        board(901).send(5).unwrap();
+        until("the number shows", || s.number() == "5").await;
+        assert_eq!(s.doc.borrow().attached(), attached, "the same nodes");
+        assert_eq!(tab.link().numbers(), ["1"], "nothing was sent for it");
+        until("it holds the next", || tab.link().held().len() == 2).await;
+        assert_eq!(tab.link().held()[1], place("1", "1"));
+        // What the user does goes up beside it, and nothing else has to run the page for that.
+        assert!(s.shell.click(s.id("add")).is_none());
+        let clicks = || {
+            let d = s.doc.borrow();
+            d.text(d.element("clicks"))
+        };
+        until("the click shows", || clicks() == "1").await;
+        assert_eq!(tab.link().numbers(), ["1", "2"]);
+        until("it holds the next", || tab.link().held().len() == 3).await;
+        assert_eq!(tab.link().held()[2], place("2", "1"));
+        // A report that waited for its quiet time goes up too.
+        s.at(0);
+        assert!(s.shell.act(Action::Focus(s.id("name"))).is_none());
+        let timer = s.types("name", "A").expect("a timer");
+        let timer = tokio::task::spawn_local(timer);
+        until("it runs", || s.timers().contains(&300)).await;
+        s.at(300);
+        tab.link().time_passes();
+        timer.await.unwrap();
+        until("it is told", || tab.link().numbers().len() == 3).await;
+        // Left, the page is over at its server, and with it the work.
+        s.shell.hide();
+        work.await.unwrap();
+        assert_eq!(s.shell.state(), ShellState::Left);
+        for leave in tab.link().leaving.take() {
+            leave.await.unwrap();
+        }
+        assert_eq!(tab.server.live_pages().await, 0);
+    });
+}
+
+#[test]
+fn a_page_that_does_not_show_holds_no_request_until_it_does() {
+    run(async {
+        let tab = Tab::at("/orders/902/actions", watching_page);
+        let s = tab.load().await;
+        // It is opened in a tab behind another.
+        s.shell.set_shown(false);
+        let work = tokio::task::spawn_local(s.boot());
+        until("it runs", || tab.link().numbers() == ["1"]).await;
+        board(902).send(7).unwrap();
+        tab.server.live_pages().await;
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        assert!(tab.link().held().is_empty());
+        assert_eq!(s.number(), "0");
+        // Then its tab comes to the front.
+        s.shell.set_shown(true);
+        until("the number shows", || s.number() == "7").await;
+        assert_eq!(tab.link().held()[0], place("1", "0"));
+        s.shell.hide();
+        work.await.unwrap();
     });
 }
 

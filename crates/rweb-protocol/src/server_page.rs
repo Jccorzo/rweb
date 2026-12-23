@@ -9,6 +9,10 @@
 //! answered [`STATUS_UNKNOWN_PAGE`]. A `POST` with [`HEADER_LEAVE`] and no body tells the
 //! server the page was left.
 //!
+//! A page that draws by itself when something changes on the server says so in its answers. The
+//! client then leaves a `POST` with [`HEADER_WAIT`], [`HEADER_TAKEN`] and no body with the server,
+//! which answers it once the page has drawn.
+//!
 //! The answer's records are written and read by `rweb_view::guest::answer`.
 
 use core::fmt;
@@ -27,6 +31,15 @@ pub const HEADER_SEQ: &str = "x-rweb-seq";
 /// The request header of a leave: `1`. A leave carries the token and no sequence number or
 /// body; it is answered `204` (or [`STATUS_UNKNOWN_PAGE`]).
 pub const HEADER_LEAVE: &str = "x-rweb-leave";
+
+/// The request header of a held request, which the server answers once the page has drawn: the
+/// number of the client's last events request, as [`parse_seq`] reads it. Such a request carries the
+/// token, [`HEADER_TAKEN`], and no sequence number or body.
+pub const HEADER_WAIT: &str = "x-rweb-wait";
+
+/// The request header that says how many outputs of the page the client has applied since its last
+/// events request ([`parse_taken`]): on every held request, and on the events request after one.
+pub const HEADER_TAKEN: &str = "x-rweb-taken";
 
 /// The media type of an events request's body: input records (`docs/GUEST.md`).
 pub const MEDIA_INPUT: &str = "application/x-rweb-input";
@@ -113,6 +126,15 @@ pub fn parse_seq(value: &str) -> Option<u64> {
     value.parse().ok().filter(|n| (1..=MAX_SEQ).contains(n))
 }
 
+/// The number of outputs in a [`HEADER_TAKEN`] value: written as a sequence number is, or `0`.
+pub fn parse_taken(value: &str) -> Option<u64> {
+    if value == "0" {
+        Some(0)
+    } else {
+        parse_seq(value)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,6 +173,16 @@ mod tests {
             "x",
         ] {
             assert_eq!(parse_seq(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_number_of_outputs_is_a_canonical_decimal_from_zero() {
+        assert_eq!(parse_taken("0"), Some(0));
+        assert_eq!(parse_taken("12"), Some(12));
+        assert_eq!(parse_taken("4294967295"), Some(MAX_SEQ));
+        for bad in ["", "00", "01", "+0", "-1", " 0", "4294967296", "x"] {
+            assert_eq!(parse_taken(bad), None, "{bad:?}");
         }
     }
 }

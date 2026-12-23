@@ -71,6 +71,50 @@ pub struct OrderList {
     pub orders: Vec<OrderSummary>,
 }
 
+/// How far an order's parcel is. It only moves on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Step {
+    /// Nobody has packed it yet.
+    Waiting,
+    /// In its box.
+    Packed,
+    /// Somebody carries it.
+    Sent,
+    /// There.
+    Delivered,
+}
+
+impl Step {
+    /// The step after it; none after the last.
+    pub fn next(self) -> Option<Self> {
+        match self {
+            Self::Waiting => Some(Self::Packed),
+            Self::Packed => Some(Self::Sent),
+            Self::Sent => Some(Self::Delivered),
+            Self::Delivered => None,
+        }
+    }
+
+    /// What a page says of it.
+    pub fn says(self) -> &'static str {
+        match self {
+            Self::Waiting => "Waiting to be packed.",
+            Self::Packed => "Packed.",
+            Self::Sent => "On its way.",
+            Self::Delivered => "Delivered.",
+        }
+    }
+}
+
+/// An order's parcel, as its page starts with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Parcel {
+    /// The order's number.
+    pub id: u64,
+    /// How far it is.
+    pub step: Step,
+}
+
 /// Cents as dollars: `1250` is `$12.50`.
 pub fn money(cents: u64) -> String {
     format!("${}.{:02}", cents / 100, cents % 100)

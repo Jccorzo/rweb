@@ -6,7 +6,8 @@
 //! find and pack, and the archive) reach them as its guest module (the crate
 //! `rweb-example-orders-guest`, compiled to WebAssembly) and call its server functions by name; its
 //! loader, its receipt signing and
-//! its database stay on the server.
+//! its database stay on the server. So does the logic of the page of an order's parcel, which shows
+//! what changes there as it changes.
 
 pub mod archive;
 pub mod article;
@@ -31,6 +32,7 @@ pub fn manifest() -> rweb::meta::AppManifest {
             orders::delivery_form,
             orders::order_about,
             orders::order_items,
+            orders::order_parcel,
             archive::archive,
             archive::archived_order,
             archive::archive_page,
@@ -47,7 +49,8 @@ pub fn router(server: &rweb_server::http::Server) -> axum::Router {
     assets::with_files(server.router())
 }
 
-/// The routes of the app's interactive pages.
+/// The routes of the app's interactive pages that clients run, unless the server is told to
+/// ([`driven_by_server`]). The page of an order's parcel always runs on the server.
 #[cfg(feature = "ssr")]
 pub const INTERACTIVE: [&str; 5] = [
     "/orders/{id}/actions",

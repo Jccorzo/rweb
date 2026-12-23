@@ -181,6 +181,14 @@ pub fn run(
         page.close();
     }
     {
+        // Its own too, for the same reason.
+        let mut server = Server::start_counting(servers.orders, Some(shell_dir))?;
+        let base = format!("http://{}", server.addr());
+        let mut page = open(chrome, tmp, guard)?;
+        outcomes.extend(driven::changes(&mut page, &base, &mut server));
+        page.close();
+    }
+    {
         // Its own server, as the form above has.
         let server = Server::start_driving(servers.orders, Some(shell_dir))?;
         let base = format!("http://{}", server.addr());

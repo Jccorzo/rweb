@@ -32,7 +32,8 @@ pub struct NodeServer {
 }
 
 impl NodeServer {
-    /// Starts it with the example's own environment variables `env` set, and no others of them.
+    /// Starts it with the example's own environment variables `env` set, and no others of them:
+    /// but its parcels move on only when a page's button moves them, never with time.
     pub fn start(env: &[(&str, &str)]) -> Self {
         let script = repo_root().join("examples/node-pages/dist/server.js");
         assert!(
@@ -45,6 +46,7 @@ impl NodeServer {
             .arg(&script)
             .env("PORT", "0")
             .env("HOST", "127.0.0.1")
+            .env("RWEB_PARCELS_MS", "0")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());

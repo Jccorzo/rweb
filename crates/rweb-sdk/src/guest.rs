@@ -33,7 +33,7 @@
 //! call makes (its requests, its server function transport) belongs to the runtime only while
 //! the call runs; a runtime given a waker ([`GuestRuntime::set_waker`]) wakes it when a task
 //! is woken from outside a call, and says whether any task is still working
-//! ([`GuestRuntime::busy`]).
+//! ([`GuestRuntime::busy`]) or waits for a change ([`GuestRuntime::watching`]).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -58,6 +58,7 @@ use crate::caps::{__runtime_only, CapabilityValue};
 use crate::rpc::{RpcError, RpcFuture, RpcRequest, RpcTransport};
 use crate::ui::{App, Div, LocalTask, Window};
 use crate::view::{ClickError, NativeView};
+use crate::watch::Waits;
 
 /// What an rweb app's guest expects in the start record's input bytes (postcard): the page's
 /// props, and the schema hash of each server function it may call (by name,
@@ -359,7 +360,7 @@ impl Future for Answer {
             None => {
                 s.waker = Some(cx.waker().clone());
                 // The task polled now waits for its host.
-                WAITS_ON_HOST.with(|w| w.set(true));
+                Waits::Host.note();
                 Poll::Pending
             }
         }
@@ -368,8 +369,6 @@ impl Future for Answer {
 
 thread_local! {
     static REQUESTS: RefCell<Option<Rc<Requests>>> = const { RefCell::new(None) };
-    /// Set while a task is polled when it waits for an answer from its host.
-    static WAITS_ON_HOST: Cell<bool> = const { Cell::new(false) };
 }
 
 /// What a runtime installs on its thread for the length of one call: its requests and its
@@ -484,8 +483,15 @@ impl Wake for Mark {
 struct Running {
     future: LocalTask,
     mark: Arc<Mark>,
-    /// Its last poll left it waiting for an answer from its host (not for work of its own).
-    waits_on_host: bool,
+    /// What its last poll left it waiting for.
+    waits: Waits,
+}
+
+impl Running {
+    /// Whether it works: it is woken and not run yet, or waits for work of its own.
+    fn works(&self) -> bool {
+        self.waits == Waits::Work || self.mark.woken.load(Ordering::Relaxed)
+    }
 }
 
 // ---- the runtime ----------------------------------------------------------------------------
@@ -551,15 +557,21 @@ impl GuestRuntime {
     }
 
     /// Whether a task is still working on its own: woken and not run yet, or waiting for
-    /// something other than an answer from the host (a server function's own work, when the
-    /// runtime runs natively). `false` when every task waits for the host or none is alive:
-    /// nothing changes until input comes.
+    /// something other than an answer from the host or a change it [watches](crate::watch()) for
+    /// (a server function's own work, when the runtime runs natively). `false` when no task does
+    /// or none is alive: nothing changes until input or such a change comes.
     pub fn busy(&self) -> bool {
-        self.page.as_ref().is_some_and(|p| {
-            p.tasks
-                .iter()
-                .any(|t| !t.waits_on_host || t.mark.woken.load(Ordering::Relaxed))
-        })
+        self.tasks().any(Running::works)
+    }
+
+    /// Whether a task waits for something that may change on the server
+    /// ([`watch`](crate::watch())): the page may draw again with no input.
+    pub fn watching(&self) -> bool {
+        self.tasks().any(|t| t.waits == Waits::Change)
+    }
+
+    fn tasks(&self) -> impl Iterator<Item = &Running> {
+        self.page.iter().flat_map(|p| &p.tasks)
     }
 
     /// The `rweb_start` call: starts the page the start record in `input` names, renders it
@@ -717,7 +729,7 @@ impl Page {
                         woken: AtomicBool::new(true),
                         outer: self.outer.clone(),
                     }),
-                    waits_on_host: false,
+                    waits: Waits::Work,
                 });
             }
             let mut stepped = false;
@@ -730,11 +742,12 @@ impl Page {
                 stepped = true;
                 let waker = Waker::from(self.tasks[i].mark.clone());
                 let mut cx = Context::from_waker(&waker);
-                WAITS_ON_HOST.with(|w| w.set(false));
-                if self.tasks[i].future.as_mut().poll(&mut cx).is_ready() {
+                let task = &mut self.tasks[i];
+                let (polled, waits) = Waits::of(|| task.future.as_mut().poll(&mut cx));
+                if polled.is_ready() {
                     self.tasks.swap_remove(i);
                 } else {
-                    self.tasks[i].waits_on_host = WAITS_ON_HOST.with(|w| w.get());
+                    task.waits = waits;
                     i += 1;
                 }
             }
