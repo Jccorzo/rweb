@@ -1978,6 +1978,8 @@ struct TestLink {
     router: RefCell<axum::Router>,
     fates: RefCell<VecDeque<Fate>>,
     sent: RefCell<Vec<Sent>>,
+    /// How many events requests have an answer the shell is done with.
+    answered: Rc<Cell<usize>>,
     /// Those handed out, each with how long it is.
     timers: RefCell<Vec<(Duration, tokio::sync::oneshot::Sender<()>)>>,
     /// The leaves on their way.
@@ -1993,6 +1995,7 @@ impl TestLink {
             router: RefCell::new(router),
             fates: RefCell::default(),
             sent: RefCell::default(),
+            answered: Rc::default(),
             timers: RefCell::default(),
             leaving: RefCell::default(),
             knows_no_plain_frames: Cell::default(),
@@ -2071,6 +2074,8 @@ impl TestLink {
         let fate = self.fates.borrow_mut().pop_front();
         let router = self.router.borrow().clone();
         let unheard = self.knows_no_plain_frames.get();
+        let numbered = request.header(HEADER_SEQ).is_some();
+        let answered = numbered.then(|| self.answered.clone());
         Box::pin(async move {
             if let Some(Fate::Instead {
                 status,
@@ -2126,7 +2131,7 @@ impl TestLink {
             Ok(ServerAnswer {
                 status,
                 content_type,
-                body: Box::new(Streamed(body)),
+                body: Box::new(Streamed { body, answered }),
             })
         })
     }
@@ -2149,11 +2154,23 @@ impl AnswerBody for Canned {
 }
 
 /// A body of the server's, as it makes it.
-struct Streamed(Body);
+struct Streamed {
+    body: Body,
+    /// Counted when the shell lets go of it ([`TestLink::answered`]).
+    answered: Option<Rc<Cell<usize>>>,
+}
+
+impl Drop for Streamed {
+    fn drop(&mut self) {
+        if let Some(answered) = &self.answered {
+            answered.set(answered.get() + 1);
+        }
+    }
+}
 
 impl AnswerBody for Streamed {
     fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<Vec<u8>, String>>> {
-        let mut next = std::pin::pin!(self.0.frame());
+        let mut next = std::pin::pin!(self.body.frame());
         next.as_mut().poll(cx).map(|frame| {
             frame.map(|f| match f {
                 Ok(f) => Ok(f.into_data().unwrap_or_default().to_vec()),
@@ -5640,6 +5657,8 @@ fn a_page_that_does_not_show_holds_no_request_until_it_does() {
         s.shell.set_shown(false);
         let work = tokio::task::spawn_local(s.boot());
         until("it runs", || tab.link().numbers() == ["1"]).await;
+        // An answer that is still on its way would bring what changed meanwhile.
+        until("it is answered", || tab.link().answered.get() == 1).await;
         board(902).send(7).unwrap();
         tab.server.live_pages().await;
         for _ in 0..100 {
