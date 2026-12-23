@@ -12,10 +12,22 @@ use crate::error::{Error, Result};
 
 /// Reads the list: the rows it holds, those in the window, and whether those fill it, one after
 /// another. And says whether the browser rests: it scrolls nothing now, nor two frames later, when
-/// the shell scrolled by what it had kept back.
+/// the shell scrolled by what it had kept back. Now and then Chrome does not say that it is done
+/// (seen where a key took it to the end of the list, which then turned out shorter): it is, too,
+/// once it told of no scrolling for twice as long as the shell waits for that (`DONE_AFTER_MS` in
+/// `boot.js`).
 const READ: &str = r#"let scrolls = false;
-addEventListener('scroll', () => { scrolls = true; }, { capture: true });
-addEventListener('scrollend', () => { scrolls = false; }, { capture: true });
+let silent;
+const done = () => {
+  clearTimeout(silent);
+  scrolls = false;
+};
+addEventListener('scroll', () => {
+  clearTimeout(silent);
+  scrolls = true;
+  silent = setTimeout(done, 300);
+}, { capture: true });
+addEventListener('scrollend', done, { capture: true });
 window.__rwebRests = () => !scrolls && new Promise((done) =>
   requestAnimationFrame(() => requestAnimationFrame(() => done(!scrolls))));
 window.__rwebList = () => {
