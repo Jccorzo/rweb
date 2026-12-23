@@ -1,8 +1,9 @@
 // The loader's side of a page that runs on its server (`boot.js`): it asks for the page's stream
 // once, before the shell's module is in, and every instance that names is either the shell's or
 // left; of a page that scrolls: the shell looks once per frame, and is told whether the browser
-// scrolls still; and of the keys a page declares: the one listener, and what it leaves to the
-// browser. Run with Node 20 or later, which it needs nothing beside:
+// scrolls still; of the keys a page declares: the one listener, and what it leaves to the
+// browser; and of what the page shows over itself: which keys, presses and closings the shell is
+// asked about first; and of whether anybody sees the page. Run with Node 20 or later, which it needs nothing beside:
 //
 //     node --test apps/rweb-wasm-shell/js/boot.test.mjs
 //
@@ -33,6 +34,8 @@ const PARTS = [
   "requestAnimationFrame",
   "setTimeout",
   "clearTimeout",
+  "Element",
+  "HTMLDialogElement",
 ];
 const load = new Function(
   ...PARTS,
@@ -56,6 +59,30 @@ const until = async (done) => {
   for (let i = 0; i < 1000 && !done(); i++) await settled();
   assert.ok(done(), `never: ${done}`);
 };
+
+// An element of the page: a node of its view, `inside` another.
+class Element {
+  constructor(node, inside = null, over = false) {
+    Object.assign(this, { node, inside, over });
+  }
+  matches(selector) {
+    if (selector === ":modal") return this.modal === true;
+    if (selector === "[data-rweb-node]") return this.node !== null;
+    if (selector.startsWith("[data-rweb-over]")) return this.over;
+    return selector.split(", ").some((s) => s === `${this.localName}[data-rweb-node]`);
+  }
+  closest(selector) {
+    return this.matches(selector) ? this : (this.inside?.closest(selector) ?? null);
+  }
+  contains(element) {
+    for (let e = element; e; e = e.inside) if (e === this) return true;
+    return false;
+  }
+  getAttribute() {
+    return this.node;
+  }
+}
+class HTMLDialogElement extends Element {}
 
 const later = () => {
   let settle;
@@ -81,11 +108,31 @@ const page = ({ data = DRIVEN, guest = false, main = null, platform = "Linux x86
     timers: new Map(),
     boot(...args) {
       p.booted.push(args);
-      return { hide: () => p.hidden++, show() {}, click() {}, look: () => p.looks++, key: (...key) => p.key(...key) };
+      const say = (what) => (...args) => void p.told.push([what, ...args]);
+      return {
+        hide: () => p.hidden++,
+        show() {},
+        click() {},
+        look: () => p.looks++,
+        key: (...key) => p.key(...key),
+        over: (key) => p.told.push(["over", key]) > 0 && p.takes.includes(key),
+        press: say("press"),
+        follow: say("follow"),
+        closed: say("closed"),
+        visible: say("visible"),
+      };
     },
+    // What the shell was told of what is over the page, and the keys that do something there.
+    told: [],
+    takes: [],
     // The node a key activates, as the shell says it: none.
     key: () => undefined,
     body: {},
+    // The user goes to another tab, or comes back.
+    turns: (state) => {
+      p.document.visibilityState = state;
+      listeners["document visibilitychange"]({});
+    },
     // The loader's events: what it does about one is done when this returns.
     fire: (name, event = {}) => listeners[name](event),
     // The browser draws: how often the shell looked before it did.
@@ -120,18 +167,20 @@ const page = ({ data = DRIVEN, guest = false, main = null, platform = "Linux x86
   const request = (url, init = {}) => ({ url, ...init });
   const text = typeof data === "string" ? data : JSON.stringify(data);
   const preload = { getAttribute: () => "/_rweb/guest/abc.wasm" };
+  p.document = {
+    visibilityState: "visible",
+    querySelector: (selector) => {
+      if (selector === "main") return main;
+      return guest && selector.startsWith("link") ? preload : null;
+    },
+    getElementById: () => (data === null ? null : { textContent: text }),
+    addEventListener: (name, listener) => (listeners[`document ${name}`] = listener),
+    body: p.body,
+  };
   load(
     () => p.module.promise,
     p.boot,
-    {
-      querySelector: (selector) => {
-        if (selector === "main") return main;
-        return guest && selector.startsWith("link") ? preload : null;
-      },
-      getElementById: () => (data === null ? null : { textContent: text }),
-      addEventListener: (name, listener) => (listeners[`document ${name}`] = listener),
-      body: p.body,
-    },
+    p.document,
     { pathname: "/orders/1/actions", search: "?x=1" },
     (name, listener) => (listeners[name] = listener),
     (what, init) => {
@@ -157,6 +206,8 @@ const page = ({ data = DRIVEN, guest = false, main = null, platform = "Linux x86
       return name;
     },
     (name) => p.timers.delete(name),
+    Element,
+    HTMLDialogElement,
   );
   return p;
 };
@@ -371,4 +422,94 @@ test("the shell looks once before the browser draws, and once more when it is do
     ends();
     assert.deepEqual([scrolling(), p.draws(), p.draws(), p.timers.size], [false, 1, 0, 0]);
   }
+});
+
+// A page of a button (2) that holds a menu (3) with a link (4), a dialog (5) with a text (6), and
+// nothing else; `fires` an event on one of its elements, or beside the page.
+const covered = async () => {
+  const listeners = {};
+  const main = new Element(null);
+  main.addEventListener = (name, listener) => (listeners[name] ??= []).push(listener);
+  const button = Object.assign(new Element("2", main), { localName: "button" });
+  const menu = Object.assign(new Element("3", button, true), { localName: "div" });
+  const link = Object.assign(new Element("4", menu), { localName: "a" });
+  const dialog = Object.assign(new HTMLDialogElement("5", main, true), { localName: "dialog" });
+  const text = Object.assign(new Element("6", dialog), { localName: "span" });
+  const p = page({ main });
+  const fires = (name, target) => {
+    let prevented = false;
+    const event = { target, preventDefault: () => (prevented = true) };
+    for (const listener of listeners[name] ?? []) listener(event);
+    return prevented;
+  };
+  return { p, fires, button, menu, link, dialog, text };
+};
+
+test("a key does what it does in what is open before it is a key of the page's own", async () => {
+  const { p, clicks, asked, presses } = keyed();
+  p.takes = ["b", "Escape"];
+  assert.equal(presses("Escape"), false, "nothing opens before the shell is in");
+  p.module.resolve();
+  await settled();
+  assert.equal(presses("Escape"), true);
+  assert.equal(presses("b"), true);
+  assert.deepEqual([p.told, asked, clicks], [[["over", "Escape"], ["over", "b"]], [], []]);
+  // A key held with another is no letter and no Escape.
+  p.told = [];
+  assert.equal(presses("b", { ctrlKey: true }), true);
+  assert.deepEqual([p.told, asked.length], [[], 1]);
+});
+
+test("the shell hears of every press, on what of the page or on nothing of it", async () => {
+  const { p, menu, text } = await covered();
+  const presses = (target) => p.fire("document pointerdown", { target });
+  presses(menu);
+  p.module.resolve();
+  await settled();
+  for (const target of [menu, text, new Element("9"), {}]) presses(target);
+  assert.deepEqual(p.told, [["press", "3"], ["press", "6"], ["press", undefined], ["press", undefined]]);
+});
+
+test("a menu's link closes it, and is no click on the button around it", async () => {
+  const { p, fires, button, menu, link } = await covered();
+  p.module.resolve();
+  await settled();
+  assert.equal(fires("click", link), false, "the browser follows it");
+  assert.equal(fires("click", menu), false);
+  assert.deepEqual(p.told, [["follow", "4"]]);
+  assert.equal(fires("click", button), true);
+});
+
+test("only the shell closes a dialog: the browser asks, or the shell is told", async () => {
+  const { p, fires, dialog, text } = await covered();
+  p.module.resolve();
+  await settled();
+  assert.equal(fires("cancel", dialog), true);
+  assert.equal(fires("cancel", text), false, "a file input's, say");
+  fires("close", dialog);
+  // One the shell showed again meanwhile.
+  dialog.modal = true;
+  fires("close", dialog);
+  assert.deepEqual(p.told, [["over", "Escape"], ["closed", "5"]]);
+});
+
+test("the shell knows whether anybody sees the page, from the start", async () => {
+  const p = page();
+  p.module.resolve();
+  await until(() => p.booted.length === 1);
+  // As it is when it starts: there is nothing to say.
+  assert.deepEqual(p.told, []);
+  p.turns("hidden");
+  p.turns("visible");
+  assert.deepEqual(p.told, [
+    ["visible", false],
+    ["visible", true],
+  ]);
+  // Opened in a tab behind, it is told before anything else; what happened before it started is
+  // no news to it.
+  const behind = page();
+  behind.turns("hidden");
+  behind.module.resolve();
+  await until(() => behind.booted.length === 1);
+  assert.deepEqual(behind.told, [["visible", false]]);
 });
