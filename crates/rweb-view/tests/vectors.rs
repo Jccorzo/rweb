@@ -501,7 +501,7 @@ insert 1 2 300
         },
         Source {
             file: "16-article.json",
-            about: "Text to read (docs/VIEW.md, section 19): an article with one of every block, in the canonical order; the patch that appends more blocks to it; then what a reader refuses: an item, a table's row and a cell outside what holds them, anything else in that, a header that is not the first row, anything in a rule, a button and a box that takes presses in an article, and an article in one. Then the same article as a reader sees it that does not know the level: the same bytes with each of the level's elements and properties under a tag no level has; it draws each as its fallback, and all of the text is there, in its order.",
+            about: "Text to read (docs/VIEW.md, section 19): an article with one of every block, in the canonical order; the patch that appends more blocks to it; then what a reader refuses: an item, a table's row and a cell outside what holds them, anything else in that, a header that is not the first row, anything in a rule, a button and a box that takes presses in an article, and an article and a menu in one; then an article where one may be, in a popover, which is beside a block of another. Then the same article as a reader sees it that does not know the level: the same bytes with each of the level's elements and properties under a tag no level has; it draws each as its fallback, and all of the text is there, in its order.",
             steps: vec![
                 Step {
                     name: "an article",
@@ -539,6 +539,16 @@ insert 1 2 300
                     "an article in an article",
                     "create 60 article fallback=box\ninsert 15 0 60",
                 ),
+                patch(
+                    "a menu in an article, with what opens it",
+                    "create 60 menu fallback=box\nset 60 key=\"over\"\ninsert 20 0 60\ncreate 61 disclosure fallback=box\nset 61 toggles=\"over\"\ninsert 20 1 61",
+                ),
+                Step {
+                    name: "an article in a popover that is beside a block of another",
+                    snapshot: true,
+                    canonical: true,
+                    input: Input::Ops(ARTICLE_OVER),
+                },
                 Step {
                     name: "the article for a reader that does not know the level",
                     snapshot: true,
@@ -553,6 +563,27 @@ insert 1 2 300
         },
     ]
 }
+
+const ARTICLE_OVER: &str = r#"
+create 1 box
+root 1
+create 2 disclosure fallback=box
+set 2 toggles="over"
+insert 1 0 2
+create 3 popover fallback=box
+set 3 key="over" anchor="line"
+insert 1 1 3
+create 4 article fallback=box
+insert 3 0 4
+create 5 text
+text 5 "Tea"
+insert 4 0 5
+create 6 article fallback=box
+insert 1 2 6
+create 7 rule fallback=box
+set 7 key="line"
+insert 6 0 7
+"#;
 
 const OVERLAYS: &str = r#"
 create 1 box

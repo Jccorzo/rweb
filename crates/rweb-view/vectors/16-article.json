@@ -1,5 +1,5 @@
 {
-  "about": "Text to read (docs/VIEW.md, section 19): an article with one of every block, in the canonical order; the patch that appends more blocks to it; then what a reader refuses: an item, a table's row and a cell outside what holds them, anything else in that, a header that is not the first row, anything in a rule, a button and a box that takes presses in an article, and an article in one. Then the same article as a reader sees it that does not know the level: the same bytes with each of the level's elements and properties under a tag no level has; it draws each as its fallback, and all of the text is there, in its order.",
+  "about": "Text to read (docs/VIEW.md, section 19): an article with one of every block, in the canonical order; the patch that appends more blocks to it; then what a reader refuses: an item, a table's row and a cell outside what holds them, anything else in that, a header that is not the first row, anything in a rule, a button and a box that takes presses in an article, and an article and a menu in one; then an article where one may be, in a popover, which is beside a block of another. Then the same article as a reader sees it that does not know the level: the same bytes with each of the level's elements and properties under a tag no level has; it draws each as its fallback, and all of the text is there, in its order.",
   "steps": [
     {
       "name": "an article",
@@ -694,6 +694,91 @@
         "  52 item_list fallback=box",
         "    53 item fallback=box",
         "      54 text \"A pot\""
+      ]
+    },
+    {
+      "name": "a menu in an article, with what opens it",
+      "kind": "patch",
+      "records": [
+        ["create 60 menu fallback=box", "02033c1e01"],
+        ["set 60 key=\"over\"", "04073c01046f766572"],
+        ["insert 20 0 60", "0a0314003c"],
+        ["create 61 disclosure fallback=box", "02033d1401"],
+        ["set 61 toggles=\"over\"", "04073d71046f766572"],
+        ["insert 20 1 61", "0a0314013d"]
+      ],
+      "error": { "offset": 38, "code": "misplaced" },
+      "dump": [
+        "1 article fallback=box title=\"Tea\"",
+        "  2 heading fallback=box heading_level=1",
+        "    3 text \"Tea\"",
+        "  4 paragraph fallback=box as_written=true",
+        "    5 text \"One  \\ntwo \"",
+        "    6 struck fallback=text bold=true \"three\"",
+        "    7 link fallback=text href=\"/tea\" italic=true monospace=true strikethrough=true \"four\"",
+        "  10 item_list fallback=box list_start=3",
+        "    11 item fallback=box",
+        "      12 paragraph fallback=box",
+        "        13 text \"Boil\"",
+        "      14 item_list fallback=box",
+        "        15 item fallback=box",
+        "          16 text \"the water\"",
+        "  20 quote fallback=box",
+        "    21 paragraph fallback=box",
+        "      22 text \"Quoted\"",
+        "  25 code_block fallback=text language=\"rust\" \"fn a() {\\n    b < c\\n}\"",
+        "  30 table fallback=box",
+        "    31 table_row fallback=box header_row=true",
+        "      32 table_cell fallback=box text_align=left",
+        "        33 text \"Leaf\"",
+        "    34 table_row fallback=box",
+        "      35 table_cell fallback=box text_align=center",
+        "        36 text \"Oolong\"",
+        "      37 table_cell fallback=box text_align=right",
+        "  40 rule fallback=box",
+        "  45 figure fallback=box",
+        "    46 picture fallback=text src=\"/tea.png\" \"A cup\"",
+        "    47 paragraph fallback=box",
+        "      48 text \"The cup\"",
+        "  50 paragraph fallback=box",
+        "    51 text \"More tea.\"",
+        "  52 item_list fallback=box",
+        "    53 item fallback=box",
+        "      54 text \"A pot\""
+      ]
+    },
+    {
+      "name": "an article in a popover that is beside a block of another",
+      "kind": "snapshot",
+      "canonical": true,
+      "records": [
+        ["create 1 box", "0203010100"],
+        ["root 1", "0e0101"],
+        ["create 2 disclosure fallback=box", "0203021401"],
+        ["set 2 toggles=\"over\"", "04070271046f766572"],
+        ["insert 1 0 2", "0a03010002"],
+        ["create 3 popover fallback=box", "0203031d01"],
+        ["set 3 key=\"over\" anchor=\"line\"", "040e0301046f766572a101046c696e65"],
+        ["insert 1 1 3", "0a03010103"],
+        ["create 4 article fallback=box", "0203042001"],
+        ["insert 3 0 4", "0a03030004"],
+        ["create 5 text", "0203050200"],
+        ["text 5 \"Tea\"", "080405546561"],
+        ["insert 4 0 5", "0a03040005"],
+        ["create 6 article fallback=box", "0203062001"],
+        ["insert 1 2 6", "0a03010206"],
+        ["create 7 rule fallback=box", "0203072801"],
+        ["set 7 key=\"line\"", "04070701046c696e65"],
+        ["insert 6 0 7", "0a03060007"]
+      ],
+      "dump": [
+        "1 box",
+        "  2 disclosure fallback=box toggles=\"over\"",
+        "  3 popover fallback=box key=\"over\" anchor=\"line\"",
+        "    4 article fallback=box",
+        "      5 text \"Tea\"",
+        "  6 article fallback=box",
+        "    7 rule fallback=box key=\"line\""
       ]
     },
     {
