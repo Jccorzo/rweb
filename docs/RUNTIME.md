@@ -559,13 +559,14 @@ an error value naming the URL:
 It speaks HTTPS (rustls on aws-lc-rs, TLS 1.2 and 1.3, post-quantum key exchange first; ALPN
 `h2` then `http/1.1`) and keeps connections open per origin: one HTTP/2 connection that carries
 every request to it, or HTTP/1.1 connections (one request at a time each) that go back to the
-pool once an answer is read to its end. Page loads, fetches ahead, module and asset fetches and
-server calls to an origin share them; a request without credentials never does. A request that
-fails on a kept connection before any byte of its answer came is sent once more on a new
-connection when nothing of it was sent or it is repeatable (a `GET`, or a request marked
-`Request::idempotent`); never after a timeout or a partial answer. `NativeFetcher::pool`
-counts the connections, and each `Response::reused` says whether it came on a kept one (the
-transfer log shows it). The module documentation of `native` has the states.
+pool once an answer is read to its end (to its last byte, where it said how long it is). Page
+loads, fetches ahead, module and asset fetches and server calls to an origin share them; a
+request without credentials never does. A request that fails on a kept connection before any
+byte of its answer came is sent once more on a new connection when nothing of it was sent or it
+is repeatable (a `GET`, or a request marked `Request::idempotent`); never after a timeout or a
+partial answer. `NativeFetcher::pool` counts the connections, and each `Response::reused` says
+whether it came on a kept one (the transfer log shows it). The module documentation of `native`
+has the states.
 
 What a server leaves for resuming a TLS session is kept in memory, each origin's apart, so a
 later connection to that origin resumes the session instead of negotiating in full. The origin

@@ -752,6 +752,36 @@ async fn http1_connections_are_kept_and_reused_by_every_kind_of_request() {
 }
 
 #[tokio::test]
+async fn a_connection_is_free_again_once_the_last_byte_of_its_answer_is_read() {
+    let server = kept_server(|_, _, s| kept_answer(&s.path)).await;
+    let fetcher = keeping(NativeLimits::DEFAULT);
+    let mut first = fetcher
+        .fetch(get(server.url("127.0.0.1", "/a")))
+        .await
+        .unwrap();
+    // The answer said how long it is, so whoever has its last byte has all of it: they need
+    // not ask the body for more, and may keep it.
+    let mut read = Vec::new();
+    while read.len() < "/a".len() {
+        let chunk = next_chunk(&mut first.body).await;
+        read.extend(chunk.expect("more of the answer").unwrap());
+    }
+    assert_eq!(read, b"/a");
+    assert_eq!(fetcher.pool().idle, 1);
+
+    let mut second = fetcher
+        .fetch(get(server.url("127.0.0.1", "/b")))
+        .await
+        .unwrap();
+    assert_eq!(second.reused, Some(true));
+    assert_eq!(text(&mut second).await, "/b");
+    assert_eq!(server.accepts(), 1);
+    // The first body's own end, reached late, takes nothing from the connection it was on.
+    assert_eq!(read_all(&mut first.body).await.unwrap(), b"");
+    assert_eq!(fetcher.pool().idle, 1);
+}
+
+#[tokio::test]
 async fn no_connection_crosses_origins_or_carries_a_request_without_credentials() {
     let server = kept_server(|_, _, s| kept_answer(&s.path)).await;
     let other = kept_server(|_, _, s| kept_answer(&s.path)).await;

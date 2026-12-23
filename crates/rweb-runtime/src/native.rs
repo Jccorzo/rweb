@@ -2184,8 +2184,8 @@ struct LimitedBody {
     url: String,
     max_bytes: u64,
     idle_timeout: Duration,
-    /// The pooled connection it comes on, given back at its end (dropped, so closed, on a
-    /// failure).
+    /// The pooled connection it comes on, given back with its last byte where its length is
+    /// known, else at its end (dropped, so closed, on a failure).
     lease: Option<Lease>,
 }
 
@@ -2222,7 +2222,7 @@ impl Stream for LimitedBody {
             else {
                 return Poll::Ready(None);
             };
-            match Pin::new(incoming).poll_frame(cx) {
+            match Pin::new(&mut *incoming).poll_frame(cx) {
                 Poll::Ready(Some(Ok(frame))) => {
                     if let Some(deadline) = Instant::now().checked_add(this.idle_timeout) {
                         idle.as_mut().reset(deadline);
@@ -2238,6 +2238,13 @@ impl Stream for LimitedBody {
                             this.url, this.max_bytes
                         );
                         return this.fail(message);
+                    }
+                    // The last byte of an answer that said how long it is: the connection is free
+                    // before the caller has it, who may send the next request at once.
+                    if incoming.is_end_stream()
+                        && let Some(lease) = this.lease.take()
+                    {
+                        lease.give_back();
                     }
                     if !data.is_empty() {
                         return Poll::Ready(Some(Ok(data.to_vec())));

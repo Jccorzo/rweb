@@ -1120,3 +1120,6 @@ Nothing is on crates.io; every crate has `publish = false`.
   list and in a scroll container; the browser put it back only as far down as the rows in its HTML
   reach. The row at the top of each, and how far below its top, goes along with what the user entered
   (`docs/WEB.md`, "Where the page was").
+- `rweb-runtime`: a request sent as soon as a page had its answer could open a second HTTP/1.1
+  connection, as the first went back to the pool only when the body was asked for more than its last
+  byte. It goes back with that byte, where the answer said how long it is.
