@@ -47,7 +47,7 @@ use rweb_view::{
 };
 
 use crate::diag::Diagnostic;
-use crate::queue::InputQueue;
+use crate::queue::{InputQueue, Room};
 use crate::view::{Shown, ViewBatch, ViewReader};
 use crate::{LocalFuture, PageId};
 
@@ -349,6 +349,12 @@ pub trait GuestInstance {
     /// allow ([`InstanceLimits::max_input_bytes`]): the size of a request, for an instance that
     /// runs elsewhere. What does not fit goes with the calls after.
     fn max_input_bytes(&self) -> usize {
+        usize::MAX
+    }
+
+    /// The most events one call of it carries, in however many records. What is over it goes
+    /// with the calls after, too.
+    fn max_input_events(&self) -> usize {
         usize::MAX
     }
 }
@@ -1526,8 +1532,8 @@ impl GuestDriver {
     }
 
     /// Calls the guest with the input that waits: all of it, or as much as one call carries
-    /// ([`GuestSetup::max_input_bytes`], [`GuestInstance::max_input_bytes`]), the rest in the
-    /// calls after.
+    /// ([`GuestSetup::max_input_bytes`], [`GuestInstance::max_input_bytes`],
+    /// [`GuestInstance::max_input_events`]), the rest in the calls after.
     async fn deliver(&self) {
         let (generation, instance, input) = {
             let mut inner = self.inner.borrow_mut();
@@ -1542,7 +1548,10 @@ impl GuestDriver {
                 inner.follows = Follows::Asked;
             }
             inner.calls += 1;
-            let most = self.max_input_bytes.min(instance.max_input_bytes());
+            let most = Room {
+                bytes: self.max_input_bytes.min(instance.max_input_bytes()),
+                events: instance.max_input_events(),
+            };
             let input = inner.queue.take(most, resync);
             (inner.generation, instance, input)
         };

@@ -47,18 +47,28 @@ impl Waiting {
         }
     }
 
-    /// Takes the part that goes first when the whole is over `room` bytes: the leading events
-    /// that fit, and at least one if it goes `alone`. `None`: nothing goes yet.
-    fn split(&mut self, room: usize, alone: bool) -> Option<Self> {
+    /// How many events it holds. What does not decode counts as one: its page judges it.
+    fn events(&self) -> usize {
+        match self {
+            Self::Events(events) => events.len(),
+            Self::Bytes(_) => 1,
+            Self::Answer(_) => 0,
+        }
+    }
+
+    /// Takes the part that goes first when the whole is over `room`: the leading events that
+    /// fit, and at least one if it goes `alone`. `None`: nothing goes yet.
+    fn split(&mut self, room: Room, alone: bool) -> Option<Self> {
         let Self::Events(events) = self else {
             return alone.then(|| std::mem::replace(self, Self::Events(Vec::new())));
         };
         let mut bytes = 0;
         let fit = events
             .iter()
+            .take(room.events)
             .take_while(|e| {
                 bytes += event_record(e).len();
-                bytes <= room
+                bytes <= room.bytes
             })
             .count()
             .max(usize::from(alone))
@@ -74,6 +84,15 @@ impl Waiting {
     fn is_empty(&self) -> bool {
         matches!(self, Self::Events(events) if events.is_empty())
     }
+}
+
+/// What one call carries at most.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Room {
+    /// The bytes of its input.
+    pub(crate) bytes: usize,
+    /// The events in it, in however many records.
+    pub(crate) events: usize,
 }
 
 /// The records waiting for a page's next call. See the module documentation.
@@ -182,33 +201,36 @@ impl InputQueue {
     }
 
     /// Takes the input of the next call, asking for a whole snapshot too if `resync`: what
-    /// waits, in order, as many events and answers as make at most `limit` bytes. What does not
-    /// fit waits for the call after; every call takes something, so nothing waits for ever. An
-    /// answer larger than a whole call is answered `error` instead, so the page hears of it.
-    pub(crate) fn take(&mut self, limit: usize, resync: bool) -> Vec<u8> {
+    /// waits, in order, as many events and answers as fit in `limit`. What does not fit waits for
+    /// the call after; every call takes something, so nothing waits for ever. An answer larger
+    /// than a whole call is answered `error` instead, so the page hears of it.
+    pub(crate) fn take(&mut self, limit: Room, resync: bool) -> Vec<u8> {
         let resync = if resync {
             encode_input(&[Input::Resync])
         } else {
             Vec::new()
         };
-        let room = limit.saturating_sub(resync.len());
+        let mut room = Room {
+            bytes: limit.bytes.saturating_sub(resync.len()),
+            ..limit
+        };
         let mut input = Vec::new();
         while let Some(mut next) = self.waiting.pop_front() {
             let mut record = next.encode();
             if let Waiting::Answer(r) = &next
-                && record.len() > limit
+                && record.len() > limit.bytes
             {
                 let why = format!(
-                    "the answer's {} bytes are more than the {limit} the page takes",
-                    r.body.len()
+                    "the answer's {} bytes are more than the {} the page takes",
+                    r.body.len(),
+                    limit.bytes
                 );
                 next = Waiting::Answer(Response::message(r.request, Outcome::Error, &why));
                 record = next.encode();
             }
             let alone = input.is_empty() && resync.is_empty();
-            let left = room.saturating_sub(input.len());
-            if record.len() > left {
-                let Some(first) = next.split(left, alone) else {
+            if record.len() > room.bytes || next.events() > room.events {
+                let Some(first) = next.split(room, alone) else {
                     self.waiting.push_front(next);
                     break;
                 };
@@ -218,6 +240,8 @@ impl InputQueue {
                 }
                 break;
             }
+            room.bytes -= record.len();
+            room.events -= next.events();
             input.extend(record);
         }
         input.extend(resync);
@@ -234,7 +258,15 @@ mod tests {
 
     use super::*;
 
-    const LIMIT: usize = 1 << 20;
+    const LIMIT: Room = bytes(1 << 20);
+
+    /// Room for `bytes` bytes of any number of events.
+    const fn bytes(bytes: usize) -> Room {
+        Room {
+            bytes,
+            events: usize::MAX,
+        }
+    }
 
     fn node(n: u32) -> NodeId {
         NodeId::new(n).unwrap()
@@ -398,24 +430,52 @@ mod tests {
         let one = encode_input(&[Input::Events(encode_events(&[value(2, 1, &long)]))]).len();
         // Two fit; with the ask for a snapshot, which always goes, one does.
         let resync = encode_input(&[Input::Resync]).len();
-        let first = q.take(2 * one + resync - 1, true);
+        let first = q.take(bytes(2 * one + resync - 1), true);
         assert_eq!(events_in(&first), [value(2, 1, &long)]);
         assert_eq!(decode_input(&first).unwrap().last(), Some(&Input::Resync));
         assert_eq!(
-            events_in(&q.take(2 * one, false)),
+            events_in(&q.take(bytes(2 * one), false)),
             [value(3, 1, &long), value(4, 1, &long)]
         );
         assert!(q.is_empty());
         // What one action sent goes in parts when it must, each event whole.
         let events = vec![value(2, 1, &long), value(3, 1, &long), value(4, 1, &long)];
         q.push(events.clone());
-        assert_eq!(events_in(&q.take(2 * one, false)), events[..2]);
-        assert_eq!(events_in(&q.take(2 * one, false)), events[2..]);
+        assert_eq!(events_in(&q.take(bytes(2 * one), false)), events[..2]);
+        assert_eq!(events_in(&q.take(bytes(2 * one), false)), events[2..]);
         assert!(q.is_empty());
         // A record too large to go with the ask goes after it, and one alone always goes.
         q.push(vec![value(2, 1, &long)]);
-        assert_eq!(decode_input(&q.take(one, true)).unwrap(), [Input::Resync]);
-        assert_eq!(events_in(&q.take(1, false)).len(), 1);
+        assert_eq!(
+            decode_input(&q.take(bytes(one), true)).unwrap(),
+            [Input::Resync]
+        );
+        assert_eq!(events_in(&q.take(bytes(1), false)).len(), 1);
+    }
+
+    #[test]
+    fn a_call_takes_as_many_events_as_it_may_carry_and_answers_beside_them() {
+        let mut q = InputQueue::default();
+        let two = Room { events: 2, ..LIMIT };
+        q.push(vec![click(1)]);
+        q.answer(answer(1, 1));
+        q.push(vec![click(2), click(3), click(4)]);
+        q.push_bytes(vec![0xff], &Limits::DEFAULT);
+        q.answer(answer(2, 1));
+        q.push(vec![click(5)]);
+        // Neither an answer nor the ask for a snapshot is an event.
+        let first = q.take(two, true);
+        assert_eq!(events_in(&first), [click(1), click(2)]);
+        assert_eq!(decode_input(&first).unwrap().len(), 4);
+        assert_eq!(events_in(&q.take(two, false)), [click(3), click(4)]);
+        // What does not decode is one, and splits no further.
+        let last = [
+            Input::Events(vec![0xff]),
+            Input::Response(answer(2, 1)),
+            Input::Events(encode_events(&[click(5)])),
+        ];
+        assert_eq!(decode_input(&q.take(two, false)).unwrap(), last);
+        assert!(q.is_empty());
     }
 
     #[test]
@@ -426,7 +486,7 @@ mod tests {
         q.answer(answer(2, 10));
         let mut answers = Vec::new();
         while !q.is_empty() {
-            let input = q.take(120, false);
+            let input = q.take(bytes(120), false);
             assert!(input.len() <= 120);
             answers.extend(decode_input(&input).unwrap());
         }

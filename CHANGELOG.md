@@ -1023,3 +1023,6 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `rweb-server` and `sdk/typescript`: a page loaded with `Host: shop.test` refused a request with
   `Host: shop.test:80`, and the other way round (`:443` with an `https` origin). The host a page was
   loaded from compares as the origin check compares (`docs/PROTOCOL.md`, section 11.2).
+- `rweb-host` (so the rweb browser and the wasm shell): a request of a server-driven page carries at
+  most the 2,048 events every server takes; more that wait go, in order, with the requests after it.
+  They went in one, at which a server may end the page (`docs/PROTOCOL.md`, section 11.2).

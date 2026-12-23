@@ -63,8 +63,8 @@ use rweb_protocol::caps::CapabilityMask;
 use rweb_protocol::frame::{Frame, FrameDecoder};
 use rweb_protocol::http::{ACCEPT_PLAIN_FRAMES, HEADER_MODE, MEDIA_FRAME, RequestMode};
 use rweb_protocol::server_page::{
-    HEADER_LEAVE, HEADER_PAGE, HEADER_SEQ, MAX_SEQ, MEDIA_INPUT, MEDIA_OUTPUT, PAGE_PATH,
-    PageToken, STATUS_REFUSED, STATUS_UNKNOWN_PAGE,
+    HEADER_LEAVE, HEADER_PAGE, HEADER_SEQ, MAX_REQUEST_EVENTS, MAX_SEQ, MEDIA_INPUT, MEDIA_OUTPUT,
+    PAGE_PATH, PageToken, STATUS_REFUSED, STATUS_UNKNOWN_PAGE,
 };
 use rweb_view::BatchKind;
 use rweb_view::guest::answer::{AnswerLimits, AnswerReader, AnswerRecord, ended};
@@ -784,5 +784,10 @@ impl GuestInstance for ServerInstance {
     /// The largest events request every server takes.
     fn max_input_bytes(&self) -> usize {
         rweb_view::Limits::DEFAULT.max_events_bytes()
+    }
+
+    /// The most events every server takes in one request.
+    fn max_input_events(&self) -> usize {
+        MAX_REQUEST_EVENTS
     }
 }

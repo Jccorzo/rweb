@@ -51,6 +51,10 @@ pub const STATUS_OLD_SEQ: u16 = 409;
 /// The largest sequence number; a page that would need a larger one ends.
 pub const MAX_SEQ: u64 = u32::MAX as u64;
 
+/// The most events one request carries, in however many records: every server takes as many, and
+/// may refuse more. What is over it goes with the request after.
+pub const MAX_REQUEST_EVENTS: usize = 2048;
+
 /// Where an interactive page's logic runs (`#[page(.., runs = ..)]`, or the server's
 /// configuration for its route).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

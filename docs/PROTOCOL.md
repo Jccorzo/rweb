@@ -764,7 +764,8 @@ with the next request. A form over the submit's own limit is refused in the brow
 form's error, and nothing of it is sent. An answer to one of the page's requests that no body
 could hold goes up as a failed one.
 
-A server takes at least 2,048 events in one request, in however many records they come. A page
+A server takes at least 2,048 events in one request, in however many records they come, and the
+client sends no more in one: the rest goes, in order, with the requests after it. A page
 started again (section 11.6) can bring a report of every control of the largest form at once
 (`max_form_controls`, 1,024), and the rest is room for what the user did meanwhile. A server that
 takes no more than it must ends the instance at more, as at a body over its limit. Neither typing

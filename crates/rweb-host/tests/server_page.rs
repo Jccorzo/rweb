@@ -26,8 +26,8 @@ use rweb_protocol::payload::{
     GuestBytes, GuestModule as Announced, RouteHeader, ServerError, ServerPage,
 };
 use rweb_protocol::server_page::{
-    HEADER_LEAVE, HEADER_PAGE, HEADER_SEQ, MEDIA_INPUT, MEDIA_OUTPUT, PAGE_PATH, PageToken,
-    STATUS_OLD_SEQ, STATUS_REFUSED, STATUS_UNKNOWN_PAGE,
+    HEADER_LEAVE, HEADER_PAGE, HEADER_SEQ, MAX_REQUEST_EVENTS, MEDIA_INPUT, MEDIA_OUTPUT,
+    PAGE_PATH, PageToken, STATUS_OLD_SEQ, STATUS_REFUSED, STATUS_UNKNOWN_PAGE,
 };
 use rweb_protocol::{Capability, FrameLimits};
 use rweb_view::guest::answer::{AnswerRecord, ended};
@@ -35,7 +35,7 @@ use rweb_view::guest::{Command, Input, Logs, Output, Request, Response, decode_i
 use rweb_view::vocab::Outcome;
 use rweb_view::{
     Action, BatchKind, Controls, Event, Limits, NodeId, RowRange, Tree, decode_events, encode,
-    parse_ops,
+    encode_events, parse_ops,
 };
 
 const TOKEN: &str = "a-token-of-the-test";
@@ -779,8 +779,7 @@ fn a_page_is_not_asked_for_the_rows_of_a_list_that_is_hidden() {
 
 #[test]
 fn a_fast_scroll_is_a_few_events_however_long_an_answer_takes() {
-    // What every server takes in one request (docs/PROTOCOL.md, section 11.2).
-    const TAKEN: u32 = 2048;
+    const TAKEN: u32 = MAX_REQUEST_EVENTS as u32;
     let live = Live::open();
     let rows = |first| RowRange {
         first,
@@ -818,6 +817,47 @@ fn a_fast_scroll_is_a_few_events_however_long_an_answer_takes() {
     let asked = [(10, last * 10), (20, last * 20)].map(|(list, row)| (list, row, row + 20));
     assert_eq!(rows_in(&sent[2]), asked);
     assert_eq!(events_in(&sent[2]), 3, "and the click");
+}
+
+#[test]
+fn more_events_than_a_request_holds_go_with_the_requests_after_it_in_order() {
+    const TAKEN: usize = MAX_REQUEST_EVENTS;
+    let live = Live::open();
+    // Each is a click on another node, so that their order shows.
+    let clicks = |nodes: std::ops::RangeInclusive<u32>| -> Vec<Event> {
+        nodes.map(|n| Event::Click { node: node(n) }).collect()
+    };
+    let carried = |r: &ServerRequest| -> Vec<Event> {
+        let input = decode_input(&r.body).unwrap();
+        let events = input.iter().filter_map(|i| match i {
+            Input::Events(bytes) => Some(decode_events(bytes, &Limits::DEFAULT).unwrap()),
+            _ => None,
+        });
+        events.flatten().collect()
+    };
+    // Most of them in one go, some after: neither is what a request is cut at.
+    assert!(live.driver.queue_events(encode_events(&clicks(1..=4000))));
+    for n in 4001..=4050 {
+        assert!(live.driver.queue_events(encode_events(&clicks(n..=n))));
+    }
+    assert!(
+        live.driver
+            .queue_events(encode_events(&clicks(4051..=5000)))
+    );
+    for _ in 0..3 {
+        live.answer_with(&[QUIET]);
+    }
+    run(live.driver.settle());
+    let sent: Vec<_> = live.sent().iter().map(carried).collect();
+    let sizes: Vec<_> = sent.iter().map(Vec::len).collect();
+    assert_eq!(sizes, [TAKEN, TAKEN, 5000 - 2 * TAKEN]);
+    assert_eq!(
+        sent.concat(),
+        clicks(1..=5000),
+        "all of them, once, in order"
+    );
+    assert_eq!(live.numbers(), ["1", "2", "3"]);
+    assert!(!live.driver.has_work());
 }
 
 #[test]
