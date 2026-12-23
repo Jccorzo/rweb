@@ -588,13 +588,21 @@ fn desc() -> impl Strategy<Value = Desc> {
 }
 
 /// A pair: two unrelated trees, or a tree and a variation of it (children reordered, one
-/// dropped), so matches, moves and removals all happen.
+/// dropped), so matches, moves and removals all happen. A long list as the root stays one: its
+/// rows keep their order, and one is dropped only where something says that not all are there.
 fn pair() -> impl Strategy<Value = (Desc, Desc)> {
+    let rest = NodeKind::Known(Element::ListRest);
     prop_oneof![
         (desc(), desc()),
-        (desc(), any::<u8>()).prop_map(|(a, how)| {
+        (desc(), any::<u8>()).prop_map(move |(a, how)| {
             let mut b = a.clone();
             if let DescContent::Children(c) = &mut b.content {
+                if b.kind == NodeKind::Known(Element::List) {
+                    if c.len() > 1 && c.last().is_some_and(|last| last.kind == rest) {
+                        c.remove(usize::from(how) % (c.len() - 1));
+                    }
+                    return (a, b);
+                }
                 match how % 3 {
                     0 => c.reverse(),
                     1 if !c.is_empty() => {
