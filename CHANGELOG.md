@@ -1043,8 +1043,8 @@ Nothing is on crates.io; every crate has `publish = false`.
 - The wasm shell: what the user had entered in a page that was loaded again stayed in the tab's session
   storage when that load failed, or brought a page without the shell, and filled in the form at the
   next visit to its address. It is the state of the page's own entry in the tab's history now
-  (`docs/WEB.md`, "What the user entered"): only that load finds it, the browser clears it when that
-  fails or the address leads elsewhere, and the loader does when no shell starts.
+  (`docs/WEB.md`, "What the user entered"): only that load finds it, Chrome clears it when that fails or
+  the address leads elsewhere, and the loader does when no shell starts.
 - The wasm shell: a page that is loaded again is where the one before it was, also far down a long
   list and in a scroll container; the browser put it back only as far down as the rows in its HTML
   reach. The row at the top of each, and how far below its top, goes along with what the user entered

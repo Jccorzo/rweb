@@ -206,10 +206,12 @@ takes away as it starts. Between the two only a script of a page at that entry c
 a script can read the form itself while the page shows; no other page can, of the same origin or
 another, and nothing is sent anywhere but to the new page, as its inputs report. It stays longer when
 the load brings a page without the shell at the same address: until that load is made again, or the
-entry is gone, with the tab at the latest. The browser clears it when the load fails or the address
-leads to another. A page with a control for secrets would have to leave it out (`ControlKind::may_be_kept`);
-there is none. What is found there is not trusted: it is checked before it is used, and the most a
-script can do by writing it is to fill in a form of its own page, which it can do anyway.
+entry is gone, with the tab at the latest. Chrome clears it when the load fails or the address leads
+to another; a browser that did not would keep it in that one entry, and the shell drops it at
+another address. A page with a control for secrets would have to leave it out
+(`ControlKind::may_be_kept`); there is none. What is found there is not trusted: it is checked before
+it is used, and the most a script can do by writing it is to fill in a form of its own page, which it
+can do anyway.
 
 **What it learns** that a guest's server would not: every click, when it is made, about where in a
 long list the user is, and the answers to the page's requests, such as what a granted clipboard

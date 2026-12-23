@@ -3,8 +3,8 @@
 //! history entry holds it in between, as one text ([`crate::Platform::keep`]): written right before
 //! the page is loaded again, never when it is left, and taken away by the next shell that starts
 //! there, whatever becomes of it, or by the loader when none can. A load that brings something else
-//! leaves it to no other visit: it goes with its entry, which the browser clears when the load fails
-//! or the address leads elsewhere.
+//! leaves it to no other visit: it goes with its entry, whose state Chrome clears when the load
+//! fails or the address leads elsewhere.
 //!
 //! Any script of the page's origin can write there. What is read is therefore checked as
 //! anything that comes from outside is: its size, then its form and its lengths, then the snapshot in

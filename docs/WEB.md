@@ -176,15 +176,14 @@ word for it (`again::Handover`):
 - what it holds is why the page is loaded again, the address, where the page is scrolled to ("Where
   the page was", below), and what the user entered (`Controls::entered`: the controls they changed,
   in their forms, with what each shows, and the text an input method still holds), at most 1 MiB of
-  it. It is the state of the page's entry in the
-  tab's history (`history.state`), written at once and right before the load, and never when the
-  page is left in any other way;
+  it. It is the state of the page's entry in the tab's history (`history.state`), written at once and
+  right before the load, and never when the page is left in any other way;
 - the page that comes takes it away as its shell starts, whatever becomes of it, and the loader does
   when no shell can. The shell uses it when the address is its own, and reads it as anything that
   comes from outside: its size, its form, its lengths, and the snapshot in it within the view
   format's limits. Anything else is a line in the console;
 - it goes with that one visit: no other page finds it, and no other visit to the address. When the
-  load fails, or is led to another address (a sign-in, say), the browser clears it (seen in Chrome).
+  load fails, or is led to another address (a sign-in, say), Chrome clears it.
   When the address answers with a page that has no shell, it is there for the same load made again:
   the user presses reload, or comes back by the history;
 - each value goes to the control of the new page with the same form, kind and name
