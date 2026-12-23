@@ -423,6 +423,12 @@ const Node = struct {
         return if (n.find(@backingInt(p))) |at| n.props.items[at].value else null;
     }
 
+    /// Whether its bool `property` is there and true.
+    fn flag(n: *const Node, property: vocab.Property) bool {
+        const bytes = n.value(property) orelse return false;
+        return bytes[0] == 1;
+    }
+
     /// The count its property `property` holds, 0 when it has none.
     fn number(n: *const Node, property: vocab.Property) u32 {
         const at = n.find(@backingInt(property)) orelse return 0;
@@ -709,9 +715,7 @@ pub const Tree = struct {
             if (item.in_label and isOne(node.element, &links)) return error.Misplaced;
             if (item.in_link) {
                 if (isOne(node.element, &acted_on)) return error.Misplaced;
-                if (isOne(node.element, &.{.box})) if (node.find(@backingInt(vocab.Property.clickable))) |at| {
-                    if (node.props.items[at].value[0] == 1) return error.Misplaced;
-                };
+                if (isOne(node.element, &.{.box}) and node.flag(.clickable)) return error.Misplaced;
             }
             for (required(node.element)) |p| {
                 if (node.find(@backingInt(p)) == null) return error.MissingProperty;
@@ -868,6 +872,15 @@ pub const Tree = struct {
     pub fn get(t: *const Tree, id: NodeId) ?NodeView {
         const n = t.nodes.getPtr(id) orelse return null;
         return .{ .element = n.element, .parent = n.parent, .text = n.text.items, .props = n.props.items };
+    }
+
+    /// Whether the user can click node `id`: a box or a button that is `clickable`, the button
+    /// neither disabled nor pending. It is what the page takes of a `click` event, which may be
+    /// about the node as it was.
+    pub fn takesClick(t: *const Tree, id: NodeId) bool {
+        const node = t.nodes.getPtr(id) orelse return false;
+        if (!isOne(node.element, &.{ .box, .button }) or !node.flag(.clickable)) return false;
+        return !isOne(node.element, &.{.button}) or !(node.flag(.disabled) or node.flag(.pending));
     }
 
     /// Whether node `id` is a list that has the rows from `first` to `last`, no more than a list

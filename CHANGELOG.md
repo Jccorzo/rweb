@@ -1026,3 +1026,6 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `rweb-host` (so the rweb browser and the wasm shell): a request of a server-driven page carries at
   most the 2,048 events every server takes; more that wait go, in order, with the requests after it.
   They went in one, at which a server may end the page (`docs/PROTOCOL.md`, section 11.2).
+- `sdk/zig`: a page's `click` was called for every click, also one on a node that is gone, is not
+  clickable, or is a button that is disabled or pending. It hears of the clicks its tree takes, as the
+  other SDKs' pages do (`docs/GUEST.md`, section 2).

@@ -11,9 +11,10 @@
 //! `exportGuest(Page)` gives the module what the contract needs and nothing else: the
 //! exports `rweb_alloc`, `rweb_start` and `rweb_input` (Zig exports the memory as `memory`),
 //! and the one import, `rweb.output`. Each call's input is read whole and checked before the
-//! page sees any of it; input this SDK cannot read, or a page that fails, makes the guest give
-//! up the documented way: a log line saying why, and a return value of 1, after which the host
-//! never calls it again.
+//! page sees any of it, and the page hears of no event that its tree, as it is by then, does not
+//! take: it may be late (`docs/GUEST.md`, section 2). Input this SDK cannot read, or a page that
+//! fails, makes the guest give up the documented way: a log line saying why, and a return value
+//! of 1, after which the host never calls it again.
 
 const builtin = @import("builtin");
 const std = @import("std");
@@ -197,6 +198,7 @@ pub const Rows = struct { first: u32, last: u32 };
 
 /// An event (`docs/VIEW.md`, section 2, events).
 pub const Event = union(enum) {
+    /// The page hears of it when the user can click the node (`view.Tree.takesClick`).
     click: view.NodeId,
     /// The rows list `node` should hold: the ones that show, and those around them. The page
     /// hears of it when the list is there and has them (`view.Tree.hasRows`).
@@ -451,7 +453,7 @@ pub fn Driver(comptime App: type) type {
                         while (!ev.atEnd()) {
                             const e = readEvent(ev.record() catch unreachable) catch unreachable;
                             switch (e) {
-                                .click => |node| if (@hasDecl(App, "click")) {
+                                .click => |node| if (@hasDecl(App, "click") and d.page.tree.takesClick(node)) {
                                     App.click(&d.page, node) catch |err| return d.giveUpWith("the page's click", err);
                                 },
                                 .viewport => |v| if (@hasDecl(App, "viewport") and d.page.tree.hasRows(v.node, v.rows.first, v.rows.last)) {

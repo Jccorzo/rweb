@@ -6,6 +6,7 @@ const testing = std.testing;
 const guest = @import("guest.zig");
 const wire = @import("wire.zig");
 const view = @import("view.zig");
+const vocab = @import("vocab.zig");
 
 /// A page with one button showing how often it was clicked, which asks for the stored count
 /// at the start when it may.
@@ -168,6 +169,80 @@ test "the page hears which rows a list needs" {
     try testing.expectEqualStrings("4: 40 to 59", heard(&d));
 }
 
+/// A page that notes every click it hears of. When it hears of one on `folds`, the page removes
+/// it.
+const Heard = struct {
+    var nodes: [32]view.NodeId = undefined;
+    var count: usize = 0;
+    var folds: view.NodeId = 0;
+
+    pub fn start(page: *guest.Page) !void {
+        count = 0;
+        folds = 0;
+        try page.tree.setRoot(try page.tree.create(.box));
+    }
+
+    pub fn click(page: *guest.Page, node: view.NodeId) !void {
+        nodes[count] = node;
+        count += 1;
+        if (node == folds) try page.tree.remove(node);
+    }
+
+    fn all() []const view.NodeId {
+        return nodes[0..count];
+    }
+};
+
+test "the page hears of a click on what the user can click, and of no other" {
+    const gpa = testing.allocator;
+    const start = try startRecord(gpa, &.{});
+    defer gpa.free(start);
+    const Dh = guest.Driver(Heard);
+    var d = Dh.init(gpa);
+    defer d.deinit();
+    try testing.expectEqual(guest.CallResult.ok, d.start(start));
+    const t = &d.page.tree;
+    const add = struct {
+        fn add(tree: *view.Tree, element: vocab.Element, props: []const vocab.Prop) !view.NodeId {
+            const id = try tree.create(element);
+            try tree.set(id, props);
+            try tree.append(1, id);
+            return id;
+        }
+    }.add;
+    const box = try add(t, .box, &.{.{ .clickable = true }});
+    const button = try add(t, .button, &.{.{ .clickable = true }});
+    const disabled = try add(t, .button, &.{ .{ .clickable = true }, .{ .disabled = true } });
+    const pending = try add(t, .button, &.{ .{ .clickable = true }, .{ .pending = true } });
+    const plain = try add(t, .box, &.{});
+    const not = try add(t, .button, &.{.{ .clickable = false }});
+    const checkbox = try add(t, .checkbox, &.{.{ .clickable = true }});
+    const form = try add(t, .form, &.{.{ .clickable = true }});
+
+    // One call with a click on each, and on a node that is not there: none is an error.
+    var events = wire.Writer.init(gpa);
+    defer events.deinit();
+    for ([_]view.NodeId{ disabled, box, 99, pending, plain, not, checkbox, form, button, box }) |id| {
+        const o = try events.open(@backingInt(vocab.Event.click));
+        try events.integer(id);
+        try events.close(o);
+    }
+    var in = wire.Writer.init(gpa);
+    defer in.deinit();
+    try in.record(guest.input_tags.events, events.bytes.items);
+    try testing.expectEqual(guest.CallResult.ok, d.input(in.bytes.items));
+    try testing.expectEqualSlices(view.NodeId, &.{ box, button, box }, Heard.all());
+
+    // The tree as it is when a click's turn comes counts: the same again, where the handler
+    // removes the box at the first click on it and a disabled button is one no more.
+    Heard.count = 0;
+    Heard.folds = box;
+    try t.set(disabled, &.{.{ .disabled = false }});
+    try t.set(button, &.{.{ .disabled = true }});
+    try testing.expectEqual(guest.CallResult.ok, d.input(in.bytes.items));
+    try testing.expectEqualSlices(view.NodeId, &.{ disabled, box }, Heard.all());
+}
+
 test "a request goes out only when granted, and its answer comes back once" {
     const gpa = testing.allocator;
     var d = D.init(gpa);
@@ -254,6 +329,7 @@ const PastBounds = struct {
         try page.tree.setRoot(root);
         const second = try page.tree.create(.box);
         try page.tree.append(root, second);
+        for ([_]view.NodeId{ root, second }) |id| try page.tree.set(id, &.{.{ .clickable = true }});
     }
 
     pub fn click(page: *guest.Page, node: view.NodeId) !void {

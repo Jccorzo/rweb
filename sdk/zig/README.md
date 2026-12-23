@@ -51,6 +51,11 @@ makes no operation. A URL (`.{ .href = .{ .text = "/orders/1" } }`) is given exa
 written, with what a URL cannot hold percent-encoded: anything else, or a scheme no page may use,
 is an error.
 
+`click` says the user clicked `node`, a box or button the page made `.clickable`. The browser may
+have shown an older tree when the user clicked, so a click on a node that is gone, is not clickable
+any more, or is a button that is `.disabled` or `.pending` now is dropped, and the page never sees
+it.
+
 A long list (`.list`, with `.total_rows` and `.row_height`) holds some of its rows (`.row`, each
 with its `.row_index`), in order, and a `.list_rest` after them while it does not hold them all
 (`docs/VIEW.md`, section 16). `viewport` says which rows the browser needs, from `rows.first` to
