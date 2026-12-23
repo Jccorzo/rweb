@@ -1173,20 +1173,10 @@ impl Controls {
     /// scroll container is not among them: whether it takes the focus too, to be scrolled with the
     /// keyboard, follows from how it is laid out, and is its reader's to say.
     pub fn focus_order(&self, tree: &Tree) -> Vec<NodeId> {
-        let hidden = self.hidden(tree);
-        let mut out = Vec::new();
-        // The depth of the hidden node the walk is in.
-        let mut under: Option<usize> = None;
-        for (id, _, depth) in tree.walk() {
-            if under.is_some_and(|d| depth > d) {
-                continue;
-            }
-            under = hidden.contains(&id).then_some(depth);
-            if under.is_none() && focusable(tree, id) {
-                out.push(id);
-            }
-        }
-        out
+        crate::behaviour::walk(tree, &self.hidden(tree))
+            .filter(|(id, _, _, shown)| *shown && focusable(tree, *id))
+            .map(|(id, ..)| id)
+            .collect()
     }
 
     /// The node of `tree` that key `stroke` activates now, if any: the first in tree order that

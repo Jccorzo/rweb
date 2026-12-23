@@ -11,9 +11,14 @@
 //! (its slack), and once the browser is done the shell takes that back and scrolls by it.
 //! Without the shell a list is the rows it holds and what it says of the others, and it is that
 //! again when the page stops.
+//!
+//! What a closed disclosure hides ([`rweb_view::Controls::hidden`]) has no place in the page: a
+//! list there is neither measured nor asked for, and nothing at the top of a view is a place in
+//! it; a row there has no height, and the room above it is the next row's.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use rweb_view::behaviour;
 use rweb_view::list::{Landmark, ListRows, Seen, UNITS, landmark};
 use rweb_view::vocab::ScrollAxis;
 use rweb_view::{Element, Limits, NodeId, RowRange, Tree};
@@ -58,6 +63,8 @@ struct List {
     rows: ListRows,
     /// What it scrolls in: the innermost, and those around that, the window last.
     areas: Vec<Option<NodeId>>,
+    /// It shows, as far as disclosures go.
+    shown: bool,
     /// How much more room is left above the first row it holds than there should be (less, when
     /// negative): what the shell did not scroll by while the browser scrolls.
     slack: i64,
@@ -99,6 +106,8 @@ pub struct Lists {
     lists: Vec<(NodeId, List)>,
     /// What was at the top of each area before a batch: it stays there after it.
     kept: Vec<Kept>,
+    /// What the closed disclosures of the page hide.
+    hidden: BTreeSet<NodeId>,
 }
 
 /// The rows list `list` holds, in order: the nodes, and which rows they are.
@@ -150,7 +159,8 @@ impl Lists {
         let mut areas: BTreeMap<Option<NodeId>, Vec<(NodeId, i64, &List)>> = BTreeMap::new();
         for (id, list) in &self.lists {
             // An area at its very top stays there: what comes above the rest shows.
-            if view.scrolled(list.area()) > 0
+            if list.shown
+                && view.scrolled(list.area()) > 0
                 && let Some((top, _)) = list.seen(*id, list.area(), view)
             {
                 areas
@@ -166,12 +176,14 @@ impl Lists {
         kept.collect()
     }
 
-    /// A batch changed the page, which `tree` is now: its lists are as they say, the rows they
-    /// hold are where they are, and what was at the top of each area is there again.
-    pub fn after(&mut self, tree: &Tree, view: &mut dyn Layout) {
+    /// A batch changed the page, which `tree` is now, with `hidden` hidden: its lists are as they
+    /// say, the rows they hold are where they are, and what was at the top of each area is there
+    /// again.
+    pub fn after(&mut self, tree: &Tree, hidden: &BTreeSet<NodeId>, view: &mut dyn Layout) {
+        self.hidden.clone_from(hidden);
         let mut before: BTreeMap<NodeId, List> =
             std::mem::take(&mut self.lists).into_iter().collect();
-        for (id, n, _) in tree.walk() {
+        for (id, n, _, shown) in behaviour::walk(tree, hidden) {
             if n.kind().drawn() != Some(Element::List) {
                 continue;
             }
@@ -180,6 +192,7 @@ impl Lists {
             let height = i64::from(n.props().row_height().unwrap_or(1)) * UNITS;
             list.rows.declare(total, height);
             list.areas = areas(tree, id);
+            list.shown = shown;
             view.keep_place(list.area());
             show_rest(tree, view, id, false);
             self.lists.push((id, list));
@@ -192,13 +205,34 @@ impl Lists {
         }
     }
 
+    /// The user opened or closed a disclosure, and `hidden` is hidden now: the lists are looked
+    /// at before the browser draws. What was at the top of each area is there again then, as when
+    /// something above it turned out higher.
+    pub fn hide(&mut self, tree: &Tree, hidden: &BTreeSet<NodeId>, view: &mut dyn Layout) {
+        self.hidden.clone_from(hidden);
+        for (id, _, _, shown) in behaviour::walk(tree, hidden) {
+            if let Some((_, list)) = self.lists.iter_mut().find(|(list, _)| *list == id) {
+                list.shown = shown;
+            }
+        }
+        if !self.lists.is_empty() {
+            view.look_soon();
+        }
+    }
+
     /// Leaves the room of the rows not held, and measures those held. Returns whether a height
     /// was new.
     fn place(&mut self, tree: &Tree, view: &mut dyn Layout) -> bool {
+        let mut news = false;
         // The room first, which is by the rows not held: to measure, the browser lays the page
         // out, and it leaves nothing scrolled further than there is content.
         for (id, list) in &mut self.lists {
             let (nodes, rows) = held(tree, *id);
+            for (node, row) in nodes.iter().zip(&rows) {
+                if list.shown && self.hidden.contains(node) {
+                    news |= list.rows.heights.measure(*row, 0);
+                }
+            }
             let mut rooms = list.rows.heights.rooms(&rows);
             let after = rooms.pop().unwrap_or(0);
             // A list does not begin with empty room.
@@ -210,13 +244,20 @@ impl Lists {
                 }
                 _ => 0,
             };
-            let rows: Vec<(NodeId, i64)> = nodes.into_iter().zip(rooms).collect();
-            view.set_room(*id, &rows, after);
+            // The room above a row that is hidden would be hidden with it: it is above the next.
+            let mut over = 0;
+            let above = nodes.into_iter().zip(rooms).map(|(node, room)| {
+                over += room;
+                let hidden = self.hidden.contains(&node);
+                (node, if hidden { 0 } else { std::mem::take(&mut over) })
+            });
+            let rows: Vec<(NodeId, i64)> = above.collect();
+            view.set_room(*id, &rows, after + over);
         }
-        let mut news = false;
-        for (id, list) in &mut self.lists {
+        for (id, list) in self.lists.iter_mut().filter(|(_, list)| list.shown) {
             let (nodes, rows) = held(tree, *id);
-            for (node, row) in nodes.into_iter().zip(rows) {
+            let rows = nodes.into_iter().zip(rows);
+            for (node, row) in rows.filter(|(node, _)| !self.hidden.contains(node)) {
                 if let Some(height) = view.height(node) {
                     news |= list.rows.heights.measure(row, height);
                 }
@@ -231,7 +272,8 @@ impl Lists {
     fn keep(&mut self, tree: &Tree, view: &mut dyn Layout, kept: &[Kept]) {
         let scrolling = view.scrolling();
         for k in kept {
-            let Some((id, list)) = self.lists.iter_mut().find(|(id, _)| *id == k.list) else {
+            let mut lists = self.lists.iter_mut().filter(|(_, list)| list.shown);
+            let Some((id, list)) = lists.find(|(id, _)| *id == k.list) else {
                 continue;
             };
             let Some((top, _)) = list.seen(*id, k.area, view) else {
@@ -277,7 +319,7 @@ impl Lists {
             self.keep(tree, view, &kept);
         }
         let mut asked = false;
-        for (id, list) in &mut self.lists {
+        for (id, list) in self.lists.iter_mut().filter(|(_, list)| list.shown) {
             let through = list.areas.iter().filter_map(|a| list.seen(*id, *a, view));
             let Some(seen) = Seen::through(through) else {
                 continue;
@@ -317,6 +359,7 @@ impl Lists {
         }
         self.lists.clear();
         self.kept.clear();
+        self.hidden.clear();
     }
 }
 
@@ -404,6 +447,9 @@ mod tests {
         looks: usize,
         /// The browser scrolls.
         scrolling: bool,
+        /// What is `hidden` in the page: it has no place in it, and the browser says 0 for all
+        /// it is asked of it.
+        away: BTreeSet<NodeId>,
     }
 
     impl Fake {
@@ -420,7 +466,7 @@ mod tests {
         /// Where row `node` of list `list` begins, below the top of the list.
         fn top(&self, list: u32, node: NodeId) -> i64 {
             let mut top = 0;
-            for n in &self.held[&id(list)] {
+            for n in self.showing(id(list)) {
                 top += self.above.get(n).unwrap_or(&0);
                 if *n == node {
                     return top;
@@ -430,9 +476,23 @@ mod tests {
             panic!("{node} is not held");
         }
 
-        fn list_height(&self, list: NodeId) -> i64 {
+        /// Whether list `list` is hidden, or what it is in.
+        fn is_away(&self, list: NodeId) -> bool {
+            self.away.contains(&list) || list == id(4) && self.away.contains(&id(3))
+        }
+
+        /// The rows held of list `list` that are not hidden.
+        fn showing(&self, list: NodeId) -> impl Iterator<Item = &NodeId> {
             let rows = self.held[&list].iter();
-            let rows: i64 = rows
+            rows.filter(|row| !self.away.contains(row))
+        }
+
+        fn list_height(&self, list: NodeId) -> i64 {
+            if self.is_away(list) {
+                return 0;
+            }
+            let rows: i64 = self
+                .showing(list)
                 .map(|n| self.row(*n) + self.above.get(n).unwrap_or(&0))
                 .sum();
             rows + self.after.get(&list).unwrap_or(&0)
@@ -441,8 +501,13 @@ mod tests {
         /// How far `area` is scrolled. To say so the browser lays the page out, and nothing stays
         /// scrolled further than there is content: that goes for all it is asked to measure.
         fn at(&self, area: Option<NodeId>) -> i64 {
+            let container = if self.away.contains(&id(3)) {
+                0
+            } else {
+                100 * PX
+            };
             let ends = [
-                (None, 50 * PX + self.list_height(id(2)) + 100 * PX),
+                (None, 50 * PX + self.list_height(id(2)) + container),
                 (Some(id(3)), self.lead + self.list_height(id(4))),
             ];
             let mut scroll = self.scroll.borrow_mut();
@@ -469,7 +534,10 @@ mod tests {
     impl Layout for Fake {
         fn height(&self, node: NodeId) -> Option<i64> {
             self.at(None);
-            Some(self.row(node))
+            let list = [2, 4].map(id).into_iter();
+            let mut list = list.filter(|list| self.held[list].contains(&node));
+            let away = self.away.contains(&node) || list.any(|list| self.is_away(list));
+            Some(if away { 0 } else { self.row(node) })
         }
 
         fn scrolled(&self, area: Option<NodeId>) -> i64 {
@@ -481,6 +549,9 @@ mod tests {
         }
 
         fn seen(&self, list: NodeId, area: Option<NodeId>) -> Option<(i64, i64)> {
+            if self.is_away(list) {
+                return Some((0, 100 * PX));
+            }
             let top = match (list.get(), area) {
                 (2, None) => self.scrolled(None) - 50 * PX,
                 (4, Some(_)) => self.scrolled(area) - self.lead,
@@ -531,17 +602,31 @@ mod tests {
             let (tree, lists, mut fake) = (page(), Lists::default(), Fake::default());
             fake.laid(&tree);
             let mut s = Self { tree, lists, fake };
-            s.lists.after(&s.tree, &mut s.fake);
+            s.lists.after(&s.tree, &BTreeSet::new(), &mut s.fake);
             s
         }
 
         /// A batch of `ops` came.
         fn patch(&mut self, ops: &str) {
+            self.patch_and_hide(ops, self.fake.away.clone());
+        }
+
+        /// A batch of `ops` came, which opened and closed disclosures: `hidden` is what is
+        /// hidden now.
+        fn patch_and_hide(&mut self, ops: &str, hidden: BTreeSet<NodeId>) {
             self.lists.before(&self.fake);
             let ops = encode(&parse_ops(ops).unwrap());
             self.tree.apply_patch(&ops, &Limits::DEFAULT).unwrap();
             self.fake.laid(&self.tree);
-            self.lists.after(&self.tree, &mut self.fake);
+            self.fake.away.clone_from(&hidden);
+            self.lists.after(&self.tree, &hidden, &mut self.fake);
+        }
+
+        /// The user opened or closed disclosures: `nodes` are what is hidden now.
+        fn hide(&mut self, nodes: &[u32]) {
+            self.fake.away = nodes.iter().copied().map(id).collect();
+            let hidden = self.fake.away.clone();
+            self.lists.hide(&self.tree, &hidden, &mut self.fake);
         }
 
         /// The user scrolled `area` to `to` pixels, and the browser draws: what the page is
@@ -775,6 +860,67 @@ mod tests {
         s.patch(&(take(2, 0..10) + &put(2, 0, 30..60)));
         assert_eq!(s.fake.top(2, id(2030)), 0);
         assert_eq!(s.fake.shown(2, 50), 200);
+    }
+
+    #[test]
+    fn a_hidden_list_needs_no_rows_and_is_not_measured() {
+        let mut s = Shown::new();
+        s.hide(&[2, 3]);
+        assert_eq!(s.draw(None, 0, true), []);
+        s.hide(&[]);
+        assert_eq!(s.draw(None, 50, true), [(2, rows(0, 19))]);
+        s.fake.tall.insert(id(2 * ROW + 3), 50 * PX);
+        s.patch(&put(2, 10, 10..20));
+        let height = s.fake.list_height(id(2));
+        assert_eq!(height, (1000 * 20 + 30) * PX);
+
+        // The user closes it: the lists are looked at, and the one below comes into view.
+        let looks = s.fake.looks;
+        s.hide(&[2]);
+        assert_eq!(s.fake.looks, looks + 1);
+        assert_eq!(s.draw(None, 40, true), [(4, rows(0, 19))]);
+        assert_eq!(s.draw(None, 40, true), []);
+        // A batch while it is hidden: its rows are as high as they were when they showed.
+        s.patch("set 1 gap=1px\n");
+        assert_eq!(s.draw(None, 40, true), []);
+        assert_eq!(s.lists.lists[0].1.rows.heights.height(), height);
+        // The top of the view is no place in it: when it shows again nothing scrolls.
+        s.fake.scroll_to(None, 40);
+        let scrolls = s.fake.scrolls;
+        s.patch_and_hide(&put(2, 20, 30..40), BTreeSet::new());
+        assert_eq!((s.fake.scrolls, s.fake.at(None)), (scrolls, 40 * PX));
+        assert_eq!(s.fake.list_height(id(2)), height);
+
+        // The one in a container is hidden with that.
+        s.hide(&[3]);
+        assert_eq!(s.fake.looks, looks + 4);
+        assert_eq!(s.draw(None, 12_080, true), [(2, rows(585, 619))]);
+        assert_eq!(s.draw(None, 12_080, true), []);
+        assert_eq!(s.draw(None, 1_000_000, true), [(2, rows(980, 999))]);
+        assert_eq!(s.draw(None, 1_000_000, true), []);
+    }
+
+    #[test]
+    fn a_hidden_row_has_no_height_and_the_room_above_it_stays() {
+        let mut s = Shown::new();
+        s.draw(None, 10_050, true);
+        s.patch(&(take(2, 0..10) + &put(2, 0, 490..515)));
+        s.draw(None, 10_058, true);
+        assert_eq!(s.fake.shown(2, 500), -8);
+
+        // Two rows above what the user reads are hidden, the first one held among them.
+        s.hide(&[2 * ROW + 490, 2 * ROW + 495]);
+        s.draw(None, 10_058, true);
+        assert_eq!(s.fake.list_height(id(2)), 998 * 20 * PX);
+        assert_eq!(s.fake.top(2, id(2 * ROW + 491)), 490 * 20 * PX);
+        assert_eq!(s.fake.shown(2, 500), -8);
+        // And the last one held.
+        s.hide(&[2 * ROW + 514]);
+        let at = s.fake.at(None) / PX;
+        s.draw(None, at, true);
+        assert_eq!(s.fake.list_height(id(2)), 999 * 20 * PX);
+        assert_eq!(s.fake.top(2, id(2 * ROW + 491)), 491 * 20 * PX);
+        assert_eq!(s.fake.shown(2, 500), -8);
     }
 
     #[test]

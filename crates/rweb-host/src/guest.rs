@@ -785,11 +785,11 @@ pub trait GuestHost {
     /// The log lines of one call, also of a call that then failed (they say why).
     fn log(&self, logs: Logs);
 
-    /// A batch of the guest was applied to the page's tree: `tree` is the tree after it and
-    /// `applied` what it changed, for a host that mirrors the tree elsewhere (a DOM). Called in
-    /// the middle of the driver's work: it must not call the driver.
-    fn drawn(&self, tree: &Tree, applied: &Applied, kind: BatchKind) {
-        let _ = (tree, applied, kind);
+    /// A batch of the guest was applied to the page's tree: `tree` and `controls` are the page
+    /// after it and `applied` what it changed, for a host that mirrors the tree elsewhere (a
+    /// DOM). Called in the middle of the driver's work: it must not call the driver.
+    fn drawn(&self, tree: &Tree, controls: &Controls, applied: &Applied, kind: BatchKind) {
+        let _ = (tree, controls, applied, kind);
     }
 
     /// The time now, by the embedder's clock (since a start of its own): what the quiet time of
@@ -1331,8 +1331,8 @@ impl GuestDriver {
     /// the list's viewport event (`docs/VIEW.md`, section 16), in the place of an older one
     /// that waits. Returns whether it is asked. It is not while the frame shown is not the
     /// page's own yet (a server's, before the page took it over), when `node` is not a list
-    /// that has such rows, when the page is stopped, or when too many events wait: whoever
-    /// draws the list asks again then.
+    /// that has such rows, while a closed disclosure hides it, when the page is stopped, or when
+    /// too many events wait: whoever draws the list asks again then.
     pub fn viewport(&self, node: NodeId, rows: RowRange) -> bool {
         let mut inner = self.inner.borrow_mut();
         let total = inner
@@ -1344,8 +1344,10 @@ impl GuestDriver {
         let Some(rows) = total.and_then(|total| rows.within(total)) else {
             return false;
         };
+        let controls = inner.reader.controls();
         if inner.state.stopped().is_some()
-            || inner.reader.controls().phase() == Phase::Waiting
+            || controls.phase() == Phase::Waiting
+            || !controls.is_shown(inner.reader.tree(), node)
             || inner.queue.events() >= self.limits.max_queued_events
                 && !inner.queue.asks_for_rows(node)
         {
@@ -1613,7 +1615,8 @@ impl GuestDriver {
                 Shown::Drawn(applied) => {
                     inner.revision += 1;
                     inner.view_error = None;
-                    self.host.drawn(inner.reader.tree(), &applied, kind);
+                    let (tree, controls) = (inner.reader.tree(), inner.reader.controls());
+                    self.host.drawn(tree, controls, &applied, kind);
                     if inner.reader.controls().phase() == Phase::Waiting {
                         self.take_over(&mut inner);
                     }

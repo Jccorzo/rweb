@@ -314,7 +314,11 @@ const WINDOW: i64 = 600 * UNITS;
 impl Layout for Recorded {
     fn height(&self, node: NodeId) -> Option<i64> {
         let d = self.0.borrow();
-        let paragraphs = d.nodes[*d.bound.get(&node)?].children.len() as i64;
+        let n = *d.bound.get(&node)?;
+        if d.is_away(n) {
+            return Some(0);
+        }
+        let paragraphs = d.nodes[n].children.len() as i64;
         Some((i64::from(ROW_HEIGHT) + 24 * (paragraphs - 1)) * UNITS)
     }
 
@@ -328,7 +332,10 @@ impl Layout for Recorded {
 
     fn seen(&self, list: NodeId, _: Option<NodeId>) -> Option<(i64, i64)> {
         let d = self.0.borrow();
-        d.bound.get(&list)?;
+        if d.is_away(*d.bound.get(&list)?) {
+            // What a browser says of an element that has no box.
+            return Some((0, WINDOW));
+        }
         let top = d.laid.scrolled - LIST_TOP;
         Some((top, top + WINDOW))
     }
@@ -359,6 +366,12 @@ impl Layout for Recorded {
 }
 
 impl Doc {
+    /// Whether element `n` is `hidden`, or something around it.
+    fn is_away(&self, n: usize) -> bool {
+        let mut around = std::iter::successors(Some(n), |n| self.nodes[*n].parent);
+        around.any(|n| self.attr(n, "hidden").is_some())
+    }
+
     /// The DOM a browser's parser builds from `html`, the inside of `<main>` as the server
     /// writes it (`rweb_view::html`): one text node per run of characters (so adjacent texts
     /// are one node and an empty text is none), `\r` and `\r\n` as `\n`, NUL as U+FFFD, and
@@ -4703,6 +4716,91 @@ fn what_is_open_is_no_reason_to_keep_a_page_that_has_to_be_loaded_again() {
         s.clicks("poke").await;
         assert_eq!(stopped(&s).reason, StopReason::ServerGone);
         assert_eq!(s.notice().as_deref(), Some(NOT_LIVE));
+    });
+}
+
+/// The rows a page was asked for.
+struct Asked(rweb::ui::ViewportEvent);
+
+/// A page of a long list `rows` that the user has to open with `toggle`; each row has more to
+/// open.
+fn folded_rows(_: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, PageError> {
+    let state =
+        window.use_keyed_state("asked", cx, |_, _| Asked(rweb::ui::ViewportEvent::start(5)));
+    let asked = state.read(cx).0;
+    let rows = list(1_000, ROW_HEIGHT)
+        .id("rows")
+        .on_viewport(move |e, _, cx| {
+            let e = *e;
+            state.update(cx, |v, cx| {
+                v.0 = e;
+                cx.notify();
+            });
+        })
+        .children(asked.rows(1_000).map(|i| {
+            let more = format!("more-{i}");
+            row(i)
+                .id(format!("row-{i}"))
+                .child(disclosure(more.clone(), false).id(format!("open-{i}")))
+                .child(div().id(more).child("More"))
+        }))
+        .child(list_rest().child("There are more."));
+    Ok(v_flex()
+        .id("root")
+        .child(disclosure("rows", false).id("toggle").child("Rows"))
+        .child(rows)
+        .child(div().id("poke").child("Poke").on_click(|_, _, _| {})))
+}
+
+#[test]
+fn a_long_list_that_is_hidden_asks_for_no_rows_until_it_shows() {
+    run(async {
+        let mut tab = Tab::at(PATH, folded_rows);
+        let s = tab.live().await;
+        assert!(s.hides("rows"));
+        let looks = || s.doc.borrow().laid.looks;
+        let sent = || tab.link().exchange().len();
+        assert!(s.shell.look().is_none(), "nothing of it shows");
+        s.scrolls_to(5_000);
+        assert!(s.shell.look().is_none());
+        assert_eq!(sent(), 0);
+
+        // The page is not told that it opened; what shows of the list now is looked at.
+        let before = looks();
+        assert!(s.shell.click(s.id("toggle")).is_none());
+        assert_eq!((looks(), sent()), (before + 1, 0));
+        work(s.shell.look()).await;
+        assert_eq!(sent(), 1);
+        assert_eq!(s.notice(), None);
+
+        // What is open in a row goes with the row, and is as the page writes it when that is back.
+        s.scrolls_to(0);
+        work(s.shell.look()).await;
+        assert!(s.shell.click(s.id("open-3")).is_none());
+        assert!(!s.hides("more-3") && s.hides("more-4"));
+        for y in [15_000, 0] {
+            s.scrolls_to(y);
+            work(s.shell.look()).await;
+        }
+        assert!(s.hides("more-3"));
+        assert_eq!(s.notice(), None);
+
+        // Closed again it asks for nothing, wherever the page is scrolled to.
+        assert!(s.shell.click(s.id("toggle")).is_none());
+        let before = sent();
+        s.scrolls_to(10_000);
+        assert!(s.shell.look().is_none());
+        assert_eq!(sent(), before);
+
+        // A page loaded again has it open as the user left it, and asks for what shows.
+        assert!(s.shell.click(s.id("toggle")).is_none());
+        tab.restart();
+        s.clicks("poke").await;
+        assert_eq!(s.shell.state(), ShellState::Reloading);
+        let s = tab.live().await;
+        assert!(!s.hides("rows"));
+        s.scrolls_to(10_000);
+        assert!(s.shell.look().is_some());
     });
 }
 

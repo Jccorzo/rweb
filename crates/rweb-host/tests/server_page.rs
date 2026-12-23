@@ -752,6 +752,32 @@ fn the_rows_lists_need_are_asked_for_in_the_next_call_the_newest_range_only() {
 }
 
 #[test]
+fn a_page_is_not_asked_for_the_rows_of_a_list_that_is_hidden() {
+    let live = Live::open();
+    // A list in a box, which a disclosure that the page does not hear of hides.
+    let folded = ops("create 9 disclosure fallback=box
+         set 9 toggles=\"panel\"
+         insert 1 0 9
+         create 10 box
+         set 10 key=\"panel\"
+         insert 1 1 10
+         create 11 list fallback=box
+         set 11 total_rows=100 row_height=20
+         create 12 list_rest fallback=box
+         insert 11 0 12
+         insert 10 0 11");
+    live.answer_with(&[output((BatchKind::Patch, folded), Vec::new()), QUIET]);
+    live.click_and_settle();
+    let rows = RowRange { first: 0, last: 9 };
+    assert!(!live.driver.viewport(node(11), rows));
+    assert!(!live.driver.has_work());
+    assert_eq!(live.driver.act(Action::Activate(node(9))), Ok(true));
+    assert!(!live.driver.has_work(), "the page is not told");
+    assert!(live.driver.viewport(node(11), rows));
+    assert!(live.driver.has_work());
+}
+
+#[test]
 fn a_fast_scroll_is_a_few_events_however_long_an_answer_takes() {
     // What every server takes in one request (docs/PROTOCOL.md, section 11.2).
     const TAKEN: u32 = 2048;

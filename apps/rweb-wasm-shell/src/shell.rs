@@ -441,8 +441,6 @@ struct Inner {
     sync: RefCell<Vec<NodeId>>,
     /// The page's elements were built again: the focus they had is gone.
     rebuilt: Cell<bool>,
-    /// A batch was shown since what the disclosures hide was set on the mount.
-    drawn: Cell<bool>,
     /// The nodes the mount shows as some disclosure's ([`show_disclosures`]).
     disclosed: RefCell<BTreeSet<NodeId>>,
     /// The timer of the report that waits runs (or was handed out to run).
@@ -499,7 +497,7 @@ impl GuestHost for Host {
         }
     }
 
-    fn drawn(&self, tree: &Tree, applied: &Applied, kind: BatchKind) {
+    fn drawn(&self, tree: &Tree, controls: &Controls, applied: &Applied, kind: BatchKind) {
         let Some(inner) = self.0.upgrade() else {
             return;
         };
@@ -528,11 +526,11 @@ impl GuestHost for Host {
             Vec::new()
         };
         if matches!(*inner.state.borrow(), ShellState::Running(_)) {
+            let hidden = show_disclosures(&inner, tree, controls);
             let mut lists = inner.lists.borrow_mut();
-            lists.after(tree, &mut **inner.mount.borrow_mut());
+            lists.after(tree, &hidden, &mut **inner.mount.borrow_mut());
         }
         inner.sync.borrow_mut().extend(synced);
-        inner.drawn.set(true);
     }
 
     fn now(&self) -> Option<Duration> {
@@ -582,7 +580,6 @@ impl Shell {
                 frame: RefCell::new(None),
                 sync: RefCell::new(Vec::new()),
                 rebuilt: Cell::new(false),
-                drawn: Cell::new(false),
                 disclosed: RefCell::new(BTreeSet::new()),
                 timing: Cell::new(false),
                 lists: RefCell::new(Lists::default()),
@@ -892,14 +889,15 @@ impl Shell {
             .is_some_and(|(n, k)| n == node && k == ControlKind::Disclosure)
     }
 
-    /// [`show_disclosures`] for the page as it stands.
+    /// [`show_disclosures`] for the page as it stands, after the user opened or closed something.
     fn show_disclosures(&self) {
-        let driver = self.inner.driver.borrow().clone();
+        let inner = &self.inner;
+        let driver = inner.driver.borrow().clone();
         match driver {
-            Some(d) => show_disclosures(&self.inner, &d.tree(), &d.controls()),
+            Some(d) => moved_disclosures(inner, &d),
             None => {
-                if let Some((tree, controls)) = &*self.inner.frame.borrow() {
-                    show_disclosures(&self.inner, tree, controls);
+                if let Some((tree, controls)) = &*inner.frame.borrow() {
+                    show_disclosures(inner, tree, controls);
                 }
             }
         }
@@ -1114,6 +1112,7 @@ async fn place_in_first_frame(inner: &Inner, driver: &GuestDriver) {
     let now: Vec<NodeId> = made.moved.iter().map(|(_, now)| *now).collect();
     let left = if driver.carry_over(made.controls) {
         inner.sync.borrow_mut().extend(now);
+        moved_disclosures(inner, driver);
         made.left
     } else {
         place(&entered, &Tree::new()).left
@@ -1377,9 +1376,6 @@ fn hand_over(inner: &Inner, driver: &GuestDriver) {
     let sync = std::mem::take(&mut *inner.sync.borrow_mut());
     let focused = driver.focus().node();
     let tree = driver.tree();
-    if inner.drawn.replace(false) {
-        show_disclosures(inner, &tree, &driver.controls());
-    }
     let mut mount = inner.mount.borrow_mut();
     for node in sync {
         let text = tree
@@ -1397,8 +1393,8 @@ fn hand_over(inner: &Inner, driver: &GuestDriver) {
 
 /// Sets on the mount what each disclosure of `tree`, the page shown, says and hides, as `controls`
 /// have it, and shows again what none toggles any more. All of them each time: an element built
-/// again has nothing of it.
-fn show_disclosures(inner: &Inner, tree: &Tree, controls: &Controls) {
+/// again has nothing of it. Returns what is hidden.
+fn show_disclosures(inner: &Inner, tree: &Tree, controls: &Controls) -> BTreeSet<NodeId> {
     let mut mount = inner.mount.borrow_mut();
     let hidden = controls.hidden(tree);
     let now: BTreeSet<NodeId> = tree.toggles().map(|(_, target)| target).collect();
@@ -1414,6 +1410,16 @@ fn show_disclosures(inner: &Inner, tree: &Tree, controls: &Controls) {
     for (node, target) in tree.toggles() {
         mount.set_disclosed(node, target, !hidden.contains(&target));
     }
+    hidden
+}
+
+/// [`show_disclosures`] when what is open changed and no batch came: what shows of the long lists
+/// may be other rows.
+fn moved_disclosures(inner: &Inner, driver: &GuestDriver) {
+    let tree = driver.tree();
+    let hidden = show_disclosures(inner, &tree, &driver.controls());
+    let mut lists = inner.lists.borrow_mut();
+    lists.hide(&tree, &hidden, &mut **inner.mount.borrow_mut());
 }
 
 /// What a settled guest leaves to the shell: nothing, once the page is over (it was left while

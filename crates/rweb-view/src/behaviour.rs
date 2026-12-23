@@ -22,7 +22,7 @@ use std::fmt;
 
 use crate::control::ControlKind;
 use crate::op::NodeId;
-use crate::tree::{NodeKind, Tree};
+use crate::tree::{Node, NodeKind, Tree};
 use crate::value::{Color, Props};
 use crate::vocab::{Element, RESERVED_KEYS, SHORTCUT_KEYS, State, TYPED_SHORTCUT_KEYS, Value};
 
@@ -227,6 +227,22 @@ pub(crate) fn resolve_toggles(
         out.insert(id, target);
     }
     Ok(out)
+}
+
+/// The nodes of `tree` as [`Tree::walk`] gives them, each with whether it shows: neither it nor
+/// what it is in is one of `hidden`, which [`Controls::hidden`](crate::Controls::hidden) says.
+pub fn walk<'a>(
+    tree: &'a Tree,
+    hidden: &'a BTreeSet<NodeId>,
+) -> impl Iterator<Item = (NodeId, &'a Node, usize, bool)> {
+    // The depth of the hidden node the walk is in.
+    let mut under: Option<usize> = None;
+    tree.walk().map(move |(id, n, depth)| {
+        if under.is_none_or(|d| depth <= d) {
+            under = hidden.contains(&id).then_some(depth);
+        }
+        (id, n, depth, under.is_none())
+    })
 }
 
 /// Whether `node` of `tree`, or a node around it, is one `is` says.

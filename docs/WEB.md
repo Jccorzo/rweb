@@ -414,6 +414,12 @@ holds, a `<div role="listitem">`. Once the shell has the page (`src/lists.rs`), 
   instead, and puts both right once the browser is done (its `scrollend` event, or no scrolling for
   a moment where there is none).
 
+What a closed disclosure hides ("Behaviours in the DOM" below) is `hidden`, so a list there has no
+place in the page: the shell neither measures it nor asks for its rows, and looks at the lists again
+when the user opens or closes something. A row that is `hidden` has no height, and the room that is
+due above it is the margin of the next one. Where a scroll container that was hidden is scrolled to
+when it shows again is up to the browser.
+
 Before the shell is in, with scripts off, and when the page stopped, a list is the rows it holds
 with no room left for others, and then says how many there are in all and where they are. Going
 back to such a page is a new load: where it is scrolled to then is up to the browser.
@@ -563,7 +569,8 @@ same nodes, a heading's level included. For long lists, with a guest and driven 
 server by one test body: that the page of the archive is taken over as it is, with room for the
 rows that are not there; that scrolling asks for the rows of the place once, keeps those that stay
 as the same nodes, and keeps the row at the top where it is; and that of the places passed while
-an answer is held only the last is asked for. For a page
+an answer is held only the last is asked for; and that a list a disclosure hides is asked no rows
+for until it is opened, also in a page that is loaded again. For a page
 driven by its server, against the example's server in the same process with every answer in the
 test's hand: that nothing is redrawn, compiled or fetched beside the exchange; that a server that
 sends compressed frames all the same is told that its page is left, and its HTML stays; that a stream
