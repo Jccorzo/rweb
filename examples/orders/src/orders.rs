@@ -6,6 +6,7 @@ use std::time::Duration;
 use crate::db;
 use crate::models::{Delivery, DeliveryAnswer, Order, OrderList, OrderStatus, WINDOWS, money};
 use rweb::prelude::*;
+use rweb::timer::{self, Every};
 
 /// The key receipts are signed with. Only the server functions' bodies reach it, so it never
 /// reaches a client.
@@ -592,5 +593,226 @@ pub fn order_items(id: u64, window: &mut Window, cx: &mut App) -> Div {
             div()
                 .id("returns")
                 .child(paragraph().child("Keep the box. A return is free of charge.")),
+        )
+}
+
+/// How often the page that follows a parcel counts.
+pub const TICK: Duration = Duration::from_secs(1);
+
+/// How long what the page of a parcel said stays.
+pub const SAID: Duration = Duration::from_secs(4);
+
+/// What the page of an order's parcel keeps between renders.
+#[derive(Default)]
+pub struct ParcelState {
+    /// Where the parcel is, as the user left it.
+    pub place: Place,
+    /// Whether the user wants a message when it is there.
+    pub tell: bool,
+    /// How many seconds the user followed it.
+    pub followed: u32,
+    /// What counts them, while the user does.
+    ticks: Option<Every>,
+    /// What the page said last, until it takes that away.
+    pub said: Option<&'static str>,
+    /// How often it said something: what it takes away is what it said that long ago, nothing newer.
+    turn: u32,
+}
+
+/// Where a parcel is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Place {
+    /// With the carrier.
+    #[default]
+    OnItsWay,
+    /// Where the user fetches it.
+    Held,
+    /// With the carrier again, the other way.
+    OnItsWayBack,
+}
+
+/// Says `what`, and takes it away after a while.
+fn say(state: &Entity<ParcelState>, cx: &mut App, what: &'static str) {
+    let turn = state.update(cx, |s, cx| {
+        s.said = Some(what);
+        s.turn += 1;
+        cx.notify();
+        s.turn
+    });
+    let state = state.clone();
+    cx.spawn(async move |cx| {
+        // A browser that keeps no time for the page leaves it there.
+        if timer::after(SAID).await.is_ok() {
+            state.update(cx, |s, cx| {
+                if s.turn == turn {
+                    s.said = None;
+                    cx.notify();
+                }
+            });
+        }
+    })
+    .detach();
+}
+
+/// An order's parcel, and what can be done with it. The menu, the dialog that asks whether the
+/// user is sure and the words on the carrier are declared here, with what opens and closes them;
+/// the browser shows them over the page, moves the focus and hears the keys, with no call of this
+/// code and no request, and so are the tooltips. What the user chose is a click like any other. The
+/// seconds the user follows the parcel are counted by a timer, and another takes away what the page
+/// said.
+#[page("/orders/{id}/parcel")]
+pub fn order_parcel(id: u64, window: &mut Window, cx: &mut App) -> Div {
+    let state = window.use_keyed_state("parcel", cx, |_, _| ParcelState::default());
+    let shown = state.read(cx);
+    let send = |id: &str, place: Place, said: &'static str| {
+        let state = state.clone();
+        button().id(id).on_click(move |_, _, cx| {
+            state.update(cx, |s, _| s.place = place);
+            say(&state, cx, said);
+        })
+    };
+    let (tell, follow) = (state.clone(), state.clone());
+    let opens = |target: &str, id: &str| {
+        disclosure(target, false)
+            .id(id)
+            .p_2()
+            .border_1()
+            .rounded_md()
+            .hover(|s| s.bg(rgb(0xe8f0fe)))
+    };
+    v_flex()
+        .id("parcel")
+        .gap_2()
+        .child(
+            heading(1)
+                .id("title")
+                .child(format!("The parcel of order #{id}")),
+        )
+        .child(div().id("place").child(match shown.place {
+            Place::OnItsWay => "It is on its way to you.",
+            Place::Held => "It is held at the river depot.",
+            Place::OnItsWayBack => "It is on its way back.",
+        }))
+        .child(
+            h_flex()
+                .gap_2()
+                .child(opens("choices", "more").child("What to do with it"))
+                .child(opens("carrier", "who").child("Who carries it?"))
+                .child(
+                    button()
+                        .id("follow")
+                        .tooltip("It counts the seconds until you stop it.")
+                        .p_2()
+                        .border_1()
+                        .rounded_md()
+                        .on_click(move |_, _, cx| {
+                            let running = follow.update(cx, |s, cx| {
+                                cx.notify();
+                                s.ticks.take()
+                            });
+                            if let Some(ticks) = running {
+                                ticks.stop();
+                                return;
+                            }
+                            let ticks = timer::every(TICK);
+                            follow.update(cx, |s, _| s.ticks = Some(ticks.clone()));
+                            let state = follow.clone();
+                            cx.spawn(async move |cx| {
+                                while ticks.next().await.is_ok() {
+                                    state.update(cx, |s, cx| {
+                                        s.followed += 1;
+                                        cx.notify();
+                                    });
+                                }
+                            })
+                            .detach();
+                        })
+                        .child(if shown.ticks.is_some() {
+                            "Stop following it"
+                        } else {
+                            "Follow it"
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .id("followed")
+                .child(format!("Followed for {} s.", shown.followed)),
+        )
+        .child(div().id("said").child(shown.said.unwrap_or_default()))
+        .child(
+            menu()
+                .id("choices")
+                .aria_label("What to do with the parcel")
+                .border_1()
+                .rounded_md()
+                .child(
+                    send("hold", Place::Held, "The depot keeps it for a week.")
+                        .tooltip("For a week, and for free.")
+                        .p_2()
+                        .child("Hold it at the depot"),
+                )
+                .child(
+                    disclosure("sure", false)
+                        .id("return")
+                        .p_2()
+                        .child("Send it back"),
+                )
+                .child(
+                    checkbox(shown.tell)
+                        .id("tell")
+                        .p_2()
+                        .on_change(move |e, _, cx| {
+                            if let ChangeEvent::Checked(c) = e {
+                                let c = *c;
+                                tell.update(cx, |s, cx| {
+                                    s.tell = c;
+                                    cx.notify();
+                                });
+                            }
+                        })
+                        .child("Tell me when it is there"),
+                )
+                .child(
+                    link_box(format!("/orders/{id}"))
+                        .id("order")
+                        .p_2()
+                        .child("See the order"),
+                ),
+        )
+        .child(
+            popover()
+                .id("carrier")
+                .side(Side::Right)
+                .p_2()
+                .border_1()
+                .rounded_md()
+                .child(
+                    paragraph()
+                        .child("The river line, ")
+                        .child(link("https://carrier.example/", "by boat").id("line"))
+                        .child("."),
+                ),
+        )
+        .child(
+            dialog()
+                .id("sure")
+                .aria_label("Send the parcel back?")
+                .gap_2()
+                .p_4()
+                .rounded_md()
+                .child(heading(2).child("Send the parcel back?"))
+                .child(paragraph().child("It is turned round where it is, and you pay nothing."))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(button().id("keep").p_2().closes().child("Keep it"))
+                        .child(
+                            send("back", Place::OnItsWayBack, "The carrier knows.")
+                                .p_2()
+                                .closes()
+                                .child("Send it back"),
+                        ),
+                ),
         )
 }

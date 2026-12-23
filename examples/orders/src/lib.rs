@@ -3,7 +3,7 @@
 //!
 //! Its document and scene pages reach clients as data, rendered on the server; its interactive
 //! pages (an order's actions, the form with its delivery details, the page about it, its items to
-//! find and pack, and the archive) reach them as its guest module (the crate
+//! find and pack, its parcel, and the archive) reach them as its guest module (the crate
 //! `rweb-example-orders-guest`, compiled to WebAssembly) and call its server functions by name; its
 //! loader, its receipt signing and
 //! its database stay on the server.
@@ -31,6 +31,7 @@ pub fn manifest() -> rweb::meta::AppManifest {
             orders::delivery_form,
             orders::order_about,
             orders::order_items,
+            orders::order_parcel,
             archive::archive,
             archive::archived_order,
             archive::archive_page,
@@ -49,11 +50,12 @@ pub fn router(server: &rweb_server::http::Server) -> axum::Router {
 
 /// The routes of the app's interactive pages.
 #[cfg(feature = "ssr")]
-pub const INTERACTIVE: [&str; 5] = [
+pub const INTERACTIVE: [&str; 6] = [
     "/orders/{id}/actions",
     "/orders/{id}/delivery",
     "/orders/{id}/about",
     "/orders/{id}/items",
+    "/orders/{id}/parcel",
     "/archive",
 ];
 

@@ -18,7 +18,7 @@ use tokio::sync::Semaphore;
 use tower::ServiceExt;
 
 mod support;
-use support::{ABOUT, ACTIONS, ARCHIVE, DELIVERY, ITEMS};
+use support::{ABOUT, ACTIONS, ARCHIVE, DELIVERY, ITEMS, PARCEL};
 
 /// What browsers send.
 const CODINGS: &str = "gzip, deflate, br, zstd";
@@ -29,7 +29,7 @@ fn server(driven: bool) -> Server {
     if !driven {
         return support::server(bundle, ServerConfig::default());
     }
-    let config = [ACTIONS, DELIVERY, ABOUT, ITEMS, ARCHIVE]
+    let config = [ACTIONS, DELIVERY, ABOUT, ITEMS, PARCEL, ARCHIVE]
         .into_iter()
         .fold(ServerConfig::default(), |c, page| {
             c.with_page_runs(page, Runs::Server)
@@ -262,6 +262,7 @@ async fn what_is_ready_of_a_coded_stream_can_be_read_before_the_loader_ends() {
         .with_page_runs(DELIVERY, Runs::Server)
         .with_page_runs(ABOUT, Runs::Server)
         .with_page_runs(ITEMS, Runs::Server)
+        .with_page_runs(PARCEL, Runs::Server)
         .with_page_runs(ARCHIVE, Runs::Server);
     let server = Server::new(bundle, config).unwrap();
     let headers = [

@@ -2,7 +2,7 @@
 //! a page with every style, a page whose labels follow its state, a counter that outgrows a
 //! text bound, a page nested too deep, a page that writes a text input's value, a page of
 //! links and images, a page of nodes with keys, a page taller than a window, a page of scroll
-//! containers, long lists, a page of what is hidden among them, and pages that use a capability (`Navigator`, `ClipboardRead`).
+//! containers, long lists, a page of what is hidden among them, a page of what shows over it, and pages that use a capability (`Navigator`, `ClipboardRead`).
 //!
 //! ```text
 //! cargo run -p rweb-guest-build -- rweb-fixture-guest
@@ -323,6 +323,56 @@ pub fn keys(window: &mut Window, cx: &mut App) -> Div {
         )
         .child(div().id("more").child("What more there is."))
         .child(link_box("/b").id("card").shortcut("g").child("Go on"))
+}
+
+/// What shows over a page, declared where a box is cut or far away: words in a scroll container, with
+/// what opens them, in a page taller than a window; and at its top a dialog that must be answered
+/// and holds more than a window, with a text input, and what opens it. What the page was told is
+/// counted.
+#[page("/over")]
+pub fn over(window: &mut Window, cx: &mut App) -> Div {
+    let state = window.use_keyed_state("count", cx, |_, _| Big { n: 0 });
+    let n = state.read(cx).n;
+    let picture = |height| image("/none.png", 60, height, "");
+    v_flex()
+        .id("root")
+        .gap_2()
+        .child(div().id("n").child(format!("{n}")))
+        .child(disclosure("must", false).id("ask").child("Ask"))
+        .child(
+            scroll()
+                .id("box")
+                .max_height(120)
+                .child(disclosure("words", false).id("open").child("What is it?"))
+                .child(
+                    popover()
+                        .id("words")
+                        .child("A picture.")
+                        .child(picture(300)),
+                )
+                .child(picture(500)),
+        )
+        .child(
+            dialog()
+                .id("must")
+                .aria_label("Yes?")
+                .must_answer()
+                .child(text_input("").id("name").aria_label("Name"))
+                .child(picture(2000))
+                .child(
+                    button()
+                        .id("yes")
+                        .closes()
+                        .child("Yes")
+                        .on_click(move |_, _, cx| {
+                            state.update(cx, |v, cx| {
+                                v.n += 1;
+                                cx.notify();
+                            });
+                        }),
+                ),
+        )
+        .child(picture(2000))
 }
 
 /// A page of several views' height: a button that counts its presses and a text input at the
@@ -683,6 +733,6 @@ pub async fn server_word() -> Result<String, RpcError> {
 }
 
 rweb::guest_pages!(
-    counter, styled, labels, growing, too_deep, navigate, clipboard, draft, links, keys, tall,
-    panels, rows, closed, boxed, folds
+    counter, styled, labels, growing, too_deep, navigate, clipboard, draft, links, keys, over,
+    tall, panels, rows, closed, boxed, folds
 );

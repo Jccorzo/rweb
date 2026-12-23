@@ -22,6 +22,7 @@ const ACTIONS: &str = "/orders/{id}/actions";
 const DELIVERY: &str = "/orders/{id}/delivery";
 const ABOUT: &str = "/orders/{id}/about";
 const ITEMS: &str = "/orders/{id}/items";
+const PARCEL: &str = "/orders/{id}/parcel";
 const ARCHIVE: &str = "/archive";
 
 fn bundle() -> AppBundle {
@@ -48,6 +49,7 @@ fn module() -> GuestModule {
             DELIVERY.into(),
             ABOUT.into(),
             ITEMS.into(),
+            PARCEL.into(),
             ARCHIVE.into(),
         ],
         build: app_build(),
