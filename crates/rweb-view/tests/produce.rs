@@ -239,7 +239,7 @@ fn unknown_elements_are_produced_with_their_fallback() {
     let mut r = Tree::new();
     let d = Desc {
         kind: NodeKind::Unknown {
-            tag: 40,
+            tag: 1040,
             fallback: Element::Text.tag(),
         },
         props: Props::new(),
@@ -250,7 +250,7 @@ fn unknown_elements_are_produced_with_their_fallback() {
         [
             "create 1 box",
             "root 1",
-            "create 2 ?40 fallback=text",
+            "create 2 ?1040 fallback=text",
             "text 2 \"t\"",
             "insert 1 0 2"
         ]

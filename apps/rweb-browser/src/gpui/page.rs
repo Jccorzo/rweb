@@ -54,14 +54,21 @@ use rweb_flow::flat::style as text_style;
 use rweb_flow::gpui::{TextView, TextViews};
 use rweb_flow::units::Lu;
 use rweb_view::behaviour::{Shortcut, StateStyle};
-use rweb_view::{Action, ControlValue, Element, Node, NodeId, Tree};
+use rweb_view::vocab::TextAlign;
+use rweb_view::{Action, ControlValue, Node, NodeId, Tree};
 
 use super::images::{Look, PageImages};
 use super::scroll::{Area, Around, PageFocus, PageScrolls, to_px};
-use crate::page::{BoxStyle, Draw, Flow, Justify, PageFrame, StateLooks, draw, runs, text_under};
+use crate::page::{
+    BoxStyle, Draw, Flow, Justify, PageFrame, RunLooks, StateLooks, columns, draw, item_mark, runs,
+    text_under,
+};
 use crate::scroll::{AreaId, Axis};
 
 use super::BrowserWindow;
+
+/// The lines of a text's tables, quotes and rules, unless their boxes set a color.
+const LINE: u32 = 0xd4d4_d8ff;
 
 /// Brings field `$state` in line with what the page gives it. Setting a value emits no change,
 /// so nothing goes back to the page. A macro: the two field states share no trait that names
@@ -326,6 +333,7 @@ pub(super) fn image_sources(tree: &Tree) -> Vec<&str> {
     tree.walk()
         .filter_map(|(_, n, _)| match draw(n) {
             Draw::Image { src, .. } => Some(src),
+            Draw::Picture { src, .. } => src,
             _ => None,
         })
         .collect()
@@ -469,6 +477,136 @@ impl Page<'_> {
                     .child(SharedString::from(t.to_owned()))
                     .into_any_element(),
             ),
+            Draw::Picture { style, src, alt } => {
+                let name = n.props().label().unwrap_or(alt);
+                let mut d = styled(div(), &style)
+                    .id(element_id(n, id))
+                    .test_support()
+                    .max_w_full();
+                if !name.is_empty() {
+                    d = d
+                        .role(Role::Image)
+                        .aria_label(SharedString::from(name.to_owned()));
+                }
+                let d = in_states(d, &looks, false);
+                out.push(match src.map(|src| self.drawn.images.look(src)) {
+                    Some(Look::Pixels(image)) => d
+                        .child(img(image).max_w_full().id("rweb-pixels").test_support())
+                        .into_any_element(),
+                    // Its room is not known: its text has it until its bytes are there.
+                    Some(Look::Coming | Look::Alt) | None => d
+                        .child(
+                            div()
+                                .id("rweb-alt")
+                                .test_support()
+                                .child(SharedString::from(alt.to_owned())),
+                        )
+                        .into_any_element(),
+                });
+            }
+            Draw::Code(style, code) => {
+                let view = TextView::new(self.drawn.texts, None, [(code, text_style::CODE)]);
+                let mut d = styled(div(), &style)
+                    .id(element_id(n, id))
+                    .test_support()
+                    .role(Role::Code)
+                    .aria_label(SharedString::from(
+                        n.props().label().unwrap_or(code).to_owned(),
+                    ))
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(4.));
+                if style.background.is_none() {
+                    d = d.bg(rgba(0xf4f4_f5ff));
+                }
+                out.push(in_states(d.child(view), &looks, false).into_any_element());
+            }
+            Draw::Items { style, start } => {
+                let mut items = Vec::with_capacity(n.children().len());
+                let mut index = 0;
+                for &c in n.children() {
+                    if self.frame.hides(c) {
+                        continue;
+                    }
+                    let mut item = Vec::with_capacity(1);
+                    self.node(tree, c, &mut item);
+                    if !tree
+                        .get(c)
+                        .is_some_and(|c| matches!(draw(c), Draw::Item(_)))
+                    {
+                        items.extend(item);
+                        continue;
+                    }
+                    let mark = SharedString::from(item_mark(start, index));
+                    index += 1;
+                    let row = div()
+                        .id(ElementId::NamedInteger(
+                            "rweb-item".into(),
+                            u64::from(c.get()),
+                        ))
+                        .role(Role::ListItem)
+                        .flex()
+                        .flex_row()
+                        .gap(px(8.))
+                        .child(div().flex_none().min_w(px(14.)).child(mark))
+                        .child(div().flex_1().min_w_0().children(item));
+                    items.push(row.into_any_element());
+                }
+                let d = self
+                    .block(n, id, &style, Role::List)
+                    .pl(px(10.))
+                    .children(items);
+                out.push(in_states(d, &looks, false).into_any_element());
+            }
+            Draw::Item(style) => {
+                let mut kids = Vec::with_capacity(n.children().len());
+                children(&mut kids);
+                out.push(self.page_box(n, id, &style, kids));
+            }
+            Draw::Quote(style) => {
+                let mut kids = Vec::with_capacity(n.children().len());
+                children(&mut kids);
+                let mut d = self
+                    .block(n, id, &style, Role::Blockquote)
+                    .border_l(px(3.))
+                    .pl(px(12.))
+                    .children(kids);
+                if style.border_color.is_none() {
+                    d = d.border_color(rgba(LINE));
+                }
+                out.push(in_states(d, &looks, false).into_any_element());
+            }
+            Draw::Table(style) => {
+                let columns = columns(tree, n);
+                let mut rows = Vec::with_capacity(n.children().len());
+                for &c in n.children() {
+                    match tree.get(c).map(|row| (row, draw(row))) {
+                        Some((row, Draw::TableRow { style, header })) => {
+                            rows.push(self.table_row(tree, row, c, &style, header, columns));
+                        }
+                        _ => self.node(tree, c, &mut rows),
+                    }
+                }
+                let d = self
+                    .block(n, id, &style, Role::Table)
+                    .border(px(1.))
+                    .border_color(rgba(LINE))
+                    .children(rows);
+                out.push(in_states(d, &looks, false).into_any_element());
+            }
+            Draw::Rule(style) => {
+                let d = self
+                    .block(n, id, &style, Role::Splitter)
+                    .my(px(12.))
+                    .h(px(1.));
+                let d = match style.background {
+                    None => d.bg(rgba(LINE)),
+                    Some(_) => d,
+                };
+                out.push(in_states(d, &looks, false).into_any_element());
+            }
+            // Drawn by their table; neither can be anywhere else in a tree.
+            Draw::TableRow { .. } | Draw::Cell { .. } => children(out),
             Draw::Children => children(out),
             Draw::Box(style) => {
                 let mut kids = Vec::with_capacity(n.children().len());
@@ -863,13 +1001,17 @@ impl Page<'_> {
             self.drawn.texts,
             heading,
             runs.iter().map(|r| {
-                let style = match r.kind {
-                    Some(Element::Strong) => text_style::STRONG,
-                    Some(Element::Emphasis) => text_style::EMPHASIS,
-                    Some(Element::Code) => text_style::CODE,
-                    Some(Element::Link) => text_style::LINK,
-                    _ => 0,
-                };
+                let looks = tree.get(r.node).map(RunLooks::of).unwrap_or_default();
+                let style = [
+                    (looks.strong, text_style::STRONG),
+                    (looks.emphasis, text_style::EMPHASIS),
+                    (looks.code, text_style::CODE),
+                    (looks.struck, text_style::STRIKE),
+                    (looks.link, text_style::LINK),
+                ]
+                .iter()
+                .filter(|(on, _)| *on)
+                .fold(0, |all, (_, style)| all | style);
                 (r.text.as_str(), style)
             }),
         )
@@ -907,6 +1049,77 @@ impl Page<'_> {
             None => d.role(Role::Paragraph),
         }
         .child(view)
+    }
+
+    /// Block `id` of a text, a `role` to assistive technology.
+    fn block(
+        &self,
+        n: &Node,
+        id: NodeId,
+        style: &BoxStyle,
+        role: Role,
+    ) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement + use<> {
+        let mut d = styled(div(), style)
+            .id(element_id(n, id))
+            .test_support()
+            .role(role);
+        if let Some(label) = n.props().label() {
+            d = d.aria_label(SharedString::from(label.to_owned()));
+        }
+        d
+    }
+
+    /// Row `id` of a table of `columns` columns, each as wide as the others: a row with fewer
+    /// cells ends with empty ones.
+    fn table_row(
+        &self,
+        tree: &Tree,
+        n: &Node,
+        id: NodeId,
+        style: &BoxStyle,
+        header: bool,
+        columns: usize,
+    ) -> AnyElement {
+        let mut row = self
+            .block(n, id, style, Role::Row)
+            .flex()
+            .flex_row()
+            .border_b(px(1.))
+            .border_color(rgba(LINE));
+        if header {
+            row = row.font_weight(FontWeight::BOLD);
+            if style.background.is_none() {
+                row = row.bg(rgba(0xf4f4_f5ff));
+            }
+        }
+        let room = |d: gpui_kit::Div| d.flex_1().min_w_0().px(px(8.)).py(px(4.));
+        for &c in n.children() {
+            let Some(cell) = tree.get(c) else { continue };
+            let mut kids = Vec::with_capacity(cell.children().len());
+            for &k in cell.children() {
+                self.node(tree, k, &mut kids);
+            }
+            let mut d = room(div());
+            if let Draw::Cell { align, .. } = draw(cell) {
+                d = match align {
+                    TextAlign::Left => d,
+                    TextAlign::Center => d.flex().flex_col().items_center(),
+                    TextAlign::Right => d.flex().flex_col().items_end(),
+                };
+            }
+            let role = if header {
+                Role::ColumnHeader
+            } else {
+                Role::Cell
+            };
+            let of = BoxStyle::of(cell.props());
+            let inside = self.block(cell, c, &of, role).children(kids);
+            row = row.child(d.child(in_states(inside, &StateLooks::of(cell), false)));
+        }
+        for _ in n.children().len()..columns {
+            row = row.child(room(div()));
+        }
+        in_states(row, &StateLooks::of(n), false).into_any_element()
     }
 
     /// Box `id` of style `s` around `children`.

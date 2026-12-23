@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use proptest::prelude::*;
 use rweb_view::url::Url;
-use rweb_view::vocab::{Align, Cursor, Flow, Justify, Report, Role, ScrollAxis, Unit};
+use rweb_view::vocab::{Align, Cursor, Flow, Justify, Report, Role, ScrollAxis, TextAlign, Unit};
 use rweb_view::{
     BatchKind, Color, Desc, DescContent, Element, ErrorKind, Length, Limits, NodeId, NodeKind, Op,
     Prop, PropEntry, Props, Tree, Value, ValueType, decode, encode,
@@ -68,6 +68,9 @@ fn value_of(ty: ValueType) -> BoxedStrategy<Value> {
         ValueType::Url => url().prop_map(Value::Url).boxed(),
         ValueType::ScrollAxis => prop::sample::select(ScrollAxis::ALL.to_vec())
             .prop_map(Value::ScrollAxis)
+            .boxed(),
+        ValueType::TextAlign => prop::sample::select(TextAlign::ALL.to_vec())
+            .prop_map(Value::TextAlign)
             .boxed(),
     }
 }
@@ -574,6 +577,18 @@ fn units_and_elements_cover_today_only() {
             Element::List,
             Element::Row,
             Element::ListRest,
+            Element::Article,
+            Element::ItemList,
+            Element::Item,
+            Element::Quote,
+            Element::CodeBlock,
+            Element::Table,
+            Element::TableRow,
+            Element::TableCell,
+            Element::Rule,
+            Element::Figure,
+            Element::Picture,
+            Element::Struck,
         ]
     );
 }

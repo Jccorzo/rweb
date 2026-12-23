@@ -41,6 +41,12 @@ export interface Limits {
   readonly maxListHeight: number;
   /** Lists inside one another. */
   readonly maxListDepth: number;
+  /** Quotes, item lists, tables and figures inside one another. */
+  readonly maxBlockDepth: number;
+  /** Rows of a table, its header counted. */
+  readonly maxTableRows: number;
+  /** Cells of a table's row. */
+  readonly maxTableColumns: number;
   /** Bytes of all text and string values in the tree. */
   readonly maxTreeBytes: number;
   /** Records in one batch. */
@@ -72,11 +78,17 @@ export const DEFAULT_LIMITS: Limits = Object.freeze({
   maxRowHeight: 8192,
   maxListHeight: 8 << 20,
   maxListDepth: 2,
+  maxBlockDepth: 32,
+  maxTableRows: 4096,
+  maxTableColumns: 128,
   maxTreeBytes: 16 << 20,
   maxOps: 131_072,
   maxBatchBytes: 16 << 20,
   maxSubmitBytes: 1 << 20,
 });
+
+/** The bounds on a content page (`docs/VIEW.md`, section 18): the defaults, but for its nodes. A reader lays out only what is near the window, so a long text costs it the text, not the layout. */
+export const CONTENT_LIMITS: Limits = Object.freeze({ ...DEFAULT_LIMITS, maxNodes: 100_000 });
 
 /** The bounds of the pages whose logic a site runs (`docs/PROTOCOL.md`, section 11). Times are in milliseconds. */
 export interface PageLimits {

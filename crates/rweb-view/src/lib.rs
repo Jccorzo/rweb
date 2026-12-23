@@ -18,6 +18,7 @@
 //! - [`html`]: what a node is in HTML, shared by the wasm shell's DOM and a server's HTML;
 //! - [`list`]: the rows of a long list, where each is and which to ask the page for;
 //! - [`behaviour`]: what a page declares and the browser carries out by itself;
+//! - [`text`]: the text of a paragraph as a reader shows it;
 //! - [`url`]: which URLs a page or document may lead to or load;
 //! - [`guest`]: the records a guest page (a WebAssembly module, `docs/GUEST.md`) and its host
 //!   exchange: its input (start, events, responses, resync) and its output (one batch and
@@ -42,6 +43,7 @@ pub mod list;
 mod op;
 mod produce;
 pub mod style;
+pub mod text;
 mod tree;
 pub mod url;
 mod value;

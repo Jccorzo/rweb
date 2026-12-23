@@ -257,7 +257,9 @@ pub enum ErrorKind {
     /// anything but an option in one, a form inside a form, a button, control or link inside
     /// a button, checkbox or switch, an inline run outside a paragraph or heading, anything
     /// but a run in one, something the user acts on inside a link, a row or a `list_rest`
-    /// outside a list, or anything but rows and one `list_rest` after them in one.
+    /// outside a list, or anything but rows and one `list_rest` after them in one, an item, a
+    /// table's row or a cell outside what holds it, anything else in that, a header that is not
+    /// its table's first row, anything in a rule, or anything the user acts on in an article.
     Misplaced(NodeId),
     /// A node without a property its element must have: a link without its `href`, a heading
     /// without its level, an image without its `src`, width or height, a list without its
@@ -342,6 +344,30 @@ pub enum ErrorKind {
     },
     /// A list that does not hold all its rows and has no `list_rest` to say so.
     MissingRest(NodeId),
+
+    // ---- text to read (docs/VIEW.md section 18)
+    /// A quote, item list, table or figure inside more of them than
+    /// [`crate::Limits::max_block_depth`] allows.
+    BlocksTooDeep {
+        /// The inner one.
+        node: NodeId,
+        /// The limit.
+        limit: usize,
+    },
+    /// A table that holds more rows than [`crate::Limits::max_table_rows`].
+    TooManyTableRows {
+        /// The table.
+        node: NodeId,
+        /// The limit.
+        limit: usize,
+    },
+    /// A table's row that holds more cells than [`crate::Limits::max_table_columns`].
+    TooManyColumns {
+        /// The row.
+        node: NodeId,
+        /// The limit.
+        limit: usize,
+    },
 }
 
 impl ErrorKind {
@@ -403,6 +429,9 @@ impl ErrorKind {
             Self::ListTooHigh { .. } => "list_too_high",
             Self::ListTooDeep { .. } => "list_too_deep",
             Self::MissingRest(_) => "missing_rest",
+            Self::BlocksTooDeep { .. } => "blocks_too_deep",
+            Self::TooManyTableRows { .. } => "too_many_table_rows",
+            Self::TooManyColumns { .. } => "too_many_columns",
         }
     }
 }
@@ -589,6 +618,16 @@ impl fmt::Display for ErrorKind {
                 f,
                 "list {node} does not hold all its rows and does not say so"
             ),
+            Self::BlocksTooDeep { node, limit } => write!(
+                f,
+                "node {node} is inside more than {limit} quotes, item lists, tables and figures, itself counted"
+            ),
+            Self::TooManyTableRows { node, limit } => {
+                write!(f, "table {node} would hold more than {limit} rows")
+            }
+            Self::TooManyColumns { node, limit } => {
+                write!(f, "table row {node} would hold more than {limit} cells")
+            }
         }
     }
 }

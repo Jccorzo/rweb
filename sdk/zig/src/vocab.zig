@@ -6,7 +6,7 @@ const values = @import("values.zig");
 const Capability = @import("caps.zig").Capability;
 
 /// The vocabulary level these tables were generated from.
-pub const level: u32 = 5;
+pub const level: u32 = 6;
 
 /// The schemes a URL that is not relative may have, in lower case.
 pub const url_schemes = [_][]const u8{ "http", "https", "mailto" };
@@ -309,6 +309,37 @@ pub const Element = enum(u32) {
     /// link to the others if there is one. A reader that asks for the rows it needs does not
     /// draw it.
     list_rest = 27,
+    /// Text to read, and the root of a content page: blocks one below the other (paragraphs,
+    /// headings, item lists, quotes, code blocks, tables, rules, figures, images), with nothing
+    /// in them that the user acts on but the links (docs/VIEW.md, section 18).
+    article = 32,
+    /// A bulleted list, or a numbered one when it has a `list_start`: its children are items.
+    item_list = 33,
+    /// An item of an item list: its children are blocks.
+    item = 34,
+    /// A quotation: its children are blocks.
+    quote = 35,
+    /// Code, as it is written: its text, in lines, with its white space, of the `language` it
+    /// says.
+    code_block = 36,
+    /// A table: its children are its rows. It has as many columns as its longest row has cells,
+    /// and a shorter row ends with empty ones.
+    table = 37,
+    /// A row of a table: its children are its cells. The first may be the table's header
+    /// (`header_row`).
+    table_row = 38,
+    /// A cell of a table's row: its children are blocks.
+    table_cell = 39,
+    /// A line across the page, between two parts of a text. It has no children.
+    rule = 40,
+    /// A picture or another block with its caption: its paragraphs are the caption.
+    figure = 41,
+    /// The image at its `src`, of a size that is not known before its bytes are there (an
+    /// `image` says its size); its text is its alternative text. Without a `src` it is that
+    /// text.
+    picture = 42,
+    /// A run of struck-through text in a paragraph or heading.
+    struck = 43,
 
     /// What a node of the element holds.
     pub fn content(e: Element) Content {
@@ -337,6 +368,18 @@ pub const Element = enum(u32) {
             .list => .children,
             .row => .children,
             .list_rest => .children,
+            .article => .children,
+            .item_list => .children,
+            .item => .children,
+            .quote => .children,
+            .code_block => .text,
+            .table => .children,
+            .table_row => .children,
+            .table_cell => .children,
+            .rule => .children,
+            .figure => .children,
+            .picture => .text,
+            .struck => .text,
         };
     }
 
@@ -368,6 +411,18 @@ pub const Element = enum(u32) {
             .list => .box,
             .row => .box,
             .list_rest => .box,
+            .article => .box,
+            .item_list => .box,
+            .item => .box,
+            .quote => .box,
+            .code_block => .text,
+            .table => .box,
+            .table_row => .box,
+            .table_cell => .box,
+            .rule => .box,
+            .figure => .box,
+            .picture => .text,
+            .struck => .text,
         };
     }
 };
@@ -468,6 +523,16 @@ pub const ScrollAxis = enum(u32) {
     vertical = 0,
     /// From side to side: its children are in a row, each as wide as it asks to be.
     horizontal = 1,
+};
+
+/// Where a table cell's text is, from side to side.
+pub const TextAlign = enum(u32) {
+    /// At the left.
+    left = 0,
+    /// In the middle.
+    center = 1,
+    /// At the right.
+    right = 2,
 };
 
 /// A length: a unit and a finite number, not negative.
@@ -627,6 +692,26 @@ pub const Property = enum(u32) {
     row_height = 127,
     /// Which of its list's rows a row is, counted from 0. Every row must say it.
     row_index = 129,
+    /// An article's title: what its page is called.
+    title = 201,
+    /// The number of an item list's first item: the list is numbered (bulleted when absent).
+    list_start = 203,
+    /// What a code block is written in, by its usual name (`rust`, `toml`).
+    language = 205,
+    /// A table's first row whose cells say what is in the columns below them.
+    header_row = 207,
+    /// Where a table cell's text is (as the page's text when absent). The cells of a column say
+    /// the same: a reader may draw a column as its first cell that says it.
+    text_align = 209,
+    /// The white space and line breaks in a paragraph's or heading's runs are kept, not
+    /// collapsed.
+    as_written = 211,
+    /// A run of text that is emphasized too, whatever its element.
+    italic = 213,
+    /// A run of text that is code too, whatever its element.
+    monospace = 215,
+    /// A run of text that is struck through too, whatever its element.
+    strikethrough = 217,
 };
 
 /// A property with its value, typed as the vocabulary says.
@@ -695,6 +780,15 @@ pub const Prop = union(Property) {
     total_rows: u32,
     row_height: u32,
     row_index: u32,
+    title: []const u8,
+    list_start: u32,
+    language: []const u8,
+    header_row: bool,
+    text_align: TextAlign,
+    as_written: bool,
+    italic: bool,
+    monospace: bool,
+    strikethrough: bool,
 };
 
 /// Events: the record tags of an event sequence.

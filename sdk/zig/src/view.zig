@@ -51,6 +51,12 @@ pub const Limits = struct {
     max_list_height: u32 = 8 << 20,
     /// Lists inside one another.
     max_list_depth: u32 = 2,
+    /// Quotes, item lists, tables and figures inside one another.
+    max_block_depth: u32 = 32,
+    /// The rows of one table.
+    max_table_rows: u32 = 4096,
+    /// The cells of one table row.
+    max_table_columns: u32 = 128,
     max_tree_bytes: usize = 16 << 20,
     max_ops: u32 = 131_072,
     max_batch_bytes: usize = 16 << 20,
@@ -266,7 +272,9 @@ pub const TreeCheck = error{
     /// button, disclosure, control or link in a button, disclosure, checkbox or switch; a run of
     /// text outside a paragraph or heading, or something else in one; something the user acts on
     /// in a link; a row or a `list_rest` outside a list, something else in one, or something after
-    /// its `list_rest`.
+    /// its `list_rest`; an item outside an item list, a table's row outside a table or a cell outside
+    /// a row, something else in one of those, something in a rule, a header row that is not its
+    /// table's first, or something in an article that is not read.
     Misplaced,
     /// A link without its `href`, a heading without its level, an image without its `src`, width
     /// or height, a list without its total or its rows' height, a row without its index, a
@@ -295,6 +303,10 @@ pub const TreeCheck = error{
     ListTooDeep,
     /// A list that does not hold all its rows and has no `list_rest` that says so.
     MissingRest,
+    /// Quotes, item lists, tables and figures inside more of them than `max_block_depth`.
+    BlocksTooDeep,
+    TooManyTableRows,
+    TooManyColumns,
     OutOfMemory,
 };
 
@@ -316,13 +328,35 @@ const labels = [_]vocab.Element{ .button, .disclosure, .checkbox, .@"switch" };
 const texts = [_]vocab.Element{ .paragraph, .heading };
 /// The elements that are runs of text and nothing else (a `text` is a run where runs go, and a
 /// text of its own anywhere else).
-const runs = [_]vocab.Element{ .strong, .emphasis, .code, .link };
+const runs = [_]vocab.Element{ .strong, .emphasis, .code, .link, .struck };
 /// The elements that lead somewhere.
 const links = [_]vocab.Element{ .link, .link_box };
 /// The elements the user acts on, besides a clickable box: none may be in a link.
 const acted_on = controls ++ links ++ [_]vocab.Element{ .form, .button, .disclosure };
 /// The elements without a box of their own, which nothing can show or hide.
 const boxless = runs ++ [_]vocab.Element{ .text, .option };
+
+/// The blocks that count as inside one another (`max_block_depth`).
+const nested = [_]vocab.Element{ .item_list, .quote, .table, .figure };
+/// The elements that load an image.
+const pictures = [_]vocab.Element{ .image, .picture };
+/// What an article holds besides boxes nobody can click: what is read, and links in its text.
+const read = texts ++ runs ++ nested ++ pictures ++ [_]vocab.Element{ .text, .item, .code_block, .table_row, .table_cell, .rule };
+/// The elements that are only ever in one other, which holds nothing else.
+const parts = [_]struct { vocab.Element, vocab.Element }{
+    .{ .item, .item_list },
+    .{ .table_row, .table },
+    .{ .table_cell, .table_row },
+};
+
+/// Whether a node of the element `tag` may be in one of the element `parent` (0: it is the root),
+/// as far as the blocks of a text go.
+fn goesIn(tag: u32, parent: u32) bool {
+    inline for (parts) |p| {
+        if ((tag == @backingInt(p[0])) != (parent == @backingInt(p[1]))) return false;
+    }
+    return parent != @backingInt(vocab.Element.rule);
+}
 
 /// The properties a node of the element `tag` must have.
 fn required(tag: u32) []const vocab.Property {
@@ -421,6 +455,12 @@ const Node = struct {
     /// The bytes of the property `p`, if it has one.
     fn value(n: *const Node, p: vocab.Property) ?[]const u8 {
         return if (n.find(@backingInt(p))) |at| n.props.items[at].value else null;
+    }
+
+    /// Whether it is a box that can be clicked.
+    fn clickableBox(n: *const Node) bool {
+        const clickable = n.value(.clickable) orelse return false;
+        return isOne(n.element, &.{.box}) and clickable[0] == 1;
     }
 
     /// The count its property `property` holds, 0 when it has none.
@@ -653,8 +693,8 @@ pub const Tree = struct {
     /// node is reachable from the root (or the tree is empty), none is deeper than
     /// `max_depth` levels, its text and string values fit `max_tree_bytes`, forms, controls and
     /// options are where they may be, each form's names different, and so are runs of text, links
-    /// and images, each with the properties it must have; and each long list holds rows it has,
-    /// in order, and says so when they are not all.
+    /// and images, each with the properties it must have; each long list holds rows it has, in order,
+    /// and says so when they are not all; and the blocks of a text hold what they may.
     pub fn check(t: *const Tree) TreeCheck!void {
         if (t.root == 0) return if (t.nodes.count() == 0) {} else error.Unattached;
         const Item = struct {
@@ -669,6 +709,11 @@ pub const Tree = struct {
             in_rows: bool = false,
             /// The long lists it is in.
             lists: u32 = 0,
+            /// The element it is in.
+            parent: u32 = 0,
+            /// The blocks that nest it is in.
+            blocks: u32 = 0,
+            in_article: bool = false,
         };
         var stack: std.ArrayList(Item) = .empty;
         defer stack.deinit(t.gpa);
@@ -709,15 +754,19 @@ pub const Tree = struct {
             if (item.in_label and isOne(node.element, &links)) return error.Misplaced;
             if (item.in_link) {
                 if (isOne(node.element, &acted_on)) return error.Misplaced;
-                if (isOne(node.element, &.{.box})) if (node.find(@backingInt(vocab.Property.clickable))) |at| {
-                    if (node.props.items[at].value[0] == 1) return error.Misplaced;
-                };
+                if (node.clickableBox()) return error.Misplaced;
             }
+            if (!goesIn(node.element, item.parent)) return error.Misplaced;
+            if (item.in_article and !isOne(node.element, &read) and (!isOne(node.element, &.{.box}) or node.clickableBox())) return error.Misplaced;
+            const blocks = item.blocks + @intFromBool(isOne(node.element, &nested));
+            if (blocks > t.limits.max_block_depth) return error.BlocksTooDeep;
+            if (isOne(node.element, &.{.table})) try t.checkTable(node);
+            if (isOne(node.element, &.{.table_row}) and node.children.items.len > t.limits.max_table_columns) return error.TooManyColumns;
             for (required(node.element)) |p| {
                 if (node.find(@backingInt(p)) == null) return error.MissingProperty;
             }
             if (text and node.children.items.len > t.limits.max_runs) return error.TooManyRuns;
-            if (isOne(node.element, &.{.image})) {
+            if (isOne(node.element, &pictures)) {
                 images += 1;
                 if (images > t.limits.max_images) return error.TooManyImages;
             }
@@ -746,10 +795,22 @@ pub const Tree = struct {
                 .in_link = item.in_link or isOne(node.element, &.{.link_box}),
                 .in_rows = long,
                 .lists = item.lists + @intFromBool(long),
+                .parent = node.element,
+                .blocks = blocks,
+                .in_article = item.in_article or isOne(node.element, &.{.article}),
             });
         }
         if (reached != t.nodes.count()) return error.Unattached;
         if (disclosures > 0) try t.checkToggles();
+    }
+
+    /// What a table holds: at most `max_table_rows` rows, of which only the first may head it.
+    fn checkTable(t: *const Tree, table: *const Node) TreeCheck!void {
+        if (table.children.items.len > t.limits.max_table_rows) return error.TooManyTableRows;
+        for (table.children.items, 0..) |id, i| {
+            const header = t.nodes.getPtr(id).?.value(.header_row) orelse continue;
+            if (i > 0 and header[0] == 1) return error.Misplaced;
+        }
     }
 
     /// Each disclosure names one node it can show and hide. Every node is in the tree.

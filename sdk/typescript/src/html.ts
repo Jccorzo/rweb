@@ -12,6 +12,7 @@ import { ariaShortcut } from "./shortcut.js";
 import { safeUrl } from "./url.js";
 import { enumName, formatF32, type Value } from "./values.js";
 import { PROPERTIES, STATES, STATE_STYLES, type PropName } from "./vocab.js";
+import { utf8Length } from "./wire.js";
 
 /** The tag of a box's element. */
 export const TAG = "div";
@@ -21,6 +22,8 @@ const INPUT = "input";
 const TEXTAREA = "textarea";
 /** The tag of an image's element. It has no content and no end tag. */
 const IMAGE = "img";
+/** The tag of a rule's element. It has no content and no end tag. */
+const RULE = "hr";
 
 /** The attribute holding an element's node id. */
 export const NODE_ATTRIBUTE = "data-rweb-node";
@@ -198,6 +201,8 @@ export interface Shape {
   readonly attributes: readonly Attribute[];
   /** The attributes of the `input` its element starts with, for a checkbox, a switch and a radio option. */
   readonly lead?: readonly Attribute[];
+  /** The element between its element and what the node holds: a code block's `code`, a table's `tbody`. */
+  readonly inner?: { readonly tag: string; readonly attributes: readonly Attribute[] };
   /** Whether its element holds its text (an input's is its `value`, an image's its `alt`, a box has none). */
   readonly text?: boolean;
 }
@@ -290,6 +295,35 @@ function option(tree: Tree, node: TreeNode): Shape {
   return { tag: "label", attributes: common(node, "rweb-option"), lead, text: true };
 }
 
+/** An inline run's attributes: what its text is besides what its element says, and its author's id. `struck` is how its element's text is decorated once it is struck through too. */
+function runAttributes(node: TreeNode, struck: string): Attribute[] {
+  let style = "";
+  if (flag(node, "bold")) style += "font-weight:700;";
+  if (flag(node, "italic")) style += "font-style:italic;";
+  if (flag(node, "monospace")) style += "font-family:monospace;";
+  if (flag(node, "strikethrough")) style += `text-decoration:${struck};`;
+  return [...given("style", style === "" ? undefined : style), ...given("data-rweb-id", str(node, "key"))];
+}
+
+/** What makes the platform's paragraph or heading look as the view format says. */
+function written(node: TreeNode): string {
+  return flag(node, "as_written") ? "margin:0;white-space:pre-wrap;" : "margin:0;";
+}
+
+/** The parent of `node` in `tree`, if it has one. */
+function parentOf(tree: Tree, node: TreeNode): TreeNode | undefined {
+  return node.parent === 0 ? undefined : tree.get(node.parent);
+}
+
+/** A cell of a table's row: one of the header's says what is in the column below it. */
+function cell(tree: Tree, node: TreeNode): Shape {
+  const row = parentOf(tree, node);
+  const heads = row !== undefined && flag(row, "header_row");
+  const align = word(node, "text_align");
+  const base = `padding:4px 8px;${align === undefined ? "" : `text-align:${align};`}`;
+  return { tag: heads ? "th" : "td", attributes: [...common(node, "rweb-cell", undefined, base), ...given("scope", heads ? "col" : undefined)] };
+}
+
 /** What the compiler says of an element of the vocabulary that `shape` has no case for: nothing is of this type, so its message names the element and what to do. */
 type NoHtml<E extends string> = [E] extends [never] ? never : `the element \`${E}\` has no HTML: write its case in shape(), in src/html.ts, as docs/VIEW.md, section 13, gives it`;
 
@@ -364,18 +398,23 @@ export function shape(tree: Tree, id: number): Shape | undefined {
       };
     case "option":
       return option(tree, node);
-    case "paragraph":
-      return { tag: "p", attributes: common(node, "rweb-text", undefined, "margin:0;") };
+    case "paragraph": {
+      // A figure's paragraphs are what it says of itself.
+      const parent = parentOf(tree, node);
+      const caption = parent !== undefined && drawnElement(parent.kind) === "figure";
+      return { tag: caption ? "figcaption" : "p", attributes: common(node, "rweb-text", undefined, written(node)) };
+    }
     case "heading":
-      return { tag: `h${count(node, "heading_level") ?? 1}`, attributes: common(node, "rweb-heading", undefined, "margin:0;") };
+      return { tag: `h${count(node, "heading_level") ?? 1}`, attributes: common(node, "rweb-heading", undefined, written(node)) };
     case "strong":
     case "emphasis":
     case "code":
-      return { tag: drawn === "emphasis" ? "em" : drawn, attributes: given("data-rweb-id", str(node, "key")), text: true };
+    case "struck":
+      return { tag: drawn === "emphasis" ? "em" : drawn === "struck" ? "s" : drawn, attributes: runAttributes(node, "line-through"), text: true };
     case "link":
       return {
         tag: "a",
-        attributes: [["class", "rweb-link"], ...given("data-rweb-id", str(node, "key")), ...given("aria-label", str(node, "label")), ...shortcut(node), ...given("href", str(node, "href"))],
+        attributes: [["class", "rweb-link"], ...runAttributes(node, "underline line-through"), ...given("aria-label", str(node, "label")), ...shortcut(node), ...given("href", str(node, "href"))],
         text: true,
       };
     case "link_box":
@@ -390,6 +429,40 @@ export function shape(tree: Tree, id: number): Shape | undefined {
           ...given("width", count(node, "image_width")?.toString()),
           ...given("height", count(node, "image_height")?.toString()),
         ],
+      };
+    case "article":
+      return { tag: "article", attributes: common(node, "rweb-article", undefined, "display:flex;flex-direction:column;gap:12px;") };
+    case "item_list": {
+      const start = count(node, "list_start");
+      return { tag: start === undefined ? "ul" : "ol", attributes: [...common(node, "rweb-items", undefined, "margin:0;"), ...given("start", start === 1 ? undefined : start?.toString())] };
+    }
+    case "item":
+      return { tag: "li", attributes: common(node, "rweb-item") };
+    case "quote":
+      return { tag: "blockquote", attributes: common(node, "rweb-quote", undefined, "margin:0;padding-left:16px;border-left:3px solid;display:flex;flex-direction:column;gap:12px;") };
+    case "code_block": {
+      const language = str(node, "language");
+      return {
+        tag: "pre",
+        attributes: common(node, "rweb-code", undefined, "margin:0;overflow:auto;"),
+        inner: { tag: "code", attributes: given("class", language === undefined ? undefined : `language-${language}`) },
+        text: true,
+      };
+    }
+    case "table":
+      return { tag: "table", attributes: common(node, "rweb-table", undefined, "border-collapse:collapse;"), inner: { tag: "tbody", attributes: [] } };
+    case "table_row":
+      return { tag: "tr", attributes: common(node, "rweb-table-row") };
+    case "table_cell":
+      return cell(tree, node);
+    case "rule":
+      return { tag: RULE, attributes: common(node, "rweb-rule", undefined, "margin:0;") };
+    case "figure":
+      return { tag: "figure", attributes: common(node, "rweb-figure", undefined, "margin:0;") };
+    case "picture":
+      return {
+        tag: IMAGE,
+        attributes: [...common(node, "rweb-picture", undefined, "display:block;max-width:100%;"), ...given("src", str(node, "src")), ["alt", node.text ?? ""]],
       };
     case "scroll":
       return scroll(node);
@@ -411,11 +484,21 @@ function startTag(tag: string, attributes: readonly Attribute[]): string {
   return `<${tag}${attributes.map(([name, value]) => (value === true ? ` ${name}` : ` ${name}="${escapeAttribute(value)}"`)).join("")}>`;
 }
 
-/** The HTML of `tree`: its root's element (or text) and everything under it. Empty for an empty tree. Written without recursion. */
+/** The HTML of `tree`: its root's element (or text) and everything under it. Empty for an empty tree. */
 export function treeHtml(tree: Tree): string {
+  return [...treeHtmlParts(tree)].join("");
+}
+
+/** The HTML of `tree` in parts, each written when it is asked for: a part ends where one of the root's children does. Written without recursion. */
+export function* treeHtmlParts(tree: Tree): Generator<string, void, void> {
   let out = "";
   const open: [number, string][] = [];
   for (const [id, node, depth] of tree.walk()) {
+    if (depth === 2 && open.length > 1) {
+      while (open[open.length - 1]![0] >= depth) out += `</${open.pop()![1]}>`;
+      yield out;
+      out = "";
+    }
     while (open.length > 0 && open[open.length - 1]![0] >= depth) out += `</${open.pop()![1]}>`;
     const s = shape(tree, id);
     if (s === undefined) {
@@ -424,16 +507,20 @@ export function treeHtml(tree: Tree): string {
     }
     out += startTag(s.tag, [[NODE_ATTRIBUTE, String(id)], ...s.attributes]);
     if (s.lead !== undefined) out += startTag(INPUT, s.lead);
-    if (s.tag === INPUT || s.tag === IMAGE) continue;
+    if (s.tag === INPUT || s.tag === IMAGE || s.tag === RULE) continue;
+    open.push([depth, s.tag]);
+    if (s.inner !== undefined) {
+      out += startTag(s.inner.tag, s.inner.attributes);
+      open.push([depth, s.inner.tag]);
+    }
     if (s.text === true) {
       const text = node.text ?? "";
       // An HTML parser drops a line break right after `<textarea>`.
       out += (s.tag === TEXTAREA && text.startsWith("\n") ? "\n" : "") + escapeText(text);
     }
-    open.push([depth, s.tag]);
   }
   while (open.length > 0) out += `</${open.pop()![1]}>`;
-  return out;
+  yield out;
 }
 
 // ---- pages --------------------------------------------------------------------------------
@@ -524,6 +611,29 @@ export function pageHtml(frame: Tree | undefined, page: HtmlPage): string {
   const end = page.shell === undefined ? TAIL : bootData(page.shell) + TAIL;
   if (frame === undefined) return `${top}</head>\n<body>\n<main>\n<article>\n</article>\n</main>\n${end}`;
   return `${top}</head>\n<body>\n<main>\n${treeHtml(frame)}\n</main>\n${end}`;
+}
+
+/**
+ * The HTML document of a page that is read, in parts: the first is about `first` bytes, enough
+ * to show, and each after it about `rest`. They end between two blocks of the article. It loads
+ * no shell: nothing of such a page runs.
+ */
+export function* articleHtml(article: { readonly tree: Tree; readonly title: string | undefined; readonly description: string | undefined }, page: Omit<HtmlPage, "shell">, first: number, rest: number): Generator<{ readonly html: string; readonly last: boolean }, void, void> {
+  const { tree } = article;
+  // Without a style for a state nothing reads the rules for them.
+  const styled = [...tree.walk()].some(([, node]) => [...node.props.keys()].some(isStateStyle));
+  let out = `${head(article.title ?? page.path, article.description, page, styled ? `<style>\n${stylesheet()}</style>\n` : "")}</head>\n<body>\n<main>\n`;
+  let left = first - utf8Length(out);
+  for (const block of treeHtmlParts(tree)) {
+    if (left <= 0) {
+      yield { html: out, last: false };
+      out = "";
+      left = rest;
+    }
+    out += block;
+    left -= utf8Length(block);
+  }
+  yield { html: `${out}\n</main>\n${TAIL}`, last: true };
 }
 
 /** `s` without Unicode white space at either end. */

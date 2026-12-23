@@ -9,7 +9,7 @@ use crate::url::Url;
 use crate::value::{Color, Content, Length, Props};
 
 /// The vocabulary level this crate reads and writes.
-pub const LEVEL: u32 = 5;
+pub const LEVEL: u32 = 6;
 
 /// The schemes an absolute URL in a page or document may have: the one list of them
 /// ([`crate::url`]).
@@ -178,11 +178,42 @@ pub enum Element {
     /// link to the others if there is one. A reader that asks for the rows it needs does not
     /// draw it.
     ListRest,
+    /// Text to read, and the root of a content page: blocks one below the other (paragraphs,
+    /// headings, item lists, quotes, code blocks, tables, rules, figures, images), with nothing
+    /// in them that the user acts on but the links (docs/VIEW.md, section 18).
+    Article,
+    /// A bulleted list, or a numbered one when it has a `list_start`: its children are items.
+    ItemList,
+    /// An item of an item list: its children are blocks.
+    Item,
+    /// A quotation: its children are blocks.
+    Quote,
+    /// Code, as it is written: its text, in lines, with its white space, of the `language` it
+    /// says.
+    CodeBlock,
+    /// A table: its children are its rows. It has as many columns as its longest row has cells,
+    /// and a shorter row ends with empty ones.
+    Table,
+    /// A row of a table: its children are its cells. The first may be the table's header
+    /// (`header_row`).
+    TableRow,
+    /// A cell of a table's row: its children are blocks.
+    TableCell,
+    /// A line across the page, between two parts of a text. It has no children.
+    Rule,
+    /// A picture or another block with its caption: its paragraphs are the caption.
+    Figure,
+    /// The image at its `src`, of a size that is not known before its bytes are there (an
+    /// `image` says its size); its text is its alternative text. Without a `src` it is that
+    /// text.
+    Picture,
+    /// A run of struck-through text in a paragraph or heading.
+    Struck,
 }
 
 impl Element {
     /// Every one, in tag order.
-    pub const ALL: [Self; 24] = [Self::Box, Self::Text, Self::Form, Self::Button, Self::TextInput, Self::TextArea, Self::Checkbox, Self::Switch, Self::RadioGroup, Self::Select, Self::Option, Self::Paragraph, Self::Heading, Self::Strong, Self::Emphasis, Self::Code, Self::Link, Self::Image, Self::LinkBox, Self::Disclosure, Self::Scroll, Self::List, Self::Row, Self::ListRest];
+    pub const ALL: [Self; 36] = [Self::Box, Self::Text, Self::Form, Self::Button, Self::TextInput, Self::TextArea, Self::Checkbox, Self::Switch, Self::RadioGroup, Self::Select, Self::Option, Self::Paragraph, Self::Heading, Self::Strong, Self::Emphasis, Self::Code, Self::Link, Self::Image, Self::LinkBox, Self::Disclosure, Self::Scroll, Self::List, Self::Row, Self::ListRest, Self::Article, Self::ItemList, Self::Item, Self::Quote, Self::CodeBlock, Self::Table, Self::TableRow, Self::TableCell, Self::Rule, Self::Figure, Self::Picture, Self::Struck];
 
     /// Its tag.
     pub const fn tag(self) -> u32 {
@@ -211,6 +242,18 @@ impl Element {
             Self::List => 25,
             Self::Row => 26,
             Self::ListRest => 27,
+            Self::Article => 32,
+            Self::ItemList => 33,
+            Self::Item => 34,
+            Self::Quote => 35,
+            Self::CodeBlock => 36,
+            Self::Table => 37,
+            Self::TableRow => 38,
+            Self::TableCell => 39,
+            Self::Rule => 40,
+            Self::Figure => 41,
+            Self::Picture => 42,
+            Self::Struck => 43,
         }
     }
 
@@ -241,6 +284,18 @@ impl Element {
             25 => Some(Self::List),
             26 => Some(Self::Row),
             27 => Some(Self::ListRest),
+            32 => Some(Self::Article),
+            33 => Some(Self::ItemList),
+            34 => Some(Self::Item),
+            35 => Some(Self::Quote),
+            36 => Some(Self::CodeBlock),
+            37 => Some(Self::Table),
+            38 => Some(Self::TableRow),
+            39 => Some(Self::TableCell),
+            40 => Some(Self::Rule),
+            41 => Some(Self::Figure),
+            42 => Some(Self::Picture),
+            43 => Some(Self::Struck),
             _ => None,
         }
     }
@@ -272,6 +327,18 @@ impl Element {
             Self::List => "list",
             Self::Row => "row",
             Self::ListRest => "list_rest",
+            Self::Article => "article",
+            Self::ItemList => "item_list",
+            Self::Item => "item",
+            Self::Quote => "quote",
+            Self::CodeBlock => "code_block",
+            Self::Table => "table",
+            Self::TableRow => "table_row",
+            Self::TableCell => "table_cell",
+            Self::Rule => "rule",
+            Self::Figure => "figure",
+            Self::Picture => "picture",
+            Self::Struck => "struck",
         }
     }
 
@@ -302,6 +369,18 @@ impl Element {
             "list" => Some(Self::List),
             "row" => Some(Self::Row),
             "list_rest" => Some(Self::ListRest),
+            "article" => Some(Self::Article),
+            "item_list" => Some(Self::ItemList),
+            "item" => Some(Self::Item),
+            "quote" => Some(Self::Quote),
+            "code_block" => Some(Self::CodeBlock),
+            "table" => Some(Self::Table),
+            "table_row" => Some(Self::TableRow),
+            "table_cell" => Some(Self::TableCell),
+            "rule" => Some(Self::Rule),
+            "figure" => Some(Self::Figure),
+            "picture" => Some(Self::Picture),
+            "struck" => Some(Self::Struck),
             _ => None,
         }
     }
@@ -333,6 +412,18 @@ impl Element {
             Self::List => 5,
             Self::Row => 5,
             Self::ListRest => 5,
+            Self::Article => 6,
+            Self::ItemList => 6,
+            Self::Item => 6,
+            Self::Quote => 6,
+            Self::CodeBlock => 6,
+            Self::Table => 6,
+            Self::TableRow => 6,
+            Self::TableCell => 6,
+            Self::Rule => 6,
+            Self::Figure => 6,
+            Self::Picture => 6,
+            Self::Struck => 6,
         }
     }
 
@@ -363,6 +454,18 @@ impl Element {
             Self::List => Content::Children,
             Self::Row => Content::Children,
             Self::ListRest => Content::Children,
+            Self::Article => Content::Children,
+            Self::ItemList => Content::Children,
+            Self::Item => Content::Children,
+            Self::Quote => Content::Children,
+            Self::CodeBlock => Content::Text,
+            Self::Table => Content::Children,
+            Self::TableRow => Content::Children,
+            Self::TableCell => Content::Children,
+            Self::Rule => Content::Children,
+            Self::Figure => Content::Children,
+            Self::Picture => Content::Text,
+            Self::Struck => Content::Text,
         }
     }
 
@@ -394,6 +497,18 @@ impl Element {
             Self::List => Some(Self::Box),
             Self::Row => Some(Self::Box),
             Self::ListRest => Some(Self::Box),
+            Self::Article => Some(Self::Box),
+            Self::ItemList => Some(Self::Box),
+            Self::Item => Some(Self::Box),
+            Self::Quote => Some(Self::Box),
+            Self::CodeBlock => Some(Self::Text),
+            Self::Table => Some(Self::Box),
+            Self::TableRow => Some(Self::Box),
+            Self::TableCell => Some(Self::Box),
+            Self::Rule => Some(Self::Box),
+            Self::Figure => Some(Self::Box),
+            Self::Picture => Some(Self::Text),
+            Self::Struck => Some(Self::Text),
         }
     }
 }
@@ -983,6 +1098,69 @@ impl ScrollAxis {
     }
 }
 
+/// Where a table cell's text is, from side to side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum TextAlign {
+    /// At the left.
+    Left,
+    /// In the middle.
+    Center,
+    /// At the right.
+    Right,
+}
+
+impl TextAlign {
+    /// Every value, in order.
+    pub const ALL: [Self; 3] = [Self::Left, Self::Center, Self::Right];
+
+    /// Its number on the wire.
+    pub const fn value(self) -> u32 {
+        match self {
+            Self::Left => 0,
+            Self::Center => 1,
+            Self::Right => 2,
+        }
+    }
+
+    /// The value numbered `value`.
+    pub const fn from_value(value: u32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Left),
+            1 => Some(Self::Center),
+            2 => Some(Self::Right),
+            _ => None,
+        }
+    }
+
+    /// Its name in the vocabulary.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Center => "center",
+            Self::Right => "right",
+        }
+    }
+
+    /// The one named `name`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "left" => Some(Self::Left),
+            "center" => Some(Self::Center),
+            "right" => Some(Self::Right),
+            _ => None,
+        }
+    }
+
+    /// The vocabulary level it appeared in.
+    pub const fn level(self) -> u32 {
+        match self {
+            Self::Left => 6,
+            Self::Center => 6,
+            Self::Right => 6,
+        }
+    }
+}
+
 /// A state of a node in which its look may differ (`docs/VIEW.md`, section 17).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum State {
@@ -1260,6 +1438,8 @@ pub enum ValueType {
     Url,
     /// A value of the `scroll_axis` enum.
     ScrollAxis,
+    /// A value of the `text_align` enum.
+    TextAlign,
 }
 
 impl ValueType {
@@ -1279,6 +1459,7 @@ impl ValueType {
             Self::Report => "enum:report",
             Self::Url => "url",
             Self::ScrollAxis => "enum:scroll_axis",
+            Self::TextAlign => "enum:text_align",
         }
     }
 }
@@ -1312,6 +1493,8 @@ pub enum Value {
     Url(Url),
     /// A `enum:scroll_axis`.
     ScrollAxis(ScrollAxis),
+    /// A `enum:text_align`.
+    TextAlign(TextAlign),
 }
 
 impl Value {
@@ -1331,6 +1514,7 @@ impl Value {
             Self::Report(_) => ValueType::Report,
             Self::Url(_) => ValueType::Url,
             Self::ScrollAxis(_) => ValueType::ScrollAxis,
+            Self::TextAlign(_) => ValueType::TextAlign,
         }
     }
 
@@ -1344,6 +1528,7 @@ impl Value {
             Self::Cursor(v) => Some(v.value()),
             Self::Report(v) => Some(v.value()),
             Self::ScrollAxis(v) => Some(v.value()),
+            Self::TextAlign(v) => Some(v.value()),
             _ => None,
         }
     }
@@ -1379,6 +1564,10 @@ impl Value {
                 Some(v) => Some(Self::ScrollAxis(v)),
                 None => None,
             },
+            ValueType::TextAlign => match TextAlign::from_value(code) {
+                Some(v) => Some(Self::TextAlign(v)),
+                None => None,
+            },
             _ => None,
         }
     }
@@ -1393,6 +1582,7 @@ impl Value {
             Self::Cursor(v) => Some(v.name()),
             Self::Report(v) => Some(v.name()),
             Self::ScrollAxis(v) => Some(v.name()),
+            Self::TextAlign(v) => Some(v.name()),
             _ => None,
         }
     }
@@ -1407,6 +1597,7 @@ impl Value {
             ValueType::Cursor => Cursor::from_name(name).map(Self::Cursor),
             ValueType::Report => Report::from_name(name).map(Self::Report),
             ValueType::ScrollAxis => ScrollAxis::from_name(name).map(Self::ScrollAxis),
+            ValueType::TextAlign => TextAlign::from_name(name).map(Self::TextAlign),
             _ => None,
         }
     }
@@ -1561,11 +1752,31 @@ pub enum Prop {
     RowHeight,
     /// Which of its list's rows a row is, counted from 0. Every row must say it.
     RowIndex,
+    /// An article's title: what its page is called.
+    Title,
+    /// The number of an item list's first item: the list is numbered (bulleted when absent).
+    ListStart,
+    /// What a code block is written in, by its usual name (`rust`, `toml`).
+    Language,
+    /// A table's first row whose cells say what is in the columns below them.
+    HeaderRow,
+    /// Where a table cell's text is (as the page's text when absent). The cells of a column say
+    /// the same: a reader may draw a column as its first cell that says it.
+    TextAlign,
+    /// The white space and line breaks in a paragraph's or heading's runs are kept, not
+    /// collapsed.
+    AsWritten,
+    /// A run of text that is emphasized too, whatever its element.
+    Italic,
+    /// A run of text that is code too, whatever its element.
+    Monospace,
+    /// A run of text that is struck through too, whatever its element.
+    Strikethrough,
 }
 
 impl Prop {
     /// Every one, in tag order.
-    pub const ALL: [Self; 64] = [Self::Key, Self::Label, Self::Role, Self::Clickable, Self::Flow, Self::PaddingTop, Self::PaddingRight, Self::PaddingBottom, Self::PaddingLeft, Self::Gap, Self::Grow, Self::FullWidth, Self::FullHeight, Self::Align, Self::Justify, Self::TextSize, Self::Bold, Self::BorderWidth, Self::CornerRadius, Self::Cursor, Self::Background, Self::TextColor, Self::BorderColor, Self::Name, Self::Value, Self::Checked, Self::Edits, Self::Disabled, Self::ReadOnly, Self::Required, Self::Placeholder, Self::MaxLength, Self::Pending, Self::Submits, Self::Report, Self::Href, Self::HeadingLevel, Self::Src, Self::ImageWidth, Self::ImageHeight, Self::HoverBackground, Self::HoverTextColor, Self::HoverBorderColor, Self::HoverOpacity, Self::PressedBackground, Self::PressedTextColor, Self::PressedBorderColor, Self::PressedOpacity, Self::FocusBackground, Self::FocusTextColor, Self::FocusBorderColor, Self::FocusOpacity, Self::DisabledBackground, Self::DisabledTextColor, Self::DisabledBorderColor, Self::DisabledOpacity, Self::Toggles, Self::QuietTime, Self::Shortcut, Self::ScrollAxis, Self::MaxHeight, Self::TotalRows, Self::RowHeight, Self::RowIndex];
+    pub const ALL: [Self; 73] = [Self::Key, Self::Label, Self::Role, Self::Clickable, Self::Flow, Self::PaddingTop, Self::PaddingRight, Self::PaddingBottom, Self::PaddingLeft, Self::Gap, Self::Grow, Self::FullWidth, Self::FullHeight, Self::Align, Self::Justify, Self::TextSize, Self::Bold, Self::BorderWidth, Self::CornerRadius, Self::Cursor, Self::Background, Self::TextColor, Self::BorderColor, Self::Name, Self::Value, Self::Checked, Self::Edits, Self::Disabled, Self::ReadOnly, Self::Required, Self::Placeholder, Self::MaxLength, Self::Pending, Self::Submits, Self::Report, Self::Href, Self::HeadingLevel, Self::Src, Self::ImageWidth, Self::ImageHeight, Self::HoverBackground, Self::HoverTextColor, Self::HoverBorderColor, Self::HoverOpacity, Self::PressedBackground, Self::PressedTextColor, Self::PressedBorderColor, Self::PressedOpacity, Self::FocusBackground, Self::FocusTextColor, Self::FocusBorderColor, Self::FocusOpacity, Self::DisabledBackground, Self::DisabledTextColor, Self::DisabledBorderColor, Self::DisabledOpacity, Self::Toggles, Self::QuietTime, Self::Shortcut, Self::ScrollAxis, Self::MaxHeight, Self::TotalRows, Self::RowHeight, Self::RowIndex, Self::Title, Self::ListStart, Self::Language, Self::HeaderRow, Self::TextAlign, Self::AsWritten, Self::Italic, Self::Monospace, Self::Strikethrough];
 
     /// Its tag.
     pub const fn tag(self) -> u32 {
@@ -1634,6 +1845,15 @@ impl Prop {
             Self::TotalRows => 125,
             Self::RowHeight => 127,
             Self::RowIndex => 129,
+            Self::Title => 201,
+            Self::ListStart => 203,
+            Self::Language => 205,
+            Self::HeaderRow => 207,
+            Self::TextAlign => 209,
+            Self::AsWritten => 211,
+            Self::Italic => 213,
+            Self::Monospace => 215,
+            Self::Strikethrough => 217,
         }
     }
 
@@ -1704,6 +1924,15 @@ impl Prop {
             125 => Some(Self::TotalRows),
             127 => Some(Self::RowHeight),
             129 => Some(Self::RowIndex),
+            201 => Some(Self::Title),
+            203 => Some(Self::ListStart),
+            205 => Some(Self::Language),
+            207 => Some(Self::HeaderRow),
+            209 => Some(Self::TextAlign),
+            211 => Some(Self::AsWritten),
+            213 => Some(Self::Italic),
+            215 => Some(Self::Monospace),
+            217 => Some(Self::Strikethrough),
             _ => None,
         }
     }
@@ -1775,6 +2004,15 @@ impl Prop {
             Self::TotalRows => "total_rows",
             Self::RowHeight => "row_height",
             Self::RowIndex => "row_index",
+            Self::Title => "title",
+            Self::ListStart => "list_start",
+            Self::Language => "language",
+            Self::HeaderRow => "header_row",
+            Self::TextAlign => "text_align",
+            Self::AsWritten => "as_written",
+            Self::Italic => "italic",
+            Self::Monospace => "monospace",
+            Self::Strikethrough => "strikethrough",
         }
     }
 
@@ -1845,6 +2083,15 @@ impl Prop {
             "total_rows" => Some(Self::TotalRows),
             "row_height" => Some(Self::RowHeight),
             "row_index" => Some(Self::RowIndex),
+            "title" => Some(Self::Title),
+            "list_start" => Some(Self::ListStart),
+            "language" => Some(Self::Language),
+            "header_row" => Some(Self::HeaderRow),
+            "text_align" => Some(Self::TextAlign),
+            "as_written" => Some(Self::AsWritten),
+            "italic" => Some(Self::Italic),
+            "monospace" => Some(Self::Monospace),
+            "strikethrough" => Some(Self::Strikethrough),
             _ => None,
         }
     }
@@ -1916,6 +2163,15 @@ impl Prop {
             Self::TotalRows => 5,
             Self::RowHeight => 5,
             Self::RowIndex => 5,
+            Self::Title => 6,
+            Self::ListStart => 6,
+            Self::Language => 6,
+            Self::HeaderRow => 6,
+            Self::TextAlign => 6,
+            Self::AsWritten => 6,
+            Self::Italic => 6,
+            Self::Monospace => 6,
+            Self::Strikethrough => 6,
         }
     }
 
@@ -1986,6 +2242,15 @@ impl Prop {
             Self::TotalRows => ValueType::Count,
             Self::RowHeight => ValueType::Count,
             Self::RowIndex => ValueType::Count,
+            Self::Title => ValueType::String,
+            Self::ListStart => ValueType::Count,
+            Self::Language => ValueType::String,
+            Self::HeaderRow => ValueType::Bool,
+            Self::TextAlign => ValueType::TextAlign,
+            Self::AsWritten => ValueType::Bool,
+            Self::Italic => ValueType::Bool,
+            Self::Monospace => ValueType::Bool,
+            Self::Strikethrough => ValueType::Bool,
         }
     }
 }
@@ -2848,5 +3113,125 @@ impl Props {
     /// Sets `row_index`.
     pub fn set_row_index(&mut self, value: u32) {
         self.put(Prop::RowIndex, Value::Count(value));
+    }
+
+    /// `title`: An article's title: what its page is called.
+    pub fn title(&self) -> Option<&str> {
+        match self.get(Prop::Title) {
+            Some(Value::String(v)) => Some(v.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Sets `title`.
+    pub fn set_title(&mut self, value: impl Into<String>) {
+        self.put(Prop::Title, Value::String(value.into()));
+    }
+
+    /// `list_start`: The number of an item list's first item: the list is numbered (bulleted
+    /// when absent).
+    pub fn list_start(&self) -> Option<u32> {
+        match self.get(Prop::ListStart) {
+            Some(Value::Count(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `list_start`.
+    pub fn set_list_start(&mut self, value: u32) {
+        self.put(Prop::ListStart, Value::Count(value));
+    }
+
+    /// `language`: What a code block is written in, by its usual name (`rust`, `toml`).
+    pub fn language(&self) -> Option<&str> {
+        match self.get(Prop::Language) {
+            Some(Value::String(v)) => Some(v.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Sets `language`.
+    pub fn set_language(&mut self, value: impl Into<String>) {
+        self.put(Prop::Language, Value::String(value.into()));
+    }
+
+    /// `header_row`: A table's first row whose cells say what is in the columns below them.
+    pub fn header_row(&self) -> Option<bool> {
+        match self.get(Prop::HeaderRow) {
+            Some(Value::Bool(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `header_row`.
+    pub fn set_header_row(&mut self, value: bool) {
+        self.put(Prop::HeaderRow, Value::Bool(value));
+    }
+
+    /// `text_align`: Where a table cell's text is (as the page's text when absent). The cells
+    /// of a column say the same: a reader may draw a column as its first cell that says it.
+    pub fn text_align(&self) -> Option<TextAlign> {
+        match self.get(Prop::TextAlign) {
+            Some(Value::TextAlign(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `text_align`.
+    pub fn set_text_align(&mut self, value: TextAlign) {
+        self.put(Prop::TextAlign, Value::TextAlign(value));
+    }
+
+    /// `as_written`: The white space and line breaks in a paragraph's or heading's runs are
+    /// kept, not collapsed.
+    pub fn as_written(&self) -> Option<bool> {
+        match self.get(Prop::AsWritten) {
+            Some(Value::Bool(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `as_written`.
+    pub fn set_as_written(&mut self, value: bool) {
+        self.put(Prop::AsWritten, Value::Bool(value));
+    }
+
+    /// `italic`: A run of text that is emphasized too, whatever its element.
+    pub fn italic(&self) -> Option<bool> {
+        match self.get(Prop::Italic) {
+            Some(Value::Bool(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `italic`.
+    pub fn set_italic(&mut self, value: bool) {
+        self.put(Prop::Italic, Value::Bool(value));
+    }
+
+    /// `monospace`: A run of text that is code too, whatever its element.
+    pub fn monospace(&self) -> Option<bool> {
+        match self.get(Prop::Monospace) {
+            Some(Value::Bool(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `monospace`.
+    pub fn set_monospace(&mut self, value: bool) {
+        self.put(Prop::Monospace, Value::Bool(value));
+    }
+
+    /// `strikethrough`: A run of text that is struck through too, whatever its element.
+    pub fn strikethrough(&self) -> Option<bool> {
+        match self.get(Prop::Strikethrough) {
+            Some(Value::Bool(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// Sets `strikethrough`.
+    pub fn set_strikethrough(&mut self, value: bool) {
+        self.put(Prop::Strikethrough, Value::Bool(value));
     }
 }

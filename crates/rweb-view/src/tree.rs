@@ -397,6 +397,7 @@ impl Tree {
             named: Vec::new(),
             changed: Vec::new(),
             listed: Vec::new(),
+            headed: Vec::new(),
             removed: Vec::new(),
             keyed: false,
         };
@@ -581,6 +582,8 @@ struct Batch<'t> {
     /// Lists that lost a child, and nodes whose count of rows, row height or row index the
     /// batch set or cleared: their lists get the check on lists at the end.
     listed: Vec<NodeId>,
+    /// Nodes whose `header_row` the batch set: their tables get the check on blocks at the end.
+    headed: Vec<NodeId>,
     /// Every node the batch's `remove` operations took out, in the order taken.
     removed: Vec<NodeId>,
     /// Whether the batch set or cleared a `key` or a `toggles`: what disclosures name is
@@ -731,6 +734,12 @@ impl Batch<'_> {
                 self.keyed |= props.iter().any(|p| names_node(p.tag()));
                 if props.iter().any(|p| of_lists(p.tag())) {
                     self.listed.push(*id);
+                }
+                if props
+                    .iter()
+                    .any(|p| matches!(p, PropEntry::Value(Prop::HeaderRow, _)))
+                {
+                    self.headed.push(*id);
                 }
                 let node = self.node_mut(*id)?;
                 let before = node.props.string_bytes();
@@ -952,6 +961,7 @@ impl Batch<'_> {
         self.check_forms()?;
         self.check_text()?;
         self.check_lists()?;
+        self.check_blocks()?;
         // Depth, for every subtree the batch put somewhere. When walking up from each of them
         // would cost as much as walking the whole tree (a snapshot), walk the whole tree.
         if self.placed.is_empty() {
@@ -1015,7 +1025,7 @@ impl Batch<'_> {
 
 /// Whether a node of `kind` draws an image.
 fn is_image(kind: NodeKind) -> bool {
-    kind.drawn() == Some(Element::Image)
+    matches!(kind.drawn(), Some(Element::Image | Element::Picture))
 }
 
 /// The least and the most a count property may be, for those with a range.
@@ -1061,7 +1071,7 @@ fn holds_runs(element: Option<Element>) -> bool {
 fn is_run(element: Option<Element>) -> bool {
     matches!(
         element,
-        Some(Element::Strong | Element::Emphasis | Element::Code | Element::Link)
+        Some(Element::Strong | Element::Emphasis | Element::Code | Element::Link | Element::Struck)
     )
 }
 
@@ -1561,4 +1571,184 @@ fn check_list(tree: &Tree, id: NodeId, limits: &Limits) -> Result<(), ErrorKind>
         return Err(ErrorKind::MissingRest(id));
     }
     Ok(())
+}
+
+/// Whether an article may hold a node that draws `element`: what is read, and links in its text.
+/// A box is its children (and what an element this reader does not know may be drawn as).
+fn is_read(element: Option<Element>, props: &Props) -> bool {
+    match element {
+        None => true,
+        Some(Element::Box) => props.clickable() != Some(true),
+        Some(
+            Element::Text
+            | Element::Paragraph
+            | Element::Heading
+            | Element::Strong
+            | Element::Emphasis
+            | Element::Code
+            | Element::Link
+            | Element::Struck
+            | Element::Image
+            | Element::ItemList
+            | Element::Item
+            | Element::Quote
+            | Element::CodeBlock
+            | Element::Table
+            | Element::TableRow
+            | Element::TableCell
+            | Element::Rule
+            | Element::Figure
+            | Element::Picture,
+        ) => true,
+        _ => false,
+    }
+}
+
+/// Whether `element` counts as one of the blocks inside one another
+/// ([`Limits::max_block_depth`]).
+fn nests(element: Option<Element>) -> bool {
+    matches!(
+        element,
+        Some(Element::ItemList | Element::Quote | Element::Table | Element::Figure)
+    )
+}
+
+/// The one element whose child a node that draws `element` must be, for those that have one.
+fn goes_in(element: Option<Element>) -> Option<Element> {
+    match element {
+        Some(Element::Item) => Some(Element::ItemList),
+        Some(Element::TableRow) => Some(Element::Table),
+        Some(Element::TableCell) => Some(Element::TableRow),
+        _ => None,
+    }
+}
+
+/// The one element a node that draws `element` holds, for those that hold one.
+fn holds_only(element: Option<Element>) -> Option<Element> {
+    match element {
+        Some(Element::ItemList) => Some(Element::Item),
+        Some(Element::Table) => Some(Element::TableRow),
+        Some(Element::TableRow) => Some(Element::TableCell),
+        _ => None,
+    }
+}
+
+impl Batch<'_> {
+    /// The checks on the blocks of a text, for every part of the tree the batch placed and every
+    /// node it changed that they depend on: an item is in an item list, a table's row in a table
+    /// and its cell in a row, and those hold nothing else; a rule holds nothing; an article holds
+    /// only what is read ([`is_read`]), and no article; quotes, item lists, tables and figures are
+    /// inside one another within [`Limits::max_block_depth`]; and what each table holds is right
+    /// ([`check_table`]). An element this reader does not know is taken for what it draws instead.
+    /// When the placed subtrees are most of the tree (a snapshot), the whole tree is checked once.
+    /// Iterative.
+    fn check_blocks(&self) -> Result<(), ErrorKind> {
+        let nodes = &self.tree.nodes;
+        let limits = self.limits;
+        let draws = |id: NodeId| nodes.get(&id).and_then(|n| n.kind.drawn());
+        let mut tables: BTreeSet<NodeId> = BTreeSet::new();
+        let mut tops: Vec<NodeId> = Vec::new();
+        if self.placed.len().saturating_mul(limits.max_depth) >= nodes.len()
+            && !self.placed.is_empty()
+        {
+            tops.extend(self.tree.root);
+        } else {
+            tops.extend(self.placed.iter().chain(&self.changed).copied());
+        }
+        // A table one of whose rows says something else of itself, or that got a row.
+        for id in self.headed.iter().chain(&self.placed) {
+            if let Some(parent) = nodes.get(id).and_then(|n| n.parent)
+                && let Some(Element::Table | Element::TableRow) = draws(parent)
+            {
+                tables.insert(parent);
+            }
+        }
+        let mut seen: HashSet<NodeId> = HashSet::new();
+        for &top in &tops {
+            if seen.contains(&top) || !nodes.contains_key(&top) {
+                continue;
+            }
+            // Up: what this part is in.
+            let parent = nodes.get(&top).and_then(|n| n.parent);
+            let (mut depth, mut in_article) = (0, false);
+            let mut cur = parent;
+            while let Some(id) = cur {
+                let element = draws(id);
+                depth += usize::from(nests(element));
+                in_article |= element == Some(Element::Article);
+                cur = nodes.get(&id).and_then(|n| n.parent);
+            }
+            // Down: everything in it.
+            let mut stack = vec![(top, parent.map(draws), depth, in_article)];
+            while let Some((id, parent, depth, in_article)) = stack.pop() {
+                let Some(n) = nodes.get(&id) else { continue };
+                if !seen.insert(id) {
+                    continue;
+                }
+                let element = n.kind.drawn();
+                let within = parent.flatten();
+                if goes_in(element).is_some_and(|e| within != Some(e))
+                    || holds_only(within).is_some_and(|e| element != Some(e))
+                    || within == Some(Element::Rule)
+                    || in_article && !is_read(element, &n.props)
+                {
+                    return Err(ErrorKind::Misplaced(id));
+                }
+                let depth = depth + usize::from(nests(element));
+                if depth > limits.max_block_depth {
+                    return Err(ErrorKind::BlocksTooDeep {
+                        node: id,
+                        limit: limits.max_block_depth,
+                    });
+                }
+                if let Some(Element::Table | Element::TableRow) = element {
+                    tables.insert(id);
+                }
+                let in_article = in_article || element == Some(Element::Article);
+                stack.extend(
+                    n.children()
+                        .iter()
+                        .rev()
+                        .map(|c| (*c, Some(element), depth, in_article)),
+                );
+            }
+        }
+        for table in tables {
+            check_table(self.tree, table, limits)?;
+        }
+        Ok(())
+    }
+}
+
+/// What table or row `id` holds: a table at most [`Limits::max_table_rows`] rows, of which only the
+/// first may be its header; a row at most [`Limits::max_table_columns`] cells.
+fn check_table(tree: &Tree, id: NodeId, limits: &Limits) -> Result<(), ErrorKind> {
+    let Some(node) = tree.nodes.get(&id) else {
+        return Ok(());
+    };
+    let held = node.children().len();
+    if node.kind.drawn() == Some(Element::TableRow) {
+        if held > limits.max_table_columns {
+            return Err(ErrorKind::TooManyColumns {
+                node: id,
+                limit: limits.max_table_columns,
+            });
+        }
+        return Ok(());
+    }
+    if held > limits.max_table_rows {
+        return Err(ErrorKind::TooManyTableRows {
+            node: id,
+            limit: limits.max_table_rows,
+        });
+    }
+    let header = |row: &&NodeId| {
+        tree.nodes
+            .get(row)
+            .is_some_and(|n| n.props.header_row() == Some(true))
+    };
+    match node.children().iter().skip(1).find(header) {
+        Some(row) => Err(ErrorKind::Misplaced(*row)),
+        None => Ok(()),
+    }
 }

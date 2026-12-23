@@ -2,7 +2,7 @@
 
 import { element, type Desc, type Props } from "../src/build.js";
 import {
-  box, button, checkbox, code, disclosure, emphasis, form, heading, image, link, link_box, list, list_rest, option, paragraph, radio_group, row, scroll, select, strong, switch_, text, text_area, text_input,
+  article, box, button, checkbox, code, code_block, disclosure, emphasis, figure, form, heading, image, item, item_list, link, link_box, list, list_rest, option, paragraph, picture, quote, radio_group, row, rule, scroll, select, strong, struck, switch_, table, table_cell, table_row, text, text_area, text_input,
 } from "../src/elements.js";
 import { elementOfTag, propOfTag, type Tree } from "../src/tree.js";
 import { enumName, length, rgba, type Value } from "../src/values.js";
@@ -123,7 +123,7 @@ function written(r: () => number, keys: string[]): Desc {
   const words = () => WORDS[Math.floor(r() * WORDS.length)]!;
   const url = () => URLS[Math.floor(r() * URLS.length)]!;
   const runs = () => {
-    const kinds = [text, strong, emphasis, code, (t: string, p: Props) => link(t, { ...p, href: url() })];
+    const kinds = [text, strong, emphasis, code, struck, (t: string, p: Props) => link(t, { ...p, href: url() })];
     return Array.from({ length: Math.floor(r() * 5) }, () => kinds[Math.floor(r() * kinds.length)]!(words(), props(r, keys)));
   };
   const kinds = [
@@ -147,10 +147,34 @@ function long(r: () => number, keys: string[]): Desc {
   return list({ ...props(r, keys), total_rows, row_height: 1 + Math.floor(r() * 100) }, ...kids, ...rest);
 }
 
+/** A random text to read: an article of blocks, or one of them by itself. */
+function blocks(r: () => number, keys: string[]): Desc {
+  const words = () => WORDS[Math.floor(r() * WORDS.length)]!;
+  // Nothing in an article is acted on, and only a table's first row is its header.
+  const p = () => ({ ...props(r, keys), clickable: undefined, header_row: undefined, toggles: undefined });
+  const some = (n: number, make: (i: number) => Desc) => Array.from({ length: Math.floor(r() * n) }, (_, i) => make(i));
+  const said = () => paragraph(p(), text(words()), struck(words(), p()));
+  const cells = () => some(4, () => table_cell(p(), said()));
+  const block = (deep: number): Desc => {
+    const kinds = [
+      said,
+      () => code_block(words(), p()),
+      () => rule(p()),
+      () => picture(words(), r() < 0.5 ? p() : { ...p(), src: "/a.png" }),
+      () => figure(p(), picture(words(), { src: "/b.png" }), said()),
+      () => table(p(), ...some(4, (i) => table_row({ ...p(), header_row: i === 0 && r() < 0.5 ? true : undefined }, ...cells()))),
+      () => item_list(p(), ...some(3, () => item(p(), block(deep + 1)))),
+      () => quote(p(), block(deep + 1)),
+    ];
+    return kinds[Math.floor(r() * (deep < 3 ? kinds.length : 4))]!();
+  };
+  return r() < 0.5 ? block(0) : article(p(), ...some(4, () => block(0)));
+}
+
 /** The properties of `d` that its element or its place needs: they stay when the others change. */
 function kept(d: Desc): Props {
-  const { name, value, href, src, heading_level, image_width, image_height, total_rows, row_height, row_index } = d.props;
-  return { name, value, href, src, heading_level, image_width, image_height, total_rows, row_height, row_index };
+  const { name, value, href, src, heading_level, image_width, image_height, total_rows, row_height, row_index, header_row } = d.props;
+  return { name, value, href, src, heading_level, image_width, image_height, total_rows, row_height, row_index, header_row };
 }
 
 /** A random form of controls, none of them inside another form. */
@@ -176,6 +200,10 @@ export function randomDesc(r: () => number, budget = 30, depth = 5): Desc {
     if (left > 8 && r() < 0.1) {
       left -= 7;
       return long(r, keys);
+    }
+    if (left > 8 && r() < 0.15) {
+      left -= 8;
+      return blocks(r, keys);
     }
     if (d >= depth || left <= 0 || r() < 0.3) return text(WORDS[Math.floor(r() * WORDS.length)]!, props(r, keys));
     const kids: Desc[] = [];

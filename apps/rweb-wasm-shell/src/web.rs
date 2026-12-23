@@ -1058,6 +1058,15 @@ impl DomMount {
         .then_some(first)
     }
 
+    /// The inner element of `el` (its first child, of the tag that one like it has and without a
+    /// node id), if it is one that has one.
+    fn inner(el: &Element) -> Option<Element> {
+        let tag = html::inner_tag(&el.tag_name().to_ascii_lowercase())?;
+        let first = el.first_element_child()?;
+        (first.tag_name().eq_ignore_ascii_case(tag) && !first.has_attribute(html::NODE_ATTRIBUTE))
+            .then_some(first)
+    }
+
     /// The element that scrolls `area`: the container's, or the one that scrolls the window.
     fn scroller(&self, area: Option<NodeId>) -> Option<Element> {
         match area {
@@ -1242,6 +1251,37 @@ impl Mount for DomMount {
         }
     }
 
+    fn set_inner(&mut self, node: NodeId, inner: &html::Inner) {
+        let Some(el) = self.element(node).cloned() else {
+            return;
+        };
+        let held = match Self::inner(&el) {
+            Some(held) => held,
+            None => {
+                let Ok(held) = self.document.create_element(inner.tag) else {
+                    return;
+                };
+                let _ = el.append_child(&held);
+                held
+            }
+        };
+        for name in html::INNER_ATTRIBUTES {
+            match inner.attrs.iter().find(|(n, _)| *n == name) {
+                Some((_, v)) => {
+                    let _ = held.set_attribute(name, v);
+                }
+                None => {
+                    let _ = held.remove_attribute(name);
+                }
+            }
+        }
+    }
+
+    fn is_a(&self, node: NodeId, tag: &str) -> bool {
+        self.element(node)
+            .is_some_and(|el| el.tag_name().eq_ignore_ascii_case(tag))
+    }
+
     fn set_value(&mut self, node: NodeId, value: &ControlValue) {
         let Some(el) = self.element(node).cloned() else {
             return;
@@ -1348,6 +1388,7 @@ impl Mount for DomMount {
             n.set_text_content(Some(text));
             return;
         };
+        let el = &Self::inner(el).unwrap_or_else(|| el.clone());
         // An element's text: its text child after the lead, made if it has none.
         let last = el.last_child().filter(|c| c.node_type() == Node::TEXT_NODE);
         match last {
@@ -1366,6 +1407,8 @@ impl Mount for DomMount {
         if let Some(old) = c.parent_node() {
             let _ = old.remove_child(c);
         }
+        let inner = p.dyn_ref::<Element>().and_then(Self::inner);
+        let p = inner.as_deref().unwrap_or(p);
         let before = u32::try_from(index)
             .ok()
             .and_then(|i| p.child_nodes().item(i));

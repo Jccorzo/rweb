@@ -17,7 +17,11 @@
 //! image is an `img` whose text is its `alt`, and a box that is a link is an `a` around its
 //! children. So a page's links work without any script. A scroll container is a `div` whose
 //! `overflow` scrolls it, and a list a `div` with the `list` role and the rows it holds, each
-//! saying which of how many it is (`aria-posinset`, `aria-setsize`). A `href` or `src` holds a
+//! saying which of how many it is (`aria-posinset`, `aria-setsize`). The blocks of a text are the
+//! platform's: an article an `article`, an item list a `ul` or `ol` of `li`s, a quote a
+//! `blockquote`, a code block a `pre` around a `code`, a table a `table` (its rows in a `tbody`)
+//! of `tr`s of `th`s and `td`s, a rule an `hr`, and a figure a `figure` whose paragraphs are its
+//! `figcaption`. A `href` or `src` holds a
 //! [`crate::url::Url`], which only a check makes: this module cannot write a URL a reader
 //! would refuse.
 //!
@@ -46,7 +50,9 @@
 use std::fmt::Write as _;
 
 use crate::behaviour::Shortcut;
-use crate::vocab::{Align, Cursor, Element, Flow, Justify, Prop, Role, ScrollAxis, State, Value};
+use crate::vocab::{
+    Align, Cursor, Element, Flow, Justify, Prop, Role, ScrollAxis, State, TextAlign, Value,
+};
 use crate::{Color, Length, NodeId, NodeKind, Props, Tree};
 
 /// The tag of a box's element.
@@ -59,7 +65,7 @@ pub const LEAD_TAG: &str = "input";
 pub const NODE_ATTRIBUTE: &str = "data-rweb-node";
 
 /// The attributes [`shape`] may give an element, in the order it gives them.
-pub const ATTRIBUTES: [&str; 26] = [
+pub const ATTRIBUTES: [&str; 28] = [
     "class",
     "style",
     "data-rweb-id",
@@ -86,6 +92,8 @@ pub const ATTRIBUTES: [&str; 26] = [
     "height",
     "aria-setsize",
     "aria-posinset",
+    "start",
+    "scope",
 ];
 
 /// The attributes [`shape`] may give a lead element, in the order it gives them.
@@ -100,6 +108,9 @@ pub const LEAD_ATTRIBUTES: [&str; 8] = [
     "aria-keyshortcuts",
 ];
 
+/// The attributes [`shape`] may give an inner element, in the order it gives them.
+pub const INNER_ATTRIBUTES: [&str; 1] = ["class"];
+
 /// The attributes that are on or off: [`shape`] gives them an empty value, and HTML writes
 /// them as their names alone.
 pub const BOOLEAN_ATTRIBUTES: [&str; 5] =
@@ -112,8 +123,20 @@ pub enum TextAt {
     Value,
     /// Its `alt` attribute (an image).
     Alt,
-    /// A text node, its only child (a multi-line input, an option, a run of a paragraph).
+    /// A text node, its only child (a multi-line input, an option, a run of a paragraph), or
+    /// its inner element's (a code block).
     Child,
+}
+
+/// An element that the platform wants between a node's element and what the node holds: a code
+/// block's `code`, a table's `tbody` (which an HTML parser makes where it is not written). Like a
+/// lead, it is part of its node's element and has no node id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Inner {
+    /// Its tag.
+    pub tag: &'static str,
+    /// Its attributes, in [`INNER_ATTRIBUTES`] order.
+    pub attrs: Vec<(&'static str, String)>,
 }
 
 /// What a node is in HTML.
@@ -126,6 +149,9 @@ pub struct Shape {
     /// Its lead element's attributes, in [`LEAD_ATTRIBUTES`] order, if it has one: the first
     /// child of its element, before the node's own children or text.
     pub lead: Option<Vec<(&'static str, String)>>,
+    /// The element in its element that holds the node's children or text, if it is not the
+    /// element itself: its only child.
+    pub inner: Option<Inner>,
     /// Where its text goes, for a node whose content is text.
     pub text: Option<TextAt>,
 }
@@ -144,7 +170,17 @@ impl Shape {
 
 /// Whether an element of `tag`, one of this module's, has no content and no end tag.
 pub fn is_void(tag: &str) -> bool {
-    matches!(tag, "input" | "img")
+    matches!(tag, "input" | "img" | "hr")
+}
+
+/// The tag of the [`Inner`] element that an element of `tag`, one of this module's, holds its
+/// children or text in, if it has one.
+pub fn inner_tag(tag: &str) -> Option<&'static str> {
+    match tag {
+        "pre" => Some("code"),
+        "table" => Some("tbody"),
+        _ => None,
+    }
 }
 
 /// What node `id` of `tree` is in HTML (`None` for a node that is text, or not in the tree).
@@ -157,6 +193,7 @@ pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
         tag,
         attrs,
         lead: None,
+        inner: None,
         text: None,
     };
     Some(match node.kind().drawn() {
@@ -211,6 +248,7 @@ pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
                 tag: "input",
                 attrs: a,
                 lead: None,
+                inner: None,
                 text: Some(TextAt::Value),
             }
         }
@@ -221,6 +259,7 @@ pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
                 tag: "textarea",
                 attrs: a,
                 lead: None,
+                inner: None,
                 text: Some(TextAt::Child),
             }
         }
@@ -242,6 +281,7 @@ pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
                 tag: "label",
                 attrs: a,
                 lead: Some(lead),
+                inner: None,
                 text: None,
             }
         }
@@ -257,7 +297,12 @@ pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
             flag(&mut a, "disabled", p.disabled() == Some(true));
             plain("select", a)
         }
-        Some(Element::Paragraph) => plain("p", text_attrs(p, "rweb-text", "margin:0;")),
+        Some(Element::Paragraph) => {
+            // A figure's paragraphs are what it says of itself.
+            let caption = parent.is_some_and(|p| p.kind().drawn() == Some(Element::Figure));
+            let tag = if caption { "figcaption" } else { "p" };
+            plain(tag, text_attrs(p, "rweb-text", written(p)))
+        }
         Some(Element::Heading) => {
             let tag = match p.heading_level() {
                 Some(1) | None => "h1",
@@ -267,19 +312,22 @@ pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
                 Some(5) => "h5",
                 Some(_) => "h6",
             };
-            plain(tag, text_attrs(p, "rweb-heading", "margin:0;"))
+            plain(tag, text_attrs(p, "rweb-heading", written(p)))
         }
-        Some(kind @ (Element::Strong | Element::Emphasis | Element::Code)) => run(
-            match kind {
-                Element::Strong => "strong",
-                Element::Emphasis => "em",
-                _ => "code",
-            },
-            id_attrs(p),
-        ),
+        Some(kind @ (Element::Strong | Element::Emphasis | Element::Code | Element::Struck)) => {
+            run(
+                match kind {
+                    Element::Strong => "strong",
+                    Element::Emphasis => "em",
+                    Element::Code => "code",
+                    _ => "s",
+                },
+                run_attrs(p, "line-through"),
+            )
+        }
         Some(Element::Link) => {
             let mut a = vec![("class", "rweb-link".to_owned())];
-            a.extend(id_attrs(p));
+            a.extend(run_attrs(p, "underline line-through"));
             if let Some(label) = p.label() {
                 a.push(("aria-label", label.to_owned()));
             }
@@ -312,6 +360,7 @@ pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
                 tag: "img",
                 attrs: a,
                 lead: None,
+                inner: None,
                 text: Some(TextAt::Alt),
             }
         }
@@ -344,6 +393,72 @@ pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
             list_role(&mut a, p, "listitem");
             plain(TAG, a)
         }
+        Some(Element::Article) => {
+            let base = "display:flex;flex-direction:column;gap:12px;";
+            plain("article", text_attrs(p, "rweb-article", base))
+        }
+        Some(Element::ItemList) => {
+            let mut a = text_attrs(p, "rweb-items", "margin:0;");
+            if let Some(n) = p.list_start().filter(|n| *n != 1) {
+                a.push(("start", n.to_string()));
+            }
+            plain(if p.list_start().is_some() { "ol" } else { "ul" }, a)
+        }
+        Some(Element::Item) => plain("li", control_attrs(p, "rweb-item", None)),
+        Some(Element::Quote) => {
+            let base = "margin:0;padding-left:16px;border-left:3px solid;\
+                        display:flex;flex-direction:column;gap:12px;";
+            plain("blockquote", text_attrs(p, "rweb-quote", base))
+        }
+        Some(Element::CodeBlock) => {
+            let language = p.language().map(|l| ("class", format!("language-{l}")));
+            Shape {
+                inner: Some(Inner {
+                    tag: "code",
+                    attrs: language.into_iter().collect(),
+                }),
+                text: Some(TextAt::Child),
+                ..plain("pre", text_attrs(p, "rweb-code", "margin:0;overflow:auto;"))
+            }
+        }
+        Some(Element::Table) => Shape {
+            inner: Some(Inner {
+                tag: "tbody",
+                attrs: Vec::new(),
+            }),
+            ..plain(
+                "table",
+                text_attrs(p, "rweb-table", "border-collapse:collapse;"),
+            )
+        },
+        Some(Element::TableRow) => plain("tr", control_attrs(p, "rweb-table-row", None)),
+        Some(Element::TableCell) => {
+            let heads = parent.is_some_and(|r| r.props().header_row() == Some(true));
+            let base = match p.text_align() {
+                Some(TextAlign::Left) => "padding:4px 8px;text-align:left;",
+                Some(TextAlign::Center) => "padding:4px 8px;text-align:center;",
+                Some(TextAlign::Right) => "padding:4px 8px;text-align:right;",
+                None => "padding:4px 8px;",
+            };
+            let mut a = text_attrs(p, "rweb-cell", base);
+            if heads {
+                a.push(("scope", "col".to_owned()));
+            }
+            plain(if heads { "th" } else { "td" }, a)
+        }
+        Some(Element::Rule) => plain("hr", text_attrs(p, "rweb-rule", "margin:0;")),
+        Some(Element::Figure) => plain("figure", text_attrs(p, "rweb-figure", "margin:0;")),
+        Some(Element::Picture) => {
+            let mut a = text_attrs(p, "rweb-picture", "display:block;max-width:100%;");
+            if let Some(src) = p.src() {
+                a.push(("src", src.to_string()));
+            }
+            a.push(("alt", node.text().unwrap_or("").to_owned()));
+            Shape {
+                text: Some(TextAt::Alt),
+                ..plain("img", a)
+            }
+        }
         Some(Element::Option) => {
             let value = p.value().unwrap_or("");
             let list = parent.filter(|l| {
@@ -364,6 +479,7 @@ pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
                     tag: "option",
                     attrs: a,
                     lead: None,
+                    inner: None,
                     text: Some(TextAt::Child),
                 }
             } else {
@@ -379,6 +495,7 @@ pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
                     tag: "label",
                     attrs: control_attrs(p, "rweb-option", None),
                     lead: Some(lead),
+                    inner: None,
                     text: Some(TextAt::Child),
                 }
             }
@@ -398,16 +515,40 @@ fn run(tag: &'static str, attrs: Vec<(&'static str, String)>) -> Shape {
         tag,
         attrs,
         lead: None,
+        inner: None,
         text: Some(TextAt::Child),
     }
 }
 
-/// An inline run's attributes: its author's id. It draws no box, so it has no style.
-fn id_attrs(p: &Props) -> Vec<(&'static str, String)> {
-    p.key()
-        .map(|key| ("data-rweb-id", key.to_owned()))
-        .into_iter()
-        .collect()
+/// An inline run's attributes: what its text is besides what its element says, and its author's
+/// id. It draws no box, so no other style is its own. `struck` is how its element's text is
+/// decorated once it is struck through too.
+fn run_attrs(p: &Props, struck: &str) -> Vec<(&'static str, String)> {
+    let mut style = String::new();
+    if p.bold() == Some(true) {
+        style.push_str("font-weight:700;");
+    }
+    if p.italic() == Some(true) {
+        style.push_str("font-style:italic;");
+    }
+    if p.monospace() == Some(true) {
+        style.push_str("font-family:monospace;");
+    }
+    if p.strikethrough() == Some(true) {
+        let _ = write!(style, "text-decoration:{struck};");
+    }
+    let style = (!style.is_empty()).then_some(("style", style));
+    let key = p.key().map(|key| ("data-rweb-id", key.to_owned()));
+    style.into_iter().chain(key).collect()
+}
+
+/// What makes the platform's paragraph or heading look as the view format says.
+fn written(p: &Props) -> &'static str {
+    if p.as_written() == Some(true) {
+        "margin:0;white-space:pre-wrap;"
+    } else {
+        "margin:0;"
+    }
 }
 
 /// The key that activates the node, for a page read aloud. Which key `secondary-` is depends on
@@ -607,6 +748,12 @@ pub fn affected(prop: Prop) -> &'static [&'static str] {
         Prop::RowIndex => &["aria-posinset"],
         // A list's rows say it; about how high they are is for a reader that leaves room.
         Prop::TotalRows | Prop::RowHeight => &[],
+        Prop::ListStart => &["start"],
+        // Its inner element's.
+        Prop::Language => &["class"],
+        // An article's title is its page's, and a header row's cells say that they head columns:
+        // see [`retags_children`].
+        Prop::Title | Prop::HeaderRow => &[],
         _ => &["style"],
     }
 }
@@ -614,7 +761,19 @@ pub fn affected(prop: Prop) -> &'static [&'static str] {
 /// Whether a change to property `prop` changes the tag of the node's element: a DOM replaces
 /// the element, keeping its children.
 pub fn retags(prop: Prop) -> bool {
-    prop == Prop::HeadingLevel
+    matches!(prop, Prop::HeadingLevel | Prop::ListStart)
+}
+
+/// Whether a change to property `prop` changes the tags of the elements of the node's children: a
+/// table's row that becomes its header, or no longer is.
+pub fn retags_children(prop: Prop) -> bool {
+    prop == Prop::HeaderRow
+}
+
+/// Whether the tag of the element of a node drawn as `element` depends on what the node is in (a
+/// caption, a cell of a header): a DOM replaces the element of one that moves to another parent.
+pub fn tag_by_parent(element: Option<Element>) -> bool {
+    matches!(element, Some(Element::Paragraph | Element::TableCell))
 }
 
 /// The inline style of a box with properties `p`: one declaration group per property, in tag
@@ -869,6 +1028,15 @@ pub fn tree(tree: &Tree) -> String {
                 if shape.is_void() {
                     continue;
                 }
+                open.push((depth, shape.tag));
+                if let Some(inner) = &shape.inner {
+                    start_tag_named(
+                        &mut out,
+                        inner.tag,
+                        inner.attrs.iter().map(|(n, v)| (*n, v.as_str())),
+                    );
+                    open.push((depth, inner.tag));
+                }
                 if shape.text == Some(TextAt::Child) {
                     let t = node.text().unwrap_or("");
                     // An HTML parser drops a line break right after `<textarea>`.
@@ -877,7 +1045,6 @@ pub fn tree(tree: &Tree) -> String {
                     }
                     text(&mut out, t);
                 }
-                open.push((depth, shape.tag));
             }
         }
     }

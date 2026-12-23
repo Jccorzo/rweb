@@ -29,7 +29,7 @@ impl NodeId {
     }
 
     /// The id numbered after `last`, or the first one.
-    pub(crate) fn after(last: Option<Self>) -> Self {
+    pub fn after(last: Option<Self>) -> Self {
         Self(last.map_or(NonZeroU32::MIN, |n| n.0.saturating_add(1)))
     }
 }
