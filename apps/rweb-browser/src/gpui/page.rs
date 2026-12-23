@@ -477,87 +477,11 @@ impl Page<'_> {
                     .child(SharedString::from(t.to_owned()))
                     .into_any_element(),
             ),
-            Draw::Picture { style, src, alt } => {
-                let name = n.props().label().unwrap_or(alt);
-                let mut d = styled(div(), &style)
-                    .id(element_id(n, id))
-                    .test_support()
-                    .max_w_full();
-                if !name.is_empty() {
-                    d = d
-                        .role(Role::Image)
-                        .aria_label(SharedString::from(name.to_owned()));
-                }
-                let d = in_states(d, &looks, false);
-                out.push(match src.map(|src| self.drawn.images.look(src)) {
-                    Some(Look::Pixels(image)) => d
-                        .child(img(image).max_w_full().id("rweb-pixels").test_support())
-                        .into_any_element(),
-                    // Its room is not known: its text has it until its bytes are there.
-                    Some(Look::Coming | Look::Alt) | None => d
-                        .child(
-                            div()
-                                .id("rweb-alt")
-                                .test_support()
-                                .child(SharedString::from(alt.to_owned())),
-                        )
-                        .into_any_element(),
-                });
-            }
-            Draw::Code(style, code) => {
-                let view = TextView::new(self.drawn.texts, None, [(code, text_style::CODE)]);
-                let mut d = styled(div(), &style)
-                    .id(element_id(n, id))
-                    .test_support()
-                    .role(Role::Code)
-                    .aria_label(SharedString::from(
-                        n.props().label().unwrap_or(code).to_owned(),
-                    ))
-                    .px(px(10.))
-                    .py(px(8.))
-                    .rounded(px(4.));
-                if style.background.is_none() {
-                    d = d.bg(rgba(0xf4f4_f5ff));
-                }
-                out.push(in_states(d.child(view), &looks, false).into_any_element());
-            }
-            Draw::Items { style, start } => {
-                let mut items = Vec::with_capacity(n.children().len());
-                let mut index = 0;
-                for &c in n.children() {
-                    if self.frame.hides(c) {
-                        continue;
-                    }
-                    let mut item = Vec::with_capacity(1);
-                    self.node(tree, c, &mut item);
-                    if !tree
-                        .get(c)
-                        .is_some_and(|c| matches!(draw(c), Draw::Item(_)))
-                    {
-                        items.extend(item);
-                        continue;
-                    }
-                    let mark = SharedString::from(item_mark(start, index));
-                    index += 1;
-                    let row = div()
-                        .id(ElementId::NamedInteger(
-                            "rweb-item".into(),
-                            u64::from(c.get()),
-                        ))
-                        .role(Role::ListItem)
-                        .flex()
-                        .flex_row()
-                        .gap(px(8.))
-                        .child(div().flex_none().min_w(px(14.)).child(mark))
-                        .child(div().flex_1().min_w_0().children(item));
-                    items.push(row.into_any_element());
-                }
-                let d = self
-                    .block(n, id, &style, Role::List)
-                    .pl(px(10.))
-                    .children(items);
-                out.push(in_states(d, &looks, false).into_any_element());
-            }
+            // The blocks of a text are drawn by functions of their own, so that this one, which
+            // calls itself for each level of a page, stays small on the stack.
+            Draw::Picture { style, src, alt } => out.push(self.picture(n, id, &style, src, alt)),
+            Draw::Code(style, code) => out.push(self.code_block(n, id, &style, code)),
+            Draw::Items { style, start } => out.push(self.items(tree, n, id, &style, start)),
             Draw::Item(style) => {
                 let mut kids = Vec::with_capacity(n.children().len());
                 children(&mut kids);
@@ -566,45 +490,10 @@ impl Page<'_> {
             Draw::Quote(style) => {
                 let mut kids = Vec::with_capacity(n.children().len());
                 children(&mut kids);
-                let mut d = self
-                    .block(n, id, &style, Role::Blockquote)
-                    .border_l(px(3.))
-                    .pl(px(12.))
-                    .children(kids);
-                if style.border_color.is_none() {
-                    d = d.border_color(rgba(LINE));
-                }
-                out.push(in_states(d, &looks, false).into_any_element());
+                out.push(self.quote(n, id, &style, kids));
             }
-            Draw::Table(style) => {
-                let columns = columns(tree, n);
-                let mut rows = Vec::with_capacity(n.children().len());
-                for &c in n.children() {
-                    match tree.get(c).map(|row| (row, draw(row))) {
-                        Some((row, Draw::TableRow { style, header })) => {
-                            rows.push(self.table_row(tree, row, c, &style, header, columns));
-                        }
-                        _ => self.node(tree, c, &mut rows),
-                    }
-                }
-                let d = self
-                    .block(n, id, &style, Role::Table)
-                    .border(px(1.))
-                    .border_color(rgba(LINE))
-                    .children(rows);
-                out.push(in_states(d, &looks, false).into_any_element());
-            }
-            Draw::Rule(style) => {
-                let d = self
-                    .block(n, id, &style, Role::Splitter)
-                    .my(px(12.))
-                    .h(px(1.));
-                let d = match style.background {
-                    None => d.bg(rgba(LINE)),
-                    Some(_) => d,
-                };
-                out.push(in_states(d, &looks, false).into_any_element());
-            }
+            Draw::Table(style) => out.push(self.table(tree, n, id, &style)),
+            Draw::Rule(style) => out.push(self.rule(n, id, &style)),
             // Drawn by their table; neither can be anywhere else in a tree.
             Draw::TableRow { .. } | Draw::Cell { .. } => children(out),
             Draw::Children => children(out),
@@ -1051,6 +940,141 @@ impl Page<'_> {
         .child(view)
     }
 
+    /// Picture `id`: its pixels, or its text as long as they are not there.
+    fn picture(
+        &self,
+        n: &Node,
+        id: NodeId,
+        style: &BoxStyle,
+        src: Option<&str>,
+        alt: &str,
+    ) -> AnyElement {
+        let name = n.props().label().unwrap_or(alt);
+        let mut d = styled(div(), style)
+            .id(element_id(n, id))
+            .test_support()
+            .max_w_full();
+        if !name.is_empty() {
+            d = d
+                .role(Role::Image)
+                .aria_label(SharedString::from(name.to_owned()));
+        }
+        let d = in_states(d, &StateLooks::of(n), false);
+        match src.map(|src| self.drawn.images.look(src)) {
+            Some(Look::Pixels(image)) => d
+                .child(img(image).max_w_full().id("rweb-pixels").test_support())
+                .into_any_element(),
+            // Its room is not known: its text has it until its bytes are there.
+            Some(Look::Coming | Look::Alt) | None => d
+                .child(
+                    div()
+                        .id("rweb-alt")
+                        .test_support()
+                        .child(SharedString::from(alt.to_owned())),
+                )
+                .into_any_element(),
+        }
+    }
+
+    /// Code block `id`, its text as it is written.
+    fn code_block(&self, n: &Node, id: NodeId, style: &BoxStyle, code: &str) -> AnyElement {
+        let view = TextView::new(self.drawn.texts, None, [(code, text_style::CODE)]);
+        let mut d = styled(div(), style)
+            .id(element_id(n, id))
+            .test_support()
+            .role(Role::Code)
+            .aria_label(SharedString::from(
+                n.props().label().unwrap_or(code).to_owned(),
+            ))
+            .px(px(10.))
+            .py(px(8.))
+            .rounded(px(4.));
+        if style.background.is_none() {
+            d = d.bg(rgba(0xf4f4_f5ff));
+        }
+        in_states(d.child(view), &StateLooks::of(n), false).into_any_element()
+    }
+
+    /// Item list `id`, counted from `start` or with bullets.
+    fn items(
+        &self,
+        tree: &Tree,
+        n: &Node,
+        id: NodeId,
+        style: &BoxStyle,
+        start: Option<u32>,
+    ) -> AnyElement {
+        let mut items = Vec::with_capacity(n.children().len());
+        let mut index = 0;
+        for &c in n.children() {
+            if self.frame.hides(c) {
+                continue;
+            }
+            let mut item = Vec::with_capacity(1);
+            self.node(tree, c, &mut item);
+            if !tree
+                .get(c)
+                .is_some_and(|c| matches!(draw(c), Draw::Item(_)))
+            {
+                items.extend(item);
+                continue;
+            }
+            let mark = SharedString::from(item_mark(start, index));
+            index += 1;
+            items.push(marked(c, mark, item));
+        }
+        let d = self
+            .block(n, id, style, Role::List)
+            .pl(px(10.))
+            .children(items);
+        in_states(d, &StateLooks::of(n), false).into_any_element()
+    }
+
+    /// Quote `id` around `kids`.
+    fn quote(&self, n: &Node, id: NodeId, style: &BoxStyle, kids: Vec<AnyElement>) -> AnyElement {
+        let mut d = self
+            .block(n, id, style, Role::Blockquote)
+            .border_l(px(3.))
+            .pl(px(12.))
+            .children(kids);
+        if style.border_color.is_none() {
+            d = d.border_color(rgba(LINE));
+        }
+        in_states(d, &StateLooks::of(n), false).into_any_element()
+    }
+
+    /// Table `id`, as wide as its longest row.
+    fn table(&self, tree: &Tree, n: &Node, id: NodeId, style: &BoxStyle) -> AnyElement {
+        let columns = columns(tree, n);
+        let mut rows = Vec::with_capacity(n.children().len());
+        for &c in n.children() {
+            match tree.get(c).map(|row| (row, draw(row))) {
+                Some((row, Draw::TableRow { style, header })) => {
+                    rows.push(self.table_row(tree, row, c, &style, header, columns));
+                }
+                _ => self.node(tree, c, &mut rows),
+            }
+        }
+        let d = self
+            .block(n, id, style, Role::Table)
+            .border(px(1.))
+            .border_color(rgba(LINE))
+            .children(rows);
+        in_states(d, &StateLooks::of(n), false).into_any_element()
+    }
+
+    /// Rule `id`: a line across.
+    fn rule(&self, n: &Node, id: NodeId, style: &BoxStyle) -> AnyElement {
+        let mut d = self
+            .block(n, id, style, Role::Splitter)
+            .my(px(12.))
+            .h(px(1.));
+        if style.background.is_none() {
+            d = d.bg(rgba(LINE));
+        }
+        in_states(d, &StateLooks::of(n), false).into_any_element()
+    }
+
     /// Block `id` of a text, a `role` to assistive technology.
     fn block(
         &self,
@@ -1385,6 +1409,22 @@ impl NodeFocus {
 fn focus_ring(s: StyleRefinement) -> StyleRefinement {
     let ring = BoxShadow::new(px(0.), px(0.), rgba(0x2f6f_ebff).into()).spread_radius(px(2.));
     s.bg(rgba(0xdbe9_ffff)).shadow(vec![ring])
+}
+
+/// Item `id` of a list: its mark, then what is in it.
+fn marked(id: NodeId, mark: SharedString, item: Vec<AnyElement>) -> AnyElement {
+    div()
+        .id(ElementId::NamedInteger(
+            "rweb-item".into(),
+            u64::from(id.get()),
+        ))
+        .role(Role::ListItem)
+        .flex()
+        .flex_row()
+        .gap(px(8.))
+        .child(div().flex_none().min_w(px(14.)).child(mark))
+        .child(div().flex_1().min_w_0().children(item))
+        .into_any_element()
 }
 
 /// `d` as it looks under the pointer and pressed, and while the user cannot use it: what the page
