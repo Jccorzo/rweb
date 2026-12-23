@@ -534,19 +534,25 @@ impl DocIndex {
 
     /// The URLs of the images the blocks show, each once, in order.
     pub fn image_sources(&self) -> Vec<String> {
-        let mut seen = HashSet::new();
         let mut out = Vec::new();
-        for b in &self.blocks {
+        self.add_image_sources(0, &mut out);
+        out
+    }
+
+    /// Adds the URLs of the images that the blocks from `from` on show to `out`, those it lacks,
+    /// in order.
+    pub fn add_image_sources(&self, from: usize, out: &mut Vec<String>) {
+        let mut seen: HashSet<String> = out.iter().cloned().collect();
+        for b in self.blocks.iter().skip(from) {
             for s in &b.segments {
                 if let SegmentKind::ImageAlt { src } = s.kind
                     && let Some(url) = b.links.get(src as usize)
-                    && seen.insert(url.as_str())
+                    && seen.insert(url.clone())
                 {
                     out.push(url.clone());
                 }
             }
         }
-        out
     }
 
     /// Bytes held.

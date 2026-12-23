@@ -109,7 +109,7 @@ use rweb_runtime::ahead::{Held, HeldPage};
 use rweb_runtime::caps::{Ask, GrantScope, Prompt};
 use rweb_runtime::guest::{GuestPage, GuestPageInfo};
 use rweb_runtime::nav::{NavTarget, parse_url};
-use rweb_runtime::tab::{HeldRuns, NoGuest, TabError, TabState, View};
+use rweb_runtime::tab::{Growth, HeldRuns, NoGuest, TabError, TabState, View};
 use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{Diagnostic, PageId, Runtime, TabContext, TabHandle, TabId};
 use rweb_view::behaviour::Keystroke;
@@ -284,6 +284,9 @@ impl LoadState {
 pub enum PageOutput {
     /// A document page's document, as the server sent it.
     Document(rweb::doc::Document),
+    /// The document page whoever draws has a part of already ([`BrowserTab::render_after`]): the
+    /// blocks after that part, none when nothing came.
+    More(Vec<rweb::doc::DocBlock>),
     /// A scene page's scene, as the server sent it.
     Scene(Box<rweb::scene::Scene3dDesc>),
     /// An interactive page's view tree: its guest's last frame, or the server's first frame.
@@ -294,6 +297,7 @@ impl std::fmt::Debug for PageOutput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Document(d) => f.debug_tuple("Document").field(d).finish(),
+            Self::More(blocks) => f.debug_tuple("More").field(blocks).finish(),
             Self::Scene(s) => f.debug_tuple("Scene").field(s).finish(),
             Self::Element(_) => f.write_str("Element(..)"),
         }
@@ -383,8 +387,9 @@ pub struct Nav {
 struct Progressing {
     handle: TabHandle,
     guest: Option<Rc<RefCell<GuestCell>>>,
-    /// The runtime tab's state and the guest cell's version last told of ([`Nav::changed`]).
-    seen: Cell<(&'static str, u64)>,
+    /// How often the runtime tab had moved, and the guest cell's version, when last told of
+    /// ([`Nav::changed`]).
+    seen: Cell<(u64, u64)>,
 }
 
 impl Progressing {
@@ -397,15 +402,15 @@ impl Progressing {
         }
     }
 
-    fn now(handle: &TabHandle, guest: Option<&RefCell<GuestCell>>) -> (&'static str, u64) {
+    fn now(handle: &TabHandle, guest: Option<&RefCell<GuestCell>>) -> (u64, u64) {
         let version = guest.map_or(0, |g| g.borrow().version());
-        (handle.state_name(), version)
+        (handle.borrow().moves(), version)
     }
 
     /// Resolves once either is not what was seen, which it then is.
     async fn changed(&self) {
-        let (state, version) = self.seen.get();
-        let mut tab = std::pin::pin!(self.handle.wait_until(|s| s.name() != state));
+        let (moves, version) = self.seen.get();
+        let mut tab = std::pin::pin!(self.handle.moved(moves));
         std::future::poll_fn(|cx| {
             let tab = tab.as_mut().poll(cx).is_ready();
             let guest = self
@@ -433,10 +438,11 @@ impl std::fmt::Debug for Nav {
 }
 
 impl Nav {
-    /// Resolves when the runtime tab's state changed (fetching → awaiting input → …), or its
-    /// guest's: the window redraws the progress then. It tells of every change since the last
-    /// time it resolved (at first, since the navigation began), once, whether somebody waited
-    /// when it was made or not. Never resolves for a navigation with no runtime tab.
+    /// Resolves when the runtime tab moved (fetching → awaiting input → …, or more of a page that
+    /// arrives in parts came), or its guest: the window redraws then. It tells of every change
+    /// since the last time it resolved (at first, since the navigation began), once, whether
+    /// somebody waited when it was made or not. Never resolves for a navigation with no runtime
+    /// tab.
     pub fn changed(&self) -> impl Future<Output = ()> + use<> {
         let progress = self.progress.clone();
         async move {
@@ -763,8 +769,19 @@ impl BrowserTab {
                     progress: Progress::GuestStart,
                 },
             },
-            // A document or scene page drawn from its data.
-            TabState::Ready { .. } => LoadState::Ready { address },
+            // A document or scene page drawn from its data: all of it, or the first part of it.
+            TabState::Ready { .. } => match tab.growth() {
+                Some(Growth::Growing(_)) => LoadState::Loading {
+                    address,
+                    progress: Progress::Rest,
+                },
+                Some(Growth::Cut(why)) => LoadState::Failed {
+                    address,
+                    error: TabError::Cut(why.clone()),
+                    last_good: true,
+                },
+                Some(Growth::Whole) | None => LoadState::Ready { address },
+            },
             // A page that came with no guest module shows its frame fetched ahead, if any.
             TabState::Failed {
                 error: error @ TabError::NoGuest(_),
@@ -925,7 +942,8 @@ impl BrowserTab {
         self.hidden
     }
 
-    /// Whether the page shown is all here: its data is, or its guest is no longer on its way.
+    /// Whether the page shown is all here: its data is (or no more of it comes), or its guest is
+    /// no longer on its way.
     /// Its links may be fetched ahead then.
     pub fn is_settled(&self) -> bool {
         let Some(t) = self.runtime_tab() else {
@@ -937,7 +955,7 @@ impl BrowserTab {
                 .guest_phase()
                 .or_else(|| self.guest_progress())
                 .is_some_and(|p| !p.pending()),
-            state => state.is_loaded(),
+            state => state.is_loaded() && !tab.is_growing(),
         }
     }
 
@@ -1734,6 +1752,13 @@ impl BrowserTab {
     /// Renders the page: what the page area shows. A panic closes the runtime tab (see the
     /// module documentation).
     pub fn render(&mut self) -> PageView {
+        self.render_after(None)
+    }
+
+    /// [`BrowserTab::render`] for whoever drew document page `have`, or the first blocks of it: that
+    /// page of that runtime tab, and how many. While it is what the tab shows, the output is
+    /// [`PageOutput::More`]: what is new of it costs what came, not what is there.
+    pub fn render_after(&mut self, have: Option<(TabId, PageId, usize)>) -> PageView {
         if let Slot::Open(_) = &self.slot {
             // A document or scene fetched ahead shows until the load has the page.
             let held = self.guest.borrow().data_shown();
@@ -1748,7 +1773,7 @@ impl BrowserTab {
                         banner: None,
                     };
                 }
-                let view = self.render_runtime();
+                let view = self.render_runtime(None);
                 self.take_over_by_load(&view);
                 return view;
             }
@@ -1768,7 +1793,7 @@ impl BrowserTab {
                         banner: None,
                     };
                 }
-                let view = self.render_runtime();
+                let view = self.render_runtime(None);
                 self.take_over_by_load(&view);
                 return view;
             }
@@ -1797,7 +1822,7 @@ impl BrowserTab {
                 return self.render_guest();
             }
         }
-        self.render_runtime()
+        self.render_runtime(have)
     }
 
     /// Whether the runtime tab's load failed because the page came with no guest module it
@@ -1832,6 +1857,11 @@ impl BrowserTab {
     fn runtime_failed(&self) -> bool {
         self.runtime_tab()
             .is_some_and(|t| matches!(t.borrow().state(), TabState::Failed { .. }))
+    }
+
+    /// Whether the rest of the page shown is arriving.
+    pub fn is_growing(&self) -> bool {
+        self.runtime_tab().is_some_and(|t| t.borrow().is_growing())
     }
 
     /// Whether the runtime tab is loading a page (or holds one for its guest).
@@ -1874,8 +1904,9 @@ impl BrowserTab {
         );
     }
 
-    /// What the runtime tab shows: a document or a scene, or why not.
-    fn render_runtime(&mut self) -> PageView {
+    /// What the runtime tab shows: a document (or what is new of the one in `have`) or a scene, or
+    /// why not.
+    fn render_runtime(&mut self, have: Option<(TabId, PageId, usize)>) -> PageView {
         let result = match &mut self.slot {
             Slot::Empty => return PageView::Blank,
             Slot::Crashed { reason } => return PageView::Crashed(reason.clone()),
@@ -1897,7 +1928,19 @@ impl BrowserTab {
                     loading: w.phase != WebPhase::Loaded,
                 };
             }
-            Slot::Open(t) => catch_unwind(AssertUnwindSafe(|| t.view())),
+            Slot::Open(t) => {
+                if let Some((tab, page, blocks)) = have
+                    && tab == t.context().tab
+                    && let Some(new) = t.borrow().grown(page, blocks)
+                {
+                    return PageView::Page {
+                        page,
+                        output: PageOutput::More(new.blocks),
+                        banner: new.banner,
+                    };
+                }
+                catch_unwind(AssertUnwindSafe(|| t.view()))
+            }
         };
         let view = match result {
             Ok(v) => v,
@@ -2427,7 +2470,7 @@ impl BrowserTab {
         let t = self.runtime_tab()?;
         let instance = t.borrow();
         let page = match instance.state() {
-            TabState::Held { page, .. } => *page,
+            TabState::Held { page, .. } | TabState::Ready { page } => *page,
             _ => instance.current_page()?,
         };
         Some((t.context().tab, page))
@@ -2880,14 +2923,7 @@ fn not_interactive(why: &Inert) -> TabError {
 fn loaded_page(h: &TabHandle) -> Option<(PageId, Option<String>)> {
     let runtime = h.borrow();
     match runtime.state() {
-        TabState::Ready { page } => {
-            let (entries, cursor) = runtime.history();
-            let landed = cursor
-                .and_then(|c| entries.get(c))
-                .filter(|e| e.page == Some(*page))
-                .map(|e| e.path.clone());
-            Some((*page, landed))
-        }
+        TabState::Ready { page } => Some((*page, runtime.data_page(*page).map(|p| p.path.clone()))),
         TabState::Held { page, held, .. } => Some((*page, Some(held.path.clone()))),
         _ => None,
     }

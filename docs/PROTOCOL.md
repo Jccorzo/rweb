@@ -31,8 +31,8 @@ Negotiation follows RFC 9110. Each representation gets the quality (`q`, default
 specific media range that matches it (`type/subtype` over `type/*` over `*/*`; of several
 equally specific ones, the last); a range whose `q` is not a valid qvalue (`0`, `1`, `0.`,
 `0.d`, `0.dd`, `0.ddd`, `1.`, `1.0`, `1.00`, `1.000`) is ignored; type and subtype compare
-case-insensitively (ASCII); parameters other than `q` are ignored, except `frames` on the frame
-stream's own media type (below), which never changes what is picked. The highest non-zero quality
+case-insensitively (ASCII); parameters other than `q` are ignored, except `frames` and `level` on
+the frame stream's own media type (below), which never change what is picked. The highest non-zero quality
 wins. On equal quality, the representation matched by the more specific range wins, then the
 earlier of HTML, Markdown, frame stream. Several `Accept` headers are one list, joined with
 `, `; one whose value is not visible ASCII (spaces and tabs allowed) leaves the request as if it
@@ -48,6 +48,14 @@ A client that does not want to decompress a stream's frames itself asks for them
 gave the frame stream its quality, when that range names the type in full (never from `*/*` or
 `application/*`); its name and its value compare case-insensitively (ASCII), of several the last
 counts, and any other value is as none. Section 4.11 says what the stream is then.
+
+A client says which level of the view vocabulary it reads (`docs/VIEW.md`, section 12) the same
+way: `Accept: application/x-rweb-frame;level=6`, one to nine decimal digits, read where `frames` is
+read; of several the last counts, and any other value is as none. A server sends a document page as
+content (section 4.12) only to a client whose level is 6 or more. To any other it sends what it
+always did (section 4.9). Nothing else of a stream depends on it: a page's view frames are the same
+at every level, and an older reader draws the fallback of what it does not know. A server that does
+not know the parameter ignores it.
 
 Every page response carries `Vary: Accept, X-Rweb-Mode, X-Rweb-Purpose, X-Rweb-Guests`: the
 body depends on all four (the last three only for frame streams, which a server may decline
@@ -194,6 +202,10 @@ as `\uXXXX`, so no value can close the element. The shell reads the page's modul
 from here. Module scripts run after the document is parsed, so the boot data is there when the
 shell starts.
 
+The HTML of a long document page is sent as its frame stream is (section 4.12): the head and the
+first blocks are written to the connection before the rest is made. Such an answer has no
+`Content-Length`.
+
 Every other page has no script at all: documents, scenes, interactive pages that nothing runs,
 error pages, and every page of a server without a shell.
 With or without the shell, the page's HTML is complete without scripting.
@@ -267,8 +279,8 @@ Stream flags:
 | Bit | Name | Meaning |
 |---|---|---|
 | 0..3 | retired | Major 1's code flags (section 5). Must be 0; a reader refuses a stream that sets one. |
-| 4 | `FRAME_ONLY` | The stream is a route header and at most the page's first frame, or its document or scene (section 4.8): no guest frames. |
-| 5 | `PAGE_DATA` | The stream is a route header and the page's document or scene (section 4.9): no guest frames. |
+| 4 | `FRAME_ONLY` | The stream is a route header and at most the page's first frame, or its document, its scene or the first of its content (section 4.8): no guest frames. |
+| 5 | `PAGE_DATA` | The stream is a route header and the page's document, scene (section 4.9) or content (section 4.12): no guest frames. |
 | 6..7 | reserved | Must be 0; a reader refuses a stream that sets one. |
 
 At most one of `FRAME_ONLY` and `PAGE_DATA` is set: a reader refuses a stream that sets both. A
@@ -305,6 +317,9 @@ arrive.
 | `0x47` | `FIRST_FRAME` | no | what `FIRST_FRAME_ZSTD` carries, as it is (4.11) |
 | `0x48` | `DOCUMENT` | no | what `DOCUMENT_ZSTD` carries, as it is (4.11) |
 | `0x49` | `SCENE` | no | what `SCENE_ZSTD` carries, as it is (4.11) |
+| `0x4A` | `CONTENT_ZSTD` | zstd | some of a document page's content, as view snapshots (4.12) |
+| `0x4B` | `CONTENT` | no | what `CONTENT_ZSTD` carries, as it is (4.11) |
+| `0x4C` | `CONTENT_END` | no | nothing: the content before it is all of the page (4.12) |
 | `0x7F` | `SERVER_ERROR` | no | server error (4.6) |
 
 Kinds `0x02` to `0x05` are retired (section 5). Unknown kinds in `0x40..=0x7E` are optional
@@ -353,18 +368,23 @@ A stream moves through these phases; a frame not allowed in the current phase is
 | unannounced | `FIRST_FRAME_ZSTD` | framed |
 | framed | `SERVER_PAGE` | tail |
 | awaiting frame (`FRAME_ONLY`) | `FIRST_FRAME_ZSTD`, `DOCUMENT_ZSTD`, `SCENE_ZSTD` | tail |
+| awaiting frame (`FRAME_ONLY`) | `CONTENT_ZSTD` | begun |
+| begun | `CONTENT_END` | tail |
 | awaiting data (`PAGE_DATA`) | `DOCUMENT_ZSTD`, `SCENE_ZSTD` | tail |
+| awaiting data (`PAGE_DATA`), growing | `CONTENT_ZSTD` | growing |
+| growing | `CONTENT_END` | tail |
 | tail | nothing but ignorable kinds | |
 | failed | nothing | |
 
-`FIRST_FRAME`, `DOCUMENT` and `SCENE` are allowed where the compressed kind that carries the same
-is, in its place, and lead where it leads: a stream holds one of the two at most.
+`FIRST_FRAME`, `DOCUMENT`, `SCENE` and `CONTENT` are allowed where the compressed kind that carries
+the same is, in its place, and lead where it leads.
 
 `SERVER_ERROR` is allowed in every phase except failed, and moves to failed: it may replace any
 frame, and nothing follows it. A stream may end only in tail, failed, unannounced, framed or
-(`FRAME_ONLY`) awaiting frame; ending anywhere else (or inside a frame) is a truncated stream. In particular a
+(`FRAME_ONLY`) awaiting frame or begun; ending anywhere else (or inside a frame) is a truncated stream. In particular a
 stream that announced a module is truncated without its `GUEST_INPUT`, and one whose
-announcement promised the module's bytes is truncated without them. The reference encoder
+announcement promised the module's bytes is truncated without them; and a page-data stream that
+sent content is truncated without its `CONTENT_END`, however whole its last frame is. The reference encoder
 follows the same table, so a stream it writes is one its decoder reads.
 
 ### 4.4 Route header
@@ -481,7 +501,8 @@ In a full stream the server sends it after the route header and before `GUEST_IN
 `FRAME_ONLY` flag: the route header, then the page's frame, if it has one, and nothing else: no
 `GUEST_MODULE`, no `GUEST_INPUT`. An interactive page's
 frame is its first frame; a document page's is its `DOCUMENT_ZSTD` and a 3D page's its
-`SCENE_ZSTD` (section 4.9). A page whose render fails ends after the route header; a loader
+`SCENE_ZSTD` (section 4.9), or, for a client that takes content, the first `CONTENT_ZSTD` of a
+document page, with a `CONTENT_END` after it when that is all of it (section 4.12). A page whose render fails ends after the route header; a loader
 that fails sends its `SERVER_ERROR` instead of the frame. The flag tells the server's logs and a reader that this is
 not a load. Nothing with a side effect runs beyond the loader.
 
@@ -507,7 +528,8 @@ ROUTE_HEADER      the route and the capabilities
 DOCUMENT_ZSTD     or SCENE_ZSTD: the page's value
 ```
 
-and nothing else: no guest frames. Nothing is sent before the loader has finished and the page
+and nothing else: no guest frames. A document page sends its content instead (section 4.12) to a
+client that says it reads it (section 1). Nothing is sent before the loader has finished and the page
 has rendered. A loader that fails gets a stream holding its `SERVER_ERROR` alone (no flag), and
 so does a page whose render fails (a route value that does not parse as the page takes it, a
 panic): `500`, with a generic message. A frame-only request for such a page gets its value in a
@@ -522,7 +544,16 @@ reader bounds nesting at 192 levels and the number of values at the frame limit,
 trailing bytes.
 
 The size of each data frame is recorded as a first frame's is: raw and compressed, against the
-same first-flight budget, and never enforced. A long document is not split.
+same first-flight budget, and never enforced. A document sent as its value is not split, however
+long.
+
+**When `DOCUMENT_ZSTD` can be retired.** Two readers still need it. One is a client that does not
+name a level of 6 or more: every client from before content frames. The other is any client, for a
+document that is past what a reader takes as content (section 4.12). The kind, and its plain twin,
+can go when both have: with the next protocol major, whose clients all read content, once a server
+answers a document past those limits with an error or splits it over pages. Until then a server
+sends it and a reader reads it. Retiring it takes the postcard encoding of `Document` out of the
+protocol, the last page value but the scene that only one language writes.
 
 ### 4.10 Server-driven page
 
@@ -560,10 +591,10 @@ frame, no token, and no instance is made.
 
 A client that asked for plain frames (`frames=plain`, section 1) gets a stream with no compressed
 payload in it: the page's first frame comes in a `FIRST_FRAME`, a document or a scene in a
-`DOCUMENT` or a `SCENE`, each holding exactly the bytes its compressed twin decompresses to, and a
+`DOCUMENT` or a `SCENE`, its content in `CONTENT` frames, each holding exactly the bytes its compressed twin decompresses to, and a
 guest module's bytes never come in the stream (`X-Rweb-Guests` is checked and otherwise ignored):
 the module is at its address, section 3.4. Nothing else of the stream differs. A server sends the
-three kinds only to a client that asked: one that did not know them would skip them.
+four kinds only to a client that asked: one that did not know them would skip them.
 
 What is worth compressing is compressed by HTTP instead, for the client's HTTP to undo: a server
 may give the answer a `Content-Encoding` the request's `Accept-Encoding` takes, as long as that
@@ -578,6 +609,75 @@ A client that asked for plain frames because it can read no other must be ready 
 not show such a page, and when the stream names an instance (section 4.10) it tells the server that
 it leaves it, as it would on leaving the page. The wasm shell then keeps the page the HTML showed,
 with a notice that it could not start.
+
+### 4.12 Content
+
+A document page is something to read: it has no state, no events and no code. To a client that
+reads the elements of a text (section 1) it travels as view trees, in as many frames as it takes:
+
+```text
+ROUTE_HEADER      the route and the capabilities
+CONTENT_ZSTD      the article itself, and its first blocks (docs/VIEW.md, section 19)
+CONTENT_ZSTD      more blocks, which follow those; any number of these
+CONTENT_END       that was all
+```
+
+Any language can write it: `docs/VIEW.md` says what the tree holds (section 19), and nothing in it
+is the encoding of one SDK's type. The kinds say that the page is content: no module comes, no
+instance is made on the server, and a client draws the page with what it draws texts with, not as an
+interactive page.
+
+**A frame's payload** is one or more view snapshot batches, each after its length in bytes (unsigned
+LEB128, as in `docs/VIEW.md`), to the payload's end. Each is a tree of its own whose root is an
+`article`. The first of the first frame is the page's article: its properties (the title) are the
+page's, and it may be empty. Every other holds at least one block, and what its article itself says
+is not read. The page is the blocks of all of them, one after another. The reference servers write
+the page's article without a block, and then one article for each block:
+
+```text
+ROUTE_HEADER
+CONTENT_ZSTD      article (title)  |  article: heading  |  article: paragraph
+CONTENT_ZSTD      article: paragraph  |  article: table  |  article: paragraph
+CONTENT_END
+```
+
+So the nodes of a block have the same numbers wherever the block is, and nothing in one frame says a
+number that depends on another. That is what makes a long text small: two paragraphs differ by their
+words, and not by a number in each of their records, which no compressor finds twice.
+
+**The first frame** holds the article and as many whole blocks as fit in the first flight, so that a
+client draws a screen of the page from what arrives before it could have asked for more. A server
+writes it to the connection before it waits for, or works on, the rest. The reference servers keep
+its payload under the first-flight budget less room for the headers; one block that takes more than
+that goes alone, whole: a page is only ever cut between two blocks. **Each frame after it** holds at
+least one block. Each is compressed by itself, so a reader never needs an earlier one to open it, and
+the larger it is the less that costs; and the more of the page a reader has, the longer it can do
+without the next. So the reference servers put about 64 KiB of view bytes in the second frame and in
+each later one twice as many as in the one before, up to 256 KiB. A frame after the first, or a batch
+after the first, with no block in it is an error, and so is a batch whose root is no `article`.
+
+**A client draws** when it has to wait for the next frame. What is there already it may take in one
+turn, however many frames it came in, with a bound on how much, so that it stays responsive.
+
+**The end** is said, not inferred: a stream that ends without its `CONTENT_END` was cut short. A
+client keeps what it has of such a page on screen, says that the rest is missing, and offers to load
+it again. So it does when a frame is refused or the stream ends in a `SERVER_ERROR`.
+
+A `FRAME_ONLY` stream holds the first frame only, and then a `CONTENT_END` if that is all of the
+page. Without it the client knows that there is more, and the full load brings it.
+
+A reader decodes every frame as hostile, the hundredth as the first. The whole page is held to the
+limits of a content tree (`docs/VIEW.md`, section 9), whatever number of frames it came in, and to
+the stream limit (section 4.2), so a stream that never ends ends there. A server checks its document
+against the same limits before it sends a byte; one that is past them goes as its value (section
+4.9), or, from a server that has no such value to send, is refused with a `SERVER_ERROR`.
+
+**A server in another language** sends an older client the page as an interactive page without logic
+(section 4.3): one `FIRST_FRAME_ZSTD` with the whole tree, which an older reader draws by the
+fallbacks. `DOCUMENT_ZSTD` it need not write.
+
+The size of the first frame is recorded as a first frame's is (section 4.8), against the same
+budget.
 
 ## 5. Retired numbers
 

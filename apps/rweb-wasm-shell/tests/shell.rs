@@ -256,6 +256,7 @@ enum Call {
     RemoveAttribute(u32, &'static str),
     SetText(u32, String),
     SetLead(u32),
+    SetInner(u32),
     SetValue(u32, ControlValue),
     Disclosed(u32, u32, bool),
     Insert(u32, usize, u32),
@@ -272,9 +273,43 @@ enum Kind {
 }
 
 /// The tags `rweb_view::html` writes.
-const TAGS: [&str; 21] = [
-    "div", "form", "button", "input", "textarea", "select", "option", "label", "p", "h1", "h2",
-    "h3", "h4", "h5", "h6", "strong", "em", "code", "a", "img", "dialog",
+const TAGS: [&str; 36] = [
+    "div",
+    "form",
+    "button",
+    "input",
+    "textarea",
+    "select",
+    "option",
+    "label",
+    "p",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "strong",
+    "em",
+    "code",
+    "a",
+    "img",
+    "dialog",
+    "article",
+    "ul",
+    "ol",
+    "li",
+    "blockquote",
+    "pre",
+    "table",
+    "tbody",
+    "tr",
+    "th",
+    "td",
+    "hr",
+    "figure",
+    "figcaption",
+    "s",
 ];
 
 #[derive(Clone, Debug)]
@@ -508,6 +543,7 @@ impl Doc {
                 rest = &after[end + 1..];
             } else {
                 let end = rest.find('<').unwrap_or(rest.len());
+                assert!(end > 0, "no element of a page: {rest}");
                 let mut text = unescape(&rest[..end])
                     .replace("\r\n", "\n")
                     .replace('\r', "\n")
@@ -605,6 +641,13 @@ impl Doc {
         let first = *self.nodes[n].children.first()?;
         (self.tag(first) == "input" && self.attr(first, html::NODE_ATTRIBUTE).is_none())
             .then_some(first)
+    }
+
+    /// The inner element of element `n`, if it is one that has one.
+    fn inner(&self, n: usize) -> Option<usize> {
+        let tag = html::inner_tag(self.tag(n))?;
+        let held = *self.nodes[n].children.first()?;
+        (self.tag(held) == tag && self.attr(held, html::NODE_ATTRIBUTE).is_none()).then_some(held)
     }
 
     /// The live `value` of element `n`: what the user typed, or its default.
@@ -835,6 +878,28 @@ impl Mount for Recorded {
         d.calls.push(Call::SetLead(node.get()));
     }
 
+    fn set_inner(&mut self, node: NodeId, inner: &html::Inner) {
+        let mut d = self.0.borrow_mut();
+        let n = d.bound[&node];
+        let attrs = inner.attrs.iter();
+        let kind = Kind::Element(
+            inner.tag.to_owned(),
+            attrs.map(|(k, v)| ((*k).to_owned(), v.clone())).collect(),
+        );
+        match d.inner(n) {
+            Some(held) => d.nodes[held].kind = kind,
+            None => {
+                d.push(kind, n);
+            }
+        }
+        d.calls.push(Call::SetInner(node.get()));
+    }
+
+    fn is_a(&self, node: NodeId, tag: &str) -> bool {
+        let d = self.0.borrow();
+        d.bound.get(&node).is_some_and(|n| d.tag(*n) == tag)
+    }
+
     fn set_value(&mut self, node: NodeId, value: &ControlValue) {
         let mut d = self.0.borrow_mut();
         let n = d.bound[&node];
@@ -975,6 +1040,7 @@ impl Mount for Recorded {
         match &d.nodes[n].kind {
             Kind::Text(_) => d.nodes[n].kind = Kind::Text(text.to_owned()),
             Kind::Element(..) => {
+                let n = d.inner(n).unwrap_or(n);
                 // The element's text child, after its lead: an empty text is none (as the
                 // parser builds it).
                 let last = d.nodes[n]
@@ -999,6 +1065,7 @@ impl Mount for Recorded {
         let mut d = self.0.borrow_mut();
         let (p, c) = (d.bound[&parent], d.bound[&child]);
         d.detach(c);
+        let p = d.inner(p).unwrap_or(p);
         let at = index.min(d.nodes[p].children.len());
         d.nodes[p].children.insert(at, c);
         d.nodes[c].parent = Some(p);
@@ -3416,6 +3483,156 @@ insert 1 1 5",
     assert_eq!(d.tag(now), "h3");
     assert_eq!(d.nodes[now].children, [words, link]);
     assert_eq!(d.nodes[d.nodes[now].parent.unwrap()].children, [now, dot]);
+}
+
+/// Applies the batch `ops` to `tree`, whose DOM is `doc`, and replays it there: the calls it took.
+/// The DOM is then what the tree is written as in HTML.
+fn replayed(doc: &Rc<RefCell<Doc>>, tree: &mut Tree, snapshot: bool, ops: &str) -> Vec<Call> {
+    let bytes = rweb_view::encode(&rweb_view::parse_ops(ops).unwrap());
+    let applied = if snapshot {
+        tree.apply_snapshot(&bytes, &Limits::DEFAULT)
+    } else {
+        tree.apply_patch(&bytes, &Limits::DEFAULT)
+    }
+    .unwrap_or_else(|e| panic!("{ops}: {e}"));
+    let before = doc.borrow().calls.len();
+    rweb_wasm_shell::dom::replay(&mut Recorded(doc.clone()), tree, &applied, snapshot);
+    let d = doc.borrow();
+    assert_eq!(d.normal(), Doc::parse(&html::tree(tree)).normal(), "{ops}");
+    d.calls[before..].to_vec()
+}
+
+const TEXT: &str = "create 1 article
+root 1
+create 2 item_list
+set 2 key=\"list\"
+create 3 item
+set 3 key=\"item\"
+create 4 paragraph
+create 5 struck
+text 5 \"old\"
+insert 4 0 5
+insert 3 0 4
+insert 2 0 3
+insert 1 0 2
+create 6 code_block
+set 6 key=\"code\" language=\"rust\"
+text 6 \"\\nfn a() {}\"
+insert 1 1 6
+create 7 table
+set 7 key=\"table\"
+create 8 table_row
+set 8 key=\"row\"
+create 9 table_cell
+set 9 key=\"cell\"
+insert 8 0 9
+insert 7 0 8
+insert 1 2 7
+create 10 figure
+set 10 key=\"figure\"
+create 11 picture
+set 11 src=\"/a.png\"
+text 11 \"a\"
+insert 10 0 11
+create 12 paragraph
+set 12 key=\"caption\"
+create 13 text
+text 13 \"A caption\"
+insert 12 0 13
+insert 10 1 12
+insert 1 3 10
+create 14 rule
+insert 1 4 14";
+
+#[test]
+fn the_blocks_of_a_text_are_the_platform_s_elements_and_change_in_place() {
+    // Built by the shell, and taken over from the server's HTML.
+    for adopted in [false, true] {
+        let mut tree = Tree::new();
+        let doc = Rc::new(RefCell::new(Doc::parse("")));
+        if adopted {
+            let bytes = rweb_view::encode(&rweb_view::parse_ops(TEXT).unwrap());
+            tree.apply_snapshot(&bytes, &Limits::DEFAULT).unwrap();
+            *doc.borrow_mut() = Doc::parse(&html::tree(&tree));
+            assert!(Recorded(doc.clone()).adopt(&tree));
+        } else {
+            replayed(&doc, &mut tree, true, TEXT);
+        }
+        let key = |k: &str| doc.borrow().element(k);
+        let tag = |k: &str| doc.borrow().tag(key(k)).to_owned();
+        assert_eq!(tag("list"), "ul");
+        assert_eq!(tag("caption"), "figcaption");
+        assert_eq!(doc.borrow().text(key("code")), "\nfn a() {}");
+        let (item, code, row, table) = (key("item"), key("code"), key("row"), key("table"));
+
+        // What its code is in, and the code: its inner element's.
+        let calls = replayed(
+            &doc,
+            &mut tree,
+            false,
+            "set 6 language=\"toml\"\ntext 6 \"a = 1\"",
+        );
+        assert_eq!(
+            calls,
+            [
+                Call::SetAttribute(6, "class"),
+                Call::SetInner(6),
+                Call::SetText(6, "a = 1".to_owned())
+            ]
+        );
+        assert_eq!(key("code"), code);
+        // A list that is numbered is another element, around the same items; where its numbers
+        // start is only an attribute.
+        replayed(&doc, &mut tree, false, "set 2 list_start=4");
+        let list = key("list");
+        assert_eq!((tag("list").as_str(), key("item")), ("ol", item));
+        replayed(&doc, &mut tree, false, "set 2 list_start=9");
+        assert_eq!(key("list"), list);
+        // A row that heads its table has other cells, and it is the same row.
+        replayed(&doc, &mut tree, false, "set 8 header_row=true");
+        assert_eq!((tag("cell").as_str(), key("row")), ("th", row));
+        replayed(&doc, &mut tree, false, "clear 8 header_row");
+        assert_eq!(tag("cell"), "td");
+        // Rows go where rows are.
+        replayed(&doc, &mut tree, false, "create 15 table_row\ninsert 7 1 15");
+        let rows = doc.borrow().nodes[row].parent.unwrap();
+        assert_eq!(doc.borrow().tag(rows), "tbody");
+        assert_eq!(doc.borrow().nodes[rows].children.len(), 2);
+        assert_eq!(doc.borrow().nodes[table].children, [rows]);
+        // A caption that leaves its figure is a paragraph; one that moves among paragraphs stays.
+        replayed(&doc, &mut tree, false, "insert 1 0 12");
+        assert_eq!(tag("caption"), "p");
+        let caption = key("caption");
+        replayed(&doc, &mut tree, false, "insert 1 2 12");
+        assert_eq!(key("caption"), caption);
+    }
+}
+
+#[test]
+fn a_text_is_taken_over_only_with_the_elements_that_hold_its_blocks() {
+    let mut tree = Tree::new();
+    let bytes = rweb_view::encode(&rweb_view::parse_ops(TEXT).unwrap());
+    tree.apply_snapshot(&bytes, &Limits::DEFAULT).unwrap();
+    let html = html::tree(&tree);
+    let as_written = Rc::new(RefCell::new(Doc::parse(&html)));
+    assert!(Recorded(as_written).adopt(&tree), "{html}");
+    for (from, to) in [
+        ("<tbody>", ""),
+        ("<code class=\"language-rust\">", ""),
+        ("<tbody>", "<tbody data-rweb-node=\"99\">"),
+        ("<tbody>", "<p></p><tbody>"),
+    ] {
+        let end = format!("</{}>", from[1..].split([' ', '>']).next().unwrap());
+        let changed = html.replacen(from, to, 1);
+        let changed = if to.is_empty() {
+            changed.replacen(&end, "", 1)
+        } else {
+            changed
+        };
+        assert_ne!(changed, html);
+        let doc = Rc::new(RefCell::new(Doc::parse(&changed)));
+        assert!(!Recorded(doc).adopt(&tree), "{changed}");
+    }
 }
 
 /// Runs what the shell handed out, if it did.

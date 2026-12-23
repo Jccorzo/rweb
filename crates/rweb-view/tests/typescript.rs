@@ -282,8 +282,9 @@ fn props() -> impl Strategy<Value = Props> {
             let mut p = Props::new();
             for (prop, v) in entries {
                 // A control's name is given by its form (`form`), where names differ; its edit
-                // count is the producer's to write, never a description's.
-                if !matches!(prop, Prop::Key | Prop::Name | Prop::Edits) {
+                // count is the producer's to write, never a description's; and only a table's
+                // first row may head it (`read`).
+                if !matches!(prop, Prop::Key | Prop::Name | Prop::Edits | Prop::HeaderRow) {
                     p.set(prop, v).expect("a value of its type");
                 }
             }
@@ -376,8 +377,8 @@ fn form() -> impl Strategy<Value = Desc> {
         })
 }
 
-/// A paragraph or heading of runs, an image, or a card that is a link.
-fn written() -> impl Strategy<Value = Desc> {
+/// A paragraph or heading of runs.
+fn lines() -> impl Strategy<Value = Desc> {
     let run = (
         prop::sample::select(vec![
             Element::Text,
@@ -385,6 +386,7 @@ fn written() -> impl Strategy<Value = Desc> {
             Element::Emphasis,
             Element::Code,
             Element::Link,
+            Element::Struck,
         ]),
         props(),
         url(),
@@ -396,7 +398,7 @@ fn written() -> impl Strategy<Value = Desc> {
             }
             made(e, p, DescContent::Text(t))
         });
-    let block = (
+    (
         any::<bool>(),
         1u32..7,
         props(),
@@ -409,7 +411,11 @@ fn written() -> impl Strategy<Value = Desc> {
             } else {
                 made(Element::Paragraph, p, DescContent::Children(runs))
             }
-        });
+        })
+}
+
+/// A paragraph or heading, an image, or a card that is a link.
+fn written() -> impl Strategy<Value = Desc> {
     let image =
         (props(), url(), 1u32..400, 1u32..400, words()).prop_map(|(mut p, src, w, h, t)| {
             p.set_src(src);
@@ -422,7 +428,53 @@ fn written() -> impl Strategy<Value = Desc> {
         p.set_href(u);
         made(Element::LinkBox, p, DescContent::Children(c))
     });
-    prop_oneof![2 => block, 1 => image, 1 => card]
+    prop_oneof![2 => lines(), 1 => image, 1 => card]
+}
+
+/// Blocks to read, in one another, in an article or in a box.
+fn read() -> impl Strategy<Value = Desc> {
+    let text = (
+        prop::sample::select(vec![Element::CodeBlock, Element::Picture, Element::Text]),
+        props(),
+        prop::option::of(url()),
+        words(),
+    )
+        .prop_map(|(e, mut p, src, t)| {
+            if let Some(src) = src {
+                p.set_src(src);
+            }
+            made(e, p, DescContent::Text(t))
+        });
+    let rule = props().prop_map(|p| made(Element::Rule, p, DescContent::Children(Vec::new())));
+    let leaf = prop_oneof![3 => lines(), 2 => text, 1 => rule];
+    let block = leaf.prop_recursive(3, 24, 4, |inner| {
+        let blocks = || prop::collection::vec(inner.clone(), 0..3);
+        let items =
+            (props(), prop::collection::vec((props(), blocks()), 0..4)).prop_map(|(p, items)| {
+                let item = |(p, blocks)| made(Element::Item, p, DescContent::Children(blocks));
+                let items = items.into_iter().map(item).collect();
+                made(Element::ItemList, p, DescContent::Children(items))
+            });
+        let cells = prop::collection::vec((props(), blocks()), 0..4);
+        let rows = prop::collection::vec((props(), cells), 0..4);
+        let table = (props(), any::<bool>(), rows).prop_map(|(p, header, rows)| {
+            let cell = |(p, blocks)| made(Element::TableCell, p, DescContent::Children(blocks));
+            let row = |(i, (mut p, cells)): (usize, (Props, Vec<_>))| {
+                p.set_header_row(header && i == 0);
+                let cells = cells.into_iter().map(cell).collect();
+                made(Element::TableRow, p, DescContent::Children(cells))
+            };
+            let rows = rows.into_iter().enumerate().map(row).collect();
+            made(Element::Table, p, DescContent::Children(rows))
+        });
+        let around = prop::sample::select(vec![Element::Quote, Element::Figure]);
+        let around =
+            (around, props(), blocks()).prop_map(|(e, p, c)| made(e, p, DescContent::Children(c)));
+        prop_oneof![items, table, around]
+    });
+    let root = prop::sample::select(vec![Element::Article, Element::Box]);
+    (root, props(), prop::collection::vec(block, 0..5))
+        .prop_map(|(e, p, c)| made(e, p, DescContent::Children(c)))
 }
 
 /// A disclosure and what it toggles (a box, a scroll container, a long list or its one row, or a
@@ -529,6 +581,7 @@ fn desc() -> impl Strategy<Value = Desc> {
         1 => form(),
         2 => written(),
         1 => long(),
+        2 => read(),
     ];
     let tree = leaf.prop_recursive(4, 40, 5, |inner| {
         (props(), prop::collection::vec(inner, 0..5)).prop_map(|(p, c)| Desc::boxed(p, c))
@@ -545,16 +598,21 @@ fn desc() -> impl Strategy<Value = Desc> {
 }
 
 /// A pair: two unrelated trees, or a tree and a variation of it (children reordered, one
-/// dropped), so matches, moves and removals all happen. A long list has no such variation: its rows
-/// are in order, and one that does not hold them all says so.
+/// dropped), so matches, moves and removals all happen. A long list as the root stays one: its
+/// rows keep their order, and one is dropped only where something says that not all are there.
 fn pair() -> impl Strategy<Value = (Desc, Desc)> {
+    let rest = NodeKind::Known(Element::ListRest);
     prop_oneof![
         (desc(), desc()),
-        (desc(), any::<u8>()).prop_map(|(a, how)| {
+        (desc(), any::<u8>()).prop_map(move |(a, how)| {
             let mut b = a.clone();
-            if a.kind.drawn() != Some(Element::List)
-                && let DescContent::Children(c) = &mut b.content
-            {
+            if let DescContent::Children(c) = &mut b.content {
+                if b.kind == NodeKind::Known(Element::List) {
+                    if c.len() > 1 && c.last().is_some_and(|last| last.kind == rest) {
+                        c.remove(usize::from(how) % (c.len() - 1));
+                    }
+                    return (a, b);
+                }
                 match how % 3 {
                     0 => c.reverse(),
                     1 if !c.is_empty() => {

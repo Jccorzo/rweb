@@ -24,11 +24,16 @@
 //! document with no block in common with the previous one starts at the top. The selection is
 //! kept when it is outside the replaced blocks (cleared otherwise), and an active find query is
 //! run again on the new document.
+//!
+//! [`Flow::append`] is for a document that arrives in parts: the blocks there are stay as they
+//! are, so nothing the user sees moves, and only the new ones are flattened, estimated and
+//! searched. The current match stays the one it was, and a query that had found nothing has no
+//! current match until the user steps to one: text that arrives never scrolls the page.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rweb::doc::Document;
+use rweb::doc::{DocBlock, Document};
 
 use crate::fenwick::{ScrollAlign, ScrollAnchor, Virtualizer};
 use crate::find::{FindMatch, FindOptions, FindResults, FindTicket, Finder, Stale, search};
@@ -327,6 +332,34 @@ impl<S: Shaper> Flow<S> {
         DocumentUpdate {
             replaced: old,
             inserted: new.len(),
+        }
+    }
+
+    /// Shows `blocks` after the ones there are: a document that is still arriving. What the user
+    /// has scrolled to, selected and found stays as it is, and an active query finds what is in
+    /// the new blocks too (see the module documentation). The blocks there are are not looked at
+    /// again, so a document that comes in many parts costs what it does in one.
+    pub fn append(&mut self, blocks: Vec<DocBlock>) {
+        if blocks.is_empty() {
+            return;
+        }
+        let from = self.index.len();
+        let flats: Vec<Arc<FlatBlock>> =
+            blocks.iter().map(|b| Arc::new(FlatBlock::new(b))).collect();
+        let estimates: Vec<Lu> = flats
+            .iter()
+            .map(|f| estimate_block(f, &self.theme, self.column, &self.images))
+            .collect();
+        self.heights
+            .extend(core::iter::repeat_n(BlockHeight::Estimated, flats.len()));
+        self.index.blocks.extend(flats);
+        self.virt.splice(from..from, estimates);
+        self.document.blocks.extend(blocks);
+        self.generation += 1;
+        if let Some(again) = self.finder.grow(&self.index, from, self.generation) {
+            let results = search(&self.index, &again);
+            // The ticket was made just now, so its results are the newest.
+            let _ = self.apply_find(results);
         }
     }
 

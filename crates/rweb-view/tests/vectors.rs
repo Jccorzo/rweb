@@ -169,11 +169,11 @@ insert 1 2 300
                 ),
                 patch(
                     "an unknown element with a box fallback holds children",
-                    "create 9 ?40 fallback=box\ninsert 1 2 9\ncreate 10 text\ntext 10 \"inside\"\ninsert 9 0 10",
+                    "create 9 ?1040 fallback=box\ninsert 1 2 9\ncreate 10 text\ntext 10 \"inside\"\ninsert 9 0 10",
                 ),
                 patch(
                     "an unknown element with a text fallback holds text",
-                    "create 11 ?42 fallback=text\ntext 11 \"as text\"\ninsert 1 3 11",
+                    "create 11 ?1042 fallback=text\ntext 11 \"as text\"\ninsert 1 3 11",
                 ),
                 patch(
                     "an unknown element without a fallback holds children",
@@ -499,8 +499,91 @@ insert 1 2 300
                 patch("the tree still takes patches", "set 3 padding_top=8px"),
             ],
         },
+        Source {
+            file: "16-article.json",
+            about: "Text to read (docs/VIEW.md, section 19): an article with one of every block, in the canonical order; the patch that appends more blocks to it; then what a reader refuses: an item, a table's row and a cell outside what holds them, anything else in that, a header that is not the first row, anything in a rule, a button and a box that takes presses in an article, and an article and a menu in one; then an article where one may be, in a popover, which is beside a block of another. Then the same article as a reader sees it that does not know the level: the same bytes with each of the level's elements and properties under a tag no level has; it draws each as its fallback, and all of the text is there, in its order.",
+            steps: vec![
+                Step {
+                    name: "an article",
+                    snapshot: true,
+                    canonical: true,
+                    input: Input::Ops(ARTICLE),
+                },
+                patch(
+                    "more blocks at its end",
+                    "create 50 paragraph fallback=box\ncreate 51 text\ntext 51 \"More tea.\"\ninsert 50 0 51\ninsert 1 8 50\ncreate 52 item_list fallback=box\ncreate 53 item fallback=box\ncreate 54 text\ntext 54 \"A pot\"\ninsert 53 0 54\ninsert 52 0 53\ninsert 1 9 52",
+                ),
+                patch(
+                    "every place of a cell's text",
+                    "set 32 text_align=left\nset 35 text_align=center\nset 37 text_align=right",
+                ),
+                patch("an item outside a list", "insert 1 0 11"),
+                patch("a row outside a table", "insert 1 0 34"),
+                patch("a cell outside a row", "insert 30 0 35"),
+                patch("text between the items", "create 60 text\ninsert 10 0 60"),
+                patch(
+                    "a paragraph between the rows",
+                    "create 60 paragraph fallback=box\ninsert 30 2 60",
+                ),
+                patch("a header that is not the first row", "insert 30 0 34"),
+                patch("something in a rule", "create 60 text\ninsert 40 0 60"),
+                patch(
+                    "a button in an article",
+                    "create 60 button fallback=box\ninsert 20 0 60",
+                ),
+                patch(
+                    "a box that takes presses in an article",
+                    "create 60 box\nset 60 clickable=true\ninsert 1 0 60",
+                ),
+                patch(
+                    "an article in an article",
+                    "create 60 article fallback=box\ninsert 15 0 60",
+                ),
+                patch(
+                    "a menu in an article, with what opens it",
+                    "create 60 menu fallback=box\nset 60 key=\"over\"\ninsert 20 0 60\ncreate 61 disclosure fallback=box\nset 61 toggles=\"over\"\ninsert 20 1 61",
+                ),
+                Step {
+                    name: "an article in a popover that is beside a block of another",
+                    snapshot: true,
+                    canonical: true,
+                    input: Input::Ops(ARTICLE_OVER),
+                },
+                Step {
+                    name: "the article for a reader that does not know the level",
+                    snapshot: true,
+                    canonical: false,
+                    input: Input::Ops(ARTICLE_UNKNOWN),
+                },
+                patch(
+                    "the tree still takes patches",
+                    "create 50 ?1040 fallback=box\ninsert 1 8 50",
+                ),
+            ],
+        },
     ]
 }
+
+const ARTICLE_OVER: &str = r#"
+create 1 box
+root 1
+create 2 disclosure fallback=box
+set 2 toggles="over"
+insert 1 0 2
+create 3 popover fallback=box
+set 3 key="over" anchor="line"
+insert 1 1 3
+create 4 article fallback=box
+insert 3 0 4
+create 5 text
+text 5 "Tea"
+insert 4 0 5
+create 6 article fallback=box
+insert 1 2 6
+create 7 rule fallback=box
+set 7 key="line"
+insert 6 0 7
+"#;
 
 const OVERLAYS: &str = r#"
 create 1 box
@@ -806,6 +889,182 @@ create 13 option fallback=text
 set 13 value="red"
 text 13 "Red"
 insert 9 0 13
+"#;
+
+const ARTICLE: &str = r#"
+create 1 article fallback=box
+set 1 title="Tea"
+root 1
+create 2 heading fallback=box
+set 2 heading_level=1
+insert 1 0 2
+create 3 text
+text 3 "Tea"
+insert 2 0 3
+create 4 paragraph fallback=box
+set 4 as_written=true
+insert 1 1 4
+create 5 text
+text 5 "One  \ntwo "
+insert 4 0 5
+create 6 struck fallback=text
+set 6 bold=true
+text 6 "three"
+insert 4 1 6
+create 7 link fallback=text
+set 7 href="/tea" italic=true monospace=true strikethrough=true
+text 7 "four"
+insert 4 2 7
+create 10 item_list fallback=box
+set 10 list_start=3
+insert 1 2 10
+create 11 item fallback=box
+insert 10 0 11
+create 12 paragraph fallback=box
+insert 11 0 12
+create 13 text
+text 13 "Boil"
+insert 12 0 13
+create 14 item_list fallback=box
+insert 11 1 14
+create 15 item fallback=box
+insert 14 0 15
+create 16 text
+text 16 "the water"
+insert 15 0 16
+create 20 quote fallback=box
+insert 1 3 20
+create 21 paragraph fallback=box
+insert 20 0 21
+create 22 text
+text 22 "Quoted"
+insert 21 0 22
+create 25 code_block fallback=text
+set 25 language="rust"
+text 25 "fn a() {\n    b < c\n}"
+insert 1 4 25
+create 30 table fallback=box
+insert 1 5 30
+create 31 table_row fallback=box
+set 31 header_row=true
+insert 30 0 31
+create 32 table_cell fallback=box
+set 32 text_align=right
+insert 31 0 32
+create 33 text
+text 33 "Leaf"
+insert 32 0 33
+create 34 table_row fallback=box
+insert 30 1 34
+create 35 table_cell fallback=box
+set 35 text_align=right
+insert 34 0 35
+create 36 text
+text 36 "Oolong"
+insert 35 0 36
+create 37 table_cell fallback=box
+insert 34 1 37
+create 40 rule fallback=box
+insert 1 6 40
+create 45 figure fallback=box
+insert 1 7 45
+create 46 picture fallback=text
+set 46 src="/tea.png"
+text 46 "A cup"
+insert 45 0 46
+create 47 paragraph fallback=box
+insert 45 1 47
+create 48 text
+text 48 "The cup"
+insert 47 0 48
+"#;
+
+const ARTICLE_UNKNOWN: &str = r#"
+create 1 ?1032 fallback=box
+set 1 ?1201=x"546561"
+root 1
+create 2 heading fallback=box
+set 2 heading_level=1
+insert 1 0 2
+create 3 text
+text 3 "Tea"
+insert 2 0 3
+create 4 paragraph fallback=box
+set 4 ?1211=x"01"
+insert 1 1 4
+create 5 text
+text 5 "One  \ntwo "
+insert 4 0 5
+create 6 ?1043 fallback=text
+set 6 bold=true
+text 6 "three"
+insert 4 1 6
+create 7 link fallback=text
+set 7 href="/tea" ?1213=x"01" ?1215=x"01" ?1217=x"01"
+text 7 "four"
+insert 4 2 7
+create 10 ?1033 fallback=box
+set 10 ?1203=x"03"
+insert 1 2 10
+create 11 ?1034 fallback=box
+insert 10 0 11
+create 12 paragraph fallback=box
+insert 11 0 12
+create 13 text
+text 13 "Boil"
+insert 12 0 13
+create 14 ?1033 fallback=box
+insert 11 1 14
+create 15 ?1034 fallback=box
+insert 14 0 15
+create 16 text
+text 16 "the water"
+insert 15 0 16
+create 20 ?1035 fallback=box
+insert 1 3 20
+create 21 paragraph fallback=box
+insert 20 0 21
+create 22 text
+text 22 "Quoted"
+insert 21 0 22
+create 25 ?1036 fallback=text
+set 25 ?1205=x"72757374"
+text 25 "fn a() {\n    b < c\n}"
+insert 1 4 25
+create 30 ?1037 fallback=box
+insert 1 5 30
+create 31 ?1038 fallback=box
+set 31 ?1207=x"01"
+insert 30 0 31
+create 32 ?1039 fallback=box
+set 32 ?1209=x"02"
+insert 31 0 32
+create 33 text
+text 33 "Leaf"
+insert 32 0 33
+create 34 ?1038 fallback=box
+insert 30 1 34
+create 35 ?1039 fallback=box
+set 35 ?1209=x"02"
+insert 34 0 35
+create 36 text
+text 36 "Oolong"
+insert 35 0 36
+create 37 ?1039 fallback=box
+insert 34 1 37
+create 40 ?1040 fallback=box
+insert 1 6 40
+create 45 ?1041 fallback=box
+insert 1 7 45
+create 46 ?1042 fallback=text
+set 46 src="/tea.png"
+text 46 "A cup"
+insert 45 0 46
+create 47 paragraph fallback=box
+insert 45 1 47
+create 48 text
+text 48 "The cup"
+insert 47 0 48
 "#;
 
 const LISTS: &str = r#"

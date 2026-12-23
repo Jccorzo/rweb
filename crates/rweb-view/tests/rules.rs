@@ -846,8 +846,8 @@ fn a_snapshot_starts_from_empty() {
 #[test]
 fn unknown_elements_keep_their_fallback_and_content() {
     let t = patch(
-        "create 9 ?40 fallback=box\ninsert 1 0 9\ncreate 10 text\ninsert 9 0 10\n\
-         create 11 ?42 fallback=text\ntext 11 \"as text\"\ninsert 1 0 11\n\
+        "create 9 ?1040 fallback=box\ninsert 1 0 9\ncreate 10 text\ninsert 9 0 10\n\
+         create 11 ?1042 fallback=text\ntext 11 \"as text\"\ninsert 1 0 11\n\
          create 12 ?44\ninsert 1 0 12\ncreate 13 ?46 fallback=?48\ninsert 12 0 13",
     )
     .unwrap();
@@ -855,7 +855,7 @@ fn unknown_elements_keep_their_fallback_and_content() {
     assert_eq!(
         n(9).kind(),
         NodeKind::Unknown {
-            tag: 40,
+            tag: 1040,
             fallback: 1
         }
     );
@@ -870,7 +870,7 @@ fn unknown_elements_keep_their_fallback_and_content() {
     assert_eq!(t.get(id(9)).unwrap().kind(), NodeKind::Known(Element::Text));
     assert_eq!(
         kind(patch(
-            "create 9 ?40 fallback=text\ninsert 9 0 2\ninsert 1 0 9"
+            "create 9 ?1040 fallback=text\ninsert 9 0 2\ninsert 1 0 9"
         )),
         ErrorKind::NotContainer(id(9))
     );
@@ -898,7 +898,7 @@ fn a_snapshot_has_one_encoding() {
 
 #[test]
 fn ops_read_back_from_their_text() {
-    let text = "create 1 box\ncreate 2 ?40 fallback=text\nset 1 key=\"a \\\"b\\\"\" role=alert clickable=false flow=row padding_top=0.5px background=#11223344 ?1001=x\"00ff\"\nclear 1 flow ?1001\ntext 2 \"x\\ny\"\ninsert 1 0 2\nremove 2\nroot 1\n?33 x\"\"";
+    let text = "create 1 box\ncreate 2 ?1040 fallback=text\nset 1 key=\"a \\\"b\\\"\" role=alert clickable=false flow=row padding_top=0.5px background=#11223344 ?1001=x\"00ff\"\nclear 1 flow ?1001\ntext 2 \"x\\ny\"\ninsert 1 0 2\nremove 2\nroot 1\n?33 x\"\"";
     let parsed = ops(text);
     let shown: Vec<String> = parsed.iter().map(ToString::to_string).collect();
     assert_eq!(shown.join("\n"), text);
@@ -1000,4 +1000,36 @@ fn events_round_trip_and_unknown_ones_skip_by_their_tag() {
             limit: 2
         }
     );
+}
+
+#[test]
+fn a_payload_of_several_batches_is_read_by_their_lengths() {
+    use rweb_view::{batches, encode_sized};
+    let texts = ["create 1 box\nroot 1", "", "remove 7"];
+    let mut payload = Vec::new();
+    for t in texts {
+        encode_sized(&parse_ops(t).unwrap(), &mut payload);
+    }
+    let read: Vec<_> = batches(&payload).map(Result::unwrap).collect();
+    let bytes = texts.map(|t| encode(&parse_ops(t).unwrap()));
+    // Each with where it starts: after its length, one byte here.
+    let mut at = 0;
+    let want = bytes.each_ref().map(|b| {
+        let start = at + 1;
+        at = start + b.len();
+        (start, &b[..])
+    });
+    assert_eq!(read, want);
+    assert_eq!(batches(&[]).count(), 0);
+    // A length that goes past the end is the last there is.
+    let cut = &payload[..payload.len() - 1];
+    let read: Vec<_> = batches(cut).collect();
+    assert_eq!(read.len(), 3);
+    assert!(matches!(
+        read[2],
+        Err(Error {
+            kind: ErrorKind::LengthPastEnd { .. },
+            ..
+        })
+    ));
 }

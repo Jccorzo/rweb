@@ -88,6 +88,30 @@ export const ELEMENTS = {
   popover: { tag: 29, level: 6, content: "children", fallback: "box" },
   /** A popover of things to do, its items: the arrow keys, Home, End and first letters move among them, and activating one closes it. */
   menu: { tag: 30, level: 6, content: "children", fallback: "box" },
+  /** Text to read, and the root of a content page: blocks one below the other (paragraphs, headings, item lists, quotes, code blocks, tables, rules, figures, images), with nothing in them that the user acts on but the links (docs/VIEW.md, section 19). */
+  article: { tag: 32, level: 6, content: "children", fallback: "box" },
+  /** A bulleted list, or a numbered one when it has a `list_start`: its children are items. */
+  item_list: { tag: 33, level: 6, content: "children", fallback: "box" },
+  /** An item of an item list: its children are blocks. */
+  item: { tag: 34, level: 6, content: "children", fallback: "box" },
+  /** A quotation: its children are blocks. */
+  quote: { tag: 35, level: 6, content: "children", fallback: "box" },
+  /** Code, as it is written: its text, in lines, with its white space, of the `language` it says. */
+  code_block: { tag: 36, level: 6, content: "text", fallback: "text" },
+  /** A table: its children are its rows. It has as many columns as its longest row has cells, and a shorter row ends with empty ones. */
+  table: { tag: 37, level: 6, content: "children", fallback: "box" },
+  /** A row of a table: its children are its cells. The first may be the table's header (`header_row`). */
+  table_row: { tag: 38, level: 6, content: "children", fallback: "box" },
+  /** A cell of a table's row: its children are blocks. */
+  table_cell: { tag: 39, level: 6, content: "children", fallback: "box" },
+  /** A line across the page, between two parts of a text. It has no children. */
+  rule: { tag: 40, level: 6, content: "children", fallback: "box" },
+  /** A picture or another block with its caption: its paragraphs are the caption. */
+  figure: { tag: 41, level: 6, content: "children", fallback: "box" },
+  /** The image at its `src`, of a size that is not known before its bytes are there (an `image` says its size); its text is its alternative text. Without a `src` it is that text. */
+  picture: { tag: 42, level: 6, content: "text", fallback: "text" },
+  /** A run of struck-through text in a paragraph or heading. */
+  struck: { tag: 43, level: 6, content: "text", fallback: "text" },
 } as const;
 
 /** The name of an element. */
@@ -199,6 +223,15 @@ export const ENUMS = {
     center: { value: 1, level: 6 },
     /** Their right edges in line, or their bottom edges beside it. */
     end: { value: 2, level: 6 },
+  },
+  /** Where a table cell's text is, from side to side. */
+  text_align: {
+    /** At the left. */
+    left: { value: 0, level: 6 },
+    /** In the middle. */
+    center: { value: 1, level: 6 },
+    /** At the right. */
+    right: { value: 2, level: 6 },
   },
 } as const;
 
@@ -349,6 +382,24 @@ export const PROPERTIES = {
   closes: { tag: 169, level: 6, type: "bool" },
   /** A few words on what the node does, shown beside it while the pointer rests on it, or while it has the keyboard focus and the browser shows it. On a button, a disclosure, a link box, a clickable box, a checkbox or a switch. */
   tooltip: { tag: 171, level: 6, type: "string" },
+  /** An article's title: what its page is called. */
+  title: { tag: 201, level: 6, type: "string" },
+  /** The number of an item list's first item: the list is numbered (bulleted when absent). */
+  list_start: { tag: 203, level: 6, type: "count" },
+  /** What a code block is written in, by its usual name (`rust`, `toml`). */
+  language: { tag: 205, level: 6, type: "string" },
+  /** A table's first row whose cells say what is in the columns below them. */
+  header_row: { tag: 207, level: 6, type: "bool" },
+  /** Where a table cell's text is (as the page's text when absent). The cells of a column say the same: a reader may draw a column as its first cell that says it. */
+  text_align: { tag: 209, level: 6, type: "enum", enum: "text_align" },
+  /** The white space and line breaks in a paragraph's or heading's runs are kept, not collapsed. */
+  as_written: { tag: 211, level: 6, type: "bool" },
+  /** A run of text that is emphasized too, whatever its element. */
+  italic: { tag: 213, level: 6, type: "bool" },
+  /** A run of text that is code too, whatever its element. */
+  monospace: { tag: 215, level: 6, type: "bool" },
+  /** A run of text that is struck through too, whatever its element. */
+  strikethrough: { tag: 217, level: 6, type: "bool" },
 } as const;
 
 /** The name of a property. */
@@ -496,6 +547,24 @@ export interface PropValues {
   closes: boolean;
   /** A few words on what the node does, shown beside it while the pointer rests on it, or while it has the keyboard focus and the browser shows it. On a button, a disclosure, a link box, a clickable box, a checkbox or a switch. */
   tooltip: string;
+  /** An article's title: what its page is called. */
+  title: string;
+  /** The number of an item list's first item: the list is numbered (bulleted when absent). */
+  list_start: number;
+  /** What a code block is written in, by its usual name (`rust`, `toml`). */
+  language: string;
+  /** A table's first row whose cells say what is in the columns below them. */
+  header_row: boolean;
+  /** Where a table cell's text is (as the page's text when absent). The cells of a column say the same: a reader may draw a column as its first cell that says it. */
+  text_align: EnumValueName<"text_align">;
+  /** The white space and line breaks in a paragraph's or heading's runs are kept, not collapsed. */
+  as_written: boolean;
+  /** A run of text that is emphasized too, whatever its element. */
+  italic: boolean;
+  /** A run of text that is code too, whatever its element. */
+  monospace: boolean;
+  /** A run of text that is struck through too, whatever its element. */
+  strikethrough: boolean;
 }
 
 /** The events: record tags of an event sequence, which readers send back. */

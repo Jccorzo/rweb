@@ -216,7 +216,7 @@ After the last operation, in this order (at the offset equal to the batch's leng
 7. the controls of a form that have a `name` have different ones (`duplicate_name`) and are at
    most `max_form_controls` (`too_many_controls`);
 8. text and links are where they may be (`misplaced`, naming the node): a `strong`, `emphasis`,
-   `code` or `link` is a child of a `paragraph` or `heading`, and those hold nothing else but
+   `code`, `struck` or `link` is a child of a `paragraph` or `heading`, and those hold nothing else but
    `text`; no form, button, disclosure, control, link or `clickable` box is inside a `link_box`;
    no link is inside a `button`, `disclosure`, `checkbox` or `switch`; and no `dialog`, `popover`
    or `menu` is inside any of these or a `link_box`;
@@ -232,18 +232,25 @@ After the last operation, in this order (at the offset equal to the batch's leng
     (`misplaced`), at most `max_list_rows` rows (`too_many_rows`), each with an index below its
     `total_rows` (`row_outside`) and above the row's before it (`row_order`: no two rows have one
     index); and one that does not hold all its rows has a `list_rest` (`missing_rest`);
-12. no node is deeper than `max_depth` levels, the root being level 1 (`too_deep`);
-13. each `disclosure` toggles a node it can (`bad_toggle`, naming the first in document order that
+12. the blocks of a text hold what they may (section 19). Node by node: an `item` is a child of an
+    `item_list`, a `table_row` of a `table` and a `table_cell` of a `table_row`, and those hold
+    nothing else; a `rule` holds nothing; inside an `article` is only what is read (`misplaced` for
+    each of these); and no more than `max_block_depth` quotes, item lists, tables and figures are
+    inside one another (`blocks_too_deep`). Then each table and row: a table holds at most
+    `max_table_rows` rows (`too_many_table_rows`), of which only the first may be a `header_row`
+    (`misplaced`), and a row at most `max_table_columns` cells (`too_many_columns`);
+13. no node is deeper than `max_depth` levels, the root being level 1 (`too_deep`);
+14. each `disclosure` toggles a node it can (`bad_toggle`, naming the first in document order that
     does not): its `toggles` is the `key` of exactly one node, which has a box of its own (it is no
     `text`, run of text or `option`), is neither the disclosure nor around it, and is no other
     disclosure's;
-14. each `dialog`, `popover` and `menu` is one it can be (`bad_overlay`, naming the first in
+15. each `dialog`, `popover` and `menu` is one it can be (`bad_overlay`, naming the first in
     document order that is not), as section 18 says: a disclosure toggles it; the `anchor` of a
     popover or menu, if it has one, is the `key` of exactly one node, which has a box of its own and
     is neither the popover nor in it; the popover or menu and its disclosure are in the same
     `dialog`, or both in none; and a menu holds only what may be in one, and is opened from no menu
     that is itself opened from a menu;
-15. the page has at most `max_open_overlays` of them open (`too_many_open`): those whose disclosure
+16. the page has at most `max_open_overlays` of them open (`too_many_open`): those whose disclosure
     it wrote as `checked`.
 
 An element a reader does not know counts as the element it draws instead (section 6). Checks 8
@@ -259,8 +266,8 @@ A batch may exceed the node bound, and hold a list's rows out of order or twice,
 Cost: an `insert` walks up from the parent (at most `max_depth` steps) and scans the old and new
 parent's children; the depth check at the end visits the subtrees the batch inserted or made
 root, or the whole tree when that is cheaper; the checks on controls visit the same subtrees and
-the forms and lists around them, and those on text and links and on long lists the same subtrees
-and the nodes a `set`, `clear`, `insert` or `remove` could have broken. Nothing recurses on the
+the forms and lists around them, and those on text and links, on long lists and on blocks the same
+subtrees and the nodes a `set`, `clear`, `insert` or `remove` could have broken. Nothing recurses on the
 input's depth, and nothing is counted up to, or allocated by, a number a list declares.
 
 ## 4. Limits
@@ -293,12 +300,18 @@ Limits are always on. One `Limits` value is passed to every decode, apply and re
 | `max_row_height` | 8,192 | the pixels a list says a row is high |
 | `max_list_height` | 8,388,608 | the pixels of a list: its rows times the height it says they have |
 | `max_list_depth` | 2 | lists inside one another |
+| `max_block_depth` | 32 | quotes, item lists, tables and figures inside one another |
+| `max_table_rows` | 4,096 | rows of one table, its header counted |
+| `max_table_columns` | 128 | cells of one table's row |
 
 The depth and node defaults are the bounds on an interactive page in the browser and the wasm
 shell: a text node counts as a level and as a node, and a failure shown in place is two nodes (a
 box and its text). A bound is exact: a batch that reaches it is accepted, one past it is
 refused. A producer of today's surface checks the depth and node bounds while it converts its
 own tree (`style::Budget`), so a page past them is refused before any batch is made.
+
+A **content page** (section 19) is read with the same limits but one: `Limits::CONTENT` allows
+100,000 nodes, since a reader lays out only what of a long text is near the window.
 
 ## 5. Errors
 
@@ -320,7 +333,7 @@ Every refusal is an error code and a byte offset into the batch:
 | `url_too_long`, `out_of_range`, `bad_shortcut` | the operation's record |
 | `edits_backwards`, `edits_ahead` | the record of the operation that carries the count |
 | `submit_too_large` | the event's record |
-| `unattached`, `too_many_nodes`, `tree_too_large`, `too_many_images`, `too_many_state_styles`, `too_many_disclosures`, `too_many_shortcuts`, `misplaced`, `too_many_options`, `duplicate_name`, `too_many_controls`, `missing_property`, `too_many_runs`, `list_too_deep`, `list_too_high`, `too_many_rows`, `row_outside`, `row_order`, `missing_rest`, `too_deep` (at the end), `bad_toggle`, `bad_overlay`, `too_many_open` | the batch's length (`too_many_controls` in a submit event: its number of fields) |
+| `unattached`, `too_many_nodes`, `tree_too_large`, `too_many_images`, `too_many_state_styles`, `too_many_disclosures`, `too_many_shortcuts`, `misplaced`, `too_many_options`, `duplicate_name`, `too_many_controls`, `missing_property`, `too_many_runs`, `list_too_deep`, `list_too_high`, `too_many_rows`, `row_outside`, `row_order`, `missing_rest`, `blocks_too_deep`, `too_many_table_rows`, `too_many_columns`, `too_deep` (at the end), `bad_toggle`, `bad_overlay`, `too_many_open` | the batch's length (`too_many_controls` in a submit event: its number of fields) |
 
 ## 6. What a reader does with what it does not know
 
@@ -343,6 +356,10 @@ press. It shows a scroll container as a box with all that is in it, and a long l
 holds, then how many there are in all and the link to them: not all of them, and it says so
 (section 16). It shows a dialog, popover or menu as a box where it is in the page: shown and hidden by
 its disclosure, for a reader that knows those, and always in sight for one that does not.
+It shows an article as boxes one inside another with every word in its order: an item, a quote and a
+table's cell as a box with its text, a table as its rows' boxes, a code block as a text, a picture as
+its alternative text and a rule as an empty box. The bullets, the numbers and the columns are not
+there, and the white space of a code block is a text's.
 
 ## 7. One tree, one encoding
 
@@ -416,7 +433,8 @@ The vocabulary covers what interactive pages build today with the SDK's `rweb::u
 options) are the elements of those names, with the properties their methods name, and take the
 same styles. So are `paragraph`, `heading`, `image` and `link_box`, which take them too, the
 runs `strong`, `emphasis`, `code` and `link`, which take none (section 15), and `scroll`, `list`,
-`row` and `list_rest` (section 16).
+`row` and `list_rest` (section 16). The blocks of a text (section 19) are not made by `rweb::ui` but
+from a document.
 `style::box_props(kind, styles)` turns a node's kind and its style calls, as the SDK records
 them (`p_2`, `bg(#ff0000)`), into
 properties carrying exactly what the browser computes from the same record: a later call wins,
@@ -510,8 +528,9 @@ page of text, links and an image and what is refused of those. `11-scroll-and-li
 scroll containers and a long list whose rows come and go, with what is refused of those, and
 `12-viewport-events.json` its event. `13-behaviours.json` has a page of what the browser carries
 out by itself (section 17), what is refused of it, and the same page as a reader sees it that does
-not know the level. `14-overlays.json` has the same of dialogs, popovers and menus (section 18), and
-`15-timer-events.json` the event of a timer. `06-guest.json` lists each command as a request
+not know the level. `14-overlays.json` has the same of dialogs, popovers and menus (section 18),
+`15-timer-events.json` the event of a timer, and `16-article.json` the same of an article (section
+19). `06-guest.json` lists each command as a request
 record, each response record and each input record of the guest contract with its bytes (`docs/GUEST.md`, section 7), and
 `09-answers.json` the answers of a server that drives a page (`docs/PROTOCOL.md`, section 11.3).
 An encoder must turn each record's text into its bytes, and each canonical step's tree into
@@ -602,6 +621,18 @@ Elements:
 | 28 | `dialog` | children | `box` | 6 | A box shown over the page, in its middle, while the disclosure that toggles it is on: nothing outside it can be used until it is closed (docs/VIEW.md, section 18). |
 | 29 | `popover` | children | `box` | 6 | A box shown over the page beside its `anchor` while the disclosure that toggles it is on. A press outside it closes it. |
 | 30 | `menu` | children | `box` | 6 | A popover of things to do, its items: the arrow keys, Home, End and first letters move among them, and activating one closes it. |
+| 32 | `article` | children | `box` | 6 | Text to read, and the root of a content page: blocks one below the other (paragraphs, headings, item lists, quotes, code blocks, tables, rules, figures, images), with nothing in them that the user acts on but the links (docs/VIEW.md, section 19). |
+| 33 | `item_list` | children | `box` | 6 | A bulleted list, or a numbered one when it has a `list_start`: its children are items. |
+| 34 | `item` | children | `box` | 6 | An item of an item list: its children are blocks. |
+| 35 | `quote` | children | `box` | 6 | A quotation: its children are blocks. |
+| 36 | `code_block` | text | `text` | 6 | Code, as it is written: its text, in lines, with its white space, of the `language` it says. |
+| 37 | `table` | children | `box` | 6 | A table: its children are its rows. It has as many columns as its longest row has cells, and a shorter row ends with empty ones. |
+| 38 | `table_row` | children | `box` | 6 | A row of a table: its children are its cells. The first may be the table's header (`header_row`). |
+| 39 | `table_cell` | children | `box` | 6 | A cell of a table's row: its children are blocks. |
+| 40 | `rule` | children | `box` | 6 | A line across the page, between two parts of a text. It has no children. |
+| 41 | `figure` | children | `box` | 6 | A picture or another block with its caption: its paragraphs are the caption. |
+| 42 | `picture` | text | `text` | 6 | The image at its `src`, of a size that is not known before its bytes are there (an `image` says its size); its text is its alternative text. Without a `src` it is that text. |
+| 43 | `struck` | text | `text` | 6 | A run of struck-through text in a paragraph or heading. |
 
 Properties (a reader that does not know a property may skip it when its tag is odd):
 
@@ -677,6 +708,15 @@ Properties (a reader that does not know a property may skip it when its tag is o
 | 167 | `must_answer` | `bool` | 6 | A dialog that Escape does not close: the user answers it with what is in it, or leaves the page. |
 | 169 | `closes` | `bool` | 6 | A button that closes the dialog, popover or menu it is in when it is activated, whatever else it does. |
 | 171 | `tooltip` | `string` | 6 | A few words on what the node does, shown beside it while the pointer rests on it, or while it has the keyboard focus and the browser shows it. On a button, a disclosure, a link box, a clickable box, a checkbox or a switch. |
+| 201 | `title` | `string` | 6 | An article's title: what its page is called. |
+| 203 | `list_start` | `count` | 6 | The number of an item list's first item: the list is numbered (bulleted when absent). |
+| 205 | `language` | `string` | 6 | What a code block is written in, by its usual name (`rust`, `toml`). |
+| 207 | `header_row` | `bool` | 6 | A table's first row whose cells say what is in the columns below them. |
+| 209 | `text_align` | `enum:text_align` | 6 | Where a table cell's text is (as the page's text when absent). The cells of a column say the same: a reader may draw a column as its first cell that says it. |
+| 211 | `as_written` | `bool` | 6 | The white space and line breaks in a paragraph's or heading's runs are kept, not collapsed. |
+| 213 | `italic` | `bool` | 6 | A run of text that is emphasized too, whatever its element. |
+| 215 | `monospace` | `bool` | 6 | A run of text that is code too, whatever its element. |
+| 217 | `strikethrough` | `bool` | 6 | A run of text that is struck through too, whatever its element. |
 
 Enumerated values:
 
@@ -718,6 +758,9 @@ Enumerated values:
 | `side_align` | 0 | `start` | 6 | Their left edges in line, or their top edges beside it (the default). |
 | `side_align` | 1 | `center` | 6 | Their middles in line. |
 | `side_align` | 2 | `end` | 6 | Their right edges in line, or their bottom edges beside it. |
+| `text_align` | 0 | `left` | 6 | At the left. |
+| `text_align` | 1 | `center` | 6 | In the middle. |
+| `text_align` | 2 | `right` | 6 | At the right. |
 
 Events (record tags of an event sequence):
 
@@ -843,7 +886,10 @@ bytes for the same tree.
   (when `clickable` is true), `aria-label` (its `label`), `aria-keyshortcuts` (its `shortcut`,
   when `clickable` is true, as below) and `title` (its tooltip, as below). A property that is absent, or a bool that is false, writes
   nothing.
-- **Text, links and images.** After `data-rweb-node`, a run has `class` (a `link` only),
+- **Text, links and images.** After `data-rweb-node`, a run has `class` (a `link` only), `style`
+  (what it is besides its element, when it is: `font-weight:700;` when `bold`, `font-style:italic;`
+  when `italic`, `font-family:monospace;` when `monospace`, and when `strikethrough`
+  `text-decoration:line-through;`, for a `link` `text-decoration:underline line-through;`),
   `data-rweb-id` (its `key`), and a `link` then `aria-label` (its `label`), `aria-keyshortcuts` and
   `href`. The
   others have `class`, `style`, `data-rweb-id`, `role` and `aria-label` as a control has
@@ -855,10 +901,13 @@ bytes for the same tree.
   | `paragraph` | `p` | `rweb-text` | `margin:0;` | |
   | `heading` | `h1` to `h6`, by its `heading_level` | `rweb-heading` | `margin:0;` | |
   | `strong`, `emphasis`, `code` | `strong`, `em`, `code` | | | |
+  | `struck` | `s` | | | |
   | `link` | `a` | `rweb-link` | | `href` |
   | `link_box` | `a` | `rweb-link-box` | `display:block;color:inherit;text-decoration:none;` | `aria-keyshortcuts`, `title`, `href` |
   | `image` | `img` | `rweb-image` | `display:block;max-width:100%;object-fit:contain;` | `src`, `alt` (its text, also when empty), `width`, `height`, both in decimal |
 
+  The style of a paragraph or heading that is `as_written` starts with
+  `margin:0;white-space:pre-wrap;`. A paragraph that is a child of a `figure` is its `figcaption`.
   A run holds its text; a paragraph, a heading and a `link_box` hold their children. An `img` has
   no content and no end tag. A `heading` whose level changes is another element around the same
   children. A `text` in a paragraph has no element of its own, as anywhere: a producer that wants
@@ -882,6 +931,28 @@ bytes for the same tree.
   So without the shell each is in sight where it is in the page. No attribute says what only the shell
   makes true: there is no `popover`, no `aria-modal`, no `aria-haspopup` and no role of a menu, and
   what they declare (`anchor`, `side`, `side_align`, `must_answer`, `closes`) writes none.
+- **Blocks of a text** (section 19) have the same attributes as a paragraph, in the same order, and
+  their children in them:
+
+  | Element | Tag | `class` | `style` starts with | Then |
+  |---|---|---|---|---|
+  | `article` | `article` | `rweb-article` | `display:flex;flex-direction:column;gap:12px;` | |
+  | `item_list` | `ul`, or `ol` with a `list_start` | `rweb-items` | `margin:0;` | `start` (its `list_start`, when that is not 1) |
+  | `item` | `li` | `rweb-item` | | |
+  | `quote` | `blockquote` | `rweb-quote` | `margin:0;padding-left:16px;border-left:3px solid;display:flex;flex-direction:column;gap:12px;` | |
+  | `code_block` | `pre` | `rweb-code` | `margin:0;overflow:auto;` | |
+  | `table` | `table` | `rweb-table` | `border-collapse:collapse;` | |
+  | `table_row` | `tr` | `rweb-table-row` | | |
+  | `table_cell` | `td`, or `th` in a `header_row` | `rweb-cell` | `padding:4px 8px;`, then `text-align:left;`, `…center;` or `…right;` by its `text_align` | `scope="col"` (a `th`) |
+  | `rule` | `hr` | `rweb-rule` | `margin:0;` | |
+  | `figure` | `figure` | `rweb-figure` | `margin:0;` | |
+  | `picture` | `img` | `rweb-picture` | `display:block;max-width:100%;` | `src` (when it has one), `alt` (its text, also when empty) |
+
+  A `pre` holds one `code`, with `class="language-…"` when the block says its `language`, and the text
+  in that; a `table` holds one `tbody`, with its rows in it. Neither has a node id. An `hr` and an `img`
+  have no content and no end tag. A list that becomes numbered, or no longer is, a row that becomes the
+  header, and a paragraph or cell that moves to where it is another element, is another element around
+  the same children.
 - **Controls.** After `data-rweb-node`, each has these, in this order: `class` (in the table),
   `style` (when its style is not empty), `data-rweb-id` (its `key`), `role` (its `role`, or the
   one in the table when it has none) and `aria-label` (its `label`). Then come the attributes of
@@ -1175,8 +1246,7 @@ controls.
 **What rweb's readers do** is in `docs/BROWSER.md` (following, fetching ahead, loading) and
 `docs/WEB.md` (the same elements in an ordinary browser, which follows and loads by itself).
 
-**Not in the vocabulary:** bulleted and numbered lists, tables, quotations and blocks of code
-(documents have them); selecting and copying a page's text where the platform does not give it;
+**Not in the vocabulary:** selecting and copying a page's text where the platform does not give it;
 styles for a link under the pointer or one already followed; several sources for one image; video
 and sound.
 
@@ -1313,7 +1383,7 @@ the page takes no part.
   focus and is not there for assistive technology. It stays in the tree with its state: a text input
   in it keeps its text and is in its form's `submit`. When what has the focus gets hidden the focus
   goes nowhere, and an input's `done` report is sent as when the user leaves it.
-- **What it may name** is checked with every batch that could change it (section 3, check 13), so a
+- **What it may name** is checked with every batch that could change it (section 3, check 14), so a
   tree never holds a disclosure that toggles nothing, itself or what it is in. A page that removes a
   node removes or changes its disclosure in the same batch.
 - **What scrolls** is named like any other node: a `scroll`, a `list`, one `row` of it. A hidden list
@@ -1522,3 +1592,68 @@ beyond that opens nothing. Without colors of its own one has the browser's backg
 A reader that does not know them shows the box its disclosure shows and hides, where it is in the
 page, with nothing inert and nothing that closes it but the disclosure. So a page puts a dialog's text and
 buttons in an order that reads well there, and makes no handler depend on a dialog's being modal.
+
+## 19. Text to read
+
+**An article** is a text: blocks, one below the other. It is what a page is made of that is there to
+be read (an article, documentation, the description of a product), written by a server in any language
+and shown by a reader as a document: laid out only where the user is, however long it is, and
+searched, selected and copied as one text. A page that is nothing but an article is a **content
+page**: it runs nothing, no server keeps anything for it, and it is sent a screen at a time
+(`docs/PROTOCOL.md`, section 4.12).
+
+**Its blocks:**
+
+- a `paragraph` and a `heading` (section 15);
+- an `item_list` of `item`s, each of which holds blocks, so lists are in lists. With a `list_start` its
+  items are numbered from that; without one they have bullets;
+- a `quote`, which holds blocks;
+- a `code_block`: its text as written, and the `language` it is in, by the name people use for it. What
+  a reader does with the name is its own affair; one it does not know changes nothing;
+- a `table` of `table_row`s of `table_cell`s. The first row may say that it is the header
+  (`header_row`). A cell holds blocks, commonly one paragraph, and says itself where its text is
+  (`text_align`). **A table is as wide as its longest row:** a row with fewer cells ends with empty
+  ones, and one with more cells than the header has columns without a heading. Neither is an error,
+  and no cell is left out;
+- a `rule`, a line between two parts, which holds nothing;
+- a `picture`, an image whose size nobody said; and an `image` (section 15), whose size is known before
+  it is there. A reader may lay a text out again when a picture turns out as high as it is, so a
+  producer that knows the size sends an `image`;
+- a `figure`: a picture, or another block, with its paragraphs as its caption.
+
+**Runs.** The runs of a paragraph are not inside one another. A run has one element, and what it is
+besides that it says in properties: `bold`, `italic`, `monospace` and `strikethrough`. So a link in
+which one word is strong is three links to one place, which follow each other with nothing between
+them, and a reader takes them for one. On a `text` in a paragraph these say nothing: it is a run of the
+element that says it. A paragraph's white space is collapsed (section 15) unless it is `as_written`:
+then a line break in a run is one, and the spaces are as many as were written.
+
+**What an article may hold.** Those blocks, runs, texts and plain boxes (which are what is in them), at
+any depth; nothing that the user acts on but the links. A control, a button, a disclosure, a box that is
+`clickable` or a link, a container that scrolls, a long list, a dialog, popover or menu (section 18) and
+another article are `misplaced` in one. The other way round a dialog, popover or menu may hold an article,
+and a popover may have a block of one as its anchor. A `tooltip` says nothing on what an article holds,
+since the user presses none of it but links in a text, which have none. An element that a reader does not
+know is taken for what it draws instead (section 6), so a later level can add blocks. The blocks can be
+used outside an article too, in any page, and then they hold what a box may hold.
+
+**An article that grows.** A content page is not one batch but a list of them: each is the snapshot of
+an article with some of the blocks, and the page is their blocks, one after another, under the title of
+the first (`docs/PROTOCOL.md`, section 4.12, has how they travel). Nothing in one refers to a node of
+another, so a later one cannot change, move or remove what is there: what the user reads, has selected
+or has found stays where it is. A reader checks each as any snapshot; one it refuses changes nothing,
+and it keeps what it has.
+
+**Bounds.** What nests, rows and columns are bounded (section 4); a code block is a text and bounded as
+one. Over all the articles of a content page together, its nodes, its bytes and its images are bounded
+as one tree's.
+
+**For assistive technology** an article, a list and which item of how many, a quotation, a table with
+its headers, and a figure with its caption are what they are; a page says none of it. In HTML they are
+the platform's own elements.
+
+**What rweb's readers do.** The desktop browser shows a content page in its document view
+(`docs/BROWSER.md`), and a server writes it as plain HTML, with no script.
+
+**Not in the vocabulary:** cells that span rows or columns, footnotes, definition lists, tasks that can
+be ticked, formulas, and notes in the margin.

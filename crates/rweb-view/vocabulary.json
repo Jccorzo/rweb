@@ -162,7 +162,31 @@
     { "name": "popover", "tag": 29, "level": 6, "content": "children", "fallback": "box",
       "doc": "A box shown over the page beside its `anchor` while the disclosure that toggles it is on. A press outside it closes it." },
     { "name": "menu", "tag": 30, "level": 6, "content": "children", "fallback": "box",
-      "doc": "A popover of things to do, its items: the arrow keys, Home, End and first letters move among them, and activating one closes it." }
+      "doc": "A popover of things to do, its items: the arrow keys, Home, End and first letters move among them, and activating one closes it." },
+    { "name": "article", "tag": 32, "level": 6, "content": "children", "fallback": "box",
+      "doc": "Text to read, and the root of a content page: blocks one below the other (paragraphs, headings, item lists, quotes, code blocks, tables, rules, figures, images), with nothing in them that the user acts on but the links (docs/VIEW.md, section 19)." },
+    { "name": "item_list", "tag": 33, "level": 6, "content": "children", "fallback": "box",
+      "doc": "A bulleted list, or a numbered one when it has a `list_start`: its children are items." },
+    { "name": "item", "tag": 34, "level": 6, "content": "children", "fallback": "box",
+      "doc": "An item of an item list: its children are blocks." },
+    { "name": "quote", "tag": 35, "level": 6, "content": "children", "fallback": "box",
+      "doc": "A quotation: its children are blocks." },
+    { "name": "code_block", "tag": 36, "level": 6, "content": "text", "fallback": "text",
+      "doc": "Code, as it is written: its text, in lines, with its white space, of the `language` it says." },
+    { "name": "table", "tag": 37, "level": 6, "content": "children", "fallback": "box",
+      "doc": "A table: its children are its rows. It has as many columns as its longest row has cells, and a shorter row ends with empty ones." },
+    { "name": "table_row", "tag": 38, "level": 6, "content": "children", "fallback": "box",
+      "doc": "A row of a table: its children are its cells. The first may be the table's header (`header_row`)." },
+    { "name": "table_cell", "tag": 39, "level": 6, "content": "children", "fallback": "box",
+      "doc": "A cell of a table's row: its children are blocks." },
+    { "name": "rule", "tag": 40, "level": 6, "content": "children", "fallback": "box",
+      "doc": "A line across the page, between two parts of a text. It has no children." },
+    { "name": "figure", "tag": 41, "level": 6, "content": "children", "fallback": "box",
+      "doc": "A picture or another block with its caption: its paragraphs are the caption." },
+    { "name": "picture", "tag": 42, "level": 6, "content": "text", "fallback": "text",
+      "doc": "The image at its `src`, of a size that is not known before its bytes are there (an `image` says its size); its text is its alternative text. Without a `src` it is that text." },
+    { "name": "struck", "tag": 43, "level": 6, "content": "text", "fallback": "text",
+      "doc": "A run of struck-through text in a paragraph or heading." }
   ],
   "enums": [
     { "name": "unit", "level": 1, "doc": "The unit of a length.",
@@ -233,6 +257,12 @@
         { "name": "start", "value": 0, "level": 6, "doc": "Their left edges in line, or their top edges beside it (the default)." },
         { "name": "center", "value": 1, "level": 6, "doc": "Their middles in line." },
         { "name": "end", "value": 2, "level": 6, "doc": "Their right edges in line, or their bottom edges beside it." }
+      ] },
+    { "name": "text_align", "level": 6, "doc": "Where a table cell's text is, from side to side.",
+      "values": [
+        { "name": "left", "value": 0, "level": 6, "doc": "At the left." },
+        { "name": "center", "value": 1, "level": 6, "doc": "In the middle." },
+        { "name": "right", "value": 2, "level": 6, "doc": "At the right." }
       ] }
   ],
   "properties": [
@@ -375,7 +405,25 @@
     { "name": "closes", "tag": 169, "level": 6, "type": "bool",
       "doc": "A button that closes the dialog, popover or menu it is in when it is activated, whatever else it does." },
     { "name": "tooltip", "tag": 171, "level": 6, "type": "string",
-      "doc": "A few words on what the node does, shown beside it while the pointer rests on it, or while it has the keyboard focus and the browser shows it. On a button, a disclosure, a link box, a clickable box, a checkbox or a switch." }
+      "doc": "A few words on what the node does, shown beside it while the pointer rests on it, or while it has the keyboard focus and the browser shows it. On a button, a disclosure, a link box, a clickable box, a checkbox or a switch." },
+    { "name": "title", "tag": 201, "level": 6, "type": "string",
+      "doc": "An article's title: what its page is called." },
+    { "name": "list_start", "tag": 203, "level": 6, "type": "count",
+      "doc": "The number of an item list's first item: the list is numbered (bulleted when absent)." },
+    { "name": "language", "tag": 205, "level": 6, "type": "string",
+      "doc": "What a code block is written in, by its usual name (`rust`, `toml`)." },
+    { "name": "header_row", "tag": 207, "level": 6, "type": "bool",
+      "doc": "A table's first row whose cells say what is in the columns below them." },
+    { "name": "text_align", "tag": 209, "level": 6, "type": "enum:text_align",
+      "doc": "Where a table cell's text is (as the page's text when absent). The cells of a column say the same: a reader may draw a column as its first cell that says it." },
+    { "name": "as_written", "tag": 211, "level": 6, "type": "bool",
+      "doc": "The white space and line breaks in a paragraph's or heading's runs are kept, not collapsed." },
+    { "name": "italic", "tag": 213, "level": 6, "type": "bool",
+      "doc": "A run of text that is emphasized too, whatever its element." },
+    { "name": "monospace", "tag": 215, "level": 6, "type": "bool",
+      "doc": "A run of text that is code too, whatever its element." },
+    { "name": "strikethrough", "tag": 217, "level": 6, "type": "bool",
+      "doc": "A run of text that is struck through too, whatever its element." }
   ],
   "events": [
     { "name": "click", "tag": 1, "level": 1, "payload": "none",

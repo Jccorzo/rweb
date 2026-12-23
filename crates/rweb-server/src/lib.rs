@@ -24,8 +24,12 @@
 
 pub mod build;
 #[cfg(feature = "http")]
+pub mod content;
+#[cfg(feature = "http")]
 pub mod first_frame;
 pub mod guest;
+#[cfg(feature = "http")]
+mod html_body;
 #[cfg(feature = "http")]
 pub mod http;
 #[cfg(feature = "http")]

@@ -327,7 +327,7 @@ impl GuestSpec {
 pub fn compress(bytes: &[u8]) -> Compressed {
     Compressed {
         uncompressed_len: bytes.len() as u32,
-        bytes: zstd::encode_all(bytes, 3).unwrap(),
+        bytes: zstd::bulk::compress(bytes, 3).unwrap(),
     }
 }
 
@@ -348,6 +348,37 @@ pub fn data_page(target: &str, data: &rweb::data::PageData) -> Vec<u8> {
     let mut bytes = enc.take_bytes();
     bytes.extend(enc.finish().unwrap());
     bytes
+}
+
+/// A content page's answer for route `target`, in its parts: the stream's start with the route
+/// header, then `doc` cut after each number of blocks in `cuts` (and at its end), then that this
+/// is all of it.
+pub fn content_parts(target: &str, doc: &rweb::doc::Document, cuts: &[usize]) -> Vec<Vec<u8>> {
+    let content = rweb::doc::content::Content::new(doc).unwrap();
+    let mut enc = FrameEncoder::new(StreamFlags::PAGE_DATA);
+    let mut parts = Vec::new();
+    let mut part = |enc: &mut FrameEncoder, frame: Frame| {
+        enc.push(&frame).unwrap();
+        parts.push(enc.take_bytes());
+    };
+    part(
+        &mut enc,
+        Frame::RouteHeader(RouteHeader {
+            target: target.to_owned(),
+            capabilities: CapabilityMask::EMPTY,
+        }),
+    );
+    let mut from = 0;
+    for to in cuts.iter().copied().chain([content.blocks()]) {
+        let bytes = match from {
+            0 => content.first(to),
+            _ => content.more(from, to),
+        };
+        part(&mut enc, Frame::Content(compress(bytes)));
+        from = to;
+    }
+    part(&mut enc, Frame::ContentEnd);
+    parts
 }
 
 /// Polls `f` to completion without an executor: every future in these tests is woken by the

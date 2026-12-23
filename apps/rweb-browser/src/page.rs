@@ -29,6 +29,11 @@
 //! ([`Draw::Link`], [`Run::href`]): the browser follows it as it follows a document's, with
 //! nothing sent to the page. An image has its size before its bytes ([`Draw::Image`]).
 //!
+//! The blocks of a text (section 19) are drawn as what they are: an item list with a mark before each
+//! item ([`Draw::Items`]), a table as wide as its longest row ([`Draw::Table`]), code as it is
+//! written. A content page, which is nothing but a text, is not drawn here: the document view draws
+//! it (the `gpui` module).
+//!
 //! A scroll container (section 16) is a box around a scroll area ([`Draw::Scroll`]), and a long
 //! list its rows, each at its place among all the list has ([`Draw::Rows`]). Where they are
 //! scrolled to is the browser's alone ([`crate::scroll`]).
@@ -42,7 +47,7 @@ use std::rc::Rc;
 use rweb_view::behaviour::StateStyle;
 use rweb_view::control::takes_clicks;
 use rweb_view::overlay::OverlayKind;
-use rweb_view::vocab::{self, Align, Cursor, Role, State};
+use rweb_view::vocab::{self, Align, Cursor, Role, State, TextAlign};
 use rweb_view::{
     BatchKind, ControlKind, ControlValue, Controls, Element, Limits, Node, NodeId, NodeKind, Props,
     Tree,
@@ -248,35 +253,25 @@ pub(crate) fn text_under(tree: &Tree, top: NodeId) -> String {
 pub struct Run<'a> {
     /// Its node.
     pub node: NodeId,
-    /// Its text, white space collapsed.
+    /// Its text, as it is shown.
     pub text: String,
-    /// Strong, emphasized, code or a link; `None` for plain text (and for a run of a kind this
-    /// browser does not know, which is its text).
+    /// Strong, emphasized, struck, code or a link; `None` for plain text (and for a run of a kind
+    /// this browser does not know, which is its text).
     pub kind: Option<Element>,
     /// Where a link leads.
     pub href: Option<&'a str>,
 }
 
-/// The runs of paragraph or heading `id`, in order. White space is collapsed over the whole
-/// text, as HTML collapses it: any stretch of it is one space, and none is at the beginning.
+/// The runs of paragraph or heading `id`, in order, their white space collapsed over the whole
+/// text or kept as written ([`rweb_view::text::runs`]).
 pub fn runs(tree: &Tree, id: NodeId) -> Vec<Run<'_>> {
-    let children = tree.get(id).map_or(&[][..], |n: &Node| n.children());
-    let mut after_space = true;
-    children
-        .iter()
-        .filter_map(|&node| {
+    rweb_view::text::runs(tree, id)
+        .into_iter()
+        .filter_map(|(node, text)| {
             let n = tree.get(node)?;
-            let mut text = String::with_capacity(n.text().map_or(0, str::len));
-            for c in n.text().unwrap_or("").chars() {
-                let space = matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{0C}');
-                if !(space && after_space) {
-                    text.push(if space { ' ' } else { c });
-                }
-                after_space = space;
-            }
             Some(Run {
                 node,
-                text,
+                text: text.into_owned(),
                 kind: match n.kind().drawn() {
                     Some(Element::Text) | None => None,
                     kind => kind,
@@ -294,6 +289,55 @@ pub fn link(node: &Node) -> Option<&str> {
         Some(Element::Link | Element::LinkBox) => node.props().href().map(|u| u.as_str()),
         _ => None,
     }
+}
+
+/// How a run looks: what its element says, and what its properties say besides.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RunLooks {
+    /// Bold.
+    pub strong: bool,
+    /// Italic.
+    pub emphasis: bool,
+    /// Monospaced.
+    pub code: bool,
+    /// Struck through.
+    pub struck: bool,
+    /// As a link.
+    pub link: bool,
+}
+
+impl RunLooks {
+    /// The looks of run `n`.
+    pub fn of(n: &Node) -> Self {
+        let kind = n.kind().drawn();
+        let p = n.props();
+        Self {
+            strong: kind == Some(Element::Strong) || p.bold() == Some(true),
+            emphasis: kind == Some(Element::Emphasis) || p.italic() == Some(true),
+            code: kind == Some(Element::Code) || p.monospace() == Some(true),
+            struck: kind == Some(Element::Struck) || p.strikethrough() == Some(true),
+            link: kind == Some(Element::Link),
+        }
+    }
+}
+
+/// The mark before item `index` (counted from 0) of an item list that is numbered from `start`, or
+/// bulleted.
+pub fn item_mark(start: Option<u32>, index: usize) -> String {
+    match start {
+        Some(first) => format!("{}.", u64::from(first) + index as u64),
+        None => "•".to_owned(),
+    }
+}
+
+/// How many columns table `n` of `tree` has: as many as its longest row has cells.
+pub fn columns(tree: &Tree, n: &Node) -> usize {
+    n.children()
+        .iter()
+        .filter_map(|&row| tree.get(row))
+        .map(|row| row.children().len())
+        .max()
+        .unwrap_or(0)
 }
 
 /// What a node draws.
@@ -319,6 +363,47 @@ pub enum Draw<'a> {
         /// The text that stands for it.
         alt: &'a str,
     },
+    /// An image that takes the room its bytes ask for, and until they are there that of the text
+    /// that stands for it.
+    Picture {
+        /// Its box.
+        style: BoxStyle,
+        /// Where its bytes are (nowhere: it is its text).
+        src: Option<&'a str>,
+        /// The text that stands for it.
+        alt: &'a str,
+    },
+    /// Code: its text as it is written.
+    Code(BoxStyle, &'a str),
+    /// A list of its children, each with its [`item_mark`] before it.
+    Items {
+        /// Its box.
+        style: BoxStyle,
+        /// The number of its first item; bulleted when `None`.
+        start: Option<u32>,
+    },
+    /// An item of a list: a box.
+    Item(BoxStyle),
+    /// A quotation: a box with a line beside it.
+    Quote(BoxStyle),
+    /// A table: its children are its rows, all as long as its [`columns`] say.
+    Table(BoxStyle),
+    /// A row of a table.
+    TableRow {
+        /// Its box.
+        style: BoxStyle,
+        /// Its cells say what is in the columns below them.
+        header: bool,
+    },
+    /// A cell of a row.
+    Cell {
+        /// Its box.
+        style: BoxStyle,
+        /// Where its text is.
+        align: TextAlign,
+    },
+    /// A line across the page.
+    Rule(BoxStyle),
     /// A box of this style around its children (a form is one too).
     Box(BoxStyle),
     /// A plain text (or a run by itself, which a tree holds only in a paragraph).
@@ -419,9 +504,16 @@ pub fn draw(node: &Node) -> Draw<'_> {
     let style = || BoxStyle::of(p);
     let disabled = p.disabled() == Some(true);
     match node.kind().drawn() {
-        Some(Element::Box | Element::Form) => Draw::Box(style()),
+        Some(Element::Box | Element::Form | Element::Article | Element::Figure) => {
+            Draw::Box(style())
+        }
         Some(
-            Element::Text | Element::Strong | Element::Emphasis | Element::Code | Element::Link,
+            Element::Text
+            | Element::Strong
+            | Element::Emphasis
+            | Element::Struck
+            | Element::Code
+            | Element::Link,
         ) => Draw::Text(node.text().unwrap_or("")),
         Some(Element::Paragraph) => Draw::Runs(style(), None),
         Some(Element::Heading) => {
@@ -438,6 +530,28 @@ pub fn draw(node: &Node) -> Draw<'_> {
             size: (p.image_width().unwrap_or(0), p.image_height().unwrap_or(0)),
             alt: node.text().unwrap_or(""),
         },
+        Some(Element::Picture) => Draw::Picture {
+            style: style(),
+            src: p.src().map(|u| u.as_str()),
+            alt: node.text().unwrap_or(""),
+        },
+        Some(Element::CodeBlock) => Draw::Code(style(), node.text().unwrap_or("")),
+        Some(Element::ItemList) => Draw::Items {
+            style: style(),
+            start: p.list_start(),
+        },
+        Some(Element::Item) => Draw::Item(style()),
+        Some(Element::Quote) => Draw::Quote(style()),
+        Some(Element::Table) => Draw::Table(style()),
+        Some(Element::TableRow) => Draw::TableRow {
+            style: style(),
+            header: p.header_row() == Some(true),
+        },
+        Some(Element::TableCell) => Draw::Cell {
+            style: style(),
+            align: p.text_align().unwrap_or(TextAlign::Left),
+        },
+        Some(Element::Rule) => Draw::Rule(style()),
         Some(Element::Button) => Draw::Button {
             style: style(),
             disabled,
@@ -764,9 +878,9 @@ mod tests {
     {
         let t = tree(
             "create 1 box\nroot 1\n\
-             create 2 ?40 fallback=box\nset 2 gap=8px ?1001=x\"00\"\ninsert 1 0 2\n\
+             create 2 ?1040 fallback=box\nset 2 gap=8px ?1001=x\"00\"\ninsert 1 0 2\n\
              create 3 text\ntext 3 \"in a box\"\ninsert 2 0 3\n\
-             create 4 ?42\ninsert 1 1 4\n\
+             create 4 ?1042\ninsert 1 1 4\n\
              create 5 text\ntext 5 \"in place\"\ninsert 4 0 5\n\
              create 6 ?44 fallback=text\ntext 6 \"as text\"\ninsert 1 2 6\n\
              set 1 flow=row ?1003=x\"\"",
@@ -860,6 +974,101 @@ mod tests {
         create 8 option fallback=text\nset 8 value=\"s\" disabled=true\ntext 8 \"Small\"\ninsert 7 0 8\n\
         create 9 select fallback=box\nset 9 key=\"colour\"\ninsert 1 6 9\n\
         create 10 option fallback=text\nset 10 value=\"red\"\ntext 10 \"Red\"\ninsert 9 0 10";
+
+    #[test]
+    fn the_blocks_of_a_text_are_drawn_as_what_they_are() {
+        let t = tree(
+            "create 1 article\nroot 1\n\
+             create 2 item_list\nset 2 list_start=3\ninsert 1 0 2\n\
+             create 3 item\ninsert 2 0 3\n\
+             create 4 quote\ninsert 1 1 4\n\
+             create 5 code_block\ntext 5 \"a  b\\nc\"\ninsert 1 2 5\n\
+             create 6 table\ninsert 1 3 6\n\
+             create 7 table_row\nset 7 header_row=true\ninsert 6 0 7\n\
+             create 8 table_cell\ninsert 7 0 8\n\
+             create 9 table_row\ninsert 6 1 9\n\
+             create 10 table_cell\nset 10 text_align=right\ninsert 9 0 10\n\
+             create 11 table_cell\ninsert 9 1 11\n\
+             create 12 rule\ninsert 1 4 12\n\
+             create 13 figure\ninsert 1 5 13\n\
+             create 14 picture\nset 14 src=\"/a.png\"\ntext 14 \"A\"\ninsert 13 0 14\n\
+             create 15 picture\ntext 15 \"B\"\ninsert 13 1 15",
+        );
+        let n = |id: u32| t.get(NodeId::new(id).unwrap()).unwrap();
+        let plain = BoxStyle::default;
+        let is = |id: u32, as_: Draw<'_>| assert_eq!(draw(n(id)), as_, "{id}");
+        is(1, Draw::Box(plain()));
+        let numbered = Draw::Items {
+            style: plain(),
+            start: Some(3),
+        };
+        is(2, numbered);
+        is(3, Draw::Item(plain()));
+        is(4, Draw::Quote(plain()));
+        is(5, Draw::Code(plain(), "a  b\nc"));
+        is(6, Draw::Table(plain()));
+        for (id, header) in [(7, true), (9, false)] {
+            let style = plain();
+            is(id, Draw::TableRow { style, header });
+        }
+        for (id, align) in [(8, TextAlign::Left), (10, TextAlign::Right)] {
+            let style = plain();
+            is(id, Draw::Cell { style, align });
+        }
+        is(12, Draw::Rule(plain()));
+        is(13, Draw::Box(plain()));
+        for (id, src, alt) in [(14, Some("/a.png"), "A"), (15, None, "B")] {
+            let style = plain();
+            is(id, Draw::Picture { style, src, alt });
+        }
+        // As wide as its longest row, whichever that is.
+        assert_eq!(columns(&t, n(6)), 2);
+        assert_eq!(item_mark(Some(3), 0), "3.");
+        assert_eq!(item_mark(Some(u32::MAX), 1), "4294967296.");
+        assert_eq!(item_mark(None, 7), "•");
+    }
+
+    #[test]
+    fn a_run_looks_as_its_element_and_its_properties_say() {
+        let t = tree(
+            "create 1 paragraph\nset 1 as_written=true\nroot 1\n\
+             create 2 struck\ntext 2 \"a \"\ninsert 1 0 2\n\
+             create 3 link\nset 3 bold=true href=\"/x\" italic=true\ntext 3 \" b\"\ninsert 1 1 3\n\
+             create 4 code\nset 4 strikethrough=true\ntext 4 \"c\"\ninsert 1 2 4\n\
+             create 5 text\nset 5 monospace=true\ntext 5 \"d\"\ninsert 1 3 5",
+        );
+        let runs = runs(&t, NodeId::new(1).unwrap());
+        // Kept as written: collapsed, the second space would be gone.
+        assert_eq!(format!("{}{}", runs[0].text, runs[1].text), "a  b");
+        let looks = |id: u32| RunLooks::of(t.get(NodeId::new(id).unwrap()).unwrap());
+        let none = RunLooks::default;
+        let struck = RunLooks {
+            struck: true,
+            ..none()
+        };
+        assert_eq!(looks(2), struck);
+        let link = RunLooks {
+            strong: true,
+            emphasis: true,
+            link: true,
+            ..none()
+        };
+        assert_eq!(looks(3), link);
+        assert_eq!(
+            looks(4),
+            RunLooks {
+                code: true,
+                ..struck
+            }
+        );
+        assert_eq!(
+            looks(5),
+            RunLooks {
+                code: true,
+                ..none()
+            }
+        );
+    }
 
     #[test]
     fn each_control_is_drawn_as_its_own_with_its_state() {

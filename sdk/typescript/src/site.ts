@@ -2,23 +2,27 @@
 // (`docs/PROTOCOL.md`, sections 1 to 4 and 11), without HTTP plumbing. `node.ts` connects it to
 // Node's `http` module; a test calls `answer` directly.
 //
-// A page is one of two. A `Page` has no logic: its render function describes its view from its
+// A page is one of three. A `Page` has no logic: its render function describes its view from its
 // route values, and nothing on it answers input. A `LivePage` has a state, made for each
 // request, and handlers that run here while someone has it open. Either way the view is the
-// page's first frame, its HTML and (empty, as a page without a document has) its Markdown.
+// page's first frame, its HTML and (empty, as a page without a document has) its Markdown. A
+// `ContentPage` is read: its article goes a screen at a time, and is its Markdown too.
 
+import { Article, articleParts, FIRST_FLIGHT_BYTES, PART_BYTES, type ArticlePart, type ContentPage } from "./article.js";
+import { articleMarkdown } from "./articletext.js";
 import type { Desc } from "./build.js";
 import type { Clock } from "./clock.js";
 import { LoadError, Refusal, SiteError, ViewError } from "./errors.js";
 import { answerEvents } from "./exchange.js";
 import { codingFor, type Coding } from "./coding.js";
-import { errorStream, failedPageStream, livePageStream, pageStream, type FrameForm } from "./frames.js";
-import { documentHtml, documentMarkdown, pageHtml, type SimpleDocument } from "./html.js";
+import { errorStream, failedPageStream, FrameWriter, livePageStream, pageStream, type FrameForm } from "./frames.js";
+import { articleHtml, documentHtml, documentMarkdown, pageHtml, type SimpleDocument } from "./html.js";
 import { Instances } from "./instances.js";
 import { DEFAULT_LIMITS, DEFAULT_PAGE_LIMITS, type Limits, type PageLimits } from "./limits.js";
 import { PageRun, type LivePage } from "./live.js";
 import { Producer } from "./producer.js";
 import {
+  askedLevel,
   capabilityMask,
   contentType,
   HEADER_GUESTS,
@@ -36,9 +40,10 @@ import {
   type Capability,
   type Representation,
 } from "./protocol.js";
-import { isText, one, pageRequest, plain, type Answer, type SiteRequest } from "./request.js";
+import { isText, one, pageRequest, plain, type Answer, type BodyStream, type SiteRequest } from "./request.js";
 import { compareSpecificity, MAX_PARAM_BYTES, percentDecode, RoutePattern } from "./routes.js";
 import { ShellFiles, type ShellAssets } from "./shell.js";
+import { ELEMENTS } from "./vocab.js";
 import type { ZstdMethod } from "./zstd.js";
 
 /** What a page's render function gets: the request's path and its route values. */
@@ -105,15 +110,34 @@ const encoder = new TextEncoder();
 interface BoundPage {
   readonly pattern: RoutePattern;
   readonly capabilities: number;
-  readonly page: Page | LivePage<unknown>;
+  readonly page: Page | LivePage<unknown> | ContentPage;
 }
 
-function isLive(page: Page | LivePage<unknown>): page is LivePage<unknown> {
+function isLive(page: BoundPage["page"]): page is LivePage<unknown> {
   return page.start !== undefined;
+}
+
+function isContent(page: BoundPage["page"]): page is ContentPage {
+  return "content" in page;
+}
+
+/** A body of `parts`, each made when it is asked for. */
+function inParts(parts: Iterator<Uint8Array, void>): BodyStream {
+  return {
+    next: async () => parts.next().value ?? undefined,
+    // Nobody but its client gives it up.
+    dropped: new AbortController().signal,
+  };
 }
 
 /** A page's state for one request, or the status and message of why there is none. */
 type Started = { readonly ok: true; readonly state: unknown } | { readonly ok: false; readonly status: number; readonly message: string };
+
+/** How a request's client takes a frame stream: with plain frames or compressed ones, and the level of the vocabulary it reads (0 when it says none). */
+interface Asked {
+  readonly plainForm: boolean;
+  readonly level: number;
+}
 
 /** A frame stream's answer: how its first frame goes, and what every stream sent as it is wrapped in. */
 interface Carried {
@@ -134,13 +158,14 @@ export class Site {
   private readonly shell: ShellFiles | undefined;
 
   /** A site of `pages`. A bad route pattern, or two pages on one pattern, is a `SiteError`. */
-  constructor(pages: readonly (Page | AnyLivePage)[], options: SiteOptions = {}) {
+  constructor(pages: readonly (Page | AnyLivePage | ContentPage)[], options: SiteOptions = {}) {
     const seen = new Set<string>();
     this.pages = pages.map((page) => {
       const pattern = RoutePattern.parse(page.route);
       if (seen.has(pattern.source)) throw new SiteError(`two pages on route \`${pattern.source}\``);
       seen.add(pattern.source);
-      if (typeof page.render !== "function") throw new SiteError(`the page on \`${pattern.source}\` has no render function`);
+      const shows = isContent(page) ? page.content : page.render;
+      if (typeof shows !== "function") throw new SiteError(`the page on \`${pattern.source}\` has no render function`);
       return { pattern, capabilities: capabilityMask(page.capabilities ?? []), page };
     });
     this.pages.sort((a, b) => compareSpecificity(a.pattern, b.pattern));
@@ -238,7 +263,7 @@ export class Site {
         return v;
       },
     };
-    return repr === "frame" ? this.framePage(req, path, found.page, ctx, plainFrames(accept), head) : this.documentPage(req, repr, path, found.page, ctx, head);
+    return repr === "frame" ? this.framePage(req, path, found.page, ctx, { plainForm: plainFrames(accept), level: askedLevel(accept) ?? 0 }, head) : this.documentPage(req, repr, path, found.page, ctx, head);
   }
 
   /** Runs `render`: its snapshot's bytes and the tree they build; `undefined` (logged once per route) when there is no view. */
@@ -272,7 +297,56 @@ export class Site {
     return { ok: false, status: 500, message: "the page failed on its server" };
   }
 
-  private async framePage(req: SiteRequest, path: string, page: BoundPage, ctx: PageContext, plainForm: boolean, head: boolean): Promise<Answer> {
+  /** The article of a page that is read, for `req`, or why there is none. */
+  private async article(req: SiteRequest, page: ContentPage, ctx: PageContext): Promise<{ readonly ok: true; readonly article: Article } | (Started & { ok: false })> {
+    try {
+      return { ok: true, article: new Article(await page.content({ ...ctx, request: pageRequest(req) })) };
+    } catch (err) {
+      return this.notStarted(ctx, err, "its content failed");
+    }
+  }
+
+  /** The frames of a page that is read: its first screen, then the rest as the client takes it. */
+  private async contentFrames(req: SiteRequest, page: ContentPage, ctx: PageContext, { plainForm, level }: Asked, frameOnly: boolean, headers: [string, string][], head: boolean): Promise<Answer> {
+    // A coding that can end with each part, so that the client can read what it has.
+    const coding = plainForm ? codingFor(req.headers.get("accept-encoding") ?? [], this.options.zstd) : undefined;
+    const coded = coding?.name === "zstd" ? coding : undefined;
+    if (coded !== undefined) headers.push(["content-encoding", coded.name]);
+    const answer = (stream: Uint8Array): Answer => ({ status: 200, headers, body: coded === undefined ? stream : coded.code(stream) });
+    if (head) return { status: 200, headers, body: new Uint8Array() };
+    const reads = level >= ELEMENTS.article.level;
+    const failed = (status: number, message: string) => answer(failedPageStream(ctx.route, 0, status, message, frameOnly, reads));
+    const made = await this.article(req, page, ctx);
+    if (!made.ok) return failed(made.status, made.message);
+    const { article } = made;
+    const form = plainForm ? "plain" : this.options.zstd;
+    if (!reads) {
+      // A client that does not know these elements draws what each says to draw in its place, as a page without logic.
+      if (article.tree.size > this.options.limits.maxNodes) return failed(500, "this page is too long for this version of the browser");
+      return answer(pageStream(ctx.route, 0, article.snapshot, frameOnly, form));
+    }
+    const w = new FrameWriter(frameOnly, true).routeHeader(ctx.route, 0);
+    const parts = articleParts(article, this.options.zstd);
+    const write = ({ batches, zstd, last }: ArticlePart) => {
+      w.content(batches, form, zstd);
+      if (last) w.contentEnd();
+      return w.take();
+    };
+    const first = parts.next().value!;
+    const start = write(first);
+    if (first.last || frameOnly) return answer(start);
+    const all = function* () {
+      yield start;
+      for (const part of parts) yield write(part);
+    };
+    const code = function* () {
+      for (const part of all()) yield coded === undefined ? part : coded.code(part);
+    };
+    return { status: 200, headers, body: new Uint8Array(), stream: inParts(code()) };
+  }
+
+  private async framePage(req: SiteRequest, path: string, page: BoundPage, ctx: PageContext, asked: Asked, head: boolean): Promise<Answer> {
+    const { plainForm } = asked;
     const bad = (message: string) => this.failure("frame", path, 400, message, head);
     const modeValue = one(req, HEADER_MODE);
     if (modeValue === null) return bad("X-Rweb-Mode must be one header of text");
@@ -293,8 +367,9 @@ export class Site {
     if (one(req, HEADER_GUESTS) === null) return bad("X-Rweb-Guests must be one header of text");
     const frameOnly = mode === "frame";
     const { page: p } = page;
-    const live = isLive(p);
     const headers: [string, string][] = [["content-type", MEDIA_FRAME], ["vary", plainForm ? `${VARY_PAGE}, Accept-Encoding` : VARY_PAGE]];
+    if (isContent(p)) return this.contentFrames(req, p, ctx, asked, frameOnly, headers, head);
+    const live = isLive(p);
     // It names a page that is one browser's.
     if (live && !frameOnly) headers.push(["cache-control", "no-store"]);
     // Plain frames are compressed, if at all, all together: the answer is.
@@ -347,6 +422,21 @@ export class Site {
 
   private async documentPage(req: SiteRequest, repr: Representation, path: string, page: BoundPage, ctx: PageContext, head: boolean): Promise<Answer> {
     const { page: p } = page;
+    const headers: [string, string][] = [["content-type", contentType(repr)], ["vary", VARY_PAGE]];
+    if (isContent(p)) {
+      const made = await this.article(req, p, ctx);
+      if (!made.ok) return this.failure(repr, path, made.status, made.message, head);
+      if (head) return { status: 200, headers, body: new Uint8Array() };
+      if (repr === "markdown") return { status: 200, headers, body: encoder.encode(articleMarkdown(made.article.tree)) };
+      const parts = articleHtml(made.article, { path, origin: this.options.origin }, FIRST_FLIGHT_BYTES, PART_BYTES);
+      const first = parts.next().value!;
+      if (first.last) return { status: 200, headers, body: encoder.encode(first.html) };
+      const all = function* () {
+        yield encoder.encode(first.html);
+        for (const { html } of parts) yield encoder.encode(html);
+      };
+      return { status: 200, headers, body: new Uint8Array(), stream: inParts(all()) };
+    }
     let render = () => p.render(ctx as never);
     if (isLive(p)) {
       const started = await this.start(req, p, ctx);
@@ -361,6 +451,6 @@ export class Site {
       const shell = this.shell === undefined || !isLive(p) ? undefined : { assets: this.shell.assets, route: ctx.route, capabilities: page.capabilities, frame: frame?.bytes };
       text = pageHtml(frame?.tree, { path, origin: this.options.origin, shell });
     } else text = documentMarkdown({ blocks: [] });
-    return { status: 200, headers: [["content-type", contentType(repr)], ["vary", VARY_PAGE]], body: head ? new Uint8Array() : encoder.encode(text) };
+    return { status: 200, headers, body: head ? new Uint8Array() : encoder.encode(text) };
   }
 }

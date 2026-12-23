@@ -406,6 +406,17 @@ pub enum Inert {
     NotStartedAgain(String),
 }
 
+/// Whether the load's data is the page `held` showed: the same, or a document with more after the
+/// blocks that were held (its first part was fetched ahead, and the load has more of it by now).
+fn goes_on(held: &PageData, load: &PageData) -> bool {
+    match (held, load) {
+        (PageData::Document(held), PageData::Document(load)) => {
+            held.title == load.title && load.blocks.starts_with(&held.blocks)
+        }
+        _ => held == load,
+    }
+}
+
 /// The page that goes on from the one the window showed before it, under another id.
 struct Continued {
     from: PageId,
@@ -1190,7 +1201,7 @@ impl GuestCell {
             }
             (Framing::Data { page, data }, FrameMove::TakeOver { by, first }) => {
                 let (takeover, continued) = match &first {
-                    First::Data(to, d) if *d == **data => {
+                    First::Data(to, d) if goes_on(data, d) => {
                         (Takeover::Matched { by, delivered: 0 }, Some((*page, *to)))
                     }
                     First::Data(to, _) => {

@@ -69,6 +69,14 @@ paragraphs. The selection survives when it is outside the replaced blocks and is
 otherwise; an active find query runs again on the new document. Setting the same document
 again does nothing.
 
+`Flow::append` is for a document that is still arriving. It touches nothing of the blocks that are
+there: they are not hashed, flattened or laid out again, so a document that comes in many parts costs
+what it does in one, plus the rebuild of the height tree once per part. The new blocks get their text
+index and estimates. The scroll position is an anchor in a block that stays, so it does not move; a
+selection stays, and one being dragged can go on into the new blocks. An active find query runs again
+over the whole index: the current match stays the match it was, and a query that had found nothing has
+no current match until the user steps to one, so text that arrives never scrolls the page.
+
 ## The shaping cache
 
 `shaper::ShapeCache` holds two tiers in one least-recently-used list under one byte budget

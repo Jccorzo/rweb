@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use proptest::prelude::*;
 use rweb_view::url::Url;
 use rweb_view::vocab::{
-    Align, Cursor, Flow, Justify, Report, Role, ScrollAxis, Side, SideAlign, Unit,
+    Align, Cursor, Flow, Justify, Report, Role, ScrollAxis, Side, SideAlign, TextAlign, Unit,
 };
 use rweb_view::{
     BatchKind, Color, Desc, DescContent, Element, ErrorKind, Length, Limits, NodeId, NodeKind, Op,
@@ -76,6 +76,9 @@ fn value_of(ty: ValueType) -> BoxedStrategy<Value> {
             .boxed(),
         ValueType::SideAlign => prop::sample::select(SideAlign::ALL.to_vec())
             .prop_map(Value::SideAlign)
+            .boxed(),
+        ValueType::TextAlign => prop::sample::select(TextAlign::ALL.to_vec())
+            .prop_map(Value::TextAlign)
             .boxed(),
     }
 }
@@ -585,6 +588,18 @@ fn units_and_elements_cover_today_only() {
             Element::Dialog,
             Element::Popover,
             Element::Menu,
+            Element::Article,
+            Element::ItemList,
+            Element::Item,
+            Element::Quote,
+            Element::CodeBlock,
+            Element::Table,
+            Element::TableRow,
+            Element::TableCell,
+            Element::Rule,
+            Element::Figure,
+            Element::Picture,
+            Element::Struck,
         ]
     );
 }

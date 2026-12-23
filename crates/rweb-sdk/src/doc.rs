@@ -22,6 +22,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod content;
 mod describe;
 pub mod markdown;
 

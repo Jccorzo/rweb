@@ -50,7 +50,19 @@ const LABELS: readonly number[] = [ELEMENTS.button.tag, ELEMENTS.checkbox.tag, E
 /** The elements that hold runs of text, and nothing else. */
 const TEXTS: readonly (ElementName | undefined)[] = ["paragraph", "heading"];
 /** The elements that are runs of text and can be nothing else (a `text` is a run where runs go, and a text of its own anywhere else). */
-const RUNS: readonly (ElementName | undefined)[] = ["strong", "emphasis", "code", "link"];
+const RUNS: readonly (ElementName | undefined)[] = ["strong", "emphasis", "code", "link", "struck"];
+/** The elements that show an image. */
+const IMAGES: readonly (ElementName | undefined)[] = ["image", "picture"];
+/** What an article may hold: what is read, and links in its text (a box is its children). */
+const READ: readonly (ElementName | undefined)[] = [
+  undefined, "box", "text", ...TEXTS, ...RUNS, ...IMAGES, "item_list", "item", "quote", "code_block", "table", "table_row", "table_cell", "rule", "figure",
+];
+/** The blocks of a text whose depth inside one another is bounded. */
+const NESTS: readonly (ElementName | undefined)[] = ["item_list", "quote", "table", "figure"];
+/** The one element whose child each of these must be. */
+const GOES_IN: { readonly [E in ElementName]?: ElementName } = { item: "item_list", table_row: "table", table_cell: "table_row" };
+/** The one element each of these holds. */
+const HOLDS_ONLY: { readonly [E in ElementName]?: ElementName } = { item_list: "item", table: "table_row", table_row: "table_cell" };
 /** The elements that lead somewhere. */
 const LINKS: readonly (ElementName | undefined)[] = ["link", "link_box"];
 /** The elements the user acts on, besides a clickable box: none may be in a link, whose whole box leads elsewhere. */
@@ -126,7 +138,7 @@ function declaredBy(n: MutNode): Declared {
 }
 
 /** The elements without a box of their own, which nothing can show or hide. */
-const NO_BOX: readonly (ElementName | undefined)[] = ["text", "strong", "emphasis", "code", "link", "option"];
+const NO_BOX: readonly (ElementName | undefined)[] = ["text", ...RUNS, "option"];
 const KEY = PROPERTIES.key.tag;
 const TOGGLES = PROPERTIES.toggles.tag;
 const ANCHOR = PROPERTIES.anchor.tag;
@@ -149,6 +161,7 @@ const OVERLAYS: readonly number[] = [DIALOG, POPOVER, MENU];
 /** What no menu holds: a control the arrow keys move in, a list, and what is shown over the page itself. */
 const NO_ITEMS: readonly number[] = [...TEXT_INPUTS, ...LISTS, ELEMENTS.list.tag, ...OVERLAYS];
 const NAME = PROPERTIES.name.tag;
+const HEADER_ROW = PROPERTIES.header_row.tag;
 /** The properties that say something about a list's rows. */
 const OF_LISTS: readonly number[] = [PROPERTIES.total_rows.tag, PROPERTIES.row_height.tag, PROPERTIES.row_index.tag];
 
@@ -426,6 +439,8 @@ class Batch {
   private checked = false;
   /** Nodes that lost a child, and lists and rows whose numbers the batch changed: their lists get the check on rows at the end. */
   private readonly listed: number[] = [];
+  /** Nodes whose `header_row` the batch set: their tables get the check on blocks at the end. */
+  private readonly headed: number[] = [];
   private readonly nodes: Map<number, MutNode>;
 
   constructor(
@@ -472,7 +487,7 @@ class Batch {
         this.touch(op.id);
         const kind = kindOf(op.element, op.fallback);
         const text = holdsText(kind);
-        if (drawnElement(kind) === "image") this.tree._addImages(1);
+        if (IMAGES.includes(drawnElement(kind))) this.tree._addImages(1);
         const node: MutNode = { kind, props: new Map(), children: text ? undefined : [], text: text ? "" : undefined, parent: 0 };
         this.tree._declares(NOTHING_DECLARED, declaredBy(node));
         this.nodes.set(op.id, node);
@@ -593,6 +608,7 @@ class Batch {
     if (changes.some(([tag]) => tag === CHECKED)) this.checked = true;
     if (changes.some(([tag, v]) => tag === CLICKABLE || v === undefined)) this.changed.push(id);
     if (changes.some(([tag]) => OF_LISTS.includes(tag))) this.listed.push(id);
+    if (changes.some(([tag]) => tag === HEADER_ROW)) this.headed.push(id);
     this.touch(id);
     const node = this.nodes.get(id)!;
     const before = stringBytes(node);
@@ -660,7 +676,7 @@ class Batch {
       if (node === undefined) continue;
       this.touch(x);
       this.nodes.delete(x);
-      if (drawnElement(node.kind) === "image") this.tree._addImages(-1);
+      if (IMAGES.includes(drawnElement(node.kind))) this.tree._addImages(-1);
       stack.push(...(node.children ?? []));
       this.tree._addBytes(-stringBytes(node));
       this.tree._declares(declaredBy(node), NOTHING_DECLARED);
@@ -683,7 +699,7 @@ class Batch {
     }
     const images = this.tree._addImages(0);
     if (images > this.limits.maxImages) return new Refusal("too_many_images", `the tree has ${images} images, over the limit of ${this.limits.maxImages}`);
-    const refused = this.checkDeclared() ?? this.checkForms() ?? this.checkText() ?? this.checkLists();
+    const refused = this.checkDeclared() ?? this.checkForms() ?? this.checkText() ?? this.checkLists() ?? this.checkBlocks();
     if (refused !== undefined) return refused;
     return this.checkDepth() ?? this.checkNamed();
   }
@@ -1030,5 +1046,85 @@ class Batch {
     }
     if (held < total && !rest) return new Refusal("missing_rest", `list ${id} does not hold all its rows and does not say so`, id);
     return undefined;
+  }
+
+  /**
+   * The checks on the blocks of a text, for every part of the tree the batch placed and every node
+   * it changed that they depend on: an item is in an item list, a table's row in a table and its
+   * cell in a row, and those hold nothing else; a rule holds nothing; an article holds only what is
+   * read (`READ`), and no article; quotes, item lists, tables and figures are inside one another
+   * within `maxBlockDepth`; and what each table holds is right (`checkTable`). An element this
+   * vocabulary does not have is taken for what is drawn instead.
+   */
+  private checkBlocks(): Refusal | undefined {
+    const draws = (id: number): ElementName | undefined => {
+      const n = this.nodes.get(id);
+      return n === undefined ? undefined : drawnElement(n.kind);
+    };
+    const tables = new Set<number>();
+    const whole = this.placed.length > 0 && this.placed.length * this.limits.maxDepth >= this.nodes.size;
+    // A table one of whose rows says something else of itself, or that got a row.
+    for (const id of [...this.headed, ...this.placed]) {
+      const parent = this.nodes.get(id)?.parent ?? 0;
+      const element = draws(parent);
+      if (element === "table" || element === "table_row") tables.add(parent);
+    }
+    const seen = new Set<number>();
+    for (const top of whole ? [this.tree.root] : [...this.placed, ...this.changed]) {
+      if (seen.has(top) || !this.nodes.has(top)) continue;
+      // Up: what this part is in.
+      const parent = this.nodes.get(top)!.parent;
+      let around = 0;
+      let read = false;
+      for (let up = parent; up !== 0; up = this.nodes.get(up)!.parent) {
+        const element = draws(up);
+        if (NESTS.includes(element)) around += 1;
+        if (element === "article") read = true;
+      }
+      // Down: everything in it, in order.
+      const stack: [number, ElementName | undefined, number, boolean][] = [[top, draws(parent), around, read]];
+      while (stack.length > 0) {
+        const [id, within, outer, inArticle] = stack.pop()!;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const n = this.nodes.get(id)!;
+        const element = drawnElement(n.kind);
+        const goesIn = element === undefined ? undefined : GOES_IN[element];
+        const only = within === undefined ? undefined : HOLDS_ONLY[within];
+        const click = n.props.get(CLICKABLE);
+        const acted = !READ.includes(element) || (element === "box" && click?.type === "bool" && click.value);
+        if ((goesIn !== undefined && within !== goesIn) || (only !== undefined && element !== only) || within === "rule" || (inArticle && acted)) {
+          return new Refusal("misplaced", `node ${id} is where its element may not be`, id);
+        }
+        const depth = outer + (NESTS.includes(element) ? 1 : 0);
+        const { maxBlockDepth } = this.limits;
+        if (depth > maxBlockDepth) return new Refusal("blocks_too_deep", `node ${id} is inside more than ${maxBlockDepth} quotes, item lists, tables and figures, itself counted`, id);
+        if (element === "table" || element === "table_row") tables.add(id);
+        const kids = n.children ?? [];
+        for (let i = kids.length - 1; i >= 0; i--) stack.push([kids[i]!, element, depth, inArticle || element === "article"]);
+      }
+    }
+    for (const table of [...tables].sort((a, b) => a - b)) {
+      const refused = this.checkTable(table);
+      if (refused !== undefined) return refused;
+    }
+    return undefined;
+  }
+
+  /** What table or row `id` holds: a table at most `maxTableRows` rows, of which only the first may be its header; a row at most `maxTableColumns` cells. */
+  private checkTable(id: number): Refusal | undefined {
+    const node = this.nodes.get(id);
+    if (node === undefined) return undefined;
+    const { maxTableRows, maxTableColumns } = this.limits;
+    const kids = node.children ?? [];
+    if (drawnElement(node.kind) === "table_row") {
+      return kids.length > maxTableColumns ? new Refusal("too_many_columns", `table row ${id} would hold more than ${maxTableColumns} cells`, id) : undefined;
+    }
+    if (kids.length > maxTableRows) return new Refusal("too_many_table_rows", `table ${id} would hold more than ${maxTableRows} rows`, id);
+    const header = kids.slice(1).find((row) => {
+      const v = this.nodes.get(row)?.props.get(HEADER_ROW);
+      return v?.type === "bool" && v.value;
+    });
+    return header === undefined ? undefined : new Refusal("misplaced", `node ${header} is where its element may not be`, header);
   }
 }

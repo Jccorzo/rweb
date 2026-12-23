@@ -28,6 +28,9 @@
 //! newer one's results. When the query grows (the new one starts with the old one, same case
 //! mode, same document), the ticket carries the old matches and [`search`] only re-checks their
 //! starts: every occurrence of the longer query starts where the shorter one occurred.
+//!
+//! A document that grows at its end keeps what was found in it: [`Finder::grow`] adds the matches
+//! of the new blocks. A query that was still pending then has a new ticket, over all of it.
 
 use core::ops::Range;
 
@@ -238,6 +241,30 @@ impl Finder {
         Ok(())
     }
 
+    /// The document grew: `index` has new blocks from `from` on, and `document` is its new
+    /// generation. A query with its matches finds those in the new blocks too, and its current
+    /// match stays what it was. For one whose results are pending, the ticket to run in its place.
+    pub fn grow(&mut self, index: &DocIndex, from: usize, document: u64) -> Option<FindTicket> {
+        match &mut self.state {
+            FindState::Idle => None,
+            FindState::Ready {
+                query,
+                options,
+                document: searched,
+                matches,
+                ..
+            } => {
+                search_blocks(index, from, query, options.case, matches);
+                *searched = document;
+                None
+            }
+            FindState::Pending { ticket, .. } => {
+                let (query, options) = (ticket.query.clone(), ticket.options);
+                self.begin(&query, options, document)
+            }
+        }
+    }
+
     /// Moves the current match forward (or back), wrapping around; returns it.
     pub fn step(&mut self, forward: bool) -> Option<usize> {
         let FindState::Ready {
@@ -360,16 +387,41 @@ fn matches_at(block: &FlatBlock, needle: &str, mode: CaseMode, start: u32) -> Op
     }
 }
 
+/// `query` as [`search_block`] and [`matches_at`] take it.
+fn folded(query: &str, mode: CaseMode) -> String {
+    match mode {
+        CaseMode::Sensitive => query.to_owned(),
+        CaseMode::AsciiInsensitive => query.to_ascii_lowercase(),
+        CaseMode::UnicodeInsensitive => unicode_lower(query),
+    }
+}
+
+/// Adds the matches of `query` in the blocks from `from` on to `matches`, in document order.
+fn search_blocks(
+    index: &DocIndex,
+    from: usize,
+    query: &str,
+    mode: CaseMode,
+    matches: &mut Vec<FindMatch>,
+) {
+    let needle = folded(query, mode);
+    if needle.is_empty() {
+        return;
+    }
+    let mut ranges = Vec::new();
+    for (block, text) in index.blocks.iter().enumerate().skip(from) {
+        ranges.clear();
+        search_block(text, &needle, mode, &mut ranges);
+        matches.extend(ranges.drain(..).map(|range| FindMatch { block, range }));
+    }
+}
+
 /// Runs `ticket` over `index`. See the module documentation.
 pub fn search(index: &DocIndex, ticket: &FindTicket) -> FindResults {
     let mode = ticket.options.case;
-    let needle = match mode {
-        CaseMode::Sensitive => ticket.query.clone(),
-        CaseMode::AsciiInsensitive => ticket.query.to_ascii_lowercase(),
-        CaseMode::UnicodeInsensitive => unicode_lower(&ticket.query),
-    };
     let mut matches = Vec::new();
     if let Some(candidates) = &ticket.refine {
+        let needle = folded(&ticket.query, mode);
         for m in candidates {
             if let Some(block) = index.blocks.get(m.block)
                 && let Some(r) = matches_at(block, &needle, mode, m.range.start)
@@ -380,13 +432,8 @@ pub fn search(index: &DocIndex, ticket: &FindTicket) -> FindResults {
                 });
             }
         }
-    } else if !needle.is_empty() {
-        let mut ranges = Vec::new();
-        for (b, block) in index.blocks.iter().enumerate() {
-            ranges.clear();
-            search_block(block, &needle, mode, &mut ranges);
-            matches.extend(ranges.drain(..).map(|range| FindMatch { block: b, range }));
-        }
+    } else {
+        search_blocks(index, 0, &ticket.query, mode, &mut matches);
     }
     FindResults {
         generation: ticket.generation,

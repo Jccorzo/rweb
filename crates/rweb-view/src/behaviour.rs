@@ -190,6 +190,7 @@ pub(crate) fn has_box(kind: NodeKind) -> bool {
                 | Element::Emphasis
                 | Element::Code
                 | Element::Link
+                | Element::Struck
                 | Element::Option
         )
     )

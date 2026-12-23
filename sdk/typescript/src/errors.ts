@@ -80,6 +80,9 @@ export type ViewErrorCode =
   | "list_too_deep"
   /** A list that does not hold all its rows and does not say so. */
   | "missing_rest"
+  | "blocks_too_deep"
+  | "too_many_table_rows"
+  | "too_many_columns"
   // A producer's own.
   /** A property or element name the vocabulary does not have. */
   | "unknown_name"

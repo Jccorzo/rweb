@@ -371,6 +371,23 @@ impl Payloads {
     }
 }
 
+/// The level of the view vocabulary (`docs/VIEW.md`, section 12) a request that gets a frame stream
+/// says its client reads, if it says one: the number `6` of `application/x-rweb-frame;level=6`, read
+/// where [`Payloads::asked`] reads `frames`. A client that says none reads no
+/// [`FrameKind::Content`](crate::frame::FrameKind::Content).
+pub fn asked_level(accept: Option<&str>) -> Option<u32> {
+    match MediaRange::deciding(accept?, Representation::Frame) {
+        Some((2, range)) => range.level,
+        _ => None,
+    }
+}
+
+/// The `Accept` value of a client that takes frame streams and reads the view vocabulary up to
+/// `level`: what [`asked_level`] reads back.
+pub fn accept_level(level: u32) -> String {
+    format!("{MEDIA_FRAME};level={level}")
+}
+
 /// One `type/subtype;params` element of an `Accept` header, quality in thousandths.
 struct MediaRange<'a> {
     ty: &'a str,
@@ -378,6 +395,8 @@ struct MediaRange<'a> {
     quality: u16,
     /// Its last `frames` parameter is `plain`.
     plain: bool,
+    /// Its last `level` parameter, when that is a number.
+    level: Option<u32>,
 }
 
 impl<'a> MediaRange<'a> {
@@ -401,6 +420,7 @@ impl<'a> MediaRange<'a> {
         }
         let mut quality = 1000;
         let mut plain = false;
+        let mut level = None;
         for param in parts {
             let Some((name, value)) = param.split_once('=') else {
                 continue;
@@ -410,6 +430,10 @@ impl<'a> MediaRange<'a> {
                 quality = parse_quality(value)?;
             } else if name.eq_ignore_ascii_case("frames") {
                 plain = value.eq_ignore_ascii_case("plain");
+            } else if name.eq_ignore_ascii_case("level") {
+                let number =
+                    (1..=9).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit());
+                level = number.then(|| value.parse().ok()).flatten();
             }
         }
         Some(Self {
@@ -417,6 +441,7 @@ impl<'a> MediaRange<'a> {
             sub,
             quality,
             plain,
+            level,
         })
     }
 

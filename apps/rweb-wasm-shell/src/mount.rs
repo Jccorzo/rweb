@@ -6,6 +6,7 @@
 //! across batches. The first frame is not built but taken over ([`Mount::adopt`]): the server
 //! wrote it into the HTML, and the mount binds each node id to the DOM node already there.
 
+use rweb_view::html::Inner;
 use rweb_view::overlay::OverlayKind;
 use rweb_view::{ControlKind, ControlValue, Tree};
 
@@ -36,6 +37,15 @@ pub trait Mount: Layout + Stage {
     /// [`rweb_view::html::LEAD_ATTRIBUTES`] order).
     fn set_lead(&mut self, node: rweb_view::NodeId, attrs: &[(&'static str, String)]);
 
+    /// Gives node `node`'s element its inner element (one of [`rweb_view::html::shape`]'s, its
+    /// only child, with no node id), made if it has none, with exactly the attributes `inner`
+    /// has (of [`rweb_view::html::INNER_ATTRIBUTES`]). What [`Mount::insert`] and
+    /// [`Mount::set_text`] put in the element goes into it.
+    fn set_inner(&mut self, node: rweb_view::NodeId, inner: &Inner);
+
+    /// Whether node `node` has an element, and it is a `tag`.
+    fn is_a(&self, node: rweb_view::NodeId, tag: &str) -> bool;
+
     /// Creates a detached text node for node `node`.
     fn create_text(&mut self, node: rweb_view::NodeId, text: &str);
 
@@ -46,7 +56,8 @@ pub trait Mount: Layout + Stage {
     fn remove_attribute(&mut self, node: rweb_view::NodeId, name: &'static str);
 
     /// Sets the text of node `node`'s text node, or of the text inside node `node`'s element
-    /// (after its lead, made if it has none): a multi-line input's or an option's text.
+    /// (after its lead or in its inner element, made if it has none): a multi-line input's, an
+    /// option's or a code block's text.
     fn set_text(&mut self, node: rweb_view::NodeId, text: &str);
 
     /// Sets the live state of control `node`'s element, the one the user sees and changes:

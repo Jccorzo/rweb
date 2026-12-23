@@ -10,7 +10,7 @@
 //!
 //! - call [`init`] once to bind the keys (scrolling, copy, select all, find next/previous);
 //! - give it documents with [`DocumentFlow::set_document`] (unchanged blocks keep their
-//!   layout);
+//!   layout), and with [`DocumentFlow::append`] the blocks of one that is still arriving;
 //! - drive find with [`DocumentFlow::find`] and the `FindNext` / `FindPrevious` / `ClearFind`
 //!   actions, and read [`DocumentFlowEvent::FindUpdated`];
 //! - handle [`DocumentFlowEvent::LinkClicked`]: the view never navigates by itself;
@@ -43,7 +43,7 @@ use gpui_kit::{
     MouseUpEvent, ParentElement as _, Pixels, Point, Render, RenderImage, Rgba, ScrollEvent, Style,
     Styled as _, TextRun, Window, WindowTextSystem, actions, div, fill, point, px, size,
 };
-use rweb::doc::Document;
+use rweb::doc::{DocBlock, Document};
 
 use crate::fenwick::ScrollAlign;
 use crate::find::FindOptions;
@@ -396,6 +396,22 @@ impl DocumentFlow {
         }
         cx.notify();
         update
+    }
+
+    /// Shows `blocks` after the ones there are, for a document that is still arriving: what the
+    /// user has scrolled to, selected and found stays, a selection being dragged included
+    /// ([`Flow::append`]).
+    pub fn append(&mut self, blocks: Vec<DocBlock>, cx: &mut Context<Self>) {
+        if blocks.is_empty() {
+            return;
+        }
+        let from = self.flow.block_count();
+        self.flow.append(blocks);
+        self.flow.index().add_image_sources(from, &mut self.sources);
+        if self.flow.finder().query().is_some() {
+            cx.emit(DocumentFlowEvent::FindUpdated(self.flow.find_summary()));
+        }
+        cx.notify();
     }
 
     /// The document shown.

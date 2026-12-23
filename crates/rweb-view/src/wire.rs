@@ -136,6 +136,16 @@ impl<'a> Reader<'a> {
     pub(crate) fn record(&mut self) -> Result<Record<'a>, Error> {
         let offset = self.offset();
         let tag = self.uleb()?;
+        Ok(Record {
+            offset,
+            tag,
+            payload: self.sized()?,
+        })
+    }
+
+    /// A length and that many bytes. The length is checked against the bytes left before they are
+    /// touched.
+    pub(crate) fn sized(&mut self) -> Result<Reader<'a>, Error> {
         let len_at = self.offset();
         let len = self.uleb()?;
         let left = self.bytes.len().saturating_sub(self.pos);
@@ -145,13 +155,8 @@ impl<'a> Reader<'a> {
                 kind: ErrorKind::LengthPastEnd { length: len },
             });
         }
-        let payload_at = self.offset();
-        let payload = self.take(len as usize)?;
-        Ok(Record {
-            offset,
-            tag,
-            payload: Reader::new(payload, payload_at),
-        })
+        let at = self.offset();
+        Ok(Reader::new(self.take(len as usize)?, at))
     }
 }
 

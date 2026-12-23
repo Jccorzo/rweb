@@ -95,6 +95,7 @@ use rweb_flow::gpui::{
 use rweb_flow::units::Lu;
 use rweb_runtime::caps::Answer;
 use rweb_runtime::cookies::CookieJar;
+use rweb_runtime::tab::{TabError, yield_now};
 use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{PageId, Runtime, TabContext, TabId};
 use rweb_view::behaviour;
@@ -420,6 +421,9 @@ struct TabUi {
     links: page::LinksInView,
     /// Where the interactive page shown is scrolled to; `None` while none is shown.
     scrolls: Option<scroll::PageScrolls>,
+    /// The place in the document gone back to that has not arrived yet: it is scrolled to once it
+    /// has, unless the user scrolls before. Moved by [`TabUi::show_document`].
+    awaited: Option<ScrollAnchor>,
     /// The focus of its elements.
     focus: scroll::PageFocus,
     /// What the last frame drew of its dialogs, popovers and menus.
@@ -450,17 +454,57 @@ impl TabUi {
         self.images.clear();
         self.focus.clear();
         self.scrolls = None;
+        self.awaited = None;
         self.overs.begin();
         self.tips.take();
         self.tip_wait = None;
         self.follow = Follow::default();
     }
 
+    /// Shows the document `output` is in the document view, or adds what is new of the one it shows:
+    /// then what the user does in it goes on. A `new_page` starts at its top, or at `restore` once
+    /// that much of it is here (all there will be, when it is not `growing`).
+    fn show_document(
+        &mut self,
+        output: PageOutput,
+        new_page: Option<Option<ScrollAnchor>>,
+        growing: bool,
+        cx: &mut App,
+    ) {
+        if let Some(restore) = new_page {
+            self.awaited = restore;
+        }
+        let awaited = &mut self.awaited;
+        self.document.update(cx, |d, cx| {
+            match output {
+                PageOutput::Document(doc) => {
+                    d.set_document(doc, cx);
+                }
+                PageOutput::More(blocks) => d.append(blocks, cx),
+                // No text: each has a view of its own.
+                PageOutput::Scene(_) | PageOutput::Element(_) => return,
+            }
+            if new_page.is_some() {
+                d.flow_mut().scroll_to(Lu::ZERO);
+            } else if d.flow().scroll_offset() != Lu::ZERO {
+                *awaited = None;
+            }
+            let here = d.flow().block_count();
+            if let Some(anchor) = awaited.take_if(|a| a.block < here || !growing) {
+                d.flow_mut()
+                    .reveal(anchor.block, anchor.offset, Lu::ZERO, ScrollAlign::Top);
+            }
+        });
+    }
+
     /// Where the page shown is scrolled to, as its history entry keeps it.
     fn anchor(&self, cx: &App) -> ScrollAnchor {
         match &self.scrolls {
             Some(page) => page.anchor(),
-            None => self.document.read(cx).flow().anchor(),
+            None => match self.awaited {
+                Some(awaited) => awaited,
+                None => self.document.read(cx).flow().anchor(),
+            },
         }
     }
 
@@ -868,6 +912,7 @@ impl BrowserWindow {
                     texts: TextViews::new(window),
                     links: page::LinksInView::default(),
                     scrolls: None,
+                    awaited: None,
                     focus: scroll::PageFocus::default(),
                     overs: overlay::Overs::default(),
                     tips: overlay::SharedTips::default(),
@@ -1136,6 +1181,8 @@ impl BrowserWindow {
                 if gone || finished {
                     return;
                 }
+                // The window draws what changed before the load goes on.
+                yield_now().await;
             }
         });
         if let Some(ui) = self.ui.get_mut(&id) {
@@ -2098,8 +2145,8 @@ impl BrowserWindow {
     }
 
     /// Once the smoke run's current load shows its page (the server's first frame, before the
-    /// page is interactive): draw a frame and note when. Once it settles: draw a frame, then
-    /// report.
+    /// page is interactive, or the first part of a page that is still arriving): draw a frame and
+    /// note when. Once it settles: draw a frame, then report.
     fn check_smoke(&mut self, cx: &mut Context<Self>) {
         let Some(smoke) = &mut self.smoke else { return };
         let Some((index, _)) = smoke.run.loading() else {
@@ -2108,7 +2155,7 @@ impl BrowserWindow {
         let framed = matches!(
             self.tabs.active().frame_phase(),
             Some(crate::guest::FramePhase::Shown { .. } | crate::guest::FramePhase::Ahead { .. })
-        );
+        ) || self.tabs.active().is_growing();
         if framed && !smoke.run.page_shown_at(index) {
             let handle = self.handle;
             cx.spawn(async move |this, cx| {
@@ -2165,7 +2212,12 @@ impl BrowserWindow {
     fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let id = self.active_id();
         let index = self.tabs.active_index();
-        let view = self.tabs.active_mut().render();
+        // The document page drawn before, and how much of it.
+        let drawn = self.ui.get(&id).and_then(|ui| {
+            let (tab, page) = ui.shown?;
+            Some((tab, page, ui.document.read(cx).flow().block_count()))
+        });
+        let view = self.tabs.active_mut().render_after(drawn);
         // The page's context: a running guest's, or the runtime tab's.
         let runtime_ctx = self.tabs.active().page_context();
         let queued = self.tabs.active().has_tasks();
@@ -2246,27 +2298,15 @@ impl BrowserWindow {
             ui.scrolls = None;
         }
         match output {
-            PageOutput::Document(_) => ui.links.document(),
+            PageOutput::Document(_) | PageOutput::More(_) => ui.links.document(),
             // An element's frame notes its own; a scene has none.
             PageOutput::Scene(_) | PageOutput::Element(_) => ui.links.none(),
         }
         let body = match output {
-            PageOutput::Document(doc) => {
+            text @ (PageOutput::Document(_) | PageOutput::More(_)) => {
+                let growing = self.tabs.active().is_growing();
+                ui.show_document(text, new_page.then_some(restore), growing, cx);
                 let document = ui.document.clone();
-                document.update(cx, |d, cx| {
-                    d.set_document(doc, cx);
-                    if new_page {
-                        match restore {
-                            Some(anchor) => d.flow_mut().reveal(
-                                anchor.block,
-                                anchor.offset,
-                                Lu::ZERO,
-                                ScrollAlign::Top,
-                            ),
-                            None => d.flow_mut().scroll_to(Lu::ZERO),
-                        }
-                    }
-                });
                 let all = document.read(cx).image_sources();
                 let over = all.len().saturating_sub(images::MAX_IMAGES);
                 let sources = all[..all.len() - over].to_vec();
@@ -2368,7 +2408,11 @@ impl BrowserWindow {
                     .py(px(4.))
                     .bg(rgba(0xfff3_cdff))
                     .text_size(px(12.))
-                    .child(format!("Showing the last good version. {b}"))
+                    .child(match &b {
+                        // It is this page, as far as it came.
+                        TabError::Cut(_) => format!("{b}."),
+                        _ => format!("Showing the last good version. {b}"),
+                    })
             }))
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()

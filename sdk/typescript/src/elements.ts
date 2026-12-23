@@ -139,6 +139,66 @@ export function menu(props: Props = {}, ...children: Desc[]): Desc {
   return element("menu", props, children);
 }
 
+/** Text to read, and the root of a content page: blocks one below the other (paragraphs, headings, item lists, quotes, code blocks, tables, rules, figures, images), with nothing in them that the user acts on but the links (docs/VIEW.md, section 19). */
+export function article(props: Props = {}, ...children: Desc[]): Desc {
+  return element("article", props, children);
+}
+
+/** A bulleted list, or a numbered one when it has a `list_start`: its children are items. */
+export function item_list(props: Props = {}, ...children: Desc[]): Desc {
+  return element("item_list", props, children);
+}
+
+/** An item of an item list: its children are blocks. */
+export function item(props: Props = {}, ...children: Desc[]): Desc {
+  return element("item", props, children);
+}
+
+/** A quotation: its children are blocks. */
+export function quote(props: Props = {}, ...children: Desc[]): Desc {
+  return element("quote", props, children);
+}
+
+/** Code, as it is written: its text, in lines, with its white space, of the `language` it says. */
+export function code_block(text: string, props: Props = {}): Desc {
+  return element("code_block", props, text);
+}
+
+/** A table: its children are its rows. It has as many columns as its longest row has cells, and a shorter row ends with empty ones. */
+export function table(props: Props = {}, ...children: Desc[]): Desc {
+  return element("table", props, children);
+}
+
+/** A row of a table: its children are its cells. The first may be the table's header (`header_row`). */
+export function table_row(props: Props = {}, ...children: Desc[]): Desc {
+  return element("table_row", props, children);
+}
+
+/** A cell of a table's row: its children are blocks. */
+export function table_cell(props: Props = {}, ...children: Desc[]): Desc {
+  return element("table_cell", props, children);
+}
+
+/** A line across the page, between two parts of a text. It has no children. */
+export function rule(props: Props = {}, ...children: Desc[]): Desc {
+  return element("rule", props, children);
+}
+
+/** A picture or another block with its caption: its paragraphs are the caption. */
+export function figure(props: Props = {}, ...children: Desc[]): Desc {
+  return element("figure", props, children);
+}
+
+/** The image at its `src`, of a size that is not known before its bytes are there (an `image` says its size); its text is its alternative text. Without a `src` it is that text. */
+export function picture(text: string, props: Props = {}): Desc {
+  return element("picture", props, text);
+}
+
+/** A run of struck-through text in a paragraph or heading. */
+export function struck(text: string, props: Props = {}): Desc {
+  return element("struck", props, text);
+}
+
 /** A length of `value` in px: Pixels. */
 export function px(value: number): Length {
   return length(value, "px");

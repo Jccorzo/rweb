@@ -19,7 +19,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rweb_view::html::{self, Shape, TextAt};
+use rweb_view::html::{self, INNER_ATTRIBUTES, Shape, TextAt};
 use rweb_view::vocab::{Element, Prop};
 use rweb_view::{Applied, NodeId, NodeKind, Op, PropEntry, Tree};
 
@@ -38,12 +38,24 @@ fn holds_rows(tree: &Tree, id: NodeId) -> bool {
     tree.get(id).and_then(|n| n.kind().drawn()) == Some(Element::List)
 }
 
+/// The nodes whose elements may be others once property `prop` of node `id` changed.
+fn retags(tree: &Tree, id: NodeId, prop: Option<Prop>) -> Vec<NodeId> {
+    match prop {
+        Some(prop) if html::retags(prop) => vec![id],
+        Some(prop) if html::retags_children(prop) => {
+            tree.get(id).map_or(Vec::new(), |n| n.children().to_vec())
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// The DOM index of view child `index` of `parent`: after its lead element, if it has one.
 fn dom_index(tree: &Tree, parent: NodeId, index: usize) -> usize {
     index + shape(tree, parent).map_or(0, |s| s.offset())
 }
 
-/// Writes every attribute of `shape` on `id`'s element, and its lead's, as a node created now.
+/// Writes every attribute of `shape` on `id`'s element, and its lead's and inner element's, as a
+/// node created now.
 fn create(mount: &mut dyn Mount, tree: &Tree, id: NodeId, shape: &Shape) {
     mount.create_element(id, shape.tag);
     for (name, value) in &shape.attrs {
@@ -51,6 +63,9 @@ fn create(mount: &mut dyn Mount, tree: &Tree, id: NodeId, shape: &Shape) {
     }
     if let Some(lead) = &shape.lead {
         mount.set_lead(id, lead);
+    }
+    if let Some(inner) = &shape.inner {
+        mount.set_inner(id, inner);
     }
     if shape.text == Some(TextAt::Child) {
         mount.set_text(id, tree.get(id).and_then(|n| n.text()).unwrap_or(""));
@@ -81,11 +96,11 @@ fn replace(mount: &mut dyn Mount, tree: &Tree, id: NodeId, shape: &Shape) {
 /// DOM. A snapshot starts from an empty page area. Structure is replayed in order (create,
 /// insert, remove, root); a node created in the batch gets its final attributes, lead and text
 /// at once; a node that was there before gets only the attributes its changed properties
-/// affect, its lead's attributes when they may have changed, and its final text, once each. A
-/// single-line input's text is its `value` attribute, an image's its `alt`. A node whose
-/// element is another one now (a heading's level changed) gets a new element around the same
-/// children. The removed nodes' ids are forgotten
-/// last.
+/// affect, its lead's and inner element's attributes when they may have changed, and its final
+/// text, once each. A single-line input's text is its `value` attribute, an image's its `alt`. A
+/// node whose element is another one now (a heading's level changed, a row became its table's
+/// header, a paragraph moved into a figure) gets a new element around the same children. The
+/// removed nodes' ids are forgotten last.
 ///
 /// Returns the controls whose elements' live state the batch may have moved: those it wrote,
 /// whatever became of the write (a browser selects an option whose `selected` attribute
@@ -104,6 +119,7 @@ pub fn replay(
     let mut created = BTreeSet::new();
     let mut changed: BTreeMap<NodeId, BTreeSet<&'static str>> = BTreeMap::new();
     let mut texts = BTreeSet::new();
+    // The nodes whose elements may be others now.
     let mut retagged = BTreeSet::new();
     let mut counted = BTreeSet::new();
     let mut touched: BTreeSet<NodeId> = applied.writes.iter().map(|(id, _)| *id).collect();
@@ -125,9 +141,7 @@ pub fn replay(
                         PropEntry::Raw { tag, .. } => Prop::from_tag(*tag),
                     };
                     names.extend(prop.map_or(&[][..], html::affected));
-                    if prop.is_some_and(html::retags) {
-                        retagged.insert(*id);
-                    }
+                    retagged.extend(retags(tree, *id, prop));
                     if prop == Some(Prop::TotalRows) {
                         counted.insert(*id);
                     }
@@ -138,6 +152,7 @@ pub fn replay(
                 for tag in tags {
                     let prop = Prop::from_tag(*tag);
                     names.extend(prop.map_or(&[][..], html::affected));
+                    retagged.extend(retags(tree, *id, prop));
                     if prop == Some(Prop::TotalRows) {
                         counted.insert(*id);
                     }
@@ -154,6 +169,10 @@ pub fn replay(
                 mount.insert(*parent, dom_index(tree, *parent, *index as usize), *child);
                 // An option's lead names its group: it may have moved to another.
                 changed.entry(*child).or_default().insert("name");
+                let kind = tree.get(*child).map(|n| n.kind());
+                if kind.is_some_and(|k| html::tag_by_parent(k.drawn())) {
+                    retagged.insert(*child);
+                }
                 if holds_rows(tree, *parent) {
                     changed.entry(*child).or_default().insert("aria-setsize");
                 }
@@ -200,15 +219,18 @@ pub fn replay(
         };
         changed.entry(*id).or_default().insert(name);
     }
-    for id in &retagged {
-        if !created.contains(id)
-            && let Some(s) = shape(tree, *id)
+    let mut replaced = BTreeSet::new();
+    for id in retagged {
+        if !created.contains(&id)
+            && let Some(s) = shape(tree, id)
+            && !mount.is_a(id, s.tag)
         {
-            replace(mount, tree, *id, &s);
+            replace(mount, tree, id, &s);
+            replaced.insert(id);
         }
     }
     for (id, names) in changed {
-        if created.contains(&id) || retagged.contains(&id) {
+        if created.contains(&id) || replaced.contains(&id) {
             continue;
         }
         let Some(s) = shape(tree, id) else {
@@ -225,9 +247,14 @@ pub fn replay(
         {
             mount.set_lead(id, lead);
         }
+        if let Some(inner) = &s.inner
+            && INNER_ATTRIBUTES.iter().any(|n| names.contains(n))
+        {
+            mount.set_inner(id, inner);
+        }
     }
     for id in texts {
-        if created.contains(&id) {
+        if created.contains(&id) || replaced.contains(&id) {
             continue;
         }
         let Some(node) = tree.get(id) else { continue };
@@ -386,7 +413,8 @@ pub fn fill(mount: &mut dyn Mount, tree: &Tree, empty: &[NodeId]) {
 /// is exactly what [`html::tree`] writes for `tree` as an HTML parser builds it: `main` holds
 /// the root's node and nothing else but white space; each element has the node's id in
 /// [`html::NODE_ATTRIBUTE`]; a control led by an `input` has that lead first (an element
-/// without a node id); then an element has exactly one child per child node, in order, or,
+/// without a node id), and an element with an inner one holds that alone (without a node id
+/// either), which holds the rest; then an element has exactly one child per child node, in order, or,
 /// for a node whose text is a child ([`TextAt::Child`]), that text (none when it is empty),
 /// or nothing, for a single-line input or an image; each text node has exactly the node's text, and an
 /// empty text no DOM node ([`Adoption::empty`]). `None` otherwise: adjacent texts the parser
@@ -418,7 +446,16 @@ pub fn adoption<D: DomRead>(dom: &D, main: &D::Node, tree: &Tree) -> Option<Adop
                 if s.lead.is_some() && dom.item(&children.next()?) != DomItem::Element(None) {
                     return None;
                 }
-                let children: Vec<D::Node> = children.collect();
+                let mut children: Vec<D::Node> = children.collect();
+                if s.inner.is_some() {
+                    let [inner] = children.as_slice() else {
+                        return None;
+                    };
+                    if dom.item(inner) != DomItem::Element(None) {
+                        return None;
+                    }
+                    children = dom.children(inner);
+                }
                 match s.text {
                     Some(TextAt::Value | TextAt::Alt) => {
                         if !children.is_empty() {

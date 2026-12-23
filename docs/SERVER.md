@@ -289,7 +289,7 @@ no reader is told something the others are not.
 | Request | Page | Stream |
 |---|---|---|
 | `X-Rweb-Mode: frame` | any | frame-only: the route header and the page's frame |
-| full (`full`, or no header) | document or 3D | page data: the route header and the page's value |
+| full (`full`, or no header) | document or 3D | page data: the route header and the page's value, or a document's content in parts |
 | full | interactive, driven by the server | the route header, the first frame and the page's token |
 | full | interactive, run as a guest | the full stream: the module, the route header, the first frame, the input, and the module's bytes when the client lacks them |
 
@@ -360,12 +360,25 @@ failure gives a stream of its `SERVER_ERROR` alone, with the loader's status and
 render failure gives a stream of a `SERVER_ERROR` `500` alone, with a generic message, and is
 logged once per route. Each data frame's size is kept with the first frames'
 (`Server::first_frame(route)`, `FrameSize::kind`), against the same budget, never enforced. A
-long document is not split.
+document sent as its value is not split.
+
+**Content** (`docs/PROTOCOL.md`, section 4.12). A client that says in `Accept` that it reads level 6
+of the view vocabulary gets a document page as a view tree instead: `CONTENT_ZSTD` frames and a
+`CONTENT_END`. The page returns the same `Document`; `rweb::doc::content` turns it into the tree, once
+per request, and checks it against the limits a reader has, before the first byte goes out. The first
+frame holds the blocks that fit in `content::FIRST_PART_BYTES`, compressed: the first-flight budget
+less room for the headers. Those bytes are handed to the connection and written before the next frame
+is compressed; the second holds about `content::PART_BYTES` of view bytes and each one after it twice
+as many as the one before, up to `content::MAX_PART_BYTES`. Each is made when the connection takes it,
+so a client that goes away costs no more than what it read. Every cut is between two blocks. A document past the limits of a content tree (`rweb_view::Limits::CONTENT`, such
+as one with more than 256 pictures) goes as its value to every client. The size on record is the first
+frame's.
 
 **Frame-only streams.** `X-Rweb-Mode: frame` answers with the route header and the page's frame,
 nothing else, under the `FRAME_ONLY` flag, so the server can tell it from a load. It runs the
 loader and the render and nothing else. An interactive page answers with its first frame, a
-document page with its document and a 3D page with its scene; a page whose render fails with the
+document page with its document (or the first part of its content, for a client that reads it) and a
+3D page with its scene; a page whose render fails with the
 route header alone; a loader that fails with its `SERVER_ERROR` after the route header.
 
 **Fetches ahead.** A frame-only request marked `X-Rweb-Purpose: ahead` is a browser fetching the
@@ -559,6 +572,11 @@ frame, written by `rweb_view::html::tree`: the elements, classes, inline styles 
 page whose first render fails, or whose frame does not read back as a tree, gets the document
 HTML. A route value that does not parse is a `404`.
 
+The HTML of a document longer than the first flight is written in parts, as its frames are: the head
+and the first blocks go to the connection before the blocks after them are rendered (`html_body.rs`),
+so a browser paints the first screen while the rest is on its way. Such an answer has no
+`Content-Length`. The text is the same whether it goes in one part or in many.
+
 ### The wasm shell
 
 `ServerConfig::with_shell(ShellAssets::from_dir(dir)?)` reads the files the shell build writes
@@ -655,6 +673,8 @@ The other suites:
   that does not start while an interactive page has no module, the guest frames in the streams
   of the pages the module serves and only those, the module endpoint, the HTML that loads the
   shell and what it says runs the page), `module_in_stream.rs`, `first_frame.rs`, `page_data.rs`,
+  `content.rs` (a document page in parts for a client that reads them, its value for one that does
+  not say so, the first part written before the rest is made, in frames and in HTML),
   `fetch_ahead.rs` and `plain_frames.rs` (the same pages for a client that asked for plain
   frames, coded and not, each part readable before the next is sent).
 - `examples/orders/tests`: `e2e.rs` (HTTP/1.1 and HTTP/2 over a socket, the start of a stream on

@@ -141,6 +141,32 @@ in any language.
 `ManualClock` is a clock a test turns: give it to the site as `clock`, and pages expire when the
 test says so.
 
+## A page that is read
+
+An article, a page of documentation or a description has no logic, and `contentPage` serves it:
+
+```ts
+import { article, contentPage, heading, item, item_list, paragraph, text } from "rweb-sdk";
+
+const guide = contentPage({
+  route: "/guide",
+  content: () =>
+    article({ title: "How we pack an order" },
+      heading({ heading_level: 1 }, text("How we pack an order")),
+      item_list({}, item({}, paragraph({}, text("Pick a box."))))),
+});
+```
+
+`content(ctx)` gives an `article` (section 19 of the view format), called once for each request, and
+may be `async`. The site sends it to a browser that reads the elements of a text as content (section
+4.12 of the protocol): the blocks that fit in the first flight, then the rest of it in larger and larger
+frames, each made when the connection takes it. An older browser gets the whole article as one first
+frame and draws the fallbacks. In an ordinary browser it is `ul`, `ol`, `blockquote`, `pre`, `table`,
+with its first screen sent first and no script, whether the site has the shell's files or not; and as
+Markdown it is the text as Markdown. An article that a reader would refuse is a `500`, and the log
+says what is wrong with it: at most 100,000 nodes and 32 levels of lists and quotes, and tables of at
+most 4,096 rows and 128 columns.
+
 ## What it offers
 
 - **Building a tree.** One function per element of the vocabulary (`box`, `text`, `form`,
@@ -153,6 +179,8 @@ test says so.
 - **Encoding.** `snapshot(desc)` is the canonical first frame. A `Producer` keeps the tree a
   reader holds: `render(desc)` gives a snapshot the first time and a patch after that, the
   same patch the Rust producer writes, which a Rust reader applies.
+- **Pages that are read**, as above: `contentPage`, and under it `Article`, `articleParts` (its content
+  frames), `articleHtml` and `articleMarkdown`.
 - **What needs no logic.** `link` and `link_box` lead to their `href`, which the browser
   follows, and a `scroll` box scrolls: they work on pages without logic too.
 - **What the browser does by itself.** A node's looks under the pointer, pressed, focused and disabled
@@ -240,7 +268,7 @@ the package with the Rust side. They are ignored by default and run after `npm t
 
 ```sh
 cargo test -p rweb-view --test typescript -- --ignored      # producer, patches, HTML
-cargo test -p rweb-browser --test node_pages -- --ignored   # a page without logic, in the client runtime
+cargo test -p rweb-browser --test node_pages -- --ignored   # a page without logic and an article, in the client runtime
 cargo test -p rweb-browser --test node_driven -- --ignored  # a page Node drives, next to one Rust drives
 # and in the browser's window, drawn without a screen:
 cargo test -p rweb-browser --all-features --test gpui node_server -- --ignored

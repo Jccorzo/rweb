@@ -15,6 +15,8 @@ use std::sync::{Arc, Mutex};
 
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
+use rweb::doc::Document;
+use rweb::doc::content::{Content, ContentReader};
 use rweb::meta::{AppManifest, BoxFuture, HandlerError, RpcHandlerFn, ServerFnMeta};
 use rweb::rpc::DecodeLimits;
 use rweb_example_orders::models::{Order, OrderLine, OrderStatus};
@@ -374,4 +376,16 @@ pub fn v2_server(load_order: RpcHandlerFn) -> Server {
     let bundle = AppBundle::new(manifest).unwrap();
     let module = rweb_server::guest::GuestModule::from_bytes(orders_module_v2(), &bundle).unwrap();
     Server::new(bundle, ServerConfig::default().with_guest(module)).unwrap()
+}
+
+/// `doc` as a client has it from the server's content: the same texts and styles, with runs of
+/// one style next to each other joined.
+pub fn as_content(doc: &Document) -> Document {
+    let content = Content::new(doc).unwrap();
+    let (_, read) = ContentReader::first(content.first(content.blocks())).unwrap();
+    assert_eq!(
+        rweb::doc::markdown::markdown(&read),
+        rweb::doc::markdown::markdown(doc)
+    );
+    read
 }

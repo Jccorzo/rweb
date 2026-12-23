@@ -2,6 +2,7 @@
 //! font, layout of every block kind, selection and copy, find, and document updates.
 
 use proptest::prelude::*;
+use rweb::doc::content::{Content, ContentReader};
 use rweb::doc::{CodeBlock, DocBlock, Document, ImageBlock, InlineSpan, ListBlock, TableBlock};
 use rweb_flow::fenwick::{HeightTree, ScrollAnchor, Virtualizer};
 use rweb_flow::find::{CaseMode, FindMatch, FindOptions, Finder, search};
@@ -925,4 +926,167 @@ fn a_text_says_where_its_runs_are_and_how_wide_it_is() {
     // No text is still one line high, and nothing.
     let empty = f.layout(&StyledText::new(None, []), &theme, Some(Lu::whole_px(50)));
     assert_eq!((empty.height(), empty.width()), (line, Lu::ZERO));
+}
+
+// --- A document that arrives in parts ----------------------------------------------------------
+
+/// What the document view draws of a document: each block's text, its leaf texts with their styles,
+/// markers and containers, and where its links lead.
+fn drawn(doc: &Document) -> Vec<impl PartialEq + core::fmt::Debug + use<>> {
+    DocIndex::new(&doc.blocks)
+        .blocks
+        .iter()
+        .map(|b| {
+            let links: Vec<Option<String>> = (0..b.text.len() as u32)
+                .map(|at| b.link_at(at).map(str::to_owned))
+                .collect();
+            let segments: Vec<_> = b
+                .segments
+                .iter()
+                .map(|s| {
+                    let runs: Vec<_> = s.runs.iter().map(|r| (r.len, r.style)).collect();
+                    let s = s.clone();
+                    (s.range, s.kind, s.containers, s.marker, runs)
+                })
+                .collect();
+            (b.text.clone(), b.kind.clone(), segments, links)
+        })
+        .collect()
+}
+
+#[test]
+fn a_document_that_came_as_a_view_tree_draws_the_same() {
+    for doc in [every_kind(), article(3_000)] {
+        let content = Content::new(&doc).unwrap();
+        let (mut reader, mut read) = ContentReader::first(content.first(3)).unwrap();
+        for from in (3..content.blocks()).step_by(4) {
+            read.blocks
+                .extend(reader.more(content.more(from, from + 4)).unwrap());
+        }
+        assert_eq!(read.title, doc.title);
+        assert_eq!(drawn(&read), drawn(&doc));
+    }
+}
+
+/// A flow showing the first `n` blocks of `doc`, and the rest of them.
+fn begun(doc: &Document, n: usize) -> (Flow<rweb_flow::shaper::HarfRustShaper>, Vec<DocBlock>) {
+    let mut first = doc.clone();
+    let rest = first.blocks.split_off(n);
+    (flow(first, 600, 400), rest)
+}
+
+#[test]
+fn a_document_that_arrived_in_parts_is_the_same_as_one_that_came_whole() {
+    let doc = article(3_000);
+    let (mut f, rest) = begun(&doc, 2);
+    for part in rest.chunks(7) {
+        let before = f.document_generation();
+        f.append(part.to_vec());
+        assert!(f.document_generation() > before);
+    }
+    let mut whole = flow(doc.clone(), 600, 400);
+    assert_eq!(f.document(), &doc);
+    assert_eq!(f.block_count(), whole.block_count());
+    f.prepare();
+    // Laid out from the same place, they are as high everywhere.
+    for b in 0..whole.block_count() {
+        assert_eq!(f.layout(b).height, whole.layout(b).height);
+    }
+    assert_eq!(f.content_height(), whole.content_height());
+    // Nothing more is nothing.
+    let before = f.document_generation();
+    f.append(Vec::new());
+    assert_eq!(f.document_generation(), before);
+}
+
+#[test]
+fn what_the_user_does_stays_while_the_document_grows() {
+    let doc = article(3_000);
+    let (mut f, rest) = begun(&doc, 12);
+    // Scrolled into the text, with a selection that ends in the last block there is.
+    let first = f.find("the", FindOptions::default());
+    assert!(first.matches > 2);
+    f.find_next();
+    f.scroll_to(Lu::whole_px(123));
+    f.prepare();
+    let (from, last) = (DocPos::new(3, 4), DocPos::new(11, 5));
+    f.begin_selection(from, Granularity::Character);
+    f.extend_selection(last);
+    let (offset, anchor) = (f.scroll_offset(), f.anchor());
+    let selected = f.selected_text();
+    let current = f.current_match().cloned();
+    let laid_out = f.stats().blocks_laid_out;
+
+    let mut found = first.matches;
+    let half = rest.len() / 2;
+    for part in [&rest[..half], &rest[half..]] {
+        f.append(part.to_vec());
+        assert_eq!((f.scroll_offset(), f.anchor()), (offset, anchor));
+        assert_eq!(f.selected_text(), selected);
+        assert_eq!(f.current_match().cloned(), current);
+        assert!(
+            f.find_summary().matches > found,
+            "the new blocks are searched"
+        );
+        found = f.find_summary().matches;
+    }
+    assert_eq!(
+        f.stats().blocks_laid_out,
+        laid_out,
+        "nothing is laid out for it"
+    );
+    let whole = search_all(&doc, "the");
+    assert_eq!(f.finder().matches(), whole);
+    // The selection goes on into what came, and the next match is there.
+    f.extend_selection(DocPos::new(14, 1));
+    assert!(f.selected_text().len() > selected.len());
+    let in_new = whole.iter().position(|m| m.block >= 12).unwrap();
+    while f.find_summary().current != Some(in_new) {
+        f.find_next();
+    }
+    let found = f.current_match().unwrap().clone();
+    assert!(f.visible_blocks().contains(&found.block));
+}
+
+fn search_all(doc: &Document, query: &str) -> Vec<FindMatch> {
+    let mut finder = Finder::new();
+    let ticket = finder.begin(query, FindOptions::default(), 0).unwrap();
+    search(&DocIndex::new(&doc.blocks), &ticket).matches
+}
+
+#[test]
+fn a_match_that_arrives_later_is_found_and_goes_nowhere_by_itself() {
+    let doc = Document::new().blocks((0..60).map(|i| DocBlock::text(format!("line {i}"))));
+    let (mut f, rest) = begun(&doc, 40);
+    assert_eq!(f.find("line 55", FindOptions::default()).matches, 0);
+    f.append(rest);
+    let s = f.find_summary();
+    assert_eq!((s.matches, s.current), (1, None));
+    assert_eq!(f.scroll_offset(), Lu::ZERO);
+    f.find_next();
+    assert_eq!(f.current_match().unwrap().block, 55);
+    assert!(f.scroll_offset() > Lu::ZERO);
+}
+
+#[test]
+fn a_search_that_runs_while_the_document_grows_ends_with_all_of_it() {
+    let doc = Document::new().blocks((0..60).map(|i| DocBlock::text(format!("line {i}"))));
+    let (mut f, rest) = begun(&doc, 40);
+    let ticket = f.begin_find("line 5", FindOptions::default()).unwrap();
+    let late = search(f.index(), &ticket);
+    f.append(rest);
+    // 5 and 50 to 59; what was found in the shorter document is not taken for it.
+    assert_eq!(f.find_summary().matches, 11);
+    assert!(f.apply_find(late).is_err());
+    assert_eq!(f.find_summary().matches, 11);
+}
+
+#[test]
+fn a_document_that_grows_from_nothing_starts_at_the_top() {
+    let doc = article(1_000);
+    let (mut f, rest) = begun(&doc, 0);
+    f.append(rest);
+    f.prepare();
+    assert_eq!(f.scroll_offset(), Lu::ZERO);
+    assert_eq!(f.visible_blocks().start, 0);
 }

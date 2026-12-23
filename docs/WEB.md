@@ -695,7 +695,7 @@ module and the shell's files its head names, each once, every one started before
 (it sets the `rweb-loader` mark first); that the takeover keeps the server's nodes; that a mouse
 click calls the server function and changes the text node in place; that Enter and Space on a
 focused button each act as one click and a held key's repeats do nothing; that a document page
-loads no script; that the page about an order is taken over as the server wrote it, its picture
+is HTML's own elements for a text (`h2`, `p`, `ul`), with no script and nothing loaded for it; that the page about an order is taken over as the server wrote it, its picture
 shows in the box the page says and keeps that box when it fails, a click on a link inside a
 clickable box is left to the browser with nothing sent to the page, and a link in a paragraph and a
 card that is a link are followed, with the shell and without scripts; that the example's form, typed into with the keyboard while the check holds
@@ -753,7 +753,9 @@ another binary): its page has no first frame in its HTML, the guest draws it, co
 clicks with the store answering, and adds, moves and removes rows that stay the same DOM nodes.
 Last, the pages written in TypeScript (`examples/node-pages`, built with `npm run build` in
 `sdk/typescript`; `--node-server` names another script, `RWEB_NODE` the `node` that runs it): the
-basket's page counts a click and takes what is typed in its form, in the nodes that server wrote.
+basket's page counts a click and takes what is typed in its form, in the nodes that server wrote;
+and its articles are lists, a quote, a table with a header, code, with no script though the server
+has the shell's files, the long one whole once its last part is in.
 It skips, saying
 so, when Chrome is not installed. CI does not run it (no browser there). It has been run only in
 Chrome; other browsers are not checked by any tool here.

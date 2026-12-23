@@ -10,8 +10,10 @@
 //! Each check prints `ok` or why it failed; any failure fails the run. It writes nothing and
 //! times nothing. Then the Zig guest example's server (`examples/zig-guest`): a page with no
 //! first frame, whose guest was written in Zig against the guest contract alone. Last, a page
-//! that a server written in TypeScript drives (`examples/node-pages`).
+//! that a server written in TypeScript drives (`examples/node-pages`), and its articles, which
+//! nothing runs ([`article`]).
 
+mod article;
 mod behaviours;
 mod driven;
 mod list;
@@ -136,6 +138,7 @@ pub fn run(
         outcomes.extend(example(&mut page, &base, guard));
         outcomes.extend(about(&mut page, &base, guard));
         outcomes.extend(list::list(&mut page, &base));
+        outcomes.push(article::document(&mut page, &base, guard));
         page.close();
     }
     {
@@ -233,6 +236,7 @@ pub fn run(
         let base = format!("http://{}", server.addr());
         let mut page = open(chrome, tmp, guard)?;
         outcomes.push(node(&mut page, &base, guard));
+        outcomes.extend(article::article(&mut page, &base, guard));
         page.close();
     }
     let mut ok = true;

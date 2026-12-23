@@ -21,7 +21,7 @@ function propText(tag: number): string {
 }
 
 /** `s` quoted: `"`, `\` and control characters escaped. */
-export function quote(s: string): string {
+export function quoted(s: string): string {
   let out = '"';
   for (const c of s) {
     switch (c) {
@@ -59,7 +59,7 @@ export function formatValue(v: Value): string {
       return `#${v.rgba.toString(16).padStart(8, "0")}`;
     case "string":
     case "url":
-      return quote(v.value);
+      return quoted(v.value);
     case "enum":
       return enumName(v.enum, v.value) ?? "?";
   }
@@ -79,7 +79,7 @@ export function formatOp(op: Op): string {
     case "clear":
       return [`clear ${op.id}`, ...op.tags.map(propText)].join(" ");
     case "text":
-      return `text ${op.id} ${quote(op.text)}`;
+      return `text ${op.id} ${quoted(op.text)}`;
     case "insert":
       return `insert ${op.parent} ${op.index} ${op.child}`;
     case "remove":
@@ -98,7 +98,7 @@ export function dump(tree: Tree): string {
     out += "  ".repeat(depth - 1) + `${id} ${elementText(node.kind.element)}`;
     if (node.kind.fallback !== 0) out += ` fallback=${elementText(node.kind.fallback)}`;
     for (const [tag, value] of propsInOrder(node.props)) out += ` ${formatEntry({ tag, value })}`;
-    if (node.text !== undefined) out += ` ${quote(node.text)}`;
+    if (node.text !== undefined) out += ` ${quoted(node.text)}`;
     out += "\n";
   }
   return out;
@@ -137,7 +137,7 @@ function tokens(line: string): string[] | undefined {
   return out;
 }
 
-/** Reads a string written by [`quote`]: the whole of `token`. */
+/** Reads a string written by [`quoted`]: the whole of `token`. */
 export function unquote(token: string): string | undefined {
   if (token.length < 2 || !token.startsWith('"') || !token.endsWith('"')) return undefined;
   const inner = [...token.slice(1, -1)];

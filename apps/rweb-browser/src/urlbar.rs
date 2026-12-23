@@ -67,6 +67,8 @@ pub enum Progress {
     /// The route header is in; the page is on its way: an interactive page's first frame and
     /// input, or a document or scene page's data.
     Page,
+    /// The page shows, and the rest of it is on its way.
+    Rest,
     /// The answer was an HTML page: a web surface is loading it.
     WebPage,
     /// The page announced a guest module: it is being fetched.
@@ -83,6 +85,7 @@ impl Progress {
         match self {
             Self::Fetching => 20,
             Self::Page => 50,
+            Self::Rest => 55,
             Self::WebPage => 60,
             Self::GuestModule => 85,
             Self::GuestStart => 92,
@@ -95,6 +98,7 @@ impl Progress {
         match self {
             Self::Fetching => "connecting",
             Self::Page => "loading the page",
+            Self::Rest => "loading the rest of the page",
             Self::WebPage => "loading the HTML page",
             Self::GuestModule => "loading the page's module",
             Self::GuestStart => "starting the page's module",

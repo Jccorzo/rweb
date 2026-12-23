@@ -9,7 +9,7 @@ import * as zlib from "node:zlib";
 import { box, button, text } from "../src/elements.js";
 import { FLAGS, FrameWriter, KIND } from "../src/frames.js";
 import { livePage } from "../src/live.js";
-import { negotiate, plainFrames, takesCoding, VARY_PAGE } from "../src/protocol.js";
+import { askedLevel, negotiate, plainFrames, takesCoding, VARY_PAGE } from "../src/protocol.js";
 import type { Answer } from "../src/request.js";
 import { Site } from "../src/site.js";
 import { toHex } from "../src/wire.js";
@@ -18,30 +18,34 @@ import { decodeStream } from "./client.js";
 import { FRAME_ROWS } from "./paths.js";
 
 const rows = JSON.parse(fs.readFileSync(FRAME_ROWS, "utf8")) as {
-  accept: { accept: string | null; gets: string | null; frames: string }[];
+  accept: { accept: string | null; gets: string | null; frames: string; level?: number }[];
   streams: { name: string; flags: number; frames: Record<string, unknown>[]; bytes: string }[];
 };
 
 test("the shared rows: what an Accept header asks for", () => {
   assert.ok(rows.accept.length > 0);
-  for (const { accept, gets, frames } of rows.accept) {
+  for (const { accept, gets, frames, level } of rows.accept) {
     assert.equal(negotiate(accept ?? undefined) ?? null, gets, String(accept));
     assert.equal(plainFrames(accept ?? undefined) ? "plain" : "zstd", frames, String(accept));
+    assert.equal(askedLevel(accept ?? undefined), level, String(accept));
   }
 });
 
 test("the shared rows: streams are written as they say", () => {
   let written = 0;
   for (const { name, flags, frames, bytes } of rows.streams) {
-    // Documents and scenes are pages this package has none of.
+    // Document values and scenes are pages this package has none of.
     if (frames.some((f) => f["kind"] === "DOCUMENT" || f["kind"] === "SCENE")) continue;
-    const w = new FrameWriter((flags & FLAGS.FRAME_ONLY) !== 0);
+    const w = new FrameWriter((flags & FLAGS.FRAME_ONLY) !== 0, (flags & FLAGS.PAGE_DATA) !== 0);
     for (const f of frames) {
       const payload = () => new Uint8Array(Buffer.from(f["payload"] as string, "hex"));
       if (f["kind"] === "ROUTE_HEADER") w.routeHeader(f["target"] as string, f["capabilities"] as number);
       else if (f["kind"] === "FIRST_FRAME") w.firstFrame(payload(), "plain");
       // A row's compressed payload is a zstd frame of one raw block: its last bytes are the content.
       else if (f["kind"] === "FIRST_FRAME_ZSTD") w.firstFrame(payload().slice(-(f["uncompressed"] as number)), "raw");
+      else if (f["kind"] === "CONTENT") w.content(payload(), "plain");
+      else if (f["kind"] === "CONTENT_ZSTD") w.content(payload().slice(-(f["uncompressed"] as number)), "raw");
+      else if (f["kind"] === "CONTENT_END") w.contentEnd();
       else if (f["kind"] === "SERVER_PAGE") w.serverPage(f["token"] as string, f["busy"] as boolean);
       else if (f["kind"] === "SERVER_ERROR") w.serverError(f["status"] as number, f["message"] as string);
       else assert.fail(`a frame of kind ${String(f["kind"])}`);

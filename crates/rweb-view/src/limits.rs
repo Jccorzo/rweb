@@ -56,6 +56,12 @@ pub struct Limits {
     pub max_list_height: u32,
     /// The most lists that may be inside one another.
     pub max_list_depth: usize,
+    /// The most quotes, item lists, tables and figures that may be inside one another.
+    pub max_block_depth: usize,
+    /// The most rows a table may hold, its header counted.
+    pub max_table_rows: usize,
+    /// The most cells a row of a table may hold.
+    pub max_table_columns: usize,
 }
 
 impl Limits {
@@ -68,7 +74,8 @@ impl Limits {
     /// styles of states, 1,024 disclosures, 8 open dialogs, popovers and menus, and 256 keys; and bounds on long lists: 1,000 rows
     /// held at once out of at most 1,000,000, 8,192 pixels in a row and 8,388,608 in a list (up
     /// to there a position is exact to half a pixel in a 32-bit float), a list in a row of
-    /// another and no deeper.
+    /// another and no deeper; and bounds on text to read: 32 quotes, item lists, tables and
+    /// figures inside one another, and 4,096 rows of 128 cells in a table.
     pub const DEFAULT: Self = Self {
         max_depth: 128,
         max_nodes: 20_000,
@@ -94,6 +101,18 @@ impl Limits {
         max_row_height: 8192,
         max_list_height: 8 * 1024 * 1024,
         max_list_depth: 2,
+        max_block_depth: 32,
+        max_table_rows: 4096,
+        max_table_columns: 128,
+    };
+
+    /// The bounds on a content page (`docs/VIEW.md`, section 19): the defaults, but for its
+    /// nodes, 100,000 of them, in place of the 20,000 a page that is laid out whole may have. A
+    /// document view lays out only what is near the window, so a long text costs its reader the
+    /// text, not the layout.
+    pub const CONTENT: Self = Self {
+        max_nodes: 100_000,
+        ..Self::DEFAULT
     };
 
     /// The size of a request that carries a page's events to a server (`docs/PROTOCOL.md`,

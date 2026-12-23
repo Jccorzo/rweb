@@ -739,6 +739,36 @@ Nothing is on crates.io; every crate has `publish = false`.
     once, as `/basket` in `examples/node-pages` does;
   - `examples/orders`: a page that finds the items of an order (`/orders/{id}/items`), with all four;
     `rweb-bench --shell-check` uses it in Chrome, run by its guest and driven by its server.
+- Texts to read (articles, documentation, descriptions) as view trees, which any language can write,
+  and sent a screen at a time (`docs/VIEW.md`, section 19; `docs/PROTOCOL.md`, section 4.12):
+  - `rweb-view`, vocabulary level 6: the elements `article`, `item_list`, `item`, `quote`,
+    `code_block`, `table`, `table_row`, `table_cell`, `rule`, `figure`, `picture` and `struck`, each
+    with a fallback an older reader shows; the properties `title`, `list_start`, `language`,
+    `header_row`, `text_align`, `as_written`, `italic`, `monospace` and `strikethrough`; the limits
+    `max_block_depth`, `max_table_rows` and `max_table_columns`, with typed errors, and
+    `Limits::CONTENT`; `text::runs` and `text::collapses`; HTML that is the real elements;
+    `vectors/16-article.json`;
+  - `rweb-protocol`: the frames `CONTENT_ZSTD`, `CONTENT` and `CONTENT_END`; the `level` parameter of
+    the frame media type, with which a client says which vocabulary it reads (`http::asked_level`,
+    `accept_level`);
+  - `rweb-view`: `encode_sized` and `batches`, for a payload of several batches, and `Tree::images`;
+  - `rweb-sdk`: `rweb::doc::content`: a `Document` as view trees, one for each block, cut between any
+    two of them (`Content`), and the bounded reader of them (`ContentReader`);
+    `Rendered::into_document`;
+  - `rweb-server`: a document page goes in parts to a client that reads them, the first within the
+    first flight and written before the rest is compressed, each after it larger than the one before
+    up to a bound; any other client gets `DOCUMENT_ZSTD` as before;
+  - `rweb-runtime`: a page that arrives in parts shows from its first (`tab::Growth`,
+    `TabHandle::moved`), and what is there already is shown at once, up to a bound for each turn
+    (`tab::TURN_BYTES`); `TabInstance::grown` gives whoever draws it only what is new; one whose rest
+    does not come stays, with `TabError::Cut` as its banner;
+  - `rweb-flow`: `Flow::append` and `DocumentFlow::append`: blocks after the ones there are, with the
+    place, the selection and the matches kept;
+  - `apps/rweb-browser`: draws a content page with the document view while it arrives, and an
+    interactive page may hold the elements too, as the wasm shell's and the Zig package's may;
+  - `sdk/typescript`: a builder for each element, `contentPage`, which serves an article to the rweb
+    browser in parts, to an ordinary browser as HTML with no script, and as Markdown;
+    `examples/node-pages` has a short article (`/guide`) and a long one (`/handbook/{chapters}`).
 - A page driven by its server shows what changes there with no event of its user
   (`docs/PROTOCOL.md`, section 11.9). The client leaves one request with the server, which answers it
   once the page has drawn, over HTTP/1.1 or HTTP/2, with nothing but the exchange there was:
@@ -779,6 +809,8 @@ Nothing is on crates.io; every crate has `publish = false`.
 
 ### Changed
 
+- `rweb-server`: the HTML of a long document page is sent while it is written: the head and the first
+  screen's blocks reach the connection before the rest is rendered. It has no `Content-Length`.
 - `rweb-server`: a page that makes more output than is kept for it while no answer is open is no
   longer ended: what was kept is dropped, and the next answer has the page whole.
 - `rweb-server`: what fails in a page it drives is told to the client as `the page failed on its

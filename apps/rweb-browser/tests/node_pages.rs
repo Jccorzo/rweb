@@ -10,6 +10,10 @@
 //! interactive page), so its full stream also announces the module and its input; the test
 //! compares everything else in it.
 //!
+//! An article (`/guide`) is a document page in the one and a content page in the other: both send
+//! the same view tree, and a tab draws the same document from either. A long one
+//! (`/handbook/{chapters}`) comes from Node in parts, and is whole in the end.
+//!
 //! It needs Node and the built package, so it is ignored by default. With Node 20 or later
 //! installed and `npm ci --ignore-scripts && npm run build` run in `sdk/typescript`:
 //!
@@ -27,7 +31,11 @@ use http_body_util::{BodyExt, Empty};
 use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
 use node::{NodeServer, block_on};
-use rweb::doc::Document;
+use rweb::data::DataKind;
+use rweb::doc::content::{Content, ContentReader};
+use rweb::doc::{
+    Alignment, CodeBlock, DocBlock, Document, InlineSpan, ListBlock, TableBlock, TableCell,
+};
 use rweb::guest::{PageArgs, PageError};
 use rweb::meta::{
     AppManifest, BoxFuture, LoadError, Loaded, PageMeta, Rendered, RouteParams, Runs, Wants,
@@ -51,9 +59,10 @@ use rweb_server::AppBundle;
 use rweb_server::guest::GuestModule;
 use rweb_server::http::{Server, ServerConfig};
 use rweb_view::guest::section::{Description, NAME};
-use rweb_view::{Limits, Tree};
+use rweb_view::{Limits, Tree, decode, encode_sized};
 
 const ROUTE: &str = "/hello/{name}";
+const GUIDE: &str = "/guide";
 
 /// What the page says besides the greeting: true of both servers' copies.
 const NOTE: &str = "Nothing on this page responds to input.";
@@ -84,8 +93,98 @@ fn load(_: RouteParams, wants: Wants) -> BoxFuture<Result<Loaded, LoadError>> {
     })
 }
 
+/// The article, as `examples/node-pages/src/guide.ts` writes it.
+fn guide() -> Document {
+    let t = |s: &str| InlineSpan::text(s);
+    let line = |s: &str| vec![DocBlock::text(s)];
+    let cells = |words: &[&str]| -> Vec<TableCell> { words.iter().map(|w| vec![t(w)]).collect() };
+    let steps = ListBlock {
+        start: Some(1),
+        items: vec![
+            line("measure the largest item,"),
+            line("add a hand's width on each side."),
+        ],
+    };
+    let list = ListBlock {
+        start: None,
+        items: vec![
+            line("Check the address against the order."),
+            vec![DocBlock::text("Pick a box:"), DocBlock::List(steps)],
+            vec![DocBlock::Paragraph(vec![
+                InlineSpan::Strikethrough(vec![t("Print two labels.")]),
+                t(" One label is enough."),
+            ])],
+        ],
+    };
+    let table = TableBlock {
+        header: cells(&["Box", "Holds", "Shelf"]),
+        rows: vec![
+            cells(&["Small", "2 kg", "A"]),
+            cells(&["Large", "15 kg", "C"]),
+            cells(&["Pallet"]),
+        ],
+        alignments: vec![Alignment::None, Alignment::Right, Alignment::Center],
+    };
+    Document {
+        title: Some("How we pack an order".into()),
+        blocks: vec![
+            DocBlock::heading(1, "How we pack an order"),
+            DocBlock::Paragraph(vec![
+                t("Every parcel leaves with a "),
+                InlineSpan::Strong(vec![t("packing slip")]),
+                t(", a label and enough padding. What you put in "),
+                InlineSpan::link("/basket", "your basket"),
+                t(" is what we pack, "),
+                InlineSpan::Emphasis(vec![t("in that order")]),
+                t("."),
+            ]),
+            DocBlock::heading(2, "Before you start"),
+            DocBlock::List(list),
+            DocBlock::Quote(vec![
+                DocBlock::text("If it rattles, it is not packed."),
+                DocBlock::Paragraph(vec![InlineSpan::Emphasis(vec![t("The night shift")])]),
+            ]),
+            DocBlock::heading(2, "Boxes"),
+            DocBlock::Table(table),
+            DocBlock::heading(2, "The label"),
+            DocBlock::Paragraph(vec![
+                t("A label is one line of "),
+                InlineSpan::code("key=value"),
+                t(" pairs. "),
+                InlineSpan::Link {
+                    href: "/note".into(),
+                    spans: vec![InlineSpan::Strong(vec![t("The order's own page")])],
+                },
+                t(" has a copy."),
+            ]),
+            DocBlock::Code(CodeBlock {
+                language: Some("ini".into()),
+                code: "to=Ada Lovelace\nbox=small\n  fragile=yes\n".into(),
+            }),
+            DocBlock::Rule,
+            DocBlock::Paragraph(vec![
+                t("The warehouse"),
+                InlineSpan::LineBreak,
+                t("Open from 6 to 22"),
+            ]),
+        ],
+    }
+}
+
+fn load_guide(_: RouteParams, wants: Wants) -> BoxFuture<Result<Loaded, LoadError>> {
+    Box::pin(async move {
+        Ok(Loaded {
+            props: Vec::new(),
+            rendered: match wants {
+                Wants::Props => None,
+                Wants::PropsAndRender => Some(Ok(Rendered::Document(guide()))),
+            },
+        })
+    })
+}
+
 fn bundle() -> AppBundle {
-    AppBundle::new(AppManifest::new().page(PageMeta {
+    let hello = PageMeta {
         route: ROUTE,
         module_path: module_path!(),
         function: "hello",
@@ -98,8 +197,16 @@ fn bundle() -> AppBundle {
         build: None,
         file: file!(),
         line: line!(),
-    }))
-    .expect("the app builds")
+    };
+    let guide = PageMeta {
+        route: GUIDE,
+        function: "guide",
+        data: Some(DataKind::Document),
+        load: load_guide,
+        first_frame: None,
+        ..hello
+    };
+    AppBundle::new(AppManifest::new().page(hello).page(guide)).expect("the app builds")
 }
 
 /// A module that says it serves the page (the server never runs it; it only starts with one).
@@ -272,10 +379,16 @@ fn frames(bytes: &[u8]) -> Body {
             Frame::GuestModule(g) => g.encode(),
             Frame::GuestInput(i) => i.encode(),
             Frame::ServerPage(_) => panic!("neither server drives this page"),
-            Frame::FirstFrame(c) | Frame::Document(c) | Frame::Scene(c) | Frame::GuestBytes(c) => {
-                decompress(c, &limits).expect("it decompresses")
-            }
-            Frame::FirstFramePlain(b) | Frame::DocumentPlain(b) | Frame::ScenePlain(b) => b.clone(),
+            Frame::FirstFrame(c)
+            | Frame::Document(c)
+            | Frame::Scene(c)
+            | Frame::GuestBytes(c)
+            | Frame::Content(c) => decompress(c, &limits).expect("it decompresses"),
+            Frame::FirstFramePlain(b)
+            | Frame::DocumentPlain(b)
+            | Frame::ScenePlain(b)
+            | Frame::ContentPlain(b) => b.clone(),
+            Frame::ContentEnd => Vec::new(),
         };
         out.push((kind, payload));
     }
@@ -463,9 +576,8 @@ impl GuestEngine for Untouched {
     }
 }
 
-/// What a browser tab shows of the page at `path` on `addr`: its text, the banner over it and
-/// the notice line.
-fn opened(fetcher: &ThreadedFetcher, addr: &str, path: &str) -> (String, String, String) {
+/// A browser tab with the page at `path` on `addr`, all of it.
+fn tab(fetcher: &ThreadedFetcher, addr: &str, path: &str) -> BrowserTab {
     let runtime = rweb_browser::runtime(
         Rc::new(fetcher.clone()),
         Rc::new(BrowserEmbedder::new()),
@@ -479,6 +591,13 @@ fn opened(fetcher: &ThreadedFetcher, addr: &str, path: &str) -> (String, String,
         let result = block_on(nav.future);
         next = tab.finished(nav.generation, result).next();
     }
+    tab
+}
+
+/// What a browser tab shows of the page at `path` on `addr`: its text, the banner over it and
+/// the notice line.
+fn opened(fetcher: &ThreadedFetcher, addr: &str, path: &str) -> (String, String, String) {
+    let mut tab = tab(fetcher, addr, path);
     let notice = tab.notice().unwrap_or_default().to_owned();
     match tab.render() {
         PageView::Page {
@@ -493,7 +612,130 @@ fn opened(fetcher: &ThreadedFetcher, addr: &str, path: &str) -> (String, String,
     }
 }
 
-// ---- the test -----------------------------------------------------------------------------
+/// The document a browser tab draws of the page at `path` on `addr`.
+fn document(fetcher: &ThreadedFetcher, addr: &str, path: &str) -> Document {
+    let mut tab = tab(fetcher, addr, path);
+    assert_eq!(tab.notice(), None, "{path}");
+    match tab.render() {
+        PageView::Page {
+            output: PageOutput::Document(doc),
+            banner: None,
+            ..
+        } => doc,
+        other => panic!("not a document: {other:?}"),
+    }
+}
+
+/// The text the document view draws of `doc`, block by block: what is read, found and copied.
+fn lines(doc: &Document) -> Vec<String> {
+    let index = rweb_flow::flat::DocIndex::new(&doc.blocks);
+    index.blocks.iter().map(|b| b.text.clone()).collect()
+}
+
+// ---- the tests ----------------------------------------------------------------------------
+
+const VIEW: &[u8] = b"application/x-rweb-frame;level=6";
+const VIEW_PLAIN: &[u8] = b"application/x-rweb-frame;level=6;frames=plain";
+
+#[test]
+#[ignore = "needs Node and the built TypeScript package; see the module's documentation"]
+fn an_article_served_by_node_is_the_article_served_by_rust() {
+    let rust = RustServer::start();
+    let fetcher =
+        ThreadedFetcher::native(NativeConfig::default(), CookieJar::default()).expect("a fetcher");
+    let content = Content::new(&guide()).expect("a view");
+    for raw in [false, true] {
+        let node = NodeServer::start(if raw { &[("RWEB_ZSTD", "raw")] } else { &[] });
+        // The same answers: the first content with all of the article, and its end.
+        for (method, headers) in [
+            ("GET", vec![("accept", VIEW)]),
+            (
+                "GET",
+                vec![("accept", VIEW), ("x-rweb-mode", b"frame".as_slice())],
+            ),
+            ("GET", vec![("accept", VIEW_PLAIN)]),
+            ("HEAD", vec![("accept", VIEW)]),
+            ("GET", vec![("accept", MARKDOWN)]),
+            ("HEAD", vec![("accept", HTML)]),
+        ] {
+            let from_rust = send(&rust.rt, &rust.addr, method, GUIDE, &headers);
+            let from_node = send(&rust.rt, &node.addr, method, GUIDE, &headers);
+            assert_eq!(from_node, from_rust, "{method} {}", shown(&headers));
+            if let Body::Frames(_, frames) = &from_node.body {
+                let kinds: Vec<u8> = frames.iter().map(|(k, _)| *k).collect();
+                assert_eq!(kinds.len(), 3, "{kinds:?}");
+                assert_eq!(kinds[2], FrameKind::ContentEnd.as_u8());
+                assert_eq!(frames[1].1, content.first(usize::MAX), "the view tree");
+            }
+        }
+        // The same document, drawn as the same lines.
+        let drawn = document(&fetcher, &node.addr, GUIDE);
+        assert_eq!(drawn, document(&fetcher, &rust.addr, GUIDE));
+        assert_eq!(drawn, guide());
+        assert_eq!(lines(&drawn), lines(&guide()));
+        // Its HTML is a text's elements, and nothing that runs.
+        let html = send(&rust.rt, &node.addr, "GET", GUIDE, &[("accept", HTML)]);
+        let Body::Bytes(html) = html.body else {
+            panic!("not HTML")
+        };
+        for tag in ["<ul ", "<ol ", "<blockquote ", "<pre ", "<table ", "<hr "] {
+            assert!(html.contains(tag), "{tag}: {html}");
+        }
+        assert!(!html.contains("<script"), "{html}");
+        // A client that does not say it reads these elements: one page without logic, whose
+        // first frame is one tree with the same text.
+        let old = send(&rust.rt, &node.addr, "GET", GUIDE, &[("accept", FRAME)]);
+        let Body::Frames(0, frames) = old.body else {
+            panic!("{old:?}")
+        };
+        assert_eq!(frames[1].0, FrameKind::FirstFrame.as_u8());
+        let mut whole = Vec::new();
+        let ops = decode(&frames[1].1, &Limits::DEFAULT).expect("operations");
+        encode_sized(&ops, &mut whole);
+        let (_, read) = ContentReader::first(&whole).expect("an article");
+        assert_eq!(read, guide());
+    }
+}
+
+#[test]
+#[ignore = "needs Node and the built TypeScript package; see the module's documentation"]
+fn a_long_article_comes_from_node_in_parts_and_is_whole() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let fetcher =
+        ThreadedFetcher::native(NativeConfig::default(), CookieJar::default()).expect("a fetcher");
+    let node = NodeServer::start(&[]);
+    let path = "/handbook/1500";
+    let sent = send(&rt, &node.addr, "GET", path, &[("accept", VIEW)]);
+    let Body::Frames(flags, frames) = sent.body else {
+        panic!("not frames")
+    };
+    assert_eq!(
+        flags,
+        rweb_protocol::frame::StreamFlags::PAGE_DATA.bits(),
+        "a page that is data"
+    );
+    assert!(frames.len() > 4, "{}", frames.len());
+    let parts = &frames[1..frames.len() - 1];
+    let (mut reader, mut read) = ContentReader::first(&parts[0].1).expect("the first part");
+    for (_, part) in &parts[1..] {
+        read.blocks.extend(reader.more(part).expect("a part"));
+    }
+    assert_eq!(read.blocks.len(), 1500 * 3 + 2);
+    assert_eq!(
+        read.blocks.last(),
+        Some(&DocBlock::text("The end of the handbook."))
+    );
+    assert_eq!(document(&fetcher, &node.addr, path), read);
+    // One the page refuses: why, and nothing else.
+    match tab(&fetcher, &node.addr, "/handbook/0").render() {
+        PageView::Error(e) => assert!(e.to_string().contains("1 to 2000 chapters"), "{e}"),
+        other => panic!("{other:?}"),
+    }
+}
 
 #[test]
 #[ignore = "needs Node and the built TypeScript package; see the module's documentation"]

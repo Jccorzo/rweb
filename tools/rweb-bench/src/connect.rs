@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use rweb_protocol::cookie::SiteContext;
-use rweb_protocol::http::MEDIA_FRAME;
+use rweb_protocol::http::accept_level;
 use rweb_runtime::native::{NativeConfig, NativeFetcher, NativeLimits, TrustRoots};
 use rweb_runtime::transport::{Credentials, Fetcher, Method, Request, next_chunk};
 use tokio::net::{TcpListener, TcpStream};
@@ -179,7 +179,7 @@ async fn get(fetcher: &NativeFetcher, url: &str) -> Result<(Duration, bool)> {
     let request = Request {
         method: Method::Get,
         url: url.to_owned(),
-        headers: vec![("accept".into(), MEDIA_FRAME.into())],
+        headers: vec![("accept".into(), accept_level(rweb_view::vocab::LEVEL))],
         body: Vec::new(),
         credentials: Credentials::Navigation(SiteContext::SameSite),
         idempotent: false,

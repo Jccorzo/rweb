@@ -1,7 +1,7 @@
 //! Document and scene pages as data, against the example's server over loopback: for every such
-//! page, what the runtime shows equals the page called natively on the same loader result, and
-//! loading it makes one request, for the page. A page that does not load ends as a failure the
-//! reader can tell.
+//! page, what the runtime shows equals the page called natively on the same loader result (a
+//! document as its content says it), and loading it makes one request, for the page. A page that
+//! does not load ends as a failure the reader can tell.
 
 #[allow(dead_code)]
 mod support;
@@ -19,7 +19,7 @@ use rweb_example_orders::{archive, article, orders, showroom};
 use rweb_protocol::http;
 use rweb_runtime::native::NativeFetcher;
 use rweb_runtime::tab::{NoGuest, TabError, TabState, View};
-use support::{runtime, server};
+use support::{as_content, runtime, server};
 use tower::ServiceExt;
 
 /// One request as the server saw it.
@@ -162,7 +162,11 @@ async fn every_document_and_scene_page_shows_from_data_what_it_shows_natively() 
         };
         let page = *page;
         let is = shown(view);
-        assert_eq!(is, native(path).await, "{path}");
+        let native = match native(path).await {
+            PageData::Document(d) => PageData::Document(as_content(&d)),
+            scene => scene,
+        };
+        assert_eq!(is, native, "{path}");
 
         // One request, for the page: no module, nothing else.
         let seen = logged.take();

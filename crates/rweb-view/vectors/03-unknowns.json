@@ -97,7 +97,7 @@
       "name": "an unknown element with a box fallback holds children",
       "kind": "patch",
       "records": [
-        ["create 9 ?40 fallback=box", "0203092801"],
+        ["create 9 ?1040 fallback=box", "020409900801"],
         ["insert 1 2 9", "0a03010209"],
         ["create 10 text", "02030a0200"],
         ["text 10 \"inside\"", "08070a696e73696465"],
@@ -108,7 +108,7 @@
         "  2 text \"first\"",
         "  3 box key=\"row\"",
         "    4 text \"second\"",
-        "  9 ?40 fallback=box",
+        "  9 ?1040 fallback=box",
         "    10 text \"inside\""
       ]
     },
@@ -116,7 +116,7 @@
       "name": "an unknown element with a text fallback holds text",
       "kind": "patch",
       "records": [
-        ["create 11 ?42 fallback=text", "02030b2a02"],
+        ["create 11 ?1042 fallback=text", "02040b920802"],
         ["text 11 \"as text\"", "08080b61732074657874"],
         ["insert 1 3 11", "0a0301030b"]
       ],
@@ -125,9 +125,9 @@
         "  2 text \"first\"",
         "  3 box key=\"row\"",
         "    4 text \"second\"",
-        "  9 ?40 fallback=box",
+        "  9 ?1040 fallback=box",
         "    10 text \"inside\"",
-        "  11 ?42 fallback=text \"as text\""
+        "  11 ?1042 fallback=text \"as text\""
       ]
     },
     {
@@ -145,9 +145,9 @@
         "  2 text \"first\"",
         "  3 box key=\"row\"",
         "    4 text \"second\"",
-        "  9 ?40 fallback=box",
+        "  9 ?1040 fallback=box",
         "    10 text \"inside\"",
-        "  11 ?42 fallback=text \"as text\"",
+        "  11 ?1042 fallback=text \"as text\"",
         "  12 ?44",
         "    13 text \"child\""
       ]
@@ -165,9 +165,9 @@
         "  3 box key=\"row\"",
         "    4 text \"second\"",
         "    14 text \"\"",
-        "  9 ?40 fallback=box",
+        "  9 ?1040 fallback=box",
         "    10 text \"inside\"",
-        "  11 ?42 fallback=text \"as text\"",
+        "  11 ?1042 fallback=text \"as text\"",
         "  12 ?44",
         "    13 text \"child\""
       ]

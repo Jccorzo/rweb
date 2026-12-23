@@ -19,6 +19,7 @@
 //! - [`html`]: what a node is in HTML, shared by the wasm shell's DOM and a server's HTML;
 //! - [`list`]: the rows of a long list, where each is and which to ask the page for;
 //! - [`behaviour`]: what a page declares and the browser carries out by itself;
+//! - [`text`]: the text of a paragraph as a reader shows it;
 //! - [`overlay`]: the dialogs, popovers and menus a page shows over itself;
 //! - [`url`]: which URLs a page or document may lead to or load;
 //! - [`guest`]: the records a guest page (a WebAssembly module, `docs/GUEST.md`) and its host
@@ -45,6 +46,7 @@ mod op;
 pub mod overlay;
 mod produce;
 pub mod style;
+pub mod text;
 mod tree;
 pub mod url;
 mod value;
@@ -61,7 +63,7 @@ pub use error::{Error, ErrorKind};
 pub use event::{Event, decode_events, encode_events};
 pub use limits::Limits;
 pub use list::RowRange;
-pub use op::{NodeId, Op, PropEntry, TextError, decode, encode, parse_ops};
+pub use op::{NodeId, Op, PropEntry, TextError, batches, decode, encode, encode_sized, parse_ops};
 pub use produce::{BatchKind, Desc, DescContent, ProduceError, Produced, Producer};
 pub use tree::{Applied, Node, NodeContent, NodeKind, Tree, Walk};
 pub use value::{Color, Content, Length, Props, WrongType};

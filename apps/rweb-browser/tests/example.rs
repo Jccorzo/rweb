@@ -175,8 +175,18 @@ fn browse_the_orders_example() {
         lines.iter().any(|l| l.contains(" route header ")),
         "{lines:#?}"
     );
-    // The browser draws documents from data: the handbook came as its document.
-    assert!(lines.iter().any(|l| l.contains(" document ")), "{lines:#?}");
+    // The browser draws documents from data: the handbook came as its content, in parts, to the
+    // end.
+    let parts = |what: &str| {
+        let kinds = lines.iter().map(|l| l.split("  ").nth(1).unwrap_or(""));
+        let handbook = lines.iter().position(|l| l.contains("/handbook"));
+        kinds
+            .skip(handbook.unwrap_or(0))
+            .filter(|k| *k == what)
+            .count()
+    };
+    assert!(parts("content") > 1, "{lines:#?}");
+    assert_eq!(parts("content end"), 1, "{lines:#?}");
     assert_eq!(
         snapshot.page.as_deref(),
         Some(format!("{}/handbook", served.origin).as_str())
@@ -209,13 +219,15 @@ fn no_page_of_the_example_asks_for_or_holds_code() {
             "{path}: {lines:#?}"
         );
         // Received: only the frames of protocol major 2.
-        const KINDS: [&str; 8] = [
+        const KINDS: [&str; 10] = [
             "route header",
             "guest module",
             "guest input",
             "first frame",
             "document",
             "scene",
+            "content",
+            "content end",
             "guest bytes",
             "server error",
         ];

@@ -90,6 +90,21 @@ the route header, the value and its encoded size) and shows as `View::Page`. Not
 fetched beyond the stream, nothing is compiled or run, and a data page has no guest, input or
 grants. A frame that does not decode and page data outside a page-data stream are load errors.
 
+**A document page may come in parts** (section 4.12): the runtime asks for pages with the level of the
+view vocabulary it reads, and a server then sends the document as a view tree, `CONTENT_ZSTD` frames
+and a `CONTENT_END`. Each frame is decompressed and read by the SDK's bounded reader
+(`rweb::doc::content::ContentReader`), which holds the whole page to the limits of a content tree,
+however many frames it comes in. The first frame is the page: the tab is `Ready` and shows it. What
+follows is that page growing (`tab::Growth`): each frame's blocks are appended to its document, in
+order. The tab lets the embedder draw whenever it waits for the network, so a page that comes slowly
+is seen to grow; frames that are here already are taken in one turn, up to `tab::TURN_BYTES` of them,
+so that what a page costs follows its size and not the number of its frames. An embedder that drew a
+part of the page asks for the blocks after it (`TabInstance::grown`), and not for the whole document
+again. `CONTENT_END` makes the page whole. A
+stream that fails or ends without it, a stop and a newer navigation cut the page: what came of it
+stays, `View::Page` has `TabError::Cut` as its banner, and the page is not kept for back and forward,
+so going back to it loads it again. The tab's memory bound is checked after every part.
+
 The fetcher follows redirects to the same origin and says where they ended
 (`Response::url`). The page is kept under that path: its route values, its history entry and
 the base its links resolve against come from where the redirects ended, not from what was
@@ -144,6 +159,17 @@ current state does not take is dropped too (`Applied::Dropped`).
   (any) ── OutOfMemory ──▶ Failed (no page)          (any) ── Close ──▶ Closed (drops every event)
 ```
 
+How much of a data page is here is a second, smaller machine inside `Ready`, moved in the same
+function:
+
+```text
+  Growing(nav) ── DataMore ──▶ Growing(nav)
+  Growing(nav) ── DataWhole ──▶ Whole
+  Growing(nav) ── LoadFailed / Cancel / Navigate ──▶ Cut(why)
+```
+
+Only the navigation that brought the page's first part moves it: an event of any other is dropped.
+
 `Idle` is a tab with nothing loaded. Every state but `Idle`, `Ready` and `Closed` carries the
 last data page that loaded (`last_good`). While a load is in flight that page shows; a failed
 load (`Failed`) shows it with the error as a banner, and a failure with no earlier page is an
@@ -153,13 +179,13 @@ for it (`View::Blank`). `Cancel` returns to the last data page, if the tab still
 `TabError` says why a page is not showing: `Load` (the network, the server or the stream),
 `Version` (another protocol major, above), `Server` (a `SERVER_ERROR` frame), `Guest` (the
 page's guest failed or could not run; the embedder says why), `OutOfMemory`, `NotFrames`,
-`Redirected`, and `NoGuest` (`NotOffered`: the server offered
+`Redirected`, `Cut` (only the first part of a page came), and `NoGuest` (`NotOffered`: the server offered
 no module, does not drive the page and sent no first frame; `NoEngine`: the
 runtime has no engine to run it).
 
 History keeps at most `max_history` entries. Back and forward restore a kept data page without
-a request, or load the entry again when it has none (a held page, or one memory pressure
-dropped). `reload` loads the current entry again in place.
+a request, or load the entry again when it has none (a held page, one memory pressure
+dropped, or one that was cut). `reload` loads the current entry again in place.
 
 ## Guest pages
 

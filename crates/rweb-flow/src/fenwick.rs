@@ -166,9 +166,27 @@ impl HeightTree {
         }
     }
 
+    /// Adds a block of height `h` after the last: O(log N).
+    fn push(&mut self, h: i64) {
+        if self.tree.is_empty() {
+            self.tree.push(0);
+        }
+        self.heights.push(h);
+        self.total += h;
+        // The node of the new block sums it and the nodes just below it that it takes in.
+        let i = self.heights.len();
+        let first = i - i.isolate_lowest_one();
+        let (mut sum, mut j) = (h, i - 1);
+        while j > first {
+            sum += self.tree[j];
+            j -= j.isolate_lowest_one();
+        }
+        self.tree.push(sum);
+    }
+
     /// Replaces the blocks in `range` with blocks of `heights`. When the count is unchanged
-    /// each height is a point update (O(k log N)); otherwise the heights are spliced and the
-    /// tree rebuilt (O(N)).
+    /// each height is a point update, and new blocks after the last are added one by one
+    /// (O(k log N) both); otherwise the heights are spliced and the tree rebuilt (O(N)).
     ///
     /// # Panics
     /// If `range` is out of bounds.
@@ -181,6 +199,10 @@ impl HeightTree {
         if new.len() == range.len() {
             for (i, h) in range.zip(new) {
                 self.set(i, Lu(h));
+            }
+        } else if range.start == self.heights.len() {
+            for h in new {
+                self.push(h);
             }
         } else {
             self.heights.splice(range, new);
@@ -451,6 +473,23 @@ mod tests {
         assert_eq!(t.find_block_at_offset(Lu(50)), Some((6, Lu(15))));
         assert_eq!(t.find_block_at_offset(Lu(-3)), Some((0, Lu(-3))));
         assert_eq!(HeightTree::new().find_block_at_offset(Lu(0)), None);
+    }
+
+    #[test]
+    fn blocks_added_at_the_end_make_the_tree_they_would_have_made_at_once() {
+        let heights = lu(&[10, 0, 5, 20, 0, 0, 7, 3, 9, 1, 1, 40, 2, 6, 0, 8, 11]);
+        for first in 0..=heights.len() {
+            let mut t = HeightTree::from_heights(heights[..first].iter().copied());
+            for part in heights[first..].chunks(3) {
+                let end = t.len();
+                t.splice(end..end, part.iter().copied());
+            }
+            let whole = HeightTree::from_heights(heights.iter().copied());
+            assert_eq!((t.tree, t.total), (whole.tree, whole.total), "{first}");
+        }
+        let mut t = HeightTree::new();
+        t.splice(0..0, lu(&[4, 5]));
+        assert_eq!((t.total(), t.prefix_sum(1)), (Lu(9), Lu(4)));
     }
 
     #[test]

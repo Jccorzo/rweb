@@ -54,7 +54,8 @@
 //! request) holds the route header, then at most one `FIRST_FRAME_ZSTD`, and nothing else: no
 //! guest module and no input. It may end right after the route header (the page has no first
 //! frame). For a document or scene page, the frame is its `DOCUMENT_ZSTD` or `SCENE_ZSTD`
-//! instead of a first frame.
+//! instead of a first frame, or the first `CONTENT_ZSTD` of its content, with a `CONTENT_END`
+//! after it when that is all of it.
 //!
 //! # Page-data streams
 //!
@@ -64,7 +65,12 @@
 //! - `DOCUMENT_ZSTD` (`0x43`, [`Frame::Document`]): zstd-compressed postcard bytes of the
 //!   page's `Document` (the SDK's value);
 //! - `SCENE_ZSTD` (`0x44`, [`Frame::Scene`]): zstd-compressed postcard bytes of the page's
-//!   `Scene3dDesc`.
+//!   `Scene3dDesc`;
+//! - `CONTENT_ZSTD` (`0x4A`, [`Frame::Content`]), any number of them, and then one `CONTENT_END`
+//!   (`0x4C`, [`Frame::ContentEnd`]): a document page as view trees, a screen at a time. Each
+//!   holds view snapshot batches, each after its length, zstd-compressed together: articles whose
+//!   blocks follow those of the one before (`docs/PROTOCOL.md`, section 4.12). It is sent to a
+//!   client that said it reads it ([`asked_level`](crate::http::asked_level)).
 //!
 //! Their payloads are opaque to this crate; they are versioned with the protocol. A stream is
 //! at most one of frame-only and page-data.
@@ -72,8 +78,8 @@
 //! # Plain frames
 //!
 //! A client that asked for plain frames ([`Payloads::Plain`](crate::http::Payloads::Plain))
-//! gets no compressed kind: `FIRST_FRAME` (`0x47`), `DOCUMENT` (`0x48`) and `SCENE` (`0x49`)
-//! carry what their compressed twins do as it is, in the same places ([`FrameKind::plain`]), and
+//! gets no compressed kind: `FIRST_FRAME` (`0x47`), `DOCUMENT` (`0x48`), `SCENE` (`0x49`) and
+//! `CONTENT` (`0x4B`) carry what their compressed twins do as it is, in the same places ([`FrameKind::plain`]), and
 //! a module's bytes stay at its address.
 //!
 //! # Unknown frame kinds
@@ -256,6 +262,12 @@ pub enum FrameKind {
     DocumentPlain = 0x48,
     /// `0x49`: what a [`FrameKind::Scene`] carries, not compressed.
     ScenePlain = 0x49,
+    /// `0x4A`: some of a document page's content: zstd-compressed view snapshots.
+    Content = 0x4A,
+    /// `0x4B`: what a [`FrameKind::Content`] carries, not compressed.
+    ContentPlain = 0x4B,
+    /// `0x4C`: the content frames before it are all of the page. It carries nothing.
+    ContentEnd = 0x4C,
     /// `0x7F`: the server failed ([`ServerError`]); the stream ends.
     ServerError = 0x7F,
 }
@@ -273,7 +285,7 @@ pub enum KindClass {
 
 impl FrameKind {
     /// Every known kind.
-    pub const ALL: [FrameKind; 12] = [
+    pub const ALL: [FrameKind; 15] = [
         Self::RouteHeader,
         Self::GuestModule,
         Self::GuestInput,
@@ -285,6 +297,9 @@ impl FrameKind {
         Self::FirstFramePlain,
         Self::DocumentPlain,
         Self::ScenePlain,
+        Self::Content,
+        Self::ContentPlain,
+        Self::ContentEnd,
         Self::ServerError,
     ];
 
@@ -309,7 +324,7 @@ impl FrameKind {
     pub const fn is_compressed(self) -> bool {
         matches!(
             self,
-            Self::FirstFrame | Self::Document | Self::Scene | Self::GuestBytes
+            Self::FirstFrame | Self::Document | Self::Scene | Self::GuestBytes | Self::Content
         )
     }
 
@@ -321,6 +336,7 @@ impl FrameKind {
             Self::FirstFrame => Some(Self::FirstFramePlain),
             Self::Document => Some(Self::DocumentPlain),
             Self::Scene => Some(Self::ScenePlain),
+            Self::Content => Some(Self::ContentPlain),
             _ => None,
         }
     }
@@ -361,6 +377,12 @@ pub enum Frame {
     DocumentPlain(Vec<u8>),
     /// `SCENE`: a scene page's data as it is.
     ScenePlain(Vec<u8>),
+    /// `CONTENT_ZSTD`: some of a document page's content, compressed view snapshots.
+    Content(Compressed),
+    /// `CONTENT`: some of a document page's content, view snapshots as they are.
+    ContentPlain(Vec<u8>),
+    /// `CONTENT_END`: the content frames before it are all of the page.
+    ContentEnd,
     /// `SERVER_ERROR`.
     ServerError(ServerError),
 }
@@ -380,6 +402,9 @@ impl Frame {
             Self::FirstFramePlain(_) => FrameKind::FirstFramePlain,
             Self::DocumentPlain(_) => FrameKind::DocumentPlain,
             Self::ScenePlain(_) => FrameKind::ScenePlain,
+            Self::Content(_) => FrameKind::Content,
+            Self::ContentPlain(_) => FrameKind::ContentPlain,
+            Self::ContentEnd => FrameKind::ContentEnd,
             Self::ServerError(_) => FrameKind::ServerError,
         }
     }
@@ -480,6 +505,12 @@ pub enum StreamPhase {
     AwaitingFrame,
     /// A page-data stream's route header arrived: the page's data comes next.
     AwaitingData,
+    /// A page-data stream sent content of its page: more of it comes next, or the
+    /// `CONTENT_END` that says it is all.
+    Growing,
+    /// A frame-only stream sent the first content of its page: a `CONTENT_END` comes next when
+    /// that is all of it, or the stream ends.
+    Begun,
     /// Everything the stream carries has arrived; only ignorable frames may follow.
     Tail,
     /// A `SERVER_ERROR` arrived: the stream is over.
@@ -543,6 +574,11 @@ impl StreamPhase {
                 | FrameKind::DocumentPlain
                 | FrameKind::ScenePlain,
             ) => true,
+            (
+                Self::AwaitingFrame | Self::AwaitingData | Self::Growing,
+                FrameKind::Content | FrameKind::ContentPlain,
+            ) => true,
+            (Self::Growing | Self::Begun, FrameKind::ContentEnd) => true,
             _ => false,
         };
         if allowed {
@@ -575,6 +611,8 @@ impl StreamPhase {
                 GuestBytes::Stream => Self::AwaitingGuestBytes,
                 GuestBytes::Address => Self::Tail,
             },
+            (Frame::Content(_) | Frame::ContentPlain(_), Self::AwaitingFrame) => Self::Begun,
+            (Frame::Content(_) | Frame::ContentPlain(_), _) => Self::Growing,
             (
                 Frame::FirstFrame(_)
                 | Frame::FirstFramePlain(_)
@@ -584,7 +622,8 @@ impl StreamPhase {
                 | Frame::Scene(_)
                 | Frame::ScenePlain(_)
                 | Frame::GuestBytes(_)
-                | Frame::ServerPage(_),
+                | Frame::ServerPage(_)
+                | Frame::ContentEnd,
                 _,
             ) => Self::Tail,
         })
@@ -594,9 +633,12 @@ impl StreamPhase {
     pub fn finish(self) -> Result<(), SequenceError> {
         match self {
             // A page with no first frame ends after its header.
-            Self::Tail | Self::Failed | Self::AwaitingFrame | Self::Unannounced | Self::Framed => {
-                Ok(())
-            }
+            Self::Tail
+            | Self::Failed
+            | Self::AwaitingFrame
+            | Self::Begun
+            | Self::Unannounced
+            | Self::Framed => Ok(()),
             phase => Err(SequenceError::Truncated(phase)),
         }
     }
@@ -1027,6 +1069,15 @@ impl FrameDecoder {
             FrameKind::FirstFramePlain => Frame::FirstFramePlain(payload),
             FrameKind::DocumentPlain => Frame::DocumentPlain(payload),
             FrameKind::ScenePlain => Frame::ScenePlain(payload),
+            FrameKind::Content => Frame::Content(Compressed {
+                uncompressed_len,
+                bytes: payload,
+            }),
+            FrameKind::ContentPlain => Frame::ContentPlain(payload),
+            FrameKind::ContentEnd if payload.is_empty() => Frame::ContentEnd,
+            FrameKind::ContentEnd => {
+                return Err(payload_error(PayloadError::TrailingBytes(payload.len())));
+            }
             FrameKind::ServerError => {
                 Frame::ServerError(ServerError::decode(&payload).map_err(payload_error)?)
             }
@@ -1107,12 +1158,16 @@ impl FrameEncoder {
                 encoded = page.encode();
                 (encoded.len(), &encoded)
             }
-            Frame::FirstFrame(c) | Frame::Document(c) | Frame::Scene(c) | Frame::GuestBytes(c) => {
-                (c.uncompressed_len as usize, &c.bytes)
-            }
-            Frame::FirstFramePlain(raw) | Frame::DocumentPlain(raw) | Frame::ScenePlain(raw) => {
-                (raw.len(), raw)
-            }
+            Frame::FirstFrame(c)
+            | Frame::Document(c)
+            | Frame::Scene(c)
+            | Frame::GuestBytes(c)
+            | Frame::Content(c) => (c.uncompressed_len as usize, &c.bytes),
+            Frame::FirstFramePlain(raw)
+            | Frame::DocumentPlain(raw)
+            | Frame::ScenePlain(raw)
+            | Frame::ContentPlain(raw) => (raw.len(), raw),
+            Frame::ContentEnd => (0, &[]),
         };
         let too_large = |len: usize| u32::try_from(len).ok().filter(|l| *l <= MAX_FRAME_BYTES);
         let wire_len = too_large(payload.len()).ok_or(FrameError::FrameTooLarge {
@@ -1260,7 +1315,10 @@ mod tests {
             Frame::Document(_)
             | Frame::Scene(_)
             | Frame::DocumentPlain(_)
-            | Frame::ScenePlain(_) => StreamPhase::AwaitingData,
+            | Frame::ScenePlain(_)
+            | Frame::Content(_)
+            | Frame::ContentPlain(_) => StreamPhase::AwaitingData,
+            Frame::ContentEnd => StreamPhase::Growing,
             Frame::GuestBytes(_) => StreamPhase::AwaitingGuestBytes,
             Frame::ServerPage(_) => StreamPhase::Framed,
         }
@@ -1553,6 +1611,106 @@ mod tests {
                 "{frames:?}"
             );
         }
+    }
+
+    fn content(byte: u8) -> Frame {
+        Frame::Content(compressed(50, byte, 11))
+    }
+
+    #[test]
+    fn a_content_page_s_stream_grows_until_it_says_that_it_is_all() {
+        let plain = Frame::ContentPlain(vec![1, 2]);
+        let end = Frame::ContentEnd;
+        for frames in [
+            &[route(), content(1), end.clone()][..],
+            &[route(), content(1), content(2), content(3), end.clone()],
+            &[route(), plain.clone(), plain.clone(), end.clone()],
+            // The server may still fail, and says so.
+            &[route(), content(1), error()],
+        ] {
+            let bytes = stream(StreamFlags::PAGE_DATA, frames).unwrap();
+            assert_eq!(decode_all(&bytes, FrameLimits::DEFAULT).unwrap(), frames);
+        }
+        // Without its end it is cut short, however whole its last frame is.
+        for frames in [
+            &[route(), content(1)][..],
+            &[route(), content(1), content(2)],
+        ] {
+            let cut = FrameError::Sequence(SequenceError::Truncated(StreamPhase::Growing));
+            assert_eq!(stream(StreamFlags::PAGE_DATA, frames), Err(cut.clone()));
+            let bytes = raw(StreamFlags::PAGE_DATA, frames);
+            assert_eq!(decode_all(&bytes, FrameLimits::DEFAULT), Err(cut));
+        }
+        for frames in [
+            &[route(), end.clone()][..],
+            &[route(), content(1), end.clone(), content(2)],
+            &[route(), content(1), end.clone(), end.clone()],
+            &[route(), content(1), document()],
+            &[route(), document(), content(1)],
+            &[route(), document(), end.clone()],
+            &[route(), scene(), content(1), end.clone()],
+            &[content(1), end.clone()],
+        ] {
+            let bytes = raw(StreamFlags::PAGE_DATA, frames);
+            assert!(
+                stream(StreamFlags::PAGE_DATA, frames).is_err(),
+                "{frames:?}"
+            );
+            assert!(
+                decode_all(&bytes, FrameLimits::DEFAULT).is_err(),
+                "{frames:?}"
+            );
+        }
+        // It is no part of a page that runs.
+        for frames in [
+            &[route(), content(1)][..],
+            &[route(), first_frame(), content(1)],
+            &[route(), first_frame(), end],
+        ] {
+            assert!(stream(StreamFlags::NONE, frames).is_err(), "{frames:?}");
+        }
+    }
+
+    #[test]
+    fn a_frame_only_stream_holds_the_first_content_and_whether_it_is_all() {
+        for frames in [
+            &[route(), content(1)][..],
+            &[route(), content(1), Frame::ContentEnd],
+            &[route(), Frame::ContentPlain(vec![1])],
+        ] {
+            let bytes = stream(StreamFlags::FRAME_ONLY, frames).unwrap();
+            assert_eq!(decode_all(&bytes, FrameLimits::DEFAULT).unwrap(), frames);
+        }
+        for frames in [
+            &[route(), content(1), content(2)][..],
+            &[route(), Frame::ContentEnd],
+            &[route(), first_frame(), Frame::ContentEnd],
+        ] {
+            assert!(
+                stream(StreamFlags::FRAME_ONLY, frames).is_err(),
+                "{frames:?}"
+            );
+            assert!(
+                decode_all(&raw(StreamFlags::FRAME_ONLY, frames), FrameLimits::DEFAULT).is_err(),
+                "{frames:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_end_of_a_content_page_carries_nothing() {
+        let mut bytes = raw(StreamFlags::PAGE_DATA, &[route(), content(1)]);
+        bytes.push(FrameKind::ContentEnd.as_u8());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.push(0);
+        assert_eq!(
+            decode_all(&bytes, FrameLimits::DEFAULT),
+            Err(FrameError::Payload {
+                kind: FrameKind::ContentEnd,
+                error: PayloadError::TrailingBytes(1)
+            })
+        );
     }
 
     #[test]

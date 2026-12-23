@@ -11,6 +11,8 @@ browser that has one open.
 | `/note` | A note kept in the browser's store for this origin, and a link that the page follows itself (`src/note.ts`) |
 | `/orders/{id}/parcel` | Where the parcel of an order is, for `id` from 1 to 999. It changes while you look: every few seconds, or when a button in any open window moves it on (`src/parcel.ts`) |
 | `/hello/{name}` | A page without logic: its first frame is all there is (`src/page.ts`) |
+| `/guide` | An article: headings, a list in a list, a quote, a table, code. It is sent as content: no logic, no instance, and HTML with no script (`src/guide.ts`) |
+| `/handbook/{chapters}` | A long article of 1 to 2,000 chapters, sent a screen at a time (`src/guide.ts`) |
 
 `src/server.ts` serves them.
 
@@ -56,4 +58,5 @@ RWEB_SHELL_DIR=target/rweb-shell PORT=8080 node examples/node-pages/dist/server.
 
 `apps/rweb-browser/tests/node_driven.rs` drives `/basket` in the browser next to the same page
 written in Rust, and `/orders/{id}/parcel` next to the page of the orders example, and compares what
-the two servers answer.
+the two servers answer. `apps/rweb-browser/tests/node_pages.rs` compares `/hello/{name}` and
+`/guide` in the same way, and reads a long `/handbook`.
