@@ -323,12 +323,12 @@ export class Site {
     if (!reads) {
       // A client that does not know these elements draws what each says to draw in its place, as a page without logic.
       if (article.tree.size > this.options.limits.maxNodes) return failed(500, "this page is too long for this version of the browser");
-      return answer(pageStream(ctx.route, 0, article.first(article.blocks), frameOnly, form));
+      return answer(pageStream(ctx.route, 0, article.snapshot, frameOnly, form));
     }
     const w = new FrameWriter(frameOnly, true).routeHeader(ctx.route, 0);
     const parts = articleParts(article, this.options.zstd);
-    const write = ({ batch, zstd, last }: ArticlePart) => {
-      w.content(batch, form, zstd);
+    const write = ({ batches, zstd, last }: ArticlePart) => {
+      w.content(batches, form, zstd);
       if (last) w.contentEnd();
       return w.take();
     };

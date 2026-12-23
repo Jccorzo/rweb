@@ -1452,15 +1452,16 @@ An element that a reader does not know is taken for what it draws instead (secti
 level can add blocks. The blocks can be used outside an article too, in any page, and then they hold what a box
 may hold.
 
-**An article that grows.** The first frame of a content page holds the article and its first blocks.
-Each frame after it is a patch that **only appends**: it creates nodes, each with a higher id than every
-node before it, sets what they are, and inserts them into each other and at the end of the article, in
-order. Nothing that is there is changed, moved or removed, so what the user reads, has selected or has
-found stays where it is. A reader of content pages refuses a patch that does anything else, and keeps
-what it has.
+**An article that grows.** A content page is not one batch but a list of them: each is the snapshot of
+an article with some of the blocks, and the page is their blocks, one after another, under the title of
+the first (`docs/PROTOCOL.md`, section 4.12, has how they travel). Nothing in one refers to a node of
+another, so a later one cannot change, move or remove what is there: what the user reads, has selected
+or has found stays where it is. A reader checks each as any snapshot; one it refuses changes nothing,
+and it keeps what it has.
 
 **Bounds.** What nests, rows and columns are bounded (section 4); a code block is a text and bounded as
-one. Over all frames of a content page together, its nodes and its bytes are bounded as one tree's.
+one. Over all the articles of a content page together, its nodes, its bytes and its images are bounded
+as one tree's.
 
 **For assistive technology** an article, a list and which item of how many, a quotation, a table with
 its headers, and a figure with its caption are what they are; a page says none of it. In HTML they are

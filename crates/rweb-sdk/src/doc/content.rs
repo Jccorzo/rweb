@@ -2,9 +2,11 @@
 //! section 18, and `docs/PROTOCOL.md`, section 4.12).
 //!
 //! [`Content`] is the server's side: a document as the bytes of a view tree whose root is an
-//! `article`, cut anywhere between two blocks. The first part is the first frame, a snapshot;
-//! each part after it is a patch that appends blocks. Any server in any language can produce the
-//! same without this module, from the elements of the vocabulary.
+//! `article`, cut anywhere between two blocks. A frame's payload is snapshots, each after its
+//! length: first the article itself, and then for each block an article that holds only that one.
+//! So the nodes of a block have the same numbers wherever it is, and what two blocks have alike is
+//! the same bytes, which is what lets a long text compress as a text does. Any server in any
+//! language can produce the same without this module, from the elements of the vocabulary.
 //!
 //! [`ContentReader`] is the browser's side: it takes the frames one by one, each as hostile as any
 //! bytes from a network, and gives the document's blocks, which the document view draws. It is
@@ -25,7 +27,8 @@ use std::fmt;
 use rweb_view::url::Url;
 use rweb_view::vocab::TextAlign;
 use rweb_view::{
-    Element, Error, ErrorKind, Limits, NodeId, Op, Prop, PropEntry, Props, Tree, decode, encode,
+    Element, Error, ErrorKind, Limits, NodeId, Op, Prop, PropEntry, Props, Tree, batches,
+    encode_sized,
 };
 
 use super::{
@@ -39,11 +42,10 @@ pub enum ContentError {
     /// It is no valid batch of the view format, or past one of [`Limits::CONTENT`], which hold
     /// over all the frames of a page together.
     View(Error),
-    /// The first frame's root is no `article`.
+    /// The root of a tree in it is no `article`, or the first frame holds no tree.
     NotAnArticle,
-    /// A later frame does something else than append blocks, or appends none: what is wrong with
-    /// it.
-    NotAppended(&'static str),
+    /// An article after the first, or a frame after the first, holds no block.
+    NoBlock,
 }
 
 impl fmt::Display for ContentError {
@@ -51,7 +53,7 @@ impl fmt::Display for ContentError {
         match self {
             Self::View(e) => write!(f, "{e}"),
             Self::NotAnArticle => f.write_str("the page's root is not an article"),
-            Self::NotAppended(what) => write!(f, "the patch does not append blocks: {what}"),
+            Self::NoBlock => f.write_str("a part after the first holds no block"),
         }
     }
 }
@@ -83,20 +85,50 @@ impl Content {
         if let Some(title) = &doc.title {
             p.set_title(title);
         }
-        let article = out.node(None, Element::Article, p, None);
-        let mut bytes = encode(&out.ops);
-        let mut ends = vec![bytes.len()];
-        for (i, block) in doc.blocks.iter().enumerate() {
-            out.ops.clear();
-            out.block(article, i, block, 0)?;
-            for op in &out.ops {
-                op.encode_into(&mut bytes);
-            }
-            ends.push(bytes.len());
+        out.article(p);
+        let mut content = Self {
+            bytes: Vec::new(),
+            ends: Vec::with_capacity(doc.blocks.len() + 1),
+        };
+        // What a reader counts of them, or a little more: `None` once that passes a bound on all of
+        // them, and then the reader itself says whether they do.
+        let mut most = Some(Held::default());
+        content.push(&out.ops, &mut most)?;
+        for block in &doc.blocks {
+            let article = out.article(Props::new());
+            out.block(article, 0, block, 0)?;
+            content.push(&out.ops, &mut most)?;
         }
-        // The reader's own rules, whatever this module thinks it wrote.
-        Tree::new().apply_snapshot(&bytes, &Limits::CONTENT)?;
-        Ok(Self { bytes, ends })
+        let check = || ContentReader::default().articles(&content.bytes, true, |_, _| ());
+        if most.is_none() {
+            check()?;
+        }
+        debug_assert_eq!(check(), Ok(()), "what was not checked is right");
+        Ok(content)
+    }
+
+    /// Adds the article that `ops` make, and counts it in `most`. Whether a reader takes it is what
+    /// the reader's own rules say. Reading back what was written costs more than writing it, and the
+    /// first screen waits for it, so an article too small to pass any bound on a tree is not read.
+    fn push(&mut self, ops: &[Op], most: &mut Option<Held>) -> Result<(), ContentError> {
+        let begin = self.bytes.len();
+        encode_sized(ops, &mut self.bytes);
+        self.ends.push(self.bytes.len());
+        let created = |op: &Op| match op {
+            Op::Create { element, .. } => Element::from_tag(*element),
+            _ => None,
+        };
+        let block = Held {
+            nodes: ops.iter().filter_map(created).count() - 1,
+            // Each byte of a text or a value is one of these.
+            bytes: self.bytes.len() - begin,
+            images: ops.iter().filter_map(created).filter(is_image).count(),
+        };
+        if !block.is_small() {
+            Tree::new().apply_snapshot_ops(ops, &Limits::CONTENT)?;
+        }
+        *most = most.and_then(|most| most.and(block, begin).ok());
+        Ok(())
     }
 
     /// The number of its blocks.
@@ -104,13 +136,13 @@ impl Content {
         self.ends.len() - 1
     }
 
-    /// The first frame: the snapshot of the article with its first `blocks` blocks (all of them,
-    /// when it has no more). [`Content::more`] goes on from there.
+    /// The first frame: the article itself and its first `blocks` blocks (all of them, when it has
+    /// no more). [`Content::more`] goes on from there.
     pub fn first(&self, blocks: usize) -> &[u8] {
         &self.bytes[..self.ends[blocks.min(self.blocks())]]
     }
 
-    /// The patch that appends the blocks from `from` up to `to`, neither past the end.
+    /// A frame after the first: the blocks from `from` up to `to`, neither past the end.
     pub fn more(&self, from: usize, to: usize) -> &[u8] {
         let last = self.blocks();
         let (from, to) = (from.min(last), to.min(last));
@@ -209,13 +241,20 @@ struct Writer {
 }
 
 impl Writer {
+    /// Begins a tree: an article with `props`, which has the first number.
+    fn article(&mut self, props: Props) -> NodeId {
+        self.ops.clear();
+        self.last = None;
+        self.node(None, Element::Article, props, None)
+    }
+
     /// A new node: the root, or the child of `parent` at its index.
     fn node(
         &mut self,
         parent: Option<(NodeId, usize)>,
         element: Element,
         props: Props,
-        text: Option<&str>,
+        text: Option<String>,
     ) -> NodeId {
         let id = NodeId::after(self.last);
         self.last = Some(id);
@@ -233,10 +272,7 @@ impl Writer {
             self.ops.push(Op::Set { id, props });
         }
         if let Some(text) = text.filter(|t| !t.is_empty()) {
-            self.ops.push(Op::Text {
-                id,
-                text: text.to_owned(),
-            });
+            self.ops.push(Op::Text { id, text });
         }
         self.ops.push(match parent {
             None => Op::Root { id },
@@ -281,7 +317,7 @@ impl Writer {
                 if let Some(language) = &code.language {
                     p.set_language(language);
                 }
-                self.node(at, Element::CodeBlock, p, Some(&code.code));
+                self.node(at, Element::CodeBlock, p, Some(code.code.clone()));
             }
             DocBlock::Table(table) => {
                 let id = self.node(at, Element::Table, Props::new(), None);
@@ -333,7 +369,7 @@ impl Writer {
                 if let Ok(src) = Url::written(&image.src) {
                     p.set_src(src);
                 }
-                let alt = Some(image.alt.as_str());
+                let alt = Some(image.alt.clone());
                 match &image.caption {
                     None => {
                         self.node(at, Element::Picture, p, alt);
@@ -398,28 +434,22 @@ impl Writer {
             if rest.has(Style::STRUCK) {
                 p.set_strikethrough(true);
             }
-            self.node(Some((id, i)), element, p, Some(&run.text));
+            self.node(Some((id, i)), element, p, Some(run.text));
         }
     }
 }
 
 // ---- a view tree as a document --------------------------------------------------------------
 
-/// The reader of a content page's frames. It keeps no tree: a frame after the first may only
-/// append, so what it needs of those before is where the article ends and how much there is.
-#[derive(Clone, Debug)]
+/// The reader of a content page's frames. It keeps no tree: each block is a tree of its own, so
+/// what it needs of those before is how much there is.
+#[derive(Clone, Debug, Default)]
 pub struct ContentReader {
-    /// The article's node.
-    article: NodeId,
-    /// How many children the article has.
-    children: u32,
-    /// The highest node id so far.
-    last: NodeId,
-    /// Nodes, bytes of text and values, and images in all frames.
+    /// What all the frames held.
     held: Held,
 }
 
-/// What the bounds on a whole page count.
+/// What the bounds on a whole page count: what an article holds.
 #[derive(Clone, Copy, Debug, Default)]
 struct Held {
     nodes: usize,
@@ -430,125 +460,109 @@ struct Held {
 impl ContentReader {
     /// Reads the first frame: the document it holds, and the reader of the frames after it.
     pub fn first(bytes: &[u8]) -> Result<(Self, Document), ContentError> {
-        let mut tree = Tree::new();
-        tree.apply_snapshot(bytes, &Limits::CONTENT)?;
-        let (article, node) = tree
-            .root()
-            .and_then(|id| Some((id, tree.get(id)?)))
-            .filter(|(_, n)| n.kind().drawn() == Some(Element::Article))
-            .ok_or(ContentError::NotAnArticle)?;
-        let doc = Document {
-            title: node.props().title().map(str::to_owned),
-            blocks: blocks(&tree, article),
-        };
-        let reader = Self {
-            article,
-            children: count(node.children().len()),
-            last: tree.walk().map(|(id, _, _)| id).max().unwrap_or(article),
-            held: Held::of(&tree),
-        };
-        Ok((reader, doc))
+        let mut reader = Self::default();
+        let mut doc = None;
+        reader.articles(bytes, true, |tree, article| {
+            let doc = doc.get_or_insert_with(|| {
+                let title = tree.get(article).and_then(|n| n.props().title());
+                Document {
+                    title: title.map(str::to_owned),
+                    blocks: Vec::new(),
+                }
+            });
+            push_blocks(tree, article, &mut doc.blocks);
+        })?;
+        Ok((reader, doc.ok_or(ContentError::NotAnArticle)?))
     }
 
     /// Reads a frame after the first: the blocks it appends. A refused one changes nothing.
     pub fn more(&mut self, bytes: &[u8]) -> Result<Vec<DocBlock>, ContentError> {
-        let ops = decode(bytes, &Limits::CONTENT)?;
-        let (mut last, mut appended) = (self.last, 0);
-        let mut placed = 0;
-        // What it appends, as an article of its own.
-        let mut alone = vec![
-            Op::create(self.article, Element::Article),
-            Op::Root { id: self.article },
-        ];
-        for op in ops {
-            let refused = |what| Err(ContentError::NotAppended(what));
-            alone.push(match op {
-                Op::Create { id, .. } => {
-                    if id <= last {
-                        return refused("a node without a new id above the others");
-                    }
-                    last = id;
-                    op
-                }
-                Op::Set { id, .. } | Op::Text { id, .. } if id > self.last => op,
-                Op::Insert {
-                    parent,
-                    index,
-                    child,
-                } if child > self.last => {
-                    placed += 1;
-                    let index = if parent == self.article {
-                        if index != self.children + appended {
-                            return refused("blocks not at the article's end");
-                        }
-                        appended += 1;
-                        appended - 1
-                    } else if parent > self.last {
-                        index
-                    } else {
-                        return refused("something in a block that is there");
-                    };
-                    Op::Insert {
-                        parent,
-                        index,
-                        child,
-                    }
-                }
-                Op::Unknown { .. } => continue,
-                _ => return refused("a change to what is there"),
-            });
-        }
-        if appended == 0 {
-            return refused_empty();
-        }
-        let mut tree = Tree::new();
-        tree.apply_snapshot_ops(&alone, &Limits::CONTENT)?;
-        // Each node was put in its place once, so the order they came in is the order they are in.
-        if placed != tree.len() - 1 {
-            return Err(ContentError::NotAppended("a node that moves"));
-        }
-        let held = self.held.and(Held::of(&tree), bytes.len())?;
-        let blocks = blocks(&tree, self.article);
-        self.children += appended;
-        self.last = last;
-        self.held = held;
+        let mut blocks = Vec::new();
+        self.articles(bytes, false, |tree, article| {
+            push_blocks(tree, article, &mut blocks);
+        })?;
         Ok(blocks)
     }
-}
 
-fn refused_empty<T>() -> Result<T, ContentError> {
-    Err(ContentError::NotAppended("nothing"))
-}
-
-fn count(n: usize) -> u32 {
-    u32::try_from(n).unwrap_or(u32::MAX)
+    /// Checks the articles of a frame, the `first` or one after it, and gives each to `read` with
+    /// its root. Only the first of the first frame may be without a block.
+    fn articles(
+        &mut self,
+        bytes: &[u8],
+        first: bool,
+        mut read: impl FnMut(&Tree, NodeId),
+    ) -> Result<(), ContentError> {
+        let mut held = self.held;
+        let mut may_be_empty = first;
+        for batch in batches(bytes) {
+            let (at, batch) = batch?;
+            let mut tree = Tree::new();
+            tree.apply_snapshot(batch, &Limits::CONTENT)
+                .map_err(|e| Error {
+                    offset: at + e.offset,
+                    ..e
+                })?;
+            let (article, node) = tree
+                .root()
+                .and_then(|id| Some((id, tree.get(id)?)))
+                .filter(|(_, n)| n.kind().drawn() == Some(Element::Article))
+                .ok_or(ContentError::NotAnArticle)?;
+            if node.children().is_empty() && !may_be_empty {
+                return Err(ContentError::NoBlock);
+            }
+            may_be_empty = false;
+            held = held.and(Held::of(&tree), at)?;
+            read(&tree, article);
+        }
+        // No tree at all.
+        if may_be_empty {
+            return Err(ContentError::NotAnArticle);
+        }
+        if bytes.is_empty() {
+            return Err(ContentError::NoBlock);
+        }
+        self.held = held;
+        Ok(())
+    }
 }
 
 impl Held {
+    /// What the article of `tree` holds.
     fn of(tree: &Tree) -> Self {
         Self {
-            nodes: tree.len(),
+            nodes: tree.len() - 1,
             bytes: tree.string_bytes(),
-            images: tree
-                .walk()
-                .filter(|(_, n, _)| {
-                    matches!(n.kind().drawn(), Some(Element::Image | Element::Picture))
-                })
-                .count(),
+            images: tree.images(),
         }
     }
 
-    /// This and what one more frame holds beside the article, within the bounds on one tree.
+    /// Whether an article with this many nodes and bytes, whatever they are, is within every bound
+    /// on what one tree holds: on how deep it is, how many a node has in it, and how long a text or
+    /// a value is.
+    fn is_small(self) -> bool {
+        let l = &Limits::CONTENT;
+        let nodes = [
+            l.max_block_depth,
+            l.max_depth - 1,
+            l.max_runs,
+            l.max_table_rows,
+            l.max_table_columns,
+        ];
+        let bytes = [l.max_url_bytes, l.max_value_bytes, l.max_text_bytes];
+        nodes.iter().all(|most| self.nodes <= *most) && bytes.iter().all(|most| self.bytes <= *most)
+    }
+
+    /// This and `more`, which begins at `offset`, within the bounds on one tree with the article.
     fn and(self, more: Self, offset: usize) -> Result<Self, ContentError> {
         let limits = &Limits::CONTENT;
         let all = Self {
-            nodes: self.nodes + more.nodes - 1,
+            nodes: self.nodes + more.nodes,
             bytes: self.bytes + more.bytes,
             images: self.images + more.images,
         };
-        let kind = if all.nodes > limits.max_nodes {
+        let kind = if all.nodes + 1 > limits.max_nodes {
             ErrorKind::TooManyNodes {
-                nodes: all.nodes,
+                nodes: all.nodes + 1,
                 limit: limits.max_nodes,
             }
         } else if all.bytes > limits.max_tree_bytes {
@@ -609,6 +623,10 @@ fn push_blocks(tree: &Tree, parent: NodeId, out: &mut Vec<DocBlock>) {
             _ => push_blocks(tree, id, out),
         }
     }
+}
+
+fn is_image(element: &Element) -> bool {
+    matches!(element, Element::Image | Element::Picture)
 }
 
 fn picture(n: &rweb_view::Node) -> ImageBlock {
@@ -758,26 +776,4 @@ fn spans(tree: &Tree, id: NodeId) -> Vec<InlineSpan> {
         }
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_page_s_nodes_are_bounded_over_its_frames() {
-        let limit = Limits::CONTENT.max_nodes;
-        let nodes = |nodes| Held {
-            nodes,
-            ..Held::default()
-        };
-        // A frame's own article is not one more.
-        assert_eq!(nodes(limit - 4).and(nodes(5), 0).unwrap().nodes, limit);
-        let over = nodes(limit - 4).and(nodes(6), 9).unwrap_err();
-        let kind = ErrorKind::TooManyNodes {
-            nodes: limit + 1,
-            limit,
-        };
-        assert_eq!(over, ContentError::View(Error { offset: 9, kind }));
-    }
 }

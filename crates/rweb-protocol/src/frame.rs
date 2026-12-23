@@ -67,10 +67,10 @@
 //! - `SCENE_ZSTD` (`0x44`, [`Frame::Scene`]): zstd-compressed postcard bytes of the page's
 //!   `Scene3dDesc`;
 //! - `CONTENT_ZSTD` (`0x4A`, [`Frame::Content`]), any number of them, and then one `CONTENT_END`
-//!   (`0x4C`, [`Frame::ContentEnd`]): a document page as a view tree, a screen at a time. The first
-//!   holds a view snapshot batch, zstd-compressed, and each one after it a patch that appends blocks
-//!   (`docs/VIEW.md`, section 18). It is sent to a client that said it reads it
-//!   ([`asked_level`](crate::http::asked_level)).
+//!   (`0x4C`, [`Frame::ContentEnd`]): a document page as view trees, a screen at a time. Each
+//!   holds view snapshot batches, each after its length, zstd-compressed together: articles whose
+//!   blocks follow those of the one before (`docs/PROTOCOL.md`, section 4.12). It is sent to a
+//!   client that said it reads it ([`asked_level`](crate::http::asked_level)).
 //!
 //! Their payloads are opaque to this crate; they are versioned with the protocol. A stream is
 //! at most one of frame-only and page-data.
@@ -262,7 +262,7 @@ pub enum FrameKind {
     DocumentPlain = 0x48,
     /// `0x49`: what a [`FrameKind::Scene`] carries, not compressed.
     ScenePlain = 0x49,
-    /// `0x4A`: some of a document page's content: a zstd-compressed view batch.
+    /// `0x4A`: some of a document page's content: zstd-compressed view snapshots.
     Content = 0x4A,
     /// `0x4B`: what a [`FrameKind::Content`] carries, not compressed.
     ContentPlain = 0x4B,
@@ -377,9 +377,9 @@ pub enum Frame {
     DocumentPlain(Vec<u8>),
     /// `SCENE`: a scene page's data as it is.
     ScenePlain(Vec<u8>),
-    /// `CONTENT_ZSTD`: some of a document page's content, a compressed view batch.
+    /// `CONTENT_ZSTD`: some of a document page's content, compressed view snapshots.
     Content(Compressed),
-    /// `CONTENT`: some of a document page's content, a view batch as it is.
+    /// `CONTENT`: some of a document page's content, view snapshots as they are.
     ContentPlain(Vec<u8>),
     /// `CONTENT_END`: the content frames before it are all of the page.
     ContentEnd,

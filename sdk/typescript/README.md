@@ -150,8 +150,8 @@ const guide = contentPage({
 
 `content(ctx)` gives an `article` (section 18 of the view format), called once for each request, and
 may be `async`. The site sends it to a browser that reads the elements of a text as content (section
-4.12 of the protocol): the blocks that fit in the first flight, then the rest of it in frames of about
-64 KiB, each made when the connection takes it. An older browser gets the whole article as one first
+4.12 of the protocol): the blocks that fit in the first flight, then the rest of it in larger and larger
+frames, each made when the connection takes it. An older browser gets the whole article as one first
 frame and draws the fallbacks. In an ordinary browser it is `ul`, `ol`, `blockquote`, `pre`, `table`,
 with its first screen sent first and no script, whether the site has the shell's files or not; and as
 Markdown it is the text as Markdown. An article that a reader would refuse is a `500`, and the log

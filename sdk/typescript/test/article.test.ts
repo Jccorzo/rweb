@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { Article, articleParts, contentPage, FIRST_FLIGHT_BYTES, FIRST_PART_BYTES, PART_BYTES } from "../src/article.js";
+import { Article, articleParts, contentPage, FIRST_FLIGHT_BYTES, FIRST_PART_BYTES, MAX_PART_BYTES, PART_BYTES } from "../src/article.js";
 import type { Desc } from "../src/build.js";
 import {
   article, box, button, code, code_block, emphasis, figure, heading, item, item_list, link, paragraph, picture, quote, rule, strong, struck, table, table_cell, table_row, text,
@@ -18,7 +18,7 @@ import { ShellAssets } from "../src/shell.js";
 import { Site } from "../src/site.js";
 import { dump } from "../src/text.js";
 import { Tree } from "../src/tree.js";
-import { concat, toHex } from "../src/wire.js";
+import { ByteReader, concat, toHex } from "../src/wire.js";
 import { nativeZstdAvailable } from "../src/zstd.js";
 import { decodeOps, decodeStream } from "./client.js";
 
@@ -61,11 +61,30 @@ async function parts(a: Answer): Promise<Uint8Array[]> {
   return out;
 }
 
-/** The tree a reader holds after the content frames `batches`. */
-function read(batches: readonly Uint8Array[]): Tree {
-  const tree = new Tree();
-  batches.forEach((b, i) => (i === 0 ? tree.applySnapshot(decodeOps(b), CONTENT_LIMITS) : tree.applyPatch(decodeOps(b), CONTENT_LIMITS)));
-  return tree;
+/** The articles in the content frames `payloads`, each a tree of its own. */
+function articles(payloads: readonly Uint8Array[]): Tree[] {
+  const out: Tree[] = [];
+  for (const payload of payloads) {
+    const r = new ByteReader(payload);
+    while (r.left > 0) {
+      const tree = new Tree();
+      tree.applySnapshot(decodeOps(r.sized().rest()), CONTENT_LIMITS);
+      out.push(tree);
+    }
+  }
+  return out;
+}
+
+/** The lines of `tree`'s dump without the numbers of its nodes. */
+const lines = (tree: Tree) => dump(tree).split("\n").slice(0, -1).map((l) => l.replace(/^( *)\d+ /, "$1"));
+
+/** What a reader has after the content frames `payloads`: the first article, then the blocks of the others. */
+function read(payloads: readonly Uint8Array[]): string[] {
+  return articles(payloads).flatMap((tree, i) => {
+    const [article, ...blocks] = lines(tree);
+    assert.match(article!, i === 0 ? /^article / : /^article fallback=box$/);
+    return i === 0 ? [article!, ...blocks] : blocks;
+  });
 }
 
 test("a long article goes a screen first, then the rest, and says when that was all", async () => {
@@ -73,7 +92,7 @@ test("a long article goes a screen first, then the rest, and says when that was 
   for (const [accept, kind] of [[VIEW, KIND.CONTENT_ZSTD], [`${VIEW};frames=plain`, KIND.CONTENT]] as const) {
     const a = await ask(site(), "/long/2000", { accept });
     const sent = await parts(a);
-    assert.ok(sent.length > 3, `${sent.length} parts`);
+    assert.ok(sent.length > 2, `${sent.length} parts`);
     // The first is a stream of its own, but for its end: a reader draws it before the next comes.
     assert.ok(sent[0]!.length <= FIRST_FLIGHT_BYTES, `the first is ${sent[0]!.length} bytes`);
     const start = decodeStream(sent[0]!);
@@ -84,9 +103,24 @@ test("a long article goes a screen first, then the rest, and says when that was 
     assert.deepEqual(frames.at(-1), { kind: KIND.CONTENT_END, payload: new Uint8Array() });
     const batches = frames.slice(1, -1).map((f) => f.payload);
     assert.equal(batches.length, sent.length);
-    for (const b of batches.slice(1)) assert.ok(b.length < 2 * PART_BYTES);
-    assert.equal(dump(read(batches)), dump(whole.tree));
+    assert.deepEqual(read(batches), lines(whole.tree));
   }
+});
+
+test("each part after the first is twice the one before, up to a bound", () => {
+  const sizes = [...articleParts(new Article(long(8000)), "raw")].slice(1, -1).map((p) => p.batches.length);
+  const due = [PART_BYTES, 2 * PART_BYTES, ...sizes.slice(2).map(() => MAX_PART_BYTES)];
+  assert.ok(sizes.length > 4, String(sizes));
+  // Each ends with the block that reaches its size.
+  sizes.forEach((n, i) => assert.ok(n >= due[i]! && n < due[i]! + 1024, `${n} for ${due[i]}`));
+});
+
+test("a block is the same bytes wherever it is in the article", () => {
+  const block = () => paragraph({}, text("With "), link("a link", { href: "/x" }));
+  const [a, b, rest] = articles([...articleParts(new Article(article({ title: "T" }, block(), block(), item_list({}, item({}, block())))), "raw")].map((p) => p.batches)).slice(1).map(dump);
+  assert.equal(a, b);
+  assert.equal(a, '1 article fallback=box\n  2 paragraph fallback=box\n    3 text "With "\n    4 link fallback=text href="/x" "a link"\n');
+  assert.match(rest!, /^1 article fallback=box\n {2}2 item_list /);
 });
 
 test("the first part is as much as fits, and at least a block", () => {
@@ -94,7 +128,7 @@ test("the first part is as much as fits, and at least a block", () => {
   const full = first(long(2000));
   assert.ok(full.zstd!.length <= FIRST_PART_BYTES && full.zstd!.length > (FIRST_PART_BYTES * 3) / 4, String(full.zstd!.length));
   assert.equal(full.last, false);
-  if (nativeZstdAvailable()) assert.ok(first(long(2000), "auto").batch.length > full.batch.length, "compressed, more of it fits");
+  if (nativeZstdAvailable()) assert.ok(first(long(2000), "auto").batches.length > full.batches.length, "compressed, more of it fits");
   const all = [...articleParts(new Article(article({}, paragraph({}, text("x".repeat(50_000))), paragraph({}, text("y")))), "raw")];
   assert.deepEqual(all.map((p) => p.last), [false, true]);
   assert.ok(all[0]!.zstd!.length > FIRST_PART_BYTES);
@@ -121,7 +155,9 @@ test("a client that does not say it reads these elements gets a page without log
     const s = decodeStream(a.body);
     assert.equal(s.flags, 0);
     assert.deepEqual(s.frames.map((f) => f.kind), [KIND.ROUTE_HEADER, KIND.FIRST_FRAME_ZSTD]);
-    assert.equal(dump(read([s.frames[1]!.payload])), dump(new Article(long(400)).tree));
+    const tree = new Tree();
+    tree.applySnapshot(decodeOps(s.frames[1]!.payload), CONTENT_LIMITS);
+    assert.equal(dump(tree), dump(new Article(long(400)).tree));
     // One with more nodes than such a client takes is told so, not left out.
     const over = decodeStream((await ask(site(), "/long/10000", { accept })).body);
     assert.equal(over.frames.at(-1)!.kind, KIND.SERVER_ERROR);

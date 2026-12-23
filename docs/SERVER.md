@@ -368,9 +368,9 @@ of the view vocabulary gets a document page as a view tree instead: `CONTENT_ZST
 per request, and checks it against the limits a reader has, before the first byte goes out. The first
 frame holds the blocks that fit in `content::FIRST_PART_BYTES`, compressed: the first-flight budget
 less room for the headers. Those bytes are handed to the connection and written before the next frame
-is compressed; each frame after it holds about `content::PART_BYTES` of view bytes and is made when
-the connection takes it, so a client that goes away costs no more than what it read. Every cut is
-between two blocks. A document past the limits of a content tree (`rweb_view::Limits::CONTENT`, such
+is compressed; the second holds about `content::PART_BYTES` of view bytes and each one after it twice
+as many as the one before, up to `content::MAX_PART_BYTES`. Each is made when the connection takes it,
+so a client that goes away costs no more than what it read. Every cut is between two blocks. A document past the limits of a content tree (`rweb_view::Limits::CONTENT`, such
 as one with more than 256 pictures) goes as its value to every client. The size on record is the first
 frame's.
 

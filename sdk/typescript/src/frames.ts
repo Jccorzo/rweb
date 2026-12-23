@@ -118,13 +118,14 @@ export class FrameWriter {
   }
 
   /**
-   * Some of the content of a page that is read: first a snapshot of its article, then patches that
-   * append blocks, as many as there are; `contentEnd` says that they were all. A frame-only answer
-   * holds the first alone. `zstd` is `batch` as a zstd frame, when it was made already.
+   * Some of the content of a page that is read, as snapshots of articles, each after its length:
+   * the blocks of one follow those of the one before. As many frames as it takes; `contentEnd`
+   * says that they were all. A frame-only answer holds the first alone. `zstd` is `batches` as a
+   * zstd frame, when it was made already.
    */
-  content(batch: Uint8Array, form: FrameForm = "auto", zstd?: Uint8Array): this {
+  content(batches: Uint8Array, form: FrameForm = "auto", zstd?: Uint8Array): this {
     this.expect(this.frameOnly ? "first_frame" : ["data", "growing"], "a page's content");
-    this.batch(KIND.CONTENT, KIND.CONTENT_ZSTD, batch, form, "a page's content", zstd);
+    this.batch(KIND.CONTENT, KIND.CONTENT_ZSTD, batches, form, "a page's content", zstd);
     this.phase = this.frameOnly ? "begun" : "growing";
     return this;
   }

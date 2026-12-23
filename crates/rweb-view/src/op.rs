@@ -255,6 +255,32 @@ pub fn encode(ops: &[Op]) -> Vec<u8> {
     out
 }
 
+/// Appends the bytes of `ops` to `out` after their length (unsigned LEB128): one batch of a payload
+/// that holds several ([`batches`]).
+pub fn encode_sized(ops: &[Op], out: &mut Vec<u8>) {
+    put_uleb(out, len_u32(ops.iter().map(Op::encoded_len).sum()));
+    for op in ops {
+        op.encode_into(out);
+    }
+}
+
+/// The batches in a payload that holds several one after another, each after its length
+/// ([`encode_sized`]), with the offset where each starts. Nothing in them is read. A length that is
+/// none, or goes past the end, is the last item.
+pub fn batches(bytes: &[u8]) -> impl Iterator<Item = Result<(usize, &[u8]), Error>> {
+    let mut left = Reader::new(bytes, 0);
+    std::iter::from_fn(move || {
+        if left.is_empty() {
+            return None;
+        }
+        let batch = left.sized().map(|mut b| (b.offset(), b.rest()));
+        if batch.is_err() {
+            left.rest();
+        }
+        Some(batch)
+    })
+}
+
 /// The operations in `bytes`, checked against `limits` before anything is allocated for them.
 pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Vec<Op>, Error> {
     Ok(decode_located(bytes, limits)?

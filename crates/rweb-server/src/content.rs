@@ -3,8 +3,11 @@
 //!
 //! Its document goes as a view tree ([`rweb::doc::content`]), cut between two blocks: the first
 //! part is as many blocks as fit in the first flight, so it is on screen before the client could
-//! have asked for more, and each part after it appends about [`PART_BYTES`] of them. A part is
-//! made when the connection takes it, so the first is on its way before the rest is compressed.
+//! have asked for more. The part after it holds about [`PART_BYTES`], and each one after that twice
+//! as many as the one before, up to [`MAX_PART_BYTES`]: each is compressed by itself, which costs
+//! less the larger it is, and the more of the page a reader has the longer the next part may take.
+//! A part is made when the connection takes it, so the first is on its way before the rest is
+//! compressed.
 //!
 //! A client that does not say it reads those elements gets the document's value in
 //! one frame, as it always did, and so does every client when the document is past what a reader
@@ -21,9 +24,12 @@ use crate::first_frame::{FIRST_FLIGHT_BUDGET, bounded, compress};
 /// the answer's headers and the frames before it. A single block that takes more goes alone.
 pub const FIRST_PART_BYTES: usize = FIRST_FLIGHT_BUDGET - 1024;
 
-/// About how many bytes a part after the first is, before it is compressed: it ends with the
-/// block that reaches them.
+/// About how many bytes the second part is, before it is compressed: it ends with the block that
+/// reaches them. Each part after it is about twice the one before, up to [`MAX_PART_BYTES`].
 pub const PART_BYTES: usize = 64 * 1024;
+
+/// About how many bytes a part is at most, before it is compressed.
+pub const MAX_PART_BYTES: usize = 256 * 1024;
 
 /// How a client takes a document page's document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +66,8 @@ enum Next {
 pub(crate) struct Parts {
     content: Content,
     next: Next,
+    /// About how many bytes the next part is.
+    bytes: usize,
     payloads: Payloads,
     zstd_level: i32,
 }
@@ -83,6 +91,7 @@ impl Parts {
         let mut parts = Self {
             content,
             next: Next::End,
+            bytes: PART_BYTES,
             payloads,
             zstd_level,
         };
@@ -114,7 +123,8 @@ impl Parts {
             }
             Next::Nothing => return Ok(None),
         };
-        let to = from + self.content.blocks_of(from, PART_BYTES).max(1);
+        let to = from + self.content.blocks_of(from, self.bytes).max(1);
+        self.bytes = (2 * self.bytes).min(MAX_PART_BYTES);
         let raw = self.content.more(from, to);
         let frame = match self.payloads {
             Payloads::Zstd => Frame::Content(compress(raw, self.zstd_level)?),
@@ -218,6 +228,24 @@ mod tests {
     }
 
     #[test]
+    fn each_part_after_the_first_is_twice_the_one_before_up_to_a_bound() {
+        let frames = all(&digits(4000, 300), Payloads::Plain);
+        let sizes: Vec<usize> = frames[1..frames.len() - 2]
+            .iter()
+            .map(|f| match f {
+                Frame::ContentPlain(raw) => raw.len(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert!(sizes.len() > 4, "{sizes:?}");
+        for (i, size) in sizes.into_iter().enumerate() {
+            let due = (PART_BYTES << i).min(MAX_PART_BYTES);
+            // It ends with the block that reaches it.
+            assert!((due..due + 1024).contains(&size), "{size} for {due}");
+        }
+    }
+
+    #[test]
     fn the_parts_are_the_document() {
         use rweb::doc::content::ContentReader;
         let doc = digits(400, 300);
@@ -236,7 +264,6 @@ mod tests {
             assert_eq!(raw.len(), frames.len() - 1);
             let (mut reader, mut read) = ContentReader::first(&raw[0]).unwrap();
             for part in &raw[1..] {
-                assert!(part.len() < 2 * PART_BYTES);
                 read.blocks.extend(reader.more(part).unwrap());
             }
             assert_eq!(read, doc);

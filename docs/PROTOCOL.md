@@ -317,7 +317,7 @@ arrive.
 | `0x47` | `FIRST_FRAME` | no | what `FIRST_FRAME_ZSTD` carries, as it is (4.11) |
 | `0x48` | `DOCUMENT` | no | what `DOCUMENT_ZSTD` carries, as it is (4.11) |
 | `0x49` | `SCENE` | no | what `SCENE_ZSTD` carries, as it is (4.11) |
-| `0x4A` | `CONTENT_ZSTD` | zstd | some of a document page's content, as a view batch (4.12) |
+| `0x4A` | `CONTENT_ZSTD` | zstd | some of a document page's content, as view snapshots (4.12) |
 | `0x4B` | `CONTENT` | no | what `CONTENT_ZSTD` carries, as it is (4.11) |
 | `0x4C` | `CONTENT_END` | no | nothing: the content before it is all of the page (4.12) |
 | `0x7F` | `SERVER_ERROR` | no | server error (4.6) |
@@ -613,12 +613,12 @@ with a notice that it could not start.
 ### 4.12 Content
 
 A document page is something to read: it has no state, no events and no code. To a client that
-reads the elements of a text (section 1) it travels as a view tree, in as many frames as it takes:
+reads the elements of a text (section 1) it travels as view trees, in as many frames as it takes:
 
 ```text
 ROUTE_HEADER      the route and the capabilities
-CONTENT_ZSTD      the first blocks: a view snapshot batch (docs/VIEW.md, section 18)
-CONTENT_ZSTD      more blocks: a patch that appends them; any number of these
+CONTENT_ZSTD      the article itself, and its first blocks (docs/VIEW.md, section 18)
+CONTENT_ZSTD      more blocks, which follow those; any number of these
 CONTENT_END       that was all
 ```
 
@@ -627,14 +627,37 @@ is the encoding of one SDK's type. The kinds say that the page is content: no mo
 instance is made on the server, and a client draws the page with what it draws texts with, not as an
 interactive page.
 
-**The first frame** holds the root and as many whole blocks as fit in the first flight, so that a
+**A frame's payload** is one or more view snapshot batches, each after its length in bytes (unsigned
+LEB128, as in `docs/VIEW.md`), to the payload's end. Each is a tree of its own whose root is an
+`article`. The first of the first frame is the page's article: its properties (the title) are the
+page's, and it may be empty. Every other holds at least one block, and what its article itself says
+is not read. The page is the blocks of all of them, one after another. The reference servers write
+the page's article without a block, and then one article for each block:
+
+```text
+ROUTE_HEADER
+CONTENT_ZSTD      article (title)  |  article: heading  |  article: paragraph
+CONTENT_ZSTD      article: paragraph  |  article: table  |  article: paragraph
+CONTENT_END
+```
+
+So the nodes of a block have the same numbers wherever the block is, and nothing in one frame says a
+number that depends on another. That is what makes a long text small: two paragraphs differ by their
+words, and not by a number in each of their records, which no compressor finds twice.
+
+**The first frame** holds the article and as many whole blocks as fit in the first flight, so that a
 client draws a screen of the page from what arrives before it could have asked for more. A server
 writes it to the connection before it waits for, or works on, the rest. The reference servers keep
 its payload under the first-flight budget less room for the headers; one block that takes more than
-that goes alone, whole: a page is only ever cut between two blocks of its root. **Each frame after
-it** is the next patch in order (the epoch and sequence rules of `docs/VIEW.md`), which only creates
-nodes and appends them to the root; the reference servers put about 64 KiB of view bytes in each. A
-frame with no block in it, or one that touches a block that came before, is an error.
+that goes alone, whole: a page is only ever cut between two blocks. **Each frame after it** holds at
+least one block. Each is compressed by itself, so a reader never needs an earlier one to open it, and
+the larger it is the less that costs; and the more of the page a reader has, the longer it can do
+without the next. So the reference servers put about 64 KiB of view bytes in the second frame and in
+each later one twice as many as in the one before, up to 256 KiB. A frame after the first, or a batch
+after the first, with no block in it is an error, and so is a batch whose root is no `article`.
+
+**A client draws** when it has to wait for the next frame. What is there already it may take in one
+turn, however many frames it came in, with a bound on how much, so that it stays responsive.
 
 **The end** is said, not inferred: a stream that ends without its `CONTENT_END` was cut short. A
 client keeps what it has of such a page on screen, says that the rest is missing, and offers to load

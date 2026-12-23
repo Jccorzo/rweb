@@ -1001,3 +1001,35 @@ fn events_round_trip_and_unknown_ones_skip_by_their_tag() {
         }
     );
 }
+
+#[test]
+fn a_payload_of_several_batches_is_read_by_their_lengths() {
+    use rweb_view::{batches, encode_sized};
+    let texts = ["create 1 box\nroot 1", "", "remove 7"];
+    let mut payload = Vec::new();
+    for t in texts {
+        encode_sized(&parse_ops(t).unwrap(), &mut payload);
+    }
+    let read: Vec<_> = batches(&payload).map(Result::unwrap).collect();
+    let bytes = texts.map(|t| encode(&parse_ops(t).unwrap()));
+    // Each with where it starts: after its length, one byte here.
+    let mut at = 0;
+    let want = bytes.each_ref().map(|b| {
+        let start = at + 1;
+        at = start + b.len();
+        (start, &b[..])
+    });
+    assert_eq!(read, want);
+    assert_eq!(batches(&[]).count(), 0);
+    // A length that goes past the end is the last there is.
+    let cut = &payload[..payload.len() - 1];
+    let read: Vec<_> = batches(cut).collect();
+    assert_eq!(read.len(), 3);
+    assert!(matches!(
+        read[2],
+        Err(Error {
+            kind: ErrorKind::LengthPastEnd { .. },
+            ..
+        })
+    ));
+}
