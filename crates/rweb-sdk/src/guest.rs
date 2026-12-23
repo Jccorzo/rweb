@@ -310,30 +310,38 @@ struct Slot {
 
 /// The requests of the running guest: numbered, queued for the call's output, and answered.
 #[derive(Default)]
-struct Requests {
+pub(crate) struct Requests {
     last: Cell<u32>,
     outgoing: RefCell<Vec<Request>>,
     waiting: RefCell<HashMap<u32, Rc<RefCell<Slot>>>>,
+    /// The page's timers that run, by the number of the request that started each.
+    pub(crate) timers: RefCell<HashMap<u32, Rc<crate::timer::Slot>>>,
 }
 
 impl Requests {
     fn make(&self, command: Command) -> Answer {
-        let number = self.last.get().saturating_add(1);
-        self.last.set(number);
         let slot = Rc::new(RefCell::new(Slot::default()));
-        let Some(n) = NonZeroU32::new(number) else {
-            return Answer(slot);
-        };
-        self.outgoing
-            .borrow_mut()
-            .push(Request { number: n, command });
-        self.waiting.borrow_mut().insert(number, slot.clone());
+        let number = self.send(command);
+        self.waiting.borrow_mut().insert(number.get(), slot.clone());
         Answer(slot)
+    }
+
+    /// Queues a request of `command` for the call's output, and gives its number.
+    pub(crate) fn send(&self, command: Command) -> NonZeroU32 {
+        let number = NonZeroU32::MIN.saturating_add(self.last.get());
+        self.last.set(number.get());
+        self.outgoing.borrow_mut().push(Request { number, command });
+        number
     }
 
     /// Puts an answer in its slot and wakes the task waiting on it. An answer to no waiting
     /// request (a task that was dropped) is ignored.
     fn answer(&self, response: Response) {
+        let timer = self.timers.borrow_mut().remove(&response.request.get());
+        if let Some(timer) = timer {
+            timer.done(&response);
+            return;
+        }
         let slot = self.waiting.borrow_mut().remove(&response.request.get());
         if let Some(slot) = slot {
             let mut s = slot.borrow_mut();
@@ -357,8 +365,7 @@ impl Future for Answer {
             Some(r) => Poll::Ready(r),
             None => {
                 s.waker = Some(cx.waker().clone());
-                // The task polled now waits for its host.
-                WAITS_ON_HOST.with(|w| w.set(true));
+                waits_on_host();
                 Poll::Pending
             }
         }
@@ -395,11 +402,20 @@ impl Drop for Installed {
     }
 }
 
+/// The requests of the runtime whose call runs on this thread, if one does.
+pub(crate) fn requests() -> Option<Rc<Requests>> {
+    REQUESTS.with(|r| r.borrow().clone())
+}
+
+/// Says that the task polled now waits for its host, not for work of its own.
+pub(crate) fn waits_on_host() {
+    WAITS_ON_HOST.with(|w| w.set(true));
+}
+
 /// Makes a request of the running guest's host, and waits for its answer. Outside a guest
 /// (natively), it is answered at once with an `unsupported` outcome.
 pub(crate) async fn request(command: Command) -> Response {
-    let requests = REQUESTS.with(|r| r.borrow().clone());
-    match requests {
+    match requests() {
         Some(r) => r.make(command).await,
         None => Response::new(NonZeroU32::MIN, Outcome::Unsupported, Vec::new()),
     }
