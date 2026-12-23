@@ -1694,6 +1694,47 @@ fn the_module_is_fetched_while_the_pages_props_are_held_back() {
 }
 
 #[test]
+fn whoever_waits_for_a_navigation_is_told_of_each_step_once_when_it_was_made_before_it_waited() {
+    let served = Served::start(orders_server());
+    let mut m = started_until(&served, "fetching");
+    let mut nav = m.nav.take().unwrap();
+    let told = |waiting: &mut LocalFuture<()>| {
+        let mut cx = Context::from_waker(Waker::noop());
+        waiting.as_mut().poll(&mut cx).is_ready()
+    };
+    // The page is held from here on: only its guest moves.
+    let held = poll_until(&mut nav.future, || held_page(&m.tab).is_some());
+    assert!(held.is_none());
+    assert_eq!(m.tab.guest_progress(), Some(GuestPhase::Fetching));
+    let mut waiting: LocalFuture<()> = Box::pin(nav.changed());
+    assert!(told(&mut waiting), "of the steps so far");
+    let mut waiting: LocalFuture<()> = Box::pin(nav.changed());
+    assert!(!told(&mut waiting), "of none twice");
+
+    // The next step, made after somebody asked to be told and before they waited.
+    let mut waiting: LocalFuture<()> = Box::pin(nav.changed());
+    for _ in 0..rweb_guest::MAX_CONCURRENT_COMPILES {
+        m.turns.push(block_on(m.engine.compile_gate().turn()));
+    }
+    served.module_gate.open();
+    let compiling = poll_until(&mut nav.future, || {
+        m.tab.guest_progress() == Some(GuestPhase::Compiling)
+    });
+    assert!(compiling.is_none());
+    assert!(told(&mut waiting));
+
+    // And the last ones, made while nobody had asked.
+    m.release(&served);
+    let result = poll_until(&mut nav.future, || false).unwrap();
+    assert_eq!(m.tab.guest_progress(), Some(GuestPhase::Running));
+    let mut waiting: LocalFuture<()> = Box::pin(nav.changed());
+    assert!(told(&mut waiting));
+    let mut waiting: LocalFuture<()> = Box::pin(nav.changed());
+    assert!(!told(&mut waiting));
+    assert!(m.tab.finished(nav.generation, result).taken());
+}
+
+#[test]
 fn a_guest_page_stays_held_whether_its_guest_runs_or_not() {
     let served = Served::start(orders_server());
     let mut t = tab();

@@ -1032,3 +1032,6 @@ Nothing is on crates.io; every crate has `publish = false`.
 - `rweb-view` and `rweb-sdk`: a form with a click handler was clicked where a Rust producer drew it, and
   not where the TypeScript one did. A box and a button are what the user clicks, and nothing else is
   (`docs/VIEW.md`, section 14): `rweb_view::control::takes_clicks` is the rule.
+- `rweb-browser`: a step an interactive page's guest took on its way (its module arrived, it was
+  compiled) between two redraws could be missed, and the address bar went on saying what was before.
+  `Nav::changed` tells of every step once, also of one made while nobody waited.

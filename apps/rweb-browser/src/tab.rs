@@ -93,7 +93,7 @@
 //! itself. The rule and its words are the host core's (`rweb_host::guest::stale_step`), which
 //! the wasm shell follows too.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
@@ -374,8 +374,54 @@ pub struct Nav {
     /// The runtime's work: the load, or back and forward, then starting the page's guest if
     /// it announced one; `Err` if it panicked.
     pub future: LocalFuture<Result<(), String>>,
-    handle: Option<TabHandle>,
+    /// Where its progress shows; none for a navigation with no runtime tab.
+    progress: Option<Rc<Progressing>>,
+}
+
+/// Where a navigation's progress shows, and how much of it was seen: the mark is the
+/// navigation's, not of whoever waits, so a step made while nobody does is not missed.
+struct Progressing {
+    handle: TabHandle,
     guest: Option<Rc<RefCell<GuestCell>>>,
+    /// The runtime tab's state and the guest cell's version last told of ([`Nav::changed`]).
+    seen: Cell<(&'static str, u64)>,
+}
+
+impl Progressing {
+    fn new(handle: TabHandle, guest: Option<Rc<RefCell<GuestCell>>>) -> Self {
+        let seen = Cell::new(Self::now(&handle, guest.as_deref()));
+        Self {
+            handle,
+            guest,
+            seen,
+        }
+    }
+
+    fn now(handle: &TabHandle, guest: Option<&RefCell<GuestCell>>) -> (&'static str, u64) {
+        let version = guest.map_or(0, |g| g.borrow().version());
+        (handle.state_name(), version)
+    }
+
+    /// Resolves once either is not what was seen, which it then is.
+    async fn changed(&self) {
+        let (state, version) = self.seen.get();
+        let mut tab = std::pin::pin!(self.handle.wait_until(|s| s.name() != state));
+        std::future::poll_fn(|cx| {
+            let tab = tab.as_mut().poll(cx).is_ready();
+            let guest = self
+                .guest
+                .as_ref()
+                .is_some_and(|g| g.borrow_mut().poll_changed(version, cx).is_ready());
+            if tab || guest {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+        self.seen
+            .set(Self::now(&self.handle, self.guest.as_deref()));
+    }
 }
 
 impl std::fmt::Debug for Nav {
@@ -387,33 +433,17 @@ impl std::fmt::Debug for Nav {
 }
 
 impl Nav {
-    /// Resolves when the runtime tab's state next changes (fetching → awaiting input → …), or its
-    /// guest's: the window redraws the progress then. Never resolves for a navigation with no
-    /// runtime tab.
+    /// Resolves when the runtime tab's state changed (fetching → awaiting input → …), or its
+    /// guest's: the window redraws the progress then. It tells of every change since the last
+    /// time it resolved (at first, since the navigation began), once, whether somebody waited
+    /// when it was made or not. Never resolves for a navigation with no runtime tab.
     pub fn changed(&self) -> impl Future<Output = ()> + use<> {
-        let handle = self.handle.clone();
-        let now = handle.as_ref().map(|h| h.state_name());
-        let guest = self.guest.clone();
+        let progress = self.progress.clone();
         async move {
-            let runtime: LocalFuture<()> = match (handle, now) {
-                (Some(h), Some(now)) => {
-                    Box::pin(async move { h.wait_until(move |s| s.name() != now).await })
-                }
-                _ => Box::pin(std::future::pending()),
-            };
-            let guest: LocalFuture<()> = match guest {
-                Some(cell) => Box::pin(crate::guest::changed(cell)),
-                None => Box::pin(std::future::pending()),
-            };
-            let (mut runtime, mut guest) = (runtime, guest);
-            std::future::poll_fn(|cx| {
-                if runtime.as_mut().poll(cx).is_ready() || guest.as_mut().poll(cx).is_ready() {
-                    Poll::Ready(())
-                } else {
-                    Poll::Pending
-                }
-            })
-            .await
+            match progress {
+                Some(p) => p.changed().await,
+                None => std::future::pending().await,
+            }
         }
     }
 }
@@ -1102,8 +1132,7 @@ impl BrowserTab {
             return Nav {
                 generation,
                 future: Box::pin(async { Ok(()) }),
-                handle: None,
-                guest: None,
+                progress: None,
             };
         };
         let h = t.clone();
@@ -1200,8 +1229,7 @@ impl BrowserTab {
         Nav {
             generation,
             future,
-            handle: Some(handle),
-            guest: cell,
+            progress: Some(Rc::new(Progressing::new(handle, cell))),
         }
     }
 

@@ -153,7 +153,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::rc::Rc;
-use std::task::{Poll, Waker};
+use std::task::{Context, Poll, Waker};
 
 use rweb::data::PageData;
 use rweb_protocol::frame::Compressed;
@@ -1499,7 +1499,22 @@ impl GuestCell {
         }
     }
 
-    /// Something a reader shows changed: wakes whoever waits in [`changed`].
+    /// How many times something a reader shows changed.
+    pub(crate) fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Whether something a reader shows changed since [`GuestCell::version`] was `seen`; whoever
+    /// polls is woken when it does.
+    pub(crate) fn poll_changed(&mut self, seen: u64, cx: &Context<'_>) -> Poll<()> {
+        if self.version != seen {
+            return Poll::Ready(());
+        }
+        self.waker = Some(cx.waker().clone());
+        Poll::Pending
+    }
+
+    /// Something a reader shows changed: wakes whoever waits in [`GuestCell::poll_changed`].
     fn touch(&mut self) {
         self.version += 1;
         if let Some(w) = self.waker.take() {
@@ -1533,19 +1548,6 @@ fn phase_of(run: &Run) -> GuestPhase {
             },
         },
     }
-}
-
-/// Resolves when `cell` next changes (or its guest page's state does, while it is polled).
-pub fn changed(cell: Rc<RefCell<GuestCell>>) -> impl Future<Output = ()> {
-    let since = cell.borrow().version;
-    std::future::poll_fn(move |cx| {
-        let mut c = cell.borrow_mut();
-        if c.version != since {
-            return Poll::Ready(());
-        }
-        c.waker = Some(cx.waker().clone());
-        Poll::Pending
-    })
 }
 
 /// The step a guest page that stopped before it ran failed at: before its first call
