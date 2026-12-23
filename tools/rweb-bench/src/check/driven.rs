@@ -1214,7 +1214,13 @@ fn gone_back_to(c: &mut Chrome, base: &str) -> Result<()> {
         || "a page that was left wrote to the storage".into(),
     )?;
     let here = document(c)?;
-    back(c, &format!("performance.timeOrigin > {here} && {LATE}"))?;
+    back(
+        c,
+        &format!(
+            "performance.timeOrigin > {here} \
+             && performance.getEntriesByType('navigation')[0]?.type === 'reload' && {LATE}"
+        ),
+    )?;
     as_filled_in(c, "")
 }
 

@@ -2030,14 +2030,23 @@ async fn a_page_driven_by_its_server_end_to_end(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn a_page_changes_in_the_window_with_nothing_done_in_it(cx: &mut TestAppContext) {
+    static NEXT_PARCEL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(821);
+    let id = NEXT_PARCEL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (_rt, server, clock) = serve_driving();
-    let url = format!("{}/orders/821/parcel", server.origin());
+    let url = format!("{}/orders/{id}/parcel", server.origin());
     let h = open(cx, network());
     h.update(cx, |w, cx| w.submit(&url, cx));
     h.ready(cx).await;
+    // Wait until the page's initial exchange ended and it watches on a held request, so the
+    // change below cannot arrive inside that first answer.
+    h.until(cx, "the page watches", |w, _| {
+        w.active().guest_page().is_some_and(|p| p.watches())
+            && matches!(w.active().load_state(), LoadState::Ready { .. })
+    })
+    .await;
     let says = |w: &mut BrowserWindow, step: &str| page_text(w).contains(step);
     assert!(h.update(cx, |w, _| says(w, "Waiting to be packed.")));
-    rweb_example_orders::db::move_parcel(821);
+    rweb_example_orders::db::move_parcel(id);
     h.until(cx, "the parcel's step", |w, _| says(w, "Packed."))
         .await;
     // It is no work of the page's: the tab does not load.
@@ -2049,7 +2058,7 @@ async fn a_page_changes_in_the_window_with_nothing_done_in_it(cx: &mut TestAppCo
     // Behind another tab it is left as it is; in front again it shows what it missed.
     h.press(cx, "secondary-t", 1);
     clock.advance(Duration::from_secs(1));
-    rweb_example_orders::db::move_parcel(821);
+    rweb_example_orders::db::move_parcel(id);
     h.press(cx, "secondary-w", 1);
     h.until(cx, "the parcel's next step", |w, _| says(w, "On its way."))
         .await;
