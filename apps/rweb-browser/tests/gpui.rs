@@ -2025,6 +2025,38 @@ async fn a_page_driven_by_its_server_end_to_end(cx: &mut TestAppContext) {
         .await;
 }
 
+#[gpui_kit::test]
+async fn a_page_changes_in_the_window_with_nothing_done_in_it(cx: &mut TestAppContext) {
+    let (_rt, server, clock) = serve_driving();
+    let url = format!("{}/orders/821/parcel", server.origin());
+    let h = open(cx, network());
+    h.update(cx, |w, cx| w.submit(&url, cx));
+    h.ready(cx).await;
+    let says = |w: &mut BrowserWindow, step: &str| page_text(w).contains(step);
+    assert!(h.update(cx, |w, _| says(w, "Waiting to be packed.")));
+    rweb_example_orders::db::move_parcel(821);
+    h.until(cx, "the parcel's step", |w, _| says(w, "Packed."))
+        .await;
+    // It is no work of the page's: the tab does not load.
+    assert!(matches!(
+        h.update(cx, |w, _| w.active().load_state()),
+        LoadState::Ready { .. }
+    ));
+
+    // Behind another tab it is left as it is; in front again it shows what it missed.
+    h.press(cx, "secondary-t", 1);
+    clock.advance(Duration::from_secs(1));
+    rweb_example_orders::db::move_parcel(821);
+    h.press(cx, "secondary-w", 1);
+    h.until(cx, "the parcel's next step", |w, _| says(w, "On its way."))
+        .await;
+
+    // Its button works while a request waits for the next change.
+    h.click(cx, "move");
+    h.until(cx, "the click's answer", |w, _| says(w, "Delivered."))
+        .await;
+}
+
 /// The text the active page shows, in the tree's order.
 fn page_text(w: &BrowserWindow) -> String {
     let Some(page) = w.active().guest_page() else {
