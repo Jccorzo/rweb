@@ -85,7 +85,6 @@ use gpui_kit::{
     PathPromptOptions, SharedString, Subscription, Task, TestSupportExt as _, Window, actions,
     canvas, div, px, rgba,
 };
-use rweb::doc::Document;
 use rweb_3d::gpui::{FetchFuture, ModelSource, Scene3dOptions, Scene3dView};
 use rweb_flow::fenwick::{ScrollAlign, ScrollAnchor};
 use rweb_flow::flow::FindSummary;

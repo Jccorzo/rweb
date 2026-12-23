@@ -59,7 +59,7 @@ use rweb_flow::units::Lu;
 use rweb_view::behaviour::{Shortcut, StateStyle};
 use rweb_view::overlay::{Overlay, OverlayKind, item, tooltip};
 use rweb_view::vocab::{Side, SideAlign, TextAlign};
-use rweb_view::{Action, ControlValue, Element, Node, NodeId, Tree};
+use rweb_view::{Action, ControlValue, Node, NodeId, Tree};
 
 use super::images::{Look, PageImages};
 use super::overlay::{Layer, Overs, Said, SharedTips, Tipped, Told, Where};
@@ -584,7 +584,7 @@ impl Page<'_> {
             Draw::Item(style) => {
                 let mut kids = Vec::with_capacity(n.children().len());
                 children(&mut kids);
-                out.push(self.page_box(n, id, &style, kids));
+                out.push(self.page_box(tree, n, id, &style, kids));
             }
             Draw::Quote(style) => {
                 let mut kids = Vec::with_capacity(n.children().len());
