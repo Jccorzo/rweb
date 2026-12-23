@@ -6,7 +6,7 @@
 //! have asked for more, and each part after it appends about [`PART_BYTES`] of them. A part is
 //! made when the connection takes it, so the first is on its way before the rest is compressed.
 //!
-//! A client that does not say it reads those elements ([`Takes`]) gets the document's value in
+//! A client that does not say it reads those elements gets the document's value in
 //! one frame, as it always did, and so does every client when the document is past what a reader
 //! takes as a view ([`rweb_view::Limits::CONTENT`]).
 

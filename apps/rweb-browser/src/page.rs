@@ -29,7 +29,7 @@
 //! The blocks of a text (section 18) are drawn as what they are: an item list with a mark before each
 //! item ([`Draw::Items`]), a table as wide as its longest row ([`Draw::Table`]), code as it is
 //! written. A content page, which is nothing but a text, is not drawn here: the document view draws
-//! it ([`crate::gpui`]).
+//! it (the `gpui` module).
 //!
 //! A scroll container (section 16) is a box around a scroll area ([`Draw::Scroll`]), and a long
 //! list its rows, each at its place among all the list has ([`Draw::Rows`]). Where they are
