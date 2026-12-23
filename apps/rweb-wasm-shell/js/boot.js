@@ -159,6 +159,15 @@ main?.addEventListener(
   true,
 );
 
+// A press beside a dialog, on what dims the page, does nothing. The browser would take the focus from
+// what has it in the dialog.
+main?.addEventListener("mousedown", (event) => {
+  if (!(event.target instanceof HTMLDialogElement)) return;
+  const { left, right, top, bottom } = event.target.getBoundingClientRect();
+  const { clientX: x, clientY: y } = event;
+  if (x < left || x >= right || y < top || y >= bottom) event.preventDefault();
+});
+
 // The page's own keys (docs/VIEW.md, section 17): one listener for them all, first to see a key
 // pressed on the page. The shell says which node a key activates, if any, and the node is
 // clicked; the key does nothing else then, and one held down does it once. The keys that are the

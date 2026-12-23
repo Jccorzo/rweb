@@ -436,9 +436,9 @@ const covered = async () => {
   const dialog = Object.assign(new HTMLDialogElement("5", main, true), { localName: "dialog" });
   const text = Object.assign(new Element("6", dialog), { localName: "span" });
   const p = page({ main });
-  const fires = (name, target) => {
+  const fires = (name, target, at = {}) => {
     let prevented = false;
-    const event = { target, preventDefault: () => (prevented = true) };
+    const event = { ...at, target, preventDefault: () => (prevented = true) };
     for (const listener of listeners[name] ?? []) listener(event);
     return prevented;
   };
@@ -491,6 +491,17 @@ test("only the shell closes a dialog: the browser asks, or the shell is told", a
   dialog.modal = true;
   fires("close", dialog);
   assert.deepEqual(p.told, [["over", "Escape"], ["closed", "5"]]);
+});
+
+test("a press beside a dialog leaves the focus where it is, and one in it does what it does", async () => {
+  const { fires, menu, dialog, text } = await covered();
+  dialog.getBoundingClientRect = () => ({ left: 100, right: 300, top: 50, bottom: 150 });
+  const at = (clientX, clientY) => ({ clientX, clientY });
+  for (const beside of [at(99, 100), at(300, 100), at(200, 49), at(200, 150)])
+    assert.equal(fires("mousedown", dialog, beside), true);
+  assert.equal(fires("mousedown", dialog, at(100, 50)), false);
+  assert.equal(fires("mousedown", text, at(120, 60)), false);
+  assert.equal(fires("mousedown", menu, at(0, 0)), false);
 });
 
 test("the shell knows whether anybody sees the page, from the start", async () => {

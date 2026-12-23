@@ -20,7 +20,8 @@ use crate::error::{Error, Result};
 const PAGE: &str = "/orders/1/parcel";
 
 /// See the module. `pass(ms)` moves the clock on and runs what is due then; `see(false)` puts the
-/// page out of sight. `__rwebOver()` says which of the page's dialog, menu and words are open, and
+/// page out of sight. A timer is a number, as the browser's are, and none of the browser's own.
+/// `__rwebOver()` says which of the page's dialog, menu and words are open, and
 /// what has the focus.
 const CLOCK: &str = r#"if (location.pathname.endsWith('/parcel')) {
   window.__rwebKey = (key) => document.querySelector(`[data-rweb-id="${key}"]`);
@@ -33,7 +34,7 @@ const CLOCK: &str = r#"if (location.pathname.endsWith('/parcel')) {
   Object.defineProperty(document, 'visibilityState', { get: () => seen });
   window.setTimeout = (fire, ms, ...a) => {
     if (!(ms > 0 && ms <= 4000)) return setTimeout(fire, ms, ...a);
-    const id = `held-${++last}`;
+    const id = --last;
     timers.set(id, { due: now + ms, fire });
     return id;
   };

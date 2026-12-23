@@ -20,7 +20,8 @@ use crate::error::{Error, Result};
 
 const PAGE: &str = "/orders/1/items";
 
-/// See the module. `pass(ms)` moves the clock on and runs what is due then.
+/// See the module. `pass(ms)` moves the clock on and runs what is due then. A timer is a number, as
+/// the browser's are, and none of the browser's own.
 const CLOCK: &str = r#"if (location.pathname.endsWith('/items')) {
   window.__rwebKey = (key) => document.querySelector(`[data-rweb-id="${key}"]`);
   const { setTimeout, clearTimeout } = window;
@@ -30,7 +31,7 @@ const CLOCK: &str = r#"if (location.pathname.endsWith('/items')) {
   performance.now = () => now;
   window.setTimeout = (fire, ms, ...a) => {
     if (!(ms > 0 && ms <= 300)) return setTimeout(fire, ms, ...a);
-    const id = `quiet-${++last}`;
+    const id = --last;
     timers.set(id, { due: now + ms, fire });
     return id;
   };

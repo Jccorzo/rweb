@@ -535,7 +535,8 @@ container or a list's row around it included. `manual`, because the browser woul
 itself by rules of its own: when it closes is one rule for every reader
 (`rweb_view::Controls`), so the shell alone opens and closes. When the browser closes a dialog all the
 same (a gesture for "back"), the shell hears the `close` event and takes it for Escape: the dialog is
-closed, or, if it must be answered, shown again.
+closed, or, if it must be answered, shown again. A press on the backdrop is kept from the browser, which
+would take the focus from what has it in the dialog.
 
 **Without them.** A browser without `showModal` shows the dialog where it is in the page, and one
 without the popover attribute has it placed by its style (`position: fixed` and a `z-index`), where a
