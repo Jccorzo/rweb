@@ -1,5 +1,5 @@
 {
-  "about": "The Accept header and the frame streams of docs/PROTOCOL.md, sections 1 and 4.11, which every server and reader must agree on. `accept`: a request's Accept (null: none), the representation it gets (null: a 406), and how the payloads of its frame stream would travel. `streams`: frames and the stream they make, in hex. `refused`: streams a reader refuses.",
+  "about": "The Accept header and the frame streams of docs/PROTOCOL.md, sections 1, 4.11 and 4.12, which every server and reader must agree on. `accept`: a request's Accept (null: none), the representation it gets (null: a 406), how the payloads of its frame stream would travel, and the `level` of the view vocabulary it says its client reads, if it says one. `streams`: frames and the stream they make, in hex. `refused`: streams a reader refuses.",
   "accept": [
     {"accept": null, "gets": "html", "frames": "zstd"},
     {"accept": "*/*", "gets": "html", "frames": "zstd"},
@@ -20,7 +20,17 @@
     {"accept": "application/x-rweb-frame;frames=plain;q=2, application/*, text/*;q=0", "gets": "frame", "frames": "zstd"},
     {"accept": "application/x-rweb-frame;frames=plain;q=0.5, text/html", "gets": "html", "frames": "plain"},
     {"accept": "text/html;frames=plain", "gets": "html", "frames": "zstd"},
-    {"accept": "application/x-rweb-frame;frames=plain;q=0", "gets": null, "frames": "plain"}
+    {"accept": "application/x-rweb-frame;frames=plain;q=0", "gets": null, "frames": "plain"},
+    {"accept": "application/x-rweb-frame;level=6", "gets": "frame", "frames": "zstd", "level": 6},
+    {"accept": "application/x-rweb-frame; Level = 12 ;frames=plain", "gets": "frame", "frames": "plain", "level": 12},
+    {"accept": "application/x-rweb-frame;level=5;level=6", "gets": "frame", "frames": "zstd", "level": 6},
+    {"accept": "application/x-rweb-frame;level=6;level=six", "gets": "frame", "frames": "zstd"},
+    {"accept": "application/x-rweb-frame;level=", "gets": "frame", "frames": "zstd"},
+    {"accept": "application/x-rweb-frame;level=-6", "gets": "frame", "frames": "zstd"},
+    {"accept": "application/x-rweb-frame;level=+6", "gets": "frame", "frames": "zstd"},
+    {"accept": "application/x-rweb-frame;level=1234567890", "gets": "frame", "frames": "zstd"},
+    {"accept": "application/x-rweb-frame;level=6, application/x-rweb-frame", "gets": "frame", "frames": "zstd"},
+    {"accept": "application/*;level=6, text/*;q=0", "gets": "frame", "frames": "zstd"}
   ],
   "streams": [
     {"name": "a page its server drives, for a client that asked for plain frames", "flags": 0, "frames": [{"kind": "ROUTE_HEADER", "target": "/orders/{id}/actions", "capabilities": 0}, {"kind": "FIRST_FRAME", "payload": "02030101000e0101"}, {"kind": "SERVER_PAGE", "token": "tok_en-1", "busy": true}], "bytes": "525745420200011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e730000000047080000000800000002030101000e0101460d0000000d00000008000000746f6b5f656e2d3101"},
@@ -29,7 +39,10 @@
     {"name": "its first frame alone, plain", "flags": 16, "frames": [{"kind": "ROUTE_HEADER", "target": "/orders/{id}/actions", "capabilities": 0}, {"kind": "FIRST_FRAME", "payload": "02030101000e0101"}], "bytes": "525745420210011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e730000000047080000000800000002030101000e0101"},
     {"name": "a page that could not be started", "flags": 0, "frames": [{"kind": "ROUTE_HEADER", "target": "/orders/{id}/actions", "capabilities": 0}, {"kind": "SERVER_ERROR", "status": 503, "message": "full"}], "bytes": "525745420200011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e73000000007f0600000006000000f70166756c6c"},
     {"name": "a document page, plain", "flags": 32, "frames": [{"kind": "ROUTE_HEADER", "target": "/orders/{id}/actions", "capabilities": 0}, {"kind": "DOCUMENT", "payload": "010203"}], "bytes": "525745420220011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e7300000000480300000003000000010203"},
-    {"name": "a scene page, plain", "flags": 32, "frames": [{"kind": "ROUTE_HEADER", "target": "/orders/{id}/actions", "capabilities": 0}, {"kind": "SCENE", "payload": "0405"}], "bytes": "525745420220011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e73000000004902000000020000000405"}
+    {"name": "a scene page, plain", "flags": 32, "frames": [{"kind": "ROUTE_HEADER", "target": "/orders/{id}/actions", "capabilities": 0}, {"kind": "SCENE", "payload": "0405"}], "bytes": "525745420220011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e73000000004902000000020000000405"},
+    {"name": "a document page as content in two parts, plain", "flags": 32, "frames": [{"kind": "ROUTE_HEADER", "target": "/orders/{id}/actions", "capabilities": 0}, {"kind": "CONTENT", "payload": "02030120010e0101"}, {"kind": "CONTENT", "payload": "02030228010a03010002"}, {"kind": "CONTENT_END"}], "bytes": "525745420220011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e73000000004b080000000800000002030120010e01014b0a0000000a00000002030228010a030100024c0000000000000000"},
+    {"name": "a document page as content, all of it in one frame", "flags": 32, "frames": [{"kind": "ROUTE_HEADER", "target": "/orders/{id}/actions", "capabilities": 0}, {"kind": "CONTENT_ZSTD", "payload": "28b52ffd200841000002030120010e0101", "uncompressed": 8}, {"kind": "CONTENT_END"}], "bytes": "525745420220011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e73000000004a080000001100000028b52ffd200841000002030120010e01014c0000000000000000"},
+    {"name": "the first part of a document page alone, plain", "flags": 16, "frames": [{"kind": "ROUTE_HEADER", "target": "/orders/{id}/actions", "capabilities": 0}, {"kind": "CONTENT", "payload": "02030120010e0101"}], "bytes": "525745420210011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e73000000004b080000000800000002030120010e0101"}
   ],
   "refused": [
     {"name": "a plain first frame whose two lengths differ", "bytes": "525745420200011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e730000000047090000000800000002030101000e0101"},
@@ -37,6 +50,11 @@
     {"name": "a first frame twice, plain and compressed", "bytes": "525745420200011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e730000000047080000000800000002030101000e010142080000001100000028b52ffd200841000002030101000e0101"},
     {"name": "a plain first frame before the route header", "bytes": "52574542020047080000000800000002030101000e0101"},
     {"name": "a plain document in an interactive page's stream", "bytes": "525745420200011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e730000000048010000000100000001"},
-    {"name": "a plain first frame in a stream of page data", "bytes": "525745420220011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e730000000047080000000800000002030101000e0101"}
+    {"name": "a plain first frame in a stream of page data", "bytes": "525745420220011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e730000000047080000000800000002030101000e0101"},
+    {"name": "content that ends before it says that it is all", "bytes": "525745420220011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e73000000004b080000000800000002030120010e0101"},
+    {"name": "content after its end", "bytes": "525745420220011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e73000000004b080000000800000002030120010e01014c00000000000000004b0a0000000a00000002030228010a03010002"},
+    {"name": "content that ends before it begins", "bytes": "525745420220011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e73000000004c0000000000000000"},
+    {"name": "content in an interactive page's stream", "bytes": "525745420200011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e73000000004b080000000800000002030120010e0101"},
+    {"name": "an end of content with something in it", "bytes": "525745420220011c0000001c000000140000002f6f72646572732f7b69647d2f616374696f6e73000000004b080000000800000002030120010e01014c010000000100000000"}
   ]
 }

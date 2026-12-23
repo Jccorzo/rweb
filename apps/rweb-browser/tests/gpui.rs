@@ -19,6 +19,7 @@ use orders::On;
 
 // The fixture's pages are served by the scripted server, under the name it uses.
 mod fixture;
+mod growing;
 mod node;
 mod scrolling;
 use scripted as support;
@@ -388,14 +389,14 @@ async fn browse_find_and_devtools_against_the_example(cx: &mut TestAppContext) {
     });
     assert_eq!(h.update(cx, |w, _| w.find_bar().clone()), FindBar::Closed);
 
-    // Devtools on a document page: it came as its document, drawn from its data.
+    // Devtools on a document page: it came as its content, drawn from its data.
     h.update(cx, |w, cx| w.submit(&format!("{origin}/orders/3"), cx));
     h.ready(cx).await;
     h.frame(cx, |w, cx| w.click("devtools-toggle", cx));
     h.frame(cx, |w, _| {
         let network = w.find("devtools-network").label().unwrap_or("").to_owned();
         assert!(network.contains("/orders/3"), "{network}");
-        assert!(network.contains(" document "), "{network}");
+        assert!(network.contains(" content "), "{network}");
         assert!(!network.contains(" code "), "{network}");
         let stats = w.find("devtools-stats").label().unwrap_or("").to_owned();
         assert!(

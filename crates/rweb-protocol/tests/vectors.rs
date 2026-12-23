@@ -6,7 +6,9 @@ use rweb_protocol::caps::CapabilityMask;
 use rweb_protocol::frame::{
     Compressed, Frame, FrameDecoder, FrameEncoder, FrameKind, FrameLimits, StreamFlags,
 };
-use rweb_protocol::http::{ACCEPT_PLAIN_FRAMES, MEDIA_FRAME, Payloads, Representation};
+use rweb_protocol::http::{
+    ACCEPT_PLAIN_FRAMES, MEDIA_FRAME, Payloads, Representation, asked_level,
+};
 use rweb_protocol::payload::{RouteHeader, ServerError, ServerPage};
 use rweb_protocol::server_page::PageToken;
 use serde_json::Value;
@@ -43,6 +45,12 @@ fn frame(v: &Value) -> Frame {
         "FIRST_FRAME" => Frame::FirstFramePlain(hex(&v["payload"])),
         "DOCUMENT" => Frame::DocumentPlain(hex(&v["payload"])),
         "SCENE" => Frame::ScenePlain(hex(&v["payload"])),
+        "CONTENT_ZSTD" => Frame::Content(Compressed {
+            uncompressed_len: n("uncompressed"),
+            bytes: hex(&v["payload"]),
+        }),
+        "CONTENT" => Frame::ContentPlain(hex(&v["payload"])),
+        "CONTENT_END" => Frame::ContentEnd,
         "SERVER_PAGE" => Frame::ServerPage(ServerPage {
             token: PageToken::parse(&text("token")).unwrap(),
             busy: v["busy"].as_bool().unwrap(),
@@ -81,6 +89,8 @@ fn an_accept_header_picks_the_representation_and_how_its_frames_travel() {
             Payloads::Plain => "plain",
         };
         assert_eq!(Some(frames), row["frames"].as_str(), "{accept:?}");
+        let level = row.get("level").and_then(Value::as_u64);
+        assert_eq!(asked_level(accept).map(u64::from), level, "{accept:?}");
     }
     assert_eq!(Payloads::asked(Some(ACCEPT_PLAIN_FRAMES)), Payloads::Plain);
     assert_eq!(Payloads::asked(Some(MEDIA_FRAME)), Payloads::Zstd);

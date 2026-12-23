@@ -79,6 +79,7 @@ use gpui_kit::{
     PathPromptOptions, SharedString, Subscription, Task, TestSupportExt as _, Window, actions,
     canvas, div, px, rgba,
 };
+use rweb::doc::Document;
 use rweb_3d::gpui::{FetchFuture, ModelSource, Scene3dOptions, Scene3dView};
 use rweb_flow::fenwick::{ScrollAlign, ScrollAnchor};
 use rweb_flow::flow::FindSummary;
@@ -89,6 +90,7 @@ use rweb_flow::gpui::{
 use rweb_flow::units::Lu;
 use rweb_runtime::caps::Answer;
 use rweb_runtime::cookies::CookieJar;
+use rweb_runtime::tab::{TabError, yield_now};
 use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{PageId, Runtime, TabContext, TabId};
 use rweb_view::behaviour;
@@ -409,6 +411,9 @@ struct TabUi {
     links: page::LinksInView,
     /// Where the interactive page shown is scrolled to; `None` while none is shown.
     scrolls: Option<scroll::PageScrolls>,
+    /// The place in the document gone back to that has not arrived yet: it is scrolled to once it
+    /// has, unless the user scrolls before. Moved by [`TabUi::show_document`].
+    awaited: Option<ScrollAnchor>,
     /// The focus of its elements.
     focus: scroll::PageFocus,
     _subscription: Subscription,
@@ -422,13 +427,54 @@ impl TabUi {
         self.images.clear();
         self.focus.clear();
         self.scrolls = None;
+        self.awaited = None;
+    }
+
+    /// Shows `doc` in the document view. A page that is the one shown before (`same`) only ever
+    /// grew, so only what is new of it is added, and what the user does in it goes on; `new_page`
+    /// starts at its top, or at `restore` once that much of it is here (all there will be, when it
+    /// is not `growing`).
+    fn show_document(
+        &mut self,
+        doc: Document,
+        same: bool,
+        new_page: Option<Option<ScrollAnchor>>,
+        growing: bool,
+        cx: &mut App,
+    ) {
+        if let Some(restore) = new_page {
+            self.awaited = restore;
+        }
+        let awaited = &mut self.awaited;
+        self.document.update(cx, |d, cx| {
+            let drawn = d.flow().block_count();
+            let mut doc = doc;
+            if same && doc.blocks.len() > drawn {
+                d.append(doc.blocks.split_off(drawn), cx);
+            } else {
+                d.set_document(doc, cx);
+            }
+            if new_page.is_some() {
+                d.flow_mut().scroll_to(Lu::ZERO);
+            } else if d.flow().scroll_offset() != Lu::ZERO {
+                *awaited = None;
+            }
+            let here = d.flow().block_count();
+            if let Some(anchor) = awaited.take_if(|a| a.block < here || !growing) {
+                d.flow_mut()
+                    .reveal(anchor.block, anchor.offset, Lu::ZERO, ScrollAlign::Top);
+            }
+        });
     }
 
     /// Where the page shown is scrolled to, as its history entry keeps it.
     fn anchor(&self, cx: &App) -> ScrollAnchor {
         match &self.scrolls {
             Some(page) => page.anchor(),
-            None => self.document.read(cx).flow().anchor(),
+            None => match self.awaited {
+                Some(awaited) => awaited,
+                None => self.document.read(cx).flow().anchor(),
+            },
         }
     }
 
@@ -820,6 +866,7 @@ impl BrowserWindow {
                     texts: TextViews::new(window),
                     links: page::LinksInView::default(),
                     scrolls: None,
+                    awaited: None,
                     focus: scroll::PageFocus::default(),
                     _subscription: subscription,
                 },
@@ -1076,6 +1123,8 @@ impl BrowserWindow {
                 if gone || finished {
                     return;
                 }
+                // The window draws what changed before the load goes on.
+                yield_now().await;
             }
         });
         if let Some(ui) = self.ui.get_mut(&id) {
@@ -1779,8 +1828,8 @@ impl BrowserWindow {
     }
 
     /// Once the smoke run's current load shows its page (the server's first frame, before the
-    /// page is interactive): draw a frame and note when. Once it settles: draw a frame, then
-    /// report.
+    /// page is interactive, or the first part of a page that is still arriving): draw a frame and
+    /// note when. Once it settles: draw a frame, then report.
     fn check_smoke(&mut self, cx: &mut Context<Self>) {
         let Some(smoke) = &mut self.smoke else { return };
         let Some((index, _)) = smoke.run.loading() else {
@@ -1789,7 +1838,7 @@ impl BrowserWindow {
         let framed = matches!(
             self.tabs.active().frame_phase(),
             Some(crate::guest::FramePhase::Shown { .. } | crate::guest::FramePhase::Ahead { .. })
-        );
+        ) || self.tabs.active().is_growing();
         if framed && !smoke.run.page_shown_at(index) {
             let handle = self.handle;
             cx.spawn(async move |this, cx| {
@@ -1933,21 +1982,10 @@ impl BrowserWindow {
         }
         let body = match output {
             PageOutput::Document(doc) => {
+                let growing = self.tabs.active().is_growing();
+                let same = !new_page && continued.is_none();
+                ui.show_document(doc, same, new_page.then_some(restore), growing, cx);
                 let document = ui.document.clone();
-                document.update(cx, |d, cx| {
-                    d.set_document(doc, cx);
-                    if new_page {
-                        match restore {
-                            Some(anchor) => d.flow_mut().reveal(
-                                anchor.block,
-                                anchor.offset,
-                                Lu::ZERO,
-                                ScrollAlign::Top,
-                            ),
-                            None => d.flow_mut().scroll_to(Lu::ZERO),
-                        }
-                    }
-                });
                 let all = document.read(cx).image_sources();
                 let over = all.len().saturating_sub(images::MAX_IMAGES);
                 let sources = all[..all.len() - over].to_vec();
@@ -2027,7 +2065,11 @@ impl BrowserWindow {
                     .py(px(4.))
                     .bg(rgba(0xfff3_cdff))
                     .text_size(px(12.))
-                    .child(format!("Showing the last good version. {b}"))
+                    .child(match &b {
+                        // It is this page, as far as it came.
+                        TabError::Cut(_) => format!("{b}."),
+                        _ => format!("Showing the last good version. {b}"),
+                    })
             }))
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()

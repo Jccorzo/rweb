@@ -141,6 +141,17 @@ fn description(doc: &Document) -> Option<String> {
 
 /// The whole HTML document of a page.
 pub fn html(doc: &Document, page: &HtmlPage<'_>) -> String {
+    html_start(doc, page, usize::MAX).0
+}
+
+/// The HTML document of a page up to the end of the block that makes it `enough` bytes long, and
+/// the block that comes next, when there is one: [`html_more`] goes on from there. A page that
+/// holds a first frame or loads a shell is written whole.
+pub(crate) fn html_start(
+    doc: &Document,
+    page: &HtmlPage<'_>,
+    enough: usize,
+) -> (String, Option<usize>) {
     let title = title(doc).unwrap_or_else(|| page.path.to_owned());
     let mut out = String::from(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n",
@@ -189,17 +200,52 @@ pub fn html(doc: &Document, page: &HtmlPage<'_>) -> String {
         }
         None => {
             out.push_str("</head>\n<body>\n<main>\n<article>\n");
-            for block in &doc.blocks {
-                html_block(block, &mut out);
+            let enough = if page.shell.is_none() {
+                enough
+            } else {
+                usize::MAX
+            };
+            let next = html_blocks(doc, 0, enough, &mut out);
+            if next.is_some() {
+                return (out, next);
             }
-            out.push_str("</article>\n</main>\n");
+            out.push_str(ARTICLE_END);
         }
     }
     if let Some(shell) = &page.shell {
         boot_data(&shell.boot, &mut out);
     }
-    out.push_str("</body>\n</html>\n");
-    out
+    out.push_str(PAGE_END);
+    (out, None)
+}
+
+const ARTICLE_END: &str = "</article>\n</main>\n";
+const PAGE_END: &str = "</body>\n</html>\n";
+
+/// More of the HTML that [`html_start`] began: the blocks of `doc` from `from` up to the one that
+/// makes them `enough` bytes long, and the block that comes next. After the last block it is the
+/// document's end.
+#[cfg(feature = "http")]
+pub(crate) fn html_more(doc: &Document, from: usize, enough: usize) -> (String, Option<usize>) {
+    let mut out = String::new();
+    let next = html_blocks(doc, from, enough, &mut out);
+    if next.is_none() {
+        out.push_str(ARTICLE_END);
+        out.push_str(PAGE_END);
+    }
+    (out, next)
+}
+
+/// Writes the blocks of `doc` from `from` until `out` is `enough` bytes long. The next one, if
+/// there is one.
+fn html_blocks(doc: &Document, from: usize, enough: usize, out: &mut String) -> Option<usize> {
+    for (i, block) in doc.blocks.iter().enumerate().skip(from) {
+        if i > from && out.len() >= enough {
+            return Some(i);
+        }
+        html_block(block, out);
+    }
+    None
 }
 
 /// The boot data element: `{"route":…,"capabilities":…,"frame":…,"guest":{"module":…,

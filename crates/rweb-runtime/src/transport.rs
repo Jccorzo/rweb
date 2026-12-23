@@ -18,6 +18,8 @@ use std::rc::Rc;
 
 use futures_core::Stream;
 use rweb::data::PageData;
+use rweb::doc::content::ContentReader;
+use rweb::doc::{DocBlock, Document};
 use rweb::rpc::RpcError;
 use rweb_protocol::cookie::SiteContext;
 use rweb_protocol::frame::{Compressed, FrameError, StreamFlags, VersionSkew};
@@ -252,7 +254,8 @@ pub enum TransferKind {
     /// A frame of a page stream arrived whole.
     Frame {
         /// The frame's kind (`route header`, `guest module`, `guest input`, `first frame`,
-        /// `document`, `scene`, `guest bytes`, `server error`).
+        /// `document`, `scene`, `content`, `content end`, `guest bytes`, `server page`,
+        /// `server error`).
         kind: &'static str,
         /// The bytes it took on the wire (the stream's header included, for the first).
         bytes: usize,
@@ -479,6 +482,12 @@ pub fn decompress(c: &Compressed, limits: &FrameLimits) -> Result<Vec<u8>, LoadE
     Ok(out)
 }
 
+/// The `Accept` value of a page request: a frame stream, for a client that reads this level of
+/// the view vocabulary (a server sends a content page as a view only to one that says so).
+fn accept_frames() -> String {
+    http::accept_level(rweb_view::vocab::LEVEL)
+}
+
 /// The request for a page: `GET` with the frame media type, the mode and, for a client that
 /// runs guest modules, those of the origin it holds (`held`, on a full request only; no
 /// header without it), as a navigation started in cookie context `site`.
@@ -490,7 +499,7 @@ pub fn page_request(
     site: SiteContext,
 ) -> Request {
     let mut headers = vec![
-        ("accept".into(), http::MEDIA_FRAME.into()),
+        ("accept".into(), accept_frames()),
         (http::HEADER_MODE.into(), mode.as_str().into()),
     ];
     if let Some(held) = held.filter(|_| mode == RequestMode::Full) {
@@ -530,6 +539,23 @@ pub enum StreamItem {
         /// Its encoded size (the frame's payload decompressed).
         bytes: usize,
     },
+    /// The first part of a content page (`CONTENT_ZSTD`): its title and first blocks, read from
+    /// the view tree they came as.
+    Content {
+        /// The document so far.
+        first: Document,
+        /// The view snapshot's size.
+        bytes: usize,
+    },
+    /// More of a content page: the blocks after those before.
+    Blocks {
+        /// The blocks.
+        blocks: Vec<DocBlock>,
+        /// The view patch's size.
+        bytes: usize,
+    },
+    /// All of the content page came (`CONTENT_END`).
+    ContentEnd,
     /// The page's logic stays on its server (`SERVER_PAGE`, after its first frame, last): its
     /// token, and whether it had work running when the first frame was drawn.
     ServerPage(ServerPage),
@@ -548,6 +574,8 @@ pub struct PageStream {
     ended: bool,
     /// Wire bytes of the frame being decoded so far.
     frame_bytes: usize,
+    /// What reads the rest of a content page, once its first part came.
+    content: Option<ContentReader>,
 }
 
 impl fmt::Debug for PageStream {
@@ -583,6 +611,7 @@ impl PageStream {
             stats,
             ended: false,
             frame_bytes: 0,
+            content: None,
         })
     }
 
@@ -631,7 +660,7 @@ impl PageStream {
         }
     }
 
-    fn item(&self, frame: Frame) -> Result<StreamItem, LoadError> {
+    fn item(&mut self, frame: Frame) -> Result<StreamItem, LoadError> {
         Ok(match frame {
             Frame::RouteHeader(h) => StreamItem::Header(h),
             Frame::GuestModule(g) => StreamItem::GuestModule(g),
@@ -643,6 +672,9 @@ impl PageStream {
             Frame::FirstFramePlain(raw) => StreamItem::FirstFrame(raw),
             Frame::DocumentPlain(raw) => self.data(DataKind::Document, &raw)?,
             Frame::ScenePlain(raw) => self.data(DataKind::Scene, &raw)?,
+            Frame::Content(c) => self.content(&decompress(&c, &self.limits)?)?,
+            Frame::ContentPlain(raw) => self.content(&raw)?,
+            Frame::ContentEnd => StreamItem::ContentEnd,
             Frame::GuestBytes(c) => StreamItem::GuestBytes(c),
             Frame::ServerPage(p) => StreamItem::ServerPage(p),
             Frame::ServerError(e) => StreamItem::ServerError(e),
@@ -654,6 +686,26 @@ impl PageStream {
         Ok(StreamItem::Data {
             data,
             bytes: bytes.len(),
+        })
+    }
+
+    /// A part of a content page: the first is a page of its own, and each after it goes on from
+    /// those before.
+    fn content(&mut self, bytes: &[u8]) -> Result<StreamItem, LoadError> {
+        let bad = |e: rweb::doc::content::ContentError| LoadError::Frames(e.to_string());
+        Ok(match &mut self.content {
+            None => {
+                let (reader, first) = ContentReader::first(bytes).map_err(bad)?;
+                self.content = Some(reader);
+                StreamItem::Content {
+                    first,
+                    bytes: bytes.len(),
+                }
+            }
+            Some(reader) => StreamItem::Blocks {
+                blocks: reader.more(bytes).map_err(bad)?,
+                bytes: bytes.len(),
+            },
         })
     }
 }
@@ -676,6 +728,8 @@ fn frame_kind(frame: &Frame) -> &'static str {
         Frame::FirstFrame(_) | Frame::FirstFramePlain(_) => "first frame",
         Frame::Document(_) | Frame::DocumentPlain(_) => "document",
         Frame::Scene(_) | Frame::ScenePlain(_) => "scene",
+        Frame::Content(_) | Frame::ContentPlain(_) => "content",
+        Frame::ContentEnd => "content end",
         Frame::GuestBytes(_) => "guest bytes",
         Frame::ServerPage(_) => "server page",
         Frame::ServerError(_) => "server error",
@@ -715,7 +769,7 @@ pub fn ahead_request(origin: &str, path: &str, site: SiteContext) -> Request {
         method: Method::Get,
         url: format!("{origin}{path}"),
         headers: vec![
-            ("accept".into(), http::MEDIA_FRAME.into()),
+            ("accept".into(), accept_frames()),
             (
                 http::HEADER_MODE.into(),
                 RequestMode::FrameOnly.as_str().into(),

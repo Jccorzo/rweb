@@ -504,6 +504,15 @@ capabilities it is given are inert. A route value that does not parse is a `404`
 Markdown; a render failure is a stream of a `SERVER_ERROR` `500` alone for a page-data client; a
 panic is caught and logged once per route, and its detail never reaches the client.
 
+**A document page in parts** ([`PROTOCOL.md`](PROTOCOL.md), section 4.12) is as hostile in its last
+frame as in its first. A client reads each one with the same bounds and holds the whole page to
+`rweb_view::Limits::CONTENT` (nodes, text, how deep lists and quotes go, the rows and columns of a
+table), not each frame. A frame after the first may only append new blocks to the page: one that
+changes, moves or removes what is there, or adds nothing, ends the page. The stream limit ends a
+stream that never does, and the tab's memory bound is checked after every part. Links and pictures of
+such a page are held to the rules of any document's. On the server a part is made when the connection
+takes it, so a client that reads slowly holds one part, and the document, and no more.
+
 **Escaping in the server's HTML** is the serializer's job: every value lands in one of two
 positions, element text or a double-quoted attribute value, each escaped by one function
 (`rweb_view::html::escape_text`, `escape_attribute`), which the document HTML and an interactive

@@ -143,6 +143,17 @@ these pages, on a first load or a repeat (a repeat asks the server again); the U
 progress says `loading the page` until the data is in. A page whose render failed on the
 server comes as the server's error alone (`500`), which the error page shows.
 
+A document comes in parts from a server that writes them (`PROTOCOL.md` section 4.12), as a view tree
+any language can produce. The browser reads the tree back into a `Document`
+(`rweb::doc::content::ContentReader`) and draws that with the document view, not with the elements of
+interactive pages, so a page of any length scrolls, selects, finds and copies as `FLOW.md` says. The
+first part is drawn at once; the parts after it are appended (`DocumentFlow::append`), one frame of the
+window at a time, while the URL bar says `loading the rest of the page`. What the user does meanwhile
+holds: the page does not move under a scroll, a selection stays, also while it is dragged, and an
+active find counts the matches of each part as it comes, without jumping to them. Going back to a page
+that comes again goes to the place it was left at once that much of it is here, unless the user
+scrolled before. A page whose rest does not come stays as far as it came, with a banner that says so.
+
 Page code of a document or 3D page has nothing to do but produce its value: its function is
 synchronous and every capability method is `async`, so in Rust it can only build the value,
 which is what the server sends.
@@ -167,7 +178,8 @@ once, and only from the page's own origin:
 - **Following the link.** The held answer is drawn at once, before any request, and the load
   starts as it would have: the held answer is never the page. When the load brings the page,
   it takes over. A document or scene: the load's value replaces the held one only if it
-  differs, and the place in the page is kept. An interactive page: the held frame is treated as
+  differs, and the place in the page is kept; a document whose first part was held goes on from
+  there. An interactive page: the held frame is treated as
   the server's first frame (below): the load's own first frame, if the same, changes nothing,
   and if not replaces it, the clicks that waited being dropped; clicks on the held frame wait,
   and what takes over gets them or drops them by the same rules. Devtools count every
@@ -429,8 +441,15 @@ document's are, whether the page runs as a guest or on its server.
   and devtools say why. A document's images are loaded the same way, by the same code, the first 256
   of them (as many as an interactive page may have), and a document says no size: its image's place
   grows when the pixels are there (`FLOW.md`).
+- **Blocks of a text** (`VIEW.md`, section 18) in an interactive page, such as a description beside a
+  form: a list has a mark or a number before each item, a quote a line beside it, code is as it was
+  written, a table is as wide as its longest row and ends its shorter rows with empty cells. A cell's
+  alignment places its text as one piece: where that is broken over lines, each line begins at the same
+  place. A picture has no size until its pixels are there. A page that is nothing but a text comes as
+  content and is drawn by the document view instead ([Pages drawn from data](#pages-drawn-from-data)).
 - **Accessibility.** A heading gives its level, a link its name (its words, or its label), an
-  image its text; one without text is not mentioned.
+  image its text; one without text is not mentioned. Lists, items, quotes, tables, their rows, header
+  cells and cells have those roles.
 
 ## Server-driven pages
 

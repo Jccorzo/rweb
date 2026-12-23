@@ -57,6 +57,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
 use bytes::Bytes;
 use rweb::data::DataKind;
+use rweb::data::PageData;
 use rweb::doc::{DocBlock, Document};
 use rweb::meta::{BuildIdentity, Runs, ServerFnMeta};
 use rweb::meta::{HandlerError, LoadError, Loaded, RenderError, Rendered, Wants};
@@ -77,8 +78,10 @@ use rweb_protocol::route::RouteParams;
 use tokio::task::JoinHandle;
 
 use crate::build::{AppBundle, BoundRoute, schema_hash};
+use crate::content::{Parts as ContentParts, Takes};
 use crate::first_frame::{FirstFrameOutcome, FirstFrames};
 use crate::guest::GuestModule;
+use crate::html_body;
 use crate::pages::{ClockHandle, PageClock, PageLimits, Pages};
 use crate::render::{self, Boot, BootGuest, BootRuns, HtmlPage, ShellPage};
 use crate::shell::ShellAssets;
@@ -1008,7 +1011,8 @@ async fn page(app: &Arc<App>, req: &Parts, path: &str) -> Response {
     match repr {
         Representation::Frame => {
             let carried = Carried::asked(req, accept.as_deref());
-            frame_page(app, req, path, index, (params, raw), carried, head)
+            let takes = Takes::asked(accept.as_deref());
+            frame_page(app, req, path, index, (params, raw), carried, takes, head)
         }
         Representation::Html | Representation::Markdown => {
             document_page(app, repr, path, route, (params, raw), &request_context(req)).await
@@ -1075,7 +1079,7 @@ async fn document_page(
             );
         }
     };
-    let document = rendered.document();
+    let document = rendered.into_document();
     let body = if repr == Representation::Html {
         // An interactive page's body is its first frame; one whose render fails is the
         // document HTML it always was.
@@ -1098,19 +1102,17 @@ async fn document_page(
             }),
             _ => None,
         };
-        render::html(
-            document,
-            &HtmlPage {
-                path,
-                origin: app.config.public_origin.as_deref(),
-                shell,
-                frame: frame.as_ref().map(|(_, tree)| tree),
-            },
-        )
+        let page = HtmlPage {
+            path,
+            origin: app.config.public_origin.as_deref(),
+            shell,
+            frame: frame.as_ref().map(|(_, tree)| tree),
+        };
+        html_body::body(document, &page)
     } else {
-        render::markdown(document)
+        Body::from(render::markdown(&document))
     };
-    let mut res = Response::new(Body::from(body));
+    let mut res = Response::new(body);
     set(res.headers_mut(), "content-type", repr.content_type());
     with_vary(res)
 }
@@ -1333,6 +1335,7 @@ impl Carried {
 
 /// A page's frame stream. `params` are its route values decoded (the loader's) and as the
 /// path has them (the first frame's).
+#[allow(clippy::too_many_arguments)]
 fn frame_page(
     app: &Arc<App>,
     req: &Parts,
@@ -1340,6 +1343,7 @@ fn frame_page(
     route_index: usize,
     params: (RouteParams, Vec<(String, String)>),
     carried: Carried,
+    takes: Takes,
     head: bool,
 ) -> Response {
     let (params, raw) = params;
@@ -1426,6 +1430,7 @@ fn frame_page(
                     app: app.clone(),
                     kind,
                     route_index,
+                    takes,
                 }),
             })
         }
@@ -1438,7 +1443,7 @@ fn frame_page(
             };
             // Start the loader first, so it runs while the start of the stream is sent.
             let loading = Some(spawn_load(route, params, wants, &ctx));
-            let start = stream_start(app, route, shape, raw, req, &ctx, path);
+            let start = stream_start(app, route, shape, raw, req, &ctx, path, takes);
             match (start.next, loading) {
                 (Some(next), Some(task)) => BodyState::Ready {
                     bytes: start.bytes,
@@ -1481,7 +1486,9 @@ struct StreamStart {
     next: Option<AfterLoad>,
 }
 
-/// The start of a `shape` stream of `route`, for request `req` (of `path`, in context `ctx`).
+/// The start of a `shape` stream of `route`, for request `req` (of `path`, in context `ctx`),
+/// whose client takes a document as `takes` says.
+#[allow(clippy::too_many_arguments)]
 fn stream_start(
     app: &Arc<App>,
     route: &BoundRoute,
@@ -1490,6 +1497,7 @@ fn stream_start(
     req: &Parts,
     ctx: &Arc<RequestContext>,
     path: &str,
+    takes: Takes,
 ) -> StreamStart {
     let frame_only = shape == StreamShape::FrameOnly;
     let part = match shape {
@@ -1567,7 +1575,7 @@ fn stream_start(
             encoder,
             frame: match (first_frame, route.meta.data) {
                 (Some(job), _) => FrameJob::First(job),
-                (None, Some(_)) => FrameJob::Data(app.clone()),
+                (None, Some(_)) => FrameJob::Data(app.clone(), takes),
                 (None, None) => FrameJob::Nothing,
             },
         }),
@@ -1767,8 +1775,8 @@ async fn server_rest(
 enum FrameJob {
     /// An interactive page's first frame.
     First(FirstFrameJob),
-    /// A document or scene page's data (its load rendered it).
-    Data(Arc<App>),
+    /// A document or scene page's data (its load rendered it), a document as the client takes it.
+    Data(Arc<App>, Takes),
     /// None: the page has neither.
     Nothing,
 }
@@ -1789,6 +1797,8 @@ struct DataJob {
     kind: DataKind,
     /// The page's route (in `app.bundle.routes`).
     route_index: usize,
+    /// How the client takes a document.
+    takes: Takes,
 }
 
 /// The guest module a page's stream announces, and what its input needs besides the loader's
@@ -1851,6 +1861,10 @@ enum BodyState {
     Loading(Loading),
     /// Waiting for a server-driven page's instance to start: the rest of the stream.
     Serving(JoinHandle<Served>),
+    /// What was handed over is written to the connection before anything after it is made.
+    Flushing(Box<BodyState>),
+    /// The parts of a content page after its first, made one at a time.
+    Growing(Growing),
     /// Everything was sent.
     Done,
 }
@@ -1909,16 +1923,70 @@ fn load_outcome(
     })
 }
 
-/// The rest of a stream once its loader has finished: what goes at once, and the guest
-/// module's bytes, which go after it, as a chunk of their own.
+/// The rest of a stream once its loader has finished: what goes at once, and what goes after it,
+/// as chunks of their own.
 struct Rest {
     now: Vec<u8>,
-    last: Option<Vec<u8>>,
+    then: Then,
+}
+
+/// What goes after the first of a stream's rest.
+enum Then {
+    /// Nothing.
+    Nothing,
+    /// The guest module's bytes.
+    Module(Vec<u8>),
+    /// The other parts of a content page.
+    Parts(Growing),
 }
 
 impl From<Vec<u8>> for Rest {
     fn from(now: Vec<u8>) -> Self {
-        Self { now, last: None }
+        Self {
+            now,
+            then: Then::Nothing,
+        }
+    }
+}
+
+/// A content page whose stream goes on.
+struct Growing {
+    route: String,
+    encoder: FrameEncoder,
+    parts: ContentParts,
+}
+
+impl Growing {
+    /// Encodes the next part; the last one says that it is. A part that cannot be sent ends the
+    /// stream with the failure. Whether more of them follow.
+    fn part(&mut self) -> (Vec<u8>, bool) {
+        let mut pushed = self.push_next();
+        if pushed.is_ok() && self.parts.at_end() {
+            pushed = self.push_next();
+        }
+        let more = match pushed {
+            Ok(more) => more,
+            Err(e) => {
+                tracing::error!(route = self.route, error = %e, "cannot send the rest of the page");
+                let _ = self.encoder.push(&Frame::ServerError(ServerError {
+                    status: 500,
+                    message: "the server could not send the rest of this page".into(),
+                }));
+                false
+            }
+        };
+        (self.encoder.take_bytes(), more)
+    }
+
+    /// Whether more follows what it pushed.
+    fn push_next(&mut self) -> Result<bool, String> {
+        match self.parts.next()? {
+            Some(frame) => {
+                self.encoder.push(&frame).map_err(|e| e.to_string())?;
+                Ok(frame != Frame::ContentEnd)
+            }
+            None => Ok(false),
+        }
     }
 }
 
@@ -1993,7 +2061,10 @@ fn after_load(
                     }
                 }
             });
-            Rest { now, last }
+            Rest {
+                now,
+                then: last.map_or(Then::Nothing, Then::Module),
+            }
         }
         AfterLoad::FrameOnly { mut encoder, frame } => {
             let loaded = match outcome {
@@ -2004,6 +2075,7 @@ fn after_load(
                     return encoder.take_bytes().into();
                 }
             };
+            let mut whole = false;
             let frame = match frame {
                 FrameJob::First(job) => job
                     .app
@@ -2013,14 +2085,19 @@ fn after_load(
                         let level = job.app.config.zstd_level;
                         job.app.frames.first_frame(route, raw, payloads, level)
                     }),
-                FrameJob::Data(app) => {
-                    page_data(&app, route, loaded.rendered, payloads).map(|(_, f)| f)
+                FrameJob::Data(app, takes) => {
+                    page_data(&app, route, loaded.rendered, payloads, takes).map(|sent| {
+                        whole = sent.parts.is_some_and(|p| p.at_end());
+                        sent.frame
+                    })
                 }
                 FrameJob::Nothing => None,
             };
             // A page whose render fails sends no frame (logged once per route).
             if let Some(Err(e)) = frame.map(|f| encoder.push(&f)) {
                 tracing::error!(route, error = %e, "cannot send the page's frame");
+            } else if whole && let Err(e) = encoder.push(&Frame::ContentEnd) {
+                tracing::error!(route, error = %e, "cannot say that the page is whole");
             }
             encoder.take_bytes().into()
         }
@@ -2040,22 +2117,35 @@ fn after_load(
                 status: 500,
                 message: "the server could not render this page".into(),
             };
-            match page_data(&job.app, route, loaded.rendered, payloads) {
-                Some((kind, frame)) if kind == job.kind => {
-                    let mut encoder = FrameEncoder::new(StreamFlags::PAGE_DATA);
-                    let pushed = encoder
-                        .push(&Frame::RouteHeader(route_header(bound)))
-                        .and_then(|()| encoder.push(&frame));
-                    match pushed {
-                        Ok(()) => encoder.take_bytes().into(),
-                        Err(e) => {
-                            tracing::error!(route, error = %e, "cannot encode the page's data");
-                            failed(not_rendered())
-                        }
-                    }
-                }
+            let Some(sent) = page_data(&job.app, route, loaded.rendered, payloads, job.takes)
+                .filter(|sent| sent.kind == job.kind)
+            else {
                 // The page rendered no data (recorded, and logged once per route).
-                _ => failed(not_rendered()),
+                return failed(not_rendered());
+            };
+            let mut encoder = FrameEncoder::new(StreamFlags::PAGE_DATA);
+            let pushed = encoder
+                .push(&Frame::RouteHeader(route_header(bound)))
+                .and_then(|()| encoder.push(&sent.frame));
+            if let Err(e) = pushed {
+                tracing::error!(route, error = %e, "cannot encode the page's data");
+                return failed(not_rendered());
+            }
+            let Some(parts) = sent.parts else {
+                return encoder.take_bytes().into();
+            };
+            let mut growing = Growing {
+                route: route.to_owned(),
+                encoder,
+                parts,
+            };
+            // A page that is whole in its first part says so with it.
+            if growing.parts.at_end() {
+                return growing.part().0.into();
+            }
+            Rest {
+                now: growing.encoder.take_bytes(),
+                then: Then::Parts(growing),
             }
         }
         // Taken before this, in the body: its instance starts asynchronously.
@@ -2069,15 +2159,26 @@ fn after_load(
     }
 }
 
-/// The data frame of a document or scene page whose load rendered `rendered`, and its kind;
-/// `None` when it rendered none, or the frame cannot be made (recorded, and logged once per
+/// A document or scene page's data, ready to send.
+struct PageDataFrames {
+    /// What the page rendered.
+    kind: DataKind,
+    /// The value, or the first part of a document as a view.
+    frame: Frame,
+    /// The parts after that one.
+    parts: Option<ContentParts>,
+}
+
+/// The data of a document or scene page whose load rendered `rendered`, a document as `takes`
+/// says; `None` when it rendered none, or its frame cannot be made (recorded, and logged once per
 /// route).
 fn page_data(
     app: &App,
     route: &str,
     rendered: Option<Result<Rendered, RenderError>>,
     payloads: Payloads,
-) -> Option<(DataKind, Frame)> {
+    takes: Takes,
+) -> Option<PageDataFrames> {
     let data = match rendered {
         Some(Ok(rendered)) => rendered.into_data(),
         Some(Err(e)) => {
@@ -2093,8 +2194,22 @@ fn page_data(
         return None;
     };
     let level = app.config.zstd_level;
+    let kind = data.kind();
+    if let (Takes::View, PageData::Document(doc)) = (takes, &data)
+        && let Some((frame, parts)) = app.frames.content(route, doc, payloads, level)
+    {
+        return Some(PageDataFrames {
+            kind,
+            frame,
+            parts: Some(parts),
+        });
+    }
     let frame = app.frames.data(route, &data, payloads, level)?;
-    Some((data.kind(), frame))
+    Some(PageDataFrames {
+        kind,
+        frame,
+        parts: None,
+    })
 }
 
 impl FrameBody {
@@ -2121,17 +2236,32 @@ impl FrameBody {
                         return self.poll_part(cx);
                     }
                     let rest = after_load(&loading.route, loading.next, outcome, payloads);
-                    // The module's bytes, if they follow, are a chunk of their own, sent after
-                    // this one.
-                    if let Some(last) = rest.last {
-                        self.state = BodyState::Ready {
-                            bytes: Bytes::from(last),
+                    self.state = match rest.then {
+                        Then::Nothing => BodyState::Done,
+                        // A chunk of their own, sent after this one.
+                        Then::Module(bytes) => BodyState::Ready {
+                            bytes: Bytes::from(bytes),
                             then: None,
-                        };
-                    }
+                        },
+                        Then::Parts(growing) => {
+                            BodyState::Flushing(Box::new(BodyState::Growing(growing)))
+                        }
+                    };
                     Poll::Ready(Some(rest.now.into()))
                 }
             },
+            BodyState::Flushing(next) => {
+                self.state = *next;
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+            BodyState::Growing(mut growing) => {
+                let (bytes, more) = growing.part();
+                if more {
+                    self.state = BodyState::Growing(growing);
+                }
+                Poll::Ready(Some(bytes.into()))
+            }
             BodyState::Serving(mut task) => match Pin::new(&mut task).poll(cx) {
                 Poll::Pending => {
                     self.state = BodyState::Serving(task);

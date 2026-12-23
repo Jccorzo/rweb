@@ -8,17 +8,19 @@
 //! a typed address the user was at before, carrying nothing until the navigation takes it; and
 //! nothing where the user was not, may not go, or does not want it.
 
+use std::collections::VecDeque;
 use std::future::Future;
+use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
-use http_body_util::Full;
-use hyper::body::{Bytes, Incoming};
+use hyper::body::{Body, Bytes, Incoming};
 use hyper_util::rt::TokioIo;
 use rweb::data::PageData;
+use rweb::doc::content::Content;
 use rweb::doc::{DocBlock, Document, InlineSpan};
 use rweb_browser::address::Address;
 use rweb_browser::ahead::{Ahead, MayGo, NotAhead};
@@ -27,7 +29,7 @@ use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::guest::{FramePhase, TakenBy, Takeover};
 use rweb_browser::net::ThreadedFetcher;
 use rweb_browser::tab::PageOutput;
-use rweb_browser::tab::{BrowserTab, Nav, PageView};
+use rweb_browser::tab::{BrowserTab, LoadState, Nav, PageView};
 use rweb_browser::tabs::Tabs;
 use rweb_browser::web::{WebProfile, WebSurfaces};
 use rweb_protocol::frame::{Compressed, StreamFlags};
@@ -115,6 +117,73 @@ fn stream(flags: StreamFlags, target: &str, d: &Document) -> Vec<u8> {
     enc.finish().unwrap()
 }
 
+/// What a server sends of `d` as content, cut after `first` blocks: the stream up to and with its
+/// first part, and what comes after that, which a fetch ahead (a frame-only stream) does not get.
+fn content(flags: StreamFlags, target: &str, d: &Document, first: usize) -> [Vec<u8>; 2] {
+    let content = Content::new(d).unwrap();
+    let frame = |raw: &[u8]| {
+        Frame::Content(Compressed {
+            uncompressed_len: raw.len() as u32,
+            bytes: zstd::encode_all(raw, 3).unwrap(),
+        })
+    };
+    let mut enc = FrameEncoder::new(flags);
+    enc.push(&header(target)).unwrap();
+    enc.push(&frame(content.first(first))).unwrap();
+    let start = enc.take_bytes();
+    if flags != StreamFlags::FRAME_ONLY {
+        enc.push(&frame(content.more(first, content.blocks())))
+            .unwrap();
+        enc.push(&Frame::ContentEnd).unwrap();
+    }
+    [start, enc.finish().unwrap()]
+}
+
+/// An answer's body in parts, each after the first sent once the door is open.
+struct Parts {
+    parts: VecDeque<Bytes>,
+    door: Arc<Gate>,
+    passing: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
+}
+
+impl Parts {
+    fn new(parts: impl IntoIterator<Item = Vec<u8>>, door: Arc<Gate>) -> Self {
+        let parts = parts.into_iter().filter(|p| !p.is_empty());
+        Self {
+            parts: parts.map(Bytes::from).collect(),
+            door,
+            passing: None,
+        }
+    }
+}
+
+impl Body for Parts {
+    type Data = Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<hyper::body::Frame<Bytes>, Self::Error>>> {
+        if let Some(passing) = &mut self.passing {
+            std::task::ready!(passing.as_mut().poll(cx));
+        }
+        let part = self.parts.pop_front();
+        let door = self.door.clone();
+        self.passing = Some(Box::pin(async move { door.pass().await }));
+        Poll::Ready(part.map(|p| Ok(hyper::body::Frame::data(p))))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.parts.is_empty()
+    }
+
+    /// The answer has its length, so its connection is free again once its bytes are in.
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        hyper::body::SizeHint::with_exact(self.parts.iter().map(|p| p.len() as u64).sum())
+    }
+}
+
 /// A request as the server saw it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Seen {
@@ -150,7 +219,8 @@ impl Gate {
 
 /// A loopback HTTP/1.1 server answering `/` with a document linking to `/next`, and `/next`
 /// with `next` (frame-only to a fetch ahead, page data to a navigation, which waits at the
-/// gate); counting its connections and logging its requests.
+/// gate), and `/long` with `parts` as content (cut after that many blocks: what follows them
+/// waits at the gate); counting its connections and logging its requests.
 struct Served {
     _rt: tokio::runtime::Runtime,
     origin: String,
@@ -158,6 +228,7 @@ struct Served {
     seen: Arc<Mutex<Vec<Seen>>>,
     gate: Arc<Gate>,
     next: Arc<Mutex<Document>>,
+    parts: Arc<Mutex<Option<(Document, usize)>>>,
 }
 
 impl Served {
@@ -181,11 +252,14 @@ impl Served {
         let gate = Arc::new(Gate::default());
         gate.set(true);
         let next = Arc::new(Mutex::new(doc("Next", None)));
+        let parts = Arc::new(Mutex::new(None::<(Document, usize)>));
         let (count, log, door, page) = (accepts.clone(), seen.clone(), gate.clone(), next.clone());
+        let long = parts.clone();
         rt.spawn(async move {
             while let Ok((tcp, _)) = listener.accept().await {
                 count.fetch_add(1, Ordering::SeqCst);
                 let (log, door, page) = (log.clone(), door.clone(), page.clone());
+                let long = long.clone();
                 let service = hyper::service::service_fn(move |req: hyper::Request<Incoming>| {
                     let path = req.uri().path().to_owned();
                     let ahead = req.headers().get(http::HEADER_PURPOSE).is_some();
@@ -194,24 +268,31 @@ impl Served {
                         ahead,
                     });
                     let next = page.lock().unwrap().clone();
+                    let long = long.lock().unwrap().clone();
                     let door = door.clone();
                     async move {
-                        let body = match (path.as_str(), ahead) {
-                            ("/", _) => {
-                                stream(StreamFlags::PAGE_DATA, "/", &doc("Home", Some("/next")))
-                            }
-                            ("/next", true) => stream(StreamFlags::FRAME_ONLY, "/next", &next),
-                            ("/next", false) => {
-                                door.pass().await;
-                                stream(StreamFlags::PAGE_DATA, "/next", &next)
-                            }
-                            _ => Vec::new(),
+                        let flags = match ahead {
+                            true => StreamFlags::FRAME_ONLY,
+                            false => StreamFlags::PAGE_DATA,
                         };
+                        let whole = |bytes: Vec<u8>| [bytes, Vec::new()];
+                        let parts = match (path.as_str(), long) {
+                            ("/", _) => whole(stream(flags, "/", &doc("Home", Some("/next")))),
+                            ("/next", _) => {
+                                if !ahead {
+                                    door.pass().await;
+                                }
+                                whole(stream(flags, "/next", &next))
+                            }
+                            ("/long", Some((d, first))) => content(flags, "/long", &d, first),
+                            _ => whole(Vec::new()),
+                        };
+                        let body = Parts::new(parts, door);
                         Ok::<_, std::convert::Infallible>(
                             hyper::Response::builder()
-                                .status(if body.is_empty() { 404 } else { 200 })
+                                .status(if body.is_end_stream() { 404 } else { 200 })
                                 .header("content-type", MEDIA_FRAME)
-                                .body(Full::new(Bytes::from(body)))
+                                .body(body)
                                 .unwrap(),
                         )
                     }
@@ -230,6 +311,7 @@ impl Served {
             seen,
             gate,
             next,
+            parts,
         }
     }
 
@@ -338,6 +420,69 @@ fn a_held_link_draws_at_once_and_the_same_page_from_the_load_changes_nothing() {
     );
     // Leaving the page dropped what was fetched from it.
     assert!(tab.ahead().is_empty());
+}
+
+#[test]
+fn a_held_first_part_of_a_document_goes_on_with_the_load_and_replaces_nothing() {
+    use rweb_browser::urlbar::Progress;
+    let long = (0..5).fold(doc("Long", None), |d, i| {
+        d.block(DocBlock::text(format!("Paragraph {i}.")))
+    });
+    let blocks = |tab: &mut BrowserTab| match tab.render() {
+        PageView::Page {
+            output: PageOutput::Document(d),
+            banner: None,
+            ..
+        } => d.blocks.len(),
+        other => panic!("{other:?}"),
+    };
+    // The rest of the page waits, or is in before the load is looked at.
+    for waits in [true, false] {
+        let served = Served::start();
+        *served.parts.lock().unwrap() = Some((long.clone(), 2));
+        let mut tab = tab_at_home(&served, true);
+        assert!(matches!(
+            fetch_ahead(&tab, "/long"),
+            AheadPhase::Held { .. }
+        ));
+
+        // What was held shows at once.
+        served.gate.set(!waits);
+        let mut nav = tab.follow_link("/long").unwrap();
+        assert_eq!(blocks(&mut tab), 2);
+        assert_eq!(tab.frame_phase(), Some(FramePhase::Ahead { waiting: 0 }));
+        if waits {
+            // The load's first part is the same: the page is the load's from here on, and still
+            // the page that was drawn.
+            assert!(poll_until(&mut nav.future, || tab.is_growing()).is_none());
+            assert_eq!(blocks(&mut tab), 2);
+            let state = tab.load_state();
+            assert!(
+                matches!(
+                    state,
+                    LoadState::Loading {
+                        progress: Progress::Rest,
+                        ..
+                    }
+                ),
+                "{state:?}"
+            );
+            served.gate.set(true);
+        }
+        let result = poll_until(&mut nav.future, || false).unwrap();
+        assert!(tab.finished(nav.generation, result).next().is_none());
+        assert_eq!(blocks(&mut tab), long.blocks.len());
+        assert!(matches!(tab.load_state(), LoadState::Ready { .. }));
+        assert_eq!(
+            tab.frame_phase(),
+            Some(FramePhase::TakenOver(Takeover::Matched {
+                by: TakenBy::Load,
+                delivered: 0
+            })),
+            "{waits}"
+        );
+        assert_eq!(tab.frames_replaced(), 0);
+    }
 }
 
 #[test]

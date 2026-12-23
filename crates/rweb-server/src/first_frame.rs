@@ -9,7 +9,8 @@
 //!
 //! A document or scene page is rendered by its load itself ([`rweb::meta::Wants`]); its value
 //! goes into a `DOCUMENT_ZSTD` or `SCENE_ZSTD` frame (`FirstFrames::data`) for a client that
-//! draws such pages from data.
+//! draws such pages from data. A document goes as a view, in parts, to a client that reads one
+//! ([`crate::content`]).
 //!
 //! A client that asked for plain frames ([`Payloads::Plain`]) gets the same bytes in the kinds
 //! that are not compressed.
@@ -26,9 +27,13 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 
 use rweb::data::PageData;
+use rweb::doc::Document;
+use rweb::doc::content::Content;
 use rweb::guest::RenderFn;
 use rweb_protocol::frame::{Compressed, Frame, FrameKind, MAX_FRAME_BYTES};
 use rweb_protocol::http::{DataKind, Payloads};
+
+use crate::content::Parts;
 
 /// The bytes a server can send before its first round trip ends (about ten TCP segments): a
 /// frame stream whose first frame fits in them can be drawn before the client could have asked
@@ -38,7 +43,8 @@ pub const FIRST_FLIGHT_BUDGET: usize = 14 * 1024;
 /// A first frame's size, or a page's data's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameSize {
-    /// The frame's kind: `FirstFrame`, `Document` or `Scene`, or the plain kind in its place.
+    /// The frame's kind: `FirstFrame`, `Document`, `Scene` or `Content` (the first part of a
+    /// content page), or the plain kind in its place.
     pub kind: FrameKind,
     /// The snapshot batch's bytes, or the data's postcard bytes.
     pub raw: usize,
@@ -148,6 +154,32 @@ impl FirstFrames {
         self.sent(route, len, frame)
     }
 
+    /// The first frame of document `doc` as a content page, as `payloads` says, and the parts
+    /// after it; the frame's size is recorded. `None` when a reader would not take the document
+    /// as a view: it goes as its value then ([`FirstFrames::data`]).
+    pub(crate) fn content(
+        &self,
+        route: &str,
+        doc: &Document,
+        payloads: Payloads,
+        zstd_level: i32,
+    ) -> Option<(Frame, Parts)> {
+        let first = Content::new(doc)
+            .map_err(|e| e.to_string())
+            .and_then(|content| Parts::first(content, payloads, zstd_level));
+        match first {
+            Ok((frame, raw, parts)) => Some((self.sent(route, raw, Ok(frame))?, parts)),
+            Err(reason) => {
+                tracing::debug!(
+                    route,
+                    reason,
+                    "the document goes as its value, not as a view"
+                );
+                None
+            }
+        }
+    }
+
     /// Records that a document or scene page at `route` rendered no data: why (logged once
     /// per route).
     pub(crate) fn no_data(&self, route: &str, reason: String) {
@@ -162,9 +194,10 @@ impl FirstFrames {
                     kind: frame.kind(),
                     raw,
                     compressed: match &frame {
-                        Frame::FirstFrame(c) | Frame::Document(c) | Frame::Scene(c) => {
-                            c.bytes.len()
-                        }
+                        Frame::FirstFrame(c)
+                        | Frame::Document(c)
+                        | Frame::Scene(c)
+                        | Frame::Content(c) => c.bytes.len(),
                         _ => raw,
                     },
                 };
@@ -232,7 +265,7 @@ impl FirstFrames {
 }
 
 /// The length of `raw`, if a frame may hold so much.
-fn bounded(raw: &[u8]) -> Result<u32, String> {
+pub(crate) fn bounded(raw: &[u8]) -> Result<u32, String> {
     u32::try_from(raw.len())
         .ok()
         .filter(|l| *l <= MAX_FRAME_BYTES)
@@ -245,7 +278,7 @@ fn bounded(raw: &[u8]) -> Result<u32, String> {
 }
 
 /// `raw` as a frame payload.
-fn compress(raw: &[u8], level: i32) -> Result<Compressed, String> {
+pub(crate) fn compress(raw: &[u8], level: i32) -> Result<Compressed, String> {
     let uncompressed_len = bounded(raw)?;
     let bytes = zstd::bulk::compress(raw, level).map_err(|e| format!("zstd failed: {e}"))?;
     Ok(Compressed {

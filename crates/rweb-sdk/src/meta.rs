@@ -125,6 +125,13 @@ impl Rendered {
         }
     }
 
+    /// [`Rendered::document`], taken out of it.
+    pub fn into_document(self) -> Document {
+        match self {
+            Self::Document(d) | Self::Scene { described: d, .. } | Self::Described(d) => d,
+        }
+    }
+
     /// The page's output as data, for a client that draws it: a document or scene page's
     /// own value; `None` for any other page.
     pub fn into_data(self) -> Option<crate::data::PageData> {

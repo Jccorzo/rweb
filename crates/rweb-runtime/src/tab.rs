@@ -27,6 +27,20 @@
 //! A failed load keeps the last data page that loaded (the view shows it with a banner); with
 //! no such page the view is an error page. A page held for its guest is shown by the embedder,
 //! not by the tab's view.
+//!
+//! # A page that arrives in parts
+//!
+//! A content page (an article) shows from its first part on: the tab is `Ready` then, and how
+//! much of the page is here is the page's own state ([`Growth`]), which moves in the same place:
+//!
+//! ```text
+//!   Growing(nav) ──more blocks──▶ Growing(nav)
+//!   Growing(nav) ──all of it came──▶ Whole
+//!   Growing(nav) ──failure, stop, or another navigation──▶ Cut(why)
+//! ```
+//!
+//! A page that was cut stays, with a banner that says so, and the tab does not keep it for back
+//! and forward: going back to it loads it again.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -35,6 +49,7 @@ use std::rc::Rc;
 use std::task::Waker;
 
 use rweb::data::PageData;
+use rweb::doc::DocBlock;
 use rweb_protocol::cookie::SiteContext;
 use rweb_protocol::frame::VersionSkew;
 use rweb_protocol::frame::{Compressed, StreamFlags};
@@ -96,6 +111,8 @@ pub enum TabError {
     },
     /// The interactive page the server sent cannot run here: see [`NoGuest`].
     NoGuest(NoGuest),
+    /// Only the first part of the page arrived ([`Growth::Cut`]): why.
+    Cut(String),
 }
 
 /// Why an interactive page cannot run as a guest.
@@ -148,6 +165,7 @@ impl fmt::Display for TabError {
                  origin"
             ),
             Self::NoGuest(why) => write!(f, "the page cannot run: {why}"),
+            Self::Cut(why) => write!(f, "only the first part of the page arrived: {why}"),
         }
     }
 }
@@ -417,7 +435,7 @@ pub enum TabEvent {
         /// The navigation.
         nav: NavId,
     },
-    /// The page's data arrived and decoded: it becomes the tab's page.
+    /// The page's data arrived and decoded, or the first part of it: it becomes the tab's page.
     DataReady {
         /// The navigation.
         nav: NavId,
@@ -425,6 +443,20 @@ pub enum TabEvent {
         page: PageId,
         /// The page.
         data: Box<DataPage>,
+    },
+    /// More of the page that is arriving in parts.
+    DataMore {
+        /// The navigation.
+        nav: NavId,
+        /// The blocks after those before.
+        blocks: Vec<DocBlock>,
+        /// Their encoded size.
+        bytes: usize,
+    },
+    /// All of the page that was arriving in parts is here.
+    DataWhole {
+        /// The navigation.
+        nav: NavId,
     },
     /// The page's input arrived: the page is held for its guest.
     Held {
@@ -435,7 +467,7 @@ pub enum TabEvent {
         /// What the stream brought.
         held: Box<HeldPage>,
     },
-    /// The navigation failed.
+    /// The navigation failed, or the rest of its page did not come.
     LoadFailed {
         /// The navigation.
         nav: NavId,
@@ -449,7 +481,7 @@ pub enum TabEvent {
         /// The page.
         page: PageId,
     },
-    /// The navigation in flight is abandoned.
+    /// The navigation in flight, or the rest of the page it shows, is abandoned.
     Cancel,
     /// The navigation that failed with an answer that is not the tab's to show (see
     /// [`TabHandle::withdraw`]) is withdrawn.
@@ -481,6 +513,20 @@ pub struct DataPage {
     pub data: PageData,
     /// The data's encoded size, which the tab's memory account counts for it.
     pub bytes: usize,
+    /// How much of it is here.
+    pub growth: Growth,
+}
+
+/// How much of a data page is here. See the module documentation; [`TabInstance::apply`] is the
+/// only place it changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Growth {
+    /// Its first part: this navigation's stream brings the rest.
+    Growing(NavId),
+    /// All of it.
+    Whole,
+    /// Its first part, and no more comes: why.
+    Cut(String),
 }
 
 /// What the tab shows.
@@ -506,7 +552,8 @@ pub enum View {
 pub struct HistoryEntry {
     /// The path.
     pub path: String,
-    /// The data page, until trimming drops it (then back and forward load it again). An entry
+    /// The data page, until trimming drops it or only a part of it came (then back and forward
+    /// load it again). An entry
     /// of a page held for its guest has none: going back to it loads it again.
     pub page: Option<PageId>,
 }
@@ -523,6 +570,8 @@ pub struct TabInstance {
     pending_target: Option<HistoryTarget>,
     waiters: Vec<Waker>,
     trimmed: usize,
+    /// How many events moved it ([`TabInstance::moves`]).
+    moves: u64,
     /// What the stream of a navigation brought ahead of the page's input: the guest module it
     /// announced, as soon as it arrived, and the page's first frame (read through
     /// [`TabInstance::announced_module`] and [`TabInstance::first_frame`]).
@@ -701,6 +750,46 @@ impl TabInstance {
             .map(|p| p.path.as_str())
     }
 
+    /// How much of the data page shown is here; `None` when none shows.
+    pub fn growth(&self) -> Option<&Growth> {
+        self.pages.get(&self.state.shown()?).map(|p| &p.growth)
+    }
+
+    /// Whether the rest of the page shown is arriving.
+    pub fn is_growing(&self) -> bool {
+        matches!(self.growth(), Some(Growth::Growing(_)))
+    }
+
+    /// Whether navigation `nav` is what page `page` grows by.
+    fn grows(&self, nav: NavId, page: PageId) -> bool {
+        self.pages
+            .get(&page)
+            .is_some_and(|p| p.growth == Growth::Growing(nav))
+    }
+
+    /// No more of page `page` comes, if any was to: what is here of it stays, and it is loaded
+    /// again when it is gone back to.
+    fn cut(&mut self, page: PageId, why: String) {
+        let Some(p) = self.pages.get_mut(&page) else {
+            return;
+        };
+        if !matches!(p.growth, Growth::Growing(_)) {
+            return;
+        }
+        p.growth = Growth::Cut(why);
+        for e in &mut self.history {
+            if e.page == Some(page) {
+                e.page = None;
+            }
+        }
+    }
+
+    /// How many events moved the tab in its life: whoever kept the number knows whether what the
+    /// tab shows may have changed since ([`TabHandle::moved`]).
+    pub fn moves(&self) -> u64 {
+        self.moves
+    }
+
     /// The data pages the tab holds.
     pub fn page_ids(&self) -> Vec<PageId> {
         self.pages.keys().copied().collect()
@@ -745,8 +834,9 @@ impl TabInstance {
         used
     }
 
-    /// What the tab shows: the data page shown (with the failure of a later load as its
-    /// banner), an error page, or nothing (no page yet, or a page held for its guest).
+    /// What the tab shows: the data page shown (its banner is the failure of a later load, or
+    /// that only a part of it came), an error page, or nothing (no page yet, or a page held for
+    /// its guest).
     pub fn view(&self) -> View {
         let page = |id: Option<PageId>| id.and_then(|p| self.pages.get(&p).map(|d| (p, d)));
         match &self.state {
@@ -762,7 +852,10 @@ impl TabInstance {
                 Some((page, d)) => View::Page {
                     page,
                     data: d.data.clone(),
-                    banner: None,
+                    banner: match &d.growth {
+                        Growth::Cut(why) => Some(TabError::Cut(why.clone())),
+                        Growth::Growing(_) | Growth::Whole => None,
+                    },
                 },
                 None => View::Blank,
             },
@@ -793,6 +886,9 @@ impl TabInstance {
             }
             (s, TabEvent::Navigate { nav, path }) => {
                 let last_good = s.last_good();
+                if let Some(page) = last_good {
+                    self.cut(page, "the tab went to another page".to_owned());
+                }
                 (
                     S::Fetching {
                         nav,
@@ -843,6 +939,42 @@ impl TabInstance {
                 self.pages.insert(id, *data);
                 self.record_history(id);
                 (S::Ready { page: id }, Applied::Yes)
+            }
+            (S::Ready { page }, TabEvent::DataMore { nav, blocks, bytes })
+                if self.grows(nav, page) =>
+            {
+                if let Some(p) = self.pages.get_mut(&page)
+                    && let PageData::Document(d) = &mut p.data
+                {
+                    d.blocks.extend(blocks);
+                    p.bytes = p.bytes.saturating_add(bytes);
+                }
+                (S::Ready { page }, Applied::Yes)
+            }
+            (S::Ready { page }, TabEvent::DataWhole { nav }) if self.grows(nav, page) => {
+                if let Some(p) = self.pages.get_mut(&page) {
+                    p.growth = Growth::Whole;
+                }
+                (S::Ready { page }, Applied::Yes)
+            }
+            (S::Ready { page }, TabEvent::LoadFailed { nav, error }) if self.grows(nav, page) => {
+                self.cut(
+                    page,
+                    match error {
+                        TabError::Load(d) => d.to_string(),
+                        e => e.to_string(),
+                    },
+                );
+                (S::Ready { page }, Applied::Yes)
+            }
+            (S::Ready { page }, TabEvent::Cancel)
+                if self
+                    .pages
+                    .get(&page)
+                    .is_some_and(|p| matches!(p.growth, Growth::Growing(_))) =>
+            {
+                self.cut(page, "the load was stopped".to_owned());
+                (S::Ready { page }, Applied::Yes)
             }
             (S::AwaitingInput { nav, last_good, .. }, TabEvent::Held { nav: n, page, held })
                 if n == nav =>
@@ -906,6 +1038,7 @@ impl TabInstance {
         };
         self.state = next;
         if applied == Applied::Yes {
+            self.moves += 1;
             if leaves {
                 self.ctx
                     .shared
@@ -1045,6 +1178,20 @@ impl TabInstance {
     }
 }
 
+/// Lets whatever else waits on the executor run once: the window's next frame, between two parts
+/// of a page.
+pub async fn yield_now() {
+    let mut yielded = false;
+    std::future::poll_fn(|cx| {
+        if std::mem::replace(&mut yielded, true) {
+            return std::task::Poll::Ready(());
+        }
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    })
+    .await
+}
+
 /// Why loading `path` failed, as a tab says it: the one place a load error becomes a tab's.
 fn load_error(path: &str, e: LoadError) -> TabError {
     match e {
@@ -1094,6 +1241,7 @@ impl TabHandle {
             waiters: Vec::new(),
             ahead: None,
             trimmed: 0,
+            moves: 0,
         })))
     }
 
@@ -1127,6 +1275,21 @@ impl TabHandle {
         std::future::poll_fn(|cx| {
             let mut tab = self.0.borrow_mut();
             if pred(&tab.state) {
+                std::task::Poll::Ready(())
+            } else {
+                tab.waiters.push(cx.waker().clone());
+                std::task::Poll::Pending
+            }
+        })
+        .await
+    }
+
+    /// Resolves once an event moved the tab after the first `seen` ones
+    /// ([`TabInstance::moves`]): its state, or how much of its page is here, may be another.
+    pub async fn moved(&self, seen: u64) {
+        std::future::poll_fn(|cx| {
+            let mut tab = self.0.borrow_mut();
+            if tab.moves > seen {
                 std::task::Poll::Ready(())
             } else {
                 tab.waiters.push(cx.waker().clone());
@@ -1436,28 +1599,19 @@ impl TabHandle {
                     return Ok(());
                 }
                 Some(StreamItem::Data { data, bytes }) => {
-                    let (Some(h), true) = (
-                        header.take(),
-                        matches!(self.borrow().state, TabState::AwaitingData { .. }),
-                    ) else {
-                        return Err(malformed(
-                            "page data in a stream that is not a page-data stream",
-                        ));
-                    };
-                    let mut tab = self.borrow_mut();
-                    let page = tab.reserve_page();
-                    tab.apply(TabEvent::DataReady {
-                        nav,
-                        page,
-                        data: Box::new(DataPage {
-                            path: path.to_owned(),
-                            header: h,
-                            data,
-                            bytes,
-                        }),
-                    });
-                    tab.enforce_memory();
+                    self.show(nav, path, header.take(), data, bytes, Growth::Whole)?;
                     return Ok(());
+                }
+                Some(StreamItem::Content { first, bytes }) => {
+                    let first = PageData::Document(first);
+                    let growing = Growth::Growing(nav);
+                    let page = self.show(nav, path, header.take(), first, bytes, growing)?;
+                    return self.grow(nav, page, path, &mut stream).await;
+                }
+                // The decoder refuses them before a content page's first part, which is read
+                // on from where it is.
+                Some(StreamItem::Blocks { .. } | StreamItem::ContentEnd) => {
+                    return Err(malformed("the rest of a page without its first part"));
                 }
                 // Only after the page's input, read there; the decoder refuses them anywhere
                 // else.
@@ -1492,6 +1646,80 @@ impl TabHandle {
                     return Ok(());
                 }
                 None => return Err(malformed("the stream ended before the page")),
+            }
+        }
+    }
+
+    /// Makes `data`, which navigation `nav`'s stream brought after `header`, the tab's page.
+    fn show(
+        &self,
+        nav: NavId,
+        path: &str,
+        header: Option<RouteHeader>,
+        data: PageData,
+        bytes: usize,
+        growth: Growth,
+    ) -> Result<PageId, TabError> {
+        let mut tab = self.borrow_mut();
+        let (Some(header), true) = (header, matches!(tab.state, TabState::AwaitingData { .. }))
+        else {
+            let why = "page data in a stream that is not a page-data stream";
+            return Err(load_error(path, LoadError::Frames(why.into())));
+        };
+        let page = tab.reserve_page();
+        tab.apply(TabEvent::DataReady {
+            nav,
+            page,
+            data: Box::new(DataPage {
+                path: path.to_owned(),
+                header,
+                data,
+                bytes,
+                growth,
+            }),
+        });
+        tab.enforce_memory();
+        Ok(page)
+    }
+
+    /// Reads the rest of page `page`, whose first part navigation `nav`'s stream brought, until
+    /// all of it is here, or it no longer grows (the tab went on, was stopped or closed).
+    /// Whatever ends it early is the error, and the page is cut there.
+    async fn grow(
+        &self,
+        nav: NavId,
+        page: PageId,
+        path: &str,
+        stream: &mut crate::transport::PageStream,
+    ) -> Result<(), TabError> {
+        loop {
+            // What came is drawn before more of it is read, however much is waiting.
+            yield_now().await;
+            let item = stream.next().await;
+            if !self.borrow().grows(nav, page) {
+                return Ok(());
+            }
+            let item = item.map_err(|e| load_error(path, e))?;
+            let mut tab = self.borrow_mut();
+            match item {
+                Some(StreamItem::Blocks { blocks, bytes }) => {
+                    tab.apply(TabEvent::DataMore { nav, blocks, bytes });
+                    tab.enforce_memory();
+                }
+                Some(StreamItem::ContentEnd) => {
+                    tab.apply(TabEvent::DataWhole { nav });
+                    return Ok(());
+                }
+                Some(StreamItem::ServerError(e)) => {
+                    return Err(TabError::Server {
+                        status: e.status,
+                        message: e.message,
+                    });
+                }
+                _ => {
+                    let why = LoadError::Frames("the stream ended before the page".into());
+                    return Err(load_error(path, why));
+                }
             }
         }
     }
@@ -1733,6 +1961,12 @@ async fn fetch_held(
             StreamItem::Data { data, bytes } if page.is_none() => {
                 page = Some((HeldPage::Data(Rc::new(data)), bytes));
             }
+            // A content page's first part, and maybe that it is all of it.
+            StreamItem::Content { first, bytes } if page.is_none() => {
+                let data = PageData::Document(first);
+                page = Some((HeldPage::Data(Rc::new(data)), bytes));
+            }
+            StreamItem::ContentEnd if page.is_some() => {}
             StreamItem::ServerError(e) => {
                 return Err(DropReason::Failed(format!(
                     "the server failed: {}",

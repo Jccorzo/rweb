@@ -347,7 +347,10 @@ async fn read_stream(
                 | Frame::Document(_)
                 | Frame::Scene(_)
                 | Frame::DocumentPlain(_)
-                | Frame::ScenePlain(_) => return Err(not_driven()),
+                | Frame::ScenePlain(_)
+                | Frame::Content(_)
+                | Frame::ContentPlain(_)
+                | Frame::ContentEnd => return Err(not_driven()),
             }
         }
     }

@@ -296,7 +296,7 @@ async fn the_long_handbook_page_renders_in_the_client() {
     let expected = rweb_example_orders::article::handbook_page(
         &rweb_example_orders::article::handbook(25_000),
     );
-    assert_eq!(doc, expected);
+    assert_eq!(doc, support::as_content(&expected));
     let words: usize = rweb::doc::markdown::markdown(&doc)
         .split_whitespace()
         .count();

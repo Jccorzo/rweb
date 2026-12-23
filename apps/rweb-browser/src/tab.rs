@@ -109,7 +109,7 @@ use rweb_runtime::ahead::{Held, HeldPage};
 use rweb_runtime::caps::{Ask, GrantScope, Prompt};
 use rweb_runtime::guest::{GuestPage, GuestPageInfo};
 use rweb_runtime::nav::{NavTarget, parse_url};
-use rweb_runtime::tab::{HeldRuns, NoGuest, TabError, TabState, View};
+use rweb_runtime::tab::{Growth, HeldRuns, NoGuest, TabError, TabState, View};
 use rweb_runtime::transport::LocalFuture;
 use rweb_runtime::{Diagnostic, PageId, Runtime, TabContext, TabHandle, TabId};
 use rweb_view::behaviour::Keystroke;
@@ -387,18 +387,16 @@ impl std::fmt::Debug for Nav {
 }
 
 impl Nav {
-    /// Resolves when the runtime tab's state next changes (fetching → awaiting input → …), or its
-    /// guest's: the window redraws the progress then. Never resolves for a navigation with no
-    /// runtime tab.
+    /// Resolves when the runtime tab next moves (fetching → awaiting input → …, or more of a page
+    /// that arrives in parts came), or its guest: the window redraws then. Never resolves for a
+    /// navigation with no runtime tab.
     pub fn changed(&self) -> impl Future<Output = ()> + use<> {
         let handle = self.handle.clone();
-        let now = handle.as_ref().map(|h| h.state_name());
+        let now = handle.as_ref().map(|h| h.borrow().moves());
         let guest = self.guest.clone();
         async move {
             let runtime: LocalFuture<()> = match (handle, now) {
-                (Some(h), Some(now)) => {
-                    Box::pin(async move { h.wait_until(move |s| s.name() != now).await })
-                }
+                (Some(h), Some(now)) => Box::pin(async move { h.moved(now).await }),
                 _ => Box::pin(std::future::pending()),
             };
             let guest: LocalFuture<()> = match guest {
@@ -733,8 +731,19 @@ impl BrowserTab {
                     progress: Progress::GuestStart,
                 },
             },
-            // A document or scene page drawn from its data.
-            TabState::Ready { .. } => LoadState::Ready { address },
+            // A document or scene page drawn from its data: all of it, or the first part of it.
+            TabState::Ready { .. } => match tab.growth() {
+                Some(Growth::Growing(_)) => LoadState::Loading {
+                    address,
+                    progress: Progress::Rest,
+                },
+                Some(Growth::Cut(why)) => LoadState::Failed {
+                    address,
+                    error: TabError::Cut(why.clone()),
+                    last_good: true,
+                },
+                Some(Growth::Whole) | None => LoadState::Ready { address },
+            },
             // A page that came with no guest module shows its frame fetched ahead, if any.
             TabState::Failed {
                 error: error @ TabError::NoGuest(_),
@@ -891,7 +900,8 @@ impl BrowserTab {
         self.hidden
     }
 
-    /// Whether the page shown is all here: its data is, or its guest is no longer on its way.
+    /// Whether the page shown is all here: its data is (or no more of it comes), or its guest is
+    /// no longer on its way.
     /// Its links may be fetched ahead then.
     pub fn is_settled(&self) -> bool {
         let Some(t) = self.runtime_tab() else {
@@ -903,7 +913,7 @@ impl BrowserTab {
                 .guest_phase()
                 .or_else(|| self.guest_progress())
                 .is_some_and(|p| !p.pending()),
-            state => state.is_loaded(),
+            state => state.is_loaded() && !tab.is_growing(),
         }
     }
 
@@ -1800,6 +1810,11 @@ impl BrowserTab {
             .is_some_and(|t| matches!(t.borrow().state(), TabState::Failed { .. }))
     }
 
+    /// Whether the rest of the page shown is arriving.
+    pub fn is_growing(&self) -> bool {
+        self.runtime_tab().is_some_and(|t| t.borrow().is_growing())
+    }
+
     /// Whether the runtime tab is loading a page (or holds one for its guest).
     fn runtime_loading(&self) -> bool {
         self.runtime_tab().is_some_and(|t| {
@@ -2367,7 +2382,7 @@ impl BrowserTab {
         let t = self.runtime_tab()?;
         let instance = t.borrow();
         let page = match instance.state() {
-            TabState::Held { page, .. } => *page,
+            TabState::Held { page, .. } | TabState::Ready { page } => *page,
             _ => instance.current_page()?,
         };
         Some((t.context().tab, page))
@@ -2820,14 +2835,7 @@ fn not_interactive(why: &Inert) -> TabError {
 fn loaded_page(h: &TabHandle) -> Option<(PageId, Option<String>)> {
     let runtime = h.borrow();
     match runtime.state() {
-        TabState::Ready { page } => {
-            let (entries, cursor) = runtime.history();
-            let landed = cursor
-                .and_then(|c| entries.get(c))
-                .filter(|e| e.page == Some(*page))
-                .map(|e| e.path.clone());
-            Some((*page, landed))
-        }
+        TabState::Ready { page } => Some((*page, runtime.data_page(*page).map(|p| p.path.clone()))),
         TabState::Held { page, held, .. } => Some((*page, Some(held.path.clone()))),
         _ => None,
     }
