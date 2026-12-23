@@ -425,18 +425,28 @@ fn written() -> impl Strategy<Value = Desc> {
     prop_oneof![2 => block, 1 => image, 1 => card]
 }
 
-/// A disclosure and what it toggles (a box, a scroll container, a long list or its one row), in a
-/// form: at most one in a tree, for its key is its own.
+/// A disclosure and what it toggles (a box, a scroll container, a long list or its one row, or a
+/// dialog, popover or menu, beside the disclosure or a node of its own), in a form: at most one in
+/// a tree, for its key is its own.
 fn disclosed() -> impl Strategy<Value = Desc> {
     let kind = prop::sample::select(vec![
         Element::Box,
         Element::Scroll,
         Element::List,
         Element::Row,
+        Element::Dialog,
+        Element::Popover,
+        Element::Menu,
     ]);
-    (props(), props(), words(), kind).prop_map(|(mut label, mut panel, t, kind)| {
+    let beside = any::<bool>();
+    (props(), props(), words(), kind, beside).prop_map(|(mut label, mut panel, t, kind, beside)| {
         label.set_toggles("panel");
         panel.set_key("panel");
+        panel.remove(Prop::Anchor);
+        if beside {
+            label.set_key("label");
+            panel.set_anchor("label");
+        }
         let row = |mut p: Props| {
             p.set_row_index(0);
             let text = DescContent::Children(vec![Desc::text("shown or hidden")]);

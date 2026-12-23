@@ -62,6 +62,7 @@
 //! - [`view`]: a natively compiled interactive page as the view format, clicked by node id;
 //! - [`guest`]: an app's client build as a WebAssembly guest page (`docs/GUEST.md`);
 //! - [`rpc`]: how client code calls server functions;
+//! - [`timer`]: being called again after a time;
 //! - [`meta`]: what the server build knows about pages and server functions;
 //! - [`request`]: on the server, the request a loader or server function runs for, and how it
 //!   refuses the user;
@@ -82,6 +83,7 @@ pub mod meta;
 pub mod request;
 pub mod rpc;
 pub mod scene;
+pub mod timer;
 pub mod ui;
 pub mod view;
 pub mod watch;
@@ -113,10 +115,10 @@ pub mod prelude {
     };
     pub use crate::ui::{
         AnyElement, App, AppContext, AsyncApp, ChangeEvent, ClickEvent, Context, Div, Entity,
-        FieldValue, InputEvent, IntoElement, Report, SubmitEvent, Task, ViewportEvent, Window,
-        button, checkbox, code, disclosure, div, emphasis, form, h_flex, heading, image, link,
-        link_box, list, list_rest, paragraph, radio_group, rgb, rgba, row, scroll, select, strong,
-        switch, text_area, text_input, v_flex,
+        FieldValue, InputEvent, IntoElement, Report, Side, SideAlign, SubmitEvent, Task,
+        ViewportEvent, Window, button, checkbox, code, dialog, disclosure, div, emphasis, form,
+        h_flex, heading, image, link, link_box, list, list_rest, menu, paragraph, popover,
+        radio_group, rgb, rgba, row, scroll, select, strong, switch, text_area, text_input, v_flex,
     };
     pub use crate::{page, server};
 }

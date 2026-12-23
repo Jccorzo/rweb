@@ -142,10 +142,11 @@ page of a user who did nothing wrong. The Rust server has no bound on events but
   the browser asks again once it knows (`GUEST.md`, section 2). Answer the others by holding
   those rows at the next render, each with a `key`, and never by holding all of them: the reader
   refuses more than `max_list_rows`.
-- **Newer events make older ones nothing.** Of the `value`s of one input and the `viewport`s of one
-  list in a request, or waiting for a handler, run the handler for the newest alone, in the place
-  of the first (`VIEW.md`, section 14, "What waits to be sent"). A browser sends no two; a client
-  that sends 2,048 would otherwise have a page load as many screens of rows.
+- **Newer events make older ones nothing.** Of the `value`s of one input, the `viewport`s of one
+  list and the `timer`s of one timer in a request, or waiting for a handler, run the handler for the
+  newest alone, in the place of the first (`VIEW.md`, section 14, "What waits to be sent"). A
+  browser sends no two; a client that sends 2,048 would otherwise have a page load as many screens
+  of rows. An answer keeps its place among them: that a timer is done comes after its last `timer`.
 - **The origin check** compares `Origin` with the request's own `Host`. Behind a proxy that
   rewrites `Host` every click is refused: have it pass the browser's on.
 - **An answer comes in parts.** Send each output when the page makes it. A proxy or a middleware
@@ -178,7 +179,16 @@ page of a user who did nothing wrong. The Rust server has no bound on events but
   what that asks of a server; `VIEW.md`, section 14, is the browser's side.
 - **What the page declares** and the browser carries out (`VIEW.md`, section 17) asks nothing more of
   a server. A key it bound comes as the click it stands for, and the `value` of an input with a quiet
-  time comes later and less often. A disclosure's `change` comes only when it has a `report`.
+  time comes later and less often. A disclosure's `change` comes only when it has a `report`. A dialog,
+  popover or menu (section 18) is what a disclosure toggles: opening, walking and closing one is no
+  request, and the button or item that does something in one is a `click` as anywhere.
+- **A timer** (`GUEST.md`, section 4) is how a page is called at a time it chose, when nobody does anything
+  (what changes on the server is section 8's). The page asks for it with a `start_timer` request in an
+  answer, a held request's too, and each time it comes the browser makes an events request with a `timer`
+  event that names it; like a click's, that ends a held request. A client that runs none answers `unsupported`: draw the page so that it is
+  right without. Its answer comes once, when it is over, so do not hold the page open for it as for a
+  `call`, and drop a `timer` event for one that is stopped or done. A page out of sight has none of its
+  calls made, so it makes no request, and may expire like any idle page: the browser then loads it again.
 
 ## 7. Checking one
 
@@ -208,8 +218,8 @@ reads. It leaves out an answer that stays open because the page works (`busy`, a
 meanwhile), what a page asks of the browser, time (a page that expires, a held request that nothing
 ends, how often a page may draw), the table's bound, a load given up before its end, and a page
 whose code fails. Its page hears of no control but a form's text input and a disclosure: a `value` a
-handler hears, a switch and a choice are left out too. Check those with pages of your own and a
-clock the test sets.
+handler hears, a switch, a choice and a timer are left out too. Check those with pages of your own
+and a clock the test sets.
 
 `apps/rweb-browser/tests/node_driven.rs` runs the file against both servers here, and takes a
 browser tab through the same page. Last, open the page in the desktop browser.

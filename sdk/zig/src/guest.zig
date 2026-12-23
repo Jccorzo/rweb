@@ -6,6 +6,7 @@
 //!     pub fn start(page: *rweb.Page) !void              // build the first frame
 //!     pub fn click(page: *rweb.Page, node: rweb.NodeId) !void
 //!     pub fn viewport(page: *rweb.Page, list: rweb.NodeId, rows: rweb.Rows) !void
+//!     pub fn timer(page: *rweb.Page, timer: rweb.Timer) !void
 //!     pub fn answer(page: *rweb.Page, answer: rweb.Answer) !void
 //!
 //! `exportGuest(Page)` gives the module what the contract needs and nothing else: the
@@ -64,6 +65,9 @@ pub const LogKind = enum(u32) {
 /// before the host would stop it.
 pub const max_requests_per_call = 64;
 pub const max_in_flight = 64;
+/// The timers of a page that run at once, and the shortest time one waits, in milliseconds.
+pub const max_timers = 16;
+pub const min_timer_ms = 100;
 /// The most bytes of one log line the host keeps.
 pub const max_log_line = 4096;
 
@@ -196,6 +200,9 @@ pub const Answer = struct {
 /// Rows of a list, from one to another, both included.
 pub const Rows = struct { first: u32, last: u32 };
 
+/// A timer the page started (`Page.startTimer`): the number of the request that did.
+pub const Timer = u32;
+
 /// An event (`docs/VIEW.md`, section 2, events).
 pub const Event = union(enum) {
     /// The page hears of it when the user can click the node (`view.Tree.takesClick`).
@@ -203,12 +210,15 @@ pub const Event = union(enum) {
     /// The rows list `node` should hold: the ones that show, and those around them. The page
     /// hears of it when the list is there and has them (`view.Tree.hasRows`).
     viewport: struct { node: view.NodeId, rows: Rows },
+    /// The time of a timer came. The page hears of it while the timer runs.
+    timer: Timer,
     /// A skippable event this SDK does not know: its tag, its node and the rest of its payload.
     other: struct { tag: u32, node: view.NodeId, rest: []const u8 },
 };
 
 /// Reads one event record. A click has its node and nothing after it, a viewport its first and
-/// last row; an unknown event with an even tag cannot be read.
+/// last row, a timer its number where they have a node; an unknown event with an even tag cannot
+/// be read.
 pub fn readEvent(e: wire.Record) InputError!Event {
     var r = wire.Reader.init(e.payload);
     const node = try r.integer();
@@ -221,6 +231,10 @@ pub fn readEvent(e: wire.Record) InputError!Event {
         const rows: Rows = .{ .first = try r.integer(), .last = try r.integer() };
         try r.end();
         return .{ .viewport = .{ .node = node, .rows = rows } };
+    }
+    if (e.tag == @backingInt(vocab.Event.timer)) {
+        try r.end();
+        return .{ .timer = node };
     }
     if (!wire.skippable(e.tag)) return error.UnknownRecord;
     return .{ .other = .{ .tag = e.tag, .node = node, .rest = r.rest() } };
@@ -258,6 +272,10 @@ pub const Request = union(enum) {
     clipboard_write: []const u8,
     pick_file,
     cross_origin_get: []const u8,
+    /// `Page.startTimer` makes it.
+    start_timer: struct { after_ms: u32, repeats: bool },
+    /// `Page.stopTimer` makes it.
+    stop_timer: Timer,
 
     /// The vocabulary's command for it.
     pub fn command(r: Request) vocab.Command {
@@ -281,6 +299,11 @@ pub const Request = union(enum) {
                 try w.raw(s.value);
             },
             .clipboard_read, .pick_file => {},
+            .start_timer => |t| {
+                try w.integer(t.after_ms);
+                try w.raw(&.{@intFromBool(t.repeats)});
+            },
+            .stop_timer => |number| try w.integer(number),
             .origin_get, .store_get, .store_remove, .navigate, .clipboard_write, .cross_origin_get => |s| try w.raw(s),
         }
     }
@@ -307,7 +330,7 @@ pub fn writeLog(w: *wire.Writer, kind: LogKind, line: []const u8) !void {
 pub const RequestError = error{
     /// The command needs a capability the page was not granted (the host would stop the guest).
     Ungranted,
-    /// More requests in one call, or waiting, than the host allows.
+    /// More requests in one call, or waiting, or timers than the host allows.
     TooManyRequests,
     OutOfMemory,
 };
@@ -317,6 +340,8 @@ const InFlight = struct {
     command: vocab.Command,
     /// Answered earlier in the call being read (only while it is checked).
     seen: bool = false,
+    /// What a timer still has to say: nothing once the page stopped it, or its one time came.
+    timer: enum { none, once, every } = .none,
 };
 
 /// One page's state on this side of the contract, handed to the page's functions.
@@ -363,7 +388,8 @@ pub const Page = struct {
         if (command.capability()) |c| {
             if (!p.granted(c)) return error.Ungranted;
         }
-        if (p.requests_this_call >= max_requests_per_call or p.in_flight.items.len >= max_in_flight)
+        const timer = r == .start_timer;
+        if (p.requests_this_call >= max_requests_per_call or p.count(timer) >= @as(usize, if (timer) max_timers else max_in_flight))
             return error.TooManyRequests;
         if (p.next_request == 0) return error.TooManyRequests; // every number was used
         const number = p.next_request;
@@ -372,10 +398,61 @@ pub const Page = struct {
         try r.payload(&body);
         try p.in_flight.ensureUnusedCapacity(p.gpa, 1);
         try writeRequest(&p.requests, number, @backingInt(command), body.bytes.items);
-        p.in_flight.appendAssumeCapacity(.{ .number = number, .command = command });
+        p.in_flight.appendAssumeCapacity(.{
+            .number = number,
+            .command = command,
+            .timer = if (r != .start_timer) .none else if (r.start_timer.repeats) .every else .once,
+        });
         p.requests_this_call += 1;
         p.next_request +%= 1;
         return number;
+    }
+
+    /// The timers that run, or the requests that wait for an answer: a timer's is no such one.
+    fn count(p: *const Page, timers: bool) usize {
+        var n: usize = 0;
+        for (p.in_flight.items) |w| {
+            if (if (timers) w.timer != .none else w.command != .start_timer) n += 1;
+        }
+        return n;
+    }
+
+    /// Has the host call the page's `timer` in `after_ms` milliseconds (`min_timer_ms` at the
+    /// least), once or every time as many pass (`docs/GUEST.md`, section 4, timers), with the
+    /// number this returns. A page that is out of sight is not called: what came meanwhile comes
+    /// once when it is shown again. The page's `answer` hears when the timer is over, and at once
+    /// when the host runs none (its outcome is not `ok`).
+    pub fn startTimer(p: *Page, after_ms: u32, repeats: enum { once, every }) RequestError!Timer {
+        return p.request(.{ .start_timer = .{ .after_ms = @max(after_ms, min_timer_ms), .repeats = repeats == .every } });
+    }
+
+    /// Stops a timer: the page's `timer` is not called for it any more. One that is over already
+    /// is left as it is.
+    pub fn stopTimer(p: *Page, timer: Timer) RequestError!void {
+        for (p.in_flight.items) |*w| {
+            if (w.number != timer or w.timer == .none) continue;
+            _ = try p.request(.{ .stop_timer = timer });
+            // `request` may have moved the list.
+            p.over(timer);
+            return;
+        }
+    }
+
+    /// Nothing more comes of a timer.
+    fn over(p: *Page, timer: Timer) void {
+        for (p.in_flight.items) |*w| {
+            if (w.number == timer) w.timer = .none;
+        }
+    }
+
+    /// Whether the time of `timer` that came is one the page waits for.
+    fn takesTimer(p: *Page, timer: Timer) bool {
+        for (p.in_flight.items) |*w| {
+            if (w.number != timer or w.timer == .none) continue;
+            if (w.timer == .once) w.timer = .none;
+            return true;
+        }
+        return false;
     }
 
     /// Writes a line to the page's console (the host keeps 64 lines of a call, each cut at
@@ -458,6 +535,9 @@ pub fn Driver(comptime App: type) type {
                                 },
                                 .viewport => |v| if (@hasDecl(App, "viewport") and d.page.tree.hasRows(v.node, v.rows.first, v.rows.last)) {
                                     App.viewport(&d.page, v.node, v.rows) catch |err| return d.giveUpWith("the page's viewport", err);
+                                },
+                                .timer => |timer| if (d.page.takesTimer(timer) and @hasDecl(App, "timer")) {
+                                    App.timer(&d.page, timer) catch |err| return d.giveUpWith("the page's timer", err);
                                 },
                                 .other => {},
                             }

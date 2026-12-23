@@ -109,7 +109,10 @@ pub fn begin(
             }
             Err(m) => Begun::Now(Response::message(number, Outcome::Error, &m)),
         },
-        Command::CrossOriginGet { .. }
+        // The driver carries out the timers itself.
+        Command::StartTimer { .. }
+        | Command::StopTimer { .. }
+        | Command::CrossOriginGet { .. }
         | Command::ClipboardRead
         | Command::ClipboardWrite { .. }
         | Command::PickFile

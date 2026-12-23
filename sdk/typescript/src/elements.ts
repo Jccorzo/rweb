@@ -99,7 +99,7 @@ export function link_box(props: Props = {}, ...children: Desc[]): Desc {
   return element("link_box", props, children);
 }
 
-/** A button around its label that shows or hides the node its `toggles` names: the browser carries it out, and the page hears of it only when its `report` says so. Its state is `checked`: on while the node is shown. */
+/** A button around its label that shows or hides the node its `toggles` names, or opens or closes it when that is a dialog, popover or menu: the browser carries it out, and the page hears of it only when its `report` says so. Its state is `checked`: on while the node is shown. */
 export function disclosure(props: Props = {}, ...children: Desc[]): Desc {
   return element("disclosure", props, children);
 }
@@ -122,6 +122,21 @@ export function row(props: Props = {}, ...children: Desc[]): Desc {
 /** What a list says where only the rows it holds are shown: that they are not all, and a link to the others if there is one. A reader that asks for the rows it needs does not draw it. */
 export function list_rest(props: Props = {}, ...children: Desc[]): Desc {
   return element("list_rest", props, children);
+}
+
+/** A box shown over the page, in its middle, while the disclosure that toggles it is on: nothing outside it can be used until it is closed (docs/VIEW.md, section 18). */
+export function dialog(props: Props = {}, ...children: Desc[]): Desc {
+  return element("dialog", props, children);
+}
+
+/** A box shown over the page beside its `anchor` while the disclosure that toggles it is on. A press outside it closes it. */
+export function popover(props: Props = {}, ...children: Desc[]): Desc {
+  return element("popover", props, children);
+}
+
+/** A popover of things to do, its items: the arrow keys, Home, End and first letters move among them, and activating one closes it. */
+export function menu(props: Props = {}, ...children: Desc[]): Desc {
+  return element("menu", props, children);
 }
 
 /** A length of `value` in px: Pixels. */

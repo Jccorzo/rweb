@@ -35,6 +35,7 @@ pub fn start(page: *rweb.Page) !void {
 pub fn click(page: *rweb.Page, node: rweb.NodeId) !void { ... }
 pub fn answer(page: *rweb.Page, answer: rweb.Answer) !void { ... }
 pub fn viewport(page: *rweb.Page, list: rweb.NodeId, rows: rweb.Rows) !void { ... }
+pub fn timer(page: *rweb.Page, timer: rweb.Timer) !void { ... }
 ```
 
 The page keeps a **retained tree** (`page.tree`) and changes it in place: `create`, `set`,
@@ -66,6 +67,11 @@ and the browser asks again. A `.scroll` box needs nothing of the page.
 Requests (`page.request(.{ .store_get = "count" })`) return their number; their answers come
 to `answer` once each, with the command they answer. A request needing a capability the page
 was not granted is an error, not a request the host stops the guest for.
+
+`page.startTimer(1000, .every)` asks the host to call `timer` with the number it returns, each
+time a second passed (`.once` for one time), until `page.stopTimer`. A page has at most
+16 of them, and one that nobody sees is not called until it is shown again
+(`docs/GUEST.md`, section 4).
 
 Each call's input is read whole and checked before the page sees any of it. Input it cannot
 read (a length past the end, an integer with two encodings, a second `start`, an answer to a
@@ -140,12 +146,13 @@ by hand, in `Tree.check`.
 
 It reads no event of a control. A page can draw forms and controls (`.form`, `.text_input`,
 `.checkbox`, ...), placed and named as a reader requires, but a control's value, its changes and
-a form's submit (`docs/VIEW.md`, section 14) are passed over: `click` and `viewport` reach the
-page. So the page never hears of an edit: a value it writes to a control the user has changed is
+a form's submit (`docs/VIEW.md`, section 14) are passed over: `click`, `viewport` and `timer` reach
+the page. So the page never hears of an edit: a value it writes to a control the user has changed is
 dropped by the reader, and an edit count (`.edits`) other than 0 is an error in the page. Links
 need no event: the browser follows a `.link` or `.link_box` by itself. Nor do the looks of a node
 under the pointer (`.hover_background` and the like), a `.disclosure`, a text input's `.quiet_time`
-or a `.shortcut`: a page declares them as properties, and the browser carries them out.
+or a `.shortcut`, nor a `.tooltip`, nor the opening and closing of a `.dialog`, `.popover` or `.menu`: a page declares
+them, and the browser carries them out.
 
 It calls no server functions: a `call` request is written as the contract says (`Request.call`),
 but the function's schema hash comes in the page's input, which the rweb server writes as

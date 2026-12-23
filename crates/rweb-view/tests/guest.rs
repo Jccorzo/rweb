@@ -70,6 +70,11 @@ fn commands() -> Vec<Command> {
         Command::CrossOriginGet {
             url: "https://api.example.com/rates".into(),
         },
+        Command::StartTimer {
+            after_ms: 1500,
+            repeats: true,
+        },
+        Command::StopTimer { timer: n(11) },
         Command::Unknown {
             tag: 301,
             payload: vec![0xab],
@@ -97,6 +102,10 @@ fn command_json(c: &Command) -> String {
         Command::ClipboardWrite { text } => fields.push(format!("\"text\": {}", q(text))),
         Command::CrossOriginGet { url } => fields.push(format!("\"url\": {}", q(url))),
         Command::ClipboardRead | Command::PickFile => {}
+        Command::StartTimer { after_ms, repeats } => {
+            fields.push(format!("\"after_ms\": {after_ms}, \"repeats\": {repeats}"));
+        }
+        Command::StopTimer { timer } => fields.push(format!("\"timer\": {timer}")),
         Command::Unknown { payload, .. } => {
             fields.push(format!("\"payload\": \"{}\"", hex(payload)));
         }
@@ -130,6 +139,13 @@ fn command_from_json(v: &Json) -> Command {
         "clipboard_write" => Command::ClipboardWrite { text: s("text") },
         "pick_file" => Command::PickFile,
         "cross_origin_get" => Command::CrossOriginGet { url: s("url") },
+        "start_timer" => Command::StartTimer {
+            after_ms: v["after_ms"].as_u64().unwrap().try_into().unwrap(),
+            repeats: v["repeats"].as_bool().unwrap(),
+        },
+        "stop_timer" => Command::StopTimer {
+            timer: n(v["timer"].as_u64().unwrap().try_into().unwrap()),
+        },
         other => Command::Unknown {
             tag: other.strip_prefix('?').unwrap().parse().unwrap(),
             payload: unhex(&s("payload")),
@@ -165,7 +181,7 @@ fn responses() -> Vec<(&'static str, Response)> {
         ),
         (
             "an unsupported command",
-            Response::new(n(11), Outcome::Unsupported, Vec::new()),
+            Response::new(n(13), Outcome::Unsupported, Vec::new()),
         ),
         (
             "a stale call",
@@ -386,7 +402,7 @@ fn the_guest_vectors_decode_from_the_file_alone() {
             "{r}"
         );
     }
-    assert_eq!(requests.len(), 11);
+    assert_eq!(requests.len(), 13);
     for r in v["responses"].as_array().unwrap() {
         let bytes = unhex(r["bytes"].as_str().unwrap());
         let outcome = Outcome::from_name(r["outcome"].as_str().unwrap()).unwrap();
@@ -489,6 +505,9 @@ fn command() -> impl Strategy<Value = Command> {
         text().prop_map(|text| Command::ClipboardWrite { text }),
         Just(Command::PickFile),
         text().prop_map(|url| Command::CrossOriginGet { url }),
+        (any::<u32>(), any::<bool>())
+            .prop_map(|(after_ms, repeats)| Command::StartTimer { after_ms, repeats }),
+        (1u32..).prop_map(|timer| Command::StopTimer { timer: n(timer) }),
         (0u32..1000, proptest::collection::vec(any::<u8>(), 0..8)).prop_map(|(t, payload)| {
             Command::Unknown {
                 tag: 2 * t + 1001,

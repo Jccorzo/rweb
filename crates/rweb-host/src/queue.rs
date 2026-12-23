@@ -5,6 +5,7 @@
 //! goes last.
 
 use std::collections::VecDeque;
+use std::num::NonZeroU32;
 
 use rweb_view::guest::{Input, Response, encode_input};
 use rweb_view::vocab::Outcome;
@@ -164,6 +165,16 @@ impl InputQueue {
         self.waiting.push_back(Waiting::Answer(answer));
     }
 
+    /// Drops the time of timer `timer` that waits: the page stopped it.
+    pub(crate) fn drop_timer(&mut self, timer: NonZeroU32) {
+        for w in &mut self.waiting {
+            if let Waiting::Events(events) = w {
+                events.retain(|e| *e != Event::Timer { timer });
+            }
+        }
+        self.waiting.retain(|w| !w.is_empty());
+    }
+
     /// Whether the rows list `node` needs wait already: newer ones then take no room of their
     /// own.
     pub(crate) fn asks_for_rows(&mut self, node: NodeId) -> bool {
@@ -222,8 +233,6 @@ impl InputQueue {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU32;
-
     use rweb_view::guest::decode_input;
     use rweb_view::{ControlValue, Field, RowRange};
 
@@ -363,6 +372,27 @@ mod tests {
         assert!(!q.asks_for_rows(node(2)));
         q.push(vec![needs(2, 40)]);
         assert_eq!(events_in(&q.take(LIMIT, false)), [needs(2, 40)]);
+    }
+
+    #[test]
+    fn a_timer_s_time_waits_once_and_not_when_the_page_stopped_it() {
+        let timer = |n| Event::Timer {
+            timer: NonZeroU32::new(n).unwrap(),
+        };
+        let mut queue = InputQueue::default();
+        for event in [timer(3), click(1), timer(4), timer(3)] {
+            queue.push(vec![event]);
+        }
+        queue.push(vec![timer(4), timer(3)]);
+        assert_eq!(queue.events(), 3);
+        queue.drop_timer(NonZeroU32::new(4).unwrap());
+        assert_eq!(events_in(&queue.take(LIMIT, false)), [timer(3), click(1)]);
+        // What was taken is no longer in the way.
+        queue.push(vec![timer(3)]);
+        assert_eq!(events_in(&queue.take(LIMIT, false)), [timer(3)]);
+        queue.push(vec![timer(3)]);
+        queue.drop_timer(NonZeroU32::new(3).unwrap());
+        assert!(queue.is_empty());
     }
 
     #[test]

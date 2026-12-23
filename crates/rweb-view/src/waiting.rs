@@ -6,6 +6,7 @@
 //! |---|---|---|
 //! | a text input's value | an older value of the same input, and no submit carrying the input after it | takes its place, there: one report, the newest value, its edit count |
 //! | the rows a list needs | the rows the same list needed before | takes their place, there: one question, for where the user is now |
+//! | a timer's time | the same timer's time | takes its place, there: a page that is behind is called once |
 //! | anything else | anything | goes last; never merged, never dropped |
 //!
 //! A value is state, so only the newest matters; the rest are things that happened. A value
@@ -13,6 +14,7 @@
 //! would take the submit's older one for the newest.
 
 use std::collections::HashMap;
+use std::num::NonZeroU32;
 
 use crate::{Event, NodeId};
 
@@ -24,6 +26,8 @@ pub struct Places {
     values: HashMap<NodeId, (usize, u32)>,
     /// The rows each list needs.
     rows: HashMap<NodeId, usize>,
+    /// The time of each timer, by the timer's number.
+    timers: HashMap<NonZeroU32, usize>,
 }
 
 impl Places {
@@ -36,6 +40,7 @@ impl Places {
                 .filter(|(_, older)| older < edits)
                 .map(|(place, _)| *place),
             Event::Viewport { node, .. } => self.rows.get(node).copied(),
+            Event::Timer { timer } => self.timers.get(timer).copied(),
             _ => None,
         }
     }
@@ -49,6 +54,9 @@ impl Places {
             Event::Viewport { node, .. } => {
                 self.rows.insert(*node, place);
             }
+            Event::Timer { timer } => {
+                self.timers.insert(*timer, place);
+            }
             Event::Submit { fields, .. } => {
                 for f in fields {
                     self.values.remove(&f.node);
@@ -57,20 +65,4 @@ impl Places {
             Event::Click { .. } | Event::Change { .. } | Event::Unknown { .. } => {}
         }
     }
-}
-
-/// `events`, which came one after another, as they are after they waited together.
-pub fn waited(events: impl IntoIterator<Item = Event>) -> Vec<Event> {
-    let mut places = Places::default();
-    let mut waiting = Vec::new();
-    for event in events {
-        let place = places.older(&event).unwrap_or(waiting.len());
-        places.waits(&event, place);
-        if place == waiting.len() {
-            waiting.push(event);
-        } else {
-            waiting[place] = event;
-        }
-    }
-    waiting
 }

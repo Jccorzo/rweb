@@ -306,9 +306,12 @@ What an embedder does for these pages:
   it only the fetcher's own timeouts apply, and a held request that is lost twice is not sent again
   before the page's next event.
 - **A clock**, for these pages and for a guest's: a text input's quiet time (`docs/VIEW.md`,
-  section 17) is counted by `Runtime::with_clock`. `GuestDriver::next_report` says how long is left
-  of the report that waits, and `GuestDriver::tick`, called when it passed, queues it. Without a
-  clock such an input reports each edit.
+  section 17) and the page's timers (`docs/GUEST.md`, section 4) are counted by `Runtime::with_clock`.
+  `GuestDriver::next_due` says how long is left until the first of them is due, and
+  `GuestDriver::tick`, called when it passed, queues what is. Without a clock such an input reports
+  each edit, and a page is told at once that its timer does not run.
+- **Whether the page is shown.** `GuestPage::set_shown` says so when it changes: the timers of a page
+  that is not wait until it is, and it leaves no request with its server.
 - **`ServerGone`.** The rule of a stale module: `rweb_host::guest::stale_step` says whether to
   load the page again (once per navigation, with the notice `STARTED_AGAIN`) or to leave it as
   it is (`NOT_LIVE`). Before it loads the page again it keeps the last frame and its controls;

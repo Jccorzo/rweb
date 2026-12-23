@@ -83,6 +83,9 @@ fn element_of(kind: Kind) -> Element {
         Kind::List => Element::List,
         Kind::Row => Element::Row,
         Kind::ListRest => Element::ListRest,
+        Kind::Dialog => Element::Dialog,
+        Kind::Popover => Element::Popover,
+        Kind::Menu => Element::Menu,
     }
 }
 
@@ -162,17 +165,35 @@ fn own_props(div: &Div, mut p: Props) -> Result<Props, RenderError> {
     if let Some(index) = c.index {
         p.set_row_index(index);
     }
+    if let Some(id) = &c.anchor {
+        p.set_anchor(id);
+    }
+    if let Some(side) = c.side {
+        p.set_side(side);
+    }
+    if let Some(align) = c.side_align {
+        p.set_side_align(align);
+    }
+    if c.must_answer {
+        p.set_must_answer(true);
+    }
+    if c.closes {
+        p.set_closes(true);
+    }
     Ok(p)
 }
 
-/// What any element may declare for the browser to carry out: its looks in its states, and the
-/// key that activates it.
+/// What any element may declare for the browser to carry out: its looks in its states, the key that
+/// activates it, and its tooltip.
 fn declared(div: &Div, p: &mut Props) {
     for (state, style) in &div.control().states {
         style.declare(p, *state);
     }
     if let Some(key) = &div.control().shortcut {
         p.set_shortcut(key);
+    }
+    if let Some(says) = &div.control().tooltip {
+        p.set_tooltip(says);
     }
 }
 
@@ -395,8 +416,9 @@ impl NativeView {
     /// Runs the events in `bytes` in order: a click goes to [`NativeView::click`]; a value,
     /// change or submit whose node has an input, change or submit handler first gives the
     /// producer the state it carries ([`Producer::saw`]), then runs it; a viewport runs its
-    /// list's handler. A report no handler hears of changes nothing: what the user did there
-    /// stays the reader's alone. An event this version does not know is ignored. Bytes that
+    /// list's handler; a timer's wakes what waits for it ([`crate::timer`]). A report no handler
+    /// hears of changes nothing: what the user did there stays the reader's alone. An event this
+    /// version does not know is ignored. Bytes that
     /// do not decode run nothing. An event the view does not take as it is now ([`taken`]) runs
     /// nothing, changes nothing and takes nothing after it along: it raced a render, and what the
     /// user did next still counts. The first such error is returned once all have run. A value
@@ -407,24 +429,8 @@ impl NativeView {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<(), ClickError> {
-        let events = self.decode(bytes)?;
-        self.dispatch_all(events, window, cx)
-    }
-
-    /// The events in `bytes`.
-    pub(crate) fn decode(&self, bytes: &[u8]) -> Result<Vec<Event>, ClickError> {
-        decode_events(bytes, &self.limits).map_err(ClickError::Events)
-    }
-
-    /// Runs `events` as [`NativeView::dispatch_events`] does.
-    pub(crate) fn dispatch_all(
-        &mut self,
-        events: Vec<Event>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<(), ClickError> {
         let mut first = Ok(());
-        for event in events {
+        for event in self.decode(bytes)? {
             match self.dispatch(event, window, cx) {
                 Err(e @ ClickError::Events(_)) => return Err(e),
                 ran => first = first.and(ran),
@@ -433,8 +439,13 @@ impl NativeView {
         first
     }
 
+    /// The events in `bytes`.
+    pub(crate) fn decode(&self, bytes: &[u8]) -> Result<Vec<Event>, ClickError> {
+        decode_events(bytes, &self.limits).map_err(ClickError::Events)
+    }
+
     /// Runs one event of [`NativeView::dispatch_events`].
-    fn dispatch(
+    pub(crate) fn dispatch(
         &mut self,
         event: Event,
         window: &mut Window,
@@ -443,16 +454,21 @@ impl NativeView {
         if let Event::Click { node } = event {
             return self.click(node, window, cx);
         }
+        let Some(node) = event.node() else {
+            if let Event::Timer { timer } = event {
+                crate::timer::came(timer);
+            }
+            return Ok(());
+        };
         if matches!(event, Event::Unknown { .. }) {
             return Ok(());
         }
-        let node = event.node();
         let tree = self.producer.tree();
         if tree.get(node).is_none() {
             return Err(ClickError::NotInTree(node));
         }
         match taken(tree, event).ok_or(ClickError::NotTaken(node))? {
-            Event::Click { .. } | Event::Unknown { .. } => {}
+            Event::Click { .. } | Event::Timer { .. } | Event::Unknown { .. } => {}
             Event::Value { node, edits, value } => {
                 if let Some(h) = self.handler(node, |h| h.input.clone()) {
                     let seen = ControlValue::Text(value.clone());
@@ -926,6 +942,73 @@ mod tests {
                 NativeView::new(Limits::DEFAULT).render(&bad),
                 Err(RenderError::Produce(_))
             ));
+        }
+    }
+
+    #[test]
+    fn what_shows_over_the_page_is_declared_with_what_opens_and_closes_it() {
+        use crate::ui::{Side, SideAlign, button, dialog, disclosure, menu, popover};
+        let never = |_: &ClickEvent, _: &mut Window, _: &mut App| panic!("it sends no click");
+        let closed = Rc::new(Cell::new(0));
+        let told = closed.clone();
+        let page = div()
+            .child(disclosure("sure", false))
+            .child(disclosure("more", true).id("opener"))
+            .child(disclosure("hint", false))
+            .child(
+                dialog()
+                    .id("sure")
+                    .aria_label("Sure?")
+                    .must_answer()
+                    .on_click(never)
+                    .child(button().closes().tooltip("As it was")),
+            )
+            .child(
+                menu()
+                    .id("more")
+                    .side(Side::Right)
+                    .side_align(SideAlign::End)
+                    .child(
+                        button()
+                            .id("item")
+                            .closes()
+                            .on_click(move |_, _, _| told.set(told.get() + 1)),
+                    ),
+            )
+            .child(popover().id("hint").anchor("opener").on_click(never));
+        let mut v = NativeView::new(Limits::DEFAULT);
+        v.render(&page).unwrap();
+        assert_eq!(
+            v.tree().dump(),
+            "1 box\n\
+             \x20 2 disclosure fallback=box checked=false toggles=\"sure\"\n\
+             \x20 3 disclosure fallback=box key=\"opener\" checked=true toggles=\"more\"\n\
+             \x20 4 disclosure fallback=box checked=false toggles=\"hint\"\n\
+             \x20 5 dialog fallback=box key=\"sure\" label=\"Sure?\" flow=column must_answer=true\n\
+             \x20   6 button fallback=box closes=true tooltip=\"As it was\"\n\
+             \x20 7 menu fallback=box key=\"more\" flow=column side=right side_align=end\n\
+             \x20   8 button fallback=box key=\"item\" role=button clickable=true closes=true\n\
+             \x20 9 popover fallback=box key=\"hint\" flow=column anchor=\"opener\"\n"
+        );
+        // The button that closes and has a handler tells the page; the closing itself is the
+        // browser's.
+        let node = NodeId::new(8).unwrap();
+        let click = rweb_view::encode_events(&[Event::Click { node }]);
+        v.dispatch_events(&click, &mut Window::new(), &mut App::new())
+            .unwrap();
+        assert_eq!(closed.get(), 1);
+        // What a reader would refuse is an error of the render.
+        for bad in [
+            div().child(dialog().id("alone")),
+            div()
+                .child(disclosure("p", false))
+                .child(popover().id("p").anchor("nowhere")),
+            div()
+                .child(disclosure("p", false))
+                .child(popover().id("p").anchor("p")),
+        ] {
+            let said = NativeView::new(Limits::DEFAULT).render(&bad);
+            assert!(matches!(said, Err(RenderError::Produce(_))), "{said:?}");
         }
     }
 

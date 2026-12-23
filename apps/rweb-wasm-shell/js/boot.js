@@ -23,11 +23,13 @@ const early = [];
 let dropped = 0;
 let deliver = (node) => (early.length < MAX_EARLY_CLICKS ? early.push(node) : dropped++);
 
-// The element of the page's an event happened in, matching `selector`.
+// The element of the page's an event happened in, matching `selector`. What is over the page is in
+// none of the elements around it: a menu declared in a button is no part of the button.
 const within = (event, selector) => {
   const target = event.target instanceof Element ? event.target : null;
   const found = target && target.closest(selector);
-  return found && main.contains(found) ? found : null;
+  const over = target && target.closest("[data-rweb-over], dialog[data-rweb-node]");
+  return found && main.contains(found) && (!over || over.contains(found)) ? found : null;
 };
 // The node id of the button an event happened in, if it is one of the page's: a box with a
 // click handler, or a `<button>`. A link inside such a box is not part of it: the browser
@@ -59,7 +61,11 @@ if (main) {
     if (node !== null) {
       event.preventDefault();
       deliver(node);
+      return;
     }
+    // The browser follows a link; one in a menu closes it.
+    const link = page && within(event, "a[data-rweb-node]");
+    if (link) page.follow(link.getAttribute("data-rweb-node"));
   });
   main.addEventListener("keydown", (event) => {
     const t = event.target;
@@ -124,6 +130,44 @@ if (main) {
   });
 }
 
+// What the page shows over itself (docs/VIEW.md, section 18) closes when the pointer is pressed
+// outside it, wherever that is.
+document.addEventListener(
+  "pointerdown",
+  (event) => {
+    if (page) page.press(main && main.contains(event.target) ? (node(event) ?? undefined) : undefined);
+  },
+  true,
+);
+// The shell alone closes a dialog, so the browser is not to: it asks first (`cancel`), and where it
+// closed one all the same, the shell is told.
+main?.addEventListener(
+  "cancel",
+  (event) => {
+    if (!(event.target instanceof HTMLDialogElement)) return;
+    event.preventDefault();
+    if (page) page.over("Escape");
+  },
+  true,
+);
+main?.addEventListener(
+  "close",
+  (event) => {
+    const closed = event.target instanceof HTMLDialogElement && !event.target.matches(":modal");
+    if (page && closed) page.closed(event.target.getAttribute("data-rweb-node"));
+  },
+  true,
+);
+
+// A press beside a dialog, on what dims the page, does nothing. The browser would take the focus from
+// what has it in the dialog.
+main?.addEventListener("mousedown", (event) => {
+  if (!(event.target instanceof HTMLDialogElement)) return;
+  const { left, right, top, bottom } = event.target.getBoundingClientRect();
+  const { clientX: x, clientY: y } = event;
+  if (x < left || x >= right || y < top || y >= bottom) event.preventDefault();
+});
+
 // The page's own keys (docs/VIEW.md, section 17): one listener for them all, first to see a key
 // pressed on the page. The shell says which node a key activates, if any, and the node is
 // clicked; the key does nothing else then, and one held down does it once. The keys that are the
@@ -135,6 +179,12 @@ document.addEventListener(
     const t = event.target;
     const here = t === document.body || t === document.documentElement || (main && main.contains(t));
     if (!page || !here || event.isComposing) return;
+    // What a key does in what is open comes first.
+    if (!event.metaKey && !event.ctrlKey && !event.altKey && page.over(event.key)) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     const [secondary, other] = apple ? [event.metaKey, event.ctrlKey] : [event.ctrlKey, event.metaKey];
     const n = page.key(event.key, secondary, event.shiftKey, other || event.altKey);
     if (n === undefined) return;
@@ -318,7 +368,8 @@ const takeStream = () => {
 };
 const giveUpStream = () => takeStream()?.giveUp();
 
-// The user may see the page, or not: a tab behind another asks its server for nothing.
+// The user may see the page, or not: a tab behind another asks its server for nothing, and is not
+// called by its timers.
 const visible = () => {
   if (page) page.visible(document.visibilityState !== "hidden");
 };

@@ -1,5 +1,8 @@
 //! Events: what a reader sends back to the producer, as records of the same form as a batch's
-//! (`tag, length, payload`), each payload starting with the node's id.
+//! (`tag, length, payload`), each payload starting with the node's id: a timer's, which is about
+//! no node, with the timer's number in its place.
+
+use std::num::NonZeroU32;
 
 use crate::control::{ControlValue, Field};
 use crate::error::{Error, ErrorKind};
@@ -49,6 +52,11 @@ pub enum Event {
         /// The rows it should hold.
         rows: RowRange,
     },
+    /// The time of a timer the page started came ([`crate::guest::Command::StartTimer`]).
+    Timer {
+        /// The timer: the number of the request that started it.
+        timer: NonZeroU32,
+    },
     /// An event this reader does not know whose tag says it may be skipped: kept, and for the
     /// receiver to ignore.
     Unknown {
@@ -70,27 +78,42 @@ impl Event {
             Self::Change { .. } => event::CHANGE,
             Self::Submit { .. } => event::SUBMIT,
             Self::Viewport { .. } => event::VIEWPORT,
+            Self::Timer { .. } => event::TIMER,
             Self::Unknown { tag, .. } => *tag,
         }
     }
 
-    /// Its node.
-    pub fn node(&self) -> NodeId {
+    /// Its node: `None` for a timer, which is the page's.
+    pub fn node(&self) -> Option<NodeId> {
         match self {
             Self::Click { node }
             | Self::Value { node, .. }
             | Self::Change { node, .. }
             | Self::Submit { node, .. }
             | Self::Viewport { node, .. }
-            | Self::Unknown { node, .. } => *node,
+            | Self::Unknown { node, .. } => Some(*node),
+            Self::Timer { .. } => None,
         }
     }
 
-    /// The bytes of its payload after the node id.
+    /// The integer its payload starts with.
+    fn about(&self) -> u32 {
+        match self {
+            Self::Click { node }
+            | Self::Value { node, .. }
+            | Self::Change { node, .. }
+            | Self::Submit { node, .. }
+            | Self::Viewport { node, .. }
+            | Self::Unknown { node, .. } => node.get(),
+            Self::Timer { timer } => timer.get(),
+        }
+    }
+
+    /// The bytes of its payload after the integer it starts with.
     fn rest(&self) -> Vec<u8> {
         let mut out = Vec::new();
         match self {
-            Self::Click { .. } => {}
+            Self::Click { .. } | Self::Timer { .. } => {}
             Self::Value { edits, value, .. } => {
                 put_uleb(&mut out, *edits);
                 out.extend_from_slice(value.as_bytes());
@@ -116,16 +139,16 @@ impl Event {
 
     /// The length of its payload: what [`Limits::max_submit_bytes`] bounds for a submit.
     pub fn payload_len(&self) -> usize {
-        uleb_len(self.node().get()) + self.rest().len()
+        uleb_len(self.about()) + self.rest().len()
     }
 
     /// Appends its record to `out`.
     pub fn encode_into(&self, out: &mut Vec<u8>) {
         let rest = self.rest();
-        let node = self.node().get();
+        let about = self.about();
         put_uleb(out, self.tag());
-        put_uleb(out, len_u32(uleb_len(node) + rest.len()));
-        put_uleb(out, node);
+        put_uleb(out, len_u32(uleb_len(about) + rest.len()));
+        put_uleb(out, about);
         out.extend_from_slice(&rest);
     }
 }
@@ -166,7 +189,12 @@ pub fn decode_events(bytes: &[u8], limits: &Limits) -> Result<Vec<Event>, Error>
         let mut p = rec.payload;
         let known = matches!(
             rec.tag,
-            event::CLICK | event::VALUE | event::CHANGE | event::SUBMIT | event::VIEWPORT
+            event::CLICK
+                | event::VALUE
+                | event::CHANGE
+                | event::SUBMIT
+                | event::VIEWPORT
+                | event::TIMER
         );
         if !skippable(rec.tag) && !known {
             return Err(Error {
@@ -238,6 +266,14 @@ pub fn decode_events(bytes: &[u8], limits: &Limits) -> Result<Vec<Event>, Error>
                 Event::Viewport {
                     node,
                     rows: RowRange { first, last },
+                }
+            }
+            event::TIMER => {
+                if !p.is_empty() {
+                    return Err(p.error(ErrorKind::TrailingBytes));
+                }
+                Event::Timer {
+                    timer: node.number(),
                 }
             }
             tag => Event::Unknown {

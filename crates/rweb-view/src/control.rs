@@ -33,6 +33,12 @@
 //! and asks when to say it next ([`Controls::next_report`]). When a report is due is worked out
 //! from the time of the last edit whenever it is asked, never kept. A report that waits goes
 //! before anything else the user does that the page hears of, and with the focus.
+//!
+//! A disclosure that toggles a dialog, popover or menu ([`crate::overlay`]) **opens and closes** it.
+//! Which are open, and in what order they were opened, follows from the disclosures' states after
+//! every action and batch, in one place (`Controls::settle`): what can no longer be shown is
+//! closed, the focus goes into a dialog or menu that opened and back to where it was when it
+//! closes, and nothing outside the last dialog that opened can be used ([`Controls::is_inert`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -43,6 +49,7 @@ use crate::error::{Error, ErrorKind};
 use crate::event::Event;
 use crate::limits::Limits;
 use crate::op::{NodeId, Op, PropEntry, decode_located};
+use crate::overlay::{Overlay, OverlayKind, chain, menu_around, overlay_around};
 use crate::produce::BatchKind;
 use crate::tree::{Applied, Node, NodeKind, Tree};
 use crate::vocab::{Element, Prop, Report, Value};
@@ -370,8 +377,59 @@ pub enum Action {
         /// The option's `value`.
         value: String,
     },
-    /// The user clicked or activated a node: a button, a clickable box or a disclosure.
+    /// The user clicked or activated a node: a button, a clickable box or a disclosure. Also a link,
+    /// which the reader follows: in a menu it closes the menu.
     Activate(NodeId),
+    /// The user pressed the pointer on this node, or on nothing that is a node: the popovers and
+    /// menus it is outside of close. Before whatever else the press does.
+    Press(Option<NodeId>),
+    /// The user closed this dialog, popover or menu without choosing anything in it (Escape), or it
+    /// lost the place it is beside.
+    Dismiss(NodeId),
+}
+
+impl Action {
+    /// The node it is of.
+    fn node(&self) -> Option<NodeId> {
+        match self {
+            Self::Focus(node)
+            | Self::Compose { node, .. }
+            | Self::Edit { node, .. }
+            | Self::Enter(node)
+            | Self::Toggle(node)
+            | Self::Choose { node, .. }
+            | Self::Activate(node)
+            | Self::Dismiss(node) => Some(*node),
+            Self::Press(node) => *node,
+            Self::Blur => None,
+        }
+    }
+
+    /// Whether the browser carries this out on `tree` by itself, whatever became of the page's code:
+    /// what shows and hides, opens and closes, and where the focus is but for a text input's.
+    /// A reader does so before that code runs and after it stopped, and also when it can take
+    /// nothing more: at most the disclosures that are on have something to say of it.
+    pub fn is_the_browsers(&self, tree: &Tree) -> bool {
+        match self {
+            Self::Toggle(node) | Self::Activate(node) => tree.get(*node).is_some_and(|n| {
+                let p = n.props();
+                match n.kind() {
+                    NodeKind::Known(Element::Disclosure | Element::Link | Element::LinkBox) => true,
+                    NodeKind::Known(Element::Button) => {
+                        p.closes() == Some(true)
+                            && p.clickable() != Some(true)
+                            && p.submits() != Some(true)
+                    }
+                    _ => false,
+                }
+            }),
+            Self::Focus(node) => tree
+                .get(*node)
+                .is_some_and(|n| ControlKind::of(n.kind()).is_none_or(|k| !k.is_text())),
+            Self::Blur | Self::Press(_) | Self::Dismiss(_) => true,
+            _ => false,
+        }
+    }
 }
 
 /// Why an action did nothing.
@@ -420,6 +478,16 @@ pub enum ControlError {
     },
     /// The control's edit count is at its largest value.
     TooManyEdits(NodeId),
+    /// The node cannot be used while a dialog it is not in is open.
+    Inert(NodeId),
+    /// The dialog must be answered: only what is in it closes it.
+    MustAnswer(NodeId),
+    /// The node is no dialog, popover or menu that is open.
+    NotOpen(NodeId),
+    /// The disclosure cannot open its popover or menu: the node that would be beside is hidden.
+    NoAnchor(NodeId),
+    /// As many dialogs, popovers and menus are open as may be ([`Limits::max_open_overlays`]).
+    TooManyOpen(NodeId),
     /// No page's logic runs yet to take the submit or click ([`Phase::Waiting`]): the
     /// reader keeps the action and repeats it after [`Controls::takeover`].
     NotRunning(NodeId),
@@ -454,6 +522,13 @@ impl fmt::Display for ControlError {
                 )
             }
             Self::TooManyEdits(n) => write!(f, "node {n} cannot count more edits"),
+            Self::Inert(n) => write!(f, "node {n} is outside the dialog that is open"),
+            Self::MustAnswer(n) => write!(f, "dialog {n} must be answered"),
+            Self::NotOpen(n) => write!(f, "node {n} is not open"),
+            Self::NoAnchor(n) => write!(f, "what node {n} opens has no place in the page now"),
+            Self::TooManyOpen(n) => {
+                write!(f, "node {n} opens one more than may be open at once")
+            }
             Self::NotRunning(n) => write!(f, "node {n} waits for the page to run"),
         }
     }
@@ -591,6 +666,38 @@ pub struct Controls {
     /// The report that waits for its input's quiet time: at most one, the input's the user types
     /// in.
     waits: Option<Waits>,
+    /// The dialogs, popovers and menus that are open, the last opened last: those whose disclosure
+    /// is on ([`Controls::settle`]).
+    open: Vec<Opened>,
+    /// How many times the focus went to a node that the user did not give it to
+    /// ([`Controls::focus_moves`]).
+    moves: u32,
+}
+
+/// A dialog, popover or menu that is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Opened {
+    overlay: NodeId,
+    /// What gets the focus when it closes.
+    back: NodeId,
+}
+
+/// What the page hears of what followed from an action ([`Controls::settle`]).
+#[derive(Debug, Default)]
+struct Settled {
+    /// The report of a text input the focus left: before what the action itself sends.
+    left: Vec<Event>,
+    /// The disclosures of the overlays that closed: after it.
+    closed: Vec<Event>,
+}
+
+/// Who closes an overlay: whether the page is told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum By {
+    /// The user: an edit of its disclosure like any other.
+    User,
+    /// The page, whose batch left it no place to be: what the page wrote, not an edit.
+    Page,
 }
 
 /// A text input's report that waits until the user has not typed for the input's quiet time.
@@ -754,6 +861,8 @@ impl Controls {
             }
             out.controls.controls.insert(id, control);
         }
+        out.controls.moves = self.moves;
+        out.controls.settle(fresh, By::Page);
         for (id, _, _) in before.walk() {
             let Some(c) = self.controls.get(&id).filter(|c| c.is_entry()) else {
                 continue;
@@ -1119,13 +1228,181 @@ impl Controls {
                 .get(&w.node)
                 .is_some_and(|c| c.edits > c.reported)
         });
-        // The focus leaves a node that went, or that cannot have it any more.
-        if let Some(f) = self.focus.node()
-            && !self.can_focus(tree, f)
-        {
-            self.focus = Focus::None;
-        }
+        self.settle(tree, By::Page);
         writes
+    }
+
+    /// Brings which overlays are open and where the focus is in line with the disclosures' states,
+    /// the last step of every action and batch: closes what has no place to be shown, and moves the
+    /// focus. Returns what the page hears of it when the user did it.
+    ///
+    /// The focus goes into a dialog or menu that opened, to the first node in it that can have it,
+    /// or else to the overlay itself. When one closes, and the focus was in it, the focus goes back
+    /// to what opened it, or to what had it when the page opened it; when that cannot have it, to
+    /// what opened the overlay that is in, and so on. Focus on any other node that went or was
+    /// hidden is gone, and does not come back by itself.
+    fn settle(&mut self, tree: &Tree, by: By) -> Settled {
+        let mut settled = Settled::default();
+        while let Some(lost) = self.lost(tree) {
+            settled.closed.extend(self.turn_off(tree, lost, by));
+        }
+        let mut open: Vec<(NodeId, Overlay)> = tree
+            .overlays()
+            .filter(|(_, o)| self.is_on(o.opener))
+            .collect();
+        // Those that opened together are over each other as they are in the page.
+        if open.iter().filter(|(id, _)| !self.is_open(*id)).count() > 1 {
+            let places: Vec<NodeId> = tree.walk().map(|(id, ..)| id).collect();
+            open.sort_by_key(|(id, _)| places.iter().position(|p| p == id));
+        }
+        let (stay, closed): (Vec<Opened>, Vec<Opened>) = std::mem::take(&mut self.open)
+            .into_iter()
+            .partition(|o| open.iter().any(|(id, _)| *id == o.overlay));
+        self.open = stay;
+        let was = self.focus.node();
+        let mut focus = was;
+        for (id, overlay) in open {
+            if self.is_open(id) {
+                continue;
+            }
+            let outside = focus.filter(|f| !crate::behaviour::within(tree, *f, |n| n == id));
+            let back = match by {
+                By::User => overlay.opener,
+                By::Page => outside.unwrap_or(overlay.opener),
+            };
+            self.open.push(Opened { overlay: id, back });
+            if overlay.kind != OverlayKind::Popover && outside == focus {
+                focus = Some(self.first_in(tree, id));
+            }
+        }
+        if focus.is_none_or(|f| !self.can_focus(tree, f)) {
+            // A click may have taken the focus off a dialog or menu without giving it to another.
+            let modal = |o: &&Opened| {
+                focus.is_some()
+                    || tree
+                        .overlay(o.overlay)
+                        .is_some_and(|o| o.kind != OverlayKind::Popover)
+            };
+            focus = closed
+                .iter()
+                .rev()
+                .filter(modal)
+                .find_map(|o| self.back_from(tree, o));
+        }
+        if focus != was {
+            if by == By::User {
+                settled.left = self.leave(tree);
+            }
+            self.focus = focus.map_or(Focus::None, Focus::On);
+            if focus.is_some() {
+                self.moves = self.moves.wrapping_add(1);
+            }
+        }
+        settled
+    }
+
+    /// The first node in overlay `id` of `tree` that can take the focus, or else `id`.
+    fn first_in(&self, tree: &Tree, id: NodeId) -> NodeId {
+        self.focus_order(tree)
+            .into_iter()
+            .find(|n| *n != id && crate::behaviour::within(tree, *n, |n| n == id))
+            .unwrap_or(id)
+    }
+
+    /// What takes the focus when `closed` does not have it any more.
+    fn back_from(&self, tree: &Tree, closed: &Opened) -> Option<NodeId> {
+        if self.can_focus(tree, closed.back) {
+            return Some(closed.back);
+        }
+        let mut opener = tree.overlay(closed.overlay)?.opener;
+        // Two overlays may be in each other's disclosures' way: each is asked once.
+        let mut asked = BTreeSet::new();
+        while asked.insert(opener) {
+            if self.can_focus(tree, opener) {
+                return Some(opener);
+            }
+            opener = tree.overlay(overlay_around(tree, opener)?)?.opener;
+        }
+        None
+    }
+
+    /// An overlay that is open and cannot be shown: something around it is hidden, or, for a popover
+    /// or menu, its anchor or the disclosure that opened it is.
+    fn lost(&self, tree: &Tree) -> Option<NodeId> {
+        tree.overlays()
+            .filter(|(_, o)| self.is_on(o.opener))
+            .find(|(id, o)| {
+                !self.is_shown(tree, *id)
+                    || (o.kind != OverlayKind::Dialog
+                        && !(self.is_shown(tree, o.anchor) && self.is_shown(tree, o.opener)))
+            })
+            .map(|(id, _)| id)
+    }
+
+    /// Whether disclosure `node` is on.
+    fn is_on(&self, node: NodeId) -> bool {
+        self.controls.get(&node).and_then(|c| c.value.checked()) == Some(true)
+    }
+
+    /// Closes overlay `id` of `tree` through its disclosure. Returns the change, if the page asks
+    /// for it. The one way an overlay closes other than by its disclosure's being pressed or
+    /// written.
+    fn turn_off(&mut self, tree: &Tree, id: NodeId, by: By) -> Option<Event> {
+        let node = tree.overlay(id)?.opener;
+        let c = self.controls.get_mut(&node)?;
+        if c.value != ControlValue::Checked(true) {
+            return None;
+        }
+        c.value = ControlValue::Checked(false);
+        if by == By::Page {
+            return None;
+        }
+        // It closes also when its edits cannot be counted any more.
+        c.edits = c.edits.saturating_add(1);
+        let change = Event::Change {
+            node,
+            edits: c.edits,
+            value: c.value.clone(),
+        };
+        if !reports_change(tree, node) {
+            return None;
+        }
+        self.told(node);
+        Some(change)
+    }
+
+    /// The dialogs, popovers and menus that are open, the last opened last: the order they are
+    /// drawn in.
+    pub fn open_overlays(&self) -> impl DoubleEndedIterator<Item = NodeId> + '_ {
+        self.open.iter().map(|o| o.overlay)
+    }
+
+    /// How many times the focus went to a node that the user did not give it to, because a dialog,
+    /// popover or menu opened or closed. A reader whose platform has a focus of its own gives it to
+    /// [`Controls::focus`] whenever this is another number than it last saw, if the platform's focus
+    /// is the page's to move.
+    pub fn focus_moves(&self) -> u32 {
+        self.moves
+    }
+
+    /// Whether dialog, popover or menu `id` is open.
+    pub fn is_open(&self, id: NodeId) -> bool {
+        self.open.iter().any(|o| o.overlay == id)
+    }
+
+    /// The dialog that is open, the last one opened: nothing outside it can be used.
+    pub fn modal(&self, tree: &Tree) -> Option<NodeId> {
+        self.open_overlays().rev().find(|id| {
+            tree.overlay(*id)
+                .is_some_and(|o| o.kind == OverlayKind::Dialog)
+        })
+    }
+
+    /// Whether node `id` of `tree` cannot be used, because a dialog it is not in is open: it takes
+    /// no focus, no press and no key, and is not there for assistive technology.
+    pub fn is_inert(&self, tree: &Tree, id: NodeId) -> bool {
+        self.modal(tree)
+            .is_some_and(|d| !crate::behaviour::within(tree, id, |n| n == d))
     }
 
     /// What control `node` shows and submits: its state, except that a select whose value
@@ -1164,9 +1441,14 @@ impl Controls {
         hidden.is_empty() || !crate::behaviour::within(tree, id, |n| hidden.contains(&n))
     }
 
-    /// Whether node `id` of `tree` can take the focus now: it is [`focusable`], and shown.
+    /// Whether node `id` of `tree` can take the focus now: it is [`focusable`], shown and not
+    /// [inert](Self::is_inert). A dialog or menu that is open can too, though it is not among those
+    /// the user goes through ([`Controls::focus_order`]): it has the focus when nothing in it can.
     pub fn can_focus(&self, tree: &Tree, id: NodeId) -> bool {
-        focusable(tree, id) && self.is_shown(tree, id)
+        let overlay = tree
+            .overlay(id)
+            .is_some_and(|o| o.kind != OverlayKind::Popover);
+        (focusable(tree, id) || overlay) && self.is_shown(tree, id) && !self.is_inert(tree, id)
     }
 
     /// The nodes of `tree` that can take the focus now, in tree order: the order it moves in. A
@@ -1174,7 +1456,7 @@ impl Controls {
     /// keyboard, follows from how it is laid out, and is its reader's to say.
     pub fn focus_order(&self, tree: &Tree) -> Vec<NodeId> {
         crate::behaviour::walk(tree, &self.hidden(tree))
-            .filter(|(id, _, _, shown)| *shown && focusable(tree, *id))
+            .filter(|(id, _, _, shown)| *shown && focusable(tree, *id) && !self.is_inert(tree, *id))
             .map(|(id, ..)| id)
             .collect()
     }
@@ -1216,6 +1498,28 @@ impl Controls {
         action: Action,
         limits: &Limits,
     ) -> Result<Vec<Event>, ControlError> {
+        // A press outside a dialog is one of the pointer, and what is under it does nothing.
+        if let Some(node) = action.node()
+            && !matches!(action, Action::Press(_) | Action::Dismiss(_))
+            && self.is_inert(tree, node)
+        {
+            return Err(match tree.get(node) {
+                Some(_) => ControlError::Inert(node),
+                None => ControlError::NoSuchNode(node),
+            });
+        }
+        self.act_late(tree, action, limits)
+    }
+
+    /// [`Controls::act`] for what the user did before the page ran, and what waited for it
+    /// ([`ControlError::NotRunning`]): a dialog that opened since does not take it back. Whoever
+    /// kept it had it past [`Controls::act`], or [`Controls::is_inert`], when the user did it.
+    pub fn act_late(
+        &mut self,
+        tree: &Tree,
+        action: Action,
+        limits: &Limits,
+    ) -> Result<Vec<Event>, ControlError> {
         if self.phase == Phase::Waiting {
             return self.act_waiting(tree, action, limits);
         }
@@ -1234,7 +1538,9 @@ impl Controls {
             Action::Activate(node) | Action::Enter(node) => {
                 let sends = match &action {
                     Action::Activate(_) => tree.get(*node).is_some_and(|n| {
-                        n.kind() == NodeKind::Known(Element::Button) || takes_clicks(n)
+                        takes_clicks(n)
+                            || n.props().submits() == Some(true)
+                                && n.kind() == NodeKind::Known(Element::Button)
                     }),
                     _ => submitter(tree, *node).is_some(),
                 };
@@ -1323,11 +1629,105 @@ impl Controls {
                 Ok(Vec::new())
             }
             Action::Edit { node, text } => self.edit(tree, node, text, limits),
-            Action::Enter(node) => self.enter(tree, node, limits),
-            Action::Toggle(node) => self.toggle(tree, node),
+            Action::Enter(node) => {
+                let by = submitter(tree, node);
+                let events = self.enter(tree, node, limits)?;
+                let submits = events.iter().any(|e| matches!(e, Event::Submit { .. }));
+                Ok(self.used(tree, by.filter(|_| submits), events))
+            }
+            Action::Toggle(node) => {
+                let events = self.toggle(tree, node, limits)?;
+                Ok(self.used(tree, Some(node), events))
+            }
             Action::Choose { node, value } => self.choose(tree, node, value),
-            Action::Activate(node) => self.activate(tree, node, limits),
+            Action::Activate(node) => {
+                let events = self.activate(tree, node, limits)?;
+                Ok(self.used(tree, Some(node), events))
+            }
+            Action::Press(node) => Ok(self.press(tree, node)),
+            Action::Dismiss(node) => {
+                if !self.is_open(node) {
+                    return Err(ControlError::NotOpen(node));
+                }
+                if self.must_answer(tree, node) {
+                    return Err(ControlError::MustAnswer(node));
+                }
+                let closed = self.turn_off(tree, node, By::User).into_iter().collect();
+                Ok(self.after(tree, closed))
+            }
         }
+    }
+
+    /// What the page hears after the user used `node` of `tree`, which sent `events`: the overlays
+    /// that closes close, and the rest follows ([`Controls::settle`]). A button that `closes` closes
+    /// the overlay it is in, and an item of a menu the menu, with the one that was opened from;
+    /// but for an item that opens a menu.
+    fn used(&mut self, tree: &Tree, node: Option<NodeId>, events: Vec<Event>) -> Vec<Event> {
+        let mut events = events;
+        if let Some(node) = node {
+            let props = tree.get(node).map(|n| n.props());
+            if props.and_then(|p| p.closes()) == Some(true)
+                && let Some(around) = overlay_around(tree, node)
+            {
+                events.extend(self.turn_off(tree, around, By::User));
+            }
+            let opens_menu = tree
+                .toggled(node)
+                .and_then(|t| tree.overlay(t))
+                .is_some_and(|o| o.kind == OverlayKind::Menu);
+            let mut menu = menu_around(tree, node).filter(|_| !opens_menu);
+            while let Some(id) = menu {
+                events.extend(self.turn_off(tree, id, By::User));
+                menu = tree
+                    .overlay(id)
+                    .and_then(|o| menu_around(tree, o.opener))
+                    .filter(|above| self.is_open(*above) && *above != id);
+            }
+        }
+        self.after(tree, events)
+    }
+
+    /// What the page hears of an action that sent `events`, once all that follows from it did
+    /// ([`Controls::settle`]).
+    fn after(&mut self, tree: &Tree, events: Vec<Event>) -> Vec<Event> {
+        let Settled { mut left, closed } = self.settle(tree, By::User);
+        left.extend(events);
+        left.extend(closed);
+        left
+    }
+
+    /// The popovers and menus the press of the pointer on `node` is outside of close: not those it
+    /// is in, nor those they were opened from, nor one whose own disclosure is pressed, which closes
+    /// it.
+    fn press(&mut self, tree: &Tree, node: Option<NodeId>) -> Vec<Event> {
+        let mut stay = node.map(|n| chain(tree, n)).unwrap_or_default();
+        stay.extend(node.and_then(|node| {
+            tree.toggles()
+                .find(|(d, _)| crate::behaviour::within(tree, node, |n| n == *d))
+                .map(|(_, target)| target)
+        }));
+        let closed = self.close_but(tree, &stay);
+        self.after(tree, closed)
+    }
+
+    /// Closes every popover and menu that is open and not one of `stay`.
+    fn close_but(&mut self, tree: &Tree, stay: &BTreeSet<NodeId>) -> Vec<Event> {
+        // Those in an inert part of the page stay as they are, as everything in it does.
+        let close: Vec<NodeId> = self
+            .open_overlays()
+            .rev()
+            .filter(|id| {
+                !stay.contains(id)
+                    && !self.is_inert(tree, *id)
+                    && tree
+                        .overlay(*id)
+                        .is_some_and(|o| o.kind != OverlayKind::Dialog)
+            })
+            .collect();
+        close
+            .into_iter()
+            .filter_map(|id| self.turn_off(tree, id, By::User))
+            .collect()
     }
 
     /// A text control the user can type into, or why not.
@@ -1499,7 +1899,12 @@ impl Controls {
         Ok(events)
     }
 
-    fn toggle(&mut self, tree: &Tree, node: NodeId) -> Result<Vec<Event>, ControlError> {
+    fn toggle(
+        &mut self,
+        tree: &Tree,
+        node: NodeId,
+        limits: &Limits,
+    ) -> Result<Vec<Event>, ControlError> {
         let n = tree.get(node).ok_or(ControlError::NoSuchNode(node))?;
         if !ControlKind::of(n.kind()).is_some_and(ControlKind::is_on_off) {
             return Err(ControlError::WrongKind(node));
@@ -1510,14 +1915,42 @@ impl Controls {
         let told = reports_change(tree, node);
         let c = self
             .controls
-            .get_mut(&node)
+            .get(&node)
             .ok_or(ControlError::NoSuchNode(node))?;
-        c.edits = c
+        let on = !c.value.checked().unwrap_or(false);
+        let edits = c
             .edits
             .checked_add(1)
             .ok_or(ControlError::TooManyEdits(node))?;
-        c.value = ControlValue::Checked(!c.value.checked().unwrap_or(false));
         let mut events = Vec::new();
+        if on
+            && let Some((id, o)) = tree
+                .toggled(node)
+                .and_then(|t| tree.overlay(t).map(|o| (t, o)))
+        {
+            if o.kind != OverlayKind::Dialog && !self.is_shown(tree, o.anchor) {
+                return Err(ControlError::NoAnchor(node));
+            }
+            // The popovers and menus it is not opened from close first.
+            let mut stay = chain(tree, node);
+            stay.extend(chain(tree, id));
+            let open = self.open_overlays();
+            let staying = open.filter(|id| {
+                stay.contains(id)
+                    || tree
+                        .overlay(*id)
+                        .is_some_and(|o| o.kind == OverlayKind::Dialog)
+            });
+            if staying.count() >= limits.max_open_overlays {
+                return Err(ControlError::TooManyOpen(node));
+            }
+            events = self.close_but(tree, &stay);
+        }
+        let Some(c) = self.controls.get_mut(&node) else {
+            return Err(ControlError::NoSuchNode(node));
+        };
+        c.edits = edits;
+        c.value = ControlValue::Checked(on);
         if told {
             events.push(Event::Change {
                 node,
@@ -1525,14 +1958,6 @@ impl Controls {
                 value: c.value.clone(),
             });
             self.told(node);
-        }
-        // What was hidden cannot keep the focus: the user is done with an input in it.
-        if let Some(f) = self.focus.node()
-            && !self.is_shown(tree, f)
-        {
-            let left = self.leave(tree);
-            events.splice(0..0, left);
-            self.focus = Focus::None;
         }
         Ok(events)
     }
@@ -1606,7 +2031,7 @@ impl Controls {
                 })
             }
             kind if ControlKind::of(kind).is_some_and(ControlKind::is_on_off) => {
-                self.toggle(tree, node)
+                self.toggle(tree, node, limits)
             }
             _ if takes_clicks(n) => Ok(vec![Event::Click { node }]),
             _ => Ok(Vec::new()),
@@ -1834,12 +2259,16 @@ fn submitter_in(tree: &Tree, form: NodeId) -> Option<NodeId> {
 /// | `change` | the node is another control the user can use, for a disclosure one that asks for reports, its state one of its own (no disabled option), its count no lower than the tree's |
 /// | `submit` | the node is a form with a submitting button that is neither disabled nor pending |
 /// | `viewport` | the node is a list that has every row asked for, first to last, and they are no more than a list holds at once ([`Limits::max_list_rows`]) |
+/// | `timer` | always: it is about no node, and the page knows which of its timers run |
 ///
 /// A submit comes back with every named control the form has in `tree`, in order, under the name
 /// it has there: in the state the event gives it, or, where it gives none, one with a lower
 /// count or one the control cannot be in, the state the tree holds.
 pub fn taken(tree: &Tree, event: Event) -> Option<Event> {
-    let props = tree.get(event.node())?.props();
+    let Some(node) = event.node() else {
+        return Some(event);
+    };
+    let props = tree.get(node)?.props();
     let usable = props.disabled() != Some(true) && props.read_only() != Some(true);
     match event {
         Event::Click { node } => {
@@ -1910,6 +2339,7 @@ pub fn taken(tree: &Tree, event: Event) -> Option<Event> {
                 && rows.count() as usize <= Limits::DEFAULT.max_list_rows;
             has.then_some(Event::Viewport { node, rows })
         }
+        Event::Timer { .. } => Some(event),
         Event::Unknown { .. } => None,
     }
 }

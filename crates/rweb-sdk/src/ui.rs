@@ -24,14 +24,19 @@
 //!   ([`Div::hover`] and the like), a button that shows and hides another node
 //!   ([`disclosure`]), how long a text input waits before it reports ([`Div::quiet_time`]),
 //!   and the key that activates a node ([`Div::shortcut`]);
+//! - [`dialog`], [`popover`] and [`menu`] are shown over the page while the [`disclosure`] that
+//!   names them is open. The browser opens, places, walks and closes them, and minds the focus;
+//!   the page is told only if it asks (`docs/VIEW.md`, section 18). It shows a [`Div::tooltip`] by
+//!   itself too;
 //! - [`Window::use_keyed_state`] keeps an [`Entity`] per key across renders;
 //! - [`Entity::read`] and [`Entity::update`] reach its value; [`Context::notify`] asks for a
 //!   render;
 //! - [`App::spawn`] starts an async task; a detached task waits in the app for the embedder,
 //!   which takes it with [`App::take_spawned`] and drives it on its own executor.
 //!
-//! A page has exactly this surface, and nothing else from a UI toolkit: no timers, no
-//! clipboard, no URL opening. Those are capabilities.
+//! A page has exactly this surface, and nothing else from a UI toolkit: no clipboard and no URL
+//! opening, which are capabilities ([`crate::caps`]), and no clock of its own: the browser calls
+//! it again after a time ([`crate::timer`]).
 
 use std::any::Any;
 use std::cell::{Cell, Ref, RefCell};
@@ -44,6 +49,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use rweb_view::vocab::State;
+pub use rweb_view::vocab::{Side, SideAlign};
 
 use crate::scene::Color;
 
@@ -462,6 +468,12 @@ pub enum Kind {
     Row,
     /// What a list says of the rows it does not hold.
     ListRest,
+    /// What is shown over the page, and answered before the rest of it is used.
+    Dialog,
+    /// What is shown over the page beside a node.
+    Popover,
+    /// A popover of items, walked with the keys.
+    Menu,
 }
 
 impl Kind {
@@ -503,6 +515,8 @@ pub(crate) struct ControlProps {
     pub(crate) states: Vec<(State, StateStyle)>,
     /// The key that activates any element that takes a press, a box too.
     pub(crate) shortcut: Option<String>,
+    /// What the browser shows beside any element that takes a press, a box too.
+    pub(crate) tooltip: Option<String>,
     /// A scroll container scrolls from side to side.
     pub(crate) horizontal: bool,
     /// The most a scroll container is high, in pixels.
@@ -513,6 +527,14 @@ pub(crate) struct ControlProps {
     pub(crate) index: Option<u32>,
     /// Where a list's other rows are, and what that link says.
     pub(crate) more: Option<(String, String)>,
+    /// The id of the node a popover or menu is beside, where of it, and along it.
+    pub(crate) anchor: Option<String>,
+    pub(crate) side: Option<Side>,
+    pub(crate) side_align: Option<SideAlign>,
+    /// A dialog that Escape does not close.
+    pub(crate) must_answer: bool,
+    /// A button that closes the dialog, popover or menu it is in.
+    pub(crate) closes: bool,
 }
 
 /// A box: children, an id, a label, a click handler and styles; or a control, with its
@@ -757,6 +779,33 @@ pub fn list_rest() -> Div {
     control(Kind::ListRest, "div")
 }
 
+/// A dialog: shown over the page, in its middle, while the [`disclosure`] that names its id is
+/// open, and nothing else of the page can be used meanwhile. The focus goes to the first thing in
+/// it that takes it, stays inside, and goes back when the dialog closes: with Escape, unless it
+/// must be answered ([`Div::must_answer`]), with a button that closes it ([`Div::closes`]), or
+/// when the page renders the disclosure closed. Name it: [`Div::aria_label`].
+///
+/// A browser that does not know dialogs shows it where it is in the page, as whatever else a
+/// disclosure shows and hides.
+pub fn dialog() -> Div {
+    control(Kind::Dialog, "v_flex")
+}
+
+/// A popover: shown over the page beside what opens it, or its [`Div::anchor`], while the
+/// [`disclosure`] that names its id is open. The browser places it ([`Div::side`]), and closes it
+/// on Escape, on a press outside it, and when what it is beside goes out of sight. The page can
+/// be used meanwhile, and the focus stays where it is. Otherwise as a [`dialog`].
+pub fn popover() -> Div {
+    control(Kind::Popover, "v_flex")
+}
+
+/// A menu: a [`popover`] whose children the focus goes to and the arrows, Home, End and first
+/// letters walk: buttons, links, checkboxes, and disclosures that open a dialog or one menu more.
+/// Activating one closes it.
+pub fn menu() -> Div {
+    control(Kind::Menu, "v_flex")
+}
+
 macro_rules! styles {
     ($($name:ident),* $(,)?) => {
         $(
@@ -900,6 +949,41 @@ impl Div {
         self
     }
 
+    /// The dialog is answered with what is in it: Escape does not close it, and the page says
+    /// how it can be left. The browser's own ways out of the page stay.
+    pub fn must_answer(mut self) -> Div {
+        self.control.must_answer = true;
+        self
+    }
+
+    /// The button closes the [`dialog`], [`popover`] or [`menu`] it is in when it is activated,
+    /// whatever else it does ([`Div::on_click`], [`Div::submit`]). One that does nothing else
+    /// tells the page nothing.
+    pub fn closes(mut self) -> Div {
+        self.control.closes = true;
+        self
+    }
+
+    /// The id of the element a [`popover`] or [`menu`] is beside, when that is not the
+    /// [`disclosure`] that opens it.
+    pub fn anchor(mut self, id: impl Into<String>) -> Div {
+        self.control.anchor = Some(id.into());
+        self
+    }
+
+    /// Which side of its anchor a [`popover`] or [`menu`] is on, where there is room: below it
+    /// otherwise.
+    pub fn side(mut self, side: Side) -> Div {
+        self.control.side = Some(side);
+        self
+    }
+
+    /// Where along that side a [`popover`] or [`menu`] is: at its start otherwise.
+    pub fn side_align(mut self, align: SideAlign) -> Div {
+        self.control.side_align = Some(align);
+        self
+    }
+
     /// How its look differs while the pointer is over it, such as
     /// `.hover(|s| s.bg(rgb(0xeeeeee)))`. The browser applies it, and the page is not told.
     pub fn hover(self, style: impl FnOnce(StateStyle) -> StateStyle) -> Div {
@@ -936,6 +1020,15 @@ impl Div {
     /// [`rweb_view::vocab::RESERVED_KEYS`] is not drawn.
     pub fn shortcut(mut self, key: impl Into<String>) -> Div {
         self.control.shortcut = Some(key.into());
+        self
+    }
+
+    /// A few words on what it does, shown beside it once the pointer rests on it, or while it has the
+    /// keyboard focus and the browser shows it. On a button, a [`disclosure`], a [`link_box`], a box
+    /// with a click handler, a checkbox or a switch; any other element says nothing with it. No
+    /// place for what the user has to know: a reader of an older browser does not see it.
+    pub fn tooltip(mut self, says: impl Into<String>) -> Div {
+        self.control.tooltip = Some(says.into());
         self
     }
 

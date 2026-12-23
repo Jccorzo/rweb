@@ -9,7 +9,7 @@ import type { Desc } from "./build.js";
 import { Refusal, RequestError, SiteError } from "./errors.js";
 import type { ControlState, SubmitField, ViewEvent } from "./events.js";
 import { Inbox, type Queued } from "./inbox.js";
-import { DEFAULT_LIMITS, DEFAULT_PAGE_LIMITS, type Limits, type PageLimits } from "./limits.js";
+import { DEFAULT_LIMITS, DEFAULT_PAGE_LIMITS, TIMERS, type Limits, type PageLimits } from "./limits.js";
 import { editsOf, Producer } from "./producer.js";
 import type { Capability } from "./protocol.js";
 import { batchRecord, ENDED, logRecord, readOutcome, readStored, requestRecord, type Command, type InputItem } from "./records.js";
@@ -79,6 +79,13 @@ export interface ViewportEvent extends EventBase {
   readonly last: number;
 }
 
+/** The time of a timer came that the page started (`HandlerContext.timer`). */
+export interface TimerEvent {
+  readonly type: "timer";
+  /** The name it was started with. */
+  readonly name: string;
+}
+
 /** The origin's key-value store, in the browser. Needs the capability `OriginKvStore`. */
 export interface OriginStore {
   get(key: string): Promise<string | undefined>;
@@ -107,18 +114,28 @@ export interface HandlerContext<S> {
   /** Asks the browser to go to `target`: a path of this origin or an `https:` URL. Needs the capability `Navigator`. */
   navigate(target: string): Promise<void>;
   readonly store: OriginStore;
+  /**
+   * Has the browser call the page again in `ms` milliseconds, or with `repeat` every time as many
+   * pass: the page's `on.timer[name]` handles it. A page has one timer of each name (starting it
+   * again starts it over), at most `TIMERS.max` at once, and none shorter than `TIMERS.shortest`.
+   * One that is out of sight is not called: what came meanwhile comes once when it is shown again.
+   */
+  timer(name: string, ms: number, options?: { readonly repeat?: boolean }): void;
+  /** Stops the timer `name`, if it runs. It is not handled any more, also when its time came already. */
+  stopTimer(name: string): void;
 }
 
 /** Takes the page's state and an event and gives the next state. The state it was given stays as it was. */
 export type Handler<S, E> = (state: S, event: E, ctx: HandlerContext<S>) => S | Promise<S>;
 
-/** A page's handlers: for each kind of event, by the `key` of the node it is about. */
+/** A page's handlers: for each kind of event, by the `key` of the node it is about, or a timer's name. */
 export interface Handlers<S> {
   readonly click?: Readonly<Record<string, Handler<S, ClickEvent>>>;
   readonly value?: Readonly<Record<string, Handler<S, ValueEvent>>>;
   readonly change?: Readonly<Record<string, Handler<S, ChangeEvent>>>;
   readonly submit?: Readonly<Record<string, Handler<S, SubmitEvent>>>;
   readonly viewport?: Readonly<Record<string, Handler<S, ViewportEvent>>>;
+  readonly timer?: Readonly<Record<string, Handler<S, TimerEvent>>>;
 }
 
 /** What a page that watches something here begins with. */
@@ -192,11 +209,18 @@ interface Job {
 /** A request to the browser that waits for its answer, kept as its record: a browser that lost it gets it again. */
 interface Waiting {
   readonly record: Uint8Array;
-  readonly job: Job;
+  /** The handler that waits for the answer; none waits for a timer. */
+  readonly job: Job | undefined;
   /** Where it is: to go down for the first time, to go down again, or down. */
   at: "new" | "again" | "sent";
   answer(outcome: number, body: Uint8Array): void;
   end(): void;
+}
+
+/** A timer that runs: the request that started it, and whether it comes more than once. */
+interface Timer {
+  readonly number: number;
+  readonly repeats: boolean;
 }
 
 /** Whether the page follows something here. */
@@ -255,6 +279,8 @@ export class PageRun<S> {
   /** The events that wait for the handler that runs. */
   private readonly inbox = new Inbox();
   private readonly requests = new Map<number, Waiting>();
+  /** The timers that run, by name: until one is stopped, has been handled for the last time, or was refused. */
+  private readonly timers = new Map<string, Timer>();
   private lastRequest = 0;
   private logs: Uint8Array[] = [];
   private logsLost = 0;
@@ -326,7 +352,11 @@ export class PageRun<S> {
     if (opened !== undefined && this.life.is === "running") this.work(request, (ctx) => opened(this.state, ctx));
   }
 
-  /** Takes in what an events request brought: the events in order, as they would have waited. */
+  /**
+   * Takes in what an events request brought: the events in order, as they would have waited. The
+   * answers go first: a handler that waits for one goes on after this, and a timer that is done is
+   * over here when its last event was handled, not when the browser says so.
+   */
   input(items: readonly InputItem[], request: PageRequest): void {
     this.asker = request;
     const came = new Inbox();
@@ -421,6 +451,7 @@ export class PageRun<S> {
     this.asked = 0;
     const waiting = [...this.requests.values()];
     this.requests.clear();
+    this.timers.clear();
     for (const r of waiting) r.end();
     this.aborter.abort(new RequestError("page_ended", "the page ended"));
     this.changed();
@@ -545,6 +576,15 @@ export class PageRun<S> {
    * the browser's alone, and the page writes over nothing it was not told.
    */
   private handle({ event, request }: Queued): void {
+    if (event.event === "timer") {
+      const name = this.timerOf(event.timer);
+      if (name === undefined) return;
+      if (!this.timers.get(name)!.repeats) this.timers.delete(name);
+      // It was not started without one.
+      const handler = this.timerHandler(name)!;
+      this.work(request, (ctx) => handler(this.state, { type: "timer", name }, ctx));
+      return;
+    }
     const tree = this.producer.tree;
     const key = str(tree.get(event.node)!, "key");
     const on = this.page.on ?? {};
@@ -618,7 +658,7 @@ export class PageRun<S> {
   }
 
   private contextFor(job: Job): HandlerContext<S> {
-    const ask = (command: Command) => this.ask(job, command);
+    const ask = (command: Parameters<typeof this.ask>[1]) => this.ask(job, command);
     const { context, aborter } = this;
     return {
       page: context,
@@ -644,33 +684,21 @@ export class PageRun<S> {
         set: (key, value) => optional(ask({ command: "store_set", key, value }).then(() => undefined)),
         remove: (key) => optional(ask({ command: "store_remove", key }).then(() => undefined)),
       },
+      timer: (name, ms, options) => this.startTimer(name, ms, options?.repeat ?? false),
+      stopTimer: (name) => this.stopTimer(name),
     };
   }
 
   // ---- requests to the browser ------------------------------------------------------------
 
-  private ask(job: Job, command: Command): Promise<Uint8Array> {
+  private ask(job: Job, command: Exclude<Command, { command: "start_timer" | "stop_timer" }>): Promise<Uint8Array> {
     return new Promise((resolve, reject) => {
       if (this.life.is === "over") throw new RequestError("page_ended", "the page ended");
       const needs = COMMANDS[command.command].capability;
       if (!(this.page.capabilities ?? []).includes(needs)) {
         throw new RequestError("not_sent", `the page at ${this.page.route} does not list the capability ${needs}, which ${command.command} needs`);
       }
-      if (this.requests.size >= this.bounds.maxRequests) {
-        throw new RequestError("too_many", `${this.requests.size} requests wait for the browser, which is as many as may`);
-      }
-      const number = this.lastRequest + 1;
-      const record = requestRecord(number, command);
-      if (record.length > OUTPUT_ROOM + this.limits.maxBatchBytes || this.queued + record.length > this.bounds.maxQueuedBytes) {
-        throw new RequestError("too_many", `the requests that wait for the browser would hold more than ${this.bounds.maxQueuedBytes} bytes`);
-      }
-      this.lastRequest = number;
-      this.asked += record.length;
-      job.waiting += 1;
-      this.requests.set(number, {
-        record,
-        job,
-        at: "new",
+      this.send(command, job, {
         answer: (outcome, body) => {
           const o = readOutcome(outcome, body);
           if (o.ok) resolve(o.body);
@@ -678,8 +706,25 @@ export class PageRun<S> {
         },
         end: () => reject(new RequestError("page_ended", "the page ended before the browser answered")),
       });
-      this.changed();
     });
+  }
+
+  /** Puts a request of `command` among those that wait for the browser, and gives its number. */
+  private send(command: Command, job: Job | undefined, then: Pick<Waiting, "answer" | "end">): number {
+    if (this.requests.size >= this.bounds.maxRequests) {
+      throw new RequestError("too_many", `${this.requests.size} requests wait for the browser, which is as many as may`);
+    }
+    const number = this.lastRequest + 1;
+    const record = requestRecord(number, command);
+    if (record.length > OUTPUT_ROOM + this.limits.maxBatchBytes || this.queued + record.length > this.bounds.maxQueuedBytes) {
+      throw new RequestError("too_many", `the requests that wait for the browser would hold more than ${this.bounds.maxQueuedBytes} bytes`);
+    }
+    this.lastRequest = number;
+    this.asked += record.length;
+    if (job !== undefined) job.waiting += 1;
+    this.requests.set(number, { record, job, at: "new", ...then });
+    this.changed();
+    return number;
   }
 
   /** The browser answered request `number`. An answer to none that waits for one is dropped. */
@@ -688,20 +733,70 @@ export class PageRun<S> {
     if (waiting === undefined || waiting.at === "new") return;
     this.requests.delete(number);
     this.asked -= waiting.record.length;
-    waiting.job.waiting -= 1;
-    waiting.job.request = request;
+    if (waiting.job !== undefined) {
+      waiting.job.waiting -= 1;
+      waiting.job.request = request;
+    }
     waiting.answer(outcome, body.slice());
+  }
+
+  // ---- timers -----------------------------------------------------------------------------
+
+  private startTimer(name: string, ms: number, repeats: boolean): void {
+    if (this.life.is === "over") return;
+    if (this.timerHandler(name) === undefined) throw new SiteError(`the page at ${this.page.route} has no timer handler named \`${name}\``);
+    if (!(ms >= 0)) throw new SiteError(`${ms} milliseconds is no time to wait`);
+    this.stopTimer(name);
+    if (this.timers.size >= TIMERS.max) throw new RequestError("too_many", `${this.timers.size} timers run, which is as many as may`);
+    const afterMs = Math.min(Math.max(Math.ceil(ms), TIMERS.shortest), 0xffff_ffff);
+    const number = this.send({ command: "start_timer", afterMs, repeats }, undefined, {
+      // Done as it should be, it was stopped, or its event came first: that one ends it here.
+      answer: (outcome, body) => {
+        const o = readOutcome(outcome, body);
+        if (o.ok) return;
+        if (this.timers.get(name)?.number === number) this.timers.delete(name);
+        this.options.note?.("timer", `the timer \`${name}\` of the page at ${this.page.route} does not run: ${o.message} (said once per page)`);
+      },
+      end: () => {},
+    });
+    this.timers.set(name, { number, repeats });
+  }
+
+  private stopTimer(name: string): void {
+    const timer = this.timers.get(name);
+    if (timer === undefined) return;
+    this.timers.delete(name);
+    const start = this.requests.get(timer.number);
+    if (start?.at === "new") {
+      // The browser never heard of it.
+      this.requests.delete(timer.number);
+      this.asked -= start.record.length;
+      return;
+    }
+    this.send({ command: "stop_timer", timer: timer.number }, undefined, { answer: () => {}, end: () => {} });
+  }
+
+  /** The name of the timer that request `number` started, while it runs. */
+  private timerOf(number: number): string | undefined {
+    for (const [name, timer] of this.timers) if (timer.number === number) return name;
+    return undefined;
+  }
+
+  private timerHandler(name: string): Handler<S, TimerEvent> | undefined {
+    const timers = this.page.on?.timer;
+    return timers !== undefined && Object.hasOwn(timers, name) ? timers[name] : undefined;
   }
 
   // ---- what the view takes ----------------------------------------------------------------
 
   /**
-   * Whether the view as it is takes `event`: its node is there and is one the user can do that
-   * to now. The browser may have drawn an older view when the user acted, and a client may say
+   * Whether the page as it is takes `event`: its timer runs, or its node is there and is one the
+   * user can do that to now. The browser may have drawn an older view when the user acted, and a client may say
    * anything, so an event the view does not take is dropped, never an error.
    */
   private takes(event: ViewEvent): boolean {
     if (!this.refresh()) return false;
+    if (event.event === "timer") return this.timerOf(event.timer) !== undefined;
     const tree = this.producer.tree;
     const node = tree.get(event.node);
     if (node === undefined) return false;

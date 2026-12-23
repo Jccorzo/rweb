@@ -74,7 +74,10 @@ export type Command =
   | { readonly command: "navigate"; readonly target: string }
   | { readonly command: "store_get"; readonly key: string }
   | { readonly command: "store_set"; readonly key: string; readonly value: string }
-  | { readonly command: "store_remove"; readonly key: string };
+  | { readonly command: "store_remove"; readonly key: string }
+  | { readonly command: "start_timer"; readonly afterMs: number; readonly repeats: boolean }
+  /** `timer` is the number of the request that started it. */
+  | { readonly command: "stop_timer"; readonly timer: number };
 
 function record(tag: number, payload: Uint8Array): Uint8Array {
   return new ByteWriter(payload.length + 8).uleb(tag).uleb(payload.length).bytes(payload).finish();
@@ -96,6 +99,12 @@ export function requestRecord(number: number, command: Command): Uint8Array {
       w.uleb(key.length).bytes(key).bytes(utf8(command.value));
       break;
     }
+    case "start_timer":
+      w.uleb(command.afterMs).uleb(command.repeats ? 1 : 0);
+      break;
+    case "stop_timer":
+      w.uleb(command.timer);
+      break;
   }
   return record(OUTPUT.request, w.finish());
 }

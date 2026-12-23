@@ -8,11 +8,13 @@
 #![allow(unexpected_cfgs)]
 
 use std::num::NonZeroU32;
+use std::time::Duration;
 
 use rweb::guest::{
     FirstFrameError, GuestFault, GuestPageDef, GuestRuntime, PageInput, first_frame,
 };
 use rweb::prelude::*;
+use rweb::timer::{Every, after, every};
 use rweb_view::guest::{Command, Input, Output, Response, Start, decode_output, encode_input};
 use rweb_view::vocab::Outcome;
 use rweb_view::{
@@ -793,4 +795,187 @@ fn a_page_that_waits_for_a_change_is_not_busy_but_watches() {
         );
         assert!(rt.watching() && !rt.busy(), "it waits for the next one");
     }
+}
+
+// ---- timers ---------------------------------------------------------------------------------
+
+#[derive(Default)]
+struct Ticking {
+    said: String,
+    every: Option<Every>,
+}
+
+/// A page that says what its timers did: one that comes once, and one that comes every second
+/// until it is stopped.
+#[page("/ticks")]
+pub fn ticks(window: &mut Window, cx: &mut App) -> Div {
+    let state = window.use_keyed_state("t", cx, |_, _| Ticking::default());
+    let said = state.read(cx).said.clone();
+    fn say(state: &Entity<Ticking>, cx: &mut AsyncApp, what: &str) {
+        state.update(cx, |s, cx| {
+            s.said += what;
+            cx.notify();
+        });
+    }
+    let (once, start, stop) = (state.clone(), state.clone(), state);
+    v_flex()
+        .id("root")
+        .child(div().id("said").child(said))
+        .child(div().id("once").on_click(move |_, _, cx| {
+            let state = once.clone();
+            cx.spawn(
+                async move |cx| match after(Duration::from_millis(1500)).await {
+                    Ok(()) => say(&state, cx, "once "),
+                    Err(why) => say(&state, cx, &format!("[{why}] ")),
+                },
+            )
+            .detach();
+        }))
+        .child(div().id("every").on_click(move |_, _, cx| {
+            let ticks = every(Duration::from_secs(1));
+            let state = start.clone();
+            state.update(cx, |s, _| s.every = Some(ticks.clone()));
+            cx.spawn(async move |cx| {
+                while ticks.next().await.is_ok() {
+                    say(&state, cx, "tick ");
+                }
+                say(&state, cx, "over ");
+            })
+            .detach();
+        }))
+        .child(
+            div()
+                .id("drop")
+                .on_click(|_, _, _| drop(every(Duration::from_secs(1)))),
+        )
+        .child(div().id("stop").on_click(move |_, _, cx| {
+            stop.update(cx, |s, _| {
+                if let Some(ticks) = s.every.take() {
+                    ticks.stop();
+                }
+            });
+        }))
+}
+
+/// A page of [`ticks`], with the tree a reader has of it.
+struct Ticks {
+    rt: GuestRuntime,
+    tree: Tree,
+}
+
+impl Ticks {
+    fn open() -> Self {
+        static PAGES: &[GuestPageDef] = &[__rweb_guest_page_ticks];
+        let mut rt = GuestRuntime::new(PAGES);
+        let mut tree = Tree::new();
+        let started = rt.start(&start_input("/ticks", "", Vec::new())).unwrap();
+        apply(&mut tree, &started);
+        Self { rt, tree }
+    }
+
+    /// The commands the page asks with after `input`.
+    fn gets(&mut self, input: &[Input]) -> Vec<Command> {
+        let out = apply(
+            &mut self.tree,
+            &self.rt.input(&encode_input(input)).unwrap(),
+        );
+        assert!(
+            !self.rt.busy(),
+            "it waits for its host, with no work of its own"
+        );
+        out.requests.into_iter().map(|r| r.command).collect()
+    }
+
+    fn clicks(&mut self, key: &str) -> Vec<Command> {
+        let node = node(&self.tree, key);
+        self.gets(&[Input::Events(encode_events(&[Event::Click { node }]))])
+    }
+
+    fn said(&self) -> String {
+        let said = self.tree.get(node(&self.tree, "said")).unwrap();
+        let text = said.children().first().and_then(|t| self.tree.get(*t));
+        text.and_then(|t| t.text()).unwrap_or_default().to_owned()
+    }
+}
+
+fn came(timer: u32) -> Input {
+    let timer = NonZeroU32::new(timer).unwrap();
+    Input::Events(encode_events(&[Event::Timer { timer }]))
+}
+
+fn answered(request: u32, outcome: Outcome) -> Input {
+    let request = NonZeroU32::new(request).unwrap();
+    Input::Response(Response::new(request, outcome, Vec::new()))
+}
+
+#[test]
+fn a_task_goes_on_when_its_timer_comes() {
+    let mut page = Ticks::open();
+    let asked = page.clicks("once");
+    let start = Command::StartTimer {
+        after_ms: 1500,
+        repeats: false,
+    };
+    assert_eq!(asked, [start]);
+    // Another's is nobody's.
+    page.gets(&[came(9)]);
+    assert_eq!(page.said(), "");
+    // The answer comes with the event, and there is nothing to stop.
+    let asked = page.gets(&[came(1), answered(1, Outcome::Ok)]);
+    assert_eq!((page.said().as_str(), asked), ("once ", vec![]));
+    page.gets(&[came(1)]);
+    assert_eq!(page.said(), "once ");
+}
+
+#[test]
+fn a_timer_that_repeats_comes_until_it_is_stopped() {
+    let mut page = Ticks::open();
+    let asked = page.clicks("every");
+    let start = Command::StartTimer {
+        after_ms: 1000,
+        repeats: true,
+    };
+    assert_eq!(asked, [start]);
+    page.gets(&[came(1)]);
+    page.gets(&[came(1)]);
+    assert_eq!(page.said(), "tick tick ");
+    let timer = NonZeroU32::MIN;
+    assert_eq!(page.clicks("stop"), [Command::StopTimer { timer }]);
+    assert_eq!(page.said(), "tick tick over ");
+    // A host that is behind says nothing new.
+    let asked = page.gets(&[came(1), answered(1, Outcome::Ok), answered(2, Outcome::Ok)]);
+    assert_eq!((page.said().as_str(), asked), ("tick tick over ", vec![]));
+}
+
+#[test]
+fn a_timer_nobody_holds_any_more_is_stopped() {
+    let mut page = Ticks::open();
+    let asked = page.clicks("drop");
+    let timer = NonZeroU32::MIN;
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[1], Command::StopTimer { timer });
+}
+
+#[test]
+fn each_task_waits_for_its_own_timer_and_ends_with_it() {
+    let mut page = Ticks::open();
+    page.clicks("every");
+    // The page's state holds another now; the task of the first still waits for the first.
+    page.clicks("every");
+    assert_eq!(page.clicks("stop").len(), 1);
+    page.gets(&[came(1)]);
+    assert_eq!(page.said(), "over tick ");
+    // A host that says it is over ends the task, with nothing to stop.
+    assert_eq!(page.gets(&[answered(1, Outcome::Ok)]), []);
+    assert_eq!(page.said(), "over tick over ");
+}
+
+#[test]
+fn a_host_that_runs_no_timer_is_told_of_by_its_error() {
+    let mut page = Ticks::open();
+    page.clicks("once");
+    assert_eq!(page.gets(&[answered(1, Outcome::Unsupported)]), []);
+    assert!(page.said().contains("only available"), "{}", page.said());
+    // Outside a page that runs there is none either: a first frame on the server asks for none.
+    assert!(poll_ready(after(Duration::from_secs(1))).is_err());
 }

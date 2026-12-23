@@ -119,7 +119,8 @@ module outside the set may run. Section 6 says what each host enforces.)
 The input of a call is one or more records. A host may deliver several in one call (the events
 and answers that queued while the guest was busy), in the order they happened; a text input's
 newest value, and the rows a long list needs, take the place of those that waited (`docs/VIEW.md`,
-section 14, "What waits to be sent"). It may put each event in an `events` record of its own, or
+section 14, "What waits to be sent"), and a timer's time that waits already is not said twice
+(section 4, timers). It may put each event in an `events` record of its own, or
 several in one: they mean the same. An `events` record that does not decode, or holds a submit
 past the format's bound, is not what a host sends: the guest gives up rather than let what the
 user did seem taken.
@@ -127,7 +128,7 @@ user did seem taken.
 | Tag | Record | Payload |
 |---|---|---|
 | 2 | `start` | the page (below); always alone, in the call of `rweb_start` |
-| 4 | `events` | view format event records: clicks, text inputs' values, changes of other controls, submits and the rows long lists need (`docs/VIEW.md`, section 2, events, and sections 14 and 16) |
+| 4 | `events` | view format event records: clicks, text inputs' values, changes of other controls, submits and the rows long lists need (`docs/VIEW.md`, section 2, events, and sections 14 and 16); and the times of the page's timers (section 4) |
 | 6 | `response` | `request` (an integer), `outcome` (an integer), then the body (the rest) |
 | 8 | `resync` | empty: the host refused the last batch; this call's output must hold a snapshot |
 
@@ -143,7 +144,8 @@ single-line input, an option it does not have or that is disabled); a `change` o
 no `report`, which the page did not ask to hear of; a `submit` of a form with no submitting button
 that is neither disabled nor pending; and a `viewport` of a node that is no `list`, or for a range
 the list cannot have: rows past its `total_rows`, more of them than a list holds at once
-(`max_list_rows`), or a first one after the last. A page may draw between two events of one call or
+(`max_list_rows`), or a first one after the last. So is a `timer` of a timer the page stopped, or
+never started. A page may draw between two events of one call or
 after the last: either way the output holds one batch. A `response` to a number the page did not
 ask, or that was answered already, is dropped.
 
@@ -222,6 +224,7 @@ are:
 | `clipboard_read` | `ClipboardRead` (and the user's yes) | the text |
 | `clipboard_write` | `ClipboardWrite` (and the user's yes) | empty |
 | `pick_file` | `FilePickerRead` (and the user's yes) | 0 (cancelled), or 1, the file's name (a string), then its text |
+| `start_timer`, `stop_timer` | nothing | empty; for `start_timer`, once the timer is done |
 
 All command tags are odd: a host that does not know a command answers it `unsupported` rather
 than refusing the output. A request for a command the host knows, needing a capability that is
@@ -243,6 +246,38 @@ each function's hash from its name and the guest module it offers (`docs/PROTOCO
 section 8), so a new module makes every page loaded before it stale on its next call. The
 desktop browser and the wasm shell also load the page again, once per module, and after that
 say the page is out of date (`rweb_host::guest::stale_step`, `docs/BROWSER.md`).
+
+### Timers
+
+A guest runs only while the host calls it. One that has something to do later asks to be called
+again: `start_timer` names a time in milliseconds, and whether the guest is to be called once
+that long from now or every time as many pass. Each time is a `timer` event, among the others in an
+`events` record. It is about no node: where they have the node's id, it has the number of the
+request that started the timer, which is the timer's name. The request is answered when the timer
+is done: `ok` right after the one event of a timer that runs once, or when `stop_timer` stops it.
+`stop_timer` is answered `ok` too, also when the timer was done already; no event of the timer
+comes after it, not even one that waited.
+
+- **At most 16 timers of a page run at once.** One more is answered `error`, at once, and the
+  others run on. They are no part of the requests waiting for an answer (section 6).
+- **The shortest time is 100 milliseconds**; a shorter one counts as that.
+- **A page that is behind is called once.** While a timer's event waits (the guest is busy, or its
+  server slow), its next time adds none. A timer that repeats is due a period after it was due, not
+  after the guest was called, so it does not drift; what it missed is not made up for.
+- **A page that is not shown is not called.** Time goes on, but nothing is due while the page's tab
+  is behind another. When it is shown again, each timer whose time came meanwhile comes, once, and
+  one that repeats goes on from there. A page that has to know how long it was away asks its
+  server. The desktop browser shows the page of the tab in front; an ordinary browser says itself
+  whether the document is visible.
+- **They end with the page**: a guest that stops has none.
+
+The host's clock counts them (`GuestHost::now`), and a host without one answers `error`. They need
+no capability: all a guest learns from one is that a time it chose passed, a tenth of a second at
+the least (`docs/SECURITY.md`).
+
+A page driven by its server has them too, the same way: its browser counts, and says when the time
+came in an ordinary events request (`docs/SERVER_DRIVEN.md`). A server that forgets a page its
+browser is quiet about forgets one that is out of sight, whatever its timers.
 
 ## 5. Lifecycle
 
@@ -343,6 +378,7 @@ by the rweb browser and the wasm shell alike):
 | output of one call | 16 MiB + 64 KiB (a whole batch and its requests) | the engine while the guest calls `output`, and the host again | the same (the worker while the guest calls `output`) |
 | requests in the output of one call | 64 | the host | the same |
 | requests waiting for their answer | 64 | the host | the same |
+| timers that run (section 4) | 16, none shorter than 100 milliseconds | the host (`rweb_view::guest::timer`) | the same; a page out of sight gets none |
 | queued event records | 64 (while the guest is busy, more clicks, changes and submits do nothing; an input's newest value, and the rows a list needs, take the place of the last ones waiting) | the host | the same; clicks made before the guest starts wait in a queue of the same size |
 | log lines of one call | 64, each cut at 4096 bytes | the host (`rweb_view::guest::log`) | the same (to the developer console) |
 | modules compiling at once | 1 per engine (one engine per browser process); the others wait their turn, first come first served | the engine | one per page |
@@ -353,7 +389,8 @@ The view format's limits (`docs/VIEW.md`, section 4) apply to every batch, and t
 runtime's bounds to every request (a body is bounded as the runtime bounds every response,
 `docs/RUNTIME.md`).
 
-A host reads no clock of its own: time is the engine's to measure.
+The time a call takes is the engine's to measure; the time of day, the user's quiet time and a
+page's timers are counted by the clock its embedder gives the host, and by no other.
 
 ## 7. Conformance vectors
 

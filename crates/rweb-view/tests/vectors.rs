@@ -424,8 +424,247 @@ insert 1 2 300
                 patch("the tree still takes patches", "set 2 text_color=#000000ff"),
             ],
         },
+        Source {
+            file: "14-overlays.json",
+            about: "Dialogs, popovers and menus (docs/VIEW.md, section 18), in the canonical order; then what a reader refuses: one that no disclosure toggles, an anchor that is not there, that two nodes are, that is a text, or that is the popover or in it, a popover in another dialog than what opens it, what is no item in a menu, a menu two menus down, one in a button, and more of them open than may be. Then the same page as a reader sees it that does not know the level: the same bytes with each of the level's elements and properties under a tag no level has; the last step shows the tree still takes patches.",
+            steps: vec![
+                Step {
+                    name: "a page that declares them",
+                    snapshot: true,
+                    canonical: true,
+                    input: Input::Ops(OVERLAYS),
+                },
+                patch("a dialog without a disclosure", "remove 2"),
+                patch(
+                    "a disclosure that toggles another node",
+                    "set 2 toggles=\"code\"",
+                ),
+                patch("an anchor that is not there", "set 20 anchor=\"gone\""),
+                patch("an anchor that goes", "remove 19"),
+                patch(
+                    "an anchor two nodes are",
+                    "create 40 box\nset 40 key=\"code\"\ninsert 1 0 40",
+                ),
+                patch(
+                    "an anchor without a box",
+                    "clear 19 key\nset 22 key=\"code\"",
+                ),
+                patch("an anchor that is the popover", "set 20 anchor=\"tip\""),
+                patch(
+                    "an anchor in the popover",
+                    "create 40 box\nset 40 key=\"in\"\ninsert 20 0 40\nset 20 anchor=\"in\"",
+                ),
+                patch("a popover apart from what opens it", "insert 3 0 20"),
+                patch("what opens a popover apart from it", "insert 3 0 18"),
+                patch(
+                    "a text input in a menu",
+                    "create 40 text_input fallback=box\ninsert 9 0 40",
+                ),
+                patch("a popover in a menu", "insert 9 0 20"),
+                patch("what opens a popover in a menu", "insert 9 0 18"),
+                patch(
+                    "what shows a box in a menu",
+                    "set 18 toggles=\"code\"\nset 14 toggles=\"page part\"\ncreate 40 box\nset 40 key=\"page part\"\ninsert 1 0 40\nremove 16\nremove 20",
+                ),
+                patch(
+                    "a menu two menus down",
+                    "create 40 disclosure fallback=box\nset 40 toggles=\"third\"\ninsert 16 0 40\ncreate 41 menu fallback=box\nset 41 key=\"third\"\ninsert 1 0 41",
+                ),
+                patch(
+                    "a dialog in a button",
+                    "create 40 dialog fallback=box\nset 40 key=\"in\"\ninsert 5 0 40",
+                ),
+                patch("another side", "set 20 side=left side_align=center"),
+                patch(
+                    "tooltips, one on a node that takes no press",
+                    "set 7 tooltip=\"What you can do\"\nset 1 tooltip=\"The page\"\nset 12 tooltip=\"\"",
+                ),
+                patch("one the page opens", "set 2 checked=true"),
+                Step {
+                    name: "more open than may be",
+                    snapshot: true,
+                    canonical: false,
+                    input: Input::Ops(TOO_MANY_OPEN),
+                },
+                patch(
+                    "a side a reader does not know is none",
+                    "set 20 side=x\"63\"",
+                ),
+                Step {
+                    name: "the page for a reader that does not know the level",
+                    snapshot: true,
+                    canonical: false,
+                    input: Input::Ops(OVERLAYS_UNKNOWN),
+                },
+                patch("the tree still takes patches", "set 3 padding_top=8px"),
+            ],
+        },
     ]
 }
+
+const OVERLAYS: &str = r#"
+create 1 box
+set 1 key="page" flow=column gap=8px
+root 1
+create 2 disclosure fallback=box
+set 2 toggles="ask"
+insert 1 0 2
+create 3 dialog fallback=box
+set 3 key="ask" must_answer=true
+insert 1 1 3
+create 4 text
+text 4 "Cancel the order?"
+insert 3 0 4
+create 5 button fallback=box
+set 5 key="yes" clickable=true closes=true tooltip="The order is not \"sent\"."
+insert 3 1 5
+create 6 text
+text 6 "Yes"
+insert 5 0 6
+create 7 disclosure fallback=box
+set 7 key="actions" report=edit toggles="menu"
+insert 1 2 7
+create 8 text
+text 8 "Actions"
+insert 7 0 8
+create 9 menu fallback=box
+set 9 key="menu" side_align=end
+insert 1 3 9
+create 10 button fallback=box
+set 10 clickable=true
+insert 9 0 10
+create 11 text
+text 11 "Edit"
+insert 10 0 11
+create 12 checkbox fallback=box
+set 12 tooltip="Keep it on top"
+insert 9 1 12
+create 13 text
+text 13 "Pin"
+insert 12 0 13
+create 14 disclosure fallback=box
+set 14 toggles="ways"
+insert 9 2 14
+create 15 text
+text 15 "Share"
+insert 14 0 15
+create 16 menu fallback=box
+set 16 key="ways" side=right
+insert 1 4 16
+create 17 text
+text 17 "By mail"
+insert 16 0 17
+create 18 disclosure fallback=box
+set 18 toggles="tip"
+insert 1 5 18
+create 19 text_input fallback=text
+set 19 key="code"
+insert 1 6 19
+create 20 popover fallback=box
+set 20 key="tip" anchor="code" side=top side_align=center
+insert 1 7 20
+create 22 text
+text 22 "Eight digits"
+insert 20 0 22
+"#;
+
+const OVERLAYS_UNKNOWN: &str = r#"
+create 1 box
+set 1 key="page" flow=column gap=8px
+root 1
+create 2 disclosure fallback=box
+set 2 toggles="ask"
+insert 1 0 2
+create 3 ?1028 fallback=box
+set 3 key="ask" ?1167=x"01"
+insert 1 1 3
+create 4 text
+text 4 "Cancel the order?"
+insert 3 0 4
+create 5 button fallback=box
+set 5 key="yes" clickable=true ?1169=x"01" ?1171=x"4f6e6365"
+insert 3 1 5
+create 6 text
+text 6 "Yes"
+insert 5 0 6
+create 7 disclosure fallback=box
+set 7 key="actions" report=edit toggles="menu"
+insert 1 2 7
+create 9 ?1030 fallback=box
+set 9 key="menu" ?1165=x"02"
+insert 1 3 9
+create 18 disclosure fallback=box
+set 18 toggles="tip"
+insert 1 4 18
+create 19 text_input fallback=text
+set 19 key="code"
+insert 1 5 19
+create 20 ?1029 fallback=box
+set 20 key="tip" ?1161=x"636f6465" ?1163=x"01" ?1165=x"01"
+insert 1 6 20
+create 22 text
+text 22 "Eight digits"
+insert 20 0 22
+"#;
+
+const TOO_MANY_OPEN: &str = r#"
+create 1 box
+root 1
+create 2 disclosure fallback=box
+set 2 checked=true toggles="a"
+insert 1 0 2
+create 3 disclosure fallback=box
+set 3 checked=true toggles="b"
+insert 1 1 3
+create 4 disclosure fallback=box
+set 4 checked=true toggles="c"
+insert 1 2 4
+create 5 disclosure fallback=box
+set 5 checked=true toggles="d"
+insert 1 3 5
+create 6 disclosure fallback=box
+set 6 checked=true toggles="e"
+insert 1 4 6
+create 7 disclosure fallback=box
+set 7 checked=true toggles="f"
+insert 1 5 7
+create 8 disclosure fallback=box
+set 8 checked=true toggles="g"
+insert 1 6 8
+create 9 disclosure fallback=box
+set 9 checked=true toggles="h"
+insert 1 7 9
+create 10 disclosure fallback=box
+set 10 checked=true toggles="i"
+insert 1 8 10
+create 11 dialog fallback=box
+set 11 key="a"
+insert 1 9 11
+create 12 popover fallback=box
+set 12 key="b"
+insert 1 10 12
+create 13 popover fallback=box
+set 13 key="c"
+insert 1 11 13
+create 14 popover fallback=box
+set 14 key="d"
+insert 1 12 14
+create 15 popover fallback=box
+set 15 key="e"
+insert 1 13 15
+create 16 popover fallback=box
+set 16 key="f"
+insert 1 14 16
+create 17 popover fallback=box
+set 17 key="g"
+insert 1 15 17
+create 18 popover fallback=box
+set 18 key="h"
+insert 1 16 18
+create 19 menu fallback=box
+set 19 key="i"
+insert 1 17 19
+"#;
 
 const BEHAVIOURS: &str = r#"
 create 1 box
@@ -716,7 +955,7 @@ fn events_vector() -> String {
         writeln!(
             out,
             "    {{ \"event\": \"{name}\", \"node\": {}, \"rest\": \"{rest}\", \"bytes\": \"{}\" }}{comma}",
-            e.node(),
+            e.node().unwrap(),
             hex(&encode_events(std::slice::from_ref(e)))
         )
         .unwrap();
@@ -813,13 +1052,13 @@ fn control_events_vector() -> String {
             Event::Value { edits, value, .. } => {
                 format!(
                     "\"event\": \"value\", \"node\": {}, \"edits\": {edits}, \"value\": {}",
-                    e.node(),
+                    e.node().unwrap(),
                     q(value)
                 )
             }
             Event::Change { edits, value, .. } => format!(
                 "\"event\": \"change\", \"node\": {}, \"edits\": {edits}, \"state\": {}",
-                e.node(),
+                e.node().unwrap(),
                 state_json(value)
             ),
             Event::Submit { fields, .. } => {
@@ -837,7 +1076,7 @@ fn control_events_vector() -> String {
                     .collect();
                 format!(
                     "\"event\": \"submit\", \"node\": {}, \"fields\": [{}]",
-                    e.node(),
+                    e.node().unwrap(),
                     fields.join(", ")
                 )
             }
@@ -876,6 +1115,26 @@ fn viewport_events_vector() -> String {
     out
 }
 
+fn timer_events_vector() -> String {
+    let mut out = String::new();
+    out.push_str("{\n  \"about\": \"The event of a timer whose time came: about no node, with the number of the request that started the timer where other events have a node's id.\",\n  \"events\": [\n");
+    let timers = [1, 300];
+    for (i, timer) in timers.into_iter().enumerate() {
+        let event = Event::Timer {
+            timer: std::num::NonZeroU32::new(timer).unwrap(),
+        };
+        let comma = if i + 1 < timers.len() { "," } else { "" };
+        writeln!(
+            out,
+            "    {{ \"event\": \"timer\", \"timer\": {timer}, \"bytes\": \"{}\" }}{comma}",
+            hex(&encode_events(&[event]))
+        )
+        .unwrap();
+    }
+    out.push_str("  ]\n}\n");
+    out
+}
+
 fn dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vectors")
 }
@@ -896,6 +1155,7 @@ fn the_vectors_are_current() {
         "12-viewport-events.json".to_owned(),
         viewport_events_vector(),
     ));
+    files.push(("15-timer-events.json".to_owned(), timer_events_vector()));
     for (file, generated) in files {
         let path = dir().join(&file);
         if bless() {
@@ -1019,6 +1279,14 @@ fn events_encode_and_decode() {
             continue;
         };
         for e in events {
+            let timer = e["timer"].as_u64().map(|n| u32::try_from(n).unwrap());
+            if let Some(timer) = timer.and_then(std::num::NonZeroU32::new) {
+                let bytes = unhex(str_of(e, "bytes"));
+                let event = [Event::Timer { timer }];
+                assert_eq!(encode_events(&event), bytes, "{file}");
+                assert_eq!(decode_events(&bytes, &Limits::default()).unwrap(), event);
+                continue;
+            }
             let node = NodeId::new(u32::try_from(e["node"].as_u64().unwrap()).unwrap()).unwrap();
             let edits = || u32::try_from(e["edits"].as_u64().unwrap()).unwrap();
             let event = match str_of(e, "event") {

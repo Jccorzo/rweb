@@ -375,14 +375,29 @@ place, `rweb_view::Controls`, and everything the window draws of a control is re
 - **Disclosures** are buttons that say whether they are expanded. What a closed one hides is not
   laid out, takes no focus and is not told to assistive technology. One works before the page's
   guest runs and after it stopped.
-- **A quiet time** is counted by the window: one timer, for the input that waits.
+- **Dialogs, popovers and menus** (section 18 there) are drawn over the page when they open, each as
+  large as what it holds and at most as the page area, in which it scrolls. A dialog is in the middle over
+  a backdrop that takes every press and turn of the wheel; what is behind it takes no key and is not told
+  to assistive technology. A popover or menu is beside its anchor, wherever that was laid out in the same
+  frame, and is not cut by a scroll container it is declared in. All of it is clipped to the page area: a page
+  never draws over the tabs, the bars, a prompt or outside the window (`SECURITY.md`).
+- **Tooltips** show below their node once the pointer rested on it for half a second, and at once where the
+  keyboard puts the focus: one at a time, over everything of the page's and clipped to the page area.
+  The pointer goes through one. Any key and any press send it away; Escape, too, still does what else
+  it does.
+- **A quiet time** is counted by the window: one timer, for the input that waits and for the page's own
+  timers.
+- **Timers** a page asks for (`GUEST.md`, section 4) run while its tab is in front. Those of a page behind
+  another tab wait, and each that came meanwhile calls it once when its tab is in front again. A window that is
+  covered, minimized or on another desktop counts as shown: the toolkit does not say so.
 - **Keys** a page binds are looked at before the window's own controls see them, while the focus is in
   the page or nowhere. A key on a link follows it.
 - **Checkboxes, switches and radio groups** change on a click on the mark or its label. A
   **select** is drawn as the list of its options, all visible.
 - **Keyboard.** Tab and Shift+Tab go through the controls and clickable boxes in the page's
   order, past the disabled ones; Enter or Space presses the one with the focus. When the
-  element with the focus goes away, the focus goes back to the window. A page cannot move it.
+  element with the focus goes away, the focus goes back to the window. A page cannot move it, but for a
+  dialog or menu it opens, which has it while it is open.
 
 What is weaker than the platform's own fields:
 
@@ -396,7 +411,9 @@ What is weaker than the platform's own fields:
 - **Accessibility.** Controls give their role, name and state. A radio group is a series of
   separate stops for Tab, without arrow keys, and so is a select, which has no pop-up and no
   typing to find an option. Which message on the page belongs to which input is not told. The key
-  of a checkbox or switch is not told either; a button's, a link's and a box's is.
+  of a checkbox or switch is not told either; a button's, a link's and a box's is. That a button opens a menu
+  or a dialog, and which, is not told before it does: the toolkit has no way to. Nor is the tooltip of a
+  checkbox or switch, but for one in a menu.
 - **Not there.** Autofill, saved passwords, password, number and date inputs, and choosing a
   file.
 
@@ -721,6 +738,12 @@ They are bound from the vocabulary's list of keys no page may bind (`docs/VIEW.m
 a page that names one of them for itself is refused when it is read. The keys an interactive page
 may bind (section 17 there) count while the focus is in the page or nowhere in the window, not
 while it is in the URL bar, in find or on a button of the browser's.
+
+While the page has a dialog, popover or menu open and the focus, the keys that do something in it come
+before all of these: `escape`, and in a menu `up`, `down`, `left`, `right`, `home`, `end`, `tab` and
+what types a character; in a dialog `tab` and `shift-tab` go round what is in it, and the keys that
+scroll move it and not the page. None of them has `secondary` or `alt`, so every shortcut of the browser's
+own that leaves, closes or reloads the page works whatever the page has open.
 
 ## Storage
 

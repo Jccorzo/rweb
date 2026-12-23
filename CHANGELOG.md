@@ -756,6 +756,26 @@ Nothing is on crates.io; every crate has `publish = false`.
   - `sdk/typescript`: `watch` in a `livePage`, and the limits `waitBound` and `pushInterval`;
   - `examples/orders` and `examples/node-pages`: where the parcel of an order is
     (`/orders/{id}/parcel`); `rweb-bench --shell-check` uses it in Chrome.
+- What a page shows over itself, opened and closed with no page code and no request (`docs/VIEW.md`,
+  section 18), and timers, by which a page is called when nobody does anything (`docs/GUEST.md`, section 4):
+  - `rweb-view`, vocabulary level 6: the elements `dialog`, `popover` and `menu`, each toggled by a
+    `disclosure`; the properties `anchor`, `side`, `side_align`, `must_answer`, `closes` and `tooltip`; the event
+    `timer`; the commands `start_timer` and `stop_timer`; `overlay::{place, item, tooltip, OverlayKey}`,
+    `Tree::{overlay, overlays}`, `Controls::{open_overlays, modal, is_inert, overlay_key, focus_moves}`,
+    `Action::{Press, Dismiss}`; the limit `max_open_overlays` and typed errors;
+    `Event::node` is an `Option`, since a timer is no node's; `vectors/14-overlays.json` and
+    `15-timer-events.json`;
+  - `rweb-host`: `GuestDriver` runs a page's timers by `GuestHost::now`, but for a page that is not
+    shown (`set_shown`); `next_report` is `next_due` now, for both;
+  - `rweb-sdk`: `rweb::ui` builders `dialog`, `popover` and `menu`, `Div::{anchor, side, side_align,
+    must_answer, closes, tooltip}`, and `rweb::timer::{after, every}`;
+  - `apps/rweb-browser`: draws them in the page area alone; the timers of a page behind another tab wait;
+  - `apps/rweb-wasm-shell`: a dialog is shown with `showModal` and a popover or menu with the popover
+    attribute, where the browser has them; the timers of a page that is not visible wait;
+  - `sdk/typescript`: the elements and their rules, `ctx.timer`, `ctx.stopTimer` and the handlers
+    `on.timer`; `sdk/zig`: the same, with `Page.startTimer`, `Page.stopTimer` and the page's `timer`;
+  - `examples/orders`: the page of an order's shipping (`/orders/{id}/shipping`), with all of it;
+    `rweb-bench --shell-check` uses it in Chrome, run by its guest and driven by its server.
 
 ### Changed
 
@@ -1056,9 +1076,9 @@ Nothing is on crates.io; every crate has `publish = false`.
   `Nav::changed` tells of every step once, also of one made while nobody waited.
 - `sdk/typescript` and `rweb-sdk`: a page's `viewport` handler ran for every `viewport` a client sent,
   2,048 of one list in one request among them. Of what comes at once, or waits for a handler, a list's
-  newest rows and an input's newest value take the older ones' place, as they do in the queue of the
-  browser and of the wasm shell (`docs/VIEW.md`, section 14, "What waits to be sent"):
-  `rweb_view::waiting` is the rule.
+  newest rows and an input's newest value take the older ones' place, and a timer's time is said once,
+  as in the queue of the browser and of the wasm shell (`docs/VIEW.md`, section 14, "What waits to be
+  sent"): `rweb_view::waiting` is the rule.
 - The wasm shell: what the user had entered in a page that was loaded again stayed in the tab's session
   storage when that load failed, or brought a page without the shell, and filled in the form at the
   next visit to its address. It is the state of the page's own entry in the tab's history now

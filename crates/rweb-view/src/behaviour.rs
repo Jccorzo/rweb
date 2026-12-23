@@ -10,7 +10,8 @@
 //! node each one toggles is settled when a batch is applied, and kept with the tree
 //! ([`Tree::toggled`]), so a tree never holds one that toggles nothing. Whether the node is shown
 //! is the disclosure's state, which the user moves and the page writes like any control's
-//! ([`crate::Controls`]); what is hidden is [`crate::Controls::hidden`].
+//! ([`crate::Controls`]); what is hidden is [`crate::Controls::hidden`]. One that toggles a dialog,
+//! popover or menu opens and closes it: [`crate::overlay`].
 //!
 //! **Shortcuts**: a key that activates a node while the page has the focus ([`Shortcut`]). The
 //! keys a page may not bind are one list, [`crate::vocab::RESERVED_KEYS`], which the check of a
@@ -21,7 +22,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 use crate::control::ControlKind;
+use crate::error::ErrorKind;
 use crate::op::NodeId;
+use crate::overlay::{Overlay, OverlayKind};
 use crate::tree::{Node, NodeKind, Tree};
 use crate::value::{Color, Props};
 use crate::vocab::{Element, RESERVED_KEYS, SHORTCUT_KEYS, State, TYPED_SHORTCUT_KEYS, Value};
@@ -178,7 +181,7 @@ impl fmt::Display for ToggleError {
 }
 
 /// Whether a node of `kind` has a box of its own, which can be shown or hidden.
-fn has_box(kind: NodeKind) -> bool {
+pub(crate) fn has_box(kind: NodeKind) -> bool {
     !matches!(
         kind.drawn(),
         Some(
@@ -192,12 +195,21 @@ fn has_box(kind: NodeKind) -> bool {
     )
 }
 
-/// The node each disclosure of `tree` toggles, or the first one in document order that names
-/// none it may. Each node of the tree is looked at once.
-pub(crate) fn resolve_toggles(
-    tree: &Tree,
-) -> Result<BTreeMap<NodeId, NodeId>, (NodeId, ToggleError)> {
+/// The nodes of a tree that others name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Named {
+    /// The node each disclosure toggles.
+    pub(crate) toggles: BTreeMap<NodeId, NodeId>,
+    /// What each dialog, popover and menu is.
+    pub(crate) overlays: BTreeMap<NodeId, Overlay>,
+}
+
+/// The node each disclosure of `tree` toggles, and what each overlay is, or what is wrong with the
+/// first one in document order that names none it may: disclosures first. Each node of the tree is
+/// looked at once.
+pub(crate) fn resolve(tree: &Tree) -> Result<Named, ErrorKind> {
     let mut named: Vec<(NodeId, &str)> = Vec::new();
+    let mut overlays: Vec<(NodeId, OverlayKind)> = Vec::new();
     let mut keyed: HashMap<&str, Vec<NodeId>> = HashMap::new();
     for (id, node, _) in tree.walk() {
         if let Some(key) = node.props().key() {
@@ -206,7 +218,21 @@ pub(crate) fn resolve_toggles(
         if node.kind() == NodeKind::Known(Element::Disclosure) {
             named.push((id, node.props().toggles().unwrap_or("")));
         }
+        overlays.extend(OverlayKind::of(node.kind()).map(|kind| (id, kind)));
     }
+    let toggles = resolve_toggles(tree, named, &keyed)
+        .map_err(|(node, why)| ErrorKind::BadToggle { node, why })?;
+    let overlays = crate::overlay::resolve(tree, &overlays, &toggles, &keyed)
+        .map_err(|(node, why)| ErrorKind::BadOverlay { node, why })?;
+    Ok(Named { toggles, overlays })
+}
+
+/// The node each disclosure of `tree`, `named` with the key it names, toggles.
+fn resolve_toggles(
+    tree: &Tree,
+    named: Vec<(NodeId, &str)>,
+    keyed: &HashMap<&str, Vec<NodeId>>,
+) -> Result<BTreeMap<NodeId, NodeId>, (NodeId, ToggleError)> {
     let mut out = BTreeMap::new();
     let mut taken = BTreeSet::new();
     for (id, key) in named {

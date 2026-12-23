@@ -5,6 +5,7 @@
 // |---|---|---|
 // | a text input's value | an older value of the same input, and no submit carrying the input after it | takes its place, there: one report, the newest value, its edit count |
 // | the rows a list needs | the rows the same list needed before | takes their place, there: one question, for where the user is now |
+// | a timer's time | the same timer's time | takes its place, there: a page that is behind is called once |
 // | anything else | anything | goes last; never merged, never dropped |
 //
 // A browser sends what it has folded; these rules hold for a client that did not, and for what
@@ -30,6 +31,8 @@ export class Inbox {
   private readonly values = new Map<number, number>();
   /** The place of the rows each list needs. */
   private readonly rows = new Map<number, number>();
+  /** The place of the time of each timer, by the timer's number. */
+  private readonly timers = new Map<number, number>();
 
   get length(): number {
     return this.places.size;
@@ -56,6 +59,10 @@ export class Inbox {
         this.values.set(event.node, place);
         break;
       }
+      case "timer":
+        place = this.timers.get(event.timer) ?? this.next;
+        this.timers.set(event.timer, place);
+        break;
       case "submit":
         // A page that heard a newer value first would take the submit's older one for the newest.
         for (const f of event.fields) this.values.delete(f.node);
@@ -72,7 +79,9 @@ export class Inbox {
     for (const [place, q] of this.places) {
       this.places.delete(place);
       this.held -= q.bytes;
-      for (const known of [this.values, this.rows]) if (known.get(q.event.node) === place) known.delete(q.event.node);
+      const { event } = q;
+      if (event.event === "timer") this.timers.delete(event.timer);
+      else for (const known of [this.values, this.rows]) if (known.get(event.node) === place) known.delete(event.node);
       return q;
     }
     return undefined;
@@ -82,6 +91,7 @@ export class Inbox {
     this.places.clear();
     this.values.clear();
     this.rows.clear();
+    this.timers.clear();
     this.held = 0;
   }
 }

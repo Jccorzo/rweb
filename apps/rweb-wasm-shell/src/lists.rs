@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use rweb_view::behaviour;
 use rweb_view::list::{Landmark, ListRows, Seen, UNITS, landmark};
+use rweb_view::overlay::OverlayKind;
 use rweb_view::vocab::ScrollAxis;
 use rweb_view::{Element, Limits, NodeId, RowRange, Tree};
 
@@ -233,11 +234,15 @@ fn show_rest(tree: &Tree, view: &mut dyn Layout, list: NodeId, shown: bool) {
 }
 
 /// What node `id` scrolls in: the containers around it that scroll up and down, the innermost
-/// first, and the window.
+/// first, and the window. A dialog, popover or menu is one, and is in no other but the window.
 fn areas(tree: &Tree, id: NodeId) -> Vec<Option<NodeId>> {
     let mut areas = Vec::new();
     let mut up = tree.get(id).and_then(|n| n.parent());
     while let Some((id, n)) = up.and_then(|id| Some((id, tree.get(id)?))) {
+        if OverlayKind::of(n.kind()).is_some() {
+            areas.push(Some(id));
+            break;
+        }
         if n.kind().drawn() == Some(Element::Scroll)
             && n.props().scroll_axis() != Some(ScrollAxis::Horizontal)
         {

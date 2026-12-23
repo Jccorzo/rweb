@@ -179,6 +179,7 @@ export const event = {
     return record(EVENTS.submit.tag, w.finish());
   },
   viewport: (node: number, first: number, last: number) => record(EVENTS.viewport.tag, new ByteWriter().uleb(node).uleb(first).uleb(last).finish()),
+  timer: (timer: number) => record(EVENTS.timer.tag, new ByteWriter().uleb(timer).finish()),
 };
 
 /** An `events` record. */

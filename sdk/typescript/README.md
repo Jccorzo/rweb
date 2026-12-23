@@ -41,8 +41,8 @@ A page is data and plain functions:
 
 **Handlers run one at a time.** An event waits for the handler before it, and is dropped when the
 view that handler left no longer takes it (the row is gone, the button is disabled). Of the
-`value`s of one input and the `viewport`s of one list that wait, the handler gets the newest. An
-`async` handler can draw on the way with `ctx.show(state)`. The answer stays open while it works, up to a
+`value`s of one input, the `viewport`s of one list and the times of one timer that wait, the handler
+gets the newest. An `async` handler can draw on the way with `ctx.show(state)`. The answer stays open while it works, up to a
 bound (3 seconds); after that the browser asks again, and what the handler does meanwhile goes
 with the next answer. `ctx.signal` is aborted when the page ends.
 
@@ -71,6 +71,14 @@ browser scrolls it.
 (capability `OriginKvStore`), `ctx.navigate` sends it elsewhere (`Navigator`), and `ctx.log`
 writes to the page's console there. A page lists its `capabilities`. What the browser refuses, or
 cannot do, rejects with a `RequestError` that says which.
+
+**Timers.** `ctx.timer(name, ms)` has the browser call the page's `on.timer[name]` once `ms` milliseconds
+passed, and with `{ repeat: true }` each time they do, until `ctx.stopTimer(name)`. The clock is the
+browser's, the call an events request like a click's, so a page has at most 16 timers, none shorter
+than 100 ms, and one that nobody sees is not called: what came meanwhile comes once when the page is
+shown again ([`docs/GUEST.md`](../../docs/GUEST.md), section 4). A page whose timer runs and is not
+shown makes no request either, and may expire here like any idle page. A browser without timers is
+noted once (`note`), and the page goes on without them.
 
 **Changes with no event.** A page that shows what somebody else may change says so with `watch`,
 and the browser shows the change without its user doing anything:
@@ -151,6 +159,12 @@ test says so.
   (`hover_background` and the like), a `disclosure` that shows and hides the node its `toggles` names,
   a text input's `quiet_time` and a `shortcut` are properties: the browser carries them out and
   asks this server for nothing. `shortcutProblem` says why a page may not bind a key.
+- **What shows over the page.** A `dialog`, a `popover` and a `menu` are what a `disclosure` toggles:
+  the browser opens and closes them, draws them over the page, moves the focus and reads the keys,
+  again with no request. A button with `closes` closes the one it is in, and still does what it
+  does by itself; `must_answer` is a dialog Escape does not close; `tooltip` is a few words the browser
+  shows beside what the user presses; `side`, `side_align` and
+  `anchor` say where a popover or menu goes.
 - **Reading.** `Tree` applies snapshots and patches whole or not at all, with the reader's
   errors and byte offsets. `dump`, `parseOps` and `formatOp` are the text forms.
 - **HTML.** `treeHtml(tree)` is the tree's HTML (section 13 of the view format). `pageHtml`

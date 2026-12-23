@@ -32,7 +32,7 @@ use crate::server::Server;
 
 /// See the module: `__rwebDriven` counts and keeps what the shell does and holds what the next
 /// answers become (`fates`).
-const DRIVE: &str = r#"if (/\/(actions|about|delivery|items|archive|parcel)$/.test(location.pathname)) {
+const DRIVE: &str = r#"if (/\/(actions|about|delivery|items|archive|parcel|shipping)$/.test(location.pathname)) {
   window.__rwebKey = (key) => document.querySelector(`[data-rweb-id="${key}"]`);
   const d = (window.__rwebDriven = {
     opened: 0, named: 0, left: 0, workers: 0, modules: 0, sent: [], fates: [], timers: new Map(), held: null,
@@ -184,10 +184,15 @@ fn sent(c: &mut Chrome) -> Result<Vec<Sent>> {
                         Event::Value { node, value, .. } => format!("{}: {value}", key(node)),
                         Event::Change { node, .. } => format!("{} changed", key(node)),
                         Event::Submit { node, .. } => format!("{} submitted", key(node)),
+                        Event::Timer { timer } => format!("timer {timer}"),
                         other => format!("({other:?})"),
                     }));
                 }
                 Input::Resync => asked.push(WHOLE.to_owned()),
+                // This page asks its browser for nothing but timers.
+                Input::Response(r) if r.known_outcome() == Some(rweb_view::vocab::Outcome::Ok) => {
+                    asked.push(format!("timer {} ok", r.request));
+                }
                 _ => asked.push("(another record)".to_owned()),
             }
         }

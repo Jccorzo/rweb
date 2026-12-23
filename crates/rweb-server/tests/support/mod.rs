@@ -19,6 +19,8 @@ pub const DELIVERY: &str = "/orders/{id}/delivery";
 pub const ABOUT: &str = "/orders/{id}/about";
 /// The orders example's page of an order's items.
 pub const ITEMS: &str = "/orders/{id}/items";
+/// The orders example's page of an order's shipping.
+pub const SHIPPING: &str = "/orders/{id}/shipping";
 /// The orders example's page with a long list.
 pub const ARCHIVE: &str = "/archive";
 
@@ -69,7 +71,7 @@ fn leb(out: &mut Vec<u8>, mut v: usize) {
 pub fn with_guest(config: ServerConfig, bundle: &AppBundle) -> ServerConfig {
     config.with_guest(
         GuestModule::from_bytes(
-            describing(&[ACTIONS, DELIVERY, ABOUT, ITEMS, ARCHIVE]),
+            describing(&[ACTIONS, DELIVERY, ABOUT, ITEMS, SHIPPING, ARCHIVE]),
             bundle,
         )
         .unwrap(),

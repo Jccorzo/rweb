@@ -50,8 +50,8 @@ use std::task::{Context, Poll, Wake, Waker};
 use rweb_protocol::{Capability, RpcName, SchemaHash};
 use rweb_view::guest::{Command, Input, Output, Request, Response, decode_input};
 use rweb_view::vocab::Outcome;
-use rweb_view::waiting::waited;
-use rweb_view::{BatchKind, Limits, encode};
+use rweb_view::waiting::Places;
+use rweb_view::{BatchKind, Event, Limits, encode};
 use serde::de::DeserializeOwned;
 
 use crate::caps::{__runtime_only, CapabilityValue};
@@ -312,30 +312,38 @@ struct Slot {
 
 /// The requests of the running guest: numbered, queued for the call's output, and answered.
 #[derive(Default)]
-struct Requests {
+pub(crate) struct Requests {
     last: Cell<u32>,
     outgoing: RefCell<Vec<Request>>,
     waiting: RefCell<HashMap<u32, Rc<RefCell<Slot>>>>,
+    /// The page's timers that run, by the number of the request that started each.
+    pub(crate) timers: RefCell<HashMap<u32, Rc<crate::timer::Slot>>>,
 }
 
 impl Requests {
     fn make(&self, command: Command) -> Answer {
-        let number = self.last.get().saturating_add(1);
-        self.last.set(number);
         let slot = Rc::new(RefCell::new(Slot::default()));
-        let Some(n) = NonZeroU32::new(number) else {
-            return Answer(slot);
-        };
-        self.outgoing
-            .borrow_mut()
-            .push(Request { number: n, command });
-        self.waiting.borrow_mut().insert(number, slot.clone());
+        let number = self.send(command);
+        self.waiting.borrow_mut().insert(number.get(), slot.clone());
         Answer(slot)
+    }
+
+    /// Queues a request of `command` for the call's output, and gives its number.
+    pub(crate) fn send(&self, command: Command) -> NonZeroU32 {
+        let number = NonZeroU32::MIN.saturating_add(self.last.get());
+        self.last.set(number.get());
+        self.outgoing.borrow_mut().push(Request { number, command });
+        number
     }
 
     /// Puts an answer in its slot and wakes the task waiting on it. An answer to no waiting
     /// request (a task that was dropped) is ignored.
     fn answer(&self, response: Response) {
+        let timer = self.timers.borrow_mut().remove(&response.request.get());
+        if let Some(timer) = timer {
+            timer.done(&response);
+            return;
+        }
         let slot = self.waiting.borrow_mut().remove(&response.request.get());
         if let Some(slot) = slot {
             let mut s = slot.borrow_mut();
@@ -395,11 +403,15 @@ impl Drop for Installed {
     }
 }
 
+/// The requests of the runtime whose call runs on this thread, if one does.
+pub(crate) fn requests() -> Option<Rc<Requests>> {
+    REQUESTS.with(|r| r.borrow().clone())
+}
+
 /// Makes a request of the running guest's host, and waits for its answer. Outside a guest
 /// (natively), it is answered at once with an `unsupported` outcome.
 pub(crate) async fn request(command: Command) -> Response {
-    let requests = REQUESTS.with(|r| r.borrow().clone());
-    match requests {
+    match requests() {
         Some(r) => r.make(command).await,
         None => Response::new(NonZeroU32::MIN, Outcome::Unsupported, Vec::new()),
     }
@@ -638,8 +650,8 @@ impl GuestRuntime {
         self.turn(true)
     }
 
-    /// An `rweb_input` call: delivers the events (as they are after they waited together,
-    /// [`rweb_view::waiting`]), answers and resync in `input`, runs the tasks they wake, and
+    /// An `rweb_input` call: delivers the events and answers in `input`, in order (the events as
+    /// they are after they waited together, [`rweb_view::waiting`]), runs the tasks they wake, and
     /// renders if anything asked for it. Returns the call's output.
     pub fn input(&mut self, input: &[u8]) -> Result<Vec<u8>, GuestFault> {
         let records = decode_input(input).map_err(|e| GuestFault::BadInput(e.to_string()))?;
@@ -654,24 +666,46 @@ impl GuestRuntime {
             // A click that raced a render (its node is gone) runs nothing.
             _ => Ok(()),
         };
-        let mut events = Vec::new();
+        enum Came {
+            Event(Event),
+            Answer(Response),
+        }
+        // They came at once: where newer ones make older ones nothing, the page hears the newest,
+        // in the older one's place. An answer keeps its own: that a timer is done comes after its
+        // last time.
+        let mut came = Vec::new();
+        let mut places = Places::default();
         for record in records {
             match record {
                 Input::Events(bytes) => match page.view.decode(&bytes) {
-                    Ok(more) => events.extend(more),
+                    Ok(events) => {
+                        for event in events {
+                            let place = places.older(&event).unwrap_or(came.len());
+                            places.waits(&event, place);
+                            if place == came.len() {
+                                came.push(Came::Event(event));
+                            } else {
+                                came[place] = Came::Event(event);
+                            }
+                        }
+                    }
                     Err(e) => bad(e)?,
                 },
-                Input::Response(r) => page.requests.answer(r),
+                Input::Response(r) => came.push(Came::Answer(r)),
                 Input::Resync => resync = true,
                 Input::Start(_) => return Err(GuestFault::OutOfOrder),
                 Input::Unknown { .. } => {}
             }
         }
-        // They came at once: where newer ones make older ones nothing, the page hears the newest.
-        let ran = page
-            .view
-            .dispatch_all(waited(events), &mut page.window, &mut page.app);
-        ran.or_else(bad)?;
+        for came in came {
+            match came {
+                Came::Event(event) => {
+                    let ran = page.view.dispatch(event, &mut page.window, &mut page.app);
+                    ran.or_else(bad)?;
+                }
+                Came::Answer(r) => page.requests.answer(r),
+            }
+        }
         if resync {
             page.view.resync();
         }
