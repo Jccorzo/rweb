@@ -1015,3 +1015,8 @@ Nothing is on crates.io; every crate has `publish = false`.
   that is disabled or pending ran its handler, and so did a submit of a form whose button was, and
   a value the input cannot hold. A submit's handler gets each named control the form has, under its
   own name, and nothing else.
+- `rweb-sdk`: what the user did with a control the page has no handler for was undone by the next
+  thing the page drew, in a guest and in a page its server drives: a box they had ticked was off
+  again. The page now writes nothing to a control it was told nothing of, as `sdk/typescript` did
+  already (`docs/PROTOCOL.md`, section 11.8). `vectors/server-driven.json` holds every server to
+  it, with a new `leaves` in its steps.

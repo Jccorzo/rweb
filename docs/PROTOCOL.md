@@ -936,18 +936,24 @@ server's batches so far have built: what it compares its next render with.
 
 1. **Keep a count for every control**, 0 when its node is created. A node that is created again
    (another id) starts at 0.
-2. **Take every report into the tree, in order, before the page's code sees it**, but for one that
-   comes too late (8). A `value`, a `change`, and each field of a `submit` carry a control's node,
-   its count and its value. If the count is higher than the one kept, the tree's value becomes the
-   reported one (`text`, `checked` or `value`) and the count kept becomes the reported one. If it
-   is not higher, the report changes nothing in the tree. A count may rise by more than one from
-   one report to the next.
+2. **Take every report the page hears of into the tree, in order, before the page's code sees it**,
+   but for one that comes too late (8). A `value`, a `change`, and each field of a `submit` carry a
+   control's node, its count and its value. If the count is higher than the one kept, the tree's
+   value becomes the reported one (`text`, `checked` or `value`) and the count kept becomes the
+   reported one. If it is not higher, the report changes nothing in the tree. A count may rise by
+   more than one from one report to the next.
 
    **An equal count with another value** is no mistake: the client dropped what the page wrote (5),
    and the control still shows what the report says. The tree keeps what the page wrote, and the
    page's code hears the reported value. **A lower count** comes from no client that keeps to this
    document: a `value` or `change` with one is not taken (8), and for a field of a `submit` with one
    the page's code hears what the tree holds.
+
+   **A report no handler of the page hears of** stays out of the tree, its value and its count: a
+   checkbox nobody listens to, or the fields of a form nobody submits to. The page was not told, so
+   what the user did there is theirs alone. In the tree it would be undone: the page goes on
+   describing the value it had, and that would go down as a write based on the count just reported,
+   which the client applies. What the page's form hears of such a control comes with the `submit`.
 3. **Say in the next batch what was taken.** The client's copy of the tree is only what the batches
    make it: it does not take the user's text by itself. So the next batch, whatever it is sent
    for, starts by writing each value taken since the last one, with `edits` set to its count.

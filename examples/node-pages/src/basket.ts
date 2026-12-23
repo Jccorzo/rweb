@@ -2,7 +2,7 @@
 // checks, and an action not everybody may take. Its state is plain data; every handler takes it
 // and gives the next one, and `render` draws whatever it is given.
 
-import { box, button, disclosure, form, heading, link, list, list_rest, livePage, paragraph, px, Refusal, row, strong, text, text_input } from "../../../sdk/typescript/dist/src/index.js";
+import { box, button, checkbox, disclosure, form, heading, link, list, list_rest, livePage, paragraph, px, Refusal, row, strong, text, text_input } from "../../../sdk/typescript/dist/src/index.js";
 
 interface Item {
   readonly id: number;
@@ -86,6 +86,10 @@ export const basket = livePage<Basket>({
         ),
         list_rest({}, text(`${BEFORE} in all`)),
       ),
+      // No handler hears of these two: what the user does with them stays in the browser, and
+      // nothing the page draws later takes it back.
+      checkbox({ key: "wrap", flow: "row", align: "center", checked: false }, text("Gift wrap")),
+      text_input("", { key: "wish", label: "A wish", report: "edit" }),
     ),
   on: {
     click: {

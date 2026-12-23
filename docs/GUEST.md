@@ -419,10 +419,11 @@ never gives two batches. Capability values gained asynchronous methods for this
 `ClipboardRead::read`, `ClipboardWrite::write`, `FilePickerRead::pick`,
 `CrossOriginHttp::get`).
 
-A `value`, `change` or `submit` event reaches the view's producer before the page's handler
-(`Producer::saw`), so the render that follows writes only where the page differs from what the
-user sees, and every write carries the count the page had heard of (`docs/VIEW.md`, sections 8
-and 14). Page code never sees a count.
+A `value`, `change` or `submit` event that a handler of the page is for reaches the view's producer
+before that handler (`Producer::saw`), so the render that follows writes only where the page
+differs from what the user sees, and every write carries the count the page had heard of
+(`docs/VIEW.md`, sections 8 and 14). One without a handler changes nothing: what the user did with
+that control stays as they left it, whatever the page draws. Page code never sees a count.
 
 What follows is the SDK's convention, not part of the contract: the start record's `input` is
 a postcard `PageInput { props: Vec<u8>, schemas: Vec<(String, u64)> }`, the page's props and,

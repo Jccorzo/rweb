@@ -4,8 +4,9 @@
 //! [`describe`] turns a [`Div`] into a [`Desc`] with the mapping the runtime uses
 //! ([`rweb_view::style::element_props`]), a control with its element and properties; a
 //! [`NativeView`] feeds each render to a [`Producer`] (a snapshot first, then patches) and runs
-//! handlers by node id. A control's value the reader reports goes to the producer first
-//! ([`Producer::saw`]), so the next render writes from what the user sees.
+//! handlers by node id. A control's value the reader reports to a handler goes to the producer
+//! first ([`Producer::saw`]), so the next render writes from what the user sees. One no handler
+//! hears of does not: the page writes over nothing it was not told.
 //!
 //! A color style is recorded natively as `bg(r, g, b, a)` with float components, a form the
 //! mapping does not read, so it is left out.
@@ -406,9 +407,10 @@ impl NativeView {
     }
 
     /// Runs the events in `bytes` in order: a click goes to [`NativeView::click`]; a value,
-    /// change or submit first gives the producer the state it carries ([`Producer::saw`]),
-    /// then runs the node's input, change or submit handler, if it has one; a viewport runs its
-    /// list's handler, if it has one; an event this version does not know is ignored. Bytes that
+    /// change or submit whose node has an input, change or submit handler first gives the
+    /// producer the state it carries ([`Producer::saw`]), then runs it; a viewport runs its
+    /// list's handler. A report no handler hears of changes nothing: what the user did there
+    /// stays the reader's alone. An event this version does not know is ignored. Bytes that
     /// do not decode run nothing. An event the view does not take as it is now ([`taken`]) runs
     /// nothing, changes nothing and takes nothing after it along: it raced a render, and what the
     /// user did next still counts. The first such error is returned once all have run. A value
@@ -450,17 +452,15 @@ impl NativeView {
         match taken(tree, event).ok_or(ClickError::NotTaken(node))? {
             Event::Click { .. } | Event::Unknown { .. } => {}
             Event::Value { node, edits, value } => {
-                let value = ControlValue::Text(value);
-                self.saw(node, edits, &value)?;
-                if let (Some(h), ControlValue::Text(value)) =
-                    (self.handler(node, |h| h.input.clone()), value)
-                {
+                if let Some(h) = self.handler(node, |h| h.input.clone()) {
+                    let seen = ControlValue::Text(value.clone());
+                    self.saw(node, edits, &seen)?;
                     h(&InputEvent { value }, window, cx);
                 }
             }
             Event::Change { node, edits, value } => {
-                self.saw(node, edits, &value)?;
                 if let Some(h) = self.handler(node, |h| h.change.clone()) {
+                    self.saw(node, edits, &value)?;
                     let change = match value {
                         ControlValue::Checked(c) => ChangeEvent::Checked(c),
                         ControlValue::Chosen(c) => ChangeEvent::Chosen(c),
@@ -470,10 +470,10 @@ impl NativeView {
                 }
             }
             Event::Submit { node, fields } => {
-                for f in &fields {
-                    self.saw(f.node, f.edits, &f.value)?;
-                }
                 if let Some(h) = self.handler(node, |h| h.submit.clone()) {
+                    for f in &fields {
+                        self.saw(f.node, f.edits, &f.value)?;
+                    }
                     let fields = fields
                         .into_iter()
                         .map(|f| {
@@ -772,6 +772,80 @@ mod tests {
         assert_eq!(*got.borrow(), ["input Ad", "submit Some(\"Ad\") None"]);
         let (send, _) = find(&v, "send");
         assert_eq!(v.tree().get(send).unwrap().props().submits(), Some(true));
+    }
+
+    #[test]
+    fn what_no_handler_hears_of_stays_the_users() {
+        use crate::ui::{button, checkbox, form, radio_group, select, switch, text_input};
+        let options = |d: Div| d.option("s", "Small").option("l", "Large");
+        let page = |n: u32| {
+            v_flex()
+                .child(format!("{n}"))
+                .child(checkbox(false).id("box"))
+                .child(switch(true).id("switch"))
+                .child(options(radio_group(None)).id("radio"))
+                .child(options(select(Some("s"))).id("select"))
+                .child(text_input("").id("text").report(Report::Edit))
+                .child(
+                    form()
+                        .id("form")
+                        .child(text_input("").id("name").name("name"))
+                        .child(button().submit()),
+                )
+        };
+        let mut v = NativeView::new(Limits::DEFAULT);
+        v.render(&page(0)).unwrap();
+        let before = v.tree().clone();
+        let id = |k: &str| {
+            before
+                .walk()
+                .find(|(_, n, _)| n.props().key() == Some(k))
+                .map(|(id, _, _)| id)
+                .unwrap()
+        };
+        let change = |k: &str, value| Event::Change {
+            node: id(k),
+            edits: 1,
+            value,
+        };
+        let events = [
+            change("box", ControlValue::Checked(true)),
+            change("switch", ControlValue::Checked(false)),
+            change("radio", ControlValue::Chosen(Some("l".to_owned()))),
+            change("select", ControlValue::Chosen(Some("l".to_owned()))),
+            Event::Value {
+                node: id("text"),
+                edits: 1,
+                value: "typed".to_owned(),
+            },
+            Event::Submit {
+                node: id("form"),
+                fields: vec![rweb_view::Field {
+                    node: id("name"),
+                    name: "name".to_owned(),
+                    edits: 1,
+                    value: ControlValue::Text("Ada".to_owned()),
+                }],
+            },
+        ];
+        let (w, cx) = (&mut Window::new(), &mut App::new());
+        v.dispatch_events(&rweb_view::encode_events(&events), w, cx)
+            .unwrap();
+        // The page draws something else: a write to a control, based on the count it was told,
+        // would take back what the user did.
+        let patch = v.render(&page(1)).unwrap();
+        let text = before
+            .root()
+            .and_then(|r| before.get(r))
+            .unwrap()
+            .children()[0];
+        assert_eq!(
+            patch.ops,
+            [rweb_view::Op::Text {
+                id: text,
+                text: "1".to_owned()
+            }]
+        );
     }
 
     #[test]

@@ -157,8 +157,9 @@ page of a user who did nothing wrong. The Rust server has no bound on events but
 - **The token** is a secret of its client. Leave it out of access logs (it is in a header, where
   many loggers do not look), out of error messages and out of what the page's code is given.
 - **A control's value** is the user's until the page hears of it. Write one with the edit count
-  the page last saw. `PROTOCOL.md`, section 11.8, lists what that asks of a server; `VIEW.md`,
-  section 14, is the browser's side.
+  the page last saw, and keep a report that no handler of the page is for out of your tree: taken
+  in, it makes the page's next batch undo what the user did. `PROTOCOL.md`, section 11.8, lists
+  what that asks of a server; `VIEW.md`, section 14, is the browser's side.
 - **What the page declares** and the browser carries out (`VIEW.md`, section 17) asks nothing more of
   a server. A key it bound comes as the click it stands for, and the `value` of an input with a quiet
   time comes later and less often. A disclosure's `change` comes only when it has a `report`.
@@ -175,18 +176,19 @@ any language:
 2. Take one exchange at a time, each as a new client. Send the requests of its `steps` as they are
    written, over HTTP/1.1, each when the answer before it is over. The first loads the page;
    `{token}` in the others is the token that its `SERVER_PAGE` frame named.
-3. Hold each answer against its `status`, `headers` and `records`, and the client's tree (the first
-   frame, then every batch, in order) against `shows` and `lacks`.
+3. Hold each answer against its `status`, `headers` and `records`, its patches against `leaves`, and
+   the client's tree (the first frame, then every batch, in order) against `shows` and `lacks`.
 
 The file's `about` says what each part means. It covers the numbers of requests, an answer that is
 lost, a body cut short, each check of section 4 failed alone and with another, origins and hosts,
 bodies over the limit or that do not decode, events the page does not take, a form, the rows of a
-long list, a disclosure the page hears of once, a user who is refused, and the leave. It leaves out
-what one request after the other on one page cannot show: an answer that stays open (`busy`, a
-request that comes meanwhile), what a page asks of the browser, time (a page that expires), the
-table's bound, a load given up before its end, and a page whose code fails. Its page has no control
-but a text input and a disclosure: a `value` and the other controls are left out too. Check those
-with pages of your own and a clock the test sets.
+long list, a disclosure the page hears of once, controls no handler hears of, a user who is
+refused, and the leave. It leaves out what one request after the other on one page cannot show: an
+answer that stays open (`busy`, a request that comes meanwhile), what a page asks of the browser,
+time (a page that expires), the table's bound, a load given up before its end, and a page whose
+code fails. Its page hears of no control but a form's text input and a disclosure: a `value` a
+handler hears, a switch and a choice are left out too. Check those with pages of your own and a
+clock the test sets.
 
 `apps/rweb-browser/tests/node_driven.rs` runs the file against both servers here, and takes a
 browser tab through the same page. Last, open the page in the desktop browser.

@@ -378,7 +378,9 @@ batch left (exactly what a reader that applied every batch holds).
   what was taken (the control's state, then its `edits`), so the reader's tree stays the
   producer's. The `edits` property is the
   producer's own to keep; a description does not set it. A report no newer than the last is
-  ignored.
+  ignored. One the page has no handler for never reaches the producer: the page goes on describing
+  the value it had, and a write of that, based on the count just taken, would take back what the
+  user did.
 - A render that would break a limit or a rule fails with nothing changed; the ids it would have
   used stay free.
 - **Resync.** A reader that refused a batch no longer follows the producer. `Producer::resync`

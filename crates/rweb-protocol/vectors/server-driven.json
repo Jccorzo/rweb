@@ -4,7 +4,8 @@
     "Each exchange is a client of its own; its steps are requests, sent one after the other, each when the answer before it is over.",
     "`request`: `headers` are sent as written, in order, and no others but `Content-Length` (and `Connection`). `{token}` stands for the token of the page the exchange loaded: the one in the SERVER_PAGE frame of the answer marked `page`. `body` is bytes in hexadecimal, or a list of such parts, where `repeat` is a part sent `times` times; without it there is none. `cut`: the connection is closed before the last byte of the body, and there is no answer.",
     "`answer`: `status`; `headers` it has, among others; `records`, for the answer of an events request (Content-Type `application/x-rweb-output`, Cache-Control `no-store`), all of them in order: `output` holds a batch, `snapshot` is an output whose batch is a snapshot, `quiet` and `busy` are an `end`, `ended` says why the page ended and, where that is the page's own word, its `message`. What else a server says in words is its own.",
-    "`shows` and `lacks`: once the answers so far are applied, the client's tree has, or does not have, a text node or a text input of exactly this text."
+    "`shows` and `lacks`: once the answers so far are applied, the client's tree has, or does not have, a text node or a text input of exactly this text.",
+    "`leaves`: ids of nodes that no patch of the answer writes to (no `text`, `set` or `clear` of one): what the user did there is the user's."
   ],
   "page": {
     "path": "/basket",
@@ -21,7 +22,9 @@
       "21": "a button that empties the basket",
       "31": "a disclosure with `report` `edit`, closed, which shows and hides the text of node 33",
       "32": "its label, the text `New: how it comes`",
-      "35": "a long list (`docs/VIEW.md`, section 16) of 2,000 rows, each with the text `Bought before: <its number>`, counted from 1; it holds the first two, and then says how many there are"
+      "35": "a long list (`docs/VIEW.md`, section 16) of 2,000 rows, each with the text `Bought before: <its number>`, counted from 1; it holds the first two, and then says how many there are",
+      "42": "a checkbox, off, which no handler hears of",
+      "44": "a text input with `report` `edit`, empty, which no handler hears of"
     },
     "does": [
       "A submit adds an item named by the input's text without the spaces around it, and draws the input empty.",
@@ -370,6 +373,17 @@
         {"name": "a leave", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Leave", "1"]]}, "answer": {"status": 204}},
         {"name": "a leave again", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Leave", "1"]]}, "answer": {"status": 410}},
         {"name": "it is gone", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "3"]], "body": "0403010104"}, "answer": {"status": 410}}
+      ]
+    },
+    {
+      "name": "controls nobody listens to",
+      "about": "The browser reports what the user does with a checkbox and a text input that no handler of the page hears of. The page does not know of it, so nothing it draws later writes to them: a write of what the page would have them hold, based on the count of the report, would take back what the user did.",
+      "steps": [
+        {"name": "the page", "request": {"method": "GET", "path": "/basket", "headers": [["Host", "shop.test"], ["Accept", "application/x-rweb-frame"]]}, "answer": {"status": 200, "headers": [["Content-Type", "application/x-rweb-frame"], ["Cache-Control", "no-store"]], "page": true}},
+        {"name": "the box is ticked", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "1"]], "body": "040505032a0101"}, "answer": {"status": 200, "records": ["quiet"]}},
+        {"name": "a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "2"]], "body": "0403010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 1 times"], "leaves": [42, 44]},
+        {"name": "text is typed, then a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "3"]], "body": "040d03082c01412063617264010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 2 times"], "lacks": ["A card"], "leaves": [42, 44]},
+        {"name": "the box is cleared and ticked again, then a click", "request": {"method": "POST", "path": "/_rweb/page", "headers": [["Host", "shop.test"], ["Origin", "http://shop.test"], ["Content-Type", "application/x-rweb-input"], ["X-Rweb-Page", "{token}"], ["X-Rweb-Seq", "4"]], "body": "040d05032a020005032a0301010104"}, "answer": {"status": 200, "records": ["output", "quiet"]}, "shows": ["Clicked 3 times"], "leaves": [42, 44]}
       ]
     }
   ]

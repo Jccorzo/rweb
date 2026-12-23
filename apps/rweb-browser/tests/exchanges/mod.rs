@@ -6,7 +6,7 @@ use rweb_protocol::frame::{Frame, FrameDecoder, FrameLimits};
 use rweb_protocol::server_page::MEDIA_OUTPUT;
 use rweb_view::guest::answer::{AnswerLimits, AnswerReader, AnswerRecord, ended};
 use rweb_view::guest::decode_output;
-use rweb_view::{BatchKind, Limits, Tree};
+use rweb_view::{BatchKind, Limits, Op, Tree, decode};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use tokio::io::AsyncWriteExt;
@@ -47,6 +47,8 @@ struct Step {
     shows: Vec<String>,
     #[serde(default)]
     lacks: Vec<String>,
+    #[serde(default)]
+    leaves: Vec<u32>,
 }
 
 #[derive(Deserialize)]
@@ -177,11 +179,13 @@ fn batch(output: &[u8]) -> Option<(BatchKind, Vec<u8>)> {
 
 // ---- a client -----------------------------------------------------------------------------
 
-/// One exchange's client: the token of the page it loaded, and that page's tree.
+/// One exchange's client: the token of the page it loaded, that page's tree, and the nodes the
+/// patches of the last answer wrote to.
 #[derive(Default)]
 struct Client {
     token: String,
     tree: Tree,
+    written: Vec<u32>,
 }
 
 impl Client {
@@ -251,6 +255,11 @@ impl Client {
                 wrong.push(format!("the text {text:?}"));
             }
         }
+        for node in &step.leaves {
+            if self.written.contains(node) {
+                wrong.push(format!("node {node} was written to"));
+            }
+        }
         wrong
     }
 
@@ -297,11 +306,19 @@ impl Client {
         let mut reader = AnswerReader::new(AnswerLimits::DEFAULT);
         reader.feed(answer).expect("an answer");
         let mut records = Vec::new();
+        self.written.clear();
         while let Some(record) = reader.next_record().expect("an answer") {
             if let AnswerRecord::Output(o) = &record {
                 match batch(o) {
                     Some((BatchKind::Snapshot, b)) => self.snapshot(&b),
                     Some((BatchKind::Patch, b)) => {
+                        let ops = decode(&b, &Limits::DEFAULT).expect("a patch");
+                        self.written.extend(ops.iter().filter_map(|op| match op {
+                            Op::Set { id, .. } | Op::Clear { id, .. } | Op::Text { id, .. } => {
+                                Some(id.get())
+                            }
+                            _ => None,
+                        }));
                         self.tree
                             .apply_patch(&b, &Limits::DEFAULT)
                             .expect("a patch");

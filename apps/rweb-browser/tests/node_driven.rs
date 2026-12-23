@@ -27,8 +27,8 @@ use rweb::meta::{
     AppManifest, BoxFuture, LoadError, Loaded, PageMeta, Rendered, RouteParams, Runs, Wants,
 };
 use rweb::ui::{
-    App, Div, Report, ViewportEvent, Window, button, disclosure, div, form, h_flex, heading, link,
-    list, list_rest, paragraph, row, strong, text_input, v_flex,
+    App, Div, Report, ViewportEvent, Window, button, checkbox, disclosure, div, form, h_flex,
+    heading, link, list, list_rest, paragraph, row, strong, text_input, v_flex,
 };
 use rweb_browser::embedder::BrowserEmbedder;
 use rweb_browser::guest::GuestPhase;
@@ -212,6 +212,14 @@ fn basket(_: &PageArgs, window: &mut Window, cx: &mut App) -> Result<Div, PageEr
                         cx.notify();
                     });
                 }),
+        )
+        // No handler hears of these two.
+        .child(checkbox(false).id("wrap").child("Gift wrap"))
+        .child(
+            text_input("")
+                .id("wish")
+                .aria_label("A wish")
+                .report(Report::Edit),
         ))
 }
 
@@ -427,6 +435,13 @@ impl Tab {
         });
     }
 
+    /// What the control at `keys` shows the user.
+    fn control(&self, keys: &[&str]) -> Option<ControlValue> {
+        let node = self.node(keys);
+        let page = self.tab.guest_page().expect("a page");
+        page.driver().shown(node)
+    }
+
     fn shown(&self) -> String {
         self.tab.guest_page().expect("a page").tree().dump()
     }
@@ -498,6 +513,16 @@ fn steps(addr: &str) -> Vec<Seen> {
     t.click(&["how"]);
     assert_eq!(sent.load(Ordering::Relaxed), before + 1);
     note(&t, "closed it");
+    // The page hears nothing of these two, and takes nothing of them back when it draws.
+    t.click(&["wrap"]);
+    t.types(&["wish"], "A card");
+    t.click(&["add-one"]);
+    assert_eq!(t.control(&["wrap"]), Some(ControlValue::Checked(true)));
+    assert_eq!(
+        t.control(&["wish"]),
+        Some(ControlValue::Text("A card".into()))
+    );
+    note(&t, "ticked what no handler hears of");
     t.click(&["item-1", "remove"]);
     note(&t, "removed the first item");
     t.click(&["add-item"]);
