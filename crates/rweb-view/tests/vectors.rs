@@ -475,6 +475,10 @@ insert 1 2 300
                     "create 40 dialog fallback=box\nset 40 key=\"in\"\ninsert 5 0 40",
                 ),
                 patch("another side", "set 20 side=left side_align=center"),
+                patch(
+                    "tooltips, one on a node that takes no press",
+                    "set 7 tooltip=\"What you can do\"\nset 1 tooltip=\"The page\"\nset 12 tooltip=\"\"",
+                ),
                 patch("one the page opens", "set 2 checked=true"),
                 Step {
                     name: "more open than may be",
@@ -512,7 +516,7 @@ create 4 text
 text 4 "Cancel the order?"
 insert 3 0 4
 create 5 button fallback=box
-set 5 key="yes" clickable=true closes=true
+set 5 key="yes" clickable=true closes=true tooltip="The order is not \"sent\"."
 insert 3 1 5
 create 6 text
 text 6 "Yes"
@@ -533,6 +537,7 @@ create 11 text
 text 11 "Edit"
 insert 10 0 11
 create 12 checkbox fallback=box
+set 12 tooltip="Keep it on top"
 insert 9 1 12
 create 13 text
 text 13 "Pin"
@@ -577,7 +582,7 @@ create 4 text
 text 4 "Cancel the order?"
 insert 3 0 4
 create 5 button fallback=box
-set 5 key="yes" clickable=true ?1169=x"01"
+set 5 key="yes" clickable=true ?1169=x"01" ?1171=x"4f6e6365"
 insert 3 1 5
 create 6 text
 text 6 "Yes"

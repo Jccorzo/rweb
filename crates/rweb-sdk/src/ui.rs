@@ -26,7 +26,8 @@
 //!   and the key that activates a node ([`Div::shortcut`]);
 //! - [`dialog`], [`popover`] and [`menu`] are shown over the page while the [`disclosure`] that
 //!   names them is open. The browser opens, places, walks and closes them, and minds the focus;
-//!   the page is told only if it asks (`docs/VIEW.md`, section 18);
+//!   the page is told only if it asks (`docs/VIEW.md`, section 18). It shows a [`Div::tooltip`] by
+//!   itself too;
 //! - [`Window::use_keyed_state`] keeps an [`Entity`] per key across renders;
 //! - [`Entity::read`] and [`Entity::update`] reach its value; [`Context::notify`] asks for a
 //!   render;
@@ -514,6 +515,8 @@ pub(crate) struct ControlProps {
     pub(crate) states: Vec<(State, StateStyle)>,
     /// The key that activates any element that takes a press, a box too.
     pub(crate) shortcut: Option<String>,
+    /// What the browser shows beside any element that takes a press, a box too.
+    pub(crate) tooltip: Option<String>,
     /// A scroll container scrolls from side to side.
     pub(crate) horizontal: bool,
     /// The most a scroll container is high, in pixels.
@@ -1017,6 +1020,15 @@ impl Div {
     /// [`rweb_view::vocab::RESERVED_KEYS`] is not drawn.
     pub fn shortcut(mut self, key: impl Into<String>) -> Div {
         self.control.shortcut = Some(key.into());
+        self
+    }
+
+    /// A few words on what it does, shown beside it once the pointer rests on it, or while it has the
+    /// keyboard focus and the browser shows it. On a button, a [`disclosure`], a [`link_box`], a box
+    /// with a click handler, a checkbox or a switch; any other element says nothing with it. No
+    /// place for what the user has to know: a reader of an older browser does not see it.
+    pub fn tooltip(mut self, says: impl Into<String>) -> Div {
+        self.control.tooltip = Some(says.into());
         self
     }
 

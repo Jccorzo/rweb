@@ -134,7 +134,8 @@ test says so.
 - **What shows over the page.** A `dialog`, a `popover` and a `menu` are what a `disclosure` toggles:
   the browser opens and closes them, draws them over the page, moves the focus and reads the keys,
   again with no request. A button with `closes` closes the one it is in, and still does what it
-  does by itself; `must_answer` is a dialog Escape does not close; `side`, `side_align` and
+  does by itself; `must_answer` is a dialog Escape does not close; `tooltip` is a few words the browser
+  shows beside what the user presses; `side`, `side_align` and
   `anchor` say where a popover or menu goes.
 - **Reading.** `Tree` applies snapshots and patches whole or not at all, with the reader's
   errors and byte offsets. `dump`, `parseOps` and `formatOp` are the text forms.

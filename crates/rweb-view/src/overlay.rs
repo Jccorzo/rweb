@@ -4,7 +4,8 @@
 //! has one owner ([`crate::Controls`]). This module holds the rest: what an overlay is
 //! ([`Overlay`], settled when a batch is applied and kept with the tree, [`Tree::overlay`]), which
 //! key does what in the ones that are open ([`Controls::overlay_key`]), and where a popover goes
-//! ([`place`]). Every reader uses these, so an overlay is the same in each.
+//! ([`place`]). Every reader uses these, so an overlay is the same in each. What a node's tooltip
+//! says is here too ([`tooltip`]).
 //!
 //! An overlay is placed in the page's area, wherever it is in the tree: a row or a scroll container
 //! it is declared in does not cut it off.
@@ -16,6 +17,7 @@ use crate::behaviour::{has_box, within};
 use crate::control::{Action, ControlKind, Controls};
 use crate::op::NodeId;
 use crate::tree::{NodeKind, Tree};
+use crate::value::Props;
 use crate::vocab::{Element, Side, SideAlign};
 
 /// What kind of overlay a node is.
@@ -139,6 +141,27 @@ pub fn item(tree: &Tree, node: NodeId) -> Option<ItemKind> {
         _ => return None,
     };
     menu_around(tree, node).map(|_| kind)
+}
+
+/// What the tooltip of a node of `kind` with properties `p` says, if it has one: something the user
+/// presses that has a box to be beside, also while it is disabled. The one definition the drawing
+/// and the HTML use.
+///
+/// A tooltip is no overlay: nothing opens it but the pointer that rests on its node or the keyboard
+/// focus on it, nothing in it can be used, and whether it shows is its reader's alone.
+pub fn tooltip(kind: NodeKind, p: &Props) -> Option<&str> {
+    let pressed = match kind {
+        NodeKind::Known(
+            Element::Button
+            | Element::Disclosure
+            | Element::LinkBox
+            | Element::Checkbox
+            | Element::Switch,
+        ) => true,
+        NodeKind::Known(Element::Box) => p.clickable() == Some(true),
+        _ => false,
+    };
+    p.tooltip().filter(|says| pressed && !says.is_empty())
 }
 
 /// The overlays `node` of `tree` is in, those the disclosures that open them are in, and so on:

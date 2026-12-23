@@ -347,6 +347,8 @@ export const PROPERTIES = {
   must_answer: { tag: 167, level: 6, type: "bool" },
   /** A button that closes the dialog, popover or menu it is in when it is activated, whatever else it does. */
   closes: { tag: 169, level: 6, type: "bool" },
+  /** A few words on what the node does, shown beside it while the pointer rests on it, or while it has the keyboard focus and the browser shows it. On a button, a disclosure, a link box, a clickable box, a checkbox or a switch. */
+  tooltip: { tag: 171, level: 6, type: "string" },
 } as const;
 
 /** The name of a property. */
@@ -492,6 +494,8 @@ export interface PropValues {
   must_answer: boolean;
   /** A button that closes the dialog, popover or menu it is in when it is activated, whatever else it does. */
   closes: boolean;
+  /** A few words on what the node does, shown beside it while the pointer rests on it, or while it has the keyboard focus and the browser shows it. On a button, a disclosure, a link box, a clickable box, a checkbox or a switch. */
+  tooltip: string;
 }
 
 /** The events: record tags of an event sequence, which readers send back. */

@@ -689,6 +689,10 @@ pub const Property = enum(u32) {
     /// A button that closes the dialog, popover or menu it is in when it is activated, whatever
     /// else it does.
     closes = 169,
+    /// A few words on what the node does, shown beside it while the pointer rests on it, or
+    /// while it has the keyboard focus and the browser shows it. On a button, a disclosure, a
+    /// link box, a clickable box, a checkbox or a switch.
+    tooltip = 171,
 };
 
 /// A property with its value, typed as the vocabulary says.
@@ -762,6 +766,7 @@ pub const Prop = union(Property) {
     side_align: SideAlign,
     must_answer: bool,
     closes: bool,
+    tooltip: []const u8,
 };
 
 /// Events: the record tags of an event sequence.

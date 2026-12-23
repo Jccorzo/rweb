@@ -5215,6 +5215,20 @@ fn a_popover_is_beside_its_anchor_and_closes_when_that_goes_out_of_sight() {
 }
 
 #[test]
+fn a_tooltip_is_the_title_of_its_element_as_long_as_the_page_says_it() {
+    run(async {
+        let mut children = disclosed(Report::Submit);
+        let said = Value::String("What it does".to_owned());
+        children[3].props.set(Prop::Tooltip, said).unwrap();
+        let s = form_page(children, "clear 8 tooltip\nset 2 tooltip=\"Shows more\"").await;
+        let titles = || ["act", "toggle"].map(|key| s.attr(key, "title"));
+        assert_eq!(titles(), [Some("What it does".to_owned()), None]);
+        work(s.shell.click(s.id("act"))).await;
+        assert_eq!(titles(), [None, Some("Shows more".to_owned())]);
+    });
+}
+
+#[test]
 fn a_dialog_the_browser_closed_is_closed_or_there_again() {
     run(async {
         let s = form_page(overlaid(vec![]), "set 2 label=\"heard\"").await;

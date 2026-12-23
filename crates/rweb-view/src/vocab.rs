@@ -1778,11 +1778,15 @@ pub enum Prop {
     /// A button that closes the dialog, popover or menu it is in when it is activated, whatever
     /// else it does.
     Closes,
+    /// A few words on what the node does, shown beside it while the pointer rests on it, or
+    /// while it has the keyboard focus and the browser shows it. On a button, a disclosure, a
+    /// link box, a clickable box, a checkbox or a switch.
+    Tooltip,
 }
 
 impl Prop {
     /// Every one, in tag order.
-    pub const ALL: [Self; 69] = [Self::Key, Self::Label, Self::Role, Self::Clickable, Self::Flow, Self::PaddingTop, Self::PaddingRight, Self::PaddingBottom, Self::PaddingLeft, Self::Gap, Self::Grow, Self::FullWidth, Self::FullHeight, Self::Align, Self::Justify, Self::TextSize, Self::Bold, Self::BorderWidth, Self::CornerRadius, Self::Cursor, Self::Background, Self::TextColor, Self::BorderColor, Self::Name, Self::Value, Self::Checked, Self::Edits, Self::Disabled, Self::ReadOnly, Self::Required, Self::Placeholder, Self::MaxLength, Self::Pending, Self::Submits, Self::Report, Self::Href, Self::HeadingLevel, Self::Src, Self::ImageWidth, Self::ImageHeight, Self::HoverBackground, Self::HoverTextColor, Self::HoverBorderColor, Self::HoverOpacity, Self::PressedBackground, Self::PressedTextColor, Self::PressedBorderColor, Self::PressedOpacity, Self::FocusBackground, Self::FocusTextColor, Self::FocusBorderColor, Self::FocusOpacity, Self::DisabledBackground, Self::DisabledTextColor, Self::DisabledBorderColor, Self::DisabledOpacity, Self::Toggles, Self::QuietTime, Self::Shortcut, Self::ScrollAxis, Self::MaxHeight, Self::TotalRows, Self::RowHeight, Self::RowIndex, Self::Anchor, Self::Side, Self::SideAlign, Self::MustAnswer, Self::Closes];
+    pub const ALL: [Self; 70] = [Self::Key, Self::Label, Self::Role, Self::Clickable, Self::Flow, Self::PaddingTop, Self::PaddingRight, Self::PaddingBottom, Self::PaddingLeft, Self::Gap, Self::Grow, Self::FullWidth, Self::FullHeight, Self::Align, Self::Justify, Self::TextSize, Self::Bold, Self::BorderWidth, Self::CornerRadius, Self::Cursor, Self::Background, Self::TextColor, Self::BorderColor, Self::Name, Self::Value, Self::Checked, Self::Edits, Self::Disabled, Self::ReadOnly, Self::Required, Self::Placeholder, Self::MaxLength, Self::Pending, Self::Submits, Self::Report, Self::Href, Self::HeadingLevel, Self::Src, Self::ImageWidth, Self::ImageHeight, Self::HoverBackground, Self::HoverTextColor, Self::HoverBorderColor, Self::HoverOpacity, Self::PressedBackground, Self::PressedTextColor, Self::PressedBorderColor, Self::PressedOpacity, Self::FocusBackground, Self::FocusTextColor, Self::FocusBorderColor, Self::FocusOpacity, Self::DisabledBackground, Self::DisabledTextColor, Self::DisabledBorderColor, Self::DisabledOpacity, Self::Toggles, Self::QuietTime, Self::Shortcut, Self::ScrollAxis, Self::MaxHeight, Self::TotalRows, Self::RowHeight, Self::RowIndex, Self::Anchor, Self::Side, Self::SideAlign, Self::MustAnswer, Self::Closes, Self::Tooltip];
 
     /// Its tag.
     pub const fn tag(self) -> u32 {
@@ -1856,6 +1860,7 @@ impl Prop {
             Self::SideAlign => 165,
             Self::MustAnswer => 167,
             Self::Closes => 169,
+            Self::Tooltip => 171,
         }
     }
 
@@ -1931,6 +1936,7 @@ impl Prop {
             165 => Some(Self::SideAlign),
             167 => Some(Self::MustAnswer),
             169 => Some(Self::Closes),
+            171 => Some(Self::Tooltip),
             _ => None,
         }
     }
@@ -2007,6 +2013,7 @@ impl Prop {
             Self::SideAlign => "side_align",
             Self::MustAnswer => "must_answer",
             Self::Closes => "closes",
+            Self::Tooltip => "tooltip",
         }
     }
 
@@ -2082,6 +2089,7 @@ impl Prop {
             "side_align" => Some(Self::SideAlign),
             "must_answer" => Some(Self::MustAnswer),
             "closes" => Some(Self::Closes),
+            "tooltip" => Some(Self::Tooltip),
             _ => None,
         }
     }
@@ -2158,6 +2166,7 @@ impl Prop {
             Self::SideAlign => 6,
             Self::MustAnswer => 6,
             Self::Closes => 6,
+            Self::Tooltip => 6,
         }
     }
 
@@ -2233,6 +2242,7 @@ impl Prop {
             Self::SideAlign => ValueType::SideAlign,
             Self::MustAnswer => ValueType::Bool,
             Self::Closes => ValueType::Bool,
+            Self::Tooltip => ValueType::String,
         }
     }
 }
@@ -3164,5 +3174,20 @@ impl Props {
     /// Sets `closes`.
     pub fn set_closes(&mut self, value: bool) {
         self.put(Prop::Closes, Value::Bool(value));
+    }
+
+    /// `tooltip`: A few words on what the node does, shown beside it while the pointer rests on
+    /// it, or while it has the keyboard focus and the browser shows it. On a button, a
+    /// disclosure, a link box, a clickable box, a checkbox or a switch.
+    pub fn tooltip(&self) -> Option<&str> {
+        match self.get(Prop::Tooltip) {
+            Some(Value::String(v)) => Some(v.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Sets `tooltip`.
+    pub fn set_tooltip(&mut self, value: impl Into<String>) {
+        self.put(Prop::Tooltip, Value::String(value.into()));
     }
 }

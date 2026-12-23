@@ -162,3 +162,4 @@ property closes 169 bool
 event timer 25 none
 command start_timer 47 ms,repeats
 command stop_timer 49 timer
+property tooltip 171 string

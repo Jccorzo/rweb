@@ -3,7 +3,10 @@
 //! fails without its code.
 
 use rweb_view::behaviour::Keystroke;
-use rweb_view::overlay::{Overlay, OverlayError, OverlayKey, OverlayKind, Rect, place};
+use rweb_view::overlay::{
+    ItemKind, Overlay, OverlayError, OverlayKey, OverlayKind, Rect, item, place, tooltip,
+};
+use rweb_view::url::Url;
 use rweb_view::vocab::{Report, Side, SideAlign};
 use rweb_view::{
     Action, BatchKind, ControlError, ControlValue, Controls, Desc, DescContent, Element, ErrorKind,
@@ -293,6 +296,69 @@ fn nothing_outside_the_dialog_that_is_open_can_be_used() {
     // A press on what is behind it does nothing to it either.
     assert_eq!(page.act(Action::Press(Some(outside))), [""; 0]);
     assert_eq!(page.open(), ["ask"]);
+    // Nor does one in the dialog close a popover the page has open behind it.
+    let mut both = shop();
+    for i in [0, 6] {
+        both[i].props.set_checked(true);
+    }
+    let mut page = Page::new(both);
+    assert_eq!(page.open(), ["ask", "tip"]);
+    assert_eq!(page.act(Action::Press(Some(page.id("yes")))), [""; 0]);
+    assert_eq!(page.open(), ["ask", "tip"]);
+}
+
+#[test]
+fn of_two_dialogs_only_the_last_that_opened_can_be_used() {
+    let mut page = Page::new(vec![
+        opens("first", "one"),
+        el(
+            Element::Dialog,
+            "one",
+            &[],
+            vec![button("no", &[]), opens("second", "two")],
+        ),
+        el(Element::Dialog, "two", &[], vec![button("yes", &[])]),
+    ]);
+    page.toggle("first");
+    page.focus("second");
+    page.toggle("second");
+    assert_eq!(
+        (page.open(), page.order()),
+        (vec!["one", "two"], vec!["yes"])
+    );
+    assert_eq!(page.controls.modal(&page.tree), Some(page.id("two")));
+    let (no, yes) = (page.id("no"), page.id("yes"));
+    assert!(page.controls.is_inert(&page.tree, no));
+    assert!(!page.controls.can_focus(&page.tree, no));
+    assert!(page.controls.can_focus(&page.tree, yes));
+    assert_eq!(
+        page.try_act(Action::Activate(no)),
+        Err(ControlError::Inert(no))
+    );
+    // Escape closes them one by one, and the focus goes back the way it came.
+    page.press_key("escape");
+    assert_eq!((page.open(), page.focused()), (vec!["one"], "second"));
+    assert!(page.controls.can_focus(&page.tree, no));
+    page.press_key("escape");
+    assert_eq!((page.open(), page.focused()), (vec![], "first"));
+}
+
+#[test]
+fn an_input_the_focus_leaves_with_a_dialog_says_what_was_typed_first() {
+    let mut page = Page::new(shop());
+    let edit = |page: &Page, key: &str, text: &str| Action::Edit {
+        node: page.id(key),
+        text: text.to_owned(),
+    };
+    // One that is closed with the input in it.
+    page.toggle("cancel");
+    assert_eq!(page.act(edit(&page, "why", "late")), [""; 0]);
+    let closed = page.press_key("escape").unwrap();
+    assert_eq!(closed, ["why = late", "cancel off 2"]);
+    // One that opens over it, by a key the page binds.
+    page.focus("code");
+    page.act(edit(&page, "code", "7"));
+    assert_eq!(page.toggle("cancel"), ["code = 7", "cancel on 3"]);
 }
 
 #[test]
@@ -460,6 +526,26 @@ fn a_popover_goes_with_what_it_is_beside() {
         (control.edits(), control.value()),
         (3, &ControlValue::Checked(false))
     );
+}
+
+#[test]
+fn a_popover_goes_with_what_opened_it_too() {
+    let mut page = Page::new(vec![
+        open(opens("fold", "part")),
+        boxed("part", vec![opens("hint", "tip")]),
+        input("code"),
+        el(
+            Element::Popover,
+            "tip",
+            &[text(Prop::Anchor, "code")],
+            vec![],
+        ),
+    ]);
+    page.toggle("hint");
+    assert_eq!(page.open(), ["tip"]);
+    // Its anchor is still there; nothing could close it.
+    assert_eq!(page.toggle("fold"), ["fold off 1", "hint off 2"]);
+    assert_eq!(page.open(), [""; 0]);
 }
 
 #[test]
@@ -765,6 +851,45 @@ fn a_menu_is_walked_with_the_keys_round_its_ends() {
 }
 
 #[test]
+fn a_letter_goes_on_to_the_next_item_that_is_called_so() {
+    let mut page = Page::new(vec![
+        opens("more", "menu"),
+        el(
+            Element::Menu,
+            "menu",
+            &[],
+            vec![
+                button("move", &[]),
+                button("x", &[text(Prop::Label, "Mark as read")]),
+                button("mail", &[]),
+            ],
+        ),
+    ]);
+    page.toggle("more");
+    let mut at = |key: &str| {
+        page.press_key(key);
+        page.focused().to_owned()
+    };
+    // Called by its label, whatever its text says; and round the end.
+    for (key, to) in [("m", "x"), ("m", "mail"), ("m", "move"), ("x", "move")] {
+        assert_eq!(at(key), to, "after {key}");
+    }
+}
+
+#[test]
+fn what_is_an_item_of_a_menu_is_one_in_a_menu_alone() {
+    let page = Page::new(shop());
+    let is = |key: &str| item(&page.tree, page.id(key));
+    for key in ["edit", "archive", "share", "delete", "mail"] {
+        assert_eq!(is(key), Some(ItemKind::Plain), "{key}");
+    }
+    assert_eq!(is("pin"), Some(ItemKind::Checked));
+    for key in ["menu", "group", "actions", "outside", "yes", "read"] {
+        assert_eq!(is(key), None, "{key}");
+    }
+}
+
+#[test]
 fn an_item_that_is_activated_closes_the_menu() {
     let mut page = Page::new(shop());
     page.focus("actions");
@@ -795,8 +920,10 @@ fn a_menu_opens_another_to_its_right_and_no_deeper() {
     assert_eq!((page.open(), page.focused()), (vec!["menu"], "share"));
     // To the left of the first there is nothing, nor to the right of what opens none.
     assert_eq!(page.press_key("left"), None);
-    page.press_key("home");
-    assert_eq!(page.press_key("right"), None);
+    for item in ["edit", "delete"] {
+        page.focus(item);
+        assert_eq!(page.press_key("right"), None, "{item}");
+    }
     page.press_key("s");
     page.press_key("right");
     // An item of the second closes both.
@@ -955,9 +1082,7 @@ fn an_overlay_is_in_no_button_and_no_link() {
         let dialog = el(Element::Dialog, "ask", &[], vec![]);
         let mut holder = el(around, "holder", &[], vec![dialog]);
         if around == Element::LinkBox {
-            holder
-                .props
-                .set_href(rweb_view::url::Url::new("/x").unwrap());
+            holder.props.set_href(Url::new("/x").unwrap());
         }
         let error = refused(vec![opens("by", "ask"), holder]);
         assert!(error.contains("may not be"), "{around:?}: {error}");
@@ -1089,6 +1214,51 @@ fn a_popover_is_beside_its_anchor_on_the_side_with_room_and_never_outside_the_pa
 }
 
 // ---- HTML and older readers -----------------------------------------------------------------
+
+#[test]
+fn a_tooltip_is_one_on_what_the_user_presses_and_a_title_in_html() {
+    let says = || text(Prop::Tooltip, "What it \"does\"");
+    let link = (Prop::Href, Value::Url(Url::new("/orders").unwrap()));
+    let mut field = input("name");
+    field.props.set_tooltip("What it does");
+    let page = Page::new(vec![
+        button("send", &[says()]),
+        button("wait", &[says(), on(Prop::Disabled)]),
+        el(Element::Checkbox, "pin", &[says()], vec![]),
+        el(Element::Switch, "dark", &[says()], vec![]),
+        el(Element::LinkBox, "card", &[says(), link], vec![]),
+        el(Element::Box, "row", &[says(), on(Prop::Clickable)], vec![]),
+        // These take no press, and one says nothing.
+        el(Element::Box, "plain", &[says()], vec![]),
+        field,
+        el(Element::Select, "size", &[says()], vec![]),
+        button("mute", &[text(Prop::Tooltip, "")]),
+    ]);
+    let (mut with, mut without) = (Vec::new(), Vec::new());
+    for (id, n, _) in page.tree.walk().skip(1) {
+        let shape = html::shape(&page.tree, id);
+        let attrs = shape.iter().flat_map(|s| s.attrs.iter());
+        let title = attrs.filter(|(name, _)| *name == "title").map(|(_, v)| v);
+        let title: Vec<&String> = title.collect();
+        let says = tooltip(n.kind(), n.props());
+        assert_eq!(title.first().map(|t| t.as_str()), says, "{:?}", n.kind());
+        if let (Some(lead), Some(_)) = (shape.and_then(|s| s.lead), says) {
+            assert!(lead.iter().any(|(name, _)| *name == "title"));
+        }
+        let Some(key) = n.props().key() else { continue };
+        match says {
+            Some(_) => with.push(key),
+            None => without.push(key),
+        }
+    }
+    assert_eq!(with, ["send", "wait", "pin", "dark", "card", "row"]);
+    assert_eq!(without, ["plain", "name", "size", "mute"]);
+    let written = html::tree(&page.tree);
+    assert!(
+        written.contains("title=\"What it &quot;does&quot;\""),
+        "{written}"
+    );
+}
 
 #[test]
 fn without_a_script_every_overlay_is_in_the_page_and_can_be_read() {

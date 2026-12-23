@@ -373,7 +373,9 @@
     { "name": "must_answer", "tag": 167, "level": 6, "type": "bool",
       "doc": "A dialog that Escape does not close: the user answers it with what is in it, or leaves the page." },
     { "name": "closes", "tag": 169, "level": 6, "type": "bool",
-      "doc": "A button that closes the dialog, popover or menu it is in when it is activated, whatever else it does." }
+      "doc": "A button that closes the dialog, popover or menu it is in when it is activated, whatever else it does." },
+    { "name": "tooltip", "tag": 171, "level": 6, "type": "string",
+      "doc": "A few words on what the node does, shown beside it while the pointer rests on it, or while it has the keyboard focus and the browser shows it. On a button, a disclosure, a link box, a clickable box, a checkbox or a switch." }
   ],
   "events": [
     { "name": "click", "tag": 1, "level": 1, "payload": "none",

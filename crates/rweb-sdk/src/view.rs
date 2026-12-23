@@ -182,14 +182,17 @@ fn own_props(div: &Div, mut p: Props) -> Result<Props, RenderError> {
     Ok(p)
 }
 
-/// What any element may declare for the browser to carry out: its looks in its states, and the
-/// key that activates it.
+/// What any element may declare for the browser to carry out: its looks in its states, the key that
+/// activates it, and its tooltip.
 fn declared(div: &Div, p: &mut Props) {
     for (state, style) in &div.control().states {
         style.declare(p, *state);
     }
     if let Some(key) = &div.control().shortcut {
         p.set_shortcut(key);
+    }
+    if let Some(says) = &div.control().tooltip {
+        p.set_tooltip(says);
     }
 }
 
@@ -896,7 +899,7 @@ mod tests {
                     .aria_label("Sure?")
                     .must_answer()
                     .on_click(never)
-                    .child(button().closes()),
+                    .child(button().closes().tooltip("As it was")),
             )
             .child(
                 menu()
@@ -920,7 +923,7 @@ mod tests {
              \x20 3 disclosure fallback=box key=\"opener\" checked=true toggles=\"more\"\n\
              \x20 4 disclosure fallback=box checked=false toggles=\"hint\"\n\
              \x20 5 dialog fallback=box key=\"sure\" label=\"Sure?\" flow=column must_answer=true\n\
-             \x20   6 button fallback=box closes=true\n\
+             \x20   6 button fallback=box closes=true tooltip=\"As it was\"\n\
              \x20 7 menu fallback=box key=\"more\" flow=column side=right side_align=end\n\
              \x20   8 button fallback=box key=\"item\" role=button clickable=true closes=true\n\
              \x20 9 popover fallback=box key=\"hint\" flow=column anchor=\"opener\"\n"

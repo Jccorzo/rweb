@@ -50,6 +50,22 @@ test("a dialog is one where it is in the page, and says nothing only a script ma
   for (const claim of ["popover=", "aria-modal", 'role="menu', "aria-haspopup"]) assert.ok(!html.includes(claim), claim);
 });
 
+test("a tooltip is the title of what the user presses, and of nothing else", () => {
+  const titles = (desc: Desc) => {
+    const p = new Producer();
+    p.render(desc);
+    return treeHtml(p.tree).match(/ title="[^"]*"/g) ?? [];
+  };
+  const tooltip = "As it \"was\"";
+  const said = ' title="As it &quot;was&quot;"';
+  assert.deepEqual(titles(button({ tooltip, disabled: true })), [said]);
+  assert.deepEqual(titles(link_box({ tooltip, href: "/" })), [said]);
+  assert.deepEqual(titles(box({ tooltip, clickable: true })), [said]);
+  // Where the pointer is, and where the focus is.
+  assert.deepEqual(titles(checkbox({ tooltip }, text("Pin"))), [said, said]);
+  assert.deepEqual(titles(box({ tooltip }, text_input("", { tooltip }), button({ tooltip: "" }))), []);
+});
+
 test("one that cannot be what it is declared as is refused, and so is a patch that leaves one", () => {
   const tip = (props: { anchor?: string }, ...inside: Desc[]) => [opens("tip"), popover({ key: "tip", ...props }, ...inside)];
   refuses(box({}, dialog({ key: "ask" })), "bad_overlay", "no disclosure toggles it");

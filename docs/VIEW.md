@@ -673,6 +673,7 @@ Properties (a reader that does not know a property may skip it when its tag is o
 | 165 | `side_align` | `enum:side_align` | 6 | Where along that side it is (at the start when absent). |
 | 167 | `must_answer` | `bool` | 6 | A dialog that Escape does not close: the user answers it with what is in it, or leaves the page. |
 | 169 | `closes` | `bool` | 6 | A button that closes the dialog, popover or menu it is in when it is activated, whatever else it does. |
+| 171 | `tooltip` | `string` | 6 | A few words on what the node does, shown beside it while the pointer rests on it, or while it has the keyboard focus and the browser shows it. On a button, a disclosure, a link box, a clickable box, a checkbox or a switch. |
 
 Enumerated values:
 
@@ -836,8 +837,8 @@ bytes for the same tree.
   node's id in decimal, on every node's element), then for a box: `class` (`rweb-error` when
   its role is `alert`, else `rweb-box`), `style` (when its style below is not empty),
   `data-rweb-id` (its `key`), `role` (its `role`, or `button` when it has none and is `clickable`), `tabindex="0"`
-  (when `clickable` is true), `aria-label` (its `label`) and `aria-keyshortcuts` (its `shortcut`,
-  when `clickable` is true, as below). A property that is absent, or a bool that is false, writes
+  (when `clickable` is true), `aria-label` (its `label`), `aria-keyshortcuts` (its `shortcut`,
+  when `clickable` is true, as below) and `title` (its tooltip, as below). A property that is absent, or a bool that is false, writes
   nothing.
 - **Text, links and images.** After `data-rweb-node`, a run has `class` (a `link` only),
   `data-rweb-id` (its `key`), and a `link` then `aria-label` (its `label`), `aria-keyshortcuts` and
@@ -852,7 +853,7 @@ bytes for the same tree.
   | `heading` | `h1` to `h6`, by its `heading_level` | `rweb-heading` | `margin:0;` | |
   | `strong`, `emphasis`, `code` | `strong`, `em`, `code` | | | |
   | `link` | `a` | `rweb-link` | | `href` |
-  | `link_box` | `a` | `rweb-link-box` | `display:block;color:inherit;text-decoration:none;` | `aria-keyshortcuts`, `href` |
+  | `link_box` | `a` | `rweb-link-box` | `display:block;color:inherit;text-decoration:none;` | `aria-keyshortcuts`, `title`, `href` |
   | `image` | `img` | `rweb-image` | `display:block;max-width:100%;object-fit:contain;` | `src`, `alt` (its text, also when empty), `width`, `height`, both in decimal |
 
   A run holds its text; a paragraph, a heading and a `link_box` hold their children. An `img` has
@@ -889,12 +890,12 @@ bytes for the same tree.
   | Element | Tag | `class` | `role` | Then |
   |---|---|---|---|---|
   | `form` | `form` | `rweb-form` | `form` | `method="dialog"` |
-  | `button` | `button` | `rweb-button` | | `aria-keyshortcuts`, `type` (`submit` when it `submits`, else `button`), *`disabled`* (when it is `disabled` or `pending`), `aria-busy="true"` (when it is `pending`) |
-  | `disclosure` | `button` | `rweb-disclosure` | | `aria-keyshortcuts`, `type="button"`, *`disabled`* |
+  | `button` | `button` | `rweb-button` | | `aria-keyshortcuts`, `title`, `type` (`submit` when it `submits`, else `button`), *`disabled`* (when it is `disabled` or `pending`), `aria-busy="true"` (when it is `pending`) |
+  | `disclosure` | `button` | `rweb-disclosure` | | `aria-keyshortcuts`, `title`, `type="button"`, *`disabled`* |
   | `text_input` | `input` | `rweb-input` | | `type="text"`, `name`, `value` (its text, also when empty), `placeholder`, `maxlength`, *`required`*, *`readonly`*, *`disabled`* |
   | `text_area` | `textarea` | `rweb-textarea` | | `name`, `placeholder`, `maxlength`, *`required`*, *`readonly`*, *`disabled`* |
-  | `checkbox` | `label` | `rweb-check` | | |
-  | `switch` | `label` | `rweb-switch` | | |
+  | `checkbox` | `label` | `rweb-check` | | `title` |
+  | `switch` | `label` | `rweb-switch` | | `title` |
   | `radio_group` | `div` | `rweb-radios` | `radiogroup` | |
   | `select` | `select` | `rweb-select` | | `name`, *`required`*, *`disabled`* |
   | `option` of a `select` | `option` | `rweb-option` | | `value` (empty when it has none), *`disabled`* (when it or its select is `disabled`), *`selected`* (when its select has a `value` and it is this option's) |
@@ -905,7 +906,7 @@ bytes for the same tree.
   its text. Each `label` starts with an `input` that has no node id, no content and no end tag,
   and then holds the node's children, or an option's text:
   - in a checkbox or switch: `type="checkbox"`, `role="switch"` (a switch only), `name`,
-    *`required`*, *`disabled`*, *`checked`*, `aria-keyshortcuts`;
+    *`required`*, *`disabled`*, *`checked`*, `aria-keyshortcuts`, `title`;
   - in an option: `type="radio"`, `name` (`rweb-` and the parent's node id, in decimal), `value`
     (empty when it has none), *`disabled`* (when it or its radio group is `disabled`),
     *`checked`* (when its radio group has a `value` and it is this option's).
@@ -919,6 +920,8 @@ bytes for the same tree.
   with `secondary-` is two keys with a space between, `Control+` and `Meta+` before the rest, since the
   server cannot know which one the reader's keyboard has: `Control+Enter Meta+Enter`. It tells
   assistive technology of the key and binds nothing; there is never an `accesskey`.
+- **`title`** is a node's `tooltip` (section 18) as it is, where it is of one of the elements above that
+  have it, and not empty. A checkbox or switch has it on its `label` and on the `input` in it.
 - **Style**, of a box, a control and the elements above that have one: one group of declarations per property, in this order,
   each `name:value;`: `flow` row or column as `display:flex;flex-direction:row;` or `…column;`
   (`block` writes nothing); the four paddings as one `padding:` when all four are set and equal, else
@@ -949,14 +952,18 @@ bytes for the same tree.
   | `pressed` | `:active:not(:disabled,:has(>input:disabled))` |
   | `disabled` | `:is(:disabled,:has(>input:disabled))` |
 
-  Five more rules are last. The first is `:where([data-rweb-node][hidden]){display:none!important}`:
+  Eight more rules are last. The first is `:where([data-rweb-node][hidden]){display:none!important}`:
   the shell sets `hidden` on what a disclosure hides, and an element whose `style` says `display:flex`
-  would show in spite of it. The others are of `dialog[data-rweb-node]`, which is a plain box in the
+  would show in spite of it. The next four are of `dialog[data-rweb-node]`, which is a plain box in the
   page until a script opens it; of the same when it is `:modal`, in the middle of the window; of its
   `::backdrop`, which dims the page; and of `[data-rweb-over]`, the attribute the shell sets on a
   popover or menu it shows, which it puts in its place. What is over the page has the background and
   text color of the window and a shadow, is as large as what it holds and at most as the window, and
-  then scrolls. All of this gives way to what the node's own `style` says, but for its margin.
+  then scrolls. All of this gives way to what the node's own `style` says, but for its margin. The last
+  three are for tooltips, since a web browser shows a `title` to the pointer alone: while an element of
+  the page with a `title` has the keyboard focus, its `::after` holds the same text, below the
+  element; or, in a `scroll` or in what is over the page, which would cut that off, after what the element
+  holds. The text is no part of the element's name (`content` says so with an empty alternative).
 
   So what a node declares shows on its own element, by the platform's own states, with no script; a
   control inside a `label` is in a state when its `input` is.
@@ -1477,6 +1484,21 @@ What each is follows from what it is, and a page declares none of it: a dialog i
 menu a menu, whose buttons are menu items and whose checkboxes and switches menu items that can be
 checked. A disclosure that opens one says so, whether it is open, and which node it is. A page names a dialog or a
 menu with its `label`.
+
+### Tooltips
+
+What the user presses may have a **`tooltip`**: a few words on what it does. The browser shows them beside
+it once the pointer has rested on it for a moment, and while it has the keyboard focus and the browser
+shows that. Only a button, a disclosure, a `link_box`, a clickable box, a checkbox or a switch has one,
+also while it is disabled; anywhere else the property says nothing.
+
+- One shows at a time, and the page never hears of it. It is no node: nothing in it can be used,
+  selected or focused, and the pointer goes through it.
+- It goes when the pointer or the focus goes, and a press of any key or of the pointer sends it away until
+  one of them comes to a node again.
+- It describes its node to assistive technology, whether it shows or not. It does not name it: that is
+  its text or `label`.
+- A reader that does not know it shows nothing. So it says nothing that the user has to know.
 
 ### Bounds
 

@@ -29,7 +29,7 @@
 //! element's own), `style` (only declarations [`css`] writes; colors only in hex form),
 //! `data-rweb-id` (the author's id), `role`, `tabindex="0"` on a box with a click handler (so
 //! it is reachable from the keyboard), `aria-label`, `aria-keyshortcuts` (the key that
-//! activates it, which a shell carries out), and the controls' own (`type`, `name`,
+//! activates it, which a shell carries out), `title` (its tooltip), and the controls' own (`type`, `name`,
 //! `value`, `placeholder`, `maxlength`, `required`, `readonly`, `disabled`, `checked`,
 //! `selected`, `aria-busy`, `method`), a dialog's `open`, a link's `href`, an image's `src`, `alt`, `width`
 //! and `height`, and a row's `aria-setsize` and `aria-posinset`. They are what the producer wrote: what the user
@@ -65,7 +65,7 @@ pub const NODE_ATTRIBUTE: &str = "data-rweb-node";
 pub const OVER_ATTRIBUTE: &str = "data-rweb-over";
 
 /// The attributes [`shape`] may give an element, in the order it gives them.
-pub const ATTRIBUTES: [&str; 27] = [
+pub const ATTRIBUTES: [&str; 28] = [
     "class",
     "style",
     "data-rweb-id",
@@ -73,6 +73,7 @@ pub const ATTRIBUTES: [&str; 27] = [
     "tabindex",
     "aria-label",
     "aria-keyshortcuts",
+    "title",
     "method",
     "type",
     "name",
@@ -96,7 +97,7 @@ pub const ATTRIBUTES: [&str; 27] = [
 ];
 
 /// The attributes [`shape`] may give a lead element, in the order it gives them.
-pub const LEAD_ATTRIBUTES: [&str; 8] = [
+pub const LEAD_ATTRIBUTES: [&str; 9] = [
     "type",
     "role",
     "name",
@@ -105,6 +106,7 @@ pub const LEAD_ATTRIBUTES: [&str; 8] = [
     "disabled",
     "checked",
     "aria-keyshortcuts",
+    "title",
 ];
 
 /// The attributes that are on or off: [`shape`] gives them an empty value, and HTML writes
@@ -185,6 +187,7 @@ pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
         Some(Element::Button) => {
             let mut a = control_attrs(p, "rweb-button", None);
             shortcut(&mut a, p);
+            title(&mut a, node.kind(), p);
             let submits = p.submits() == Some(true);
             a.push(("type", if submits { "submit" } else { "button" }.to_owned()));
             flag(
@@ -200,6 +203,7 @@ pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
             // script everything is shown.
             let mut a = control_attrs(p, "rweb-disclosure", None);
             shortcut(&mut a, p);
+            title(&mut a, node.kind(), p);
             a.push(("type", "button".to_owned()));
             flag(&mut a, "disabled", p.disabled() == Some(true));
             plain("button", a)
@@ -232,9 +236,10 @@ pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
                 text: Some(TextAt::Child),
             }
         }
-        Some(kind @ (Element::Checkbox | Element::Switch)) => {
-            let switch = kind == Element::Switch;
-            let a = control_attrs(p, if switch { "rweb-switch" } else { "rweb-check" }, None);
+        Some(check @ (Element::Checkbox | Element::Switch)) => {
+            let (switch, kind) = (check == Element::Switch, node.kind());
+            let mut a = control_attrs(p, if switch { "rweb-switch" } else { "rweb-check" }, None);
+            title(&mut a, kind, p);
             let mut lead = vec![("type", "checkbox".to_owned())];
             if switch {
                 lead.push(("role", "switch".to_owned()));
@@ -246,6 +251,8 @@ pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
             flag(&mut lead, "disabled", p.disabled() == Some(true));
             flag(&mut lead, "checked", p.checked() == Some(true));
             shortcut(&mut lead, p);
+            // What is read aloud is the lead, and the pointer may rest on the rest of the label.
+            title(&mut lead, kind, p);
             Shape {
                 tag: "label",
                 attrs: a,
@@ -300,6 +307,7 @@ pub fn shape(tree: &Tree, id: NodeId) -> Option<Shape> {
             let base = "display:block;color:inherit;text-decoration:none;";
             let mut a = text_attrs(p, "rweb-link-box", base);
             shortcut(&mut a, p);
+            title(&mut a, node.kind(), p);
             href(&mut a, p);
             plain("a", a)
         }
@@ -440,6 +448,14 @@ fn shortcut(a: &mut Vec<(&'static str, String)>, p: &Props) {
         format!("{control} {command}")
     };
     a.push(("aria-keyshortcuts", said));
+}
+
+/// Its tooltip, which the platform shows while the pointer rests on it, and the style sheet while it
+/// has the keyboard focus ([`stylesheet`]).
+fn title(a: &mut Vec<(&'static str, String)>, kind: NodeKind, p: &Props) {
+    if let Some(says) = crate::overlay::tooltip(kind, p) {
+        a.push(("title", says.to_owned()));
+    }
 }
 
 /// Where a link leads.
@@ -590,6 +606,7 @@ fn box_attrs(p: &Props) -> Vec<(&'static str, String)> {
     }
     if clickable {
         shortcut(&mut out, p);
+        title(&mut out, NodeKind::Known(Element::Box), p);
     }
     out
 }
@@ -602,7 +619,7 @@ pub fn affected(prop: Prop) -> &'static [&'static str] {
         Prop::Key => &["data-rweb-id"],
         Prop::Label => &["aria-label"],
         Prop::Role => &["class", "role"],
-        Prop::Clickable => &["class", "role", "tabindex", "aria-keyshortcuts"],
+        Prop::Clickable => &["class", "role", "tabindex", "aria-keyshortcuts", "title"],
         Prop::Name => &["name"],
         Prop::Value => &["value", "selected", "checked"],
         Prop::Checked => &["checked"],
@@ -617,6 +634,7 @@ pub fn affected(prop: Prop) -> &'static [&'static str] {
         Prop::Href => &["href"],
         Prop::Src => &["src"],
         Prop::Shortcut => &["aria-keyshortcuts"],
+        Prop::Tooltip => &["title"],
         Prop::ImageWidth => &["width"],
         Prop::ImageHeight => &["height"],
         // Where it is and what closes it is for the reader that shows it over the page.
@@ -747,6 +765,11 @@ fn state_css(out: &mut String, p: &Props) {
 /// middle of the window, and the popover or menu it did ([`OVER_ATTRIBUTE`]) where it puts it; each
 /// is as large as what it holds, no larger than the window, and what does not fit scrolls. It hides
 /// what is under it unless its own style says otherwise.
+///
+/// The last are for tooltips: the platform shows a `title` to the pointer alone, so while its element
+/// has the keyboard focus the same text is below it. In what scrolls, which would cut that off, it
+/// is after what the element holds. It is no part of the element's name, which a `title` describes
+/// already.
 pub fn stylesheet() -> String {
     const DISABLED: &str = ":disabled,:has(>input:disabled)";
     let mut out = String::new();
@@ -795,6 +818,21 @@ pub fn stylesheet() -> String {
         out,
         ":where([{OVER_ATTRIBUTE}]){{{OVER};inset:0 auto auto 0;margin:0!important;\
          border:0 solid;padding:0;z-index:1}}"
+    );
+    const TIP: &str = ":is(:focus-visible,:has(>input:focus-visible))";
+    let tip = format!("[{NODE_ATTRIBUTE}][title]{TIP}");
+    let _ = writeln!(out, ":where({tip}){{position:relative}}");
+    let _ = writeln!(
+        out,
+        ":where({tip})::after{{content:attr(title);content:attr(title)/\"\";position:absolute;\
+         z-index:2;inset:100% auto auto 0;box-sizing:border-box;width:max-content;max-width:20rem;\
+         margin:4px 0;border-radius:4px;padding:4px 8px;background:CanvasText;color:Canvas;\
+         font:400 13px/1.4 system-ui,sans-serif;text-align:start;pointer-events:none}}"
+    );
+    let _ = writeln!(
+        out,
+        ":where(:is([{OVER_ATTRIBUTE}],dialog,.rweb-scroll) {tip})::after{{position:static;\
+         display:inline-block;margin:0 0 0 8px}}"
     );
     out
 }

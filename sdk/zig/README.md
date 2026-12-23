@@ -146,7 +146,7 @@ the page. So the page never hears of an edit: a value it writes to a control the
 dropped by the reader, and an edit count (`.edits`) other than 0 is an error in the page. Links
 need no event: the browser follows a `.link` or `.link_box` by itself. Nor do the looks of a node
 under the pointer (`.hover_background` and the like), a `.disclosure`, a text input's `.quiet_time`
-or a `.shortcut`, nor the opening and closing of a `.dialog`, `.popover` or `.menu`: a page declares
+or a `.shortcut`, nor a `.tooltip`, nor the opening and closing of a `.dialog`, `.popover` or `.menu`: a page declares
 them, and the browser carries them out.
 
 It calls no server functions: a `call` request is written as the contract says (`Request.call`),
