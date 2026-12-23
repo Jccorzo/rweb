@@ -199,6 +199,17 @@ addEventListener("scroll", scrolled, { capture: true, passive: true });
 addEventListener("scrollend", done, { capture: true, passive: true });
 addEventListener("load", look, true);
 addEventListener("resize", look);
+// The user did something in this document: it stays where it is then, wherever the one it was loaded
+// in place of was scrolled to.
+let touched = false;
+const touch = () => {
+  touched = true;
+};
+for (const type of ["keydown", "pointerdown", "touchstart", "wheel"]) {
+  addEventListener(type, touch, { capture: true, passive: true, once: true });
+}
+// What the shell knows of the window (`View` in web.rs).
+const view = { look, scrolling, touched: () => touched };
 
 // A page that runs on its server is asked for here, while the shell's module is on its way: the
 // request for its frame stream, which makes the page's instance there and names it
@@ -328,7 +339,7 @@ init({ module_or_path: new URL("./rweb_wasm_shell_bg.wasm", import.meta.url) })
     start = () => {
       start = null;
       try {
-        page = boot(worker, compile, early, dropped, takeStream(), look, scrolling);
+        page = boot(worker, compile, early, dropped, takeStream(), view);
       } catch (error) {
         failed(error);
         return;

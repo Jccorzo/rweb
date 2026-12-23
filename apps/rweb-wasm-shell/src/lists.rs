@@ -12,11 +12,19 @@
 //! Without the shell a list is the rows it holds and what it says of the others, and it is that
 //! again when the page stops.
 //!
+//! A page the shell loads again is another document, which the browser shows from its top, or as far
+//! down as the rows it holds reach. Where the user was goes along ([`Place`]), by what the two
+//! documents have in common: the keys of what scrolls and of the list, and the row at its top. The
+//! new page is scrolled there as soon as it has them, unless the user went on in it first
+//! ([`Layout::touched`]).
+//!
 //! What a closed disclosure hides ([`rweb_view::Controls::hidden`]) has no place in the page: a
 //! list there is neither measured nor asked for, and nothing at the top of a view is a place in
 //! it; a row there has no height, and the room above it is the next row's.
 
 use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
 
 use rweb_view::behaviour;
 use rweb_view::list::{Landmark, ListRows, Seen, UNITS, landmark};
@@ -52,6 +60,21 @@ pub trait Layout {
 
     /// Scrolls `area` down by `by` (up when negative).
     fn scroll_by(&mut self, area: Option<NodeId>, by: i64);
+
+    /// How far scroll container `node` is scrolled sideways.
+    fn scrolled_across(&self, node: NodeId) -> i64;
+
+    /// Scrolls container `node` sideways, to `to`.
+    fn scroll_across(&mut self, node: NodeId, to: i64);
+
+    /// Whether the user did anything in this document yet: pressed a key or a button, touched it or
+    /// turned the wheel.
+    fn touched(&self) -> bool;
+
+    /// Whether the document is still being loaded. Until it is, a browser that shows an address
+    /// again may put the window as many pixels down as it was. [`crate::Shell::look`] is called
+    /// when it is.
+    fn loading(&self) -> bool;
 
     /// Has [`crate::Shell::look`] called before the browser draws next.
     fn look_soon(&mut self);
@@ -99,6 +122,82 @@ struct Kept {
     mark: Landmark,
 }
 
+/// The most places a page leaves the one that is loaded again.
+pub const MAX_PLACES: usize = 64;
+
+/// The most a [`Place`] can be scrolled: far more than a browser lays out.
+pub const MAX_LENGTH: i64 = 1 << 40;
+
+/// Where something that scrolls is scrolled to, in words that another document of the same page
+/// understands ([`Lists::places`]). Lengths are in [`rweb_view::list::UNITS`]. A `key` is a node's
+/// key, or `None` for the only one of its kind that has none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum Place {
+    /// The window, with this at its top. Without a list, the browser keeps the place itself.
+    Window(AtRow),
+    /// A scroll container with a list, with this at its top.
+    Rows {
+        /// The container's key.
+        key: Option<String>,
+        /// What is at its top.
+        at: AtRow,
+        /// How far it is scrolled sideways.
+        across: i64,
+    },
+    /// Any other scroll container.
+    Offset {
+        /// Its key.
+        key: Option<String>,
+        /// How far it is scrolled down.
+        down: i64,
+        /// And sideways.
+        across: i64,
+    },
+}
+
+/// A place in a long list ([`Landmark`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AtRow {
+    /// The list's key.
+    list: Option<String>,
+    /// Which of its rows, or its end.
+    row: Option<u32>,
+    /// How far below the top of that.
+    below: i64,
+}
+
+impl Place {
+    /// Whether every length in it is one a page can be scrolled by. What was written by another
+    /// than the shell may say anything.
+    pub fn is_possible(&self) -> bool {
+        let (down, across) = match self {
+            Self::Window(at) => (at.below, 0),
+            Self::Rows { at, across, .. } => (at.below, *across),
+            Self::Offset { down, across, .. } => (*down, *across),
+        };
+        (0..=MAX_LENGTH).contains(&down) && (-MAX_LENGTH..=MAX_LENGTH).contains(&across)
+    }
+}
+
+/// The one node of `tree` that is drawn as `element` and has key `key`: what it is known by in
+/// another document of its page.
+fn known(tree: &Tree, element: Element, key: Option<&str>) -> Option<NodeId> {
+    let mut found = tree
+        .walk()
+        .filter(|(_, n, _)| n.kind().drawn() == Some(element) && n.props().key() == key)
+        .map(|(id, _, _)| id);
+    let one = found.next()?;
+    found.next().is_none().then_some(one)
+}
+
+/// The key of node `id`, drawn as `element`, if it is [`known`] by it.
+fn key_of(tree: &Tree, element: Element, id: NodeId) -> Option<Option<String>> {
+    let key = tree.get(id)?.props().key();
+    known(tree, element, key).map(|_| key.map(str::to_owned))
+}
+
 /// The page's lists. See the module documentation.
 #[derive(Debug, Default)]
 pub struct Lists {
@@ -108,6 +207,8 @@ pub struct Lists {
     kept: Vec<Kept>,
     /// What the closed disclosures of the page hide.
     hidden: BTreeSet<NodeId>,
+    /// Where the page before this one was, as far as this one was not scrolled there yet.
+    waits: Vec<Place>,
 }
 
 /// The rows list `list` holds, in order: the nodes, and which rows they are.
@@ -200,9 +301,113 @@ impl Lists {
         self.place(tree, view);
         let kept = std::mem::take(&mut self.kept);
         self.keep(tree, view, &kept);
+        self.go(tree, view);
         if !self.lists.is_empty() {
             view.look_soon();
         }
+    }
+
+    /// Where the page, `tree`, is scrolled to, for the one that is loaded in its place: the window
+    /// first, then what else scrolls, in document order.
+    pub fn places(&self, tree: &Tree, view: &dyn Layout) -> Vec<Place> {
+        let kept = self.marks(view);
+        let at_row = |area: Option<NodeId>| {
+            let k = kept.iter().find(|k| k.area == area)?;
+            Some(AtRow {
+                list: key_of(tree, Element::List, k.list)?,
+                row: k.mark.row,
+                below: k.mark.below,
+            })
+        };
+        let containers = tree
+            .walk()
+            .filter(|(_, n, _)| n.kind().drawn() == Some(Element::Scroll))
+            .filter_map(|(id, _, _)| {
+                let (down, across) = (view.scrolled(Some(id)), view.scrolled_across(id));
+                if (down, across) == (0, 0) {
+                    return None;
+                }
+                let key = key_of(tree, Element::Scroll, id)?;
+                Some(match at_row(Some(id)) {
+                    Some(at) => Place::Rows { key, at, across },
+                    None => Place::Offset { key, down, across },
+                })
+            });
+        let window = at_row(None).map(Place::Window);
+        window
+            .into_iter()
+            .chain(containers)
+            .take(MAX_PLACES)
+            .collect()
+    }
+
+    /// The page before this one was at `places`: this one is scrolled there as soon as it has what
+    /// they are about.
+    pub fn go_to(&mut self, places: Vec<Place>) {
+        self.waits = places;
+    }
+
+    /// Scrolls the page to the places the one before it was at, as far as it has what they are about.
+    /// Once the user did something here, where they were before is not where they want to be.
+    fn go(&mut self, tree: &Tree, view: &mut dyn Layout) {
+        if self.waits.is_empty() || view.scrolling() {
+            return;
+        }
+        let waits = std::mem::take(&mut self.waits);
+        if view.touched() {
+            return;
+        }
+        let loading = view.loading();
+        for place in waits {
+            let there = self.go_there(tree, view, &place);
+            // The browser may still put the window elsewhere: it is looked at again.
+            if !there || loading && matches!(place, Place::Window(_)) {
+                self.waits.push(place);
+            }
+        }
+    }
+
+    /// Scrolls the page to `place`. Returns `false` when it has not what that is about, or that has
+    /// nothing in it yet.
+    fn go_there(&mut self, tree: &Tree, view: &mut dyn Layout, place: &Place) -> bool {
+        let (area, across) = match place {
+            Place::Window(_) => (None, 0),
+            Place::Rows { key, across, .. } | Place::Offset { key, across, .. } => {
+                match known(tree, Element::Scroll, key.as_deref()) {
+                    Some(node) => (Some(node), *across),
+                    None => return false,
+                }
+            }
+        };
+        match place {
+            Place::Window(at) | Place::Rows { at, .. } => {
+                let known = known(tree, Element::List, at.list.as_deref());
+                let mut lists = self.lists.iter();
+                let there = lists.find(|(id, l)| {
+                    Some(*id) == known && l.shown && l.area() == area && l.rows.heights.total() > 0
+                });
+                let Some((list, _)) = there else {
+                    return false;
+                };
+                let mark = Landmark {
+                    row: at.row,
+                    below: at.below,
+                };
+                let list = *list;
+                self.keep(tree, view, &[Kept { area, list, mark }]);
+            }
+            Place::Offset { down, .. } => {
+                let by = *down - view.scrolled(area);
+                scroll(view, area, by);
+            }
+        }
+        let Some(node) = area else {
+            return true;
+        };
+        if across != 0 {
+            view.scroll_across(node, across);
+        }
+        (view.scrolled(area), view.scrolled_across(node)) != (0, 0)
     }
 
     /// The user opened or closed a disclosure, and `hidden` is hidden now: the lists are looked
@@ -318,6 +523,7 @@ impl Lists {
         if self.place(tree, view) || settled {
             self.keep(tree, view, &kept);
         }
+        self.go(tree, view);
         let mut asked = false;
         for (id, list) in self.lists.iter_mut().filter(|(_, list)| list.shown) {
             let through = list.areas.iter().filter_map(|a| list.seen(*id, *a, view));
@@ -360,6 +566,7 @@ impl Lists {
         self.lists.clear();
         self.kept.clear();
         self.hidden.clear();
+        self.waits.clear();
     }
 }
 
@@ -405,7 +612,7 @@ mod tests {
     }
 
     /// A page with list 2 (1000 rows of 20 pixels), and in container 3 list 4 (as many). Each
-    /// holds its first ten rows and says there are more.
+    /// holds its first ten rows and says there are more. The keys of the lists are `l2` and `l4`.
     fn page() -> Tree {
         let mut ops = String::from("create 1 box\nroot 1\n");
         for (list, parent, at) in [(2, 1, 0), (4, 3, 0)] {
@@ -414,7 +621,7 @@ mod tests {
             }
             let rest = list * 10;
             ops += &format!(
-                "create {list} list fallback=box\nset {list} total_rows=1000 row_height=20\n\
+                "create {list} list fallback=box\nset {list} key=\"l{list}\" total_rows=1000 row_height=20\n\
                  insert {parent} {at} {list}\n{}\
                  create {rest} list_rest fallback=box\ninsert {list} 10 {rest}\n",
                 put(list, 0, 0..10)
@@ -447,6 +654,11 @@ mod tests {
         looks: usize,
         /// The browser scrolls.
         scrolling: bool,
+        /// How far container 3 is scrolled sideways.
+        across: i64,
+        /// The user did something, and the page is not loaded.
+        touched: bool,
+        loading: bool,
         /// What is `hidden` in the page: it has no place in it, and the browser says 0 for all
         /// it is asked of it.
         away: BTreeSet<NodeId>,
@@ -585,6 +797,22 @@ mod tests {
             self.scrolls += 1;
         }
 
+        fn scrolled_across(&self, _: NodeId) -> i64 {
+            self.across
+        }
+
+        fn scroll_across(&mut self, _: NodeId, to: i64) {
+            self.across = to;
+        }
+
+        fn touched(&self) -> bool {
+            self.touched
+        }
+
+        fn loading(&self) -> bool {
+            self.loading
+        }
+
         fn look_soon(&mut self) {
             self.looks += 1;
         }
@@ -599,11 +827,22 @@ mod tests {
 
     impl Shown {
         fn new() -> Self {
-            let (tree, lists, mut fake) = (page(), Lists::default(), Fake::default());
+            Self::again(Vec::new(), Fake::default())
+        }
+
+        /// The page loaded in place of one that was at `places`, in the browser `fake`.
+        fn again(places: Vec<Place>, mut fake: Fake) -> Self {
+            let (tree, lists) = (page(), Lists::default());
             fake.laid(&tree);
             let mut s = Self { tree, lists, fake };
+            s.lists.go_to(places);
             s.lists.after(&s.tree, &BTreeSet::new(), &mut s.fake);
             s
+        }
+
+        /// Where the page says it is.
+        fn places(&self) -> Vec<Place> {
+            self.lists.places(&self.tree, &self.fake)
         }
 
         /// A batch of `ops` came.
@@ -921,6 +1160,140 @@ mod tests {
         assert_eq!(s.fake.list_height(id(2)), 999 * 20 * PX);
         assert_eq!(s.fake.top(2, id(2 * ROW + 491)), 491 * 20 * PX);
         assert_eq!(s.fake.shown(2, 500), -8);
+    }
+
+    fn at(list: &str, row: u32, below: i64) -> AtRow {
+        AtRow {
+            list: Some(list.into()),
+            row: Some(row),
+            below: below * PX,
+        }
+    }
+
+    /// A page far down list 2, and in container 3 far down list 4, and sideways.
+    fn far_down() -> Shown {
+        let mut s = Shown::new();
+        s.draw(None, 10_050, true);
+        // A row above what the user reads is higher than the list said.
+        s.fake.tall.insert(id(2 * ROW + 495), 90 * PX);
+        s.patch(&(take(2, 0..10) + &put(2, 0, 490..515)));
+        s.draw(None, 10_128, true);
+        s.draw(Some(3), 5_007, true);
+        s.fake.across = 30 * PX;
+        s
+    }
+
+    #[test]
+    fn a_page_loaded_again_is_where_the_one_before_was() {
+        let left = far_down().places();
+        let inner = Place::Rows {
+            key: None,
+            at: at("l4", 250, 7),
+            across: 30 * PX,
+        };
+        assert_eq!(left, [Place::Window(at("l2", 500, 8)), inner]);
+
+        // It holds the first rows of its lists, and no height but theirs is known: the same rows
+        // are where they were, and are asked for.
+        let mut s = Shown::again(left.clone(), Fake::default());
+        assert_eq!(s.places(), left);
+        assert_eq!(s.fake.at(None), 10_058 * PX);
+        assert_eq!(s.fake.at(Some(id(3))), 5_007 * PX);
+        assert_eq!(s.draw(None, 10_058, true), [(2, rows(485, 520))]);
+        s.patch(&(take(2, 0..10) + &put(2, 0, 485..521)));
+        assert_eq!(s.fake.shown(2, 500), -8);
+        // Nothing is left to do: it does not go there twice.
+        s.draw(None, 400, true);
+        s.patch("set 1 gap=1px\n");
+        assert_eq!(s.fake.at(None), 400 * PX);
+    }
+
+    #[test]
+    fn a_page_the_user_went_on_in_stays_where_it_is() {
+        let left = far_down().places();
+        let touched = Fake {
+            touched: true,
+            ..Fake::default()
+        };
+        let mut s = Shown::again(left.clone(), touched);
+        assert_eq!((s.fake.scrolls, s.places()), (0, vec![]));
+        // That holds from then on.
+        s.fake.touched = false;
+        s.draw(None, 0, true);
+        assert_eq!(s.fake.scrolls, 0);
+    }
+
+    #[test]
+    fn a_page_loaded_again_goes_on_once_the_browser_is_done() {
+        let left = far_down().places();
+        // The browser puts the window where it can, on its own, and is at it.
+        let busy = Fake {
+            scrolling: true,
+            loading: true,
+            ..Fake::default()
+        };
+        let mut s = Shown::again(left.clone(), busy);
+        assert_eq!(s.fake.scrolls, 0);
+        s.fake.scrolling = false;
+        s.draw(None, 150, true);
+        assert_eq!(s.places(), left);
+        // It does so once more when the page is loaded, by pixels: the rows count.
+        s.fake.loading = false;
+        s.draw(None, 10_128, true);
+        assert_eq!(s.places(), left);
+        // From then on the page is where it is scrolled to.
+        s.draw(None, 10_128, true);
+        assert_eq!(s.places()[0], Place::Window(at("l2", 503, 18)));
+    }
+
+    #[test]
+    fn a_page_loaded_again_waits_for_what_its_places_are_about() {
+        let left = far_down().places();
+        let (mut fake, mut lists) = (Fake::default(), Lists::default());
+        lists.go_to(left.clone());
+        let tree = page();
+        let empty = "set 2 total_rows=0\nset 4 total_rows=0\n";
+        let mut s = {
+            let mut tree = tree.clone();
+            let ops = take(2, 0..10) + &take(4, 0..10) + empty;
+            let ops = encode(&parse_ops(&ops).unwrap());
+            tree.apply_patch(&ops, &Limits::DEFAULT).unwrap();
+            fake.laid(&tree);
+            lists.after(&tree, &BTreeSet::new(), &mut fake);
+            Shown { tree, lists, fake }
+        };
+        assert_eq!(s.fake.scrolls, 0);
+        // The rows come. Fewer than there were in the first list: the user is at its end.
+        s.patch(
+            &(String::from("set 2 total_rows=300\nset 4 total_rows=1000\n")
+                + &put(2, 0, 0..10)
+                + &put(4, 0, 0..10)),
+        );
+        let end = AtRow {
+            list: Some("l2".into()),
+            row: None,
+            below: 0,
+        };
+        assert_eq!(s.places(), [Place::Window(end), left[1].clone()]);
+    }
+
+    #[test]
+    fn a_place_is_known_by_keys_that_name_one_thing() {
+        let mut s = far_down();
+        // The two lists have the same key: neither can be told.
+        s.patch("set 4 key=\"l2\"\n");
+        let offset = Place::Offset {
+            key: None,
+            down: 5_007 * PX,
+            across: 30 * PX,
+        };
+        assert_eq!(s.places(), std::slice::from_ref(&offset));
+        let s = Shown::again(vec![offset], Fake::default());
+        assert_eq!(s.places().last(), far_down().places().last());
+        // Of a list the page has not, nothing comes.
+        let other = Place::Window(at("l5", 500, 8));
+        let s = Shown::again(vec![other], Fake::default());
+        assert_eq!(s.fake.scrolls, 0);
     }
 
     #[test]

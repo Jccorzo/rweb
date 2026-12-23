@@ -1045,3 +1045,7 @@ Nothing is on crates.io; every crate has `publish = false`.
   next visit to its address. It is the state of the page's own entry in the tab's history now
   (`docs/WEB.md`, "What the user entered"): only that load finds it, also when it is made again, the
   browser clears it when the address leads elsewhere, and the loader does when no shell starts.
+- The wasm shell: a page that is loaded again is where the one before it was, also far down a long
+  list and in a scroll container; the browser put it back only as far down as the rows in its HTML
+  reach. The row at the top of each, and how far below its top, goes along with what the user entered
+  (`docs/WEB.md`, "Where the page was").

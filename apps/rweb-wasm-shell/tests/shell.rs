@@ -303,6 +303,8 @@ struct Laid {
     hidden: HashSet<NodeId>,
     /// How far the window is scrolled.
     scrolled: i64,
+    /// The user did something before the shell started.
+    touched: bool,
     /// How often the shell asked to look before the next frame.
     looks: usize,
 }
@@ -358,6 +360,20 @@ impl Layout for Recorded {
 
     fn scroll_by(&mut self, _: Option<NodeId>, by: i64) {
         self.0.borrow_mut().laid.scrolled += by;
+    }
+
+    fn scrolled_across(&self, _: NodeId) -> i64 {
+        0
+    }
+
+    fn scroll_across(&mut self, _: NodeId, _: i64) {}
+
+    fn touched(&self) -> bool {
+        self.0.borrow().laid.touched
+    }
+
+    fn loading(&self) -> bool {
+        false
     }
 
     fn look_soon(&mut self) {
@@ -3094,6 +3110,40 @@ fn a_long_list_draws_the_rows_the_user_scrolls_to_from_its_server() {
     });
 }
 
+#[test]
+fn a_page_far_down_a_long_list_is_there_again_when_it_is_loaded_again() {
+    run(async {
+        let mut tab = Tab::at(ARCHIVE, counting_page);
+        let s = tab.live().await;
+        scroll_the_archive(&s).await;
+        s.scrolls_to(100_010);
+        work(s.shell.look()).await;
+        // Its server has it no more, which the user learns by scrolling on.
+        tab.restart();
+        s.scrolls_to(100_910);
+        work(s.shell.look()).await;
+        assert_eq!(s.shell.state(), ShellState::Reloading);
+        let mut held = s.rows().into_iter().map(|(row, _)| row - 1);
+        let row = held.find(|row| s.row_at(*row) > 0).expect("one that shows");
+        let kept = tab.platform.kept.borrow().clone();
+
+        for touched in [false, true] {
+            tab.platform.kept.borrow_mut().clone_from(&kept);
+            let again = tab.load().await;
+            again.doc.borrow_mut().laid.touched = touched;
+            again.boot().await;
+            work(again.shell.look()).await;
+            assert_eq!(again.notice().as_deref(), Some(STARTED_AGAIN));
+            if touched {
+                assert_eq!(again.row_at(0), LIST_TOP, "the user went on in it");
+            } else {
+                assert_eq!(again.row_at(row), s.row_at(row));
+            }
+            again.agrees();
+        }
+    });
+}
+
 // ---- text, links and images -----------------------------------------------------------------
 
 const ABOUT: &str = "/orders/1/about";
@@ -3963,6 +4013,7 @@ fn left_by(address: &str, ops: &str, actions: impl IntoIterator<Item = Action>) 
     let left = Handover {
         address: address.to_owned(),
         gone: false,
+        places: Vec::new(),
         entered: controls.entered(&tree),
     };
     left.write().unwrap()
@@ -4060,8 +4111,9 @@ fn what_is_not_this_page_s_or_no_handover_is_taken_away_and_not_used() {
             (whole.replace("again", "often"), true),
             (whole.clone() + "=", true),
             ("x".repeat(4 << 20), true),
+            (whole.replace("[]", "[7]"), true),
             // Written as one, with no snapshot in it.
-            (format!("again\n{FORM}\nAAAA"), false),
+            (format!("again\n{FORM}\n[]\nAAAA"), false),
         ] {
             let tab = Tab::at(FORM, counting_page);
             *tab.platform.kept.borrow_mut() = Some(kept.clone());

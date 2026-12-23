@@ -39,7 +39,8 @@
 //! that word, the page that comes puts it in its own controls by the rule of
 //! [`Controls::restarted`], and it says what has no place there. A page that cannot leave it (the
 //! browser keeps nothing, or there is too much) is not loaded again: it stays as it is, with what
-//! was entered in view, and says so.
+//! was entered in view, and says so. Where the page was scrolled to goes along
+//! ([`crate::lists::Place`]), and is no reason for it to stay.
 //!
 //! The takeover follows the rweb browser's rules: when the guest's first snapshot is the frame
 //! the page shows, nothing is redrawn and the clicks that waited are delivered once, in order
@@ -618,7 +619,11 @@ impl Shell {
     ) -> Option<LocalFuture<()>> {
         let inner = &self.inner;
         // Taken away whatever becomes of this page.
-        let mut again = take_handover(inner).map(Again::from);
+        let mut again = take_handover(inner).map(|mut left| {
+            let places = std::mem::take(&mut left.places);
+            inner.lists.borrow_mut().go_to(places);
+            Again::from(left)
+        });
         let boot = match text.map(BootData::parse) {
             None => Err(Kept::NoBootData),
             Some(Err(e)) => Err(Kept::BadBootData(e)),
@@ -1056,17 +1061,24 @@ fn take_handover(inner: &Inner) -> Option<Handover> {
 }
 
 /// Leaves word for the page that is loaded again in this one's place: that its server was `gone`,
-/// if it was, and what the user entered here. `false` when that cannot be kept: then this page
-/// must not go. What they only opened or closed is no reason for it to stay.
+/// if it was, where this one is scrolled to, and what the user entered here. `false` when that
+/// cannot be kept: then this page must not go. What they only opened or closed, and where they
+/// were, is no reason for it to stay.
 fn keep_entered(inner: &Inner, gone: bool) -> bool {
     let side = user_side(inner);
     let entered = side.as_ref().and_then(|(tree, c)| c.entered(tree));
-    if !gone && entered.is_none() {
+    let places = side.as_ref().map(|(tree, _)| {
+        let lists = inner.lists.borrow();
+        lists.places(tree, &**inner.mount.borrow())
+    });
+    let places = places.unwrap_or_default();
+    if !gone && entered.is_none() && places.is_empty() {
         return true;
     }
     let left = Handover {
         address: inner.platform.address(),
         gone,
+        places,
         entered,
     };
     let kept = left.write().is_some_and(|text| inner.platform.keep(&text));

@@ -212,14 +212,14 @@ pub(super) const QUIET: &str = "performance.getEntriesByName('rweb-interactive')
                      && __rwebDriven.timers.size === 0";
 
 /// When the document shown now was started, which tells it from every other.
-fn document(c: &mut Chrome) -> Result<f64> {
+pub(super) fn document(c: &mut Chrome) -> Result<f64> {
     let v = c.evaluate("performance.timeOrigin", Instant::now() + WAIT)?;
     v.as_f64()
         .ok_or(Error::new("the page has no `performance.timeOrigin`"))
 }
 
 /// Waits until a document other than `before` is shown and `ready` is true in it.
-fn next_document(c: &mut Chrome, before: f64, ready: &str) -> Result<()> {
+pub(super) fn next_document(c: &mut Chrome, before: f64, ready: &str) -> Result<()> {
     let deadline = Instant::now() + WAIT;
     let expression = format!("performance.timeOrigin !== {before} && {ready}");
     loop {
@@ -298,7 +298,7 @@ fn takes_no_input(c: &mut Chrome, key: &str) -> Result<()> {
 
 /// Has the server forget the page shown now, as if it had ended it: from inside the page, with
 /// the page's own name.
-fn forget(c: &mut Chrome) -> Result<()> {
+pub(super) fn forget(c: &mut Chrome) -> Result<()> {
     let page = name(c)?;
     let told = c.evaluate(
         &format!(

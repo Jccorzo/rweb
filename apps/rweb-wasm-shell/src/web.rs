@@ -183,8 +183,7 @@ impl Page {
 /// `compile(url)` gives a promise of the module at `url` compiled and of its bytes (`[module,
 /// bytes]`); `early` holds the node ids of the clicks made before (`dropped` more were not
 /// kept); `stream` is the request for the page's stream the loader made meanwhile, if it made one,
-/// the shell's from here on; `look()` has [`Page::look`] called before the browser draws next, and
-/// is called when the browser is done scrolling, which `scrolling()` says.
+/// the shell's from here on; `view` is what the loader sees of the window.
 #[wasm_bindgen]
 pub fn boot(
     worker: Option<Worker>,
@@ -192,8 +191,7 @@ pub fn boot(
     early: Array,
     dropped: u32,
     stream: Option<Asked>,
-    look: Function,
-    scrolling: Function,
+    view: View,
 ) -> Result<Page, JsValue> {
     let stream = stream.map(|asked| Ahead(Some(asked)));
     std::panic::set_hook(Box::new(|info| {
@@ -215,8 +213,7 @@ pub fn boot(
         root,
         nodes: HashMap::new(),
         notice: None,
-        look,
-        scrolling,
+        view,
     };
     let platform = Rc::new(WebPlatform {
         window,
@@ -560,6 +557,25 @@ extern "C" {
     /// Nobody uses it: the server is told that its instance is left, once that is named.
     #[wasm_bindgen(method, js_name = giveUp)]
     fn give_up(this: &Asked);
+}
+
+#[wasm_bindgen]
+extern "C" {
+    /// What the loader sees of the window, from before the shell is in.
+    pub type View;
+
+    /// Has [`Page::look`] called before the browser draws next, as the loader does when the
+    /// document is loaded and when the browser is done scrolling.
+    #[wasm_bindgen(method)]
+    fn look(this: &View);
+
+    /// Whether the browser scrolls something now.
+    #[wasm_bindgen(method)]
+    fn scrolling(this: &View) -> bool;
+
+    /// Whether the user did anything in the document yet.
+    #[wasm_bindgen(method)]
+    fn touched(this: &View) -> bool;
 }
 
 /// [`Asked`], as the shell holds it: dropped before its answer is in, it is given up.
@@ -1039,10 +1055,7 @@ pub struct DomMount {
     root: Element,
     nodes: HashMap<NodeId, Node>,
     notice: Option<Element>,
-    /// The loader's `look`.
-    look: Function,
-    /// The loader's `scrolling`.
-    scrolling: Function,
+    view: View,
 }
 
 impl DomMount {
@@ -1105,8 +1118,7 @@ impl Layout for DomMount {
     }
 
     fn scrolling(&self) -> bool {
-        let now = self.scrolling.call0(&JsValue::NULL);
-        now.is_ok_and(|now| now.is_truthy())
+        self.view.scrolling()
     }
 
     fn seen(&self, list: NodeId, area: Option<NodeId>) -> Option<(i64, i64)> {
@@ -1155,8 +1167,26 @@ impl Layout for DomMount {
         }
     }
 
+    fn scrolled_across(&self, node: NodeId) -> i64 {
+        self.element(node).map_or(0, |el| units(el, "scrollLeft"))
+    }
+
+    fn scroll_across(&mut self, node: NodeId, to: i64) {
+        if let Some(el) = self.element(node) {
+            set_prop(el, "scrollLeft", &(to as f64 / UNITS as f64).into());
+        }
+    }
+
+    fn touched(&self) -> bool {
+        self.view.touched()
+    }
+
+    fn loading(&self) -> bool {
+        self.document.ready_state() != "complete"
+    }
+
     fn look_soon(&mut self) {
-        let _ = self.look.call0(&JsValue::NULL);
+        self.view.look();
     }
 }
 

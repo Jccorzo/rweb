@@ -403,7 +403,7 @@ test("the shell looks once before the browser draws, and once more when it is do
   p.draws();
   p.module.resolve();
   await settled();
-  const [look, scrolling] = p.booted[0].slice(5);
+  const { look, scrolling } = p.booted[0][5];
   look();
   p.fire("load");
   p.fire("resize");
@@ -417,5 +417,22 @@ test("the shell looks once before the browser draws, and once more when it is do
     }
     ends();
     assert.deepEqual([scrolling(), p.draws(), p.draws(), p.timers.size], [false, 1, 0, 0]);
+  }
+});
+
+test("the shell is told whether the user did anything in the page before it started", async () => {
+  for (const [event, touched] of [
+    ["scroll", false],
+    ["resize", false],
+    ["wheel", true],
+    ["touchstart", true],
+    ["pointerdown", true],
+    ["keydown", true],
+  ]) {
+    const p = page();
+    p.fire(event);
+    p.module.resolve();
+    await settled();
+    assert.equal(p.booted[0][5].touched(), touched, event);
   }
 });

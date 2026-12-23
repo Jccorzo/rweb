@@ -183,7 +183,7 @@ pub fn driven(c: &mut Chrome, base: &str) -> Vec<Outcome> {
     let opened = readable(c)
         .and_then(|()| driven::scripted(c))
         .and_then(|()| driven::load(c, &format!("{base}{ARCHIVE}"), driven::QUIET));
-    let checks: [(&'static str, Check); 5] = [
+    let checks: [(&'static str, Check); 6] = [
         (
             "a long list its server drives is taken over with room for the rows not there",
             taken_over,
@@ -197,6 +197,10 @@ pub fn driven(c: &mut Chrome, base: &str) -> Vec<Outcome> {
             "scrolled on while an answer is held it shows empty room, and asks once more, for the \
              last place",
             held,
+        ),
+        (
+            "loaded again far down, since its server lost it, it is where it was",
+            loaded_again,
         ),
         ("a link in a row its server sent is followed", row_link),
     ];
@@ -247,6 +251,37 @@ fn held(c: &mut Chrome) -> Result<()> {
     } else {
         Err(Error::new(format!("it asked {made} times, not twice")))
     }
+}
+
+/// The row the user reads is where it was, in the document that comes when the server no longer has
+/// the page, and stays there once the browser is done with what it restores itself.
+fn loaded_again(c: &mut Chrome) -> Result<()> {
+    run(c, "scrollTo(0, 250_000)")?;
+    let there = full(c)?;
+    let last = there["seen"].as_array().and_then(|s| s.last()).cloned();
+    let last = last.ok_or(Error::new("no row is seen"))?;
+    wait_for(c, driven::QUIET)?;
+    driven::forget(c)?;
+    let before = driven::document(c)?;
+    // The rows it asks for further down are what the server no longer has the page for.
+    run(c, "scrollBy(0, innerHeight - 100)")?;
+    let ready = format!("{} && __rwebList().full && __rwebRests()", driven::QUIET);
+    driven::next_document(c, before, &ready)?;
+    let moved = c.evaluate(
+        &format!(
+            "innerHeight - 100 + (document.querySelector('[data-rweb-id=\"orders\"] > \
+             [aria-posinset=\"{}\"]')?.getBoundingClientRect().top ?? NaN) - {}",
+            last["row"], last["top"],
+        ),
+        Instant::now() + WAIT,
+    )?;
+    if number(&moved).abs() < 1.0 {
+        return Ok(());
+    }
+    let seen = read(c)?;
+    Err(Error::new(format!(
+        "what was seen moved by {moved} more; it shows {seen}"
+    )))
 }
 
 /// The archive of a server without the shell's files, so without scripts: its first rows, that

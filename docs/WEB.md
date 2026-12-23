@@ -173,15 +173,16 @@ more, and its form is as the user left it), or a guest's code is older than its 
 the page that comes is a new document, whose form Chrome leaves empty. So the page that goes leaves
 word for it (`again::Handover`):
 
-- what it holds is why the page is loaded again, the address, and what the user entered
-  (`Controls::entered`: the controls they changed, in their forms, with what each shows, and the
-  text an input method still holds), at most 1 MiB of it. It is the state of the page's entry in the
+- what it holds is why the page is loaded again, the address, where the page is scrolled to ("Where
+  the page was", below), and what the user entered (`Controls::entered`: the controls they changed,
+  in their forms, with what each shows, and the text an input method still holds), at most 1 MiB of
+  it. It is the state of the page's entry in the
   tab's history (`history.state`), written at once and right before the load, and never when the
   page is left in any other way;
 - the page that comes takes it away as its shell starts, whatever becomes of it, and the loader does
   when no shell can. The shell uses it when the address is its own, and reads it as anything that
-  comes from outside: its size, its form, and the snapshot in it within the view format's limits.
-  Anything else is a line in the console;
+  comes from outside: its size, its form, its lengths, and the snapshot in it within the view
+  format's limits. Anything else is a line in the console;
 - it goes with that one visit. When the load is led to another address (a sign-in, say), the browser
   clears it. When the load fails, or the address answers with a page that has no shell, it is there
   for the same load made again (the user presses reload, or comes back by the history), and nowhere
@@ -198,10 +199,28 @@ word for it (`again::Handover`):
 What the user opened or closed (a disclosure) goes along in the same word, and stays so in the new
 page. It is nothing they entered: no notice speaks of it.
 
+**Where the page was** goes along in that word as well (`lists::Place`). The browser puts a page that
+is loaded again where it was by itself, but only as far down as the page holds content by then: not
+far down a long list, whose rows come when they are asked for, and in no scroll container. So the
+page that goes says, of the window and of each scroll container that is scrolled:
+
+- which row of which list is at its top, or that the list's end is above it, and how far below the
+  top of that. The heights of rows the new page has not seen are the list's estimate, so a number of
+  pixels would show other rows. For the window without a list there is nothing to say;
+- for a container without a list at its top, how far it is scrolled; and for each, how far sideways.
+
+Containers and lists are told by their `key`; one without a key only when the page has no other
+without. The new page scrolls to that row as soon as it has the list, with room for its rows, and asks
+for the rows there. In a list that got shorter it goes to the end. It waits while the browser scrolls,
+goes back to the row if the browser moves the window before the page is loaded, and gives the
+places up as soon as the user presses a key or a button, touches the page or turns the wheel: they
+went on from where they saw it. At most 64 places and 16 KiB go along, and lengths out of a page's
+range are refused.
+
 A page that cannot leave word (the browser does not keep it, or there is too much of it) is
 not loaded again when the user had entered something: it stays, not interactive, with everything in
 view but what they closed, which they can still open, and a notice asks the user to copy it. When
-they had only opened or closed something, it is loaded again without. A page whose guest is out of date goes on running.
+they had only opened, closed or scrolled something, it is loaded again without. A page whose guest is out of date goes on running.
 
 Two things are lost all the same: what the user entered, when the load is led to another address;
 and what the page wrote in a control the user never touched, which is the new page's to say.
@@ -423,6 +442,8 @@ when the user opens or closes something. A row that is `hidden` has no height, a
 due above it is the margin of the next one. Where a scroll container that was hidden is scrolled to
 when it shows again is up to the browser.
 
+A page the shell loads again is where the one before it was ("Where the page was", above).
+
 Before the shell is in, with scripts off, and when the page stopped, a list is the rows it holds
 with no room left for others, and then says how many there are in all and where they are. Going
 back to such a page is a new load: where it is scrolled to then is up to the browser.
@@ -589,7 +610,8 @@ control of the form shows what the user had entered before the page is live, and
 hears of it; that it is kept only between the two pages; that what was typed in the new
 page first stays; that what has no place is said, also by a page that stopped or never started; that
 a page which cannot keep it stays; and that what is kept is not used for another address,
-nor when it is not written as the shell writes it. And that a form too large to submit is said in the
+nor when it is not written as the shell writes it; and that a page far down a long list is at the same
+row again, unless the user went on in it first. And that a form too large to submit is said in the
 page. The shell's state and the DOM
 model have unit tests; the rules both clients share are tested in
 `crates/rweb-host/tests/server_page.rs`. What the loader does with the stream it asks for (one
@@ -648,7 +670,8 @@ server, it checks that it is taken over as the
 server wrote it with room for the rows that are not there; that, scrolled, it draws the rows of the
 place while what is seen moves by what was scrolled and no more; that End and Home show its last row
 and its first; that a link in a row drawn since is followed; that, scrolled on while an answer is
-held, it shows empty room and asks once more, for the last place; and that without scripts it says
+held, it shows empty room and asks once more, for the last place; that, loaded again far down since
+its server lost it, it is where it was; and that without scripts it says
 that it is not all there and leads to the rest. Then it runs the Zig
 guest example's server
 (`examples/zig-guest`, `cargo build --release -p rweb-example-zig-guest`; `--zig-server` names
@@ -669,9 +692,9 @@ Chrome; other browsers are not checked by any tool here.
 - A page driven by its server shows nothing the server did not draw for an event of the page.
 - The store lasts as long as the page, not across loads.
 - A key a page binds does nothing before the shell is in, while a click made then waits for it.
-- A long list does not come back to the row it was left at when the user goes back to its page,
-  unless the browser keeps the page itself: the rows are not there yet when the browser restores
-  the place.
+- A long list does not come back to the row it was left at when the user goes back to its page or
+  loads it again themselves, unless the browser keeps the page itself: the rows are not there yet
+  when the browser restores the place. Only a page the shell loads again does.
 - Links and history are full page loads, on interactive pages as on documents, and nothing is
   fetched ahead (the rweb browser does).
 - `cross-origin get`, the clipboard and the file picker are `unsupported` (they would need a
