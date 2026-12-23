@@ -739,9 +739,28 @@ Nothing is on crates.io; every crate has `publish = false`.
     once, as `/basket` in `examples/node-pages` does;
   - `examples/orders`: a page that finds the items of an order (`/orders/{id}/items`), with all four;
     `rweb-bench --shell-check` uses it in Chrome, run by its guest and driven by its server.
+- A page driven by its server shows what changes there with no event of its user
+  (`docs/PROTOCOL.md`, section 11.9). The client leaves one request with the server, which answers it
+  once the page has drawn, over HTTP/1.1 or HTTP/2, with nothing but the exchange there was:
+  - `rweb-protocol`: `HEADER_WAIT` (`X-Rweb-Wait`), `HEADER_TAKEN` (`X-Rweb-Taken`) and
+    `parse_taken`; `vectors/server-driven.json` has exchanges of such a page, with two clients;
+  - `rweb-view`: the answer record `watching` (`AnswerRecord::Watching`, tag 5), which a client that
+    does not know it skips;
+  - `rweb-sdk`: `rweb::watch` awaits a change that may never come, and `GuestRuntime::watching`;
+  - `rweb-server`: held requests, `PageLimits::{wait_bound, push_interval}` and `Server::stopping`;
+  - `rweb-host`: `GuestInstance::{watches, poll_own, set_shown}` and `GuestDriver::{watches, listen,
+    set_shown}`, with the same on `rweb-runtime`'s `GuestPage`; what comes by itself goes through the
+    code an answer does, so it takes nothing the user typed, opened or has the focus in;
+  - `apps/rweb-browser` (`BrowserTab::changes`) and `apps/rweb-wasm-shell` show such pages as they
+    change; one behind another tab, or in a hidden one, leaves no request and catches up in front;
+  - `sdk/typescript`: `watch` in a `livePage`, and the limits `waitBound` and `pushInterval`;
+  - `examples/orders` and `examples/node-pages`: where the parcel of an order is
+    (`/orders/{id}/parcel`); `rweb-bench --shell-check` uses it in Chrome.
 
 ### Changed
 
+- `rweb-server`: a page that makes more output than is kept for it while no answer is open is no
+  longer ended: what was kept is dropped, and the next answer has the page whole.
 - `rweb-server`: what fails in a page it drives is told to the client as `the page failed on its
   server`, while the page starts and after, and what failed goes to the log. The message held the
   error's text.
