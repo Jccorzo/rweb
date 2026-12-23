@@ -93,6 +93,8 @@ interface MediaRange {
   q: number;
   /** Its last `frames` parameter is `plain`. */
   plain: boolean;
+  /** Its last `level` parameter, when that is a number. */
+  level: number | undefined;
 }
 
 function mediaRange(text: string): MediaRange | undefined {
@@ -104,6 +106,7 @@ function mediaRange(text: string): MediaRange | undefined {
   if (ty.length === 0 || sub.length === 0 || (ty === "*" && sub !== "*")) return undefined;
   let q = 1000;
   let plain = false;
+  let level: number | undefined;
   for (const p of params) {
     const eq = p.indexOf("=");
     if (eq < 0) continue;
@@ -114,8 +117,9 @@ function mediaRange(text: string): MediaRange | undefined {
       if (v === undefined) return undefined;
       q = v;
     } else if (name === "frames") plain = asciiLower(value) === "plain";
+    else if (name === "level") level = /^[0-9]{1,9}$/.test(value) ? Number(value) : undefined;
   }
-  return { ty, sub, q, plain };
+  return { ty, sub, q, plain, level };
 }
 
 /** How specifically `r` matches `ty/sub`: 2 exactly, 1 `type/*`, 0 `*\/*`. */
@@ -166,6 +170,16 @@ export function negotiate(accept: string | undefined): Representation | undefine
 export function plainFrames(accept: string | undefined): boolean {
   const found = accept === undefined ? undefined : deciding(accept, "frame");
   return found !== undefined && found.s === 2 && found.range.plain;
+}
+
+/**
+ * The level of the view vocabulary (`docs/VIEW.md`, section 12) that an `Accept` header says its
+ * client reads, if it says one: the number `6` of `application/x-rweb-frame;level=6`, read where
+ * `plainFrames` reads `frames`. A client that says none does not read a page's content frames.
+ */
+export function askedLevel(accept: string | undefined): number | undefined {
+  const found = accept === undefined ? undefined : deciding(accept, "frame");
+  return found !== undefined && found.s === 2 ? found.range.level : undefined;
 }
 
 /** Whether the `Accept-Encoding` lines `values` take content coding `coding`: listed, or as `*`, with a quality that is not zero. */

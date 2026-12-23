@@ -10,6 +10,8 @@ browser that has one open.
 | `/basket` | A heading and text with a link, which the browser follows; a counter; a list whose rows a click removes; a form that the page checks, with its error; a button that refuses who is not signed in; a line the browser shows and hides, of which the page hears once; a long list that holds the rows in view (`src/basket.ts`) |
 | `/note` | A note kept in the browser's store for this origin, and a link that the page follows itself (`src/note.ts`) |
 | `/hello/{name}` | A page without logic: its first frame is all there is (`src/page.ts`) |
+| `/guide` | An article: headings, a list in a list, a quote, a table, code. It is sent as content: no logic, no instance, and HTML with no script (`src/guide.ts`) |
+| `/handbook/{chapters}` | A long article of 1 to 2,000 chapters, sent a screen at a time (`src/guide.ts`) |
 
 `src/server.ts` serves them.
 
@@ -52,4 +54,5 @@ RWEB_SHELL_DIR=target/rweb-shell PORT=8080 node examples/node-pages/dist/server.
 - **It is one process, over plain HTTP**, for this machine.
 
 `apps/rweb-browser/tests/node_driven.rs` drives `/basket` in the browser next to the same page
-written in Rust, and compares what the two servers answer.
+written in Rust, and compares what the two servers answer. `apps/rweb-browser/tests/node_pages.rs`
+does so for `/hello/{name}` and `/guide`, and reads a long `/handbook`.

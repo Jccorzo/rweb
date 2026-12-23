@@ -1,8 +1,10 @@
 // The example's pages. The one here has no logic: what it shows is its first frame, and nothing
-// on it answers input, so it says so. The others run on this server while someone has them open.
+// on it answers input, so it says so. Two are read, and the others run on this server while
+// someone has them open.
 
-import { box, px, text, type AnyLivePage, type Page } from "../../../sdk/typescript/dist/src/index.js";
+import { box, px, text, type AnyLivePage, type ContentPage, type Page } from "../../../sdk/typescript/dist/src/index.js";
 import { basket } from "./basket.js";
+import { guide, handbook } from "./guide.js";
 import { note } from "./note.js";
 
 /** `/hello/{name}`: a greeting for the name in the path. */
@@ -18,4 +20,4 @@ export const hello: Page = {
 };
 
 /** Every page of the site. */
-export const pages: (Page | AnyLivePage)[] = [hello, basket, note];
+export const pages: (Page | AnyLivePage | ContentPage)[] = [hello, basket, note, guide, handbook];

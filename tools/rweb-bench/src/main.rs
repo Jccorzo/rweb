@@ -171,7 +171,8 @@ the example server it starts with --shell-dir, and prints one line per check:
   page has no first frame, the guest draws it, counts and resets clicks, keeps the count
   in the store, and adds, moves and removes rows as the same DOM nodes. Last, a page that
   a server written in TypeScript drives (examples/node-pages, built with npm run build in
-  sdk/typescript) counts a click and takes a submitted form.
+  sdk/typescript) counts a click and takes a submitted form, and its articles, a short one
+  and one sent in parts, are the elements of a text, with no script and nothing loaded.
 It exits 1 when a check fails, and 0 saying it skipped when Chrome is not installed.";
 
 /// What the command line asked for.

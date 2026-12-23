@@ -1,8 +1,8 @@
 // Frame streams at protocol major 2 (`docs/PROTOCOL.md`, section 4): the stream header, then
 // frames in the order section 4.3 allows. This writer covers what a page without a guest
 // module sends: a route header, at most one first frame (compressed, or plain for a client that
-// asked for that: section 4.11), the token of a page whose logic runs on its server, or a server
-// error. It refuses, writing nothing, a frame a reader would refuse:
+// asked for that: section 4.11), the token of a page whose logic runs on its server, the parts of
+// a page that is read (section 4.12), or a server error. It refuses, writing nothing, a frame a reader would refuse:
 // out of order, over a limit, or with a capability bit no capability has.
 
 import { FrameError } from "./errors.js";
@@ -23,6 +23,8 @@ export const MAX_TARGET_BYTES = 4096;
 export const FLAGS = {
   /** A frame-only answer: route header and the page's frame, nothing else. */
   FRAME_ONLY: 1 << 4,
+  /** A page that is data: it has no logic, and nothing of it runs. */
+  PAGE_DATA: 1 << 5,
 } as const;
 
 /** Frame kinds this package writes (`docs/PROTOCOL.md`, section 4.2). */
@@ -31,19 +33,25 @@ export const KIND = {
   FIRST_FRAME_ZSTD: 0x42,
   SERVER_PAGE: 0x46,
   FIRST_FRAME: 0x47,
+  CONTENT_ZSTD: 0x4a,
+  CONTENT: 0x4b,
+  CONTENT_END: 0x4c,
   SERVER_ERROR: 0x7f,
 } as const;
 
-/** How a first frame goes: plain, or as a zstd frame made in one of the ways [`zstdFrame`] knows. */
+/** How a frame with a view batch goes: plain, or as a zstd frame made in one of the ways [`zstdFrame`] knows. */
 export type FrameForm = "plain" | "auto" | ZstdMethod;
 
 /** Where a stream is: what may come next. */
-type Phase = "route_header" | "first_frame" | "framed" | "tail" | "failed";
+type Phase = "route_header" | "first_frame" | "data" | "growing" | "begun" | "framed" | "tail" | "failed";
 
 /** What a frame out of its place is told of each phase. */
 const CANNOT: Readonly<Record<Phase, string>> = {
   route_header: "before the route header",
   first_frame: "right after the route header",
+  data: "right after the route header of a page that is data",
+  growing: "after some of a page's content",
+  begun: "after the first content of a frame-only answer",
   framed: "after the first frame",
   tail: "after the stream's last frame",
   failed: "after a server error",
@@ -51,12 +59,15 @@ const CANNOT: Readonly<Record<Phase, string>> = {
 
 /** A stream being written, one frame at a time, in order. */
 export class FrameWriter {
-  private readonly out = new ByteWriter(64);
+  private out = new ByteWriter(64);
   private phase: Phase = "route_header";
 
-  /** Starts a stream: its header is written at once. `frameOnly` marks it a frame-only answer. */
-  constructor(readonly frameOnly = false) {
-    this.out.bytes(MAGIC).u8(PROTOCOL_MAJOR).u8(frameOnly ? FLAGS.FRAME_ONLY : 0);
+  /** Starts a stream: its header is written at once. `frameOnly` marks it a frame-only answer, whatever its page; `pageData` the full answer of a page that is data. */
+  constructor(
+    readonly frameOnly = false,
+    readonly pageData = false,
+  ) {
+    this.out.bytes(MAGIC).u8(PROTOCOL_MAJOR).u8(frameOnly ? FLAGS.FRAME_ONLY : pageData ? FLAGS.PAGE_DATA : 0);
   }
 
   private frame(kind: number, uncompressed: number, payload: Uint8Array): void {
@@ -66,8 +77,8 @@ export class FrameWriter {
     this.out.u8(kind).u32le(uncompressed).u32le(payload.length).bytes(payload);
   }
 
-  private expect(phase: Phase, what: string): void {
-    if (this.phase !== phase) throw new FrameError("out_of_order", `${what} cannot come ${CANNOT[this.phase]}`);
+  private expect(phase: Phase | readonly Phase[], what: string): void {
+    if (![phase].flat().includes(this.phase)) throw new FrameError("out_of_order", `${what} cannot come ${CANNOT[this.phase]}`);
   }
 
   /** The route header: the route pattern the request matched and the page's capability mask. */
@@ -85,19 +96,44 @@ export class FrameWriter {
     p.u32le(len).bytes(new TextEncoder().encode(target)).u32le(capabilities);
     const payload = p.finish();
     this.frame(KIND.ROUTE_HEADER, payload.length, payload);
-    this.phase = "first_frame";
+    this.phase = this.pageData && !this.frameOnly ? "data" : "first_frame";
     return this;
   }
 
   /** The page's first frame: the snapshot batch `snapshot`, as a zstd frame or plain. */
   firstFrame(snapshot: Uint8Array, form: FrameForm = "auto"): this {
     this.expect("first_frame", "a first frame");
-    if (snapshot.length > MAX_FRAME_BYTES) {
-      throw new FrameError("frame_too_large", `the first frame would be ${snapshot.length} bytes, over the limit of ${MAX_FRAME_BYTES}`);
-    }
-    if (form === "plain") this.frame(KIND.FIRST_FRAME, snapshot.length, snapshot);
-    else this.frame(KIND.FIRST_FRAME_ZSTD, snapshot.length, zstdFrame(snapshot, form).bytes);
+    this.batch(KIND.FIRST_FRAME, KIND.FIRST_FRAME_ZSTD, snapshot, form, "the first frame");
     this.phase = this.frameOnly ? "tail" : "framed";
+    return this;
+  }
+
+  /** `batch` as a frame of kind `zstd`, compressed, or `plain`, as it is. */
+  private batch(plain: number, zstd: number, batch: Uint8Array, form: FrameForm, what: string, made?: Uint8Array): void {
+    if (batch.length > MAX_FRAME_BYTES) {
+      throw new FrameError("frame_too_large", `${what} would be ${batch.length} bytes, over the limit of ${MAX_FRAME_BYTES}`);
+    }
+    if (form === "plain") this.frame(plain, batch.length, batch);
+    else this.frame(zstd, batch.length, made ?? zstdFrame(batch, form).bytes);
+  }
+
+  /**
+   * Some of the content of a page that is read: first a snapshot of its article, then patches that
+   * append blocks, as many as there are; `contentEnd` says that they were all. A frame-only answer
+   * holds the first alone. `zstd` is `batch` as a zstd frame, when it was made already.
+   */
+  content(batch: Uint8Array, form: FrameForm = "auto", zstd?: Uint8Array): this {
+    this.expect(this.frameOnly ? "first_frame" : ["data", "growing"], "a page's content");
+    this.batch(KIND.CONTENT, KIND.CONTENT_ZSTD, batch, form, "a page's content", zstd);
+    this.phase = this.frameOnly ? "begun" : "growing";
+    return this;
+  }
+
+  /** That the content written is all of the page. */
+  contentEnd(): this {
+    this.expect(["growing", "begun"], "the end of a page's content");
+    this.frame(KIND.CONTENT_END, 0, new Uint8Array());
+    this.phase = "tail";
     return this;
   }
 
@@ -127,9 +163,17 @@ export class FrameWriter {
     return this;
   }
 
-  /** The stream's bytes. A stream without its route header (and not failed) is not one a reader takes. */
+  /** The bytes written since the last were taken, for a stream that is sent while it is made. */
+  take(): Uint8Array {
+    const bytes = this.out.finish();
+    this.out = new ByteWriter(64);
+    return bytes;
+  }
+
+  /** The stream's bytes (those not taken). A stream without its route header (and not failed) is not one a reader takes, nor is one whose page's content does not say that it is all. */
   finish(): Uint8Array {
     if (this.phase === "route_header") throw new FrameError("out_of_order", "a stream ends after its route header or a server error");
+    if (this.phase === "data" || this.phase === "growing") throw new FrameError("out_of_order", "the stream of a page that is data ends after its content's end or a server error");
     return this.out.finish();
   }
 }
@@ -146,9 +190,9 @@ export function livePageStream(target: string, capabilities: number, frame: Uint
   return new FrameWriter().routeHeader(target, capabilities).firstFrame(frame, form).serverPage(token, busy).finish();
 }
 
-/** The stream of a page that could not be loaded: its route header, then why. */
-export function failedPageStream(target: string, capabilities: number, status: number, message: string, frameOnly: boolean): Uint8Array {
-  return new FrameWriter(frameOnly).routeHeader(target, capabilities).serverError(status, message).finish();
+/** The stream of a page that could not be loaded: its route header, then why. `pageData` when the page is data. */
+export function failedPageStream(target: string, capabilities: number, status: number, message: string, frameOnly: boolean, pageData = false): Uint8Array {
+  return new FrameWriter(frameOnly, pageData).routeHeader(target, capabilities).serverError(status, message).finish();
 }
 
 /** A stream that holds only a server error. */

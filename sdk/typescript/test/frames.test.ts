@@ -123,6 +123,18 @@ test("the writer refuses what a reader would refuse, writing nothing", () => {
   refuses(() => new FrameWriter().routeHeader("/\ud800"), "invalid_utf8");
   refuses(() => new FrameWriter().serverError(99, "x"), "bad_status");
   refuses(() => new FrameWriter().routeHeader("/").firstFrame(new Uint8Array(MAX_FRAME_BYTES + 1)), "frame_too_large");
+  // A page that is data has content, until it says that it is all, and nothing else.
+  const nothing = new Uint8Array();
+  const data = () => new FrameWriter(false, true).routeHeader("/");
+  refuses(() => data().firstFrame(nothing), "out_of_order");
+  refuses(() => data().contentEnd(), "out_of_order");
+  refuses(() => data().finish(), "out_of_order");
+  refuses(() => data().content(nothing).finish(), "out_of_order");
+  refuses(() => data().content(nothing).content(nothing).contentEnd().content(nothing), "out_of_order");
+  refuses(() => new FrameWriter().routeHeader("/").content(nothing), "out_of_order");
+  refuses(() => new FrameWriter(true).routeHeader("/").content(nothing).content(nothing), "out_of_order");
+  assert.doesNotThrow(() => data().content(nothing).serverError(500, "x").finish());
+  assert.doesNotThrow(() => new FrameWriter(true).routeHeader("/").content(nothing).finish());
   // A refused frame leaves the stream as it was.
   const w = new FrameWriter().routeHeader("/");
   refuses(() => w.firstFrame(new Uint8Array(MAX_FRAME_BYTES + 1)), "frame_too_large");
